@@ -673,8 +673,15 @@ const HEALTH_TIMEOUT_MS = 20_000;
  * The health check (HEALTH_TIMEOUT_MS at most): the binary must start and answer. A missing DLL, an unsupported
  * instruction or a driver that refuses the build ends the process with a loader status (0xC...) or no output. The check
  * runs in the binary's own folder, where Windows finds the DLLs that came in the same zip. `exec` is injected by tests.
+ * The default is lenient (exit 0, or any output without a loader status), for the installer's fallback chain. `strict`
+ * is the one rule Doctor's environment check uses (scripts/doctor-probes.cjs llamaServerProblem): exit 0 AND a version
+ * line, with one retry after a timeout (the second start finds the GPU libraries already loaded).
  */
-function healthCheck(bin, args = ["--version"], { timeoutMs = HEALTH_TIMEOUT_MS, exec } = {}) {
+function healthCheck(
+  bin,
+  args = ["--version"],
+  { timeoutMs = HEALTH_TIMEOUT_MS, exec, strict = false } = {},
+) {
   const run =
     exec ||
     ((file, argv, opts) =>
@@ -688,19 +695,27 @@ function healthCheck(bin, args = ["--version"], { timeoutMs = HEALTH_TIMEOUT_MS,
           }),
         );
       }));
-  return Promise.resolve(
-    run(bin, args, { timeout: timeoutMs, cwd: path.dirname(String(bin)) }),
-  ).then((r) => {
-    if (r.killed) return { ok: false, reason: `did not answer within ${timeoutMs / 1000} s` };
-    const loader = Number(r.code) >= 0xc0000000 || Number(r.code) < 0;
-    if (Number(r.code) === 0 || (r.output && !loader)) return { ok: true, output: r.output };
-    return {
-      ok: false,
-      reason: loader
-        ? `it could not start (exit status 0x${(Number(r.code) >>> 0).toString(16)})`
-        : r.error || `exit status ${r.code}`,
-    };
-  });
+  const once = () =>
+    Promise.resolve(run(bin, args, { timeout: timeoutMs, cwd: path.dirname(String(bin)) }));
+  return once()
+    .then((r) => (strict && r && r.killed ? once() : r))
+    .then((answer) => {
+      const r = answer || {};
+      if (r.killed) return { ok: false, reason: `did not answer within ${timeoutMs / 1000} s` };
+      const loader = Number(r.code) >= 0xc0000000 || Number(r.code) < 0;
+      if (strict) {
+        if (Number(r.code) === 0 && /\d/.test(String(r.output || "")))
+          return { ok: true, output: r.output };
+        if (Number(r.code) === 0) return { ok: false, reason: "it printed no version line" };
+      } else if (Number(r.code) === 0 || (r.output && !loader))
+        return { ok: true, output: r.output };
+      return {
+        ok: false,
+        reason: loader
+          ? `it could not start (exit status 0x${(Number(r.code) >>> 0).toString(16)})`
+          : r.error || `exit status ${r.code}`,
+      };
+    });
 }
 
 /** What the active llama-server's folder says about its build (written by the installer), or null. */

@@ -145,6 +145,29 @@ describe("what the voice summary may say about the GPU", () => {
     expect(proof.proofOutcome(okProof, "yesterday")).toEqual(no);
   });
 
+  it("Doctor's voice check reads the stored proof: proven today only for a fresh model-level pass", () => {
+    const no = { proven: false, when: null };
+    expect(proof.storedProofOutcome({ proof: okProof }, NOW)).toEqual({
+      proven: true,
+      when: "today",
+    });
+    // Older than a day, from the future, no time, a CUDA device only, a failure, no proof, no record.
+    expect(proof.storedProofOutcome({ proof: okProof }, NOW + 24 * 3600 * 1000)).toEqual(no);
+    expect(proof.storedProofOutcome({ proof: okProof }, NOW - 2 * 3600 * 1000 - 1)).toEqual(no);
+    expect(proof.storedProofOutcome({ proof: { ...okProof, at: undefined } }, NOW)).toEqual(no);
+    expect(proof.storedProofOutcome({ proof: { ...okProof, level: "device" } }, NOW)).toEqual(no);
+    expect(proof.storedProofOutcome({ proof: { ...okProof, ok: false } }, NOW)).toEqual(no);
+    expect(proof.storedProofOutcome({}, NOW)).toEqual(no);
+    expect(proof.storedProofOutcome(null, NOW)).toEqual(no);
+  });
+
+  it("the voice check run on its own (Doctor) passes the stored proof to the summary", () => {
+    const smoke = readFileSync(path.join(root, "scripts/voice-smoke.cjs"), "utf8");
+    const cli = smoke.slice(smoke.indexOf("if (require.main === module)"));
+    expect(cli).toContain("proofs.storedProofOutcome(proofs.readRecord(root))");
+    expect(cli).toMatch(/voiceSmoke\(\{[^}]*\bgpuProof,/);
+  });
+
   it("setup's proof step returns that verdict on every road", () => {
     const step = setup.slice(setup.indexOf("function gpuSpeechProofStep("));
     const body = step.slice(0, step.indexOf("\n}\n"));

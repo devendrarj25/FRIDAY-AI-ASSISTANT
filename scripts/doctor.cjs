@@ -452,11 +452,13 @@ function runners(deps = {}) {
   const env = deps.env || process.env;
   const once = deps.once === undefined ? onceMode(env, []) : !!deps.once;
   const run = deps.run || ((args) => node("runners-status.cjs", args, RUNNERS_LABEL)());
-  if (once) return run(detailRows(env) ? [] : ["--line"]);
+  // A report changes nothing on this PC (`changedPc: false`): only an update makes Doctor check the PC again at the end.
+  const report = (args) => ({ ...(run(args) || { status: 1 }), changedPc: false });
+  if (once) return report(detailRows(env) ? [] : ["--line"]);
   const allowed = (deps.allowed || runnerUpdateAllowed)(deps.root || env.FRIDAY_ROOT || ROOT);
   if (!allowed.ok) {
     (deps.log || console.log)(`${PREFIX} runner update waits: ${allowed.why}`);
-    return run(["--line"]);
+    return report(["--line"]);
   }
   return run(["--update"]);
 }
@@ -579,6 +581,12 @@ const STEPS = [
     run: () => runners(),
     tier: "notice",
     phases: ["runners"],
+    // The update can swap a runner: the final check probes the PC again after it (never the rows from before it).
+    changesPc: true,
+    // An update that was rolled back leaves the build in use, and it starts: an optional notice, never an open item that
+    // drops the stamps of the other steps or sends the owner to Install Manager. A runner that no longer starts is the
+    // required notice of runners-status itself (llamacpp-runtime, runtime:ollama).
+    noticeOptional: true,
     next: "node scripts/runners-status.cjs --update",
   },
 ];
@@ -1007,6 +1015,8 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
 
   // The environment rows, probed on first use and again after a repair changed something.
   let cache = null;
+  // True once a step body that changes the PC ran: the final check then probes the PC again.
+  let pcChanged = false;
   const probeFresh = async () => {
     if (deps.probe) {
       try {
@@ -1258,6 +1268,11 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
     if (runBody) {
       try {
         const result = await step.run();
+        // A body that can change the PC (a runner update) makes every later look probe the PC again.
+        if (step.changesPc && !(result && result.changedPc === false)) {
+          cache = null;
+          pcChanged = true;
+        }
         status = result && typeof result.status === "number" ? result.status : 1;
         if (result && result.error) error = String(result.error.message || result.error);
         await tick();
@@ -1383,6 +1398,7 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
             label: step.name,
             reason: `exit ${row.status}${row.error ? `: ${row.error}` : ""}`.slice(0, 280),
             repair: next,
+            ...(step.noticeOptional ? { optional: true } : {}),
           },
           { print: false, ...(root ? { root } : {}) },
         );
@@ -1561,8 +1577,12 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
     );
   }
   // The step rows the engine did not account for: a failed step, or a check after a repair that failed.
+  const optionalStep = (name) =>
+    steps.some((step) => step.name === name && step.noticeOptional === true);
   for (const row of rows) {
     if ((row.ok && !row.notice) || row.skipped || (row.engine && !row.verifierFailed)) continue;
+    // An optional notice (a runner update that was rolled back) is told in its row, never counted as an open item.
+    if (row.notice && optionalStep(row.name)) continue;
     addItem(
       [noticeIdOf(row.name)],
       row.name,
@@ -1578,8 +1598,9 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
   // The verdict is judged on a FINAL check of the PC, not on the step rows: a required row still open (or a final check that
   // crashed) blocks the build whatever the steps said.
   let finalProbe = null;
-  // The rows of this run's last probe stand when nothing was repaired after it; after a repair the PC is checked again.
-  if (!stop && (cache || ledger)) {
+  // The rows of this run's last probe stand when nothing was repaired after it; after a repair (or a runner update) the PC
+  // is checked again.
+  if (!stop && (cache || ledger || pcChanged)) {
     try {
       finalProbe = await rowsNow();
     } catch {

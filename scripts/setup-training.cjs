@@ -605,6 +605,16 @@ function compiledLockHolds(root, env, sha, deps = {}) {
   }
 }
 
+/**
+ * True when `text` is the lock a kit record names: its SHA-256 (line endings normalised, as lockSha256) is the record's
+ * `lockSha256`. A record from before the pins were kept can then be compared pin by pin with the lock it was installed from.
+ */
+function installedPinsProven(text, recordedSha) {
+  if (!text || !recordedSha) return false;
+  const sha = crypto.createHash("sha256").update(String(text).replace(/\r\n/g, "\n")).digest("hex");
+  return sha === recordedSha;
+}
+
 /** The requirement lines a committed lock was compiled from (its `# Inputs:` header), caps such as `torchvision<0.29.2` kept. */
 function lockInputs(lockText) {
   const m = /^# Inputs:[ \t]*(.+)$/m.exec(String(lockText || ""));
@@ -2569,6 +2579,42 @@ function defaultExec(label, args, { watch = [], env, combine, limit, board, idle
 }
 
 /**
+ * The run's byte counter (electron/run-bytes.cjs) for one uv step of a kit: uv reports no byte count, so the new wheels of
+ * its cache (`UV_CACHE_DIR`) are what it fetched now, counted as `uv` (an upper bound: uv keeps them unpacked), never the
+ * size of the environment it installs into. Wheels the local wheel folders already held (<root>/cache/wheels, the parallel
+ * pool counted them as it fetched them) are left out. Null when the counter cannot be loaded; never throws.
+ */
+function uvCacheBytes(root, uvEnv, deps = {}) {
+  try {
+    const bytes = deps.runBytes || require("./electron-module.cjs").load("run-bytes.cjs");
+    const key = Object.keys(uvEnv || {}).find((k) => k.toUpperCase() === "UV_CACHE_DIR");
+    const cache = key ? String(uvEnv[key] || "") : "";
+    if (!cache || !root) return null;
+    const wheels = path.join(root, "cache", "wheels");
+    const localDirs = () => {
+      try {
+        return [
+          wheels,
+          ...fs
+            .readdirSync(wheels, { withFileTypes: true })
+            .filter((entry) => entry.isDirectory())
+            .map((entry) => path.join(wheels, entry.name)),
+        ];
+      } catch {
+        return [wheels];
+      }
+    };
+    return bytes.cacheWatch("uv", () => bytes.uvCacheDirs(cache), {
+      root,
+      env: deps.env || process.env,
+      localDists: () => bytes.wheelDistsIn(localDirs()),
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The exec options of one uv step that downloads. uv writes every wheel into its cache (`UV_CACHE_DIR`) while it is on the
  * network and only then links it into the environment, so the live line watches both folders and shows the larger one:
  * the network speed during the download, the install after it. The step has the idle and hard limits of a pip step, so a
@@ -2743,7 +2789,16 @@ function main(argv = process.argv.slice(2), deps = {}) {
   const uv = deps.uv !== undefined ? deps.uv : findUv({ ...deps, root });
   // Every uv run: quiet (the FRIDAY row of the env is the progress), no progress bars, its cache on the FRIDAY drive.
   const uvEnv = uvRunEnv(root, deps.env || process.env);
-  const runUv = (label, stepArgs, dir) => exec(label, stepArgs, uvStep(dir, uvEnv));
+  const runUv = (label, stepArgs, dir) => {
+    const watch = uvCacheBytes(root, uvEnv, deps);
+    const r = exec(label, stepArgs, uvStep(dir, uvEnv));
+    try {
+      if (watch && r && !r.error && r.status === 0) watch.finish();
+    } catch {
+      /* a counter that fails only means a smaller number */
+    }
+    return r;
+  };
   // CUDA torch: planned only on a real run (an injected `exec` without a `probe` keeps the CPU locks, like the Python lookup).
   const policy = gpuTorchPolicy(manifest);
   const probe = deps.probe || (deps.exec ? null : defaultProbe(root));
@@ -3238,21 +3293,28 @@ function main(argv = process.argv.slice(2), deps = {}) {
       }
     })();
     const freshTag = indexTagOf((installEnv.indexUrl || [])[0]) || "";
+    // A record from before the pins were kept: its pins are read from the lock it was installed from, once that lock is
+    // proven to be the one the record names (the same SHA-256 of the whole text). An unproven record is compared by the
+    // SHA-256 of the whole text, as it was.
+    const backfilledPins =
+      !recorded.lockPins && installedPinsProven(installedText, recordedLock)
+        ? pinsSha(installedText, String(recorded.cudaTag || freshTag))
+        : "";
+    const recordedPins = String(recorded.lockPins || backfilledPins);
     // A newer closure is one that installs other packages: other pins, or another CUDA tag. The compiled text alone changes
-    // when a release gains a wheel file (a new hash line), which installs nothing new. A record from before the pins were
-    // kept is compared by the SHA-256 of the whole text, as it was.
+    // when a release gains a wheel file (a new hash line), which installs nothing new.
     const newerClosure = Boolean(
       fresh &&
       fresh.ok &&
-      (recorded.lockPins
-        ? pinsSha(fresh.text, freshTag) !== recorded.lockPins
+      (recordedPins
+        ? pinsSha(fresh.text, freshTag) !== recordedPins
         : fresh.sha256 !== recordedLock),
     );
     const changes = newerClosure && installedText ? pinChanges(installedText, fresh.text) : [];
     // What makes the closure newer, in words: the pins that moved, the CUDA tag that moved, or (a record from before the
     // pins were kept) a text that changed with the same pins.
-    const recordedTag = String(recorded.cudaTag || "");
-    const tagMoved = newerClosure && Boolean(recorded.lockPins) && recordedTag !== freshTag;
+    const recordedTag = String(recorded.cudaTag || (backfilledPins ? freshTag : ""));
+    const tagMoved = newerClosure && Boolean(recordedPins) && recordedTag !== freshTag;
     const changeWhy = changes.length
       ? `${countText(changes.length, "package")} changed`
       : tagMoved
@@ -3266,6 +3328,25 @@ function main(argv = process.argv.slice(2), deps = {}) {
       log(
         `ok ${env.name}: kept (lock ${(recordedLock || env.lockSha256).slice(0, 12)}, ${countText(pinsOf(installedText).length || env.packages.length, "package")})`,
       );
+      // The pins read from a proven older record are written into it, so the next run uses the pin rule directly.
+      if (backfilledPins) {
+        try {
+          writeFile(
+            recordPath,
+            `${JSON.stringify(
+              {
+                ...recorded,
+                lockPins: backfilledPins,
+                ...(recordedTag ? { cudaTag: recordedTag } : {}),
+              },
+              null,
+              2,
+            )}\n`,
+          );
+        } catch {
+          /* the next run proves the lock again */
+        }
+      }
       // Already checked by an earlier stage of this run on this PC: not looked at again.
       if (checkedBefore(id)) continue;
       ensureGpuTorch(env, dir);
@@ -3744,6 +3825,8 @@ module.exports = {
   lockSha256,
   pinsOf,
   pinsSha,
+  installedPinsProven,
+  uvCacheBytes,
   pinChanges,
   managedRecordOf,
   driverAtLeast,

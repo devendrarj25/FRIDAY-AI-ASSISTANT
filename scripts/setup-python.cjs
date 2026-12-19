@@ -372,15 +372,56 @@ const run = (exe, args, opts = {}) =>
   args.includes("--require-hashes") && opts.summary === undefined
     ? runHashed(exe, args, opts)
     : isPipInstall(args) || isPipDownload(args)
-      ? require("./with-activity.cjs").withActivityCommand(
-          "pip",
-          pipStepWatch(exe, args),
-          exe,
-          args,
-          { cwd: opts.cwd || root, env: { ...quietPip, ...process.env, ...(opts.env || {}) } },
-          { combine: "max", summary: opts.summary !== false, limit: "pip" },
+      ? pipCounted(exe, args, opts, () =>
+          require("./with-activity.cjs").withActivityCommand(
+            "pip",
+            pipStepWatch(exe, args),
+            exe,
+            args,
+            { cwd: opts.cwd || root, env: { ...quietPip, ...process.env, ...(opts.env || {}) } },
+            { combine: "max", summary: opts.summary !== false, limit: "pip" },
+          ),
         )
       : rawRun(exe, args, opts);
+/**
+ * The run's byte counter (electron/run-bytes.cjs) for one pip step that reaches the network: the new files of pip's http
+ * cache are what it fetched now (a cache hit writes nothing). A `--no-index` install reads a local folder (the wheel pool,
+ * which fetch-file already counted) and is not measured. Counted as `pip`; never changes the step's result.
+ */
+function pipNetDirs(exe, opts = {}, deps = {}) {
+  const env = { ...quietPip, ...process.env, ...(opts.env || {}) };
+  // pip turns its cache off for any value of PIP_NO_CACHE_DIR: nothing is written, nothing is measured.
+  if (String(env.PIP_NO_CACHE_DIR || "")) return [];
+  const cache =
+    env.PIP_CACHE_DIR ||
+    (deps.pipWatchDirs || require("./with-activity.cjs").pipWatchDirs)("", env)[0];
+  return (deps.runBytes || require("./electron-module.cjs").load("run-bytes.cjs")).pipHttpCacheDirs(
+    cache || "",
+  );
+}
+function pipCounted(exe, args, opts, step, deps = {}) {
+  if (args.includes("--no-index")) return step();
+  let watch = null;
+  try {
+    const bytes = deps.runBytes || require("./electron-module.cjs").load("run-bytes.cjs");
+    watch = bytes.cacheWatch(
+      "pip",
+      () => ({ files: pipNetDirs(exe, opts, { ...deps, runBytes: bytes }) }),
+      {
+        root: noticeRoot(),
+      },
+    );
+  } catch {
+    watch = null;
+  }
+  const result = step();
+  try {
+    if (watch) watch.finish();
+  } catch {
+    /* a counter that fails only means a smaller number */
+  }
+  return result;
+}
 /** The name a pinned pip step goes by in its closing line: the bundle's own name, else the pinned list's folder or file. */
 function hashedLabel(args) {
   const at = args.indexOf("-r");
@@ -1534,13 +1575,17 @@ function noteNotHere({ pin, marker, pythonVersion }) {
   noticeCleared(`package:${pin.name}`);
 }
 
-/** The uv this PC has (the toolchain catalog installs it in step 3), or "" (FRIDAY_PIP_ONLY=1 keeps pip). */
+/**
+ * The uv this PC has (the toolchain catalog installs it in step 3), or "" (FRIDAY_PIP_ONLY=1 keeps pip). It is looked up
+ * with the FRIDAY data root, where the toolkit records the newer uv it put first (<root>/runtime/managed-path.json); the
+ * checkout is only the fallback, so an older uv PATH finds first does not shadow it.
+ */
 function uvForWheels(deps = {}) {
   if (String((deps.env || process.env).FRIDAY_PIP_ONLY || "") === "1") return "";
   try {
     return deps.findUv
       ? deps.findUv() || ""
-      : require("./setup-training.cjs").findUv({ root }) || "";
+      : require("./setup-training.cjs").findUv({ root: noticeRoot() || root }) || "";
   } catch {
     return "";
   }
@@ -1593,8 +1638,19 @@ function uvPinnedInstall(file, options = {}, deps = {}) {
   return false;
 }
 
-function runUv(plan) {
-  return require("./with-activity.cjs").withActivityCommand(
+function runUv(plan, deps = {}) {
+  // uv reports no byte count: the new wheels of its cache are what it fetched now (counted as `uv`, an upper bound,
+  // because uv keeps them unpacked); the venv is never measured.
+  let watch = null;
+  try {
+    const bytes = deps.runBytes || require("./electron-module.cjs").load("run-bytes.cjs");
+    watch = bytes.cacheWatch("uv", () => bytes.uvCacheDirs(plan.env.UV_CACHE_DIR), {
+      root: noticeRoot(),
+    });
+  } catch {
+    watch = null;
+  }
+  const result = (deps.withActivityCommand || require("./with-activity.cjs").withActivityCommand)(
     "pip",
     [plan.env.UV_CACHE_DIR],
     plan.exe,
@@ -1602,6 +1658,12 @@ function runUv(plan) {
     { cwd: root, env: { ...quietPip, ...process.env, ...plan.env } },
     { combine: "max", summary: false, limit: "pip" },
   );
+  try {
+    if (watch && result && result.status === 0) watch.finish();
+  } catch {
+    /* a counter that fails only means a smaller number */
+  }
+  return result;
 }
 
 /**
@@ -3363,6 +3425,30 @@ function ortLibrariesNow(deps = {}) {
 }
 
 /**
+ * Where the install record of an ONNX Runtime library bundle points: the `.dist-info` folder of its first part (for
+ * example nvidia_cuda_runtime-13.0.96.dist-info), a folder only that distribution owns. The shared nvidia/ folder, and
+ * its subfolders (torch's CUDA dependencies install into the same nvidia/cu13 and nvidia/cufft), change whenever a sibling
+ * is installed, and the inventory then read "changed". "" when it cannot be found: only the ledger item is recorded.
+ */
+function bundleRecordFolder(name, deps = {}) {
+  try {
+    const site = (deps.sitePackagesDir || sitePackagesDir)();
+    const dist = (deps.PIP_BUNDLES || PIP_BUNDLES)?.[name]?.parts?.[0]?.dist;
+    if (!site || !dist) return "";
+    const want = runtime.pipName(dist);
+    const names = (deps.readdirSync || fs.readdirSync)(site);
+    return (
+      names.find((entry) => {
+        const m = /^(.+?)-([^-]+)\.dist-info$/i.exec(String(entry));
+        return Boolean(m) && runtime.pipName(m[1]) === want;
+      }) || ""
+    );
+  } catch {
+    return "";
+  }
+}
+
+/**
  * A GPU ONNX Runtime that is kept (current, so nothing is swapped) still needs the library bundle of its stack (CUDA 13
  * libraries from driver 580, the CUDA 12 extras from 576): the swap installs it first, a kept build never reached that.
  * Present: one ok line with its size on disk and a reuse record. Missing: installed (installTierLibraries, SHA-256 pinned)
@@ -3387,7 +3473,7 @@ function ortLibrariesForKeptBuild(plan, { quiet = false } = {}, deps = {}) {
     (deps.recordItem || recordItem)(
       id,
       { version: now.versions || "installed", newest: "", action: "reuse" },
-      "nvidia",
+      (deps.bundleRecordFolder || bundleRecordFolder)(now.name),
     );
     return { name: now.name, state: "present" };
   }
@@ -3408,7 +3494,11 @@ function ortLibrariesForKeptBuild(plan, { quiet = false } = {}, deps = {}) {
   if (libs.ok) {
     say(`${label} installed`);
     (deps.noticeCleared || noticeCleared)(id);
-    (deps.recordItem || recordItem)(id, { version: "", newest: "", action: "install" }, "nvidia");
+    (deps.recordItem || recordItem)(
+      id,
+      { version: "", newest: "", action: "install" },
+      (deps.bundleRecordFolder || bundleRecordFolder)(now.name),
+    );
     return { name: now.name, state: "installed" };
   }
   say(
@@ -3444,7 +3534,11 @@ function installGpuOnnxRuntime() {
     ortLibrariesForKeptBuild(plan, { quiet: true });
     return;
   }
-  if (have.usable && ortIsCurrent(have)) {
+  // A kept CUDA build whose GPU session failed on an earlier run too is installed again (the stack's libraries forced,
+  // the same pinned wheel reinstalled from its verified download), so the notice's repair really repairs.
+  let repairKept = false;
+  const keptCurrent = have.usable && ortIsCurrent(have);
+  if (keptCurrent) {
     // The build is kept, so the swap below (which installs the stack's libraries first) does not run: the CUDA 13 (or
     // CUDA 12) library bundle of the driver's stack is checked and, when the plan wants it, installed here.
     ortLibrariesForKeptBuild(plan);
@@ -3456,9 +3550,27 @@ function installGpuOnnxRuntime() {
           session.status === 3
             ? "a session on the GPU fell back to the CPU"
             : "a session on the GPU did not open";
+        // Read before this run records its own notice: open already means an earlier run saw the same failure. A reinstall
+        // that already failed on this driver is not tried again on every run (each would fetch the same libraries and wheel);
+        // a new driver, or a forced run (--force, FRIDAY_FORCE=1), tries once more.
+        const openBefore = ortGpuNoticeOpen();
+        const driverNow = openBefore ? nvidiaDriverVersion() : "";
+        const triedOnThisDriver =
+          Boolean(openBefore) &&
+          String(openBefore.reason || "").trim() === keptRepairFailedReason(driverNow) &&
+          !process.argv.slice(2).includes("--force") &&
+          String(process.env.FRIDAY_FORCE ?? "").trim() !== "1";
         log(
           `NOTE ONNX Runtime ${have.dist} ${have.version} is installed and the newest, but ${why}; speech and the other ONNX models run on the CPU until it passes (npm run doctor checks again)`,
         );
+        if (triedOnThisDriver) {
+          // The open notice already says the reinstall failed on this driver: it stays as it is (not overwritten, so the
+          // next run does not read it as a first failure and reinstall again).
+          log(
+            `the GPU build of ONNX Runtime was already installed again on NVIDIA driver ${driverNow || "unknown"} and did not pass either; it is tried again after a driver update (or with --force)`,
+          );
+          return;
+        }
         notice({
           id: "package:onnxruntime-gpu",
           stage: 5,
@@ -3468,9 +3580,15 @@ function installGpuOnnxRuntime() {
           reason: `${why} (the health session did not pass)`,
           installManagerId: "onnxruntime",
         });
-        return;
+        if (!openBefore) return;
+        log(
+          "an earlier run saw the same failure: the GPU libraries and the GPU build of ONNX Runtime are installed again",
+        );
+        repairKept = true;
       }
     }
+  }
+  if (keptCurrent && !repairKept) {
     log(
       `ONNX Runtime ${have.dist} ${have.version} ok (already installed and the newest, ${installedSizeMb([have.dist])} MB on disk)`,
     );
@@ -3531,7 +3649,10 @@ function installGpuOnnxRuntime() {
   log(
     `NVIDIA driver ${driver || "unknown"}: ${stack.tier} stack (CUDA 13 libraries need driver ${CUDA13_DRIVER_FLOOR}+, the CUDA 12 set ${CUDA12_DRIVER_FLOOR}+, DirectML below)`,
   );
-  const libs = installTierLibraries(stack);
+  // A repair of a kept build installs the libraries again even where they read as present.
+  const libs = repairKept
+    ? installTierLibraries(stack, { force: true })
+    : installTierLibraries(stack);
   if (!libs.ok) {
     fail(libs.reason);
     return;
@@ -3624,6 +3745,7 @@ function installGpuOnnxRuntime() {
     giveUp("the CPU build of ONNX Runtime could not be removed to make room for the GPU build");
     return;
   }
+  // The same version that is installed is put in again on a repair (pip would otherwise call it satisfied).
   const put = pip(
     "install",
     "--no-index",
@@ -3631,6 +3753,7 @@ function installGpuOnnxRuntime() {
     wheels,
     "--no-deps",
     "--require-hashes",
+    ...(repairKept ? ["--force-reinstall"] : []),
     "-r",
     path.join(dir, "requirements.txt"),
   );
@@ -3644,9 +3767,11 @@ function installGpuOnnxRuntime() {
     (stack.tier === "directml" || typeof ortReportsCuda !== "function" || ortReportsCuda());
   if (!healthy) {
     giveUp(
-      stack.tier === "directml"
-        ? "it did not pass its health check (import)"
-        : "it did not pass its health check (a real session on the GPU)",
+      repairKept
+        ? keptRepairFailedReason(driver)
+        : stack.tier === "directml"
+          ? "it did not pass its health check (import)"
+          : "it did not pass its health check (a real session on the GPU)",
     );
     return;
   }
@@ -3834,6 +3959,28 @@ function voiceRuntimesPhase() {
   } catch {
     /* the tally and the stamp are a courtesy */
   }
+}
+
+/** The notice of the GPU build of ONNX Runtime (package:onnxruntime-gpu) while it is open as a real failure, else null. */
+function ortGpuNoticeOpen() {
+  try {
+    return (
+      setupNotices
+        .readNotices(noticeRoot())
+        .find(
+          (entry) =>
+            String(entry.id || "") === "package:onnxruntime-gpu" &&
+            setupNotices.isRealFailure(entry),
+        ) || null
+    );
+  } catch {
+    return null;
+  }
+}
+
+/** The notice reason of a kept GPU ONNX Runtime that was installed again and still failed its session on `driver`. */
+function keptRepairFailedReason(driver) {
+  return `the build installed again did not pass its GPU session on NVIDIA driver ${driver || "unknown"}`;
 }
 
 /** True while a notice of the GPU libraries is open (a stamp cannot stand beside it). */

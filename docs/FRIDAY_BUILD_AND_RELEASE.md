@@ -672,7 +672,29 @@ From the owner's `npm run setup`, `npm run doctor` and `npm run build:win` on th
 
 **Build honesty.**
 - Doctor step 2 counts with setup's rule.
-- The packaged STT self-test verdict is read from its JSON answer. A real failure fails the build, and a skip says why (`not run (faster-whisper is not installed)` on the bare packaged Python).
+- The packaged STT self-test verdict is read from its JSON answer. A real failure fails the build, and a skip says why: the bare packaged Python answers `{"ok": true, "skipped": true}` and the row reads `stt-self-test not run (numpy and faster-whisper are not installed)`.
+- The packaged self-check proves the bundled wheelhouse offline: `pip install --dry-run --no-index` against the packed wheels, 120 s at most, no network, read as `wheelhouse resolves (N wheels, cpXY)`. The cp tag comes from the packaged Python's version, or else from its standard library zip (`python3XY.zip`). It is not run on an offline build (`wheelhouse not run: offline build`) or without bundled pip, and says `wheelhouse not staged` when the build has none.
+- The first build after this change reports the offline packs as changed once and re-checks them against the cache, because the fingerprint is now taken without the lock's checked day.
+
+**Second pass, same day.** A second audit of the three chains, run after the fixes above, found these, and they are fixed too:
+- The Invoke-WebRequest download road turns on TLS 1.2 (and 1.3 where it exists) in its own `powershell.exe`. Before, an older Windows 10 with no curl could not reach nodejs.org, python.org or GitHub.
+- A download stopped by the stall rule says `no new byte for 90 s, stopped`, not a bare exit 124.
+- Step 2 counts only an x64 (`win-amd64`) Python. An ARM64 or 32-bit default is named and passed over. The x64 build is installed beside it (python.org first, then winget `--architecture x64`) and is updated by those install methods, never by an architecture-less `winget upgrade`.
+- The Vulkan adapter-key count includes only the driver keys of devices that are present, so a removed card no longer counts. When the device list cannot be read, every key counts as before.
+- `Downloaded this run` also counts pip (new files in its http cache) and uv (new wheel folders in its cache, an upper bound because uv unpacks wheels), for the kernel install and the training kits. Wheels already in the local pool are not counted twice.
+- A kept GPU ONNX Runtime whose GPU session fails on two runs in a row is reinstalled once, with its libraries and the same pinned wheel. If that also fails, the notice names the NVIDIA driver, and no further reinstall happens until the driver changes or the run is forced (`--force`, `FRIDAY_FORCE=1`).
+- The CUDA 13 and CUDA 12 ORT library records point at their own `.dist-info` folders.
+- Old training-kit records get `lockPins` filled in once their installed lock is proven.
+- uv is looked up under the FRIDAY data root.
+- Runner updates:
+  - A release that failed is recorded in `runtime/runner-update-failed.json` and skipped by later Doctor runs until a newer release appears or the run is forced. A stop caused only by a short repair-step deadline is not recorded.
+  - The repair ladder's runner rung gets at most 45 min within Doctor's time left. The updater keeps a 3 min restore reserve and starts nothing with less than 5 min left.
+  - A walk-back to the same build is KEPT, not a rollback.
+  - The strict `llama-server` check (exit 0 and a version number, one retry after a timeout) is the same rule in the updater and in Doctor's environment check.
+  - A rolled-back update records an optional notice, so it no longer drops the step stamps or names Install Manager.
+  - Doctor probes the PC again at the end after an update run. A broken Ollama after the update records the required `runtime:ollama` notice (each look 5 s, the poll about 30 s).
+- The build gate runs Doctor once when a required notice was recorded after the last ready verdict.
+- Doctor's voice check credits a stored model-level GPU speech proof less than 24 h old.
 
 **Voice text.** See [FRIDAY_VOICE_ENGINE.md](FRIDAY_VOICE_ENGINE.md) (Roman Hinglish front end) and [FRIDAY_FEATURES.md](FRIDAY_FEATURES.md) (scanned-PDF OCR).
 

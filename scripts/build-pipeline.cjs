@@ -737,7 +737,11 @@ function signingStatusLines(env = process.env) {
  * rest answer at once. A probe that outlives its time is stopped and reported as a timeout, so a hung child can no
  * longer hold the whole build.
  */
-const PROBE_TIMEOUT_MS = Object.freeze({ "get-pip": 120_000, "stt-self-test": 300_000 });
+const PROBE_TIMEOUT_MS = Object.freeze({
+  "get-pip": 120_000,
+  wheelhouse: 120_000,
+  "stt-self-test": 300_000,
+});
 const DEFAULT_PROBE_TIMEOUT_MS = 60_000;
 const probeTimeout = (name) => PROBE_TIMEOUT_MS[name] || DEFAULT_PROBE_TIMEOUT_MS;
 
@@ -793,6 +797,104 @@ function materialisePack(unpackDir, relativePack, dest, extract, expect) {
   fs.mkdirSync(dest, { recursive: true });
   extract(packFile, dest);
   return dest;
+}
+
+/**
+ * The offline wheelhouse proof of the packaged self-check: pip resolves requirements-<tag>.txt with
+ * constraints-<tag>.txt from the packed wheels alone (--no-index, --dry-run), for the cp tag of the packaged Python,
+ * the same files and flags the first offline repair uses. It installs nothing and never reads the network. Answers a
+ * probe, or a line that says why it did not run: the wheelhouse is off, the build is offline, or pip is not bundled.
+ */
+function packagedWheelhouseProbe({
+  manifest,
+  env,
+  unpackDir,
+  work,
+  pythonDir,
+  pythonVersion,
+  pipReady,
+  offline,
+  extract,
+}) {
+  if (!manifest || !manifest.wheelhouse || String((env || {}).FRIDAY_WHEELHOUSE || "") === "0") {
+    return "wheelhouse not staged";
+  }
+  // get-pip is the only road to pip in the embeddable Python, and it reads PyPI.
+  if (offline) return "wheelhouse not run: offline build";
+  if (!pipReady) return "wheelhouse not run: pip is not bundled in this build";
+  // The committed manifest carries no version (the build resolves the newest at run time), so the series is read from
+  // the standard library zip of the unpacked embeddable Python itself (python313.zip). The _pth is not read: with no
+  // version, writeEmbedPth may have written one for its own default series.
+  let series = /^(\d+)\.(\d+)/.exec(String(pythonVersion || ""));
+  if (!series) {
+    let names = [];
+    try {
+      names = fs.readdirSync(pythonDir);
+    } catch {
+      names = [];
+    }
+    const stem = names.map((name) => /^python(\d)(\d{1,2})\.zip$/i.exec(name)).find(Boolean);
+    if (stem) series = stem;
+  }
+  if (!series) {
+    throw new Error(
+      "packaged self-check: wheelhouse failed: the packaged Python version is unknown, so no wheel tag can be chosen",
+    );
+  }
+  const tag = `cp${series[1]}${series[2]}`;
+  const pythonLabel = pythonVersion || `${series[1]}.${series[2]}`;
+  const { DEST } = require("./wheelhouse.cjs");
+  const dir = materialisePack(
+    unpackDir,
+    ["resources", ...DEST.split("/"), "pack.bin"].join("/"),
+    path.join(work, "wheelhouse"),
+    extract,
+  );
+  const indexFile = path.join(dir, "wheelhouse.json");
+  let index;
+  try {
+    index = JSON.parse(fs.readFileSync(indexFile, "utf8"));
+  } catch (error) {
+    throw new Error(
+      `packaged self-check: wheelhouse failed: wheelhouse.json is missing or unreadable in the pack (${error.message})`,
+    );
+  }
+  const requirements = path.join(dir, `requirements-${tag}.txt`);
+  const constraints = path.join(dir, `constraints-${tag}.txt`);
+  const tags = Array.isArray(index.pythonTags) ? index.pythonTags : [];
+  if (!tags.includes(tag) || !fs.existsSync(requirements) || !fs.existsSync(constraints)) {
+    throw new Error(
+      `packaged self-check: wheelhouse failed: the pack has no ${tag} set for the packaged Python ${pythonLabel} (it holds ${tags.join(", ") || "none"})`,
+    );
+  }
+  const count = (Array.isArray(index.wheels) ? index.wheels : []).filter(
+    (wheel) => !Array.isArray(wheel.tags) || wheel.tags.includes(tag),
+  ).length;
+  return {
+    name: "wheelhouse",
+    command: [
+      path.join(pythonDir, "python.exe"),
+      "-m",
+      "pip",
+      "install",
+      "--dry-run",
+      "--isolated",
+      "--no-index",
+      "--find-links",
+      dir,
+      "--only-binary=:all:",
+      "--require-hashes",
+      "--disable-pip-version-check",
+      "--no-input",
+      "--quiet",
+      "-r",
+      requirements,
+      "-c",
+      constraints,
+    ],
+    cwd: pythonDir,
+    okLine: `wheelhouse resolves (${count} wheels, ${tag})`,
+  };
 }
 
 /**
@@ -881,6 +983,18 @@ function runPackagedSelfCheck(input = {}) {
   } else if (plan.getPip) {
     probes.push({ name: "get-pip", command: plan.getPip.command, cwd: pythonDir });
   }
+  const wheelhouseProbe = packagedWheelhouseProbe({
+    manifest: input.manifest || readManifest(root),
+    env: input.env || process.env,
+    unpackDir,
+    work,
+    pythonDir,
+    pythonVersion: plan.python.version,
+    pipReady: Boolean(plan.getPip) && !offline,
+    offline,
+    extract,
+  });
+  if (typeof wheelhouseProbe === "string") lines.push(wheelhouseProbe);
   // The packaged copy of the launcher (asarUnpack), run with the packaged Node when there is one.
   const mcpDir = path.join(unpackDir, "resources", "app.asar.unpacked", "electron");
   const mcpFile = path.join(mcpDir, "friday-mcp.cjs");
@@ -914,6 +1028,8 @@ function runPackagedSelfCheck(input = {}) {
   if (plan.model) {
     probes.push({ name: "model", kind: "header", file: plan.model.file, cwd: modelDir });
   }
+  // After the python probe proved pip answers: the wheelhouse resolves offline for the packaged Python.
+  if (wheelhouseProbe && typeof wheelhouseProbe === "object") probes.push(wheelhouseProbe);
   for (const probe of probes) {
     if (probe.kind === "header") {
       const file = path.join(probe.cwd, probe.file);
@@ -953,7 +1069,7 @@ function runPackagedSelfCheck(input = {}) {
         `packaged self-check: ${probe.name} did not answer ${probe.expect}${detail ? `: ${detail}` : ""}`,
       );
     }
-    lines.push(`${probe.name} ok`);
+    lines.push(probe.okLine || `${probe.name} ok`);
   }
   const sttScript = [
     path.join(unpackDir, "resources", "kernel", "stt.py"),

@@ -14,6 +14,7 @@ const require_ = createRequire(import.meta.url);
 const notices = require_("../../scripts/setup-notices.cjs");
 const stamp = require_("../../scripts/verified-stamp.cjs");
 const table = require_("../../scripts/console-table.cjs");
+const runBytes = require_("../../electron/run-bytes.cjs");
 
 const NOW = Date.parse("2026-03-04T10:00:00.000Z");
 const SINCE = new Date(NOW - 30 * 60000).toISOString();
@@ -106,6 +107,42 @@ describe("the closing reads the run's network counter when setup passes no --roo
     expect(lineOf(lines, "Downloaded this run ")).toBe(
       `Downloaded this run ${table.formatBytes(DISK_GROWTH)}`,
     );
+  });
+
+  it("a run whose engines fetched files and whose uv install fetched wheels reports both in one number", () => {
+    const root = seeded(null);
+    process.env["FRIDAY_WORKSPACE_ROOT"] = root;
+    const runId = "run-uv-1";
+    const env = { FRIDAY_RUN_ID: runId, FRIDAY_PLAN_BYTES: String(PLAN), FRIDAY_COLUMNS: "100" };
+    // the download engines (model-download, fetch-file) count what they fetch
+    runBytes.add("fetch-file", NETWORK, { root, runId });
+    // a uv install unpacks two new wheels into its cache; the venv it installs into is never measured
+    const cache = path.join(root, "cache", "uv");
+    mkdirSync(path.join(cache, "archive-v0"), { recursive: true });
+    const watch = runBytes.cacheWatch("uv", () => runBytes.uvCacheDirs(cache), {
+      root,
+      env: { FRIDAY_RUN_ID: runId },
+    });
+    for (const [id, size] of [
+      ["a1", 3_000_000],
+      ["b2", 5_000_000],
+    ] as const) {
+      mkdirSync(path.join(cache, "archive-v0", id, "pkg"), { recursive: true });
+      writeFileSync(path.join(cache, "archive-v0", id, "pkg", "lib.bin"), Buffer.alloc(size));
+    }
+    const venv = path.join(root, "runtime", ".venv", "lib", "site-packages");
+    mkdirSync(venv, { recursive: true });
+    writeFileSync(path.join(venv, "copy.bin"), Buffer.alloc(9_000_000));
+    expect(watch.finish()).toBe(8_000_000);
+    runBytes.flush();
+    const lines = notices.resultLines({ since: SINCE, env, now: NOW }) as string[];
+    expect(lineOf(lines, "Downloaded this run ")).toBe(
+      `Downloaded this run ${table.formatBytes(NETWORK + 8_000_000)} (plan ${table.formatBytes(PLAN)})`,
+    );
+    expect(runBytes.read({ root, runId }).engines).toEqual({
+      "fetch-file": NETWORK,
+      uv: 8_000_000,
+    });
   });
 
   it("closingLines prints a `downloaded` number it is given, and stays pure without a root", () => {

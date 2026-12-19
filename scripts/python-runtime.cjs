@@ -911,10 +911,27 @@ function verifyOfficialInstaller(
   };
 }
 
-/** The uv this PC has, or "" (the toolchain catalog installs it in step 3; setup-training.cjs knows where to look). */
-function findUvForPython() {
+/**
+ * The FRIDAY data root uv is looked up with: FRIDAY_ROOT, else the recorded FRIDAY folder, else the checkout. The toolkit
+ * records the newer uv it put first in <data root>/runtime/managed-path.json, which a lookup in the checkout never reads.
+ */
+function uvLookupRoot(env = process.env, deps = {}) {
+  if (env.FRIDAY_ROOT) return env.FRIDAY_ROOT;
   try {
-    return require("./setup-training.cjs").findUv({ root }) || "";
+    const picked = (deps.workspaceRootOrDev || require("./friday-root.cjs").workspaceRootOrDev)({
+      record: false,
+    });
+    if (picked && picked.root) return picked.root;
+  } catch {
+    /* no recorded folder: the checkout */
+  }
+  return root;
+}
+
+/** The uv this PC has, or "" (the toolchain catalog installs it in step 3; setup-training.cjs knows where to look). */
+function findUvForPython(deps = {}) {
+  try {
+    return (deps.findUv || require("./setup-training.cjs").findUv)({ root: uvLookupRoot() }) || "";
   } catch {
     return "";
   }
@@ -1749,6 +1766,8 @@ module.exports = {
   pyvenvVersion,
   sourceOfPython,
   uvPythonDir,
+  uvLookupRoot,
+  findUvForPython,
   verifyOfficialInstaller,
   spdxSha256,
   uvPython,

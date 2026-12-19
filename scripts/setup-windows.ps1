@@ -1245,6 +1245,11 @@ function Receive-FromSource([string]$Url, [string]$FileName, [string]$Target, $E
         return 'curl.exe'
       }
       if ($curlNote) { $Errors.Add("curl.exe: $curlNote") | Out-Null }
+      # The stall rule stopped it (exit 124 stays): the reason says so, and names the .part only when one is kept.
+      if ($script:InstallerStalled) {
+        $kept = if ((Test-Path -LiteralPath $part) -and ((Get-Item -LiteralPath $part).Length -gt 0)) { ' (the .part is kept for the next run)' } else { '' }
+        throw "no new byte for 90 s, stopped$kept"
+      }
       throw "curl.exe exit $LASTEXITCODE"
     } catch {
       $Errors.Add("curl.exe: $($_.Exception.Message)") | Out-Null
@@ -1256,9 +1261,11 @@ function Receive-FromSource([string]$Url, [string]$FileName, [string]$Target, $E
     # runs in its own powershell.exe with the progress UI off, under the live row (a spinner, the time, the size and the speed
     # of the file as it grows), so the window never looks stuck and the bytes arrive at the speed of the line.
     # -TimeoutSec is the wait for an answer and for the next bytes, so a stalled connection ends and the next source runs.
+    # ServicePointManager is per process: the child powershell.exe adds TLS 1.2 (and 1.3 where its .NET has it) itself, as the
+    # top of this script does, or an older Windows 10 offers only TLS 1.0 and nodejs.org, python.org and GitHub refuse it.
     $env:FRIDAY_DL_URL = $Url
     $env:FRIDAY_DL_OUT = $Target
-    $command = "`$ProgressPreference='SilentlyContinue'; `$ErrorActionPreference='Stop'; try { Invoke-WebRequest -Uri `$env:FRIDAY_DL_URL -OutFile `$env:FRIDAY_DL_OUT -UseBasicParsing -MaximumRedirection 10 -TimeoutSec 120 } catch { [Console]::Error.WriteLine(`$_.Exception.Message); exit 1 }"
+    $command = "try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072 -bor 12288 } catch { try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072 } catch { } }; `$ProgressPreference='SilentlyContinue'; `$ErrorActionPreference='Stop'; try { Invoke-WebRequest -Uri `$env:FRIDAY_DL_URL -OutFile `$env:FRIDAY_DL_OUT -UseBasicParsing -MaximumRedirection 10 -TimeoutSec 120 } catch { [Console]::Error.WriteLine(`$_.Exception.Message); exit 1 }"
     $webErr = Join-Path ([IO.Path]::GetTempPath()) ('friday-web-{0}.err' -f [guid]::NewGuid().ToString('N'))
     $webProcess = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ('"' + $command + '"')) -NoNewWindow -PassThru -RedirectStandardError $webErr -ErrorAction Stop
     Wait-InstallerProcess $webProcess "downloading $FileName" '' $Target -StallSeconds 90
@@ -1267,6 +1274,8 @@ function Receive-FromSource([string]$Url, [string]$FileName, [string]$Target, $E
     try { $webNote = ((Get-Content -LiteralPath $webErr -ErrorAction SilentlyContinue) -join ' ').Trim() } catch { }
     Remove-Item -LiteralPath $webErr -Force -ErrorAction SilentlyContinue
     if ($webCode -eq 0 -and (Test-Path -LiteralPath $Target) -and ((Get-Item -LiteralPath $Target).Length -gt 0)) { return 'Invoke-WebRequest' }
+    # The stall rule stopped it (exit 124): the catch below deletes the partial file, so no kept part is named.
+    if ($script:InstallerStalled) { throw 'no new byte for 90 s, stopped' }
     if ($webNote) { throw $webNote }
     throw "downloaded file is empty or incomplete: $Url (exit $webCode)"
   } catch {
@@ -1431,6 +1440,8 @@ $script:InstallerHardMinutes = 15
 # byte (the 90 s rule of the parallel-range road), and only a trickle that never ends meets this generous ceiling.
 $script:DownloadCeilingMinutes = 120
 $script:InstallerTimedOut = $false
+# Set with InstallerTimedOut when the stall rule (-StallSeconds) stopped a download, so its reason says "no new byte", not "exit 124".
+$script:InstallerStalled = $false
 # True once Initialize-ConsoleOutput switched virtual terminal processing on (escape sequences such as ESC[K work).
 $script:ConsoleVt = $false
 function Stop-ProcessTree([int]$ProcessId) {
@@ -1451,6 +1462,7 @@ function Get-FolderGrowth([string]$Folder, [long]$Baseline) {
 function Wait-InstallerProcess($Process, [string]$Label, [string]$Detail = '', [string]$WatchFolder = '', [int]$StallSeconds = 0) {
   $null = $Process.Handle
   $script:InstallerTimedOut = $false
+  $script:InstallerStalled = $false
   $live = Test-LiveConsole
   # The frames follow the rule of scripts\console-probe.cjs: the braille spinner on a console that shows it (Windows Terminal,
   # code page 65001), the ASCII wheel anywhere else. Erasing uses ESC[K when the console has virtual terminal processing.
@@ -1496,6 +1508,7 @@ function Wait-InstallerProcess($Process, [string]$Label, [string]$Detail = '', [
       if ($stallRule -and ($seconds - $grewAt) -ge $StallSeconds) {
         $script:InstallerTimedOut = $true
         Stop-ProcessTree $Process.Id
+        $script:InstallerStalled = $true
         break
       }
       if ($seconds -ne $lastRead) {
@@ -1876,6 +1889,11 @@ function Install-WingetPackage([string]$PackageId, [string]$Version = '', [strin
   if ($Architecture -match '^(x64|x86|arm64)$') { $installArgs += @('--architecture', $Architecture) }
   Invoke-WingetQuiet $installArgs "winget install $PackageId"
   $code = $LASTEXITCODE
+  # Beside an installed ARM64 or 32-bit Python, winget may count the series as installed and add no x64 build: that answer
+  # is a method failure, so the next official method runs (Step 2 checks the x64 build itself, never py -3).
+  if ($script:PythonX64Wanted -and $PackageId -like 'Python.Python.*' -and ($code -eq -1978335189 -or $code -eq -1978335135)) {
+    throw "winget counts $PackageId as installed (another build); no x64 build was added (exit code $code)"
+  }
   $exitKind = Get-InstallerExitKind $code
   if (Test-UacDeclined '' $code) {
     Set-UacDeclined (Get-UacToolName $PackageId)
@@ -2076,6 +2094,89 @@ function Get-PythonSeries {
   if (-not $chosen) { $chosen = "$($Versions.pythonFallback)" }
   if ($chosen -notmatch '^3\.\d+$') { return @($prefer) }
   return @($prefer | Where-Object { [version]"$_.0" -le [version]"$chosen.0" })
+}
+
+# The version and platform (sysconfig.get_platform(): win-amd64, win-arm64, win32) of one Python, as @{ Version; Platform },
+# or $null when it does not answer. Only the x64 build (win-amd64, WINDOWS_PYTHON_PLATFORM of scripts\python-runtime.cjs)
+# is used on Windows: setup-python passes any other build over, so Step 2 judges Python the same way.
+function Get-PythonBuild([string]$Exe, [string[]]$Prefix = @()) {
+  try {
+    $text = (& $Exe @Prefix '-c' "import sys,sysconfig;print('.'.join(map(str,sys.version_info[:3])));print(sysconfig.get_platform())" 2>$null | Out-String)
+    if ($LASTEXITCODE -ne 0) { return $null }
+    $lines = @($text -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if ($lines.Count -lt 2 -or $lines[0] -notmatch '^\d+\.\d+\.\d+$') { return $null }
+    return @{ Version = "$($lines[0])"; Platform = "$($lines[1])".ToLowerInvariant() }
+  } catch { return $null }
+}
+
+# The name of a build in the words of skippedPythonLine (scripts\python-runtime.cjs): ARM64, 32-bit, ARM32.
+function Get-PythonBuildLabel([string]$Platform) {
+  switch ("$Platform".ToLowerInvariant()) {
+    'win32' { return '32-bit' }
+    'win-arm64' { return 'ARM64' }
+    'win-arm32' { return 'ARM32' }
+    '' { return 'unknown' }
+    default { return "$Platform" }
+  }
+}
+
+# The series Step 2 allows (Get-PythonSeries), set before the x64 search: an x64 Python of one of them is preferred.
+$script:PythonX64Series = @()
+# True while Step 2 installs the x64 build beside another one (Install-WingetPackage reads it).
+$script:PythonX64Wanted = $false
+
+# The path of the newest x64 (win-amd64) Python of a supported version that this PC has, or ''. It reads what py.exe
+# lists (--list-paths) and the official per-user and machine-wide folders, as setup-python's discoverPython does, and
+# asks each interpreter its own platform: a name or a folder never decides. Detection only; nothing is installed.
+function Find-PythonX64 {
+  $paths = New-Object System.Collections.Generic.List[string]
+  $listed = ''
+  try {
+    if (Get-Command py.exe -ErrorAction SilentlyContinue) { $listed = (& py.exe --list-paths 2>$null | Out-String) }
+  } catch { $listed = '' }
+  foreach ($line in ($listed -split "`r?`n")) {
+    # The newer launcher marks the default before the path (-V:3.13 *), an older one after it (-3.12-64  C:\...\python.exe *).
+    $hit = [regex]::Match($line, '([A-Za-z]:\\.+\\pythonw?\.exe)\s*\*?\s*$', 'IgnoreCase')
+    if ($hit.Success -and -not $paths.Contains($hit.Groups[1].Value)) { $paths.Add($hit.Groups[1].Value) }
+  }
+  $folders = @()
+  if ($env:LOCALAPPDATA) { $folders += (Join-Path $env:LOCALAPPDATA 'Programs\Python') }
+  if ($env:ProgramFiles) { $folders += $env:ProgramFiles }
+  foreach ($folder in $folders) {
+    try {
+      foreach ($dir in @(Get-ChildItem -LiteralPath $folder -Directory -Filter 'Python3*' -ErrorAction SilentlyContinue)) {
+        $exe = Join-Path $dir.FullName 'python.exe'
+        if ((Test-Path -LiteralPath $exe) -and -not $paths.Contains($exe)) { $paths.Add($exe) }
+      }
+    } catch { }
+  }
+  $best = $null
+  $bestAllowed = $false
+  foreach ($exe in $paths) {
+    if (-not (Test-Path -LiteralPath $exe)) { continue }
+    $build = Get-PythonBuild $exe
+    if (-not $build -or $build.Platform -ne 'win-amd64') { continue }
+    if (-not (Test-SupportedVersion $build.Version $Versions.pythonMinimum)) { continue }
+    $series = (@($build.Version.Split('.'))[0..1] -join '.')
+    $allowed = (@($script:PythonX64Series).Count -eq 0) -or (@($script:PythonX64Series) -contains $series)
+    # An allowed series wins over a newer one outside the list; among equals the newer version wins.
+    if (-not $best -or ($allowed -and -not $bestAllowed) -or ($allowed -eq $bestAllowed -and (Compare-ToolVersion $build.Version $best.Version) -gt 0)) {
+      $best = @{ Exe = $exe; Version = $build.Version }
+      $bestAllowed = $allowed
+    }
+  }
+  if ($best) { return "$($best.Exe)" }
+  return ''
+}
+
+# Answers like 'py.exe -3' for the x64 build only: the arguments (a leading -3 is dropped) go to the x64 Python that
+# Find-PythonX64 names. With none it prints nothing and sets exit code 1, so Ensure-Tool reads "not found" and installs it.
+# The arguments are flattened first: Get-ToolPath hands them over as one array (& $Command @('-3', ...)), not splatted.
+function Invoke-PythonX64 {
+  $rest = @($args | ForEach-Object { $_ } | Where-Object { "$_" -ne '-3' })
+  $exe = Find-PythonX64
+  if (-not $exe) { $global:LASTEXITCODE = 1; return }
+  & $exe @rest
 }
 
 function Install-PythonDirect {
@@ -4399,18 +4500,42 @@ try {
   $pythonTarget = if ($pythonSeries.Count -gt 0) { "$($pythonSeries[0])" } else { '' }
   $pythonIds = @()
   $pythonNow = Get-Version 'py.exe' @('-3', '--version')
+  # py -3 is the default build, which may be ARM64 or 32-bit. setup-python uses only x64 (win-amd64), so such a build is not
+  # counted as Python here: an x64 Python beside it is checked instead, or the x64 build is installed beside it (never removed).
+  $pythonCommand = 'py.exe'
+  $pythonBuild = if ($pythonNow) { Get-PythonBuild 'py.exe' @('-3') } else { $null }
+  if ($pythonBuild -and $pythonBuild.Platform -ne 'win-amd64') {
+    $script:PythonX64Series = @($pythonSeries)
+    $pythonCommand = 'Invoke-PythonX64'
+    $otherBuild = "$(Get-PythonBuildLabel $pythonBuild.Platform) Python $($pythonBuild.Version)"
+    $pythonNow = Get-Version $pythonCommand @('-3', '--version')
+    if ($pythonNow) {
+      Write-Step "$otherBuild is not used; the x64 Python $pythonNow is checked"
+    } else {
+      Write-Step "$otherBuild is not used; installing the x64 build"
+    }
+  }
   if ($pythonNow) {
     $series = $pythonNow.Split('.')
     # The same series is upgraded in place; an older series gets the newest allowed one installed beside it (py -3 then answers with it).
     if (-not $pythonTarget -or "$($series[0]).$($series[1])" -eq $pythonTarget) { $pythonIds = @("Python.Python.$($series[0]).$($series[1])") }
+    # Beside another build of the series, winget upgrade (no architecture) may upgrade that build, not the x64 one: the
+    # x64 update then comes from the install methods below (python.org amd64, winget --architecture x64).
+    if ($pythonCommand -ne 'py.exe') { $pythonIds = @() }
   }
   $pythonMethods = New-Object System.Collections.Generic.List[object]
   foreach ($series in $pythonSeries) {
     $wingetId = "Python.Python.$series"
     $pythonMethods.Add(@{ Label = "official winget package ($wingetId)"; Series = "$series"; Action = [scriptblock]::Create("Install-WingetPackage '$wingetId' '' 'x64'") })
   }
-  $pythonMethods.Add(@{ Label = 'official python.org installer download'; Action = { Install-PythonDirect } })
-  Ensure-Tool 'Python' 'py.exe' @('-3', '--version') $Versions.pythonMinimum $pythonMethods.ToArray() $pythonIds $true 'python' $pythonTarget
+  $pythonDirect = @{ Label = 'official python.org installer download'; Action = { Install-PythonDirect } }
+  # Beside another build the python.org x64 installer goes first: it installs side by side, where winget may answer
+  # "already installed" for the series.
+  if ($pythonCommand -ne 'py.exe') { $pythonMethods.Insert(0, $pythonDirect) } else { $pythonMethods.Add($pythonDirect) }
+  $script:PythonX64Wanted = ($pythonCommand -ne 'py.exe')
+  try {
+    Ensure-Tool 'Python' $pythonCommand @('-3', '--version') $Versions.pythonMinimum $pythonMethods.ToArray() $pythonIds $true 'python' $pythonTarget
+  } finally { $script:PythonX64Wanted = $false }
 
   # The build does not run Git (only the optional runtime source builds clone with it), so a Git that cannot be
   # installed is a notice, like PowerShell 7 below.

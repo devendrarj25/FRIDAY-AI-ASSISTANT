@@ -131,6 +131,19 @@ function proofOutcome(result, when) {
     : { proven: false, when: null };
 }
 
+/**
+ * The outcome of the proof STORED on this PC for a run that did not prove it itself (Doctor's voice check runs as its own
+ * process): `{ proven: true, when: "today" }` only for a model-level proof that passed within the last day (the same age
+ * bounds as proofStale), else `{ proven: false, when: null }`. A proof that only found a CUDA device, or failed, never
+ * counts. Pure; `rec` is what readRecord returns.
+ */
+function storedProofOutcome(rec, now = Date.now()) {
+  const age = now - Date.parse(rec?.proof?.at);
+  if (!Number.isFinite(age) || age > DAY_MS || age < -3600 * 1000)
+    return { proven: false, when: null };
+  return proofOutcome(rec.proof, "today");
+}
+
 /** Writes `proof` into the record (the record is created when the library check has not written one). */
 function storeProof(root, result, { size, compute, python, now = new Date() } = {}) {
   try {
@@ -297,6 +310,7 @@ module.exports = {
   runWanted,
   proofLine,
   proofOutcome,
+  storedProofOutcome,
   storeProof,
   runCpuBench,
   cpuBenchLine,

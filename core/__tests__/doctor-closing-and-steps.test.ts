@@ -148,3 +148,137 @@ describe("the repair ladder gives the runner update the same backstop as the Doc
     expect(entry.timeoutMs).toBeGreaterThanOrEqual(Number(limit![1]) * 60_000);
   });
 });
+
+describe("the runner step: an optional notice, and a final check that sees what the update changed", () => {
+  type Entry = Record<string, unknown> & { id: string };
+  const RUNNERS = "local runners against the newest release";
+  const shipped = doctor.STEPS.find((s: { name: string }) => s.name === RUNNERS);
+  const runnerStep = (run: () => Record<string, unknown>) => ({ ...shipped, run });
+  const store = () => {
+    let list: Entry[] = [];
+    return {
+      list: () => list,
+      readNotices: () => list,
+      recordNotice: (entry: Entry) => {
+        list = [...list.filter((n) => n.id !== entry.id), entry];
+      },
+      clearNotice: (id: string) => {
+        list = list.filter((n) => n.id !== id);
+      },
+    };
+  };
+  const stampSpy = () => {
+    const seen: string[] = [];
+    return {
+      seen,
+      stamps: {
+        fresh: () => null,
+        record: (name: string) => void seen.push(`record ${name}`),
+        clear: (name: string) => void seen.push(`clear ${name}`),
+      },
+    };
+  };
+
+  it("the shipped step is an optional notice that changes the PC", () => {
+    expect(shipped).toMatchObject({ tier: "notice", changesPc: true, noticeOptional: true });
+  });
+
+  it("a rolled-back update is recorded optional: the next run keeps the stamps of the earlier steps", async () => {
+    const notices = store();
+    const earlier = {
+      name: "speech, voice and chat models",
+      run: () => ({ status: 0 }),
+      stamp: "models",
+    };
+    const rolledBack = runnerStep(() => ({
+      status: 1,
+      error: "KEPT llamacpp: llamacpp b13468 failed its health check (x); b13040 restored",
+    }));
+    const go = async () => {
+      const spy = stampSpy();
+      const lines: string[] = [];
+      const result = await doctor.runDoctor(
+        [earlier, rolledBack],
+        (l: string) => lines.push(l),
+        {},
+        {
+          ...notices,
+          probe: async () => [],
+          stamps: spy.stamps,
+        },
+      );
+      return { result, lines, seen: spy.seen };
+    };
+    const first = await go();
+    const recorded = notices
+      .list()
+      .find((n) => n.id === "other:doctor-local-runners-against-the-newest-release");
+    expect(recorded).toMatchObject({
+      optional: true,
+      repair: "node scripts/runners-status.cjs --update",
+    });
+    expect(first.result.rows.at(-1)).toMatchObject({ name: RUNNERS, notice: true });
+    // The run is not failed, and the closing does not count it as an item that installs later.
+    expect(first.result.ok).toBe(true);
+    expect(first.lines.join("\n")).not.toMatch(/installs later|Install Manager/);
+    expect(
+      first.lines.some((l) => /^DOCTOR PASS - FRIDAY is ready to test, build and run\./.test(l)),
+    ).toBe(true);
+    // The next run: the open notice of the runner step does not drop the stamp of a clean earlier step.
+    const second = await go();
+    expect(second.seen).toContain("record models");
+    expect(second.seen).not.toContain("clear models");
+  });
+
+  it("the final check probes the PC again after an update: a runner it broke fails the run", async () => {
+    let probes = 0;
+    const broken = {
+      id: "ollama",
+      name: "Ollama",
+      phase: "engines",
+      ok: false,
+      required: true,
+      blocker: true,
+      found: "not answering",
+    };
+    const go = async (body: Record<string, unknown>) => {
+      probes = 0;
+      const lines: string[] = [];
+      const result = await doctor.runDoctor(
+        [runnerStep(() => body)],
+        (l: string) => lines.push(l),
+        {},
+        {
+          ...store(),
+          probe: async () => ((probes += 1) === 1 ? [{ ...broken, ok: true }] : [broken]),
+          stamps: stampSpy().stamps,
+          engine: { ...engine, runFixes: async () => ({ rows: [] }) },
+        },
+      );
+      return { result, lines };
+    };
+    const updated = await go({ status: 0 });
+    expect(probes).toBe(2);
+    expect(updated.result.ok).toBe(false);
+    expect(updated.lines.some((l) => /^DOCTOR FAIL/.test(l))).toBe(true);
+    // A report (no update) changed nothing: the rows of the run stand, no extra check of the PC.
+    const reported = await go({ status: 0, changedPc: false });
+    expect(probes).toBe(1);
+    expect(reported.result.ok).toBe(true);
+  });
+
+  it("runners(): a report says it changed nothing, an update does not", () => {
+    const run = (args: string[]) => ({ status: 0, args });
+    expect(doctor.runners({ once: true, run })).toMatchObject({ changedPc: false });
+    expect(
+      doctor.runners({
+        once: false,
+        run,
+        allowed: () => ({ ok: false, why: "on battery" }),
+        log: () => {},
+      }),
+    ).toMatchObject({ changedPc: false, args: ["--line"] });
+    const updated = doctor.runners({ once: false, run, allowed: () => ({ ok: true }) });
+    expect(updated).toEqual({ status: 0, args: ["--update"] });
+  });
+});

@@ -897,6 +897,31 @@ describe("detectCapabilities with fake probes", () => {
     expect(script).not.toMatch(/Vulkan\\Drivers[^;]*else \{ 0 \}/);
   });
 
+  it("the static script counts an adapter key only for a present device, and falls back to every key when that list is unread", () => {
+    const script = hw.CAPABILITY_SCRIPTS.STATIC_SCRIPT;
+    const start = script.indexOf("$va=$null");
+    const end = script.indexOf("$o.vulkanAdapterIcds=$va");
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const part = script.slice(start, end);
+    // The present devices of both classes, and the driver key each one uses, are read before the count.
+    expect(part).toContain(
+      "Get-PnpDevice -PresentOnly -Class Display,SoftwareComponent -ErrorAction SilentlyContinue",
+    );
+    expect(part).toContain("-KeyName DEVPKEY_Device_Driver -ErrorAction SilentlyContinue");
+    expect(part.indexOf("DEVPKEY_Device_Driver")).toBeLessThan(part.indexOf("$vn++"));
+    // A key counts only when a present device names it (class GUID plus subkey, case-insensitive),
+    // or when the present-device list is empty (unread), so the reading never gets worse than before.
+    expect(part).toContain(
+      "$pd.Count -eq 0 -or $pd.ContainsKey(($vg+'\\'+$vs.PSChildName).ToLowerInvariant())",
+    );
+    expect(part).toContain("$pd[$pk.ToLowerInvariant()]=1");
+    // The present-device read has its own try, so a failure there never drops the whole adapter count.
+    expect(part).toMatch(
+      /\$pd=@\{\}; try \{ .*DEVPKEY_Device_Driver.* \} catch \{\}; foreach\(\$vg in/,
+    );
+  });
+
   it("a 4 GB PC is critical: RAM pressure from the live free memory, small-RAM reason, no crash", async () => {
     const dynamic = JSON.stringify({
       mem: { totalKb: 4062000, freeKb: 700000, commitLimitKb: 5600000, commitFreeKb: 900000 },

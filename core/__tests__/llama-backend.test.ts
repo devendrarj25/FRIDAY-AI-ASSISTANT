@@ -447,6 +447,46 @@ describe("healthCheck: twenty seconds, and a loader failure is a failure", () =>
       ).ok,
     ).toBe(true);
   });
+
+  it("strict is the environment check's rule: exit 0 and a version line, one retry after a timeout", async () => {
+    const strict = (answers: Array<Record<string, unknown>>) => {
+      let n = 0;
+      return llama.healthCheck("bin", ["--version"], {
+        strict: true,
+        exec: async () => answers[Math.min((n += 1) - 1, answers.length - 1)],
+      });
+    };
+    // A driver that refuses CUDA prints the ggml banner and exits 1: lenient calls it started, strict does not.
+    const banner = { code: 1, output: "ggml_cuda_init: failed to initialize CUDA: error" };
+    expect((await llama.healthCheck("bin", ["--version"], { exec: async () => banner })).ok).toBe(
+      true,
+    );
+    const refused = await strict([banner]);
+    expect(refused.ok).toBe(false);
+    expect(refused.reason).toBe("exit status 1");
+    expect(await strict([{ code: 0, output: "version: 13468 (abc)" }])).toMatchObject({
+      ok: true,
+    });
+    expect(await strict([{ code: 0, output: "ready" }])).toEqual({
+      ok: false,
+      reason: "it printed no version line",
+    });
+    // The first cold start timed out; the second finds the libraries loaded.
+    expect(
+      await strict([
+        { code: -1, killed: true, output: "" },
+        { code: 0, output: "version: 13468" },
+      ]),
+    ).toMatchObject({ ok: true });
+    expect(
+      (
+        await strict([
+          { code: -1, killed: true, output: "" },
+          { code: -1, killed: true, output: "" },
+        ])
+      ).reason,
+    ).toBe("did not answer within 20 s");
+  });
 });
 
 /* ------------------------------------------------------------ installEngine */

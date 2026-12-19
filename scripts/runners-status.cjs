@@ -13,7 +13,10 @@
 //   node scripts/runners-status.cjs --update   -> update each installed runner that is behind (rollback on a failed
 //                                                 health check), states UPDATED / KEPT / FAILED; exit 0 when nothing
 //                                                 was rolled back, exit 1 (the cause first on stderr) when an update
-//                                                 was rolled back or failed: Doctor shows that as a NOTICE row
+//                                                 was rolled back or failed: Doctor shows that as a NOTICE row. A release
+//                                                 that was rolled back here is not tried again until a newer one appears
+//                                                 (FRIDAY_FORCE=1 tries it again), and a repair's FRIDAY_STEP_DEADLINE_MS
+//                                                 caps the update so the step is never killed in the middle of a swap
 "use strict";
 // Colour that means something (ok green, FAIL red, a note yellow) on a real console; plain text everywhere else.
 if (require.main === module) require("./live-console.cjs").installColorConsole();
@@ -291,6 +294,57 @@ const LLAMA_REPAIR = "node scripts/setup-python.cjs --phase engines";
 /** The longest a whole `--update` of one runner may take before its download is stopped and the old build is kept. */
 const UPDATE_DEADLINE_MS = 15 * 60_000;
 
+/** Held back before the caller's step deadline for the restore (and the repair) after an update that is stopped. */
+const RESTORE_RESERVE_MS = 3 * 60_000;
+
+/** With less than this left before the caller's step deadline no update starts, and no reinstall either. */
+const MIN_UPDATE_MS = 5 * 60_000;
+
+/** The epoch ms the calling step must be finished by (`FRIDAY_STEP_DEADLINE_MS`, set by Doctor's repair), or null. */
+function stepDeadline(env = process.env) {
+  const at = Number(env && env.FRIDAY_STEP_DEADLINE_MS);
+  return Number.isFinite(at) && at > 0 ? at : null;
+}
+
+/** The record of the releases whose update was rolled back on this PC (one per runner, the last attempt). */
+const FAILED_FILE = "runner-update-failed.json";
+const failedFile = (root) => path.join(root, "runtime", FAILED_FILE);
+
+/** `{ <id>: { id, tag, backend, at, reason } }`, or `{}` when there is no record (or no root). */
+function readFailed(root, fsApi = require("node:fs")) {
+  if (!root) return {};
+  try {
+    const data = JSON.parse(fsApi.readFileSync(failedFile(root), "utf8"));
+    return data && typeof data === "object" && !Array.isArray(data) ? data : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Records (`entry`) or clears (`entry` null) the rolled-back release of runner `id`, best effort. */
+function writeFailed(root, id, entry, fsApi = require("node:fs")) {
+  if (!root) return;
+  try {
+    const all = readFailed(root, fsApi);
+    if (entry) all[id] = entry;
+    else if (all[id]) delete all[id];
+    else return;
+    fsApi.mkdirSync(path.dirname(failedFile(root)), { recursive: true });
+    fsApi.writeFileSync(failedFile(root), JSON.stringify(all, null, 2));
+  } catch {
+    /* the record only saves a repeated download; the update itself is safe without it */
+  }
+}
+
+/** The b-tag of a llama.cpp folder name or marker tag (`b13040-cuda-13.5` -> `b13040`); any other tag as it is. */
+const bTag = (tag) => {
+  const hit = /^b\d+/i.exec(String(tag || ""));
+  return hit ? hit[0] : String(tag || "");
+};
+
+/** The Ollama notice: required (category 6), recorded when no Ollama answers after a failed update. */
+const OLLAMA_NOTICE = "runtime:ollama";
+
 /** "15 min" / "40 s" for a limit in milliseconds. */
 const spanText = (ms) =>
   ms >= 60_000 ? `${Math.round(ms / 60_000)} min` : `${Math.max(1, Math.round(ms / 1000))} s`;
@@ -324,6 +378,7 @@ function defaultSteps({
   install = null,
   check = null,
   demote = null,
+  pause = sleep,
   fs: fsApi = require("node:fs"),
 } = {}) {
   const pins = load("pin-resolver.cjs");
@@ -340,9 +395,11 @@ function defaultSteps({
   // anything in its folder is touched.
   const starts = async (bin) => {
     try {
+      // One rule with Doctor's environment check (doctor-probes llamaServerProblem): exit 0 and a version line, one retry
+      // after a timeout. A build that prints an error and exits non-zero does not "start".
       const checked = await (check
-        ? check(bin, ["--version"], { timeoutMs })
-        : llama.healthCheck(bin, ["--version"], { timeoutMs }));
+        ? check(bin, ["--version"], { timeoutMs, strict: true })
+        : llama.healthCheck(bin, ["--version"], { timeoutMs, strict: true }));
       return checked && checked.ok
         ? { ok: true }
         : { ok: false, reason: String(checked?.reason || "llama-server --version failed") };
@@ -380,7 +437,33 @@ function defaultSteps({
     });
     return put;
   };
+  /** The version the running Ollama answers on 127.0.0.1:11434, or "" when none answers within about 30 s. */
+  const ollamaAnswer = async () => {
+    for (let i = 0; i < 20; i += 1) {
+      try {
+        // Each look is bounded: a port that takes the connection and never answers cannot hold the repair.
+        const response = await (fetchImpl || fetch)("http://127.0.0.1:11434/api/version", {
+          signal: AbortSignal.timeout(5000),
+        });
+        const body = JSON.parse(await response.text());
+        if (body?.version) return String(body.version);
+      } catch {
+        /* not up yet */
+      }
+      if (i < 19) await pause(1500);
+    }
+    return "";
+  };
   return {
+    /** The backend of the installed build (llama.cpp only; null for another runner or none found). */
+    backend(id) {
+      if (id !== "llamacpp") return null;
+      try {
+        return detectNow().backend || null;
+      } catch {
+        return null;
+      }
+    },
     /** Whether the update can be tried at all: the llama.cpp build is chosen from the PC record, never guessed. */
     ready(id) {
       if (id !== "llamacpp" || platform !== "win32") return { ok: true };
@@ -422,14 +505,24 @@ function defaultSteps({
           throw new Error(
             `the ${was.backend} build did not install (it fell back to ${put.backend})`,
           );
-        // The installer reads the newest release by itself: if it still sees the build that is installed, the newer
-        // one the updater resolved was not installed, and "updated" would be a false answer.
+        // The installer reads the newest release by itself and, for a GPU build, walks back to the newest release that
+        // has that build for this PC. What counts is what is active now against what was active before:
+        //   newer     -> an update (the tag really installed is the one recorded, even when older than the newest);
+        //   the same  -> nothing changed: the newest release has no such build yet, the build in use stays (no rollback);
+        //   older     -> a step back, never accepted.
         const now = detectNow();
-        if (resolved?.tag && now.tag && compareTags(now.tag, resolved.tag) === -1)
+        const order = was.installed && now.tag ? compareTags(bTag(now.tag), bTag(was.tag)) : null;
+        if (order === 0)
+          return { unchanged: true, tag: bTag(now.tag), backend: was.backend || null };
+        if (order === -1)
+          throw new Error(`the installer left ${bTag(now.tag)}, older than ${bTag(was.tag)}`);
+        if (order === 1) return { tag: bTag(now.tag), version: String(now.version || "") };
+        // Nothing to compare with (no build was found before, or an uncomparable tag): the resolved release must be there.
+        if (resolved?.tag && now.tag && compareTags(bTag(now.tag), resolved.tag) === -1)
           throw new Error(
             `${resolved.tag} was not installed (the installer's own release read still gives ${now.tag})`,
           );
-        return;
+        return now.tag ? { tag: bTag(now.tag), version: String(now.version || "") } : undefined;
       }
       const dir = path.join(root, "runtime", "installers", "ollama", String(resolved.version));
       const got = await pins.download(resolved, {
@@ -468,7 +561,7 @@ function defaultSteps({
         } catch {
           /* not up yet */
         }
-        await sleep(1500);
+        await pause(1500);
       }
       return { ok: false, reason: "Ollama /api/version did not answer on 127.0.0.1:11434" };
     },
@@ -533,9 +626,17 @@ function defaultSteps({
     },
     /**
      * After a FAILED update: the llama.cpp build in use must start. When none does, setup's installer puts the build of
-     * this PC back (the backend that was installed). `{ ok, tag, how: "in use" | "reinstalled" }` or `{ ok:false, reason }`.
+     * this PC back (the backend that was installed), unless `reinstall: false` (no time is left in the caller's step).
+     * Ollama must answer on its port: it is reinstalled from setup's engine phase, never from here.
+     * `{ ok, tag, how: "in use" | "reinstalled" }` or `{ ok:false, reason }`.
      */
-    async repair(id, _resolved, { signal } = {}) {
+    async repair(id, _resolved, { signal, reinstall: mayReinstall = true } = {}) {
+      if (id === "ollama") {
+        const answered = await ollamaAnswer();
+        return answered
+          ? { ok: true, tag: `v${plain(answered)}`, how: "in use" }
+          : { ok: false, reason: "Ollama /api/version did not answer on 127.0.0.1:11434" };
+      }
       if (id !== "llamacpp")
         return { ok: false, reason: `${id} is repaired from its own installer` };
       const active = detectNow();
@@ -543,6 +644,11 @@ function defaultSteps({
         const checked = await starts(active.path);
         if (checked.ok) return { ok: true, tag: active.tag, how: "in use" };
       }
+      if (!mayReinstall)
+        return {
+          ok: false,
+          reason: "no time left in this repair for a reinstall",
+        };
       if (platform !== "win32") return { ok: false, reason: "a reinstall needs Windows" };
       const backend = before.get(id)?.backend || active.backend || null;
       let put;
@@ -592,24 +698,68 @@ function noteLlama(root, broken) {
   }
 }
 
+/** The Ollama notice (required, category 6) after a failed update that left no Ollama answering; cleared otherwise. */
+function noteOllama(root, broken) {
+  try {
+    const notices = require("./setup-notices.cjs");
+    if (!broken) {
+      notices.clearNotice(OLLAMA_NOTICE, { root });
+      return;
+    }
+    notices.recordNotice(
+      {
+        id: OLLAMA_NOTICE,
+        kind: "runtime",
+        label: "Local engine: Ollama",
+        reason: broken,
+        repair: LLAMA_REPAIR,
+        state: "failed",
+        required: true,
+        stage: 6,
+      },
+      { root, print: false },
+    );
+  } catch {
+    /* the exit code still says it */
+  }
+}
+
+/** The notice of runner `id` (llama.cpp or Ollama): cleared with "", recorded as required with a cause. */
+function noteRunner(id, root, broken) {
+  if (id === "llamacpp") noteLlama(root, broken);
+  else if (id === "ollama") noteOllama(root, broken);
+}
+
 /**
  * Update every installed runner that is behind: resolve it, then `pinResolver.withRollback` (apply, health check, restore
- * on failure). States: UPDATED, KEPT (current, not installed, unreadable, or rolled back; the reason says which) and
- * FAILED (the restore failed). A rolled-back or FAILED row carries `attention: true` (the update did not happen, Doctor
- * shows a NOTICE). After a FAILED llama.cpp row the build in use is checked and, when none starts, reinstalled; when that
- * fails too the row carries `broken` and the required `llamacpp-runtime` notice is recorded. Each update has
- * `deadlineMs` (UPDATE_DEADLINE_MS): then its downloads are stopped, the install fails and the old build is kept. Never
- * throws. `options` as for `report`, plus `apply`, `health`, `restore`, `repair`, `deadlineMs`.
+ * on failure). States: UPDATED, KEPT (current, not installed, unreadable, rolled back, no newer build for this PC yet, a
+ * release that was already rolled back here, or no time left; the reason says which) and FAILED (the restore failed). A
+ * rolled-back or FAILED row carries `attention: true` (the update did not happen, Doctor shows a NOTICE), and its release
+ * is recorded in <root>/runtime/runner-update-failed.json: the next run keeps the runner (KEPT, no attention) until a
+ * newer release appears or FRIDAY_FORCE=1 / FRIDAY_DOCTOR_FULL=1 asks for it again. After a FAILED row the runner in use
+ * is checked: a llama.cpp build that does not start is reinstalled, and when that fails too (or no Ollama answers) the row
+ * carries `broken` and the required `llamacpp-runtime` (or `runtime:ollama`) notice is recorded. Each update has
+ * `deadlineMs` (UPDATE_DEADLINE_MS), capped by the caller's FRIDAY_STEP_DEADLINE_MS less RESTORE_RESERVE_MS: then its
+ * downloads are stopped, the install fails and the old build is kept; with less than MIN_UPDATE_MS left no update (and no
+ * reinstall) starts. Never throws. `options` as for `report`, plus `apply`, `health`, `restore`, `repair`, `backend`,
+ * `deadlineMs`, `env` and `now`.
  */
 async function runUpdate(config, options = {}) {
   const pins = load("pin-resolver.cjs");
   const root = options.root !== undefined ? options.root : defaultRoot();
+  const env = options.env || process.env;
+  const clock = typeof options.now === "function" ? options.now : Date.now;
   const steps =
     options.apply || options.health || options.restore
       ? options
       : defaultSteps({ root, fetchImpl: options.fetchImpl });
   const deadlineMs =
     Number(options.deadlineMs) > 0 ? Number(options.deadlineMs) : UPDATE_DEADLINE_MS;
+  const stepEnd = stepDeadline(env);
+  const timeLeft = () => (stepEnd ? stepEnd - clock() : Number.POSITIVE_INFINITY);
+  const retryFailed =
+    String(env.FRIDAY_FORCE || "").trim() === "1" ||
+    String(env.FRIDAY_DOCTOR_FULL || "").trim() === "1";
   const rows = await report(config, { ...options, root });
   const results = [];
   for (const row of rows) {
@@ -648,6 +798,28 @@ async function runUpdate(config, options = {}) {
       done("KEPT", `${row.installed} stays: ${gate.reason}`);
       continue;
     }
+    const backend = typeof steps.backend === "function" ? steps.backend(row.id) || null : null;
+    // A release that was already rolled back on this PC is not downloaded again on every run: it waits for a newer one.
+    const tried = readFailed(root)[row.id];
+    if (
+      !retryFailed &&
+      tried &&
+      plain(tried.tag) === plain(row.latest) &&
+      (!tried.backend || !backend || tried.backend === backend)
+    ) {
+      done(
+        "KEPT",
+        `${row.installed} stays: ${row.latest} did not update here on ${String(tried.at || "").slice(0, 10) || "an earlier run"} (${tried.reason || "rolled back"}); it waits for a newer release (FRIDAY_FORCE=1 tries it again)`,
+      );
+      continue;
+    }
+    // The caller's step deadline (a Doctor repair): no update starts that the step could kill in the middle of a swap.
+    if (timeLeft() < MIN_UPDATE_MS) {
+      done("KEPT", `${row.installed} stays: no time left in this repair for an update`);
+      continue;
+    }
+    // At least MIN_UPDATE_MS is left here, so the limit is always above zero.
+    const limitMs = Math.min(deadlineMs, timeLeft() - RESTORE_RESERVE_MS);
     const resolve = options.resolve || load("engine-install.cjs").resolveRunner;
     const resolved = await resolve(row.id, {
       root,
@@ -658,9 +830,10 @@ async function runUpdate(config, options = {}) {
     // so the installer can never swap a build in after the restore.
     const limit = new AbortController();
     const timer = setTimeout(
-      () => limit.abort(new Error(`stopped after ${spanText(deadlineMs)}`)),
-      deadlineMs,
+      () => limit.abort(new Error(`stopped after ${spanText(limitMs)}`)),
+      limitMs,
     );
+    let applied = null;
     let out;
     try {
       out = await pins.withRollback(row.id, {
@@ -669,12 +842,10 @@ async function runUpdate(config, options = {}) {
         previous: row.installed,
         apply: async () => {
           try {
-            await steps.apply(row.id, resolved, { signal: limit.signal });
+            applied = (await steps.apply(row.id, resolved, { signal: limit.signal })) || null;
           } catch (error) {
             if (limit.signal.aborted)
-              throw new Error(
-                `stopped after ${spanText(deadlineMs)}, the time limit of the update`,
-              );
+              throw new Error(`stopped after ${spanText(limitMs)}, the time limit of the update`);
             throw error;
           }
         },
@@ -684,29 +855,64 @@ async function runUpdate(config, options = {}) {
     } finally {
       clearTimeout(timer);
     }
+    // An update stopped only because the caller's step had less time than the update's own limit says nothing about the
+    // release: it is not recorded, so the next run with its full time tries it again.
+    const cutByStep = limitMs < deadlineMs && limit.signal.aborted;
+    const remember = (reason) =>
+      !cutByStep &&
+      writeFailed(root, row.id, {
+        id: row.id,
+        tag: String(resolved.tag || resolved.version || row.latest || ""),
+        backend,
+        at: new Date(clock()).toISOString(),
+        reason: String(reason || "rolled back").slice(0, 200),
+      });
+    if (out.state === "UPDATED" && applied && applied.unchanged) {
+      // The installer found no newer build of this backend than the one in use (the newest release has none for this PC
+      // yet): nothing was swapped, the build in use passed its check, and nothing is rolled back or asked of the owner.
+      noteRunner(row.id, root, "");
+      done(
+        "KEPT",
+        `the newest release ${row.latest} has no ${applied.backend || backend || "matching"} build for this PC yet; ${applied.tag || row.installed} stays`,
+      );
+      continue;
+    }
     if (out.state === "UPDATED") {
+      // The tag that is really installed (a GPU build can come from an older release than the newest) is the one stamped.
+      const got = applied && applied.tag ? String(applied.tag) : "";
+      const same = !got || plain(got) === plain(resolved.tag || resolved.version);
       try {
         pins.recordInstall(
           row.id,
-          {
-            version: plain(resolved.version),
-            sha256: resolved.sha256 || "",
-            url: resolved.url || "",
-            digestSource: resolved.digestSource || "",
-          },
+          same
+            ? {
+                version: plain(resolved.version),
+                sha256: resolved.sha256 || "",
+                url: resolved.url || "",
+                digestSource: resolved.digestSource || "",
+              }
+            : { version: plain(applied.version || got), sha256: "", url: "", digestSource: "" },
           { root },
         );
       } catch {
         /* the stamp is a convenience; the install itself is done */
       }
-      // The new build passed its check: an older "llama.cpp does not start" notice no longer holds.
-      if (row.id === "llamacpp") noteLlama(root, "");
-      done("UPDATED", null);
+      writeFailed(root, row.id, null);
+      // The new build passed its check: an older "does not start" notice no longer holds.
+      noteRunner(row.id, root, "");
+      done(
+        "UPDATED",
+        same
+          ? null
+          : `${row.installed} -> ${got} (the newest release ${row.latest} has no build for this PC yet)`,
+        same ? {} : { installedTag: got },
+      );
       continue;
     }
     if (out.state === "KEPT") {
       // The restore found the old build again and it started (the default restore checks it before it returns).
-      if (row.id === "llamacpp") noteLlama(root, "");
+      noteRunner(row.id, root, "");
+      remember(out.reason || out.notice);
       done("KEPT", out.notice || out.reason || null, { attention: true });
       continue;
     }
@@ -714,18 +920,27 @@ async function runUpdate(config, options = {}) {
       done(out.state, out.notice || out.reason || null, { attention: true });
       continue;
     }
+    remember(out.notice || out.reason);
     let reason = out.notice || out.reason || "the update failed";
     let broken = "";
     if (typeof steps.repair === "function") {
-      // The repair has its own time limit: a reinstall download never runs unbounded after a failed update.
+      // The repair has its own time limit: a reinstall download never runs unbounded after a failed update, and with no
+      // time left in the caller's step only the build in use is checked (no reinstall starts).
+      const fixLeft = timeLeft();
+      const reinstall = fixLeft >= MIN_UPDATE_MS;
+      // Without a reinstall only a quick check runs, under the update's own limit.
+      const fixMs = reinstall ? Math.min(deadlineMs, fixLeft - 60_000) : deadlineMs;
       const fixLimit = new AbortController();
       const fixTimer = setTimeout(
-        () => fixLimit.abort(new Error(`stopped after ${spanText(deadlineMs)}`)),
-        deadlineMs,
+        () => fixLimit.abort(new Error(`stopped after ${spanText(fixMs)}`)),
+        fixMs,
       );
       let fixed;
       try {
-        fixed = await steps.repair(row.id, resolved, { signal: fixLimit.signal });
+        fixed = await steps.repair(row.id, resolved, {
+          signal: fixLimit.signal,
+          ...(reinstall ? {} : { reinstall: false }),
+        });
       } catch (error) {
         fixed = { ok: false, reason: String(error?.message || error) };
       } finally {
@@ -734,15 +949,19 @@ async function runUpdate(config, options = {}) {
       if (fixed && !fixed.ok && fixLimit.signal.aborted)
         fixed = {
           ok: false,
-          reason: `the reinstall was stopped after ${spanText(deadlineMs)}, the time limit of the update`,
+          reason: `the reinstall was stopped after ${spanText(fixMs)}, the time limit of the update`,
         };
       if (fixed?.ok) {
         reason = `${reason}; ${fixed.tag || "the build"} ${fixed.how === "reinstalled" ? "was reinstalled and" : "is in use and"} starts`;
-        if (row.id === "llamacpp") noteLlama(root, "");
+        noteRunner(row.id, root, "");
       } else if (row.id === "llamacpp") {
         broken = `no llama.cpp build starts after the update (${fixed?.reason || "no reason given"})`;
         reason = `${reason}; ${broken}. Next: ${LLAMA_REPAIR}`;
         noteLlama(root, broken);
+      } else if (row.id === "ollama") {
+        broken = `no Ollama answers after the update (${fixed?.reason || "no reason given"})`;
+        reason = `${reason}; ${broken}. Next: ${LLAMA_REPAIR}`;
+        noteOllama(root, broken);
       }
     }
     done("FAILED", reason, { attention: true, ...(broken ? { broken: true } : {}) });
@@ -804,6 +1023,11 @@ async function main(argv, deps = {}) {
 }
 
 module.exports = {
+  FAILED_FILE,
+  MIN_UPDATE_MS,
+  RESTORE_RESERVE_MS,
+  readFailed,
+  stepDeadline,
   tagNumbers,
   compareTags,
   classify,

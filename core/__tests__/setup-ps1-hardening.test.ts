@@ -22,6 +22,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { hasCommand } from "./helpers/environment";
+import { writeCommandStub } from "./helpers/platform-command";
 
 const root = path.resolve(__dirname, "..", "..");
 const ps1 = readFileSync(path.join(root, "scripts", "setup-windows.ps1")).toString("latin1");
@@ -953,4 +954,175 @@ describe("a slow download is judged by its growth, an elevated installer by a na
     }
     expect(fn("Write-ElevationNote")).toContain("$script:ElevationAnnounced = $true");
   });
+});
+
+describe("audit round 2: the download child, the stall reason and the Python build", () => {
+  it("the Invoke-WebRequest child powershell.exe adds TLS 1.2 (and 1.3) itself before it downloads", () => {
+    const receive = fn("Receive-FromSource");
+    const command = receive.match(/^\s+\$command = "(.*)"\r?$/m)?.[1] ?? "";
+    expect(command).toContain("Invoke-WebRequest -Uri `$env:FRIDAY_DL_URL");
+    const tls = command.indexOf("[Net.ServicePointManager]::SecurityProtocol");
+    expect(tls).toBeGreaterThan(-1);
+    expect(tls).toBeLessThan(command.indexOf("Invoke-WebRequest"));
+    expect(command.slice(0, command.indexOf("Invoke-WebRequest"))).toContain(
+      "-bor 3072 -bor 12288",
+    );
+    // Without TLS 1.3 in this .NET the child still adds TLS 1.2 (the fallback inside the catch).
+    expect(command).toMatch(
+      /catch \{ try \{ \[Net\.ServicePointManager\]::SecurityProtocol = \[Net\.ServicePointManager\]::SecurityProtocol -bor 3072 \} catch \{ \} \}/,
+    );
+    // The string carries no unescaped $ (the parent would expand it), and the child is still started with -NoProfile.
+    expect(command.replace(/`\$/g, "")).not.toContain("$");
+    expect(receive).toContain(
+      "-ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ('\"' + $command + '\"'))",
+    );
+  });
+
+  it("a download stopped by the stall rule says 'no new byte for 90 s', not 'exit 124' or 'empty or incomplete'", () => {
+    const wait = fn("Wait-InstallerProcess");
+    // Reset with InstallerTimedOut at the start, set only by the stall branch (never by the hard ceiling).
+    expect(wait).toMatch(
+      /\$script:InstallerTimedOut = \$false\r?\n\s+\$script:InstallerStalled = \$false/,
+    );
+    expect(wait.match(/\$script:InstallerStalled = \$true/g)).toHaveLength(1);
+    expect(wait).toMatch(
+      /-ge \$StallSeconds\) \{\r?\n\s+\$script:InstallerTimedOut = \$true\r?\n\s+Stop-ProcessTree \$Process\.Id\r?\n\s+\$script:InstallerStalled = \$true\r?\n\s+break/,
+    );
+    expect(wait).toMatch(
+      /-ge \$hardSeconds\) \{\r?\n\s+\$script:InstallerTimedOut = \$true\r?\n\s+Stop-ProcessTree \$Process\.Id\r?\n\s+break/,
+    );
+    expect(ps1).toMatch(/^\$script:InstallerStalled = \$false\r?$/m);
+    const receive = fn("Receive-FromSource");
+    // The exit code stays 124 for both roads, so no caller changes.
+    expect(receive).toContain(
+      "$global:LASTEXITCODE = if ($script:InstallerTimedOut) { 124 } else { [int]$curlProcess.ExitCode }",
+    );
+    expect(receive).toContain(
+      "$webCode = if ($script:InstallerTimedOut) { 124 } else { [int]$webProcess.ExitCode }",
+    );
+    // curl: the reason replaces the bare exit code, and names a kept .part only when it holds bytes.
+    const curlStall = receive.indexOf('throw "no new byte for 90 s, stopped$kept"');
+    expect(curlStall).toBeGreaterThan(-1);
+    expect(curlStall).toBeLessThan(receive.indexOf('throw "curl.exe exit $LASTEXITCODE"'));
+    expect(receive).toContain(
+      "$kept = if ((Test-Path -LiteralPath $part) -and ((Get-Item -LiteralPath $part).Length -gt 0)) { ' (the .part is kept for the next run)' } else { '' }",
+    );
+    // Invoke-WebRequest: the reason replaces "empty or incomplete"; its catch deletes the file, so no kept part is named.
+    const webStall = receive.indexOf(
+      "if ($script:InstallerStalled) { throw 'no new byte for 90 s, stopped' }",
+    );
+    expect(webStall).toBeGreaterThan(-1);
+    expect(webStall).toBeLessThan(receive.indexOf('throw "downloaded file is empty or incomplete'));
+    expect(webStall).toBeGreaterThan(receive.indexOf("Wait-InstallerProcess $webProcess"));
+  });
+
+  it("Step 2 reads the platform of py -3 and counts only an x64 (win-amd64) Python, as setup-python does", () => {
+    const step2 = stage(2);
+    const build = step2.indexOf(
+      "$pythonBuild = if ($pythonNow) { Get-PythonBuild 'py.exe' @('-3') } else { $null }",
+    );
+    expect(build).toBeGreaterThan(-1);
+    expect(build).toBeLessThan(step2.indexOf("Ensure-Tool 'Python'"));
+    expect(step2).toContain("if ($pythonBuild -and $pythonBuild.Platform -ne 'win-amd64') {");
+    expect(step2).toContain("$pythonCommand = 'Invoke-PythonX64'");
+    expect(step2).toContain('Write-Step "$otherBuild is not used; installing the x64 build"');
+    expect(step2).toContain("Ensure-Tool 'Python' $pythonCommand @('-3', '--version')");
+    // The ids winget upgrades come from the x64 version, read after the platform check.
+    expect(
+      step2.indexOf("$pythonNow = Get-Version $pythonCommand @('-3', '--version')"),
+    ).toBeLessThan(step2.indexOf('$pythonIds = @("Python.Python.'));
+    // Beside another build, winget upgrade (which names no architecture) is not asked: it could upgrade that build.
+    expect(step2).toMatch(
+      /\$pythonIds = @\("Python\.Python\.[^\r\n]*\r?\n(?:\s+#[^\r\n]*\r?\n)*\s+if \(\$pythonCommand -ne 'py\.exe'\) \{ \$pythonIds = @\(\) \}/,
+    );
+    // Beside another build the side-by-side python.org installer runs first, and the flag is cleared whatever happens.
+    // An x64 Python as the default keeps the old order (winget first, python.org last).
+    expect(step2).toContain(
+      "if ($pythonCommand -ne 'py.exe') { $pythonMethods.Insert(0, $pythonDirect) } else { $pythonMethods.Add($pythonDirect) }",
+    );
+    expect(step2.indexOf("$pythonMethods.Insert(0, $pythonDirect)")).toBeGreaterThan(
+      step2.indexOf("foreach ($series in $pythonSeries) {"),
+    );
+    expect(step2).toMatch(
+      /\$script:PythonX64Wanted = \(\$pythonCommand -ne 'py\.exe'\)\r?\n\s+try \{\r?\n\s+Ensure-Tool 'Python'[^\r\n]*\r?\n\s+\} finally \{ \$script:PythonX64Wanted = \$false \}/,
+    );
+    // Nothing removes the other build.
+    expect(step2).not.toMatch(/winget[^\r\n]*uninstall[^\r\n]*Python/i);
+
+    expect(fn("Get-PythonBuild")).toContain(
+      "print('.'.join(map(str,sys.version_info[:3])));print(sysconfig.get_platform())",
+    );
+    const find = fn("Find-PythonX64");
+    expect(find).toContain("& py.exe --list-paths");
+    expect(find).toContain("Get-PythonBuild $exe");
+    expect(find).toContain("$build.Platform -ne 'win-amd64'");
+    expect(find).toContain("Test-SupportedVersion $build.Version $Versions.pythonMinimum");
+    const invoke = fn("Invoke-PythonX64");
+    expect(invoke).toContain("Find-PythonX64");
+    expect(invoke).toContain("$global:LASTEXITCODE = 1");
+    // Get-ToolPath hands its arguments over as one array (& $Command @('-3', ...)): they are flattened before -3 is dropped,
+    // or python.exe would be started with -3 and the path of the x64 build would read empty.
+    expect(fn("Get-ToolPath")).toContain(
+      "& $Command @('-3', '-c', 'import sys; print(sys.executable)')",
+    );
+    expect(invoke).toContain(
+      "$rest = @($args | ForEach-Object { $_ } | Where-Object { \"$_\" -ne '-3' })",
+    );
+    // Both launcher layouts of --list-paths give the path: the newer marks the default before it, an older one after it.
+    const listed = find.match(/\[regex\]::Match\(\$line, '([^']+)', 'IgnoreCase'\)/)?.[1] ?? "";
+    expect(listed).not.toBe("");
+    const pathOf = (line: string) => new RegExp(listed, "i").exec(line)?.[1] ?? "";
+    expect(
+      pathOf(
+        " -V:3.13 *        C:\\Users\\o\\AppData\\Local\\Programs\\Python\\Python313-arm64\\python.exe",
+      ),
+    ).toBe("C:\\Users\\o\\AppData\\Local\\Programs\\Python\\Python313-arm64\\python.exe");
+    expect(pathOf(" -3.12-64        C:\\Program Files\\Python312\\python.exe *")).toBe(
+      "C:\\Program Files\\Python312\\python.exe",
+    );
+    expect(pathOf(" -3.11-32        C:\\Python311-32\\python.exe")).toBe(
+      "C:\\Python311-32\\python.exe",
+    );
+    // winget's "already installed" beside another build is a method failure, never an install result.
+    const winget = fn("Install-WingetPackage");
+    expect(winget).toMatch(
+      /if \(\$script:PythonX64Wanted -and \$PackageId -like 'Python\.Python\.\*' -and \(\$code -eq -1978335189 -or \$code -eq -1978335135\)\) \{\r?\n\s+throw /,
+    );
+    expect(winget.indexOf("$script:PythonX64Wanted")).toBeLessThan(winget.indexOf("Write-DoneRow"));
+  });
+
+  const live = pwsh !== null && process.platform !== "win32";
+  it.runIf(live)(
+    "Get-PythonBuild reads version and platform, and Get-PythonBuildLabel names the build",
+    () => {
+      const dir = mkdtempSync(path.join(tmpdir(), "friday-pybuild-"));
+      try {
+        // The shared stub (a .cmd launcher on Windows, a shell script elsewhere) runs a node script that answers as
+        // an ARM64 Python would.
+        const answer = path.join(dir, "python-answer.cjs");
+        writeFileSync(answer, "process.stdout.write('3.14.2\\nwin-arm64\\n');\n");
+        const stub = writeCommandStub(dir, "python-stub", answer).file;
+        const file = path.join(dir, "run.ps1");
+        const body = ["Get-PythonBuild", "Get-PythonBuildLabel"]
+          .map((n) => fn(n).replace(/\r/g, ""))
+          .join("\n");
+        writeFileSync(
+          file,
+          `$ErrorActionPreference = 'Stop'\n${body}\n$b = Get-PythonBuild '${stub}'\n'V=' + $b.Version\n'P=' + $b.Platform\n'L=' + (Get-PythonBuildLabel $b.Platform)\n'W=' + (Get-PythonBuildLabel 'win32')\n'N=' + ($null -eq (Get-PythonBuild '${path.join(dir, "missing")}'))\n`,
+        );
+        const out = spawnSync(pwsh!, ["-NoProfile", "-File", file], {
+          encoding: "utf8",
+          timeout: 60_000,
+        });
+        const text = `${out.stdout}${out.stderr}`;
+        expect(text).toContain("V=3.14.2\n");
+        expect(text).toContain("P=win-arm64\n");
+        expect(text).toContain("L=ARM64\n");
+        expect(text).toContain("W=32-bit\n");
+        expect(text).toContain("N=True\n");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 });

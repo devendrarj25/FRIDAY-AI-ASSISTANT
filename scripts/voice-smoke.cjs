@@ -520,9 +520,19 @@ if (require.main === module) {
       process.exitCode = 1;
     } else {
       const root = require("./friday-root.cjs").workspaceRootOrDev().root;
+      // Doctor runs this check as its own process: the GPU speech proof stored on this PC (a model that really ran on the
+      // card within the last day) says whether GPU use was proven, so the summary never contradicts the proof row.
+      let gpuProof = null;
+      try {
+        const proofs = require("./gpu-speech-proof.cjs");
+        gpuProof = proofs.storedProofOutcome(proofs.readRecord(root));
+      } catch {
+        gpuProof = null;
+      }
       const result = voiceSmoke({
         python,
         fridayRoot: root,
+        gpuProof,
         run: captureLive,
         log: (line) => console.log(`[FRIDAY] ${line}`),
       });
