@@ -430,3 +430,39 @@ describe("the closing the build prints when it refuses without a listing above",
     ).toBe(true);
   });
 });
+
+describe("build 3/13 names the packs and the Python wheels it staged, with their size added up", () => {
+  it("the stage-toolchain phase text counts the wheelhouse beside the packs and asks the build-phase pass", async () => {
+    const stage = require("../../scripts/stage-toolchain.cjs");
+    const original = stage.beforePack;
+    const asked: unknown[] = [];
+    const saved = process.env["FRIDAY_SKIP_TOOLCHAIN_STAGE"];
+    delete process.env["FRIDAY_SKIP_TOOLCHAIN_STAGE"];
+    stage.beforePack = async (options: unknown) => {
+      asked.push(options);
+      return {
+        staged: new Array(5).fill({ bytes: 1 }),
+        sum: 212_600_000,
+        wheelhouse: { wheels: 74, bytes: 212_600_000 },
+      };
+    };
+    try {
+      const detail = await pipeline.runPhase("stage-toolchain", {}, temp("stage-phase"));
+      expect(detail).toBe("staged 5 packs and 74 Python wheels (425.2 MB)");
+      expect(asked).toHaveLength(1);
+      expect(asked[0]).toMatchObject({ buildPhase: true });
+      stage.beforePack = async () => ({
+        staged: new Array(5).fill({}),
+        sum: 212_600_000,
+        wheelhouse: null,
+      });
+      expect(await pipeline.runPhase("stage-toolchain", {}, temp("stage-phase"))).toBe(
+        "staged 5 packs (212.6 MB)",
+      );
+    } finally {
+      stage.beforePack = original;
+      if (saved === undefined) delete process.env["FRIDAY_SKIP_TOOLCHAIN_STAGE"];
+      else process.env["FRIDAY_SKIP_TOOLCHAIN_STAGE"] = saved;
+    }
+  });
+});

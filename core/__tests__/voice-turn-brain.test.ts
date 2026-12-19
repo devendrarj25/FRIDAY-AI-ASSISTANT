@@ -16,6 +16,7 @@ import { join, resolve } from "node:path";
 import type { DraftModelRow } from "../../src/lib/friday/self/brain-draft";
 import {
   CLARIFY_WINDOW_MS,
+  MIX_REPLY_SHARE,
   TURN_CONFIDENCE_FLOOR,
   cleanTurnHints,
   clarificationLine,
@@ -274,6 +275,58 @@ describe("heard-turn tags choose the reply language and script", () => {
     expect(replyLanguageLine(cleanTurnHints({ lang: "" }), false)).toBe("");
     expect(replyLanguageLine(null, false)).toBe("");
   });
+
+  it("a Roman Hinglish line is answered in Roman Hinglish, not in English", () => {
+    const hints = cleanTurnHints({ lang: "hi-en", mix: 0, romanised: true });
+    const line = replyLanguageLine(hints, false);
+    expect(line).toContain("Roman letters");
+    expect(line).toContain("Roman Hinglish");
+    expect(line).not.toContain("main language");
+    expect(line).not.toContain("Write Hindi words in Devanagari");
+    expect(line).toContain("code in English");
+  });
+
+  it("a pinned reply language still wins over a Roman Hinglish line", () => {
+    const hints = cleanTurnHints({ lang: "hi-en", mix: 0, romanised: true });
+    expect(replyLanguageLine(hints, true)).toBe("");
+  });
+
+  it("a real Devanagari and Latin mix keeps the mixed-script line even when flagged romanised", () => {
+    for (const romanised of [true, false]) {
+      const line = replyLanguageLine(
+        cleanTurnHints({ lang: "hi-en", mix: MIX_REPLY_SHARE, romanised }),
+        false,
+      );
+      expect(line).toContain("Write Hindi words in Devanagari");
+      expect(line).not.toContain("Roman Hinglish");
+    }
+  });
+
+  it("any Devanagari in the line keeps the script-mix lines, even when flagged romanised", () => {
+    const line = replyLanguageLine(
+      cleanTurnHints({ lang: "hi-en", mix: 0.11, romanised: true }),
+      false,
+    );
+    expect(line).toContain("main language");
+    expect(line).not.toContain("Roman Hinglish");
+  });
+
+  it("the romanised flag only speaks for a Hindi-English line", () => {
+    expect(replyLanguageLine(cleanTurnHints({ lang: "en", mix: 0, romanised: true }), false)).toBe(
+      "Reply language for this turn: English, written in Latin script.",
+    );
+    expect(
+      replyLanguageLine(cleanTurnHints({ lang: "hi", mix: 0, romanised: true }), false),
+    ).toContain("Devanagari");
+    expect(replyLanguageLine(cleanTurnHints({ lang: "", romanised: true }), false)).toBe("");
+  });
+
+  it("a voice turn flagged romanised reaches the model with the Roman Hinglish line", () => {
+    brain.send("aaj mausam kaisa hai batao", {
+      turn: { lang: "hi-en", mix: 0, confidence: 0.9, romanised: true },
+    });
+    expect(String(startRunCalls[0]!.options.extra ?? "")).toContain("Roman Hinglish");
+  });
 });
 
 describe("low confidence asks one short question instead of acting", () => {
@@ -367,14 +420,15 @@ describe("low confidence asks one short question instead of acting", () => {
   });
 });
 
-describe("the tags are five known fields and nothing else", () => {
-  it("copies only lang, mix, confidence, eager and clipped, with safe types", () => {
+describe("the tags are six known fields and nothing else", () => {
+  it("copies only lang, mix, confidence, eager, clipped and romanised, with safe types", () => {
     const cleaned = cleanTurnHints({
       lang: "hi-en",
       mix: 7,
       confidence: "high",
       eager: "yes",
       clipped: true,
+      romanised: "yes",
       speaker: { verified: true },
       env: { noisy: true },
       approved: true,
@@ -385,9 +439,14 @@ describe("the tags are five known fields and nothing else", () => {
       confidence: null,
       eager: false,
       clipped: true,
+      romanised: false,
     });
     expect(Object.keys(cleaned ?? {}).sort()).toEqual(
-      ["clipped", "confidence", "eager", "lang", "mix"].sort(),
+      ["clipped", "confidence", "eager", "lang", "mix", "romanised"].sort(),
+    );
+    expect(cleanTurnHints({ lang: "hi-en", romanised: true })?.romanised).toBe(true);
+    expect(Object.keys(cleanTurnHints({}) ?? {}).sort()).toEqual(
+      ["clipped", "confidence", "eager", "lang", "mix", "romanised"].sort(),
     );
     expect(cleanTurnHints(null)).toBeNull();
     expect(cleanTurnHints("hi")).toBeNull();

@@ -2211,7 +2211,14 @@ describe("the board total is the same on every run", () => {
   it("passes those bytes to the board when a piece is already on disk", () => {
     const src = readFileSync(path.join(root, "scripts/prefetch-models.cjs"), "utf8");
     expect(src).toMatch(
-      /present: true,\s+note: `\$\{how\}, not downloaded again`,\s+bytes: \(row\.kind === "plan-pin" && planPinBytesOnDisk\(row\)\) \|\| bytesOnDisk\(row\.ready\)/,
+      /present: true,\s+note: `\$\{how\}, not downloaded again`,\s+bytes: rowBytesOnDisk\(row\)/,
+    );
+    // The one measure: a plan pin's pinned files, a pinned folder's pinned files (no markers), else the file or folder.
+    expect(src).toMatch(
+      /if \(row\?\.kind === "plan-pin"\) return planPinBytesOnDisk\(row\) \|\| bytesOnDisk\(row\.ready\);/,
+    );
+    expect(src).toMatch(
+      /if \(row\?\.kind === "voice-model"\) return voiceModelBytesOnDisk\(row\) \|\| bytesOnDisk\(row\.ready\);/,
     );
   });
 });
@@ -2306,7 +2313,6 @@ describe("the Core disk gate and the one plan total", () => {
 describe("the run tally counts the bytes that arrived", () => {
   const stamp = require_(path.join(root, "scripts/verified-stamp.cjs"));
   const plan = require_(path.join(root, "electron/setup-plan.cjs"));
-  const GIB = 1024 ** 3;
   const dirs: string[] = [];
   const temp = () => {
     const dir = mkdtempSync(path.join(tmpdir(), "friday-tally-"));
@@ -2377,9 +2383,10 @@ describe("the run tally counts the bytes that arrived", () => {
     const dir = temp();
     const HELD = "qwen3.5:0.8b"; // already in Ollama: kept, counts nothing
     const p = planOf([HELD]);
+    // `sizeGb` is decimal GB, the unit the plan's chat stage is counted in
     const size: Record<string, number> = {
-      [p.chat.fastModel.tag]: Math.round(p.chat.fastModel.sizeGb * GIB),
-      [p.chat.bestModel.tag]: Math.round(p.chat.bestModel.sizeGb * GIB),
+      [p.chat.fastModel.tag]: Math.round(p.chat.fastModel.sizeGb * 1e9),
+      [p.chat.bestModel.tag]: Math.round(p.chat.bestModel.sizeGb * 1e9),
     };
     const stage = (name: string) =>
       (p.download.byStage as { stage: string; bytes: number }[]).find((s) => s.stage === name)

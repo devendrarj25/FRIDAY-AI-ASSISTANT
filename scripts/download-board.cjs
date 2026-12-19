@@ -34,8 +34,11 @@
  *
  *   FRIDAYPROG<TAB>id<TAB>bytesDone<TAB>bytesTotal<TAB>speedBps<TAB>phase<TAB>source<TAB>percent
  *   FRIDAYDONE<TAB>id<TAB>{json of the finish() fields: ok, note, bytes, seconds, speed, sha, items, present, kept, ...}
+ *   FRIDAYPLAN<TAB>[json of the planned rows: { id, approxBytes, present, onDisk, skipped }, ...]
  *
- * `encodeProgress` / `encodeDone` make a line (no newline), `decodeProgress(line)` reads it back (null for anything else, a
+ * A plan record opens one phase: the host draws ONE board with every planned row (waiting until it starts), exactly as the
+ * child's own board would, so rows that finish at once (KEPT) and text lines in between never split a phase into boards.
+ * `encodeProgress` / `encodeDone` / `encodePlan` make a line (no newline), `decodeProgress(line)` reads it back (null for anything else, a
  * malformed line included, so a damaged record is never drawn), `progressMode({ stream, env })` says which of `tty`
  * (draw in place yourself), `protocol` (write these lines) and `log` (a line per 25%) a child uses, and
  * `createProgressEmitter({ stream, env, now })` writes the lines at most once a second for each id. One id in flight is one
@@ -346,6 +349,10 @@ function idColumn(longest, width) {
   return Math.max(16, Math.min(want, room - rest - 1));
 }
 
+/** A row with no line on the board: skipped, or left out by the plan and not started (it finishes as skipped). */
+const leftOut = (row) =>
+  row.state === "skipped" || (row.skipped === true && row.state === "queued");
+
 /**
  * One row. `row` is { id, state, percent, bytesDone, bytesTotal, speed, eta, connections, note, seconds, sha, present,
  * items }. A skipped or failed row puts its reason on lines of its own, wrapped to `width` and never cut (joined by "\n").
@@ -594,9 +601,10 @@ class DownloadBoard {
   /**
    * Announce the plan: [{ id, approxBytes, present?, onDisk?, skipped? }] in the order they will run. A `skipped` row
    * (the plan left it out) is kept so it can finish as skipped and the counter reaches the end, but it is not named as
-   * a download and its size is never expected.
+   * a download and its size is never expected. `announce: false` adds the rows without the `download plan` line of a log
+   * (the host board of a FRIDAYPLAN record: the child has already said its plan in its own words).
    */
-  start(planned) {
+  start(planned, { announce = true } = {}) {
     this.started = this.now();
     for (const item of planned) {
       this.order.push(item.id);
@@ -621,7 +629,7 @@ class DownloadBoard {
     if (this.tty) {
       this.begin();
       this.draw(true);
-    } else {
+    } else if (announce) {
       // Only what really needs a fetch is named: a row already on disk (`present`) is checked, not downloaded.
       const fetching = this.order.filter((id) => {
         const row = this.rows.get(id);
@@ -681,6 +689,14 @@ class DownloadBoard {
     this.begin();
   }
 
+  /**
+   * Every row that is still waiting and never started (its child ended, or the phase moved on, before a record of it came)
+   * is settled as skipped: it draws no line and is not counted, so a closing board never keeps a `waiting` row.
+   */
+  settleWaiting() {
+    for (const row of this.rows.values()) if (row.state === "queued") row.state = "skipped";
+  }
+
   /** True when the board holds files and every one is finished, failed or skipped. */
   allSettled() {
     if (!this.rows.size) return false;
@@ -689,9 +705,24 @@ class DownloadBoard {
     return true;
   }
 
-  /** Whether the `ALL` line is drawn (see the `overall` option). */
+  /**
+   * The rows the board draws. A skipped row has no line, and neither has a row the plan left out while it waits to be
+   * finished as skipped: neither is counted, so `ALL n/m ready` never counts a row that is not on screen.
+   */
+  shownCount() {
+    let shown = 0;
+    for (const row of this.rows.values()) if (!leftOut(row)) shown += 1;
+    return shown;
+  }
+
+  /**
+   * Whether the `ALL` line is drawn (see the `overall` option). A board whose every row was skipped draws no `ALL` line
+   * (never `0/0 ready`); `auto` draws it only over more than one drawn row.
+   */
   showOverall() {
-    return this.overall === "auto" ? this.rows.size > 1 : Boolean(this.overall);
+    const shown = this.shownCount();
+    if (this.rows.size > 0 && shown === 0) return false;
+    return this.overall === "auto" ? shown > 1 : Boolean(this.overall);
   }
 
   total() {
@@ -701,10 +732,12 @@ class DownloadBoard {
     let speed = 0;
     let done = 0;
     let failed = 0;
+    let skipped = 0;
     for (const row of this.rows.values()) {
-      // A skipped file is counted as settled but its size is neither expected nor done.
-      if (row.state === "skipped") {
-        done += 1;
+      // A skipped file draws no row: it is settled, but it is neither counted nor ready, and its size is neither expected
+      // nor done, so `ALL n/m ready` counts exactly the rows on screen.
+      if (leftOut(row)) {
+        skipped += 1;
         continue;
       }
       // A failed file is not ready and its size is no longer expected: it neither fills the bar nor counts as ready.
@@ -736,12 +769,12 @@ class DownloadBoard {
       this.peak = share;
       this.peakTotal = bytesTotal;
     } else this.peak = Math.max(this.peak || 0, share);
-    const percent =
-      done + failed < this.rows.size || failed > 0 ? Math.min(this.peak, 0.99) : this.peak;
+    const count = this.rows.size - skipped;
+    const percent = done + failed < count || failed > 0 ? Math.min(this.peak, 0.99) : this.peak;
     return {
       done,
       failed,
-      count: this.rows.size,
+      count,
       bytesDone,
       bytesTotal,
       speed,
@@ -942,10 +975,10 @@ class DownloadBoard {
    * The lines to draw. Every line is cut to the terminal width, because a line that wraps takes two rows and
    * the cursor then moves up one row too few, leaving a stale copy of the first row behind on every redraw.
    * When the board is taller than the terminal can hold, only the running and failed rows and the overall line
-   * are drawn, so the cursor can always reach the top.
+   * are drawn, so the cursor can always reach the top. `all` keeps every row (the last frame, see stop).
    */
-  frame() {
-    const rows = this.order.map((id) => this.rows.get(id)).filter((row) => row.state !== "skipped");
+  frame({ all = false } = {}) {
+    const rows = this.order.map((id) => this.rows.get(id)).filter((row) => !leftOut(row));
     for (const row of rows) row.tick = Math.floor(this.now() / this.intervalMs);
     const high = Number(this.stream && this.stream.rows) || 0;
     const room = high > 6 ? high - 3 : Infinity;
@@ -961,7 +994,7 @@ class DownloadBoard {
       ];
     };
     let shown = rows.map(linesOf);
-    if (shown.reduce((sum, lines) => sum + lines.length, 0) + 1 > room) {
+    if (!all && shown.reduce((sum, lines) => sum + lines.length, 0) + 1 > room) {
       shown = rows
         .filter((row) => row.state === "running" || row.state === "failed")
         .slice(0, room - 2)
@@ -1012,11 +1045,27 @@ class DownloadBoard {
     this.drawnWidths = lines.map(plainWidth);
   }
 
+  /**
+   * The last frame: every row, DONE and KEPT included, even when the board is taller than the console. The live redraws
+   * keep only the running and failed rows there (so the cursor can reach the top); the record of what was fetched and
+   * kept must not vanish with them. It is written once, after what was drawn is erased, and the console scrolls.
+   */
+  drawLast() {
+    if (!this.tty || this.stopped) return;
+    const lines = this.frame({ all: true });
+    let out = this.drawn > 0 ? `\x1b[${this.rowsUp()}A\x1b[J` : "";
+    if (lines.length) out += lines.map((line) => `${line}\x1b[K`).join("\n") + "\n";
+    if (out) this.stream.write(synchronized(out, this.env));
+    this.lastFrame = lines.join("\n");
+    this.drawn = lines.length;
+    this.drawnWidths = lines.map(plainWidth);
+  }
+
   /** Leave the final state on screen and stop redrawing. */
   stop() {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
-    if (this.tty) this.draw(true);
+    if (this.tty) this.drawLast();
     else this.logOverall();
     this.stopped = true;
     // The spinner of the step may come back at once: the flag that held it away goes with the board.
@@ -1048,6 +1097,9 @@ function reportDownloadDone(
 
 const PROGRESS_TAG = "FRIDAYPROG";
 const DONE_TAG = "FRIDAYDONE";
+const PLAN_TAG = "FRIDAYPLAN";
+/** The most rows one plan record carries (a phase is a handful; a damaged or hostile record is not drawn). */
+const PLAN_MAX_ROWS = 200;
 /** A field of a record: no tab, no line break, a bounded length. */
 const field = (value, max = 120) =>
   String(value ?? "")
@@ -1099,8 +1151,57 @@ function encodeDone(id, fields = {}) {
 }
 
 /**
+ * The plan of one phase as a line (no newline): `[{ id, approxBytes, present, onDisk, skipped }]` in the order the rows run.
+ * Only those fields travel, each made safe; a row without an id is left out. An empty plan (`[]`) closes the phase: the
+ * child's board stopped, so the host settles and closes its board even when a planned row never got a record. Pure.
+ */
+function encodePlan(planned = []) {
+  const rows = [];
+  const seen = new Set();
+  for (const item of Array.isArray(planned) ? planned : []) {
+    const id = field(item?.id, 80);
+    // A row without an id, or a second row of the same id, is left out: the reader drops a whole plan that repeats one.
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const row = { id, approxBytes: wholeNumber(item.approxBytes) };
+    for (const flag of ["present", "onDisk", "skipped"]) if (item[flag] === true) row[flag] = true;
+    rows.push(row);
+    if (rows.length >= PLAN_MAX_ROWS) break;
+  }
+  return `${PLAN_TAG}\t${JSON.stringify(rows).replace(/[\r\n]+/g, " ")}`;
+}
+
+/** The rows of a plan record, each checked: null when the record is damaged. Pure. */
+function planRows(json) {
+  let rows;
+  try {
+    rows = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(rows) || rows.length > PLAN_MAX_ROWS) return null;
+  const out = [];
+  const seen = new Set();
+  for (const item of rows) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+    const id = typeof item.id === "string" ? field(item.id, 80) : "";
+    if (!id || seen.has(id)) return null;
+    seen.add(id);
+    out.push({
+      id,
+      approxBytes: wholeNumber(item.approxBytes),
+      present: item.present === true,
+      onDisk: item.onDisk === true,
+      skipped: item.skipped === true,
+    });
+  }
+  return out;
+}
+
+/**
  * A record read back: `{ type: "progress", id, event }` (the event in the board's own shape, ready for `update`) or
- * `{ type: "done", id, fields }` (ready for `finish`); null for any other text and for a damaged record. Pure.
+ * `{ type: "done", id, fields }` (ready for `finish`) or `{ type: "plan", rows }` (ready for `start`); null for any other
+ * text and for a damaged record. Pure.
  */
 function decodeProgress(line) {
   const text = String(line ?? "").replace(/\r?\n$/, "");
@@ -1145,14 +1246,23 @@ function decodeProgress(line) {
       return null;
     }
   }
+  if (text.startsWith(`${PLAN_TAG}\t`)) {
+    const parts = text.split("\t");
+    if (parts.length !== 2) return null;
+    const rows = planRows(parts[1]);
+    return rows ? { type: "plan", rows } : null;
+  }
   return null;
 }
+
+/** True for a line that starts like a record (a tag and its tab), whole or damaged: it is never shown as text. */
+const RECORD_HEAD = /^FRIDAY(?:PROG|DONE|PLAN)\t/;
 
 /** True while the text could still become a record: a partial chunk of a line must not be shown as output. */
 const mayBeRecord = (text) => {
   const head = String(text ?? "");
   if (!head) return false;
-  return [PROGRESS_TAG, DONE_TAG].some((tag) =>
+  return [PROGRESS_TAG, DONE_TAG, PLAN_TAG].some((tag) =>
     head.length < tag.length ? tag.startsWith(head) : head.startsWith(tag),
   );
 };
@@ -1171,8 +1281,8 @@ function progressMode({ stream = process.stdout, env = process.env } = {}) {
 }
 
 /**
- * The writer of a protocol child: `progress(id, event)` at most once a second for each id (the first, a change of phase and
- * the last always go), `done(id, fields)` the closing record. `event` is the board's shape (`bytesDone`, `bytesTotal`,
+ * The writer of a protocol child: `plan(rows)` opens a phase (its board), `progress(id, event)` at most once a second for
+ * each id (the first, a change of phase and the last always go), `done(id, fields)` the closing record. `event` is the board's shape (`bytesDone`, `bytesTotal`,
  * `speedMbps`, `phase`, `source`, `progress`) or the downloader's (`done`, `total`, `speedBps`). Never throws.
  */
 function createProgressEmitter({ stream = process.stdout, now = Date.now, everyMs = 1000 } = {}) {
@@ -1185,6 +1295,9 @@ function createProgressEmitter({ stream = process.stdout, now = Date.now, everyM
     }
   };
   return {
+    plan(planned = []) {
+      send(encodePlan(planned));
+    },
     progress(id, event = {}) {
       const at = now();
       const before = last.get(id);
@@ -1214,10 +1327,13 @@ function createProgressEmitter({ stream = process.stdout, now = Date.now, everyM
 module.exports = {
   PROGRESS_TAG,
   DONE_TAG,
+  PLAN_TAG,
+  RECORD_HEAD,
   RowMeter,
   LogThrottle,
   encodeProgress,
   encodeDone,
+  encodePlan,
   decodeProgress,
   mayBeRecord,
   progressMode,

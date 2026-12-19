@@ -33,7 +33,7 @@ def probe() -> dict:
         pytesseract_ok = True
     except Exception:
         pytesseract_ok = False
-    tesseract = shutil.which("tesseract")
+    tesseract = _tesseract_binary()
     return {
         "ok": True,
         "pymupdf": engines["pymupdf"],
@@ -49,6 +49,24 @@ def _usable(text: str) -> bool:
     cleaned = " ".join((text or "").split())
     letters = sum(1 for ch in cleaned if ch.isalpha())
     return letters >= MIN_CHARS
+
+
+def _tesseract_binary() -> str | None:
+    """The Tesseract engine: this process's PATH first, then the screen reader's search.
+
+    The screen reader also looks in the PATH folders FRIDAY manages and where the UB-Mannheim installer puts
+    the engine (Program Files, which that installer does not add to PATH), so a scanned PDF finds the same
+    engine the screen reader does.
+    """
+    found = shutil.which("tesseract")
+    if found:
+        return found
+    try:
+        from control import _tesseract_binary as screen_binary
+
+        return screen_binary()
+    except Exception:
+        return None
 
 
 def _ocr_language(binary: str | None) -> str:
@@ -75,18 +93,25 @@ def _ocr_page(page) -> tuple[str, str | None]:
         from PIL import Image
     except Exception as exc:
         try:
-            tp = page.get_textpage_ocr(language=_ocr_language(shutil.which("tesseract")), dpi=200, full=True)
+            tp = page.get_textpage_ocr(language=_ocr_language(_tesseract_binary()), dpi=200, full=True)
             text = page.get_text("text", textpage=tp) or ""
             return text, None if text.strip() else "OCR textpage was empty"
         except Exception as exc2:
             return "", f"pytesseract/Pillow missing ({exc}); textpage OCR failed ({exc2})"
-    binary = shutil.which("tesseract")
-    configured = getattr(getattr(pytesseract, "pytesseract", None), "tesseract_cmd", None)
-    if not binary and not configured:
-        return "", "the Tesseract OCR engine was not found on PATH"
+    binary = _tesseract_binary()
+    holder = getattr(pytesseract, "pytesseract", None)
+    configured = getattr(holder, "tesseract_cmd", None)
+    default_cmd = configured in (None, "", "tesseract")
+    if binary and default_cmd and holder is not None:
+        # pytesseract's default command is the bare name, which fails when the engine is not on PATH.
+        holder.tesseract_cmd = binary
+    elif not binary and default_cmd:
+        return "", "the Tesseract OCR engine was not found on PATH or in its install folder"
+    # The language is read from the engine that really runs: the owner's own command when he set one.
+    engine = binary if default_cmd else str(configured)
     try:
         image = Image.open(BytesIO(png))
-        return pytesseract.image_to_string(image, lang=_ocr_language(binary or str(configured))) or "", None
+        return pytesseract.image_to_string(image, lang=_ocr_language(engine)) or "", None
     except Exception as exc:
         return "", str(exc)
 

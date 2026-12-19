@@ -1174,7 +1174,9 @@ const CATALOGUE = Object.freeze([
     order: 16,
     title: "Local runners (Ollama, llama.cpp)",
     phase: "runners",
-    timeoutMs: 10 * MIN,
+    // Above the updater's own limits (per runner: 15 min update, 10 min installer, 10 min restore, 15 min repair), the same
+    // backstop as the Doctor step: a kill in the middle of a restore would leave the runner half swapped.
+    timeoutMs: 120 * MIN,
     needsNetwork: true,
     matches: (row) => phaseOf(row) === "runners",
     command: (ctx) => node(ctx, "runners-status.cjs", "--update"),

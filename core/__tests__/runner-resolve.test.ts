@@ -454,14 +454,66 @@ describe("runners-status: rows, --json and --update with rollback", () => {
     expect(rows.every((r) => r.state === "KEPT")).toBe(true);
   });
 
-  it("--update exits 0 whatever happened", async () => {
+  it("--update exits 0 when the update is healthy, and when nothing needed one", async () => {
     const lines: string[] = [];
+    const errors: string[] = [];
+    const code = await status.main(["--update"], {
+      config,
+      ...updateDeps([], true),
+      env: {},
+      out: (s: string) => lines.push(s),
+      err: (s: string) => errors.push(s),
+    });
+    expect(code).toBe(0);
+    expect(lines.join("\n")).toContain("UPDATED");
+    expect(errors).toEqual([]);
+    const current = await status.main(["--update"], {
+      config,
+      ...updateDeps([], true),
+      installed: { ollama: "v0.41.0" },
+      fetchImpl: net({ ...routes, [upd("0.41.0")]: { status: 204 } }),
+      env: {},
+      out: () => {},
+      err: (s: string) => errors.push(s),
+    });
+    expect(current).toBe(0);
+    expect(errors).toEqual([]);
+  });
+
+  it("--update exits 1 with the cause first on stderr when it rolled back: Doctor shows a NOTICE, never 'nothing to repair'", async () => {
+    const lines: string[] = [];
+    const errors: string[] = [];
+    const reasonFile = join(freshRoot(), "reason.txt");
     const code = await status.main(["--update"], {
       config,
       ...updateDeps([], false),
+      env: { FRIDAY_STEP_REASON_FILE: reasonFile },
       out: (s: string) => lines.push(s),
+      err: (s: string) => errors.push(s),
     });
-    expect(code).toBe(0);
+    expect(code).toBe(1);
     expect(lines.join("\n")).toContain("KEPT");
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(
+      /^KEPT ollama: ollama v0\.41\.0 failed its health check \(ollama \/api\/version did not answer\); v0\.40\.17 restored$/,
+    );
+    // The step's reason file Doctor reads holds the same line, so the row says what failed, not only "exit 1".
+    expect(readFileSync(reasonFile, "utf8")).toBe(errors[0]);
+  });
+
+  it("--update exits 1 on FAILED (the old version could not be restored)", async () => {
+    const errors: string[] = [];
+    const code = await status.main(["--update"], {
+      config,
+      ...updateDeps([], false),
+      restore: async () => {
+        throw new Error("the earlier installer exited with 2");
+      },
+      env: {},
+      out: () => {},
+      err: (s: string) => errors.push(s),
+    });
+    expect(code).toBe(1);
+    expect(errors[0]).toMatch(/^FAILED ollama: .*the old version could not be restored/);
   });
 });

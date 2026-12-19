@@ -460,3 +460,40 @@ describe("a step with no total", () => {
     moving.stop();
   });
 });
+
+describe("a step whose command exits while a helper still holds its pipes", () => {
+  it("ends with the command's own exit code after a short grace, never spinning on or turning into 124", async () => {
+    const stream = fakeStream();
+    // The command starts a helper that inherits its stdout and stderr and lives on for 4 s, then exits 0 at once.
+    const script =
+      "require('child_process').spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 4000)'], { stdio: 'inherit', detached: true }).unref(); process.exit(0)";
+    const began = Date.now();
+    const result = await ui.runLive({
+      label: "leaves a helper",
+      cmd: process.execPath,
+      args: ["-e", script],
+      stream,
+      env: { ...process.env },
+      idleMs: 60_000,
+      exitGraceMs: 150,
+    });
+    expect(result).toMatchObject({ status: 0, tripped: null });
+    // Released by the grace, well before the helper lets go of the pipes.
+    expect(Date.now() - began).toBeLessThan(3_000);
+    expect(ui.LIVE_CHILDREN.size).toBe(0);
+  });
+
+  it("keeps the failing exit code of a command that exits with one", async () => {
+    const script =
+      "require('child_process').spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 4000)'], { stdio: 'inherit', detached: true }).unref(); process.exit(3)";
+    const result = await ui.runLive({
+      label: "fails with a helper",
+      cmd: process.execPath,
+      args: ["-e", script],
+      stream: fakeStream(),
+      env: { ...process.env },
+      exitGraceMs: 150,
+    });
+    expect(result.status).toBe(3);
+  });
+});

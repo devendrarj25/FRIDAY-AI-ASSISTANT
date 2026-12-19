@@ -109,12 +109,24 @@ def test_money_and_percent_in_roman_hinglish(with_data):
     assert "%" not in got.text
 
 
-def test_without_the_data_files_text_passes_through_and_says_so(no_data):
+def test_without_the_data_files_the_checked_table_still_spells_and_says_so(no_data):
     got = front.prepare("mujhe kal meeting ke liye laptop kharidna hai")
-    assert got.text == "mujhe kal meeting ke liye laptop kharidna hai"
-    assert got.frontend == "missing-data" and got.converted == 0
-    # the number rules need no data file
-    assert front.prepare("aaj 3 baje").text == "aaj तीन baje"
+    # the hand-checked table needs no data file: the words it knows come out in Devanagari
+    for word in ("मुझे", "कल", "के", "लिए", "है"):
+        assert word in got.text
+    for word in ("mujhe", "kal", " ke ", "liye", " hai"):
+        assert word not in f" {got.text} "
+    # English stays as written, and a Roman word the table does not know waits for Lekhani instead of a guess
+    assert "meeting" in got.text and "laptop" in got.text and "kharidna" in got.text
+    assert got.text == "मुझे कल meeting के लिए laptop kharidna है"
+    assert got.frontend == "missing-data" and got.converted == 5
+    # the number rules need no data file either
+    assert front.prepare("aaj 3 baje").text == "आज तीन बजे"
+
+
+def test_without_the_data_files_an_unknown_roman_word_is_never_guessed(no_data):
+    got = front.prepare("kharidna")
+    assert got.text == "kharidna" and got.converted == 0 and got.frontend == "missing-data"
 
 
 def test_status_reports_the_data_state(monkeypatch, tmp_path):

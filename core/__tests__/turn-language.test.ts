@@ -4,7 +4,8 @@ import {
   ROMAN_HINGLISH_SHARE,
   SHORT_TURN_WORDS,
 } from "../../src/lib/friday/voice-engine/hinglish-lexicon";
-import { languageMix } from "../../src/lib/friday/voice-engine/stream-session";
+import { buildTurnRecord, languageMix } from "../../src/lib/friday/voice-engine/stream-session";
+import { cleanTurnHints, replyLanguageLine } from "../../src/lib/friday/brain/turn-hints";
 
 describe("one turn-language detector for the Brain hint and her own lines", () => {
   it("names its thresholds", () => {
@@ -79,5 +80,72 @@ describe("one turn-language detector for the Brain hint and her own lines", () =
   it("the Brain's turn record uses it", () => {
     expect(languageMix("kal subah meeting hai, mujhe yaad dilana", "en").lang).toBe("hi-en");
     expect(languageMix("open the report", "en").lang).toBe("en");
+  });
+});
+
+describe("a Roman Hinglish voice line gets a Roman Hinglish reply line", () => {
+  for (const line of [
+    "kya haal hai aaj mausam kaisa hai",
+    "aaj ka weather kaisa hai batao",
+    "kal subah meeting hai, mujhe yaad dilana",
+  ]) {
+    it(`"${line}" reads as romanised Hinglish with no script mix and asks for Roman Hinglish`, () => {
+      const detected = detectTurnLanguage(line, "en");
+      const { lang, mix } = languageMix(line, "en");
+      expect(lang).toBe("hi-en");
+      expect(mix).toBe(0);
+      expect(detected.romanised).toBe(true);
+      const reply = replyLanguageLine(
+        cleanTurnHints({ lang, mix, romanised: detected.romanised }),
+        false,
+      );
+      expect(reply).toContain("Roman Hinglish");
+      expect(reply).not.toContain("main language");
+    });
+  }
+
+  // The hint the Brain gets, built as assistant-mode turnHints() builds it from a heard turn record.
+  const heardHints = (text: string, declaredLanguage: string) => {
+    const t = buildTurnRecord({ text, declaredLanguage, facts: null });
+    return cleanTurnHints({
+      lang: t.lang,
+      mix: t.mix,
+      romanised: t.romanised && detectTurnLanguage(t.text).romanised,
+    });
+  };
+
+  it("a heard Roman Hinglish turn reaches the reply line as Roman Hinglish", () => {
+    expect(replyLanguageLine(heardHints("kya haal hai aaj mausam kaisa hai", ""), false)).toContain(
+      "Roman Hinglish",
+    );
+  });
+
+  it("an English line with one borrowed Hindi word on a Hinglish ear is not told to answer in Hinglish", () => {
+    const line = "remind me about the meeting kal at nine";
+    // The record flags the one Roman Hindi word for speech, but the line is English.
+    expect(buildTurnRecord({ text: line, declaredLanguage: "hi-en", facts: null }).romanised).toBe(
+      true,
+    );
+    const reply = replyLanguageLine(heardHints(line, "hi-en"), false);
+    expect(reply).toContain("main language");
+    expect(reply).not.toContain("Roman Hinglish");
+  });
+
+  it("an English line with one Devanagari word and one Roman Hindi word keeps the main-language line", () => {
+    const reply = replyLanguageLine(
+      heardHints("please remind me kal about the मीटिंग in office tomorrow morning", ""),
+      false,
+    );
+    expect(reply).toContain("main language");
+    expect(reply).not.toContain("Roman Hinglish");
+  });
+
+  it("a plain English line is still answered in English", () => {
+    const line = "open the report";
+    const { lang, mix } = languageMix(line, "en");
+    const detected = detectTurnLanguage(line, "en");
+    expect(
+      replyLanguageLine(cleanTurnHints({ lang, mix, romanised: detected.romanised }), false),
+    ).toBe("Reply language for this turn: English, written in Latin script.");
   });
 });

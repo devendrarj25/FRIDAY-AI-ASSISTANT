@@ -680,12 +680,24 @@ const CACHEABLE_ENGINES = ["friday-voice", "supertonic-3"];
 
 function wavCacheFile(
   dir,
-  { rate, lang, style, spoken, recipe, engine, pitchSt = 0, identity = 0, finish = 0 },
+  {
+    rate,
+    lang,
+    style,
+    spoken,
+    recipe,
+    engine,
+    pitchSt = 0,
+    identity = 0,
+    finish = 0,
+    frontend = "",
+    textVersion = "",
+  },
 ) {
   const key = crypto
     .createHash("sha1")
     .update(
-      `local4|${recipe}|${engine}|${rate}|${lang}|${style || LOCAL_STYLE_DEFAULT}|p${pitchSt}|i${identity}|f${finish}|${spoken}`,
+      `local5|${recipe}|${engine}|${rate}|${lang}|${style || LOCAL_STYLE_DEFAULT}|p${pitchSt}|i${identity}|f${finish}|fe${frontend}|t${textVersion}|${spoken}`,
     )
     .digest("hex");
   return path.join(dir, `${key}.wav`);
@@ -693,6 +705,16 @@ function wavCacheFile(
 
 /** The finishing version the worker last reported; the WAV cache key carries it. */
 let knownFinish = 0;
+/** The text front-end state the worker last reported (ready, missing-data or off); the WAV cache key carries it. */
+let knownFrontend = "";
+/** The pronunciation-map fingerprint the worker last reported; the WAV cache key carries it. */
+let knownTextVersion = "";
+/** A front-end state or map fingerprint the worker may report: a short token, never free text. */
+const TEXT_TOKEN = /^[a-z0-9][a-z0-9-]{0,31}$/;
+const cleanTextToken = (value) =>
+  typeof value === "string" && TEXT_TOKEN.test(value) ? value : "";
+/** Latin letters: a line that holds them may read differently once the Roman-Hindi front-end has its data. */
+const LATIN = /[A-Za-z]/;
 
 /** The pitch offset of the identity in semitones: a finite number, bounded to +-2, rounded to 0.1. */
 function cleanPitchSt(value) {
@@ -718,6 +740,14 @@ const cleanRecipe = (value) => {
   const recipe = Number(value);
   return Number.isFinite(recipe) && recipe >= 0 ? Math.floor(recipe) : 0;
 };
+
+/** The worker-reported parts of the WAV cache key, as last answered. */
+const known = () => ({
+  recipe: knownRecipe,
+  finish: knownFinish,
+  frontend: knownFrontend,
+  textVersion: knownTextVersion,
+});
 
 async function speakLocal(
   { text, rate = 1, lang = "", style = "", pitchSt = 0, identityVersion = 0 } = {},
@@ -748,7 +778,7 @@ async function speakLocal(
     ...(extra.fallback ? { fallback: extra.fallback } : {}),
   });
   for (const engine of CACHEABLE_ENGINES) {
-    const hit = wavCacheFile(dir, { ...parts, recipe: knownRecipe, finish: knownFinish, engine });
+    const hit = wavCacheFile(dir, { ...parts, ...known(), engine });
     if (fs.existsSync(hit) && fs.statSync(hit).size > 44) {
       return reply(engine, hit, { own: engine === "friday-voice" });
     }
@@ -756,12 +786,7 @@ async function speakLocal(
   const py = await resolvePy();
   if (!py)
     return { ok: false, engine: "local", cloud: false, reason: "Python 3.12+ was not found." };
-  const scratch = wavCacheFile(dir, {
-    ...parts,
-    recipe: knownRecipe,
-    finish: knownFinish,
-    engine: "pending",
-  });
+  const scratch = wavCacheFile(dir, { ...parts, ...known(), engine: "pending" });
   const answered = await request(py, {
     op: "speak",
     text: spoken,
@@ -789,10 +814,19 @@ async function speakLocal(
   const fallback = fallbackToken(answered.fallback);
   if (answered.recipeVersion !== undefined) knownRecipe = cleanRecipe(answered.recipeVersion);
   if (answered.finishVersion !== undefined) knownFinish = cleanRecipe(answered.finishVersion);
+  if (answered.frontend !== undefined) knownFrontend = cleanTextToken(answered.frontend);
+  if (answered.textVersion !== undefined) knownTextVersion = cleanTextToken(answered.textVersion);
   const own = engine === "friday-voice" && answered.own === true && !fallback;
-  if (fallback) {
+  // Without the Roman-Hindi front-end data a line with Latin letters may be read as English: it is played but not
+  // kept, so the line is made again (and read right) once the data is there. "off" is the owner's own choice.
+  const unsettled =
+    answered.frontend !== undefined &&
+    knownFrontend !== "ready" &&
+    knownFrontend !== "off" &&
+    LATIN.test(spoken);
+  if (fallback || unsettled) {
     // A line a fallback made is played but never kept: the next ask must try the FRIDAY engine again.
-    const played = reply(engine, scratch, { fallback });
+    const played = reply(engine, scratch, { fallback, own });
     try {
       fs.rmSync(scratch, { force: true });
     } catch {
@@ -800,7 +834,7 @@ async function speakLocal(
     }
     return { ...played, path: "" };
   }
-  const kept = wavCacheFile(dir, { ...parts, recipe: knownRecipe, finish: knownFinish, engine });
+  const kept = wavCacheFile(dir, { ...parts, ...known(), engine });
   try {
     fs.renameSync(scratch, kept);
   } catch {
@@ -1026,6 +1060,8 @@ async function speakPcm(
   const recipe = Number(answered.recipeVersion);
   if (Number.isFinite(recipe) && recipe >= 0) knownRecipe = Math.floor(recipe);
   if (answered.finishVersion !== undefined) knownFinish = cleanRecipe(answered.finishVersion);
+  if (answered.frontend !== undefined) knownFrontend = cleanTextToken(answered.frontend);
+  if (answered.textVersion !== undefined) knownTextVersion = cleanTextToken(answered.textVersion);
   const lufs = Number(answered.lufs);
   return {
     ok: true,

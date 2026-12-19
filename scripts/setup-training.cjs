@@ -18,7 +18,11 @@
  *
  * Newest first. LLaMA-Factory's installed version is read and compared with the newest stable PyPI release (equal: reused, older:
  * upgraded in place); an env is installed only when its interpreter starts on the lock minor (else it is recreated with
- * `uv venv --clear`); each item is recorded once in the setup ledger (scripts/setup-ledger.cjs) and a kept item prints nothing.
+ * `uv venv --clear`); each item is recorded once in the setup ledger (scripts/setup-ledger.cjs). Every kit of the plan gets one
+ * result line: `ok <env>: kept (lock <sha12>, N packages)` when its pins are current, `ok <env>: updated to the newest closure`
+ * when a closure compiled now changes its pins (which ones are named first), `ok <env>: installed` for a new one. A compiled
+ * closure is compared with the installed one by its pins and CUDA tag (`lockPins` of friday-env.json), not by its text, so a
+ * release that only gained a wheel file rebuilds nothing.
  *
  * The pinned llama.cpp converter. Beside the envs this script puts `ggufConvert.script` of the manifest
  * (<root>/training/tools/convert_lora_to_gguf.py) on disk: downloaded with scripts/fetch-file.cjs from the pinned llama.cpp
@@ -106,6 +110,8 @@ const TIGHT_DISK_HEADROOM_BYTES = 10e9;
 const REPAIR_COMMAND = "npm run setup:training";
 const SWITCH = "FRIDAY_SETUP_TRAINING";
 const TALLY_NAME = "training-envs";
+/** The hard limit of `uv python install` (the same 15 minutes as uvPython of scripts/python-runtime.cjs). */
+const UV_PYTHON_HARD_MS = 15 * 60_000;
 // What the closing table prints before the env name of a skipped row: `Training kit friday-train-brain`.
 const TALLY_ROW_PREFIX = "Training kit ";
 
@@ -605,6 +611,56 @@ function lockInputs(lockText) {
   return m ? m[1].trim().split(/\s+/).filter(Boolean) : [];
 }
 
+/**
+ * The pinned set of a lock: its `name==version` lines (the name lowercased and normalised as PEP 503 does), sorted, without
+ * the hash lines, the `# via` notes or the header. Two locks with the same pins install the same packages even when a
+ * release gained a wheel file (a new `--hash=` line) or a note moved.
+ */
+function pinsOf(text) {
+  const pins = new Set();
+  for (const line of String(text || "").split(/\r?\n/)) {
+    const m = /^([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s\\;]+)/.exec(line);
+    if (m) pins.add(`${m[1].toLowerCase().replace(/[-_.]+/g, "-")}==${m[2]}`);
+  }
+  return [...pins].sort();
+}
+
+/**
+ * The SHA-256 of what a lock installs: its pins (pinsOf) and the CUDA index tag it is installed from (cu126, cu132; "" for a
+ * plain index). friday-env.json keeps it as `lockPins`, so a closure compiled again that only differs in hash lines keeps
+ * the installed kit, and a move to another CUDA tag or any changed pin rebuilds it.
+ */
+function pinsSha(text, tag = "") {
+  return crypto
+    .createHash("sha256")
+    .update(`index ${String(tag || "")}\n${pinsOf(text).join("\n")}\n`)
+    .digest("hex");
+}
+
+/** The pins that differ between two locks: `[{ name, from, to }]` (`from` or `to` empty for a package added or gone). */
+function pinChanges(beforeText, afterText) {
+  const map = (text) => new Map(pinsOf(text).map((p) => p.split("==")));
+  const before = map(beforeText);
+  const after = map(afterText);
+  const names = [...new Set([...before.keys(), ...after.keys()])].sort();
+  return names
+    .filter((n) => before.get(n) !== after.get(n))
+    .map((n) => ({ name: n, from: before.get(n) || "", to: after.get(n) || "" }));
+}
+
+/** A few changed pins as one short text (`torch 2.5.0 -> 2.6.0, peft new, +3 more`). */
+function pinChangeText(changes, max = 4) {
+  const one = (c) =>
+    !c.from
+      ? `${c.name} ${c.to} new`
+      : !c.to
+        ? `${c.name} ${c.from} gone`
+        : `${c.name} ${c.from} -> ${c.to}`;
+  const shown = changes.slice(0, max).map(one);
+  if (changes.length > max) shown.push(`+${changes.length - max} more`);
+  return shown.join(", ");
+}
+
 /** `uv pip compile` arguments for the closure of `env` on the newest releases the indexes list today (reads stdin, prints the lock). */
 function compileArgs(uv, env, minor, platform = process.platform) {
   return [
@@ -1018,24 +1074,45 @@ function renderPlan(rows) {
   return [line(head), line(widths.map((w) => "-".repeat(w))), ...body.map(line)];
 }
 
-/** The tool folders setup recorded (<FRIDAY_ROOT>/runtime/managed-path.json): where a portable tool like uv lives. */
-function managedDirsOf(root, deps = {}) {
-  if (Array.isArray(deps.managedDirs)) return deps.managedDirs;
+/**
+ * The record of runtime/managed-path.json under <FRIDAY_ROOT>: `dirs` (the managed tool folders, where a portable tool like
+ * uv lives) and `first` (the folders the toolkit put in front of PATH because they hold the newer copy of a tool). Empty
+ * lists without a root or a readable record. Never throws.
+ */
+function managedRecordOf(root, deps = {}) {
+  if (!root) return { dirs: [], first: [] };
   try {
     const readFile = deps.readFile || fs.readFileSync;
     const record = JSON.parse(
-      readFile(path.join(String(root || ""), "runtime", "managed-path.json"), "utf8"),
+      readFile(path.join(String(root), "runtime", "managed-path.json"), "utf8"),
     );
-    return Array.isArray(record.dirs) ? record.dirs.filter(Boolean) : [];
+    const list = (v) => (Array.isArray(v) ? v.filter((d) => typeof d === "string" && d) : []);
+    return { dirs: list(record && record.dirs), first: list(record && record.first) };
   } catch {
-    return [];
+    return { dirs: [], first: [] };
   }
 }
 
+/** The tool folders setup recorded (<FRIDAY_ROOT>/runtime/managed-path.json): where a portable tool like uv lives. */
+function managedDirsOf(root, deps = {}) {
+  if (Array.isArray(deps.managedDirs)) return deps.managedDirs;
+  return managedRecordOf(root, deps).dirs;
+}
+
+/** The folders the toolkit put first (`first` of runtime/managed-path.json): the newer copy of a tool lives there. */
+function managedFirstOf(root, deps = {}) {
+  if (Array.isArray(deps.managedFirst)) return deps.managedFirst;
+  // A test that injects the managed folders and not these reads no record from the disk.
+  if (Array.isArray(deps.managedDirs)) return [];
+  return managedRecordOf(root, deps).first;
+}
+
 /**
- * The uv the toolchain catalog installs: FRIDAY_UV, then PATH (re-read from the registry first on a real Windows run: the
- * winget that installed uv in step 3 changed the registry PATH, not this console's), then the managed tool folders of
- * runtime/managed-path.json (a portable uv is not on PATH at all), then the folders winget and uv's own installer use.
+ * The uv the toolchain catalog installs: FRIDAY_UV, then the folders the toolkit put first in runtime/managed-path.json
+ * (`first`: the newer uv it chose; each setup step is its own process, so the PATH front the toolkit set in its own
+ * process never reaches this one), then PATH (re-read from the registry first on a real Windows run: the winget that
+ * installed uv in step 3 changed the registry PATH, not this console's), then the managed tool folders of the same record
+ * (a portable uv is not on PATH at all), then the folders winget and uv's own installer use.
  */
 function findUv(deps = {}) {
   const env = deps.env || process.env;
@@ -1061,6 +1138,7 @@ function findUv(deps = {}) {
         ]
       : [];
   const dirs = [
+    ...managedFirstOf(deps.root, deps),
     ...String(env.PATH || env.Path || "")
       .split(sep)
       .filter(Boolean),
@@ -1298,7 +1376,8 @@ function findPythonFirst(rootDir, deps = {}) {
     const unpacked = exec(
       `FRIDAY Python ${spec.version} unpack`,
       ["tar", "-xzf", file, "-C", staging],
-      { watch: [staging] },
+      // A stalled unpack (a locked or full disk) ends after the idle limit instead of waiting for ever.
+      { watch: [staging], limit: "default" },
     );
     if (!unpacked || unpacked.error || unpacked.status !== 0) {
       remove(staging);
@@ -1374,9 +1453,13 @@ function installPythonOtherRoads(rootDir, deps = {}) {
   if (uv) {
     (deps.mkdir || fs.mkdirSync)(dir, { recursive: true });
     log(`NOTE Python ${minor}: its first source did not answer; uv installs it into ${dir}`);
+    // The same limits as uvPython of scripts/python-runtime.cjs: no idle limit (uv is quiet while it checks the archive),
+    // a hard limit of 15 minutes, so a stalled download never holds step 10 for ever.
     const r = exec(`uv python ${minor}`, [uv, "python", "install", minor, "--no-config"], {
       watch: [dir],
       env: { ...(deps.env || process.env), UV_PYTHON_INSTALL_DIR: dir },
+      idleMs: 0,
+      hardMs: UV_PYTHON_HARD_MS,
     });
     const got = r && !r.error && r.status === 0 ? uvInstalledPython(rootDir, minor, deps) : "";
     if (got) return { path: got, via: `uv python ${minor}` };
@@ -1397,7 +1480,8 @@ function installPythonOtherRoads(rootDir, deps = {}) {
       "--accept-source-agreements",
       "--disable-interactivity",
     ],
-    {},
+    // winget's own limits (90 s without progress, 15 minutes in all): an installer that waits on a prompt is stopped.
+    { limit: "winget" },
   );
   if (w && !w.error && [0, 0x8a15002b, 0x8a150061].includes(Number(w.status) >>> 0)) {
     const run =
@@ -2459,8 +2543,12 @@ function preloadOverlayWheels(ctx) {
   return installListedWheels({ ...ctx, sharedDir, list, count, reinstall: packages });
 }
 
-/** The default command runner: the live activity line on a console, plain output elsewhere. `env` is the child environment. */
-function defaultExec(label, args, { watch = [], env, combine, limit, board } = {}) {
+/**
+ * The default command runner: the live activity line on a console, plain output elsewhere. `env` is the child environment;
+ * `limit` (a STEP_LIMITS kind of scripts/live-console.cjs) or `idleMs`/`hardMs` stop a step that hangs, on a console and
+ * in a log alike, so no step of the kit can wait for ever.
+ */
+function defaultExec(label, args, { watch = [], env, combine, limit, board, idleMs, hardMs } = {}) {
   const { withActivityCommand } = require("./with-activity.cjs");
   const [cmd, ...rest] = args;
   return withActivityCommand(
@@ -2473,6 +2561,8 @@ function defaultExec(label, args, { watch = [], env, combine, limit, board } = {
       summary: true,
       ...(combine ? { combine } : {}),
       ...(limit ? { limit } : {}),
+      ...(idleMs !== undefined ? { idleMs } : {}),
+      ...(hardMs !== undefined ? { hardMs } : {}),
       ...(board ? { board: true } : {}),
     },
   );
@@ -2575,7 +2665,9 @@ function main(argv = process.argv.slice(2), deps = {}) {
   const exec = deps.exec || defaultExec;
   const writeFile = deps.writeFile || fs.writeFileSync;
   const mkdir = deps.mkdir || fs.mkdirSync;
-  const counts = { installed: 0, kept: 0, skipped: 0, bytes: 0 };
+  // `bytes` is what crossed the network and `unpacked` what an install grew on disk (scripts/verified-stamp.cjs tally): a
+  // venv's size is disk, never a download, so it goes to `unpacked` and the closing table never reads it as one.
+  const counts = { installed: 0, kept: 0, skipped: 0, bytes: 0, unpacked: 0 };
   const skippedRows = [];
   let failed = 0;
   const began = now();
@@ -2858,7 +2950,8 @@ function main(argv = process.argv.slice(2), deps = {}) {
     if (lf.status === "kept") counts.kept += 1;
     else {
       counts.installed += 1;
-      counts.bytes += (deps.dirBytes || dirBytes)(dir, deps) || Number(env.sizeBytes || 0);
+      // Unpacked on disk, not downloaded (the run's network counter carries the download).
+      counts.unpacked += (deps.dirBytes || dirBytes)(dir, deps) || Number(env.sizeBytes || 0);
     }
     // Only an install or an upgrade is announced; an environment that is already the newest says nothing.
     if (lf.status === "installed")
@@ -3126,18 +3219,53 @@ function main(argv = process.argv.slice(2), deps = {}) {
           `NOTE ${env.name}: the newest closure was not compiled (${fresh.reason}); ${row.status === "installed" ? "the installed one is kept" : `the lock of ${env.lockCompiled} is used`}`,
         );
     }
-    const recordedLock = (() => {
+    const recorded = (() => {
       try {
-        return JSON.parse(readFile(recordPath, "utf8")).lockSha256 || "";
+        return JSON.parse(readFile(recordPath, "utf8")) || {};
+      } catch {
+        return {};
+      }
+    })();
+    const recordedLock = String(recorded.lockSha256 || "");
+    // The lock the kit was installed from (the closure compiled on this PC that the record names, else the committed one):
+    // what a newer closure is compared with, pin by pin.
+    const installedText = (() => {
+      if (recorded.lockSource !== "compiled") return committedText;
+      try {
+        return String(readFile(compiledLockFile(root, env), "utf8"));
       } catch {
         return "";
       }
     })();
-    const newerClosure = Boolean(fresh && fresh.ok && fresh.sha256 !== recordedLock);
+    const freshTag = indexTagOf((installEnv.indexUrl || [])[0]) || "";
+    // A newer closure is one that installs other packages: other pins, or another CUDA tag. The compiled text alone changes
+    // when a release gains a wheel file (a new hash line), which installs nothing new. A record from before the pins were
+    // kept is compared by the SHA-256 of the whole text, as it was.
+    const newerClosure = Boolean(
+      fresh &&
+      fresh.ok &&
+      (recorded.lockPins
+        ? pinsSha(fresh.text, freshTag) !== recorded.lockPins
+        : fresh.sha256 !== recordedLock),
+    );
+    const changes = newerClosure && installedText ? pinChanges(installedText, fresh.text) : [];
+    // What makes the closure newer, in words: the pins that moved, the CUDA tag that moved, or (a record from before the
+    // pins were kept) a text that changed with the same pins.
+    const recordedTag = String(recorded.cudaTag || "");
+    const tagMoved = newerClosure && Boolean(recorded.lockPins) && recordedTag !== freshTag;
+    const changeWhy = changes.length
+      ? `${countText(changes.length, "package")} changed`
+      : tagMoved
+        ? `CUDA ${recordedTag || "none"} -> ${freshTag || "none"}`
+        : "the same pins";
     if (row.status === "installed" && !newerClosure) {
       counts.kept += 1;
       clearKit(env);
       result.results.push({ env: env.name, status: "kept" });
+      // Every kit of the plan table gets its result line; a kept one names the lock it keeps.
+      log(
+        `ok ${env.name}: kept (lock ${(recordedLock || env.lockSha256).slice(0, 12)}, ${countText(pinsOf(installedText).length || env.packages.length, "package")})`,
+      );
       // Already checked by an earlier stage of this run on this PC: not looked at again.
       if (checkedBefore(id)) continue;
       ensureGpuTorch(env, dir);
@@ -3149,6 +3277,10 @@ function main(argv = process.argv.slice(2), deps = {}) {
       });
       continue;
     }
+    if (row.status === "installed" && newerClosure)
+      log(
+        `NOTE ${env.name}: a newer closure (${changes.length ? `${changeWhy}: ${pinChangeText(changes)}` : changeWhy})`,
+      );
     // What is installed from: the closure compiled now, else the committed lock (its SHA-256 must match the manifest).
     const compiledNow = Boolean(fresh && fresh.ok);
     let lockFile = compiledNow ? compiledLockFile(root, env) : committedFile;
@@ -3338,6 +3470,9 @@ function main(argv = process.argv.slice(2), deps = {}) {
             {
               name: env.name,
               lockSha256: compiledUsed ? fresh.sha256 : env.lockSha256,
+              // The pins it installs, with the CUDA tag, for the committed lock as much as for a compiled one: the next
+              // run keeps the kit when a compiled closure brings the same pins.
+              lockPins: pinsSha(lockText, indexTagOf((installEnv.indexUrl || [])[0]) || ""),
               ...(compiledUsed ? { lockSource: "compiled" } : {}),
               ...(indexTagOf((installEnv.indexUrl || [])[0])
                 ? { cudaTag: indexTagOf((installEnv.indexUrl || [])[0]) }
@@ -3384,11 +3519,17 @@ function main(argv = process.argv.slice(2), deps = {}) {
       continue;
     }
     clearKit(env);
+    // An update counts with the installs (the tally has no column of its own), but its line says what it was.
     counts.installed += 1;
-    // What the install really put on disk; the manifest's estimate only when the folder cannot be measured.
-    counts.bytes += (deps.dirBytes || dirBytes)(dir, deps) || Number(env.sizeBytes || 0);
+    // What the install really put on disk (unpacked, not downloaded: uv links most of it from its cache, and the run's own
+    // network counter carries the download); the manifest's estimate only when the folder cannot be measured.
+    counts.unpacked += (deps.dirBytes || dirBytes)(dir, deps) || Number(env.sizeBytes || 0);
+    // A kit that was installed and is rebuilt on a newer closure is an update, never called a first install.
+    const updated = rebuild && compiledUsed && row.status === "installed" && newerClosure;
     log(
-      `ok ${env.name}: installed in ${secs}s (~${gb(env.sizeBytes)}, ${countText(env.packages.length, "package")})`,
+      updated
+        ? `ok ${env.name}: updated to the newest closure in ${secs}s (${changeWhy})`
+        : `ok ${env.name}: installed in ${secs}s (~${gb(env.sizeBytes)}, ${countText(env.packages.length, "package")})`,
     );
     result.results.push({ env: env.name, status: "installed", seconds: secs });
     // An env planned with the CUDA torch got it with the install (and its record); only a plain one is looked at here.
@@ -3601,6 +3742,10 @@ module.exports = {
   defaultRoot,
   selectEnvs,
   lockSha256,
+  pinsOf,
+  pinsSha,
+  pinChanges,
+  managedRecordOf,
   driverAtLeast,
   guardEnv,
   trainingMode,
@@ -3646,6 +3791,7 @@ module.exports = {
   gpuTagCandidates,
   probeTorchTag,
   installPythonOtherRoads,
+  defaultExec,
   resolveTorchTag,
   resolveCommonTorchTag,
   indexTagOf,

@@ -341,8 +341,11 @@ def test_speak_pcm_keeps_its_old_reply_when_no_engine_is_asked_for(monkeypatch, 
         "voiceId",
         "recipeVersion",
         "finishVersion",
+        "frontend",
+        "textVersion",
     }  # no fallback: nothing said so
     assert body["engine"] == "supertonic-3" and body["own"] is False and body["recipeVersion"] == 0
+    assert body["frontend"] in ("ready", "missing-data", "off") and len(body["textVersion"]) == 12
     assert body["pausedMs"] == 0
     assert seen == ["नमस्ते दुनिया"] and body["sampleRate"] == 22050
 

@@ -370,6 +370,15 @@ describe("build run log fixes (2026-11-11)", () => {
     ).toBe(" (faster-whisper is not installed)");
     expect(pipeline.skipReason('{"ok": true, "skipped": true}')).toBe("");
     expect(pipeline.skipReason("not json")).toBe("");
+    expect(pipeline.skipReason('{"skipped": "no model"}')).toBe(" (no model)");
+    expect(pipeline.skipReason('{"skipped": false}')).toBe("");
+    // The answer is the last JSON object line, whatever was logged before it.
+    expect(pipeline.selfTestAnswer('log {x}\n{"ok": true, "skipped": false}\nbye')).toEqual({
+      ok: true,
+      skipped: false,
+    });
+    expect(pipeline.selfTestAnswer("stt: decode patch skipped: X\nTraceback")).toBeNull();
+    expect(pipeline.selfTestAnswer("[1, 2]")).toBeNull();
     expect(pipeline.skipReason(JSON.stringify({ reason: "x".repeat(200) }))).toHaveLength(93);
   });
 });

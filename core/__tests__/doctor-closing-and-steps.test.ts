@@ -82,3 +82,69 @@ describe("the steps", () => {
     expect(read("scripts/voice-stack.cjs")).not.toContain("missing — run npm run doctor");
   });
 });
+
+describe("the runner update step has a hard time limit above its own inner limits", () => {
+  it("node('runners-status.cjs') hands a hard limit to the live line above the sum of the inner limits of both runners", () => {
+    const activity = require_(path.join(repo, "scripts/with-activity.cjs"));
+    const original = activity.withActivityCommand;
+    const seen: Array<{ label: string; args: string[]; limits: Record<string, number> }> = [];
+    activity.withActivityCommand = (
+      label: string,
+      _pre: unknown,
+      _cmd: string,
+      args: string[],
+      _opts: unknown,
+      limits: Record<string, number>,
+    ) => {
+      seen.push({ label, args, limits });
+      return { status: 0 };
+    };
+    try {
+      expect(
+        doctor.node("runners-status.cjs", ["--update"], "runner update", { reason: false })(),
+      ).toEqual({
+        status: 0,
+      });
+      // A script with no entry still runs with no limit (unchanged behaviour).
+      doctor.node("no-such-step.cjs", [], "other", { reason: false })();
+    } finally {
+      activity.withActivityCommand = original;
+    }
+    expect(seen[0].args.some((a) => a.endsWith("runners-status.cjs"))).toBe(true);
+    expect(seen[0].limits).toEqual({ hardMs: 120 * 60_000 });
+    expect(seen[1].limits).toEqual({});
+    // The backstop never cuts a restore: per runner the update deadline, the installer, the restore and the repair
+    // deadline, read from runners-status.cjs, for every runner it updates by itself.
+    const runners = read("scripts/runners-status.cjs");
+    const minutes = (re: RegExp) => {
+      const m = runners.match(re);
+      expect(m, String(re)).not.toBeNull();
+      return Number(m![1]) * 60_000;
+    };
+    const deadline = minutes(/const UPDATE_DEADLINE_MS = (\d+) \* 60_000/);
+    const installerLimits = [...runners.matchAll(/timeout: (\d+) \* 60_000/g)].map(
+      (m) => Number(m[1]) * 60_000,
+    );
+    expect(installerLimits.length).toBeGreaterThanOrEqual(2);
+    const autoUpdated = (runners.match(/const AUTO_UPDATE = new Set\(\[([^\]]*)\]\)/) || [
+      "",
+      "",
+    ])[1]
+      .split(",")
+      .filter((s) => s.trim()).length;
+    expect(autoUpdated).toBeGreaterThanOrEqual(1);
+    const perRunner = deadline * 2 + Math.max(...installerLimits) * 2;
+    expect(seen[0].limits.hardMs).toBeGreaterThan(perRunner * autoUpdated);
+  });
+});
+
+describe("the repair ladder gives the runner update the same backstop as the Doctor step", () => {
+  it("the 'runners' entry of doctor-fix is not shorter than the Doctor hard limit of runners-status.cjs", () => {
+    const fix = require_(path.join(repo, "scripts/doctor-fix.cjs"));
+    const entry = fix.CATALOGUE.find((e: { id: string }) => e.id === "runners");
+    expect(entry).toBeTruthy();
+    const limit = read("scripts/doctor.cjs").match(/"runners-status\.cjs": (\d+) \* 60_000/);
+    expect(limit).not.toBeNull();
+    expect(entry.timeoutMs).toBeGreaterThanOrEqual(Number(limit![1]) * 60_000);
+  });
+});

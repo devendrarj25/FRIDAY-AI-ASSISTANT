@@ -118,6 +118,19 @@ function proofLine(result, { size, compute } = {}) {
   return `NOTE GPU speech proof: not proven (${result.reason}); the plan keeps the kernel's own CUDA verdict`;
 }
 
+/**
+ * What the voice summary may say about the GPU after the proof step: `{ proven: true, when }` only when a speech model really
+ * ran on the card (`ok` and level "model"; a CUDA device with no model on disk proves no speech), else
+ * `{ proven: false, when: null }`. `when` is "this run" for a proof that just ran, "today" for a stored one still fresh. Pure.
+ */
+function proofOutcome(result, when) {
+  return result?.ok === true &&
+    result.level === "model" &&
+    (when === "this run" || when === "today")
+    ? { proven: true, when }
+    : { proven: false, when: null };
+}
+
 /** Writes `proof` into the record (the record is created when the library check has not written one). */
 function storeProof(root, result, { size, compute, python, now = new Date() } = {}) {
   try {
@@ -283,6 +296,7 @@ module.exports = {
   runProof,
   runWanted,
   proofLine,
+  proofOutcome,
   storeProof,
   runCpuBench,
   cpuBenchLine,

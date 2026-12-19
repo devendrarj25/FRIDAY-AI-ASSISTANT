@@ -166,6 +166,7 @@ function openProgressBoard(options = {}) {
   });
   const say = log || ((line) => stream.write(`${line}\n`));
   const rows = new Map();
+  let planned = false;
   const open = (id, approxBytes = 0) => {
     if (!rows.has(id)) rows.set(id, { id, approxBytes, finished: false });
     return rows.get(id);
@@ -173,8 +174,12 @@ function openProgressBoard(options = {}) {
   return {
     protocol: true,
     rows,
-    start(planned = []) {
-      for (const item of planned) open(item.id, item.approxBytes || 0);
+    // The plan goes to the host too (a FRIDAYPLAN record): the host's board of this phase then holds every row, the way the
+    // board of a console of its own does, so a row that is KEPT at once never draws as a board of its own.
+    start(list = []) {
+      for (const item of list) open(item.id, item.approxBytes || 0);
+      planned = true;
+      emitter.plan(list);
     },
     ensure(id, approxBytes = 0) {
       open(id, approxBytes);
@@ -199,7 +204,13 @@ function openProgressBoard(options = {}) {
       say(line);
     },
     allSettled: () => [...rows.values()].every((row) => row.finished),
-    stop() {},
+    // The end of the phase goes to the host as an empty plan: its board closes there, so a planned row that never got a
+    // record cannot hold the board (and its `waiting` row) open over what the child prints next.
+    stop() {
+      if (!planned) return;
+      planned = false;
+      emitter.plan([]);
+    },
   };
 }
 
@@ -411,6 +422,18 @@ function llamaCppWanted(env, platform, llama) {
   if (flag === "0") return false;
   if (flag === "1") return true;
   return llama?.action === "install";
+}
+
+/**
+ * A llama.cpp build the plan found present (action "present", so no archive job) is still checked in the engines phase:
+ * on Windows with auto-install on, unless FRIDAY_PREFETCH_LLAMACPP=0 leaves llama.cpp out, and only when a selected-ids
+ * run names the runtime.
+ */
+function llamaCppPresentChecked(env, platform, llama, onlyIds) {
+  if (platform !== "win32" || !enabled(env, "FRIDAY_AUTO_INSTALL")) return false;
+  if (String(env.FRIDAY_PREFETCH_LLAMACPP ?? "").trim() === "0") return false;
+  if (onlyIds && !onlyIds.has("llamacpp-runtime")) return false;
+  return llama?.action === "present";
 }
 
 /** Ollama serves the chat model on Windows (the plan's tier for this PC), so the separate GGUF copy is not fetched there. */
@@ -1240,6 +1263,27 @@ function planPinBytesOnDisk(row) {
   );
 }
 
+/**
+ * What a pinned voice-model folder holds on disk: the pin's own files only (the size its plan line names), never the
+ * `.friday-pin.json` / `.friday-complete` markers the downloader writes beside them. 0 without a pin or a file of it.
+ */
+function voiceModelBytesOnDisk(row) {
+  const repo = row?.job?.sources?.find((source) => source?.repo)?.repo;
+  const pin = repo ? voicePins.pinForRepo(repo) : null;
+  if (!row?.ready || !pin || typeof pin.files !== "object" || !pin.files) return 0;
+  return Object.keys(pin.files).reduce(
+    (sum, name) => sum + sizeOfFile(path.join(row.ready, ...name.split("/"))),
+    0,
+  );
+}
+
+/** One measure for a row already on disk (its KEPT size): the pinned payload, then the file or folder itself. */
+function rowBytesOnDisk(row) {
+  if (row?.kind === "plan-pin") return planPinBytesOnDisk(row) || bytesOnDisk(row.ready);
+  if (row?.kind === "voice-model") return voiceModelBytesOnDisk(row) || bytesOnDisk(row.ready);
+  return bytesOnDisk(row.ready);
+}
+
 /** Size of a file in bytes, 0 when it is not there. */
 function sizeOfFile(file) {
   try {
@@ -1320,6 +1364,20 @@ function dataPython(env = process.env, deps = {}) {
   } catch {
     return "";
   }
+}
+
+/**
+ * Name FRIDAY's kernel venv as FRIDAY_PYTHON when none is named (a named one that points nowhere is dropped first), so
+ * the plan (`--plan`) and the download phases read the same installed state: the GPU libraries, ONNX Runtime and the
+ * CUDA verdict all ask FRIDAY_PYTHON. No venv on disk leaves it unset. Returns the Python now named, or "".
+ */
+function adoptVenvPython(env = process.env, deps = {}) {
+  require("./explicit-python.cjs").dropStalePython(env, deps.exists ? { exists: deps.exists } : {});
+  if (!env.FRIDAY_PYTHON) {
+    const venv = dataPython({}, deps);
+    if (venv) env.FRIDAY_PYTHON = venv;
+  }
+  return String(env.FRIDAY_PYTHON || "");
 }
 
 /**
@@ -1510,6 +1568,26 @@ function bytesOnDisk(target) {
   return 0;
 }
 
+/**
+ * Whether a pinned helper row's file is the one FRIDAY last resolved (silero, smart-turn: a source with `resolveId`).
+ * `true` / `false` for such a helper, judged by the resolved record's size (helperFits, the rule voiceModelsOnDisk uses);
+ * `null` for any other row, whose own size rule applies. The size a helper job carries (`sizeHint`) is a planning number.
+ */
+function resolvedHelperFits(row) {
+  if (row?.kind !== "pinned" || !row.ready) return null;
+  const helper = voiceWeights.pinnedJobs().find((item) => item.id === row.id);
+  if (!helper?.sources?.some((source) => source?.resolveId)) return null;
+  // `ready` is <root>/<dir...>/<file>: the FRIDAY folder is that many levels up.
+  let home = row.ready;
+  for (let up = 0; up <= helper.dir.length; up += 1) home = path.dirname(home);
+  return voiceWeights.helperFits(
+    row.ready,
+    helper,
+    voiceWeights.fileSize,
+    voiceWeights.helperRecord(helper, home),
+  );
+}
+
 function alreadyThere(row) {
   if (!row.ready) return false;
   const sizeOf = voiceWeights.fileSize;
@@ -1558,16 +1636,9 @@ function alreadyThere(row) {
   if (row.kind === "pinned") {
     // The size a helper job carries (`sizeHint`) is a planning number, never integrity: a helper that resolves its file from
     // the source (silero, smart-turn) is judged by the size of the file FRIDAY last resolved, the rule voiceModelsOnDisk uses.
-    const helper = voiceWeights.pinnedJobs().find((item) => item.id === row.id);
-    if (helper?.sources?.some((source) => source?.resolveId)) {
-      // `ready` is <root>/<dir...>/<file>: the FRIDAY folder is that many levels up.
-      let home = row.ready;
-      for (let up = 0; up <= helper.dir.length; up += 1) home = path.dirname(home);
-      if (
-        !voiceWeights.helperFits(row.ready, helper, sizeOf, voiceWeights.helperRecord(helper, home))
-      )
-        return false;
-    } else if (require("./doctor-probes.cjs").jobSizeProblem(row)) return false;
+    const resolved = resolvedHelperFits(row);
+    if (resolved === false) return false;
+    if (resolved === null && require("./doctor-probes.cjs").jobSizeProblem(row)) return false;
   }
   // A kept file is reused only when it is the exact bytes a publisher signed off: any digest the job lists counts,
   // so the pinned installer already on disk is kept even after a newer release changed the first source's digest.
@@ -2284,6 +2355,57 @@ function chatPullPlan(chat) {
 }
 
 /**
+ * The fast and the best chat model of a `keep` plan, beside the model in use: each one goes through the same registry
+ * "tag moved?" check and the same test prompt as the model in use. The fast model also answers by voice, so a fast model
+ * that is not in Ollama is pulled again; the best model is checked only when it is installed (a `keep` plan already holds
+ * a model at least as good, so it is never pulled for it, and a plan that did not record what Ollama holds checks only the
+ * fast model). A plan without the pair adds nothing.
+ */
+function keptPairTargets(chat, inUse, say) {
+  const there = Array.isArray(chat.installedTags)
+    ? new Set(chat.installedTags.map((tag) => String(tag).toLowerCase()))
+    : null;
+  // null: the plan did not record what Ollama holds (an older plan); the pull loop reads Ollama itself.
+  const has = (tag) => (there ? there.has(String(tag).toLowerCase()) : null);
+  const out = [];
+  const add = (model, role, pin, pullWhenMissing) => {
+    if (!model || typeof model.tag !== "string" || !model.tag || model.tag === inUse) return;
+    const seen = out.find((item) => item.tag === model.tag);
+    if (seen) {
+      seen.role = "fast and best chat model for this PC";
+      if (!seen.pin && pin && (pin.ollamaTag || model.tag) === model.tag) seen.pin = pin;
+      return;
+    }
+    const installed = has(model.tag);
+    if (installed !== true && !pullWhenMissing) return;
+    if (installed === true)
+      say(
+        "ok",
+        `${model.tag} is already installed (${role}); the registry decides whether its tag moved`,
+      );
+    else if (installed === false)
+      say(
+        "INFO",
+        `${model.tag} (${role}) is not in Ollama; it is pulled beside ${inUse}, and nothing is deleted`,
+      );
+    else
+      say(
+        "INFO",
+        `${model.tag} (${role}) is checked against what Ollama holds; nothing is deleted`,
+      );
+    out.push({
+      tag: model.tag,
+      role,
+      sizeGb: model.sizeGb,
+      ...(pin && (pin.ollamaTag || model.tag) === model.tag ? { pin } : {}),
+    });
+  };
+  add(chat.fastModel, "fast chat model", chat.fastPin, true);
+  add(chat.bestModel, "best chat model for this PC", chat.bestPin, false);
+  return out;
+}
+
+/**
  * The chat step of this PC's plan as the models to pull: `pull` is the fast and the best model of this PC (an older
  * installed model stays on disk, never deleted); `keep` leaves the installed model in use (never deleted, never pulled
  * over); `defer` and `none` are a note, not a failure. The recorded Ollama settings are printed as data: FRIDAY applies them when it starts or calls Ollama.
@@ -2318,6 +2440,14 @@ function chatTargets(chat, log, rows) {
     const picked = [chat.fastModel, chat.bestModel, chat].find(
       (model) => model && model.tag && model.tag === inUse,
     );
+    const out = [];
+    // The fast model of the pair is pulled when Ollama may lack it: the kept-model line then does not say nothing is pulled.
+    const known = Array.isArray(chat.installedTags)
+      ? new Set(chat.installedTags.map((tag) => String(tag).toLowerCase()))
+      : null;
+    const fastTag = typeof chat.fastModel?.tag === "string" ? chat.fastModel.tag : "";
+    const pairMayPull =
+      Boolean(fastTag) && fastTag !== inUse && !(known && known.has(fastTag.toLowerCase()));
     if (picked) {
       say(
         "ok",
@@ -2329,21 +2459,22 @@ function chatTargets(chat, log, rows) {
           : chat.bestModel?.tag === inUse
             ? chat.bestPin
             : null;
-      return [
-        {
-          tag: inUse,
-          role: "chat model for this PC",
-          sizeGb: picked.sizeGb ?? chat.needs?.downloadGb,
-          ...(pin && (pin.ollamaTag || inUse) === inUse ? { pin } : {}),
-        },
-      ];
+      out.push({
+        tag: inUse,
+        role: "chat model for this PC",
+        sizeGb: picked.sizeGb ?? chat.needs?.downloadGb,
+        ...(pin && (pin.ollamaTag || inUse) === inUse ? { pin } : {}),
+      });
+    } else {
+      say(
+        "ok",
+        pairMayPull
+          ? `${inUse} is already installed and stays the chat model; it is not pulled over, and nothing is deleted`
+          : `${inUse} is already installed and stays the chat model; nothing is pulled or deleted`,
+      );
+      rows.push({ id: inUse, ok: true, downloaded: false, kept: true });
     }
-    say(
-      "ok",
-      `${inUse} is already installed and stays the chat model; nothing is pulled or deleted`,
-    );
-    rows.push({ id: inUse, ok: true, downloaded: false, kept: true });
-    return [];
+    return [...out, ...keptPairTargets(chat, inUse, say)];
   }
   if (chat.action === "defer") {
     say(
@@ -3866,8 +3997,11 @@ function moonshineReady(dir) {
  */
 async function fetchMoonshine(
   root,
-  { log = console.log, download, reach, board, wait, fileTries, line } = {},
+  { log = console.log, download, reach, board, wait, fileTries, line, verify } = {},
 ) {
+  // `verify`: hold kept files to their SHA-256 and record the install. A real run passes the real downloader and
+  // `verify: true`; a test that injects `download` alone stays on the size check and writes no record.
+  const checkDigests = verify === undefined ? !download : Boolean(verify);
   const set = voiceWeights.fileSets().find((row) => row.id === MOONSHINE_ID);
   if (!root || !set) return { id: MOONSHINE_ID, ok: true, downloaded: false, skipped: true };
   // The row on the shared board (prefetch passes it), or its own board for a standalone run; a test that injects
@@ -3911,7 +4045,7 @@ async function fetchMoonshine(
     if (fresh) {
       kept = true;
       checkedBy = `SHA-256 recorded for ${set.version}`;
-    } else if (!download) {
+    } else if (checkDigests) {
       const hashFile = electronModule.load("model-download.cjs").hashFile;
       kept = set.files.every((file) => {
         try {
@@ -3931,7 +4065,8 @@ async function fetchMoonshine(
     } else kept = true;
   }
   if (kept) {
-    log(`[FRIDAY] ok       moonshine-en present (${checkedBy}); not downloaded again`);
+    // With a board the KEPT row says it (as runJob does); a text line here would only repeat the row.
+    if (!ui) log(`[FRIDAY] ok       moonshine-en present (${checkedBy}); not downloaded again`);
     // The shared board is attached after this call returns its promise; one tick later it can take the row.
     await Promise.resolve();
     if (ui)
@@ -3953,8 +4088,23 @@ async function fetchMoonshine(
     };
   }
   const fetchModel = download || electronModule.load("model-download.cjs").downloadModel;
+  // Which file failed the quick check, so a repeated fetch of the set says why (its size on disk against the pin). A
+  // first install (no file of the set on disk yet) says nothing: every file is simply missing.
+  const quick = set.files.map((file) => {
+    const where = path.join(root, ...MOONSHINE_DIR, file.file);
+    const there = fs.existsSync(where);
+    return { file, there, size: there ? sizeOfFile(where) : -1 };
+  });
+  if (quick.some((row) => row.there))
+    for (const { file, there, size } of quick)
+      if (size !== Number(file.bytes))
+        log(
+          `[FRIDAY] INFO     ${MOONSHINE_ID}: ${file.file} ${there ? `is ${size} bytes on disk, pinned ${file.bytes}` : "is missing"}`,
+        );
   log("[FRIDAY] fetching moonshine-en (English streaming speech)");
+  // `bytes` is what crossed the network; a file the downloader kept (already the pinned bytes) adds to `keptBytes` only.
   let bytes = 0;
+  let keptBytes = 0;
   const fail = (why) => {
     const reason = String(why || "no files arrived").slice(0, 220);
     log(
@@ -4000,7 +4150,8 @@ async function fetchMoonshine(
             // One row for the whole file set: bytes of the finished files plus the file in flight.
             const inFlight = Number(event?.bytesDone) || 0;
             const fileSize = Number(job.job.sources[0]?.bytes) || 0;
-            const done = bytes + (inFlight || ((Number(event?.progress) || 0) / 100) * fileSize);
+            const done =
+              bytes + keptBytes + (inFlight || ((Number(event?.progress) || 0) / 100) * fileSize);
             ui.update(MOONSHINE_ID, {
               ...event,
               bytesDone: done,
@@ -4025,18 +4176,45 @@ async function fetchMoonshine(
       await pause(ms);
     }
     if (!result || !result.ok) return fail(result && result.error);
-    bytes += Number(result.bytes) || 0;
+    const size = Number(result.bytes) || 0;
+    const moved =
+      result.reused === true || result.kept === true
+        ? 0
+        : result.downloaded !== undefined
+          ? Number(result.downloaded) || 0
+          : size;
+    bytes += moved;
+    keptBytes += Math.max(0, size - moved);
   }
+  const fetched = bytes > 0;
   if (ui)
-    finishRow(ui, MOONSHINE_ID, {
-      ok: true,
-      bytes,
-      seconds: Math.max(1, (Date.now() - startedAt) / 1000),
-      sha: true,
-    });
+    finishRow(
+      ui,
+      MOONSHINE_ID,
+      fetched
+        ? {
+            ok: true,
+            bytes,
+            seconds: Math.max(1, (Date.now() - startedAt) / 1000),
+            sha: true,
+            ...(keptBytes > 0 ? { note: `${gbOf(keptBytes)} already on disk kept` } : {}),
+          }
+        : {
+            ok: true,
+            present: true,
+            note: "SHA-256 checked, not downloaded again",
+            bytes: keptBytes || bytesOnDisk(path.join(root, ...MOONSHINE_DIR)),
+          },
+    );
   closeBoard();
-  log("[FRIDAY] ok       moonshine-en (pinned files, SHA-256 checked, English streaming speech)");
-  if (!download)
+  // With a board the DONE or KEPT row says it (as runJob does); a text line is for a run without one.
+  if (!ui)
+    log(
+      fetched
+        ? "[FRIDAY] ok       moonshine-en (pinned files, SHA-256 checked, English streaming speech)"
+        : "[FRIDAY] ok       moonshine-en present (SHA-256 checked); not downloaded again",
+    );
+  if (checkDigests)
     electronModule.load("pin-resolver.cjs").recordInstall(
       MOONSHINE_ID,
       {
@@ -4049,11 +4227,11 @@ async function fetchMoonshine(
   return {
     id: MOONSHINE_ID,
     ok: true,
-    downloaded: true,
+    downloaded: fetched,
     bytes,
     version: set.version,
     path: path.join(root, ...MOONSHINE_DIR),
-    action: "install",
+    action: fetched ? "install" : "reuse",
     newest: set.version,
   };
 }
@@ -4186,7 +4364,11 @@ async function prefetch(
   if (root && wanted.has("engines") && !onlyIds && (resolveRunner || !download)) {
     const ask = resolveRunner || engineInstall.resolveRunner;
     const ids = [
-      ...(llamaCppWanted(env, platform, plan?.llama) ? ["llamacpp"] : []),
+      // A present build is compared with the newest release too, so an older one is updated (never left behind silently).
+      ...(llamaCppWanted(env, platform, plan?.llama) ||
+      llamaCppPresentChecked(env, platform, plan?.llama, null)
+        ? ["llamacpp"]
+        : []),
       ...(wantOllama && !existing.installed ? ["ollama"] : []),
     ];
     for (const id of ids) {
@@ -4279,14 +4461,20 @@ async function prefetch(
         .map((row) => row.line),
     );
     // "x will be fetched" per file is what the download board already shows; the list is kept under FRIDAY_VERBOSE=1.
-    const perFile = /will be fetched/;
+    // So is "x already on disk" for a model that has a row of its own on a board of this pass: its KEPT row names it, with
+    // the size on disk, so the same file is never named twice with two numbers.
+    const boarded = new Set(
+      jobs.filter((job) => wanted.has(job.phase) && !job.skipReason).map((job) => job.id),
+    );
+    const perFile = (line) =>
+      /will be fetched/.test(line) ||
+      boarded.has(/^\[FRIDAY\] ok\s+(\S+) already on disk \(/.exec(line)?.[1]);
     // A line about what this PC does not get is a plan decision (data): the voice plan names those lines in
     // `decisionLines`, and only those are never printed. A line is never hidden for the words it uses.
     const decision = new Set(voicePlan.decisionLines || []);
     const verbose = String(env.FRIDAY_VERBOSE ?? "") === "1";
     for (const line of voicePlan.lines)
-      if (!sizeLines.has(line) && !decision.has(line) && (verbose || !perFile.test(line)))
-        log(line);
+      if (!sizeLines.has(line) && !decision.has(line) && (verbose || !perFile(line))) log(line);
   }
   const installer = jobs.find((row) => row.kind === "installer");
   if (installer && wanted.has("engines")) {
@@ -4565,7 +4753,7 @@ async function prefetch(
             ok: true,
             present: true,
             note: `${how}, not downloaded again`,
-            bytes: (row.kind === "plan-pin" && planPinBytesOnDisk(row)) || bytesOnDisk(row.ready),
+            bytes: rowBytesOnDisk(row),
           });
         else {
           const there = bytesOnDisk(row.ready);
@@ -4666,7 +4854,7 @@ async function prefetch(
           ok: true,
           present: true,
           note,
-          bytes: (row.kind === "plan-pin" && planPinBytesOnDisk(row)) || bytesOnDisk(row.ready),
+          bytes: rowBytesOnDisk(row),
         });
       else log(`[FRIDAY] ok       ${row.id} ${note}`);
       return {
@@ -4765,6 +4953,8 @@ async function prefetch(
       ? fetchMoonshine(root, {
           log: say,
           download: fetchModel,
+          // The real downloader: kept files are held to their SHA-256 and the install is recorded.
+          ...(download ? {} : { verify: true }),
           reach,
           board: {
             update: (id, event) => uiRef.current?.update(id, event),
@@ -4885,11 +5075,19 @@ async function prefetch(
       const outcomes = await runPool(list);
       rows.push(...outcomes);
       // llama.cpp: the CPU zip is fetched above; here the build the plan chose is installed into FRIDAY's engines folder.
+      // A build the plan found present (no archive job) gets the same check: the ok line and the reuse record when it is
+      // current, the update when it is older than the newest release, broken, or outranked by the plan's backend.
       const llamaJob = list.find((row) => row.kind === "archive");
-      if (llamaJob) {
-        const fetched = outcomes.find((row) => row.id === llamaJob.id);
-        const planned = plan?.llama?.install?.backend;
-        const have = llamaRuntime.installedBuild(root);
+      const llamaPresent =
+        !llamaJob && llamaCppPresentChecked(env, platform, plan?.llama, onlyIds)
+          ? llamaRuntime.installedBuild(root)
+          : null;
+      if (llamaJob || llamaPresent) {
+        const llamaId = llamaJob ? llamaJob.id : "llamacpp-runtime";
+        const fetched = llamaJob ? outcomes.find((row) => row.id === llamaJob.id) : undefined;
+        const planned =
+          plan?.llama?.install?.backend || (llamaJob ? undefined : llamaPresent?.backend);
+        const have = llamaPresent || llamaRuntime.installedBuild(root);
         // A healthy build in use stays; a CPU build on a PC whose plan chose a better one is the only case that installs
         // over it (the CPU build stays beside it as the fallback until the new one has started).
         const upgrade =
@@ -4910,7 +5108,13 @@ async function prefetch(
           pins.llamacpp?.ok === true &&
           updatePolicy.mode(env) !== "off";
         if (have && !upgrade && !broken && !behind) {
-          log(`[FRIDAY] ok       llama.cpp already installed at ${have.server}`);
+          const haveVersion = String(llamaRuntime.readBackend(root)?.version || "");
+          const about = [haveVersion && `b${haveVersion.replace(/^b/i, "")}`, have.backend]
+            .filter(Boolean)
+            .join(", ");
+          log(
+            `[FRIDAY] ok       llama.cpp already installed at ${have.server}${about ? ` (${about})` : ""}`,
+          );
           recordEngine(
             root,
             "llamacpp",
@@ -4935,13 +5139,16 @@ async function prefetch(
             env,
             board: board === undefined && !download,
             ...(upgrade || behind ? { keepCurrent: have.backend } : {}),
+            // An update of the build in use (same backend, newer release) stays on that backend: it never steps down, and
+            // a CPU build is replaced by the newer CPU build (the chain without its CPU step would hold nothing to install).
+            ...(behind && !upgrade && have.backend ? { only: have.backend } : {}),
           });
-          const at = rows.findIndex((row) => row.id === llamaJob.id);
+          const at = llamaJob ? rows.findIndex((row) => row.id === llamaJob.id) : -1;
           if (put.ok && at >= 0 && !rows[at].ok) rows[at] = { id: llamaJob.id, ok: true };
           // The GPU zips (and a CPU zip the pool did not bring) are fetched by the installer itself: they count too.
           if (put.ok && put.bytes > 0)
             rows.push({
-              id: `${llamaJob.id}-engine`,
+              id: `${llamaId}-engine`,
               ok: true,
               downloaded: true,
               bytes: put.bytes,
@@ -4962,9 +5169,18 @@ async function prefetch(
               { env },
             );
           }
-          const kept = !put.ok && upgrade && !strict(env);
+          const kept = !put.ok && (upgrade || (!llamaJob && behind)) && !strict(env);
           if (!put.ok && at >= 0 && !kept)
             rows[at] = { id: llamaJob.id, ok: false, error: put.error };
+          // A present build whose update failed stays in use: the installer already said so (a notice, never a stop);
+          // strict, or a broken build that could not be replaced, is a failure row.
+          if (!put.ok && !llamaJob && !kept) {
+            if (!put.kept)
+              log(
+                `[FRIDAY] ${strict(env) ? "FAIL    " : "NOTE    "} llama.cpp update did not finish (${put.error || "unknown error"})`,
+              );
+            rows.push({ id: llamaId, ok: false, error: put.error });
+          }
         }
       }
       // A PC with no usable graphics part: its GPU llama.cpp build is one SKIP row with the plan's exact reason.
@@ -5185,6 +5401,10 @@ async function prefetch(
     const here = (row) => {
       if (row.kind === "installer") return Boolean(existing.installed) || fs.existsSync(row.ready);
       if (row.kind === "pinned") {
+        // A helper resolved from its source is judged by the size it resolved to, the rule alreadyThere uses: its size
+        // hint is a planning number, so a newer file of another size still leaves the phase stamp fresh.
+        const resolved = resolvedHelperFits(row);
+        if (resolved !== null) return resolved && voiceWeights.fileSize(row.ready) > 0;
         try {
           const want = Number(row.job.sources[0]?.bytes) || 0;
           const size = fs.statSync(row.ready).size;
@@ -5209,7 +5429,11 @@ async function prefetch(
       // A runner already held has no job, so it is counted here: a stage that verified two runners is not "0 kept".
       const held =
         (existing.installed ? 1 : 0) +
-        (llamaCppWanted(env, platform, plan?.llama) && llamaRuntime.installed(root) ? 1 : 0);
+        ((llamaCppWanted(env, platform, plan?.llama) ||
+          llamaCppPresentChecked(env, platform, plan?.llama, null)) &&
+        llamaRuntime.installed(root)
+          ? 1
+          : 0);
       count = Math.max(count, held);
     }
     if (name === "ollama-models" || name === "local-models") {
@@ -5932,14 +6156,19 @@ function chosenOf(plan) {
 function derivedChosen(p) {
   const rows = [];
   // A pick the PC already holds keeps its size on disk but fetches nothing, so the total never counts it twice.
-  const add = (role, pick, where, sizeBytes = 0, note = "", action = "") =>
+  // `fetch` (bytes) says what a row of several picks still downloads when only some of them are held.
+  const add = (role, pick, where, sizeBytes = 0, note = "", action = "", fetch) =>
     rows.push({
       role,
       pick: String(pick),
       where,
       sizeBytes: Number(sizeBytes) || 0,
       note,
-      ...(action === "present" ? { fetchBytes: 0 } : {}),
+      ...(action === "present"
+        ? { fetchBytes: 0 }
+        : Number.isFinite(fetch)
+          ? { fetchBytes: Math.max(0, fetch) }
+          : {}),
     });
   const c = p.chat;
   if (c?.fastModel)
@@ -5965,7 +6194,7 @@ function derivedChosen(p) {
       "GPU libraries",
       "CUDA 12 libraries",
       "GPU",
-      pk.cudaLibs.bytes || 0,
+      pk.cudaLibs.bytes || pk.cudaLibs.sizeBytes || 0,
       "",
       pk.cudaLibs.action,
     );
@@ -5985,8 +6214,8 @@ function derivedChosen(p) {
   const v = p.voice;
   if (v?.planned) {
     // The voice plan sizes its own two picks (`voice.chosen`: the live ear and the voice), so the rows carry their bytes.
-    const sized = (role) =>
-      (Array.isArray(v.chosen) ? v.chosen : []).find((c) => c?.role === role)?.sizeBytes || 0;
+    const picks = Array.isArray(v.chosen) ? v.chosen : [];
+    const sized = (role) => picks.find((c) => c?.role === role)?.sizeBytes || 0;
     add(
       "Listening",
       `${v.sttSize} ${v.sttCompute}`,
@@ -5995,11 +6224,23 @@ function derivedChosen(p) {
     );
     const ids = [...(v.install || []), ...(v.onDisk || [])].map(String);
     const voices = ids.filter((id) => /tts|supertonic|piper|kokoro|voice/i.test(id));
+    // The row names every voice, so its size is every named voice's size (not the main voice alone); what it still
+    // fetches is the size of the named voices the plan downloads (`install`), the held ones fetch nothing.
+    const installing = new Set((v.install || []).map(String));
+    const spoken = picks.filter((c) => voices.includes(String(c?.pick)));
+    const voiceBytes = spoken.reduce((n, c) => n + (Number(c.sizeBytes) || 0), 0);
     add(
       "Speaking",
       voices.length ? voices.join(", ") : `profile ${v.profile}`,
       "CPU",
-      sized("voice"),
+      voiceBytes || sized("voice"),
+      "",
+      "",
+      voiceBytes
+        ? spoken
+            .filter((c) => installing.has(String(c.pick)))
+            .reduce((n, c) => n + (Number(c.sizeBytes) || 0), 0)
+        : undefined,
     );
   }
   for (const g of Array.isArray(p.optional) ? p.optional : []) {
@@ -6766,13 +7007,22 @@ function runFetchedBytes(root, env = process.env) {
   }
 }
 
-async function finishRun(root, rows, { env = process.env, log = console.log } = {}) {
+/**
+ * `fetchedAtStart` is the run counter when this call began (the toolkit and every earlier phase child already added to
+ * it), so the line says only what THIS call moved; `phases` scopes the plan side to the stages this call owns. A call
+ * that moved nothing prints no line.
+ */
+async function finishRun(
+  root,
+  rows,
+  { env = process.env, log = console.log, fetchedAtStart = 0, phases } = {},
+) {
   try {
     const plan = recordedPlanState(root, env, {})?.record;
     const update = (rows || []).find((row) => row?.id === "ollama-update" && row.downloaded);
     const said = downloadedLine({
-      fetched: runFetchedBytes(root, env),
-      plan: planTotalBytes(plan),
+      fetched: Math.max(0, runFetchedBytes(root, env) - (Number(fetchedAtStart) || 0)),
+      plan: planTotalBytes(plan, phases ? { phases } : {}),
       extras: update ? [{ label: "Ollama update", bytes: update.bytes }] : [],
     });
     if (said) log(said);
@@ -6984,7 +7234,8 @@ async function installLlamaEngine(root, ctx) {
     {
       facts,
       ...(backend ? { backend } : {}),
-      ...(ctx.keepCurrent ? { keepCurrent: true } : {}),
+      // `only` already holds the chain to one backend; dropping the CPU step there would leave a CPU update nothing.
+      ...(ctx.keepCurrent && !ctx.only ? { keepCurrent: true } : {}),
       ...(ctx.only ? { only: ctx.only } : {}),
       ...(llama.pin ? { pin: llama.pin } : {}),
       // ROCm, SYCL, OpenVINO and the Adreno builds are optional: only FRIDAY_SETUP_OPTIONAL_LLAMA=1 tries them.
@@ -8115,7 +8366,10 @@ module.exports = {
   orderByReach,
   moonshineReady,
   alreadyThere,
+  resolvedHelperFits,
   bytesOnDisk,
+  rowBytesOnDisk,
+  voiceModelBytesOnDisk,
   voiceDryRun,
   setupCudaVerdict,
   setupProbe,
@@ -8151,6 +8405,7 @@ module.exports = {
   dataPinJob,
   dataPinThere,
   dataPython,
+  adoptVenvPython,
   fetchDataPin,
   unpackDataArchive,
   dataLicenceNote,
@@ -8329,11 +8584,12 @@ function fileBelow(dir, pattern, depth = 4) {
 }
 
 /**
- * Which GPU library sets already sit in the venv, read from the files themselves (no process is started): the CUDA 12
- * libraries (cuBLAS 12 and cuDNN 9) and the two ONNX Runtime library bundles (CUDA 13 and CUDA 12). The setup ledger
- * cannot answer this alone: the later bundles add folders to `nvidia/`, which changes what the ledger recorded for
- * the earlier ones. Anything unreadable is false, so the plan falls back to counting the download. Executors keep
- * their own probes and stay the judges of what is really missing.
+ * Which GPU library sets already sit in the venv, read from the venv itself (no process is started): the CUDA 12
+ * libraries (cuBLAS 12 and cuDNN 9) and the two ONNX Runtime library bundles (CUDA 13 and CUDA 12). A set counts as
+ * present when every distribution its pip bundle names is installed (`engineInstall.bundleInstalled`, the same check the
+ * GPU-library executor uses, so the plan and the install never disagree), or when its known DLLs are on disk. The setup
+ * ledger cannot answer this alone: the later bundles add folders to `nvidia/`, which changes what the ledger recorded for
+ * the earlier ones. Anything unreadable is false, so the plan falls back to counting the download.
  */
 function gpuLibsOnDisk(env = process.env, deps = {}) {
   const none = { "cuda-libs": false, "cuda13-libs": false, "cuda12-ort-libs": false };
@@ -8342,7 +8598,10 @@ function gpuLibsOnDisk(env = process.env, deps = {}) {
       deps.python ?? require("./explicit-python.cjs").explicitPython(env.FRIDAY_PYTHON);
     if (!python) return none;
     const found = { ...none };
-    for (const site of venvSitePackages(python)) {
+    const sites = venvSitePackages(python);
+    for (const id of Object.keys(none))
+      if (engineInstall.bundleInstalled(id, sites)) found[id] = true;
+    for (const site of sites) {
       const nvidia = path.join(site, "nvidia");
       if (!fs.existsSync(nvidia)) continue;
       if (
@@ -9287,7 +9546,12 @@ async function thisPcPlan(root, options = {}) {
     [];
   let voicePlan = null;
   const voice = {
-    voiceInstallPlan: (...args) => (voicePlan = voiceWeights.voiceInstallPlan(...args)),
+    // A model already here is named with the bytes it holds (the size its KEPT board row prints), never the manifest's.
+    voiceInstallPlan: (planRoot, probe, deps = {}) =>
+      (voicePlan = voiceWeights.voiceInstallPlan(planRoot, probe, {
+        sizeOf: voiceWeights.fileSize,
+        ...deps,
+      })),
   };
   const llamaHere = (() => {
     try {
@@ -9729,7 +9993,7 @@ async function voiceDryRun(root, log = console.log, deps = {}) {
   const plan = voiceWeights.voiceInstallPlan(
     root,
     setupProbe(deps.env || process.env, { hardwareFacts: () => facts, root }),
-    { exists: deps.exists || fs.existsSync },
+    { exists: deps.exists || fs.existsSync, sizeOf: deps.sizeOf || voiceWeights.fileSize },
   );
   for (const line of plan.lines) log(line);
   // What the run fetches: the plan's models, the streaming ear and the optional ears (each listed above as "will be fetched").
@@ -9765,6 +10029,10 @@ if (require.main === module && process.argv.includes("--plan")) {
   const scope = scopeAt >= 0 ? String(process.argv[scopeAt + 1] || "") : "";
   // Setup already printed the table ahead of Step 1 (FRIDAY_PLAN_PRINTED=1): Step 4 does not measure and print it twice.
   if (!json && !delta && String(process.env.FRIDAY_PLAN_PRINTED ?? "") === "1") process.exit(0);
+  // The plan reads what is installed in the kernel venv (CUDA libraries, ONNX Runtime) the same way the download phases
+  // do: setup never names FRIDAY_PYTHON, so without this every opening plan counted installed GPU libraries as downloads.
+  process.env.FRIDAY_ROOT = process.env.FRIDAY_ROOT || picked.root;
+  adoptVenvPython(process.env);
   // When this PC was measured: read from the durable record BEFORE the plan, so the line below says the truth.
   const measuredBefore = json ? null : (readStoredPcRecord(picked.root)?.at ?? null);
   thisPcPlan(picked.root, { env: process.env }).then(
@@ -9862,16 +10130,9 @@ if (require.main === module && process.argv.includes("--plan")) {
       });
     }
     process.env.FRIDAY_ROOT = process.env.FRIDAY_ROOT || picked.root;
-    // A FRIDAY_PYTHON that points nowhere is dropped; the kernel virtual environment is used instead.
-    require("./explicit-python.cjs").dropStalePython(process.env);
-    if (!process.env.FRIDAY_PYTHON) {
-      try {
-        const venv = require("./python-runtime.cjs").resolveVenvPython();
-        if (venv && require("node:fs").existsSync(venv)) process.env.FRIDAY_PYTHON = venv;
-      } catch {
-        /* Moonshine is then skipped with a note, as before */
-      }
-    }
+    // A FRIDAY_PYTHON that points nowhere is dropped; the kernel virtual environment is used instead (none: Moonshine
+    // is then skipped with a note, as before).
+    adoptVenvPython(process.env);
     // Every CMD run records the folder it built into: the development staging folder moves into the chosen root, any other
     // build root is copied from, so the installed app finds what this PC fetched. A hosted runner leaves no pointer.
     if (picked.development) electronModule.load("staged-assets.cjs").recordStaging(picked.root);
@@ -9889,6 +10150,8 @@ if (require.main === module && process.argv.includes("--plan")) {
       force: process.argv.includes("--force"),
       by: String(process.env.FRIDAY_SUMMARY_OWNER || "") || "setup",
     };
+    // The run counter before this call: the closing line says only what this call fetched, not the toolkit's bytes.
+    const fetchedAtStart = runFetchedBytes(picked.root, process.env);
     prefetchWithRetries(picked.root, {
       phases: phaseSet,
       stamps,
@@ -9897,6 +10160,8 @@ if (require.main === module && process.argv.includes("--plan")) {
       async (rows) => {
         const failures = await finishRun(picked.root, rows, {
           env: process.env,
+          fetchedAtStart,
+          phases: phaseSet,
         });
         finish(failures && strict() ? 1 : 0);
       },

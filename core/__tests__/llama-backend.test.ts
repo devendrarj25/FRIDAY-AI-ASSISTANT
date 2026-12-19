@@ -397,7 +397,7 @@ describe("CUDA 13, ROCm, ARM64, SYCL and OpenVINO builds (b12774 names)", () => 
   });
 });
 
-describe("healthCheck: three seconds, and a loader failure is a failure", () => {
+describe("healthCheck: twenty seconds, and a loader failure is a failure", () => {
   it("exit 0 is healthy; a timeout, a missing-DLL status and silence are not", async () => {
     expect(
       await llama.healthCheck("bin", ["--version"], {
@@ -405,15 +405,27 @@ describe("healthCheck: three seconds, and a loader failure is a failure", () => 
       }),
     ).toMatchObject({ ok: true });
     const timeoutSeen: number[] = [];
-    const slow = await llama.healthCheck("bin", ["--version"], {
-      exec: async (_f: string, _a: string[], o: { timeout: number }) => {
+    const cwdSeen: string[] = [];
+    const bin = path.join("engines", "b13468-cuda-13.5", "llama-server.exe");
+    const slow = await llama.healthCheck(bin, ["--version"], {
+      exec: async (_f: string, _a: string[], o: { timeout: number; cwd: string }) => {
         timeoutSeen.push(o.timeout);
+        cwdSeen.push(o.cwd);
         return { code: -1, killed: true, output: "" };
       },
     });
-    expect(timeoutSeen).toEqual([3000]);
+    // A cold CUDA build loads hundreds of MB of DLLs on its first start: 3 s turned a healthy build into a failure.
+    expect(timeoutSeen).toEqual([20000]);
+    expect(llama.HEALTH_TIMEOUT_MS).toBe(20000);
+    // It runs in the binary's own folder, where Windows finds the DLLs of the same zip.
+    expect(cwdSeen).toEqual([path.dirname(bin)]);
     expect(slow).toMatchObject({ ok: false });
-    expect(slow.reason).toMatch(/3 s/);
+    expect(slow.reason).toBe("did not answer within 20 s");
+    const shorter = await llama.healthCheck("bin", ["--version"], {
+      timeoutMs: 5000,
+      exec: async () => ({ code: -1, killed: true, output: "" }),
+    });
+    expect(shorter.reason).toBe("did not answer within 5 s");
     const dll = await llama.healthCheck("bin", [], {
       exec: async () => ({ code: 0xc0000135, output: "" }),
     });

@@ -216,6 +216,46 @@ describe("what the summary and the echo row say", () => {
     expect(smoke.summaryLine([])).toContain("nothing beyond the file checks above");
   });
 
+  it("drops 'GPU use' from the not-run list only when the GPU speech proof passed, and names that proof", () => {
+    for (const when of ["this run", "today"] as const) {
+      const line = smoke.summaryLine(["the offline voice spoke the English test line"], {
+        gpuProof: { proven: true, when },
+      });
+      expect(line).toContain(`GPU: proven by the GPU speech proof (${when}).`);
+      expect(line).toContain("Not run here: microphone capture, echo cancellation, the wake word");
+      expect(line).not.toContain("GPU use");
+    }
+    // No proof, a failed one, or an unknown "when" keeps the fixed text: the GPU is never claimed without a passed proof.
+    for (const gpuProof of [
+      null,
+      { proven: false, when: null },
+      { proven: true, when: "yesterday" },
+      { proven: "yes", when: "today" },
+    ]) {
+      const line = smoke.summaryLine([], { gpuProof });
+      expect(line).toContain(
+        "Not run here: microphone capture, echo cancellation, the wake word, GPU use",
+      );
+      expect(line).not.toContain("proven by the GPU speech proof");
+    }
+  });
+
+  it("voiceSmoke passes the proof it was given to its summary line", () => {
+    const seen: string[] = [];
+    smoke.voiceSmoke({
+      python: "py",
+      fridayRoot: temp(),
+      run: stand({}),
+      log: (line: string) => seen.push(line),
+      langs: false,
+      exists: onDisk(),
+      gpuProof: { proven: true, when: "today" },
+    });
+    const summary = seen.find((line) => line.startsWith("voice runtime: PASS."))!;
+    expect(summary).toContain("GPU: proven by the GPU speech proof (today).");
+    expect(summary).not.toContain("GPU use");
+  });
+
   it("says the kernel echo canceller is measure-only and the live control is the browser's plus the renderer's", () => {
     const { text } = run({}, []);
     expect(text).toContain("echo: the kernel canceller is measure-only (it gates nothing)");

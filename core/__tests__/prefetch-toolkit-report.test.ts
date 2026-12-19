@@ -52,6 +52,96 @@ function wingetRun(env: Record<string, string> = {}) {
   return { lines, summary: print.summary() };
 }
 
+describe("winget's one-sentence answers stay out of the board", () => {
+  const answers = [
+    "No installed package found matching input criteria.",
+    "No applicable update found.",
+    "No available upgrade found.",
+    "No newer package versions are available from the configured sources.",
+  ];
+  const printed = (env: Record<string, string>) => {
+    const lines: string[] = [];
+    const print: Printer = toolkit.eventPrinter((l: string) => lines.push(l), "PHP", undefined, {
+      tty: false,
+      out: { write: () => undefined },
+      now: () => 0,
+      env,
+    });
+    for (const line of answers) print({ line });
+    print.end();
+    return { lines, summary: print.summary() };
+  };
+
+  it("prints none of them, and none of them counts as proof of a winget install", () => {
+    const { lines, summary } = printed({});
+    expect(lines).toEqual([]);
+    expect(summary.winget).toBe(false);
+    for (const line of answers)
+      expect(
+        toolkit.WINGET_ANSWERS.some((pattern: RegExp) => pattern.test(line)),
+        line,
+      ).toBe(true);
+    // An ordinary job line still passes.
+    expect(
+      toolkit.WINGET_ANSWERS.some((pattern: RegExp) => pattern.test("installer exit code 1603")),
+    ).toBe(false);
+  });
+
+  it("keeps them with FRIDAY_VERBOSE=1, still without claiming winget", () => {
+    const { lines, summary } = printed({ FRIDAY_VERBOSE: "1" });
+    expect(lines.join("\n")).toContain("No installed package found matching input criteria.");
+    expect(summary.winget).toBe(false);
+  });
+
+  const all = Object.fromEntries(
+    manifest.prefetch.map((row: { id: string }) => [
+      row.id,
+      row.id === ".NET SDK" ? "10.0.100" : "1.0.0",
+    ]),
+  ) as Record<string, string>;
+  const runWith = async (result: Record<string, unknown>) => {
+    const lines: string[] = [];
+    const stub = {
+      detectTools: async () => ({
+        tools: Object.entries(all).map(([id, version]) => ({ id, installed: true, version })),
+      }),
+      wingetUpgrades: async () => ({}),
+      toolById: (id: string) => ({ id }),
+      latestFor: async (tool: { id: string }) => (tool.id === "CMake" ? "2.0.0" : null),
+      runJob: async (job: { id: string }, emit: (e: unknown) => void) => {
+        emit({ id: job.id, line: "No installed package found matching input criteria." });
+        return result;
+      },
+    };
+    await toolkit.prefetchToolkit("C:/friday", {
+      platform: "win32",
+      env: { CI: "", GITHUB_ACTIONS: "", PATH: "" },
+      ledger: toolkit.memoryLedger(),
+      stamps: { fresh: () => null, tally: () => undefined, record: () => undefined },
+      exists: () => false,
+      installedBin: () => null,
+      toolchain: stub,
+      log: (l: string) => lines.push(l),
+    });
+    return lines.join("\n");
+  };
+
+  it("a copy winget did not install: only the closing line says so", async () => {
+    const text = await runWith({ ok: true, outsideWinget: true });
+    expect(text).not.toContain("No installed package found");
+    expect(text).toContain(
+      "CMake 1.0.0 was not installed by winget; left as it is (2.0.0 is out; update it from its own installer)",
+    );
+  });
+
+  it("the vendor's installer took over: only the fetched row says so, from the official installer", async () => {
+    const text = await runWith({ ok: true, via: "url", probe: { version: "2.0.0" } });
+    expect(text).not.toContain("No installed package found");
+    expect(text).toMatch(/CMake +\[#{24}\] DONE {2}2\.0\.0 .*official installer/);
+    expect(text).not.toMatch(/CMake +\[#{24}\] DONE .* winget/);
+  });
+});
+
 describe("winget is one row per tool", () => {
   it("collects winget's narration for the closing row instead of printing it", () => {
     const { lines, summary } = wingetRun();

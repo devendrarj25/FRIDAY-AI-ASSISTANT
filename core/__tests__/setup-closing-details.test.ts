@@ -173,10 +173,13 @@ describe("the details block of the closing, per kind of PC", () => {
     expect(whole).toContain("1.0 GB more than the plan");
     const clean = readiness.detailLines({ bytes: 2.2e9, planned: 4e9, width: 100 }).join("\n");
     expect(clean).toContain("1.8 GB of the plan was already on this PC or waits for later");
-    // the closing lines pass the step the run stopped at
-    expect(readFileSync(path.join(repo, "scripts/setup-notices.cjs"), "utf8")).toMatch(
-      /earlierBytes: earlierRunBytes\(\{ root, env, since: since \|\| "" \}\),\s*stoppedAt,/,
+    // the closing lines pass the step the run stopped at, and the details read the same downloaded bytes as the closing line
+    const source = readFileSync(path.join(repo, "scripts/setup-notices.cjs"), "utf8");
+    expect(source).toMatch(
+      /earlierBytes: earlierRunBytes\(\{ root: at, env, since: since \|\| "" \}\),\s*stoppedAt,/,
     );
+    expect(source).toMatch(/bytes: downloaded,/);
+    expect(source).toMatch(/closingLines\(\{[^}]*\bdownloaded \}\)/);
   });
 
   it("lists the later items under the Install Manager heading and a failed required item gets the next command", () => {

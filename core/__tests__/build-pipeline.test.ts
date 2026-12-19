@@ -679,6 +679,51 @@ describe("build pipeline", () => {
     expect(() =>
       run({ status: 1, stdout: "ModuleNotFoundError: No module named 'voice_runtime'" }, "broken"),
     ).toThrow(/stt-self-test failed \(1\): .*voice_runtime/);
+    // The verdict is the JSON answer, not the word "skipped": stt.py writes `"skipped": false` on every real run.
+    expect(run({ status: 0, stdout: '{"ok": true, "skipped": false}' }, "real")).toContain(
+      "stt-self-test ok",
+    );
+    expect(run({ status: 0, stdout: '{"ok": true, "skipped": false}' }, "real2")).not.toContain(
+      "not run",
+    );
+    expect(() =>
+      run(
+        { status: 1, stdout: '{"ok": false, "skipped": false, "error": "model-missing: x"}' },
+        "fail",
+      ),
+    ).toThrow(/stt-self-test failed \(1\): .*model-missing/);
+    // A crash whose log line holds "skipped" before its traceback is a failure, never a skip.
+    expect(() =>
+      run(
+        {
+          status: 1,
+          stdout:
+            "stt: decode patch skipped: X\nTraceback (most recent call last):\nRuntimeError: boom",
+        },
+        "crash",
+      ),
+    ).toThrow(/stt-self-test failed \(1\): .*boom/);
+    // Exit 0 with no answer, or an answer that is not ok, is not a pass.
+    expect(() => run({ status: 0, stdout: "av is not installed; skipped" }, "noanswer")).toThrow(
+      /stt-self-test failed \(0, no answer\)/,
+    );
+    expect(() => run({ status: 0, stdout: '{"ok": false, "skipped": false}' }, "notok")).toThrow(
+      /stt-self-test failed \(0, ok is not true\)/,
+    );
+    // A skip names its cause from the answer.
+    expect(
+      run(
+        {
+          status: 0,
+          stdout:
+            'noise\n{"ok": true, "skipped": true, "reason": "faster-whisper is not installed"}',
+        },
+        "skip2",
+      ),
+    ).toContain("stt-self-test not run (faster-whisper is not installed)");
+    expect(run({ status: 1, stdout: '{"skipped": "no model"}' }, "skip3")).toContain(
+      "stt-self-test not run (no model)",
+    );
   });
 
   it("names the official and test differences and keeps new checks in the pipeline", () => {
@@ -1399,7 +1444,9 @@ describe("packaged self-check probes that can hang have a timeout and a clear fa
         extract: () => undefined,
         runner: (probe: Record<string, unknown>) => {
           seen.push(probe);
-          return { status: 0, stdout: "initialize" };
+          return probe["name"] === "stt-self-test"
+            ? { status: 0, stdout: '{"ok": true, "skipped": false}' }
+            : { status: 0, stdout: "initialize" };
         },
       });
       const stt = seen.find((p) => p["name"] === "stt-self-test");

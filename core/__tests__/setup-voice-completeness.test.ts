@@ -67,7 +67,7 @@ describe("setup and Doctor run the voice files for real, not only check that the
   const smoke = read("scripts/voice-smoke.cjs");
 
   it("setup runs the shared voice smoke test after the models are fetched, on Windows only", () => {
-    const probe = setup.indexOf("voiceSmokeTest(picked.root)");
+    const probe = setup.indexOf("voiceSmokeTest(picked.root, speechProof)");
     expect(probe).toBeGreaterThan(setup.indexOf("whisper-load-probe.json"));
     expect(setup.indexOf("function fetchModelsAndProbe")).toBeLessThan(probe);
     // Downloads never wait for the voice packages: the call is guarded by win only.
@@ -90,7 +90,7 @@ describe("setup and Doctor run the voice files for real, not only check that the
     expect(body).toContain('"--load-probe", "--model", probeModel.size');
     expect(body).not.toContain('["small", "base"]');
     expect(body).toContain("setupProbeModel(");
-    expect(guardAt).toBeLessThan(body.indexOf("voiceSmokeTest(picked.root)"));
+    expect(guardAt).toBeLessThan(body.indexOf("voiceSmokeTest(picked.root, speechProof)"));
     const skipped = body.slice(guardAt, body.indexOf("let probeModel"));
     expect(skipped).toContain('id: "model:setup"');
     expect(skipped).toContain('kind: "model"');

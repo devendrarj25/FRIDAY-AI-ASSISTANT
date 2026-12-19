@@ -65,6 +65,7 @@ const hw = require_("../../electron/hardware.cjs") as {
   driveOf: (target: unknown) => string | null;
   parseVideoControllers: (text: string) => Array<Rec>;
   parseNvidiaSmi: (text: string) => Array<Rec>;
+  vulkanDriverCount: (khronos: unknown, adapter: unknown) => number | null;
   CAPABILITY_SCRIPTS: { STATIC_SCRIPT: string; dynamicScript: () => string };
 };
 const read = (file: string) => readFileSync(new URL(`../../${file}`, import.meta.url), "utf8");
@@ -839,6 +840,61 @@ describe("detectCapabilities with fake probes", () => {
       winOptions(fakeShell({ static: STATIC_IGPU_LAPTOP, dynamic: DYNAMIC_DESKTOP }), fakeFs([])),
     );
     expect(hw.hardwareFacts(hardwareObject({ capabilities: absent })).vulkan).toBe(false);
+  });
+
+  it("a driver registered only in the display adapter's own key (DCH NVIDIA, AMD, Intel) is Vulkan", async () => {
+    const files = ["C:\\Windows\\System32\\vulkan-1.dll"];
+    const facts = async (fields: Record<string, unknown>) => {
+      const fixture = JSON.parse(STATIC_NVIDIA_DESKTOP) as Record<string, unknown>;
+      delete fixture.vulkanIcds;
+      const caps = await hw.detectCapabilities(
+        winOptions(
+          fakeShell({
+            static: JSON.stringify({ ...fixture, ...fields }),
+            dynamic: DYNAMIC_DESKTOP,
+          }),
+          fakeFs(files),
+        ),
+      );
+      return { caps, vulkan: hw.hardwareFacts(hardwareObject({ capabilities: caps })).vulkan };
+    };
+    // The RTX 2060 case: no legacy Khronos key at all (null), the driver lives under the adapter key.
+    const adapterOnly = await facts({ vulkanIcds: null, vulkanAdapterIcds: 1 });
+    expect((adapterOnly.caps as { vulkan: Rec }).vulkan.driverCount).toBe(1);
+    expect(adapterOnly.vulkan).toBe(true);
+    // An empty Khronos list does not outvote the adapter key.
+    const both = await facts({ vulkanIcds: 0, vulkanAdapterIcds: 2 });
+    expect((both.caps as { vulkan: Rec }).vulkan.driverCount).toBe(2);
+    expect(both.vulkan).toBe(true);
+    // A missing Khronos key and an unreadable adapter list are "not measured": the loader decides, never "no Vulkan".
+    const unread = await facts({ vulkanIcds: null, vulkanAdapterIcds: null });
+    expect((unread.caps as { vulkan: Rec }).vulkan.driverCount).toBeNull();
+    expect(unread.vulkan).toBe(true);
+    // Both lists read and both empty: the loader alone is still not Vulkan.
+    const none = await facts({ vulkanIcds: 0, vulkanAdapterIcds: 0 });
+    expect((none.caps as { vulkan: Rec }).vulkan.driverCount).toBe(0);
+    expect(none.vulkan).toBe(false);
+  });
+
+  it("vulkanDriverCount sums the lists that were read and is null only when neither was", () => {
+    expect(hw.vulkanDriverCount(null, null)).toBeNull();
+    expect(hw.vulkanDriverCount(undefined, "")).toBeNull();
+    expect(hw.vulkanDriverCount(null, 1)).toBe(1);
+    expect(hw.vulkanDriverCount(1, null)).toBe(1);
+    expect(hw.vulkanDriverCount(0, 0)).toBe(0);
+    expect(hw.vulkanDriverCount(2, 3)).toBe(5);
+    expect(hw.vulkanDriverCount(-1, true)).toBeNull();
+    expect(hw.vulkanDriverCount("1", 1.5)).toBe(1);
+  });
+
+  it("the static script reads the adapter key, never turns a missing Khronos key into 0, and skips denied subkeys", () => {
+    const script = hw.CAPABILITY_SCRIPTS.STATIC_SCRIPT;
+    expect(script).toContain("{4d36e968-e325-11ce-bfc1-08002be10318}");
+    expect(script).toContain("{5c4c3332-344d-483c-8739-259e934c9cc8}");
+    expect(script).toContain("-Name VulkanDriverName -ErrorAction SilentlyContinue");
+    expect(script).toContain("Get-ChildItem -LiteralPath $vp -ErrorAction SilentlyContinue");
+    expect(script).toContain("$o.vulkanAdapterIcds=$va");
+    expect(script).not.toMatch(/Vulkan\\Drivers[^;]*else \{ 0 \}/);
   });
 
   it("a 4 GB PC is critical: RAM pressure from the live free memory, small-RAM reason, no crash", async () => {

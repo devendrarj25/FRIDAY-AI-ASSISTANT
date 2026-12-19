@@ -349,6 +349,74 @@ describe("pip check output is read, scoped and answered with the right command",
     expect(probes.parsePipCheck("No broken requirements found.")).toEqual([]);
   });
 
+  it("skips the onnxruntime line only while a GPU or DirectML build provides the module", () => {
+    const ORT = "faster-whisper 1.2.1 requires onnxruntime, which is not installed.";
+    const missing = {
+      kind: "missing",
+      package: "faster-whisper",
+      version: "1.2.1",
+      requirement: "onnxruntime",
+      name: "onnxruntime",
+    };
+    // A GPU or DirectML build is installed (any spelling of its name): the line is expected and skipped.
+    expect(probes.parsePipCheck(ORT, { "onnxruntime-gpu": "1.32.0", numpy: "2.3.0" })).toEqual([]);
+    expect(probes.parsePipCheck(ORT, { onnxruntime_directml: "1.24.4" })).toEqual([]);
+    // No ONNX Runtime build at all: a real missing requirement, reported (and so repaired).
+    expect(probes.parsePipCheck(ORT, { numpy: "2.3.0" })).toEqual([missing]);
+    expect(probes.parsePipCheck(ORT, {})).toEqual([missing]);
+    // A listed name with no version is not installed.
+    expect(probes.parsePipCheck(ORT, { "onnxruntime-gpu": "" })).toEqual([missing]);
+    // Without a pip list the old reading stays.
+    expect(probes.parsePipCheck(ORT)).toEqual([]);
+  });
+
+  it("Doctor's row reads pip list only when that line is there, and reports it when no build provides onnxruntime", () => {
+    const ORT = "faster-whisper 1.2.1 requires onnxruntime, which is not installed.";
+    const py = "C:\\F\\runtime\\.venv\\Scripts\\python.exe";
+    const runWith =
+      (list: unknown[] | null, calls: string[][]) => (_exe: string, args: string[]) => {
+        calls.push(args);
+        if (args.includes("list"))
+          return list ? { status: 0, stdout: JSON.stringify(list) } : { status: 1, stdout: "" };
+        return { status: 1, stdout: `${ORT}\n` };
+      };
+    const none: string[][] = [];
+    const bare = probes.pipCheckRow(py, {
+      run: runWith([{ name: "numpy", version: "2.3.0" }], none),
+    });
+    expect(bare.ok).toBe(false);
+    expect(bare.found).toContain("requires onnxruntime, which is not installed");
+    expect(none.some((a) => a.includes("list"))).toBe(true);
+    const gpu: string[][] = [];
+    expect(
+      probes.pipCheckRow(py, {
+        run: runWith([{ name: "onnxruntime-gpu", version: "1.32.0" }], gpu),
+      }).ok,
+    ).toBe(true);
+    // pip list that does not answer keeps the line skipped, as before.
+    expect(probes.pipCheckRow(py, { run: runWith(null, []) }).ok).toBe(true);
+    // A pip check with no onnxruntime line never asks pip list.
+    const quiet: string[][] = [];
+    probes.pipCheckRow(py, {
+      run: (_exe: string, args: string[]) => {
+        quiet.push(args);
+        return { status: 0, stdout: "No broken requirements found." };
+      },
+    });
+    expect(quiet.some((a) => a.includes("list"))).toBe(false);
+  });
+
+  it("setup's pip check passes the venv's pip list, so a venv with no ONNX Runtime is not read as consistent", () => {
+    const setup = fs.readFileSync(
+      path.resolve(import.meta.dirname, "../../scripts/setup-python.cjs"),
+      "utf8",
+    );
+    const body = setup.slice(setup.indexOf("function pipCheckNow()"));
+    const now = body.slice(0, body.indexOf("\n}\n"));
+    expect(now).toContain("const installed = installedVersions();");
+    expect(now).toContain("Object.keys(installed).length ? installed : undefined");
+  });
+
   it("scopes an issue among the optional engine packages as optional and anything touching another package as kernel", () => {
     const optional = new Set<string>();
     expect(probes.pipIssueScope(probes.parsePipCheck(MISSING), optional)).toBe("optional");

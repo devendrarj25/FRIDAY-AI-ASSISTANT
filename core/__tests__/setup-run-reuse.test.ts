@@ -299,6 +299,403 @@ describe("the wheelhouse lock is refreshed by a local build only", () => {
   });
 });
 
+describe("the wheelhouse lock is read from PyPI at most once a day, by the full time of the last read", () => {
+  const lockAt = (checked: string, extra: Record<string, unknown> = {}) => {
+    const dir = temp();
+    const file = path.join(dir, "lock.json");
+    writeFileSync(
+      file,
+      JSON.stringify({
+        schema: 1,
+        checked,
+        platform: "win_amd64",
+        pythonTags: ["cp312"],
+        wheels: [
+          { filename: "a-1-py3-none-any.whl", sha256: "a".repeat(64), bytes: 5, tags: ["cp312"] },
+        ],
+        ...extra,
+      }),
+    );
+    return { file, checked: path.join(dir, "checked.json") };
+  };
+  const refused = async () => {
+    throw new Error("PyPI must not be read");
+  };
+
+  it("a lock read at 23:25Z is still fresh at 00:25Z the next day (the day changed, the hour did not)", async () => {
+    const { file, checked } = lockAt("2026-12-18");
+    expect(
+      wheelhouse.recordChecked(wheelhouse.readLock(file), {
+        file: checked,
+        now: new Date("2026-12-18T23:25:00Z"),
+      }),
+    ).toBe(true);
+    const result = await wheelhouse.refreshLockIfStale({
+      file,
+      checkedFile: checked,
+      env: {},
+      now: new Date("2026-12-19T00:25:00Z"),
+      write: refused,
+    });
+    expect(result).toMatchObject({ refreshed: false, reason: "checked within a day" });
+  });
+
+  it("with no recorded time the end of the checked day counts, never its midnight", async () => {
+    const { file, checked } = lockAt("2026-12-18");
+    const fresh = await wheelhouse.refreshLockIfStale({
+      file,
+      checkedFile: checked,
+      env: {},
+      now: new Date("2026-12-19T00:25:00Z"),
+      write: refused,
+    });
+    expect(fresh.reason).toBe("checked within a day");
+    let wrote = 0;
+    const stale = await wheelhouse.refreshLockIfStale({
+      file,
+      checkedFile: checked,
+      env: {},
+      now: new Date("2026-12-20T00:00:01Z"),
+      write: async () => {
+        wrote += 1;
+        return { checked: "2026-12-20" };
+      },
+    });
+    expect(stale.refreshed).toBe(true);
+    expect(wrote).toBe(1);
+  });
+
+  it("a recorded read older than a day is stale, and a record of another lock or day is not trusted", async () => {
+    const { file, checked } = lockAt("2026-12-18");
+    const lock = wheelhouse.readLock(file);
+    let wrote = 0;
+    const write = async () => {
+      wrote += 1;
+      return { checked: "2026-12-19" };
+    };
+    wheelhouse.recordChecked(lock, { file: checked, now: new Date("2026-12-18T01:00:00Z") });
+    expect(
+      (
+        await wheelhouse.refreshLockIfStale({
+          file,
+          checkedFile: checked,
+          env: {},
+          now: new Date("2026-12-19T02:00:00Z"),
+          write,
+        })
+      ).refreshed,
+    ).toBe(true);
+    // A record written for other wheels says nothing about this lock: the end of its day decides.
+    wheelhouse.recordChecked(
+      { ...lock, wheels: [{ ...lock.wheels[0], sha256: "b".repeat(64) }] },
+      { file: checked, now: new Date("2026-12-25T00:00:00Z") },
+    );
+    expect(
+      (
+        await wheelhouse.refreshLockIfStale({
+          file,
+          checkedFile: checked,
+          env: {},
+          now: new Date("2026-12-25T01:00:00Z"),
+          write,
+        })
+      ).refreshed,
+    ).toBe(true);
+    expect(wrote).toBe(2);
+  });
+
+  it("a successful refresh records the time of the read beside the lock", async () => {
+    const { file, checked } = lockAt("2026-12-10");
+    const now = new Date("2026-12-18T23:25:00Z");
+    await wheelhouse.refreshLockIfStale({
+      file,
+      checkedFile: checked,
+      env: {},
+      now,
+      write: async () => ({ checked: "2026-12-18" }),
+    });
+    expect(wheelhouse.readChecked(checked)).toMatchObject({ at: now.toISOString() });
+    // The committed lock's record lives in the gitignored .cache folder; any other lock keeps its record beside it.
+    expect(wheelhouse.checkedFileFor(wheelhouse.LOCK_FILE)).toBe(
+      path.join(root, ".cache", "wheelhouse-checked.json"),
+    );
+    expect(wheelhouse.checkedFileFor(file)).toBe(`${file}.checked.json`);
+  });
+
+  it("the lock identity ignores the checked day and the upload times, and follows every wheel field", () => {
+    const base = {
+      checked: "2026-12-01",
+      pythonTags: ["cp313", "cp312"],
+      wheels: [
+        { filename: "b.whl", sha256: "b".repeat(64), bytes: 2, tags: ["cp312"], uploaded: "x" },
+        { filename: "a.whl", sha256: "a".repeat(64), bytes: 1, tags: ["cp313", "cp312"] },
+      ],
+    };
+    const id = wheelhouse.lockIdentity(base);
+    expect(
+      wheelhouse.lockIdentity({
+        ...base,
+        checked: "2026-12-19",
+        pythonTags: ["cp312", "cp313"],
+        wheels: [...base.wheels].reverse().map((w) => ({ ...w, uploaded: "y" })),
+      }),
+    ).toBe(id);
+    for (const change of [
+      { sha256: "c".repeat(64) },
+      { bytes: 3 },
+      { filename: "c.whl" },
+      { tags: ["cp314"] },
+    ])
+      expect(
+        wheelhouse.lockIdentity({
+          ...base,
+          wheels: [{ ...base.wheels[0], ...change }, base.wheels[1]],
+        }),
+      ).not.toBe(id);
+  });
+});
+
+describe("a PyPI read that names the same wheels leaves the lock file as it is", () => {
+  const digest = "d".repeat(64);
+  // A pip that writes its --report for one wheel, and a PyPI JSON that lists it.
+  const fakePip =
+    (calls: Array<{ args: string[]; opts: Record<string, unknown> }>, sha = digest) =>
+    (_python: string, args: string[], opts: Record<string, unknown>) => {
+      calls.push({ args, opts });
+      const report = String(args[args.indexOf("--report") + 1]);
+      writeFileSync(
+        report,
+        JSON.stringify({
+          install: [
+            {
+              metadata: { name: "pkg", version: "1.0" },
+              download_info: {
+                url: "https://files.pythonhosted.org/packages/pkg-1.0-py3-none-any.whl",
+                archive_info: { hashes: { sha256: sha } },
+              },
+            },
+          ],
+        }),
+      );
+      return { status: 0 };
+    };
+  const pypiFor =
+    (sha = digest) =>
+    async () => ({
+      urls: [
+        {
+          filename: "pkg-1.0-py3-none-any.whl",
+          digests: { sha256: sha },
+          size: 10,
+          upload_time_iso_8601: "2026-01-01T00:00:00Z",
+        },
+      ],
+    });
+  const write = (o: Record<string, unknown>) =>
+    wheelhouse.writeLockFromPypi({ tags: ["cp312"], python: "py", ...o });
+
+  it("writes a new answer, then leaves the bytes untouched when the next answer is the same", async () => {
+    const file = path.join(temp(), "lock.json");
+    const calls: Array<{ args: string[]; opts: Record<string, unknown> }> = [];
+    const first = await write({
+      file,
+      now: new Date("2026-12-18T10:00:00Z"),
+      spawn: fakePip(calls),
+      fetchJson: pypiFor(),
+    });
+    expect(first.unchanged).toBeUndefined();
+    const before = readFileSync(file);
+    expect(JSON.parse(before.toString()).checked).toBe("2026-12-18");
+    const second = await write({
+      file,
+      now: new Date("2026-12-20T10:00:00Z"),
+      spawn: fakePip(calls),
+      fetchJson: pypiFor(),
+    });
+    expect(second).toMatchObject({ unchanged: true, checked: "2026-12-18" });
+    expect(readFileSync(file).equals(before)).toBe(true);
+    // A new upload (another digest) is a real change and is written.
+    const other = "e".repeat(64);
+    await write({
+      file,
+      now: new Date("2026-12-21T10:00:00Z"),
+      spawn: fakePip(calls, other),
+      fetchJson: pypiFor(other),
+    });
+    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({
+      checked: "2026-12-21",
+      wheels: [{ sha256: other }],
+    });
+  });
+
+  it("refreshLockIfStale says 'PyPI unchanged', records the read, and the next run an hour later reads nothing", async () => {
+    const dir = temp();
+    const file = path.join(dir, "lock.json");
+    const checked = path.join(dir, "checked.json");
+    const calls: Array<{ args: string[]; opts: Record<string, unknown> }> = [];
+    await write({
+      file,
+      now: new Date("2026-12-10T10:00:00Z"),
+      spawn: fakePip(calls),
+      fetchJson: pypiFor(),
+    });
+    const before = readFileSync(file);
+    const now = new Date("2026-12-18T23:25:00Z");
+    const result = await wheelhouse.refreshLockIfStale({
+      file,
+      checkedFile: checked,
+      env: {},
+      now,
+      resolve: () => "py",
+      write: (o: Record<string, unknown>) =>
+        write({ ...o, spawn: fakePip(calls), fetchJson: pypiFor() }),
+    });
+    expect(result).toMatchObject({
+      refreshed: false,
+      reason: "PyPI unchanged",
+      checked: "2026-12-10",
+    });
+    expect(readFileSync(file).equals(before)).toBe(true);
+    expect(wheelhouse.readChecked(checked)).toMatchObject({
+      at: now.toISOString(),
+      checked: "2026-12-10",
+    });
+    const asked = calls.length;
+    const later = await wheelhouse.refreshLockIfStale({
+      file,
+      checkedFile: checked,
+      env: {},
+      now: new Date("2026-12-19T00:25:00Z"),
+      resolve: () => "py",
+      write: (o: Record<string, unknown>) =>
+        write({ ...o, spawn: fakePip(calls), fetchJson: pypiFor() }),
+    });
+    expect(later.reason).toBe("checked within a day");
+    expect(calls.length).toBe(asked);
+  });
+});
+
+describe("the lock refresh is bounded in time", () => {
+  const lockFile = () => {
+    const file = path.join(temp(), "lock.json");
+    writeFileSync(file, JSON.stringify({ schema: 1, checked: "2026-12-04", wheels: [] }));
+    return file;
+  };
+
+  it("pip runs with a time limit, a hard kill and its own per-connection limits", async () => {
+    const seen: Array<{ args: string[]; opts: Record<string, unknown> }> = [];
+    await expect(
+      wheelhouse.writeLockFromPypi({
+        file: lockFile(),
+        tags: ["cp312"],
+        python: "py",
+        spawn: (_p: string, args: string[], opts: Record<string, unknown>) => {
+          seen.push({ args, opts });
+          return { status: 1 };
+        },
+      }),
+    ).rejects.toThrow(/pip could not resolve the cp312 wheels \(exit 1\)/);
+    expect(seen[0]?.opts).toMatchObject({ timeout: 180_000, killSignal: "SIGKILL" });
+    expect(seen[0]?.args.join(" ")).toContain("--timeout 30 --retries 2");
+  });
+
+  it("a pip that times out keeps the lock and says why", async () => {
+    const file = lockFile();
+    const before = readFileSync(file);
+    const result = await wheelhouse.refreshLockIfStale({
+      file,
+      env: {},
+      now: new Date("2026-12-06T10:00:00Z"),
+      resolve: () => "py",
+      write: (o: Record<string, unknown>) =>
+        wheelhouse.writeLockFromPypi({
+          ...o,
+          tags: ["cp312"],
+          spawn: () => ({
+            error: { code: "ETIMEDOUT", message: "spawnSync py ETIMEDOUT" },
+            status: null,
+          }),
+        }),
+    });
+    expect(result).toMatchObject({ refreshed: false, checked: "2026-12-04" });
+    expect(result.reason).toBe(
+      "could not read PyPI (pip could not resolve the cp312 wheels (no answer in 180s))",
+    );
+    expect(readFileSync(file).equals(before)).toBe(true);
+  });
+
+  it("a read that runs past the overall deadline keeps the lock", async () => {
+    const file = lockFile();
+    const before = readFileSync(file);
+    const result = await wheelhouse.refreshLockIfStale({
+      file,
+      env: {},
+      now: new Date("2026-12-06T10:00:00Z"),
+      deadlineMs: 20,
+      write: () => new Promise(() => {}),
+    });
+    expect(result.refreshed).toBe(false);
+    expect(result.reason).toBe("could not read PyPI (no answer in 0s)");
+    expect(readFileSync(file).equals(before)).toBe(true);
+    // The writer itself stops before it writes once the deadline has passed.
+    await expect(
+      wheelhouse.writeLockFromPypi({
+        file,
+        tags: ["cp312"],
+        python: "py",
+        deadline: 0,
+        spawn: () => {
+          throw new Error("pip must not start after the deadline");
+        },
+      }),
+    ).rejects.toThrow("the time for reading PyPI ran out");
+    expect(readFileSync(file).equals(before)).toBe(true);
+  });
+
+  it("the overall deadline counts the pip reads too, which run synchronously inside the writer call", async () => {
+    const file = lockFile();
+    const before = readFileSync(file);
+    const began = Date.now();
+    const result = await wheelhouse.refreshLockIfStale({
+      file,
+      env: {},
+      now: new Date("2026-12-06T10:00:00Z"),
+      deadlineMs: 300,
+      write: () => {
+        // A blocking pip read of 300 ms, then an answer that never comes.
+        const until = Date.now() + 300;
+        while (Date.now() < until) {
+          /* busy, like spawnSync */
+        }
+        return new Promise(() => {});
+      },
+    });
+    expect(result.refreshed).toBe(false);
+    expect(result.reason).toBe("could not read PyPI (no answer in 0s)");
+    // The deadline started before the blocking read: it ends near 300 ms, not 300 ms after the read.
+    expect(Date.now() - began).toBeLessThan(550);
+    expect(readFileSync(file).equals(before)).toBe(true);
+  });
+
+  it("the release JSONs are read a few at a time, in order", async () => {
+    let running = 0;
+    let most = 0;
+    const out = await wheelhouse.mapLimited(
+      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+      5,
+      async (n: number) => {
+        running += 1;
+        most = Math.max(most, running);
+        await new Promise((r) => setTimeout(r, 2));
+        running -= 1;
+        return n * 2;
+      },
+    );
+    expect(out).toEqual([2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24]);
+    expect(most).toBe(5);
+  });
+});
+
 describe("the newest Python package seen at the last check is recorded", () => {
   it("stores and reads it beside the day stamps without disturbing them", () => {
     const dir = temp();

@@ -132,6 +132,29 @@ describe("the honest line", () => {
   });
 });
 
+describe("what the voice summary may say about the GPU", () => {
+  it("is proven only when a speech model really ran on the card, this run or today", () => {
+    expect(proof.proofOutcome(okProof, "this run")).toEqual({ proven: true, when: "this run" });
+    expect(proof.proofOutcome(okProof, "today")).toEqual({ proven: true, when: "today" });
+    const no = { proven: false, when: null };
+    // A CUDA device with no model on disk, a failure, an unknown answer, nothing at all, or an unknown "when".
+    expect(proof.proofOutcome({ ok: true, level: "device" }, "this run")).toEqual(no);
+    expect(proof.proofOutcome({ ok: false, level: "model" }, "this run")).toEqual(no);
+    expect(proof.proofOutcome({ ok: null }, "today")).toEqual(no);
+    expect(proof.proofOutcome(null, "today")).toEqual(no);
+    expect(proof.proofOutcome(okProof, "yesterday")).toEqual(no);
+  });
+
+  it("setup's proof step returns that verdict on every road", () => {
+    const step = setup.slice(setup.indexOf("function gpuSpeechProofStep("));
+    const body = step.slice(0, step.indexOf("\n}\n"));
+    expect(body).toContain('return proof.proofOutcome(stored?.proof, "today");');
+    expect(body).toContain('return proof.proofOutcome(result, "this run");');
+    // Every early way out says "not proven", never undefined.
+    expect(body).not.toMatch(/return;\n/);
+  });
+});
+
 describe("the record and when the proof runs again", () => {
   it("stores the proof next to the library check and keeps the check", () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "friday-proof-"));
@@ -453,9 +476,11 @@ describe("setup wires the proof after the voice models, as a notice and never a 
   it("runs it before the voice smoke test and records a notice on failure", () => {
     const step = setup.slice(setup.indexOf("function gpuSpeechProofStep("));
     const body = step.slice(0, step.indexOf("\n}\n"));
-    const call = setup.indexOf("gpuSpeechProofStep(picked.root)");
+    const call = setup.indexOf("const speechProof = gpuSpeechProofStep(picked.root);");
     expect(call).toBeGreaterThan(0);
-    expect(call).toBeLessThan(setup.indexOf("voiceSmokeTest(picked.root)"));
+    // The proof's verdict reaches the voice check's summary line.
+    expect(call).toBeLessThan(setup.indexOf("voiceSmokeTest(picked.root, speechProof)"));
+    expect(setup).toContain("gpuProof: speechProof,");
     expect(body).toContain("ignoreGpuProof: true");
     expect(body).toContain("proofStale");
     expect(body).toContain('id: "package:gpu-proof"');

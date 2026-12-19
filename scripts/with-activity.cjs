@@ -12,7 +12,9 @@
  * runs the command with its output untouched and, beside it, prints `still working · 1m20s · 412 MB so far · 5 MB/s`
  * every few seconds, so a console that shows nothing for minutes is not mistaken for a hung one. From code:
  * `withActivity(label, folders, () => spawnSync(...))` does the same around a synchronous call. The exit code is the
- * command's own. FRIDAY_ACTIVITY=0 turns the lines off.
+ * command's own. FRIDAY_ACTIVITY=0 turns the lines off. On a real console the ticker of a synchronous call draws ONE
+ * live row in place (spinner, label, bouncing bar, the time and growth), and the row is erased when the call returns:
+ * no permanent `still working` line is left behind. A log, a pipe or NO_COLOR keeps the plain lines.
  */
 "use strict";
 
@@ -34,22 +36,49 @@ function parentAlive(pid, kill = process.kill.bind(process)) {
   }
 }
 
-/** Start the ticker as its own process (a synchronous call blocks this one). Returns `{ stop() }`. */
+/** Block this thread for `ms` (a synchronous call is running anyway; this only lets a killed ticker's last frame land). */
+function sleepSync(ms) {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(0, ms));
+  } catch {
+    /* no wait: the erase still runs */
+  }
+}
+
+/** How long stop() waits after the kill before it erases the live row: a frame the ticker was writing lands first. */
+const LIVE_SETTLE_MS = 120;
+
+/** How long the live ticker waits before its first frame (see runLiveTicker): a call that returns sooner draws nothing. */
+const liveShowDelay = (first) => Math.min(Math.max(0, Number(first) || 0), 1_000);
+
+/**
+ * Start the ticker as its own process (a synchronous call blocks this one). Returns `{ stop() }`. `live` (a real console,
+ * see liveWanted) makes the ticker draw one row in place instead of printing lines; stop() then kills it, waits a moment
+ * and erases the row and shows the cursor itself, because a ticker ended with TerminateProcess (Windows) runs no handler.
+ * A call that returned before the ticker could draw its first frame is neither waited for nor erased: a quick call costs
+ * no pause and never wipes a line the caller left open. `spawnChild`, `stream`, `sleep` and `now` are injectable for tests.
+ */
 function startTickerProcess({
   label,
   watch = [],
   first = 8_000,
   every = 15_000,
   combine = "sum",
+  live = false,
+  spawnChild = spawn,
+  stream = process.stdout,
+  sleep = sleepSync,
+  now = Date.now,
 } = {}) {
   if (off()) return { stop() {} };
+  const began = now();
   let child = null;
   try {
-    child = spawn(
+    child = spawnChild(
       process.execPath,
       [
         __filename,
-        "--ticker",
+        live ? "--ticker-live" : "--ticker",
         label,
         watch.join(path.delimiter),
         String(first),
@@ -63,12 +92,24 @@ function startTickerProcess({
   } catch {
     child = null;
   }
+  let stopped = false;
   return {
     stop() {
+      if (stopped) return;
+      stopped = true;
       try {
         child?.kill();
       } catch {
         /* already gone */
+      }
+      // Only a live ticker drew a row: a log keeps its lines byte for byte, and nothing is written there.
+      if (!live || !child) return;
+      if (now() - began < liveShowDelay(first)) return;
+      sleep(LIVE_SETTLE_MS);
+      try {
+        stream.write("\r\x1b[K\x1b[?25h");
+      } catch {
+        /* the console is gone */
       }
     },
   };
@@ -76,7 +117,7 @@ function startTickerProcess({
 
 /** Run a synchronous step with a ticker beside it. The step's own result is returned. */
 function withActivity(label, watch, step, timing = {}) {
-  const ticker = startTickerProcess({ label, watch, ...timing });
+  const ticker = startTickerProcess({ label, watch, live: liveWanted(), ...timing });
   try {
     return step();
   } finally {
@@ -140,7 +181,9 @@ function withActivityCommand(label, watch, cmd, args, spawnOptions = {}, timing 
       ? win.spawnNpm(args, { stdio: "inherit", ...spawnOptions })
       : win.spawnDirect(cmd, args, { stdio: "inherit", ...spawnOptions });
   const began = Date.now();
-  const result = withActivity(label, watch, run, timing);
+  // The command writes to this console itself (and may draw its own board): a row redrawn in place would be glued to its
+  // lines, so its ticker keeps the plain lines, held back while a board is drawn.
+  const result = withActivity(label, watch, run, { ...timing, live: false });
   // A step that draws its own board (`timing.board`) has its sizes and speeds in the board's rows: a folder-growth summary
   // after it would print a second, different size (a 23.3 KB file read as 112 B).
   if (timing.summary && !off() && !timing.board) {
@@ -159,7 +202,58 @@ function withActivityCommand(label, watch, cmd, args, spawnOptions = {}, timing 
   return result;
 }
 
+/**
+ * The live ticker (`--ticker-live`): ONE row redrawn in place on this console, the label with the spinner, the bouncing
+ * bar and the time and growth beside it. It keeps away while a download board owns the console, and is erased on a
+ * signal, when the process that asked for it is gone, and (from outside, see stop) after a kill that runs no handler.
+ */
+function runLiveTicker({ label, watch, combine, owner, first }) {
+  const ui = require("./live-console.cjs");
+  const live = new ui.LiveLine({ boardActive: () => core.boardIsActive(1500) });
+  live.setIndeterminate(true);
+  const ticker = core.startTicker({
+    label,
+    watch,
+    first: 1000,
+    every: 1000,
+    combine,
+    boardActive: () => false,
+    cause: "stall",
+    write: (_line, text) => live.setDetail(String(text || "").replace(/^still working · /, "")),
+  });
+  // A call that returns within a second never flashes a row; a longer one shows it at once after that (not after `first`,
+  // which only spaces the plain lines of a log).
+  const show = setTimeout(() => live.start(label), liveShowDelay(first));
+  const leave = () => {
+    clearTimeout(show);
+    ticker.stop();
+    live.stop("");
+    process.exit(0);
+  };
+  for (const signal of ["SIGTERM", "SIGINT", "SIGBREAK", "SIGHUP"]) {
+    try {
+      process.on(signal, leave);
+    } catch {
+      /* a signal this platform does not have */
+    }
+  }
+  setInterval(() => {
+    if (!parentAlive(owner)) leave();
+  }, 1_000);
+}
+
 function main(argv) {
+  if (argv[0] === "--ticker-live") {
+    const [, label, watchText, first, , combine, owner] = argv;
+    runLiveTicker({
+      label,
+      first: Number.isFinite(Number(first)) ? Number(first) : 1_000,
+      watch: watchText ? watchText.split(path.delimiter).filter(Boolean) : [],
+      combine: combine === "max" ? "max" : "sum",
+      owner: Number(owner) || 0,
+    });
+    return;
+  }
   if (argv[0] === "--ticker") {
     const [, label, watchText, first, every, combine, owner] = argv;
     core.startTicker({

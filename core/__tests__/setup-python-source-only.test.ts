@@ -13,7 +13,7 @@ const source = readFileSync(
 );
 const cut = source.slice(
   source.indexOf("const SOURCE_ONLY_PACKAGES"),
-  source.indexOf("function installWithMethods("),
+  source.indexOf("const base = ["),
 );
 const { isSourceOnlyPackage, pipNameOf } = new Function(
   `${cut}\nreturn { isSourceOnlyPackage, pipNameOf };`,

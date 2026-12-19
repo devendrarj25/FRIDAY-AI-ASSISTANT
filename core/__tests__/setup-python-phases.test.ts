@@ -172,7 +172,7 @@ describe("the model phases", () => {
     // The probe and the speak test belong to the voice-models phase.
     const probeAt = body.indexOf('"--load-probe"');
     expect(body.lastIndexOf('wantsPhase("voice-models")', probeAt)).toBeGreaterThan(-1);
-    expect(body.indexOf("voiceSmokeTest(picked.root)")).toBeGreaterThan(probeAt);
+    expect(body.indexOf("voiceSmokeTest(picked.root, speechProof)")).toBeGreaterThan(probeAt);
   });
 
   it("announces the FRIDAY folder once per run, not once per stage", () => {
@@ -725,6 +725,7 @@ describe("pip stopped by the 30 minute limit (exit 124) is a notice and the end 
       "pipMethods",
       "upgradeDue",
       "installedSizeMb",
+      "onnxBefore",
       `${text}\nreturn { installWithMethods, stopped: () => pipHardStopped };`,
     )(
       run,
@@ -741,6 +742,8 @@ describe("pip stopped by the 30 minute limit (exit 124) is a notice and the end 
         [1, 2, 3].map((n) => ({ label: `method ${n}`, args: [`m${n}`, ...extra] })),
       false,
       () => 0,
+      // No GPU build of ONNX Runtime in this venv: pip's own resolution runs unchanged.
+      null,
     ) as { installWithMethods: (extra: string[]) => boolean; stopped: () => boolean };
     return { ...made, calls, notices };
   }

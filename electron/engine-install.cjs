@@ -1028,6 +1028,33 @@ function noteHealth(entry, ok, deps = {}) {
   return { demoted: next.healthy === false, fails };
 }
 
+/**
+ * Take an engine folder out of use without deleting it: its marker is rewritten, atomically (a temporary file, then a
+ * rename), with `active:false` and `healthy:false`, so `orderedFolders` puts every trusted folder before it at once. A
+ * running binary in the folder does not block this (only its marker is written), which a delete would hit on Windows. A
+ * folder with no marker gets a minimal one. Returns `{ ok }`, or `{ ok:false, error }` when the marker could not be
+ * written; never throws.
+ */
+function demoteFolder(dir, deps = {}) {
+  const fsApi = deps.fs || nodeFs;
+  if (!dir) return { ok: false, error: "no folder was named" };
+  const marker = llama.readFolderMarker(dir, fsApi) || {};
+  const next = { ...marker, active: false, healthy: false, demotedAt: (deps.now || Date.now)() };
+  const file = nodePath.join(dir, MARKER);
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    fsApi.writeFileSync(tmp, JSON.stringify(next, null, 2));
+    fsApi.renameSync(tmp, file);
+  } catch (error) {
+    rmrf(fsApi, tmp);
+    return {
+      ok: false,
+      error: `the marker could not be written (${error?.code || error?.message || error})`,
+    };
+  }
+  return { ok: true };
+}
+
 /** Remove every copy of an engine under its own folder. Returns whether anything was removed. */
 function uninstallEngine(root, spec, fsApi = nodeFs) {
   if (!root) return false;
@@ -2029,6 +2056,40 @@ const PIP_BUNDLES = Object.freeze(
 );
 
 /**
+ * The installed distributions (normalised names) in the given site-packages folders, read from their `.dist-info` folders the
+ * way importlib.metadata finds them. No process is started; an unreadable folder adds nothing.
+ */
+function installedDists(sitePackages, fs = nodeFs) {
+  const dists = new Set();
+  for (const site of sitePackages || []) {
+    let names = [];
+    try {
+      names = fs.readdirSync(site);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      const match = /^(.+?)-[^-]+\.dist-info$/i.exec(String(name));
+      if (match) dists.add(normDist(match[1]));
+    }
+  }
+  return dists;
+}
+
+/**
+ * Whether every distribution a pip bundle names is installed in the given site-packages folders. This is the one check of a
+ * library bundle that the plan and the GPU-library executors share: it reads the installed distributions, not file names inside
+ * them (the CUDA 13 DLL names are unverified), so a bundle that pip installed is never planned, or installed, again.
+ * An unknown bundle, or one with no parts, is never present.
+ */
+function bundleInstalled(bundleId, sitePackages, fs = nodeFs) {
+  const parts = PIP_BUNDLE_DEFS[bundleId]?.parts || [];
+  if (!parts.length) return false;
+  const dists = installedDists(sitePackages, fs);
+  return parts.every((part) => dists.has(normDist(part.dist)));
+}
+
+/**
  * The sources of one wheel for `vendor.resolveLatest`: PyPI's wheel list, then PyPI Simple. A feed wheel (WHEEL_FEEDS) reads
  * its own official indexes instead, newest final wheel only; `python` (`cp313`) narrows it to one interpreter.
  */
@@ -2753,6 +2814,8 @@ module.exports = {
   resolveRunner,
   resolvedLlamaPin,
   PIP_BUNDLES,
+  installedDists,
+  bundleInstalled,
   CUDA13_DRIVER_FLOOR,
   CUDA12_DRIVER_FLOOR,
   GPU_HEALTH_PROBE,
@@ -2771,6 +2834,7 @@ module.exports = {
   installPinnedLlama,
   installOwnEngine,
   noteHealth,
+  demoteFolder,
   HEALTH_FAIL_LIMIT,
   ownPin,
   readOwnRecord,

@@ -118,10 +118,11 @@ describe("setup plan download total: the shape", () => {
     expect(p.chat.fastModel.tag).toBe("qwen3.5:2b");
     expect(p.chat.bestModel.tag).toBe("qwen3.5:9b");
     expect(p.chat.voice).toBeNull();
-    const GIB = 1024 ** 3;
+    // `sizeGb` is decimal GB (the pinned file sizes / 1e9): a download counts 1e9 bytes per GB, never GiB
+    const GB = 1e9;
     // only the two chat models count: there is no voice twin any more
     expect(stageOf(p, "chat")).toBe(
-      Math.round(p.chat.fastModel.sizeGb * GIB) + Math.round(p.chat.bestModel.sizeGb * GIB),
+      Math.round(p.chat.fastModel.sizeGb * GB) + Math.round(p.chat.bestModel.sizeGb * GB),
     );
     expect(stageOf(p, "voice")).toBe(p.voice.downloadBytes);
   });
@@ -130,8 +131,7 @@ describe("setup plan download total: the shape", () => {
     const all = plan.buildSetupPlan(owner(), deps());
     const held = plan.buildSetupPlan(owner(), deps({ installedModels: ["qwen3.5:2b"] }));
     expect(stageOf(held, "chat")).toBeLessThan(stageOf(all, "chat"));
-    const GIB = 1024 ** 3;
-    expect(stageOf(all, "chat") - stageOf(held, "chat")).toBe(Math.round(2.7 * GIB));
+    expect(stageOf(all, "chat") - stageOf(held, "chat")).toBe(Math.round(2.7 * 1e9));
   });
 
   it("offline: nothing is fetched, so the total is zero", () => {

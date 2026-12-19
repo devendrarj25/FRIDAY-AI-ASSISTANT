@@ -910,3 +910,47 @@ describe("owner log 3 (2026-12-13): Tesseract source, tessdata location, decline
     expect(ps1.match(/\$script:CurrentTool = \$Label/g)?.length).toBeGreaterThanOrEqual(2);
   });
 });
+
+describe("a slow download is judged by its growth, an elevated installer by a named prompt", () => {
+  it("the curl and Invoke-WebRequest roads stop on 90 s without growth, not on the 15 min installer limit", () => {
+    expect(ps1).toContain(
+      "Wait-InstallerProcess $curlProcess \"downloading $FileName\" '' $part -StallSeconds 90",
+    );
+    expect(ps1).toContain(
+      "Wait-InstallerProcess $webProcess \"downloading $FileName\" '' $Target -StallSeconds 90",
+    );
+    const wait = fn("Wait-InstallerProcess");
+    expect(wait).toContain("[int]$StallSeconds = 0");
+    // The stall rule needs a file to watch; it lifts the installer limit to the download ceiling, never to no limit.
+    expect(wait).toContain("$stallRule = ($StallSeconds -gt 0 -and [bool]$WatchFolder)");
+    expect(wait).toContain(
+      "if ($stallRule) { $hardSeconds = 60 * $script:DownloadCeilingMinutes }",
+    );
+    expect(wait).toContain("if ($growth -gt $grewTo) { $grewTo = $growth; $grewAt = $seconds }");
+    expect(wait).toMatch(
+      /if \(\$stallRule -and \(\$seconds - \$grewAt\) -ge \$StallSeconds\) \{\r?\n\s+\$script:InstallerTimedOut = \$true\r?\n\s+Stop-ProcessTree \$Process\.Id/,
+    );
+    // The installer limit stays for every installer: only the two download calls pass -StallSeconds.
+    expect(ps1.match(/-StallSeconds \d+/g)).toHaveLength(2);
+    const ceiling = Number(ps1.match(/^\$script:DownloadCeilingMinutes = (\d+)\r?$/m)?.[1]);
+    const hard = Number(ps1.match(/^\$script:InstallerHardMinutes = (\d+)\r?$/m)?.[1]);
+    expect(ceiling).toBeGreaterThan(hard);
+    expect(ceiling).toBeLessThanOrEqual(240);
+  });
+
+  it("names every permission prompt before Start-Process -Verb RunAs waits on it, and keeps the once-only note", () => {
+    const start = fn("Start-InstallerProcess");
+    const said =
+      'Write-Step "waiting for the Windows permission prompt (UAC) for ${tool}: choose Yes (it may be behind this window)"';
+    expect(start.split(said)).toHaveLength(3);
+    for (const at of [...start.matchAll(/-Verb RunAs/g)].map((m) => m.index ?? 0)) {
+      const before = start.lastIndexOf(said, at);
+      expect(before).toBeGreaterThan(-1);
+      // Nothing else runs between the line and the prompt it names.
+      expect(start.slice(before + said.length, at)).toMatch(
+        /^\r?\n\s+try \{\r?\n\s+return \(Start-Process \$FilePath -ArgumentList \$Arguments $/,
+      );
+    }
+    expect(fn("Write-ElevationNote")).toContain("$script:ElevationAnnounced = $true");
+  });
+});

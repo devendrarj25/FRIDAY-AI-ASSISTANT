@@ -7,7 +7,8 @@
  */
 import { describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { hasCommand } from "./helpers/environment";
@@ -141,6 +142,7 @@ describe("pip stopped at the 30 minute limit ends step 4 cleanly", () => {
       "upgradeDue",
       "installedSizeMb",
       "process",
+      "onnxBefore",
       `${text}\nreturn { installWithMethods, exitIfPipStopped, stopped: () => pipHardStopped };`,
     )(
       run,
@@ -164,6 +166,8 @@ describe("pip stopped at the 30 minute limit ends step 4 cleanly", () => {
           throw new Error(`exit ${code}`);
         },
       },
+      // No GPU build of ONNX Runtime in this venv: pip's own resolution runs unchanged.
+      null,
     ) as {
       installWithMethods: (extra: string[]) => boolean;
       exitIfPipStopped: () => void;
@@ -332,5 +336,73 @@ describe("setup log gap fixes (vendor check record, NVIDIA card read, Python flo
     const bytes = readFileSync(path.join(root, "scripts/setup-windows.ps1"));
     expect(bytes.some((b) => b > 127)).toBe(false);
     expect(/(^|[^\r])\n/.test(bytes.toString("latin1"))).toBe(false);
+  });
+});
+
+describe("a venv set aside says why in one line that covers both causes", () => {
+  it("the line names a Python that no longer starts AND a 32-bit or ARM64 build", () => {
+    const at = setup.indexOf("runtime.setAsideBrokenVenv(");
+    expect(at).toBeGreaterThan(-1);
+    const line = setup.slice(at, at + 600);
+    expect(line).toContain("no longer starts or was built on a non-x64 Python");
+    expect(line).toContain("removed or upgraded");
+    expect(line).toContain("32-bit or ARM64");
+    expect(line).toContain("it was moved to ${brokenVenv} and a new one is created");
+  });
+});
+
+describe("the CUDA 12 libraries are recorded on nvidia/cublas, not the shared nvidia/ folder", () => {
+  const ledger = require_(path.join(root, "scripts/setup-ledger.cjs")) as {
+    setItem: (id: string, patch: Record<string, unknown>, opts: Record<string, unknown>) => boolean;
+    recordInventory: (
+      id: string,
+      entry: Record<string, unknown>,
+      opts: Record<string, unknown>,
+    ) => boolean;
+    isVerified: (id: string, opts: Record<string, unknown>) => boolean;
+  };
+
+  it("every package:cuda-libs record passes CUDA_LIBS_FOLDER, which is nvidia/cublas", () => {
+    expect(setup).toMatch(/const CUDA_LIBS_FOLDER = path\.join\("nvidia", "cublas"\);/);
+    const calls = setup.split(/recordItem\(\s*"package:cuda-libs",/).slice(1);
+    expect(calls.length).toBe(3);
+    for (const call of calls) {
+      const args = call.slice(0, call.indexOf(");"));
+      expect(args).toContain("CUDA_LIBS_FOLDER");
+      expect(args).not.toMatch(/"nvidia",?\s*$/);
+    }
+  });
+
+  it("a GPU ONNX Runtime bundle added under nvidia/ leaves the record verified; a nvidia/ record would not be", () => {
+    const fridayRoot = mkdtempSync(path.join(tmpdir(), "friday-cuda-libs-"));
+    try {
+      const nvidia = path.join(fridayRoot, "runtime", ".venv", "Lib", "site-packages", "nvidia");
+      for (const part of ["cublas", "cudnn"]) {
+        mkdirSync(path.join(nvidia, part, "bin"), { recursive: true });
+        writeFileSync(path.join(nvidia, part, "__init__.py"), "");
+      }
+      const opts = { root: fridayRoot, pc: "" };
+      const record = (id: string, where: string) => {
+        ledger.setItem(id, { state: "verified", stage: "runtimes", kind: "package" }, opts);
+        ledger.recordInventory(
+          id,
+          { kind: "package", version: "x", path: where, home: "friday-python-env" },
+          opts,
+        );
+      };
+      record("package:cuda-libs", path.join(nvidia, "cublas"));
+      record("package:cuda-libs-on-parent", nvidia);
+      expect(ledger.isVerified("package:cuda-libs", opts)).toBe(true);
+      expect(ledger.isVerified("package:cuda-libs-on-parent", opts)).toBe(true);
+      // The GPU ONNX Runtime bundle installs its own folders beside cuBLAS and cuDNN.
+      mkdirSync(path.join(nvidia, "cuda_runtime", "bin"), { recursive: true });
+      expect(ledger.isVerified("package:cuda-libs", opts)).toBe(true);
+      expect(ledger.isVerified("package:cuda-libs-on-parent", opts)).toBe(false);
+      // A cuBLAS folder that is gone is still caught.
+      rmSync(path.join(nvidia, "cublas"), { recursive: true, force: true });
+      expect(ledger.isVerified("package:cuda-libs", opts)).toBe(false);
+    } finally {
+      rmSync(fridayRoot, { recursive: true, force: true });
+    }
   });
 });

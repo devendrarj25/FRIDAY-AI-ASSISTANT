@@ -290,6 +290,53 @@ function firstCopyOnPath(entry, deps = {}) {
  */
 function preferNewestCopy(root, entry, tool, deps = {}) {
   try {
+    const { copies, onPath } = copiesOf(root, entry, tool, deps);
+    if (copies.length < 2) return null;
+    const winner =
+      copies.find((copy) =>
+        onPath.some((p) => path.normalize(p).toLowerCase() === copy.dir.toLowerCase()),
+      ) || copies[0];
+    const best = newestOf(copies);
+    if (best.dir.toLowerCase() === winner.dir.toLowerCase() || !newer(best.version, winner.version))
+      return null;
+    return preferFolder(root, best.dir, deps) ? best : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * One folder goes in front of PATH: for this process, and through `first` in runtime\\managed-path.json for FRIDAY from
+ * now on. Nothing outside FRIDAY changes. True when it was recorded. Never throws.
+ */
+function preferFolder(root, dir, deps = {}) {
+  try {
+    if (!dir) return false;
+    const env = deps.env || process.env;
+    const delimiter = deps.delimiter || path.delimiter;
+    const managed = deps.managedPath || require("./electron-module.cjs").load("managed-path.cjs");
+    if (!managed.preferManaged(root, dir)) return false;
+    env.PATH = managed.withFirstPath(env.PATH, [dir], delimiter);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The copy with the highest version of a list of `{ dir, version }`, or null. Pure. */
+function newestOf(copies) {
+  let best = null;
+  for (const copy of copies || []) if (!best || newer(copy.version, best.version)) best = copy;
+  return best;
+}
+
+/**
+ * Every folder that holds a copy of the tool, asked for its version: PATH, the copy FRIDAY installed itself, the
+ * entry's `probe.dirs` (uv's own installer uses %USERPROFILE%\\.local\\bin) and winget's Packages and Links folders.
+ * `{ copies: [{ dir, version }], onPath }`. Never throws.
+ */
+function copiesOf(root, entry, tool, deps = {}) {
+  try {
     const env = deps.env || process.env;
     const delimiter = deps.delimiter || path.delimiter;
     const seen = new Set();
@@ -307,12 +354,17 @@ function preferNewestCopy(root, entry, tool, deps = {}) {
       .split(delimiter)
       .filter(Boolean);
     for (const dir of onPath) add(dir);
-    const installed = tool
-      ? (
-          deps.installedBin ||
-          require("./electron-module.cjs").load("managed-install.cjs").installedBin
-        )(root, tool)
-      : null;
+    let installed = null;
+    try {
+      installed = tool
+        ? (
+            deps.installedBin ||
+            require("./electron-module.cjs").load("managed-install.cjs").installedBin
+          )(root, tool)
+        : null;
+    } catch {
+      installed = null;
+    }
     if (installed?.bin) add(path.dirname(installed.bin));
     for (const text of entry?.probe?.dirs || [])
       add(
@@ -325,21 +377,45 @@ function preferNewestCopy(root, entry, tool, deps = {}) {
     const copies = dirs
       .map((dir) => ({ dir, version: versionIn(dir, entry, deps) }))
       .filter((copy) => copy.version);
-    if (copies.length < 2) return null;
-    const winner =
-      copies.find((copy) =>
-        onPath.some((p) => path.normalize(p).toLowerCase() === copy.dir.toLowerCase()),
-      ) || copies[0];
-    let best = copies[0];
-    for (const copy of copies) if (newer(copy.version, best.version)) best = copy;
-    if (best.dir.toLowerCase() === winner.dir.toLowerCase() || !newer(best.version, winner.version))
-      return null;
-    const managed = deps.managedPath || require("./electron-module.cjs").load("managed-path.cjs");
-    if (!managed.preferManaged(root, best.dir)) return null;
-    env.PATH = managed.withFirstPath(env.PATH, [best.dir], delimiter);
-    return best;
+    return { copies, onPath };
   } catch {
-    return null;
+    return { copies: [], onPath: [] };
+  }
+}
+
+/**
+ * A release the ledger calls installed or shadowed, while detection still reads an older copy, is looked at again
+ * on every run instead of being trusted for good (a newer copy that was not found when it was installed, a PATH
+ * that was not refreshed yet, a copy the owner removed since). Never throws. Returns one of:
+ *  - `{ verdict: "front", dir, version, promoted }`: a copy at the release (or newer) is used first; `promoted` when
+ *    this run put it first (managed-path `first`), false when PATH already found it first;
+ *  - `{ verdict: "shadowed" }`: such a copy exists but cannot be put first, or no copy answered the probe; the ledger
+ *    stands;
+ *  - `{ verdict: "gone" }`: no copy at the release is anywhere FRIDAY looks; the release is installed again (once).
+ */
+function revisitTried(root, entry, tool, to, deps = {}) {
+  try {
+    const { copies } = copiesOf(root, entry, tool, deps);
+    const best = newestOf(copies);
+    // No copy answered at all: the probe could not reach the one detection read, which says nothing about the release.
+    if (!best) return { verdict: "shadowed" };
+    if (newer(to, best.version)) return { verdict: "gone" };
+    const front = preferNewestCopy(root, entry, tool, deps);
+    if (front && !newer(to, front.version))
+      return { verdict: "front", dir: front.dir, version: front.version, promoted: true };
+    // Detection read an older copy, yet the one PATH finds first already answers with the release: it is in use, and
+    // nothing was moved, so no line says it is used first "from now on".
+    const first = frontCopy(entry, deps);
+    if (first?.version && !newer(to, first.version))
+      return {
+        verdict: "front",
+        dir: path.dirname(first.file),
+        version: first.version,
+        promoted: false,
+      };
+    return { verdict: "shadowed" };
+  } catch {
+    return { verdict: "shadowed" };
   }
 }
 
@@ -381,6 +457,18 @@ function shadowWhere(entry, deps = {}, front = null) {
   return ` (${where}; remove that copy, or move its folder below the newer one in the PATH list of Environment Variables)`;
 }
 
+/**
+ * The plan rows this PC does not carry, counted against the whole list: "; 2 of 47 do not apply to this PC", or ""
+ * when every row applies. Only the count: a tool this PC does not carry is never named in the console (its reason is
+ * in runtime\\toolkit-decisions.json for the Doctor). Pure.
+ */
+function notHereNote(plan) {
+  const rows = Array.isArray(plan) ? plan : [];
+  const skipped = rows.filter((row) => row.action === "skip").length;
+  if (!skipped) return "";
+  return `; ${skipped} of ${rows.length} ${skipped === 1 ? "does" : "do"} not apply to this PC`;
+}
+
 /** What a finished update turned out to be, from the job result and the version seen afterwards. Pure. */
 function updateOutcome(result, to, seen, transient = false) {
   // The source, not the release, failed: the next run asks again.
@@ -388,6 +476,8 @@ function updateOutcome(result, to, seen, transient = false) {
   if (!result?.ok) return "failed";
   if (result.vendorUpdateFailed) return "failed";
   // A copy winget did not install is not "nothing newer": the next run's note says which of the two it was.
+  // The copy winget manages already is the release (SQLite): installed when it now answers first, else shadowed.
+  if (result.managedCopy) return seen && newer(to, seen) ? "shadowed" : "installed";
   if (result.outsideWinget) return "outside-winget";
   if (result.upToDate) return "current";
   if (seen && !newer(to, seen)) return "installed";
@@ -1058,6 +1148,18 @@ const WINGET_STEPS = [
 ];
 
 /**
+ * winget's own one-sentence answers ("No installed package found matching input criteria." when the copy here was not
+ * installed by winget under that id, "No applicable update found." when it has nothing newer). The closing row already
+ * says which it was (fetched from the official installer, not installed by winget, or the newest winget offers), so
+ * the raw sentence stays for FRIDAY_VERBOSE=1. They prove nothing about a winget install, so they never set proof.winget.
+ */
+const WINGET_ANSWERS = [
+  /^No installed package found matching input criteria/i,
+  /^No (?:applicable|available) (?:update|upgrade)s? found/i,
+  /^No newer package versions are available/i,
+];
+
+/**
  * The bar of a finished download waits here for its closing row: the closing row is drawn over it (one row per tool,
  * like the voice and pack steps), and any other message ends it with a newline first.
  */
@@ -1224,7 +1326,9 @@ function eventPrinter(
     if (found) proof.version = found[1];
     if (hashLine) proof.wingetHash = true;
     if (found || hashLine || step) proof.winget = true;
-    if (!verbose && (found || hashLine || step || /\bPATH refreshed$/i.test(text))) return;
+    const answer = WINGET_ANSWERS.some((pattern) => pattern.test(text));
+    if (!verbose && (found || hashLine || step || answer || /\bPATH refreshed$/i.test(text)))
+      return;
     const line = `${PREFIX} ${id.padEnd(idWidth)} ${text.slice(0, 260)}`;
     if (line !== last) {
       last = line;
@@ -1774,6 +1878,21 @@ async function prefetchToolkit(root, deps = {}) {
   } catch {
     /* no ledger: only the environment list applies */
   }
+  const revisits = new Map();
+  const lookedAgain = (row) => {
+    const key = `${row.id}\0${row.to}`;
+    if (!revisits.has(key)) {
+      const entry = entries.find((candidate) => candidate.id === row.id);
+      let tool = null;
+      try {
+        tool = toolchain.toolById?.(entry?.catalog || row.id) || null;
+      } catch {
+        tool = null;
+      }
+      revisits.set(key, revisitTried(root, entry, tool, row.to, deps));
+    }
+    return revisits.get(key);
+  };
   const buildPlan = (latestNow) => {
     const built = toolkitPlan({
       detected,
@@ -1795,7 +1914,21 @@ async function prefetchToolkit(root, deps = {}) {
       if (checkedInToolchain.has(String(row.id).toLowerCase()))
         return { ...row, action: "tried", outcome: "checked in step 2" };
       const earlier = alreadyTried(history, row.id, row.to);
-      return earlier ? { ...row, action: "tried", outcome: earlier.outcome } : row;
+      if (!earlier) return row;
+      if (earlier.outcome !== "installed" && earlier.outcome !== "shadowed")
+        return { ...row, action: "tried", outcome: earlier.outcome };
+      // The ledger says the release is here, yet detection reads an older copy: look again (once per run).
+      const look = lookedAgain(row);
+      if (look.verdict === "front")
+        return {
+          ...row,
+          action: "keep",
+          version: look.version,
+          ...(look.promoted ? { promoted: { dir: look.dir, version: look.version } } : {}),
+        };
+      // The copy is gone from every place FRIDAY looks: the release is installed again, once per release.
+      if (look.verdict === "gone" && !earlier.reinstalled) return { ...row, reinstall: true };
+      return { ...row, action: "tried", outcome: earlier.outcome };
     });
     return only ? built.filter((row) => only.has(row.id)) : built;
   };
@@ -1927,8 +2060,8 @@ async function prefetchToolkit(root, deps = {}) {
   const verifiedMinutes =
     Number(env.FRIDAY_VERIFIED_MINUTES) > 0 ? Number(env.FRIDAY_VERIFIED_MINUTES) : 360;
   const by = String(env.FRIDAY_SUMMARY_OWNER || "setup");
-  const nothingToDo = plan.every((row) =>
-    ["keep", "skip", "outdated", "tried"].includes(row.action),
+  const nothingToDo = plan.every(
+    (row) => ["keep", "skip", "outdated", "tried"].includes(row.action) && !row.promoted,
   );
   const forced = String(env.FRIDAY_FORCE || "") === "1" || String(env.FRIDAY_VERBOSE || "") === "1";
   if (stamps && nothingToDo && !forced) {
@@ -1967,12 +2100,15 @@ async function prefetchToolkit(root, deps = {}) {
   const wingetOnlyText = wingetOnly.length
     ? `, ${wingetOnly.length} winget-only update${wingetOnly.length === 1 ? "" : "s"} (${wingetOnly.map((row) => row.id).join(", ")})`
     : "";
+  // The rows of the list this PC does not carry are counted once, so "checking 47 tools" and "45 tools" add up; which
+  // ones and why stays in runtime\\toolkit-decisions.json for the Doctor.
+  const notHereText = notHereNote(plan);
   log(
     fetchable.length
-      ? `${PREFIX} agent toolkit: ${carried.length} tools, ${fetchable.length} to fetch (${mb(fetchable.reduce((sum, row) => sum + row.bytes, 0))} at most)${wingetOnlyText}, no size limit; newer releases of the tools already here are checked next and fetched too`
+      ? `${PREFIX} agent toolkit: ${carried.length} tools, ${fetchable.length} to fetch (${mb(fetchable.reduce((sum, row) => sum + row.bytes, 0))} at most)${wingetOnlyText}, no size limit${notHereText}; newer releases of the tools already here are checked next and fetched too`
       : wingetOnly.length
-        ? `${PREFIX} agent toolkit: ${carried.length} tools, nothing to fetch${wingetOnlyText}`
-        : `${PREFIX} agent toolkit: ${carried.length} tools, nothing to fetch`,
+        ? `${PREFIX} agent toolkit: ${carried.length} tools, nothing to fetch${wingetOnlyText}${notHereText}`
+        : `${PREFIX} agent toolkit: ${carried.length} tools, nothing to fetch${notHereText}`,
   );
   // Rows that may show a Windows administrator prompt (UAC): said once, before the first one, when setup is not elevated.
   const prompting = plan.filter(
@@ -2095,8 +2231,13 @@ async function prefetchToolkit(root, deps = {}) {
       continue;
     }
     if (row.action === "keep") {
+      // A release the ledger called installed, found again behind an older copy and now used first: said once.
+      if (row.promoted)
+        log(
+          `${PREFIX} ok       ${row.id} ${shortVersion(row.promoted.version)} is used first from now on (${row.promoted.dir}; the older copy stays installed)`,
+        );
       // An installed tool that is already the newest is reused without a line; the closing count says how many.
-      if (String(env.FRIDAY_VERBOSE || "") === "1")
+      else if (String(env.FRIDAY_VERBOSE || "") === "1")
         log(presentRow(row.id, row.version ? shortVersion(row.version) : "", idWidth));
       rows.push({ id: row.id, ok: true, downloaded: false });
       continue;
@@ -2119,7 +2260,7 @@ async function prefetchToolkit(root, deps = {}) {
             ? "it was installed already"
             : row.outcome === "current"
               ? // winget answered "nothing newer": no installer ran, so the note must not say one did not finish
-                "winget had nothing newer and no official installer was found last time; tried again tomorrow"
+                "winget answered that it had nothing newer last time; tried again tomorrow"
               : row.outcome === "outside-winget"
                 ? "the installed copy was not put there by winget, so winget cannot update it; tried again tomorrow"
                 : "its installer did not finish last time; tried again tomorrow";
@@ -2375,7 +2516,12 @@ async function prefetchToolkit(root, deps = {}) {
         } catch {
           /* the PATH of this process stays as it was */
         }
-        const front = preferNewestCopy(root, entry, toolchain.toolById?.(row.id), deps);
+        // The toolchain named the copy that already is the release (the one winget manages): that folder goes first.
+        const managedDir = result.managedCopy ? path.dirname(String(result.managedCopy)) : "";
+        const front =
+          (managedDir && preferFolder(root, managedDir, deps)
+            ? { dir: managedDir, version: String(result.version || row.to) }
+            : null) || preferNewestCopy(root, entry, toolchain.toolById?.(row.id), deps);
         if (front) {
           try {
             const again = await toolchain.detectTools({
@@ -2407,7 +2553,14 @@ async function prefetchToolkit(root, deps = {}) {
         seen,
         transientCause(row.id, result, feedFailureOf),
       );
-      history[row.id] = { to: row.to, outcome, at: Date.now(), seen };
+      // A release installed again because its copy was gone is not installed a third time on the next run.
+      history[row.id] = {
+        to: row.to,
+        outcome,
+        at: Date.now(),
+        seen,
+        ...(row.reinstall ? { reinstalled: true } : {}),
+      };
       ledger.write(history);
       if (outcome === "shadowed") {
         notes.push({
@@ -2448,6 +2601,13 @@ async function prefetchToolkit(root, deps = {}) {
         if (!frontLogged)
           log(
             `${PREFIX} ok       ${row.id} ${shortVersion(seenAfter)} is the newest official version and is installed`,
+          );
+      } else if (row.action === "update" && result.managedCopy) {
+        // The release is already here (the copy winget manages): the line above says it is used first, or the
+        // shadowed note names the older copy PATH finds first. Nothing was missing, so no line says it was.
+        if (!frontLogged && !(seenAfter && newer(row.to, seenAfter)))
+          log(
+            `${PREFIX} ok       ${row.id} ${shortVersion(seenAfter || String(result.version || row.to))} is the newest official version and is installed`,
           );
       } else if (row.action === "update" && result.upToDate) {
         // winget carries the newest release it knows; a vendor release can be ahead of it.
@@ -2699,6 +2859,7 @@ module.exports = {
   wingetOnlyReason,
   diskPlan,
   eventPrinter,
+  WINGET_ANSWERS,
   fileLedger,
   memoryLedger,
   alreadyTried,
@@ -2706,6 +2867,11 @@ module.exports = {
   transientCause,
   retryPause,
   preferNewestCopy,
+  preferFolder,
+  notHereNote,
+  copiesOf,
+  newestOf,
+  revisitTried,
   wingetPackageDirs,
   firstCopyOnPath,
   shadowWhere,

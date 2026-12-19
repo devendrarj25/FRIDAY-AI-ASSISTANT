@@ -7,8 +7,9 @@ A Hindi voice reads Latin letters as English, so ``mujhe kal meeting ke liye lap
    and script rules in ``tts_frontend``; no model, no torch). Neighbours settle the short words that are both
    (``hai``, ``to``, ``me``) once a sentence is Roman Hinglish.
 2. The Roman Hindi words are written in Devanagari from the pinned Lekhani data (``lekhani_translit``). English words
-   and words already in Devanagari are never touched. Without the data files the front-end passes the text
-   through and says ``frontend: missing-data``: it never invents a spelling.
+   and words already in Devanagari are never touched. The hand-checked spelling table needs no data file and runs
+   first; without the Lekhani data files a Roman Hindi word the table does not know stays as written and the
+   front-end says ``frontend: missing-data``: it never invents a spelling.
 3. Numbers, dates, currency, percent, units and clock times are read out in words, in Hindi when the sentence is
    Hindi (Devanagari and Roman Hindi words are at least as many as English ones), else in English. These rules need
    no data file.
@@ -18,6 +19,7 @@ A Hindi voice reads Latin letters as English, so ``mujhe kal meeting ke liye lap
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections.abc import Mapping
@@ -29,7 +31,10 @@ import lekhani_translit
 import tts_frontend
 
 _PRONUNCIATION_FILE = Path(__file__).resolve().parent.parent / "config" / "voice" / "pronunciation-map.json"
-_PRONUNCIATION_DATA = json.loads(_PRONUNCIATION_FILE.read_text(encoding="utf-8"))
+_PRONUNCIATION_BYTES = _PRONUNCIATION_FILE.read_bytes()
+_PRONUNCIATION_DATA = json.loads(_PRONUNCIATION_BYTES.decode("utf-8"))
+# A short fingerprint of the built-in pronunciation map: a saved clip spoken under an older map is not replayed.
+TEXT_VERSION = hashlib.sha256(_PRONUNCIATION_BYTES).hexdigest()[:12]
 BUILTIN_PRONUNCIATIONS: dict[str, str] = dict(_PRONUNCIATION_DATA["builtin"])
 _PRONUNCIATION_LIMITS = _PRONUNCIATION_DATA["limits"]
 
@@ -244,7 +249,9 @@ def _restore(text: str, saved: list[str]) -> str:
 def prepare(text: str, lang_hint: str = "", pronunciations: Mapping[str, str] | None = None) -> FrontendResult:
     """The text a Hindi-script voice should read. Never raises: any failure returns the text as it came.
 
-    The shared pronunciation map (built in plus the owner's ``pronunciations``) runs first, before Lekhani."""
+    The shared pronunciation map (built in plus the owner's ``pronunciations``) runs first, then the hand-checked
+    spelling table, then Lekhani. Without the Lekhani data the table still spells the words it knows and the state
+    says ``missing-data``; a Roman word it does not know stays as written."""
     original = text or ""
     try:
         source = apply_pronunciations(_EMOJI.sub("", original), pronunciations)  # a voice cannot read an emoji
@@ -254,21 +261,21 @@ def prepare(text: str, lang_hint: str = "", pronunciations: Mapping[str, str] | 
         language = sentence_language(words, lang_hint)
         translit = lekhani_translit.get()
         converted = 0
-        out = masked
-        if translit is not None:
-            pieces: list[str] = []
-            cursor = 0
-            for start, end, kind in words:
-                pieces.append(masked[cursor:start])
-                raw = masked[start:end]
-                spoken = raw
-                if kind == "roman-hindi":
-                    spoken = lexicon_spelling(raw) or translit.word(raw)
-                converted += spoken != raw
-                pieces.append(spoken)
-                cursor = end
-            pieces.append(masked[cursor:])
-            out = "".join(pieces)
+        # The hand-checked spelling table needs no data file, so it runs with or without Lekhani; only a Roman
+        # Hindi word the table does not know waits for Lekhani, and stays as written when its data is missing.
+        pieces: list[str] = []
+        cursor = 0
+        for start, end, kind in words:
+            pieces.append(masked[cursor:start])
+            raw = masked[start:end]
+            spoken = raw
+            if kind == "roman-hindi":
+                spoken = lexicon_spelling(raw) or (translit.word(raw) if translit is not None else raw)
+            converted += spoken != raw
+            pieces.append(spoken)
+            cursor = end
+        pieces.append(masked[cursor:])
+        out = "".join(pieces)
         out = tts_frontend.expand_numbers(tts_frontend.expand_title_words(out, language), language)
         out = _restore(re.sub(r"[ \t]{2,}", " ", out).strip(), saved)
         return FrontendResult(out, spans, STATE_READY if translit is not None else STATE_MISSING, language, converted)

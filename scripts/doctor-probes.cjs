@@ -2696,9 +2696,14 @@ const pipKey = (name) =>
  *   other     any other line pip printed                            { kind, line }
  * pip does not know that onnxruntime-gpu or onnxruntime-directml provides `onnxruntime`: a package that lists it (chromadb,
  * faster-whisper, magika, rapidocr) is then reported "requires onnxruntime, which is not installed" on every NVIDIA and
- * DirectML PC. That line is expected there (setup-python keeps the CPU wheel out on purpose), so it is not an issue. Pure.
+ * DirectML PC. That line is expected there (setup-python keeps the CPU wheel out on purpose), so it is not an issue there.
+ * `installed` (`{ <distribution>: version }`, a `pip list`) says whether such a build is really there: when it is given
+ * and holds no distribution that provides `onnxruntime` (installedVersionOf through DIST_ALIASES), the line is a real
+ * missing requirement and is reported. Without `installed` the line is skipped as before. Pure.
  */
-function parsePipCheck(output) {
+function parsePipCheck(output, installed) {
+  const ortProvided =
+    installed === undefined || installedVersionOf("onnxruntime", installed) !== null;
   const issues = [];
   const seen = new Set();
   for (const raw of String(output || "").split(/\r?\n/)) {
@@ -2732,7 +2737,7 @@ function parsePipCheck(output) {
     } else {
       issue = { kind: "other", line };
     }
-    if (issue.kind === "missing" && pipKey(issue.name) === "onnxruntime") continue;
+    if (issue.kind === "missing" && pipKey(issue.name) === "onnxruntime" && ortProvided) continue;
     const key = JSON.stringify(issue);
     if (seen.has(key)) continue;
     seen.add(key);
@@ -2815,6 +2820,29 @@ function pipFixCommand(issues, python, { why: withWhy = true } = {}) {
   return `${quoted} -m pip check, then read the lines it prints`;
 }
 
+/** A pip check line that says a package needs `onnxruntime` and none is installed. */
+const PIP_CHECK_ORT_MISSING = /requires onnxruntime\b(?![-\w])[^\n]*, which is not installed/i;
+
+/** `{ <distribution>: version }` of the venv (`pip list --format=json`), or undefined when pip does not answer. */
+function pipListVersions(python, run = spawnSync) {
+  try {
+    const out = run(python, ["-m", "pip", "list", "--format=json", "--disable-pip-version-check"], {
+      encoding: "utf8",
+      timeout: 120000,
+      windowsHide: true,
+      shell: false,
+    });
+    if (!out || out.error || out.status !== 0) return undefined;
+    const rows = JSON.parse(String(out.stdout || ""));
+    if (!Array.isArray(rows)) return undefined;
+    return Object.fromEntries(
+      rows.map((row) => [String(row?.name || ""), String(row?.version || "")]),
+    );
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * `python -m pip check` of the venv: a consistent set of packages. Null when python is not given. A conflict inside the
  * optional engine packages only is its own row (`pip-check-optional`, never a blocker); one that touches any other package
@@ -2838,7 +2866,12 @@ function pipCheckRow(python, { run = spawnSync, optional } = {}) {
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
-  const issues = parsePipCheck(`${out.stdout || ""}\n${out.stderr || ""}`);
+  const text = `${out.stdout || ""}\n${out.stderr || ""}`;
+  // A "requires onnxruntime" line is only expected while a GPU or DirectML build provides the module: pip list says so.
+  const issues = parsePipCheck(
+    text,
+    PIP_CHECK_ORT_MISSING.test(text) ? pipListVersions(python, run) : undefined,
+  );
   const ok = !issues.length && (out.status === 0 || said.length > 0);
   const first = issues[0];
   const scope = ok ? "kernel" : pipIssueScope(issues, optional);

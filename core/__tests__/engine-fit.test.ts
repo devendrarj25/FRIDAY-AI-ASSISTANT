@@ -334,6 +334,25 @@ describe("classify: unknown never blocks, bad input never throws", () => {
     expect(big.needs.diskGb).toBeCloseTo(1.5, 1);
     expect(big.needs.network).toBe(true);
   });
+  it("a download is counted in decimal GB (1e9 bytes), the way setup-plan counts it", () => {
+    // 1,249,463,701 bytes is 1.2 GB decimal (1.16 GiB): the UI and the metered line both say 1.2 GB.
+    const libs = fit.classify(CUDA_LIBS, nvidia(8));
+    expect(libs.needs.downloadGb).toBe(1.2);
+    // 1.5e9 bytes reads 1.5 GB, never the 1.4 a GiB divisor gives.
+    const exact = fit.classify({ id: "x", requirements: { downloadBytes: 1_500_000_000 } }, pc());
+    expect(exact.needs.downloadGb).toBe(1.5);
+    // A size written in GB in a row's facts is decimal too: it comes back as the same number.
+    const written = fit.classify({ id: "y", requirements: { diskGb: 2 } }, pc());
+    expect(written.needs.downloadGb).toBe(2);
+    const metered = pc({
+      network: { online: true, metered: true, roaming: false, type: "cellular", latencyMs: 80 },
+    });
+    const line = fit.classify(
+      { id: "z", requirements: { downloadBytes: 1_500_000_000 } },
+      metered,
+    ).reasons;
+    expect(JSON.stringify(line)).toContain("A 1.5 GB download on a metered connection.");
+  });
   it("the voice manifest is read as it is and recommended follows its priority", () => {
     const facts = pc({ ramGb: 16 });
     const primary = fit.classify(

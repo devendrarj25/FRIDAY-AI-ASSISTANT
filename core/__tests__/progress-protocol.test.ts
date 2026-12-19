@@ -10,15 +10,18 @@ const require_ = createRequire(import.meta.url);
 const board = require_("../../scripts/download-board.cjs") as {
   encodeProgress: (o: Record<string, unknown>) => string;
   encodeDone: (id: string, fields?: Record<string, unknown>) => string;
+  encodePlan: (rows: Record<string, unknown>[]) => string;
   decodeProgress: (line: string) => {
     type: string;
-    id: string;
+    id?: string;
     event?: Record<string, unknown>;
     fields?: Record<string, unknown>;
+    rows?: Record<string, unknown>[];
   } | null;
   mayBeRecord: (text: string) => boolean;
   progressMode: (o: { stream?: { isTTY?: boolean }; env?: Record<string, string> }) => string;
   createProgressEmitter: (o: Record<string, unknown>) => {
+    plan: (rows: Record<string, unknown>[]) => void;
     progress: (id: string, event: Record<string, unknown>) => boolean;
     done: (id: string, fields?: Record<string, unknown>) => void;
   };
@@ -32,6 +35,8 @@ const board = require_("../../scripts/download-board.cjs") as {
     should: (percent: number | null, bytes: number, at: number) => boolean;
   };
   DownloadBoard: new (o: Record<string, unknown>) => {
+    start: (rows: Record<string, unknown>[], o?: Record<string, unknown>) => void;
+    settleWaiting: () => void;
     ensure: (id: string, approx?: number) => void;
     update: (id: string, e: Record<string, unknown>) => void;
     finish: (id: string, o: Record<string, unknown>) => void;
@@ -43,6 +48,12 @@ const board = require_("../../scripts/download-board.cjs") as {
 };
 const ui = require_("../../scripts/live-console.cjs") as {
   runLive: (o: Record<string, unknown>) => Promise<{ status: number; ms: number }>;
+};
+const prefetch = require_("../../scripts/prefetch-models.cjs") as {
+  openProgressBoard: (o: Record<string, unknown>) => {
+    start: (rows: Record<string, unknown>[]) => void;
+    finish: (id: string, fields: Record<string, unknown>) => void;
+  };
 };
 const plain = (text: string) => text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
 const MB = 1000 ** 2;
@@ -136,6 +147,105 @@ describe("the FRIDAYPROG records", () => {
     emit.done("a", { bytes: 10 });
     expect(out.every((text) => text.endsWith("\n"))).toBe(true);
     expect(out.at(-1)).toMatch(/^FRIDAYDONE\ta\t\{/);
+  });
+
+  it("round-trips the plan of a phase, keeps only its own fields, and never draws a damaged plan", () => {
+    const line = board.encodePlan([
+      { id: "smart-turn", approxBytes: 8.7 * MB, present: true, onDisk: true, url: "x" },
+      { id: "hindi\tpunct", approxBytes: 234.2 * MB },
+      { id: "lekhani-hi", approxBytes: 0, skipped: true },
+      { approxBytes: 5 },
+    ]);
+    expect(line.startsWith("FRIDAYPLAN\t")).toBe(true);
+    expect(line.split("\t")).toHaveLength(2);
+    expect(line).not.toMatch(/[\r\n]/);
+    expect(line).not.toContain("url");
+    expect(board.decodeProgress(line)).toEqual({
+      type: "plan",
+      rows: [
+        { id: "smart-turn", approxBytes: 8.7 * MB, present: true, onDisk: true, skipped: false },
+        {
+          id: "hindi punct",
+          approxBytes: 234.2 * MB,
+          present: false,
+          onDisk: false,
+          skipped: false,
+        },
+        { id: "lekhani-hi", approxBytes: 0, present: false, onDisk: false, skipped: true },
+      ],
+    });
+    // An empty plan is a plan (a phase with nothing to draw); a damaged one is never drawn.
+    expect(board.decodeProgress(board.encodePlan([]))).toEqual({ type: "plan", rows: [] });
+    for (const text of [
+      "FRIDAYPLAN\t{not json",
+      "FRIDAYPLAN\t{}",
+      'FRIDAYPLAN\t[{"id":""}]',
+      'FRIDAYPLAN\t[{"id":"a"},{"id":"a"}]',
+      'FRIDAYPLAN\t["a"]',
+      'FRIDAYPLAN\t[{"id":"a"}]\textra',
+    ])
+      expect(board.decodeProgress(text)).toBeNull();
+    expect(board.mayBeRecord("FRIDAYPL")).toBe(true);
+    expect(board.mayBeRecord('FRIDAYPLAN\t[{"id"')).toBe(true);
+  });
+
+  it("a plan that names a row twice still travels: the writer keeps the first row of an id, so the reader never drops it", () => {
+    const line = board.encodePlan([
+      { id: "a", approxBytes: 10 },
+      { id: "b", approxBytes: 20 },
+      { id: "a", approxBytes: 30 },
+    ]);
+    expect(board.decodeProgress(line)).toEqual({
+      type: "plan",
+      rows: [
+        { id: "a", approxBytes: 10, present: false, onDisk: false, skipped: false },
+        { id: "b", approxBytes: 20, present: false, onDisk: false, skipped: false },
+      ],
+    });
+  });
+
+  it("a protocol child's board closes its phase on the host when it stops (an empty plan), and only after a plan", () => {
+    const sent: string[] = [];
+    const child = prefetch.openProgressBoard({
+      protocol: true,
+      stream: { write: (t: string) => void sent.push(t) },
+    });
+    child.stop();
+    expect(sent).toEqual([]);
+    child.start([{ id: "a", approxBytes: 10 }]);
+    child.stop();
+    child.stop();
+    expect(sent.map((t) => board.decodeProgress(t))).toEqual([
+      {
+        type: "plan",
+        rows: [{ id: "a", approxBytes: 10, present: false, onDisk: false, skipped: false }],
+      },
+      { type: "plan", rows: [] },
+    ]);
+  });
+
+  it("the emitter announces a plan, and a protocol child's board sends its plan to the host when it starts", () => {
+    const out: string[] = [];
+    const emit = board.createProgressEmitter({
+      stream: { write: (t: string) => void out.push(t) },
+    });
+    emit.plan([{ id: "a", approxBytes: 10 }]);
+    expect(out).toEqual(['FRIDAYPLAN\t[{"id":"a","approxBytes":10}]\n']);
+    const sent: string[] = [];
+    const child = prefetch.openProgressBoard({
+      protocol: true,
+      stream: { write: (t: string) => void sent.push(t) },
+    });
+    child.start([
+      { id: "silero-vad", approxBytes: 2.3 * MB, present: true, onDisk: true },
+      { id: "hindi-punct", approxBytes: 234.2 * MB },
+    ]);
+    child.finish("silero-vad", { ok: true, present: true, bytes: 2.2 * MB });
+    expect(board.decodeProgress(sent[0]!)).toMatchObject({
+      type: "plan",
+      rows: [{ id: "silero-vad", present: true }, { id: "hindi-punct" }],
+    });
+    expect(board.decodeProgress(sent[1]!)).toMatchObject({ type: "done", id: "silero-vad" });
   });
 });
 
@@ -287,6 +397,126 @@ describe("the host draws what a child reports", () => {
     expect(last).toMatch(/one\s+\[#+\]\s+DONE/);
     expect(last).toMatch(/two\s+\[#+\]\s+DONE/);
     expect(last.match(/^ALL /gm)).toHaveLength(1);
+  });
+
+  it("a phase announced by its plan is ONE board: rows that are KEPT at once and a text line in between never split it", async () => {
+    const stream = fakeConsole();
+    // The voice-packs phase of the owner's log: three helpers KEPT at once, a message, four files that run, and the last
+    // job (lekhani-hi) finishing after the others. One plan record opens the phase.
+    const script = `
+      const ids = ['smart-turn','silero-vad','wake-embed','hindi-punct','denoise-gtcrn','denoise-dpdfnet','speaker-wespeaker','lekhani-hi'];
+      const plan = ids.map((id, at) => ({ id, approxBytes: 1000000 * (at + 1), present: at < 3, onDisk: at < 3 }));
+      const done = (id, fields) => process.stdout.write('FRIDAYDONE\\t' + id + '\\t' + JSON.stringify({ ok: true, ...fields }) + '\\n');
+      const prog = (id, p) => process.stdout.write(['FRIDAYPROG',id,p*10000,1000000,1000000,'downloading','',p].join('\\t') + '\\n');
+      process.stdout.write('FRIDAYPLAN\\t' + JSON.stringify(plan) + '\\n');
+      for (const id of ids.slice(0, 3)) done(id, { present: true, bytes: 2200000, note: 'size checked, not downloaded again' });
+      process.stdout.write('[FRIDAY] ok       moonshine-en present (size checked); not downloaded again\\n');
+      setTimeout(() => { for (const id of ids.slice(3, 7)) prog(id, 40); }, 80);
+      setTimeout(() => { for (const id of ids.slice(3, 7)) done(id, { bytes: 1000000, seconds: 2, sha: true }); }, 200);
+      setTimeout(() => { done('lekhani-hi', { present: true, bytes: 8000000 }); setTimeout(() => process.exit(0), 100); }, 320);`;
+    await ui.runLive({
+      label: "voice packs",
+      cmd: process.execPath,
+      args: ["-e", script],
+      stream,
+      env: { ...process.env, NO_COLOR: "1" },
+    });
+    const text = plain(stream.out.join(""));
+    expect(text).not.toMatch(/FRIDAY(PROG|DONE|PLAN)/);
+    // The text line is printed above the board, never as a reason to close it.
+    expect(text).toContain("moonshine-en present (size checked)");
+    // No frame ever shows a part of the phase as a board of its own: every ALL line counts the whole phase.
+    const alls = [...text.matchAll(/^ALL .*?(\d+)\/(\d+) ready/gm)];
+    expect(alls.length).toBeGreaterThan(0);
+    for (const all of alls) expect(all[2]).toBe("8");
+    // The closing frame holds every row of the phase in one id column, and one ALL line 8/8.
+    const last = plain(stream.out.filter((t) => /ALL /.test(t)).at(-1) ?? "");
+    expect(last.match(/^ALL /gm)).toHaveLength(1);
+    expect(last).toMatch(/ALL .*8\/8 ready/);
+    const rows = last.split("\n").filter((line) => /\b(KEPT|DONE)\b/.test(line));
+    expect(rows).toHaveLength(8);
+    expect(new Set(rows.map((line) => line.indexOf("[")))).toHaveLength(1);
+    expect(last).toMatch(/smart-turn\s+\[#+\]\s+KEPT\s+2\.2 MB/);
+    expect(last).toMatch(/lekhani-hi\s+\[#+\]\s+KEPT/);
+  });
+
+  it("a planned row no record came for leaves no `waiting` row behind when the child ends, and a log gets no extra plan line", async () => {
+    const script = `
+      process.stdout.write('FRIDAYPLAN\\t' + JSON.stringify([{ id: 'one', approxBytes: 1000000 }, { id: 'two', approxBytes: 1000000 }]) + '\\n');
+      process.stdout.write('FRIDAYDONE\\tone\\t' + JSON.stringify({ ok: true, bytes: 1000000, seconds: 1, sha: true }) + '\\n');
+      setTimeout(() => process.exit(0), 150);`;
+    const stream = fakeConsole();
+    await ui.runLive({
+      label: "cut short",
+      cmd: process.execPath,
+      args: ["-e", script],
+      stream,
+      env: { ...process.env, NO_COLOR: "1" },
+    });
+    const writes = stream.out.map(plain);
+    const lastBoard = writes.filter((t) => /one\s+\[/.test(t)).at(-1) ?? "";
+    expect(lastBoard).toMatch(/one\s+\[#+\]\s+DONE/);
+    expect(lastBoard).not.toMatch(/two|waiting/);
+    const log = fakeConsole();
+    await ui.runLive({
+      label: "cut short",
+      cmd: process.execPath,
+      args: ["-e", script],
+      stream: { ...log, isTTY: false },
+      mode: "log",
+      env: { ...process.env, NO_COLOR: "1" },
+    });
+    const logged = plain(log.out.join(""));
+    expect(logged).not.toMatch(/download plan|waiting|FRIDAYPLAN/);
+    expect(logged).toMatch(/one\s+\[#+\]\s+DONE/);
+  });
+
+  it("the end of a phase (an empty plan) closes the host board at once: what the child prints next is never drawn above it", async () => {
+    const script = `
+      process.stdout.write('FRIDAYPLAN\\t' + JSON.stringify([{ id: 'one', approxBytes: 1000000 }, { id: 'two', approxBytes: 1000000 }]) + '\\n');
+      process.stdout.write('FRIDAYDONE\\tone\\t' + JSON.stringify({ ok: true, bytes: 1000000, seconds: 1, sha: true }) + '\\n');
+      process.stdout.write('FRIDAYPLAN\\t[]\\n');
+      setTimeout(() => { process.stdout.write('[FRIDAY] ok       the next stage of the child\\n'); }, 80);
+      setTimeout(() => process.exit(0), 300);`;
+    const stream = fakeConsole();
+    await ui.runLive({
+      label: "phase end",
+      cmd: process.execPath,
+      args: ["-e", script],
+      stream,
+      env: { ...process.env, NO_COLOR: "1" },
+    });
+    const writes = stream.out.map(plain);
+    const lastBoard = writes.findLastIndex((t) => /one\s+\[/.test(t));
+    const next = writes.findIndex((t) => t.includes("the next stage of the child"));
+    expect(lastBoard).toBeGreaterThanOrEqual(0);
+    expect(next).toBeGreaterThan(lastBoard);
+    expect(writes[lastBoard]).toMatch(/one\s+\[#+\]\s+DONE/);
+    expect(writes[lastBoard]).not.toMatch(/two|waiting/);
+    expect(writes.join("")).not.toMatch(/FRIDAYPLAN/);
+  });
+
+  it("a host board settles rows that never started, so its last frame has no `waiting` row", () => {
+    const out: string[] = [];
+    const b = new board.DownloadBoard({
+      stream: { write: (t: string) => void out.push(t) },
+      tty: false,
+      log: (line: string) => void out.push(line),
+      overall: "auto",
+    });
+    b.start(
+      [
+        { id: "a", approxBytes: 10 },
+        { id: "b", approxBytes: 10 },
+      ],
+      { announce: false },
+    );
+    expect(out).toEqual([]);
+    b.finish("a", { ok: true, bytes: 10, seconds: 1 });
+    expect(b.allSettled()).toBe(false);
+    b.settleWaiting();
+    expect(b.allSettled()).toBe(true);
+    expect(b.frame().join("\n")).not.toMatch(/waiting|\bb\b/);
   });
 
   it("a legacy child that redraws a row with \\r keeps it open past 1.2 s: the host never turns a frame into a line", async () => {

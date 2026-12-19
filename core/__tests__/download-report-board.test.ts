@@ -10,12 +10,14 @@ import { describe, expect, it } from "vitest";
 const require_ = createRequire(import.meta.url);
 const board = require_("../../scripts/download-board.cjs") as {
   DownloadBoard: new (options: Record<string, unknown>) => {
-    start: (planned: Array<{ id: string; approxBytes: number }>) => void;
+    start: (planned: Array<{ id: string; approxBytes: number; skipped?: boolean }>) => void;
     update: (id: string, event: Record<string, unknown>) => void;
     finish: (id: string, outcome: Record<string, unknown>) => void;
     total: () => Record<string, number>;
     stop: () => void;
     draw: (force?: boolean) => void;
+    allSettled: () => boolean;
+    showOverall: () => boolean;
   };
   renderRow: (row: Record<string, unknown>, idWidth?: number, width?: number) => string;
   renderOverall: (total: Record<string, number>) => string;
@@ -208,7 +210,7 @@ describe("the board and its finish()", () => {
     expect(lines.join("\n")).not.toContain("sha256");
   });
 
-  it("a present file and a skipped file count as ready, a skipped one adds no bytes and prints no line", () => {
+  it("a present file counts as ready; a skipped one is not counted, adds no bytes and prints no line", () => {
     const lines: string[] = [];
     clockAt.set(0);
     const ui = plainBoard(lines);
@@ -219,12 +221,56 @@ describe("the board and its finish()", () => {
     ui.finish("a", { ok: true, present: true, bytes: 100 * MB });
     ui.finish("b", { ok: true, skipped: true, note: "needs a GPU" });
     const total = ui.total();
-    expect(total).toMatchObject({ done: 2, count: 2, bytesDone: 100 * MB, bytesTotal: 100 * MB });
+    // The ALL count is the rows on screen: the kept row only, never the skipped one that draws nothing.
+    expect(total).toMatchObject({ done: 1, count: 1, bytesDone: 100 * MB, bytesTotal: 100 * MB });
+    expect(total["percent"]).toBe(1);
     const text = lines.join("\n");
     expect(text).toContain("KEPT  100.0 MB  already on disk");
     expect(text).not.toMatch(/SKIPPED|needs a GPU/);
     expect(lines.every((line) => line.trim() !== "")).toBe(true);
-    expect(text).toContain("2/2 ready  100.0 MB");
+    expect(text).toContain("1/1 ready  100.0 MB");
+    expect(text).not.toContain("2/2 ready");
+  });
+
+  it("ALL counts only the rows it draws: 9 shown rows and 5 skipped ones end `9/9 ready` at 100%, never `14/14`", () => {
+    const lines: string[] = [];
+    clockAt.set(0);
+    const ui = plainBoard(lines);
+    const shown = Array.from({ length: 9 }, (_, i) => ({ id: `voice-${i}`, approxBytes: 10 * MB }));
+    const left = Array.from({ length: 5 }, (_, i) => ({
+      id: `left-${i}`,
+      approxBytes: 0,
+      skipped: true,
+    }));
+    ui.start([...shown, ...left]);
+    for (const row of shown) ui.finish(row.id, { ok: true, present: true, bytes: 10 * MB });
+    for (const row of left)
+      ui.finish(row.id, { ok: true, skipped: true, note: "left out by the plan" });
+    expect(ui.total()).toMatchObject({ done: 9, count: 9, failed: 0, percent: 1 });
+    const text = lines.join("\n");
+    expect(text).toContain("9/9 ready");
+    expect(text).not.toMatch(/\b14\b|\/14 ready|9\/14/);
+    // A row the plan left out is not counted while it waits to be finished either: no `9/14` or `99%` line before.
+    expect(
+      lines.filter((line) => line.startsWith("ALL")).every((line) => /9\/9 ready/.test(line)),
+    ).toBe(true);
+  });
+
+  it("a board whose every row was skipped prints no ALL line (never `0/0 ready`) and reads as settled", () => {
+    const lines: string[] = [];
+    clockAt.set(0);
+    const ui = plainBoard(lines);
+    ui.start([
+      { id: "a", approxBytes: 0, skipped: true },
+      { id: "b", approxBytes: 0, skipped: true },
+    ]);
+    ui.finish("a", { ok: true, skipped: true, note: "no GPU" });
+    ui.finish("b", { ok: true, skipped: true, note: "no GPU" });
+    ui.stop();
+    expect(ui.total()).toMatchObject({ done: 0, count: 0, failed: 0 });
+    expect(ui.allSettled()).toBe(true);
+    expect(ui.showOverall()).toBe(false);
+    expect(lines.join("\n")).not.toMatch(/0\/0 ready|^ALL/m);
   });
 
   it("kept rows print one ALL line when the board is whole, not one after each kept row", () => {
@@ -323,5 +369,47 @@ describe("reportDownloadDone", () => {
       { stream: mono, env: { NO_COLOR: "1" } },
     );
     expect(mono.chunks.join("")).not.toContain("\x1b[");
+  });
+});
+
+describe("a board taller than the console", () => {
+  it("keeps only the running rows while it redraws, and leaves every DONE and KEPT row on screen when it stops", () => {
+    let out = "";
+    const stream = { isTTY: true, columns: 100, rows: 10, write: (t: string) => void (out += t) };
+    let at = 0;
+    const ui = new board.DownloadBoard({
+      stream,
+      tty: true,
+      now: () => at,
+      intervalMs: 0,
+      color: false,
+      env: {},
+    });
+    const ids = Array.from({ length: 12 }, (_, i) => `voice-pack-${String(i).padStart(2, "0")}`);
+    ui.start(ids.map((id) => ({ id, approxBytes: 5 * MB })));
+    ids.forEach((id, i) => {
+      at += 1000;
+      if (i % 3 === 0) ui.finish(id, { ok: true, present: true, bytes: 5 * MB });
+      else ui.finish(id, { ok: true, bytes: 5 * MB, seconds: 1, sha: true });
+    });
+    out = "";
+    ui.draw(true);
+    // The live frame fits the console (10 rows): the finished rows are held back so the cursor can reach the top.
+    const live = out.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+    expect(live).not.toContain("voice-pack-00");
+    out = "";
+    ui.stop();
+    const last = out.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+    // The last frame erases what was drawn and writes every row once: the record of what was fetched and kept stays.
+    expect(out).toMatch(/\x1b\[\d+A\x1b\[J/);
+    for (const id of ids) expect(last).toContain(id);
+    expect(last.match(/\bKEPT\b/g)).toHaveLength(4);
+    expect(last.match(/\bDONE\b/g)).toHaveLength(8);
+    expect(last).toContain("12/12 ready");
+    // Stopped is stopped: a later stop or draw writes nothing more.
+    out = "";
+    ui.stop();
+    ui.draw(true);
+    expect(out.replace(/\x1b\[\?25h/g, "")).toBe("");
   });
 });

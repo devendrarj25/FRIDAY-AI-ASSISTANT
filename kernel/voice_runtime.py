@@ -1811,8 +1811,10 @@ def _speak_options(req: dict, utt: str) -> SpeakOptions | None:
 
 
 def _voice_facts(engine: str, style: str) -> dict:
-    """The stable identity fields of a ``speak-pcm`` reply: which engine spoke, whether it is FRIDAY's own, the voice
-    id and the recipe version (0 for an engine without a recipe). The Electron side reads these names."""
+    """The stable identity fields of a ``speak`` and ``speak-pcm`` reply: which engine spoke, whether it is FRIDAY's
+    own, the voice id, the recipe version (0 for an engine without a recipe), the finish version, the text front-end
+    state (``ready``, ``missing-data`` or ``off``) and the pronunciation-map fingerprint. The Electron side reads
+    these names; its saved-clip key carries the front-end state and the fingerprint."""
     own = engine == "friday-voice"
     recipe = 0
     if own:
@@ -1835,6 +1837,8 @@ def _voice_facts(engine: str, style: str) -> dict:
         "voiceId": persona_name(style) if own else voice_style_name(style),
         "recipeVersion": recipe,
         "finishVersion": finish,
+        "frontend": tts_chain.spoken_frontend_state(),
+        "textVersion": tts_chain.text_version(),
     }
 
 
@@ -2138,7 +2142,18 @@ def _handle(req: dict) -> tuple[dict, bool]:
                 dest.write_bytes(audio)
             except (OSError, ValueError) as exc:  # a path that cannot be written never stops the worker
                 return {"ok": False, "reason": "cannot-write-output", "error": str(exc)[:200]}, False
-            return {"ok": True, "path": str(dest), "mime": "audio/wav", "bytes": len(audio)}, False
+            # The engine that really spoke (the package fallback included) and the text front-end it read through,
+            # so a saved clip is keyed and kept honestly.
+            facts = _voice_facts(_render_note.engine or DEFAULT_ENGINE, str(req.get("style") or ""))
+            fallback = _render_note.fallback if _render_note.engine != "friday-voice" else ""
+            return {
+                "ok": True,
+                "path": str(dest),
+                "mime": "audio/wav",
+                "bytes": len(audio),
+                **facts,
+                **({"fallback": fallback} if fallback else {}),
+            }, False
         return {"ok": False, "reason": LOCAL_TTS_REASON if not audio else "no output path"}, False
     if op == "speak-pcm":
         return speak_pcm_payload(req), False

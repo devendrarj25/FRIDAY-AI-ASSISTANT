@@ -243,7 +243,7 @@ describe("the chat model follows the plan, not a fixed model", () => {
   });
 
   it("keeps an installed model that is at least as good: nothing is pulled and nothing is deleted", async () => {
-    const r = await run(facts(16, 12), ["qwen3.5:9b"]);
+    const r = await run(facts(16, 12), ["qwen3.5:9b", "qwen3.5:2b"]);
     expect(r.pulled).toEqual([]);
     expect(r.text).toMatch(/qwen3\.5:9b is already installed and stays the chat model/);
     // The installed tag is the picked one: the registry is asked whether it moved (no answer here, so it is kept),
@@ -252,7 +252,46 @@ describe("the chat model follows the plan, not a fixed model", () => {
     expect(r.text).toMatch(
       /qwen3\.5:9b already in Ollama; the registry was not compared, not pulled again/,
     );
+    // The fast model of the pair is checked too (registry and test prompt), not only the model in use.
+    expect(r.text).toMatch(/qwen3\.5:2b is already installed \(fast chat model\)/);
+    expect(r.text).toMatch(
+      /qwen3\.5:2b already in Ollama; the registry was not compared, not pulled again/,
+    );
     expect(prefetch.failureReport(r.rows)).toEqual([]);
+  });
+
+  it("a keep plan whose fast model is gone pulls the fast model again, never over the kept model", async () => {
+    const r = await run(facts(16, 12), ["qwen3.5:9b"]);
+    expect(r.pulled).toEqual(["qwen3.5:2b"]);
+    expect(r.text).toMatch(/qwen3\.5:9b is already installed and stays the chat model/);
+    expect(r.text).toMatch(
+      /qwen3\.5:2b \(fast chat model\) is not in Ollama; it is pulled beside qwen3\.5:9b, and nothing is deleted/,
+    );
+    expect(prefetch.failureReport(r.rows)).toEqual([]);
+  });
+
+  it("a keep plan checks and test-prompts the fast and the installed best model, and never pulls a best model it lacks", () => {
+    const lines: string[] = [];
+    const rows: unknown[] = [];
+    const chat = {
+      action: "keep",
+      tag: "qwen3.5:9b",
+      use: "qwen3.5:27b",
+      installedTags: ["qwen3.5:27b", "qwen3.5:2b"],
+      fastModel: { tag: "qwen3.5:2b", sizeGb: 2.7 },
+      bestModel: { tag: "qwen3.5:9b", sizeGb: 6.6 },
+    };
+    const targets = prefetch.chatTargets(chat, (l: string) => lines.push(l), rows);
+    // the model in use stays (a kept row), the fast model is a target, the missing best model is not pulled
+    expect(targets.map((t: { tag: string }) => t.tag)).toEqual(["qwen3.5:2b"]);
+    expect(rows).toEqual([{ id: "qwen3.5:27b", ok: true, downloaded: false, kept: true }]);
+    expect(lines.join("\n")).toMatch(/qwen3\.5:2b is already installed \(fast chat model\)/);
+    const both = prefetch.chatTargets(
+      { ...chat, use: "qwen3.5:9b", installedTags: ["qwen3.5:9b", "qwen3.5:2b"] },
+      () => {},
+      [],
+    );
+    expect(both.map((t: { tag: string }) => t.tag)).toEqual(["qwen3.5:9b", "qwen3.5:2b"]);
   });
 
   it("pulls the better model that fits and keeps the installed one on disk (never deleted, never an offer)", async () => {
@@ -354,7 +393,9 @@ describe("the chat model follows the plan, not a fixed model", () => {
         skipAnswerCheck: true,
       },
     });
-    expect(pulled).toEqual([]);
+    // The kept 9b is never pulled over; the fast model of the pair, which Ollama lacks, is pulled beside it.
+    expect(pulled).toEqual(["qwen3.5:2b"]);
+    expect(pulled).not.toContain("qwen3.5:9b");
     expect(lines.join("\n")).toMatch(/chat model: keep qwen3\.5:9b/);
   });
 });

@@ -124,6 +124,12 @@ const HARD_LIMITS = Object.freeze({
   "stage-toolchain.cjs": 60 * 60_000,
   "verify-deps.cjs": 10 * 60_000,
   "env-registry.cjs": 20 * 60_000,
+  // The runner update (step 10) downloads, installs and health-checks each runner (Ollama and llama.cpp), and rolls back
+  // or reinstalls on failure. Its own calls carry their limits: per runner the update deadline (15 min), the installer
+  // (10 min), the restore (10 min) and the repair deadline (15 min), so up to about 50 min each. This is the last-resort
+  // backstop above the sum for both runners, so an inner limit, which rolls back, always fires first and a slow line is
+  // never cut in the middle of a restore.
+  "runners-status.cjs": 120 * 60_000,
 });
 
 function node(script, args = [], label = "", { reason = true, hardMs = 0 } = {}) {
@@ -540,7 +546,9 @@ const STEPS = [
     // Staged minutes ago by setup (stamp exe-packs) or an earlier Doctor on this PC: one line, not the block again.
     stamp: "exe-packs",
     tallies: ["exe-packs"],
-    tallyNoun: "pack",
+    // The tally counts the packs AND the Python wheels fetched (stage-toolchain.cjs stampCounts), with their bytes: "3 files
+    // fetched, 0.9 MB", never "3 packs" when all the packs were kept and three wheels arrived.
+    tallyNoun: "file",
     tier: "notice",
     phases: ["exe-packs"],
     next: "node scripts/stage-toolchain.cjs",
@@ -1153,8 +1161,10 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
       const own = seen.ok ? sliceOf(step, seen.rows) : [];
       slice = own.filter(isBrokenRow);
       // The environment step prints one line when all is fine, as step 11 of setup does: a step that says nothing looks stopped.
+      // The count is the rows that pass and are asked of this PC (`environmentCounts`, the rule of setup's step 11): a row
+      // that is informational, off on this run or left out by the plan is not counted as ready.
       if (step.needsProbe && seen.ok && !slice.length)
-        out(`environment check: ${own.length} ready, nothing to repair`);
+        out(`environment check: ${probes.environmentCounts(own).ready} ready, nothing to repair`);
     }
     if (bodySkipped && !slice.length) {
       skip("Windows only; nothing was run on this system");

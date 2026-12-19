@@ -393,10 +393,11 @@ describe("the speaker and the room never reach approval code", () => {
     );
   });
 
-  it("hands the brain only the five language hints, never the speaker or the room", () => {
+  it("hands the brain only the six language hints, never the speaker or the room", () => {
     const body = method("turnHints");
     expect(body).toMatch(/lang: t\.lang[\s\S]*mix: t\.mix[\s\S]*confidence: t\.confidence/);
     expect(body).toMatch(/eager: t\.eager[\s\S]*clipped: t\.clipped/);
+    expect(body).toMatch(/romanised: t\.romanised && detectTurnLanguage\(t\.text\)\.romanised/);
     expect(body).not.toMatch(/speaker|\benv\b/);
     expect(modeSource).toContain(
       "brain.adoptDraft(this.draftId, this.speculative, this.turnHints())",

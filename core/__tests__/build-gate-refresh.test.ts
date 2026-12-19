@@ -251,6 +251,27 @@ describe("recorded inputs that moved after the package files were re-recorded", 
     expect(first.electron).toBe("-");
   });
 
+  it("packs ignores the checked day of the wheelhouse lock and follows every real change of it", () => {
+    const dir = temp("inputs-lock-day");
+    mkdirSync(path.join(dir, "config"), { recursive: true });
+    const lock = (checked: string, sha: string) =>
+      writeFileSync(
+        path.join(dir, "config", "wheelhouse.lock.json"),
+        `${JSON.stringify({ schema: 1, checked, wheels: [{ filename: "a.whl", sha256: sha, bytes: 1 }] }, null, 2)}\n`,
+      );
+    lock("2026-12-06", "a".repeat(64));
+    const first = npmNewest.inputsFingerprint(dir).packs;
+    lock("2026-12-19", "a".repeat(64));
+    expect(npmNewest.inputsFingerprint(dir).packs).toBe(first);
+    lock("2026-12-19", "b".repeat(64));
+    expect(npmNewest.inputsFingerprint(dir).packs).not.toBe(first);
+    // A lock that is not JSON is hashed as it is: any byte that moves still moves the fingerprint.
+    writeFileSync(path.join(dir, "config", "wheelhouse.lock.json"), "not json 1");
+    const raw = npmNewest.inputsFingerprint(dir).packs;
+    writeFileSync(path.join(dir, "config", "wheelhouse.lock.json"), "not json 2");
+    expect(npmNewest.inputsFingerprint(dir).packs).not.toBe(raw);
+  });
+
   it("the Python series hash follows only the python pins of config/toolchain-versions.json", () => {
     const dir = temp("inputs-python");
     mkdirSync(path.join(dir, "config"), { recursive: true });

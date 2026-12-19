@@ -466,3 +466,331 @@ describe("a build resolves the interpreter series from the registry before it pi
     expect(source).not.toMatch(/policy \|\| packApi\.versionPolicy\(\)/);
   });
 });
+
+describe("the python wheels row says what arrived, how fast, and what was kept", () => {
+  const api = require_("../../scripts/stage-toolchain.cjs") as {
+    createStageReporter: (o: Record<string, unknown>) => {
+      progress: (event: Record<string, unknown>) => void;
+      end: () => void;
+    };
+  };
+  const MB = 1000 ** 2;
+  const sink = () => {
+    const chunks: string[] = [];
+    return { isTTY: false, columns: 160, chunks, write: (t: string) => void chunks.push(t) };
+  };
+  const strip = (t: string) => t.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+
+  it("3 wheels fetched out of 74 read `212.7 MB (0.9 MB new)` with the speed of the fetched bytes over the fetch time", () => {
+    const out = sink();
+    const reporter = api.createStageReporter({ stream: out, env: {} });
+    reporter.progress({
+      kind: "done",
+      count: 74,
+      bytes: 212.7 * MB,
+      downloaded: 3,
+      downloadedBytes: 0.9 * MB,
+      seconds: 3,
+      fetchSeconds: 0.5,
+    });
+    const line = strip(out.chunks.join("")).trim().split("\n").at(-1) ?? "";
+    expect(line).toContain("python wheels");
+    expect(line).toContain("DONE");
+    // On a console of up to 81 columns the board shows the fetched part (`900.0 KB new in 3s`), never the whole 212.7 MB as if
+    // it arrived in 3 s; the wider form is pinned through the board's own doneDetail below.
+    expect(line).toContain("900.0 KB new in 3s");
+    expect(line).not.toContain("212.7 MB in 3s");
+    // 0.9 MB in the 0.5 s of the fetches, never 212.7 MB over 3 s or 0.9 MB over the whole step.
+    expect(line).toContain("1.8 MB/s");
+    expect(line).toContain("sha256 ok");
+    expect(line).not.toContain("0.3 MB/s");
+  });
+
+  it("without a fetch time the step time is used, and all-cached wheels stay one KEPT row", () => {
+    const out = sink();
+    const reporter = api.createStageReporter({ stream: out, env: {} });
+    reporter.progress({
+      kind: "done",
+      count: 74,
+      bytes: 212.7 * MB,
+      downloaded: 3,
+      downloadedBytes: 0.9 * MB,
+      seconds: 3,
+    });
+    expect(strip(out.chunks.join(""))).toContain("0.3 MB/s");
+    const kept = sink();
+    const again = api.createStageReporter({ stream: kept, env: {} });
+    again.progress({
+      kind: "done",
+      count: 74,
+      bytes: 212.7 * MB,
+      downloaded: 0,
+      downloadedBytes: 0,
+      seconds: 1,
+    });
+    const text = strip(kept.chunks.join(""));
+    expect(text).toContain("KEPT");
+    expect(text).toContain("74 wheels  212.7 MB  copied from cache");
+    expect(text).not.toContain("new)");
+  });
+
+  it("the row it hands the board carries the kept bytes, so a wide row reads `212.7 MB (900.0 KB new)`", () => {
+    const board = require_("../../scripts/download-board.cjs") as {
+      renderRow: (row: Record<string, unknown>, idWidth?: number, width?: number) => string;
+    };
+    const out = sink();
+    const reporter = api.createStageReporter({ stream: out, env: { FRIDAY_PROGRESS: "lines" } });
+    reporter.progress({
+      kind: "done",
+      count: 74,
+      bytes: 212.7 * MB,
+      downloaded: 3,
+      downloadedBytes: 0.9 * MB,
+      seconds: 3,
+      fetchSeconds: 0.5,
+    });
+    const record =
+      out.chunks
+        .join("")
+        .split("\n")
+        .find((line) => line.includes("FRIDAYDONE")) ?? "";
+    const done = JSON.parse(record.slice(record.indexOf("{")));
+    expect(done).toMatchObject({ bytes: 212.7 * MB, kept: 212.7 * MB - 0.9 * MB, seconds: 3 });
+    // The speed is the fetched bytes over the fetch time: (bytes - kept) / fetchSeconds.
+    expect(Number(done.speed)).toBeCloseTo((done.bytes - done.kept) / 1e6 / 0.5, 6);
+    const wide = board.renderRow(
+      {
+        id: "python wheels",
+        state: "done",
+        bytesTotal: done.bytes,
+        kept: done.kept,
+        seconds: done.seconds,
+        speed: done.speed,
+        sha: true,
+        items: done.items,
+        note: done.note,
+      },
+      14,
+      200,
+    );
+    expect(wide).toContain("212.7 MB (900.0 KB new) in 3s");
+    expect(wide).toContain("1.8 MB/s");
+    expect(wide).toContain("71 from cache");
+  });
+
+  it("the live host gets the kept bytes in the closing record", () => {
+    const out = sink();
+    const reporter = api.createStageReporter({
+      stream: out,
+      env: { FRIDAY_PROGRESS: "lines" },
+    });
+    reporter.progress({
+      kind: "done",
+      count: 74,
+      bytes: 212.7 * MB,
+      downloaded: 3,
+      downloadedBytes: 0.9 * MB,
+      seconds: 3,
+      fetchSeconds: 0.5,
+    });
+    const record =
+      out.chunks
+        .join("")
+        .split("\n")
+        .find((line) => line.includes("FRIDAYDONE")) ?? "";
+    expect(record).toContain("python wheels");
+    const json = JSON.parse(record.slice(record.indexOf("{")));
+    expect(json.kept).toBe(212.7 * MB - 0.9 * MB);
+    expect(json.bytes).toBe(212.7 * MB);
+  });
+});
+
+describe("the closing summary counts the packs and the wheels, in one helper the build and the command line share", () => {
+  const api = require_("../../scripts/stage-toolchain.cjs") as {
+    stageSummary: (r: unknown) => string;
+  };
+  it("adds the wheelhouse to the packs, and leaves it out when it is off", () => {
+    const staged = new Array(5).fill({ bytes: 1 });
+    expect(
+      api.stageSummary({
+        staged,
+        sum: 212_600_000,
+        wheelhouse: { wheels: 74, bytes: 212_600_000 },
+      }),
+    ).toBe("5 packs and 74 Python wheels (425.2 MB)");
+    expect(api.stageSummary({ staged, sum: 212_600_000, wheelhouse: null })).toBe(
+      "5 packs (212.6 MB)",
+    );
+  });
+
+  it("the command line run uses it", () => {
+    const source = readFileSync(
+      path.resolve(import.meta.dirname, "../../scripts/stage-toolchain.cjs"),
+      "utf8",
+    );
+    expect(source).toContain("stageSummaryParts(result)");
+    expect(source).toContain("for the EXE are ready (${size}); the build reuses them");
+  });
+});
+
+describe("electron-builder's pass reuses what the build's toolchain step staged in the same run", () => {
+  type Result = {
+    staged: Array<Record<string, unknown>>;
+    sum: number;
+    reused?: boolean;
+    skipped?: boolean;
+  };
+  const api = require_("../../scripts/stage-toolchain.cjs") as {
+    beforePack: (o: Record<string, unknown>, deps: Record<string, unknown>) => Promise<Result>;
+    reuseStaged: (o: Record<string, unknown>) => Result | null;
+    stageRecordOf: (r: unknown, o: Record<string, unknown>) => Record<string, unknown>;
+    stageRowsSeen: (env: Record<string, string>) => { clear: () => void };
+  };
+  const wheels = require_("../../scripts/wheelhouse.cjs") as {
+    stageWheelhouse: (
+      o: Record<string, unknown>,
+    ) => Promise<{ file: string; wheels: number; bytes: number }>;
+  };
+  const sink = () => {
+    const chunks: string[] = [];
+    return { isTTY: false, columns: 120, chunks, write: (t: string) => void chunks.push(t) };
+  };
+  const setup = () => {
+    const stageDir = temp();
+    const runId = `test-${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
+    const env = { FRIDAY_RUN_ID: runId } as Record<string, string>;
+    const counts = { stage: 0, refresh: 0 };
+    const file = path.join(stageDir, "toolchain", "python-embed", "pack.bin");
+    const stageFn = async () => {
+      counts.stage += 1;
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, body);
+      return {
+        staged: [
+          {
+            id: "python-embed",
+            file,
+            bytes: body.length,
+            dest: "toolchain",
+            sha256: sha,
+            cached: true,
+          },
+        ],
+        sum: body.length,
+        budget: 100,
+        wheelhouse: null,
+      };
+    };
+    const deps = {
+      env,
+      manifest: { packs: [], wheelhouse: null },
+      stageDir,
+      stage: stageFn,
+      refresh: async () => {
+        counts.refresh += 1;
+        return { refreshed: false, reason: "offline", checked: "" };
+      },
+      root: "",
+      policy: {},
+      stream: sink(),
+    };
+    return { deps, counts, file, env };
+  };
+
+  it("a second pass with the packager context and matching files stages nothing and reads no lock", async () => {
+    const { deps, counts, env } = setup();
+    try {
+      const first = await api.beforePack({ buildPhase: true }, deps);
+      expect(first.staged).toHaveLength(1);
+      expect(counts.stage).toBe(1);
+      const out = sink();
+      const second = await api.beforePack(
+        { packager: {}, appOutDir: "x" },
+        { ...deps, stream: out },
+      );
+      expect(second.reused).toBe(true);
+      expect(second.staged[0]).toMatchObject({ id: "python-embed", sha256: sha });
+      expect(counts.stage).toBe(1);
+      expect(counts.refresh).toBe(0);
+      expect(out.chunks.join("")).toContain("1 pack ready (");
+      // The packing pass is the last of the run: the marker is gone, so a later run stages in full again.
+      const third = await api.beforePack({ packager: {} }, deps);
+      expect(third.reused).toBeUndefined();
+      expect(counts.stage).toBe(2);
+    } finally {
+      api.stageRowsSeen(env).clear();
+    }
+  });
+
+  it("a staged file that changed since, or no record from the build step, means a full pass", async () => {
+    const { deps, counts, file, env } = setup();
+    try {
+      await api.beforePack({ buildPhase: true }, deps);
+      writeFileSync(file, Buffer.from("a complete pack bodY"));
+      const second = await api.beforePack({ packager: {} }, deps);
+      expect(second.reused).toBeUndefined();
+      expect(counts.stage).toBe(2);
+      // The command line run (Doctor, setup) leaves no record: electron-builder's pass after it stages in full.
+      await api.beforePack({}, deps);
+      await api.beforePack({ packager: {} }, deps);
+      expect(counts.stage).toBe(4);
+    } finally {
+      api.stageRowsSeen(env).clear();
+    }
+  });
+
+  it("the wheelhouse is checked wheel by wheel against the lock as it is now", async () => {
+    const stageDir = temp();
+    const wheelBody = Buffer.from("wheel body");
+    const lock = {
+      schema: 1,
+      checked: "2026-12-01",
+      platform: "win_amd64",
+      pythonTags: ["cp312"],
+      wheels: [
+        {
+          name: "yaml-x",
+          version: "1.0",
+          filename: "yaml_x-1.0-py3-none-any.whl",
+          url: "https://files.pythonhosted.org/yaml_x-1.0-py3-none-any.whl",
+          sha256: createHash("sha256").update(wheelBody).digest("hex"),
+          bytes: wheelBody.length,
+          tags: ["cp312"],
+        },
+      ],
+    };
+    const staged = await wheels.stageWheelhouse({
+      lock,
+      requirementsText: "yaml-x>=1.0\n",
+      cacheDir: path.join(stageDir, "..", path.basename(stageDir) + "-cache"),
+      stageDir,
+      mirrors: [],
+      fetchImpl: async () => ({ body: wheelBody }),
+    });
+    roots.push(path.join(stageDir, "..", path.basename(stageDir) + "-cache"));
+    const recorded = api.stageRecordOf(
+      { staged: [], sum: 0, budget: 0, wheelhouse: staged },
+      { stageDir, lock },
+    );
+    const reuse = (o: Record<string, unknown>) =>
+      api.reuseStaged({
+        recorded,
+        stageDir,
+        requirementsText: "yaml-x>=1.0\n",
+        wheelhouseOn: true,
+        ...o,
+      });
+    expect(reuse({ lock })).toMatchObject({ reused: true, wheelhouse: { wheels: 1 } });
+    // Another lock (a refresh in between), the wheelhouse switched off, or another staging folder: no reuse.
+    const moved = { ...lock, wheels: [{ ...lock.wheels[0], sha256: "f".repeat(64) }] };
+    expect(reuse({ lock: moved })).toBeNull();
+    expect(reuse({ lock, wheelhouseOn: false })).toBeNull();
+    expect(reuse({ lock, stageDir: temp() })).toBeNull();
+    // A wheelhouse damaged after the build step is caught by the digest check.
+    const zip = readFileSync(staged.file);
+    const at = zip.indexOf(wheelBody);
+    zip[at] = (zip[at] ?? 0) ^ 0xff;
+    writeFileSync(staged.file, zip);
+    expect(reuse({ lock })).toBeNull();
+  });
+});

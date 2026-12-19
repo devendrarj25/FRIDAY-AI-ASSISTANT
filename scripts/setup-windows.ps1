@@ -1235,7 +1235,7 @@ function Receive-FromSource([string]$Url, [string]$FileName, [string]$Target, $E
       $curlErr = [IO.Path]::ChangeExtension($part, '.err')
       $curlArgs = @('--fail', '--location', '--proto', '=https', '--proto-redir', '=https', '--silent', '--show-error', '--connect-timeout', '30', '--speed-limit', '1024', '--speed-time', '60', '--retry', '5', '--retry-delay', '2', '-C', '-', '--output', ('"' + $part + '"'), ('"' + $Url + '"'))
       $curlProcess = Start-Process -FilePath 'curl.exe' -ArgumentList $curlArgs -NoNewWindow -PassThru -RedirectStandardError $curlErr -ErrorAction Stop
-      Wait-InstallerProcess $curlProcess "downloading $FileName" '' $part
+      Wait-InstallerProcess $curlProcess "downloading $FileName" '' $part -StallSeconds 90
       $global:LASTEXITCODE = if ($script:InstallerTimedOut) { 124 } else { [int]$curlProcess.ExitCode }
       $curlNote = ''
       try { $curlNote = ((Get-Content -LiteralPath $curlErr -ErrorAction SilentlyContinue) -join ' ').Trim() } catch { }
@@ -1261,7 +1261,7 @@ function Receive-FromSource([string]$Url, [string]$FileName, [string]$Target, $E
     $command = "`$ProgressPreference='SilentlyContinue'; `$ErrorActionPreference='Stop'; try { Invoke-WebRequest -Uri `$env:FRIDAY_DL_URL -OutFile `$env:FRIDAY_DL_OUT -UseBasicParsing -MaximumRedirection 10 -TimeoutSec 120 } catch { [Console]::Error.WriteLine(`$_.Exception.Message); exit 1 }"
     $webErr = Join-Path ([IO.Path]::GetTempPath()) ('friday-web-{0}.err' -f [guid]::NewGuid().ToString('N'))
     $webProcess = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ('"' + $command + '"')) -NoNewWindow -PassThru -RedirectStandardError $webErr -ErrorAction Stop
-    Wait-InstallerProcess $webProcess "downloading $FileName" '' $Target
+    Wait-InstallerProcess $webProcess "downloading $FileName" '' $Target -StallSeconds 90
     $webCode = if ($script:InstallerTimedOut) { 124 } else { [int]$webProcess.ExitCode }
     $webNote = ''
     try { $webNote = ((Get-Content -LiteralPath $webErr -ErrorAction SilentlyContinue) -join ' ').Trim() } catch { }
@@ -1426,6 +1426,10 @@ function Assert-InstallerSignature([string]$File, [string[]]$Publishers = @(), [
 # STEP_LIMITS in scripts\live-console.cjs) is stopped with its children: $script:InstallerTimedOut is set and the caller
 # says "try the next source" (a method failure, never a hard stop).
 $script:InstallerHardMinutes = 15
+# A download (curl or Invoke-WebRequest, -StallSeconds) is not held to the installer limit: a 300 MB file on a 0.3 MB/s line
+# needs longer than 15 minutes and is still healthy while its file grows. It is stopped after that many seconds without one new
+# byte (the 90 s rule of the parallel-range road), and only a trickle that never ends meets this generous ceiling.
+$script:DownloadCeilingMinutes = 120
 $script:InstallerTimedOut = $false
 # True once Initialize-ConsoleOutput switched virtual terminal processing on (escape sequences such as ESC[K work).
 $script:ConsoleVt = $false
@@ -1444,7 +1448,7 @@ function Get-FolderGrowth([string]$Folder, [long]$Baseline) {
   } catch { return 0 }
 }
 
-function Wait-InstallerProcess($Process, [string]$Label, [string]$Detail = '', [string]$WatchFolder = '') {
+function Wait-InstallerProcess($Process, [string]$Label, [string]$Detail = '', [string]$WatchFolder = '', [int]$StallSeconds = 0) {
   $null = $Process.Handle
   $script:InstallerTimedOut = $false
   $live = Test-LiveConsole
@@ -1458,6 +1462,11 @@ function Wait-InstallerProcess($Process, [string]$Label, [string]$Detail = '', [
   $tick = 0
   $lastBeat = 0
   $hardSeconds = 60 * $script:InstallerHardMinutes
+  # A download that reports its growth (-StallSeconds with a file to watch) ends on a stall, not on the installer limit.
+  $stallRule = ($StallSeconds -gt 0 -and [bool]$WatchFolder)
+  if ($stallRule) { $hardSeconds = 60 * $script:DownloadCeilingMinutes }
+  $grewAt = 0
+  $grewTo = [long]0
   # The size and the speed of what the installer fetches are measured once a second (not on every 120 ms frame), and the console
   # width is read once a second too: a RawUI query on every frame is the slowest part of the row.
   $watchBase = 0
@@ -1484,11 +1493,17 @@ function Wait-InstallerProcess($Process, [string]$Label, [string]$Detail = '', [
         Stop-ProcessTree $Process.Id
         break
       }
+      if ($stallRule -and ($seconds - $grewAt) -ge $StallSeconds) {
+        $script:InstallerTimedOut = $true
+        Stop-ProcessTree $Process.Id
+        break
+      }
       if ($seconds -ne $lastRead) {
         $lastRead = $seconds
         $room = (Get-LineWidth) - 1
         if ($WatchFolder) {
           $growth = Get-FolderGrowth $WatchFolder $watchBase
+          if ($growth -gt $grewTo) { $grewTo = $growth; $grewAt = $seconds }
           $samples.Add(@($seconds, $growth))
           while ($samples.Count -gt 6) { $samples.RemoveAt(0) }
           $growthNote = ''
@@ -1603,6 +1618,8 @@ function Start-InstallerProcess([string]$FilePath, [string[]]$Arguments, [bool]$
   if ($Elevate -and -not (Test-Administrator)) {
     Assert-UacNotDeclined $tool
     Write-ElevationNote (Split-Path -Leaf $FilePath)
+    # An elevated start waits, silent and without a limit, until the permission prompt is answered: every prompt is named.
+    Write-Step "waiting for the Windows permission prompt (UAC) for ${tool}: choose Yes (it may be behind this window)"
     try {
       return (Start-Process $FilePath -ArgumentList $Arguments -Verb RunAs -PassThru)
     } catch {
@@ -1617,6 +1634,8 @@ function Start-InstallerProcess([string]$FilePath, [string[]]$Arguments, [bool]$
     # Error 740: the installer asked for elevation. It is started again through the permission prompt.
     Assert-UacNotDeclined $tool
     Write-ElevationNote (Split-Path -Leaf $FilePath)
+    # An elevated start waits, silent and without a limit, until the permission prompt is answered: every prompt is named.
+    Write-Step "waiting for the Windows permission prompt (UAC) for ${tool}: choose Yes (it may be behind this window)"
     try {
       return (Start-Process $FilePath -ArgumentList $Arguments -Verb RunAs -PassThru)
     } catch {
@@ -1841,7 +1860,7 @@ function Repair-Winget {
   return $true
 }
 
-function Install-WingetPackage([string]$PackageId, [string]$Version = '') {
+function Install-WingetPackage([string]$PackageId, [string]$Version = '', [string]$Architecture = '') {
   if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) {
     if (-not (Repair-Winget)) { throw 'winget (App Installer) is not available on this PC' }
   }
@@ -1852,6 +1871,9 @@ function Install-WingetPackage([string]$PackageId, [string]$Version = '') {
   $installArgs = @('install', '--id', $PackageId, '--exact', '--source', 'winget', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
   # A version the caller chose (the newest of the line the app is built on) is asked for by number, never "whatever is newest".
   if ($Version -match '^\d+(\.\d+)+$') { $installArgs += @('--version', $Version) }
+  # A build the caller needs (Python: x64, the build python-fit judges) is asked for by name: without it winget picks the
+  # native ARM64 installer on Windows on ARM.
+  if ($Architecture -match '^(x64|x86|arm64)$') { $installArgs += @('--architecture', $Architecture) }
   Invoke-WingetQuiet $installArgs "winget install $PackageId"
   $code = $LASTEXITCODE
   $exitKind = Get-InstallerExitKind $code
@@ -4385,7 +4407,7 @@ try {
   $pythonMethods = New-Object System.Collections.Generic.List[object]
   foreach ($series in $pythonSeries) {
     $wingetId = "Python.Python.$series"
-    $pythonMethods.Add(@{ Label = "official winget package ($wingetId)"; Series = "$series"; Action = [scriptblock]::Create("Install-WingetPackage '$wingetId'") })
+    $pythonMethods.Add(@{ Label = "official winget package ($wingetId)"; Series = "$series"; Action = [scriptblock]::Create("Install-WingetPackage '$wingetId' '' 'x64'") })
   }
   $pythonMethods.Add(@{ Label = 'official python.org installer download'; Action = { Install-PythonDirect } })
   Ensure-Tool 'Python' 'py.exe' @('-3', '--version') $Versions.pythonMinimum $pythonMethods.ToArray() $pythonIds $true 'python' $pythonTarget

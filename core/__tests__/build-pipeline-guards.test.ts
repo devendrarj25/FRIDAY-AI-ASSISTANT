@@ -318,3 +318,71 @@ describe("one guarded build path", () => {
     expect(exe).not.toContain("npm run build:desktop");
   });
 });
+
+describe("packing runs under an idle and a hard time limit", () => {
+  function withActivityStub(status: number) {
+    const activity = require(path.join(ROOT, "scripts/with-activity.cjs")) as any;
+    const original = activity.withActivityCommand;
+    const calls: Array<{ args: string[]; timing: Record<string, unknown> }> = [];
+    activity.withActivityCommand = (
+      _label: string,
+      _watch: string[],
+      _cmd: string,
+      args: string[],
+      _opts: unknown,
+      timing: Record<string, unknown>,
+    ) => {
+      calls.push({ args, timing });
+      return { status };
+    };
+    return { calls, restore: () => (activity.withActivityCommand = original) };
+  }
+
+  it("hands electron-pack.cjs 15 min idle and 90 min hard to the live line; other steps keep no limit", () => {
+    const root = tmp("pack-limits");
+    const stub = withActivityStub(0);
+    try {
+      expect(pipeline.runNode("scripts/electron-pack.cjs", [], root, { childEnv: {} })).toEqual({
+        notice: false,
+      });
+      pipeline.runNode("scripts/verify-deps.cjs", [], root, {});
+    } finally {
+      stub.restore();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+    expect(stub.calls[0].args[0]).toBe(path.join(root, "scripts/electron-pack.cjs"));
+    expect(stub.calls[0].timing).toEqual({
+      summary: true,
+      idleMs: 15 * 60_000,
+      hardMs: 90 * 60_000,
+    });
+    expect(stub.calls[1].timing).toEqual({ summary: true });
+    expect(pipeline.STEP_LIMITS["scripts/electron-pack.cjs"]).toEqual({
+      idleMs: 15 * 60_000,
+      hardMs: 90 * 60_000,
+    });
+  });
+
+  it("a pack stopped by its limit fails and says so; any other exit keeps its plain failure", () => {
+    const root = tmp("pack-stopped");
+    const stopped = withActivityStub(124);
+    try {
+      expect(() =>
+        pipeline.runNode("scripts/electron-pack.cjs", [], root, { childEnv: {} }),
+      ).toThrow(
+        /electron-pack\.cjs failed \(124\): stopped by its time limit \(no progress for 15 min, or 90 min in all\)/,
+      );
+    } finally {
+      stopped.restore();
+    }
+    const failed = withActivityStub(2);
+    try {
+      expect(() =>
+        pipeline.runNode("scripts/electron-pack.cjs", [], root, { childEnv: {} }),
+      ).toThrow(/^scripts\/electron-pack\.cjs failed \(2\)$/);
+    } finally {
+      failed.restore();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

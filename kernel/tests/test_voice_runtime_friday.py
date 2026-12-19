@@ -911,3 +911,45 @@ def test_one_speak_request_that_raises_never_ends_the_worker(engine, monkeypatch
     for leak in ("/home/", "vocoder", "sk-aaaa"):
         assert leak not in json.dumps(first)
     assert replies[1]["ok"] is True and replies[2]["ok"] is True
+
+
+# ---------------------------------------------------------------- the reply names the text front-end
+
+
+def test_every_speak_pcm_reply_names_its_text_front_end_and_map_fingerprint(engine, monkeypatch):
+    import lekhani_translit
+    import voice_text_frontend
+
+    monkeypatch.delenv("FRIDAY_TTS_FRONTEND", raising=False)
+    monkeypatch.setattr(lekhani_translit, "status", lambda: {"state": "missing-data"})
+    body = _speak(text="Open the calendar.")
+    assert body["frontend"] == "missing-data"
+    assert body["textVersion"] == voice_text_frontend.TEXT_VERSION and len(body["textVersion"]) == 12
+    monkeypatch.setattr(lekhani_translit, "status", lambda: {"state": "ready"})
+    assert _speak(text="Open the calendar.")["frontend"] == "ready"
+    monkeypatch.setenv("FRIDAY_TTS_FRONTEND", "0")
+    assert _speak(text="Open the calendar.")["frontend"] == "off"
+
+
+def test_the_wav_speak_reply_names_the_engine_that_spoke_and_its_front_end(engine, monkeypatch, tmp_path):
+    pytest.importorskip("soundfile")
+    import lekhani_translit
+
+    monkeypatch.delenv("FRIDAY_TTS_FRONTEND", raising=False)
+    monkeypatch.setattr(lekhani_translit, "status", lambda: {"state": "ready"})
+    reply, stop = voice_runtime._handle({"op": "speak", "text": "Open the calendar.", "out": str(tmp_path / "a.wav")})
+    assert stop is False and reply["ok"] is True and reply["mime"] == "audio/wav" and reply["bytes"] > 44
+    assert reply["engine"] == "friday-voice" and reply["own"] is True and "fallback" not in reply
+    assert reply["recipeVersion"] == int(voice_persona.RECIPE_VERSION)
+    assert reply["finishVersion"] == int(voice_fx.FINISH_VERSION)
+    assert reply["frontend"] == "ready" and reply["textVersion"]
+
+
+def test_a_wav_clip_the_package_made_says_so_and_why(engine, monkeypatch, tmp_path):
+    pytest.importorskip("soundfile")
+    monkeypatch.setattr(friday_voice, "open_voice", lambda model_dir, *, threads=None: None)
+    reply, _ = voice_runtime._handle({"op": "speak", "text": "Open the calendar.", "out": str(tmp_path / "b.wav")})
+    assert reply["ok"] is True and PipTTS.seen == ["Open the calendar."]
+    assert reply["engine"] == "supertonic-3" and reply["own"] is False
+    assert reply["fallback"] == "friday-voice-unavailable"
+    assert reply["frontend"] in ("ready", "missing-data", "off")

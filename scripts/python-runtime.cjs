@@ -185,6 +185,57 @@ function withoutPlainOnnxRuntime(report, installed) {
   };
 }
 
+/**
+ * Is every distribution of a pip bundle installed? `parts` is the bundle's parts (electron/engine-install.cjs PIP_BUNDLES
+ * `[name].parts`, `{ dist }` each); `installed` is `{ <distribution>: version }` (a `pip list`, or distInfoVersions). The
+ * one presence rule for a GPU library bundle (cuda13-libs, cuda12-ort-libs): the distributions pip installed, not a DLL
+ * name, so the plan and the executor read the same answer. An empty bundle is never "present". Pure.
+ */
+function bundleDistsPresent(parts, installed) {
+  const have = new Set(
+    Object.entries(installed || {})
+      .filter(([, version]) => Boolean(version))
+      .map(([name]) => pipName(name)),
+  );
+  const list = Array.isArray(parts) ? parts.filter((part) => part?.dist) : [];
+  return list.length > 0 && list.every((part) => have.has(pipName(part.dist)));
+}
+
+/**
+ * `{ <distribution>: version }` from the `*.dist-info` folders of the given site-packages folders, read from the folder
+ * names alone (no process is started): what bundleDistsPresent needs where no `pip list` is at hand. {} when unreadable.
+ */
+function distInfoVersions(siteDirs, fsx = fs) {
+  const out = {};
+  for (const dir of Array.isArray(siteDirs) ? siteDirs : []) {
+    let names = [];
+    try {
+      names = fsx.readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      const m = /^(.+?)-([^-]+)\.dist-info$/i.exec(String(name));
+      if (m) out[m[1]] = m[2];
+    }
+  }
+  return out;
+}
+
+/**
+ * The gpu-libs stage counts from what was there before (`had`) and after (`now`): `{ cuda, ort, libs? }` booleans, one per
+ * item (the CUDA 12 speech libraries, the GPU ONNX Runtime, and the ONNX Runtime library bundle of the stack when it has
+ * one). Pure. Returns `{ installed, kept, skipped }`.
+ */
+function gpuLibsCounts(had = {}, now = {}) {
+  const items = Object.keys(now);
+  return {
+    installed: items.filter((key) => now[key] && !had[key]).length,
+    kept: items.filter((key) => now[key] && had[key]).length,
+    skipped: items.filter((key) => !now[key]).length,
+  };
+}
+
 /** Selected FRIDAY folder `runtime` directory, or null when none is chosen. */
 function selectedRuntimeParent() {
   try {
@@ -281,11 +332,48 @@ function isPinnedGetPip(file, pin) {
 }
 
 /**
- * False only on a REAL non-zero exit: a venv whose base Python is gone keeps its folder but fails this way. A timeout,
- * a signal or a spawn error (a slow antivirus scan) proves nothing, so the venv is kept and one line says so.
+ * The one Windows Python build FRIDAY uses, in sysconfig's spelling: the 64-bit x86 build that scripts/python-fit.cjs
+ * judges every series for (its PLATFORM, win_amd64). A 32-bit Python has no wheel for packages such as onnxruntime, and a
+ * native ARM64 one is not what python-fit proved, so neither is chosen; on Windows on ARM the x64 build runs emulated.
  */
-function interpreterRuns(exe, { spawn = spawnSync, log = console.log } = {}) {
-  const result = spawn(exe, ["-c", "import sys"], {
+const WINDOWS_PYTHON_PLATFORM = "win-amd64";
+
+/** True when an interpreter reporting `platform` (sysconfig.get_platform()) may be used on `host`. Pure. */
+function platformFits(platform, host = process.platform) {
+  if (host !== "win32") return true;
+  return (
+    String(platform || "")
+      .trim()
+      .toLowerCase() === WINDOWS_PYTHON_PLATFORM
+  );
+}
+
+/** Plain words for a Python build FRIDAY does not use ("32-bit", "ARM64", else the platform as Python names it). */
+function platformLabel(platform) {
+  const tag = String(platform || "")
+    .trim()
+    .toLowerCase();
+  if (tag === "win32") return "32-bit";
+  if (tag === "win-arm64") return "ARM64";
+  if (tag === "win-arm32") return "ARM32";
+  return tag || "unknown";
+}
+
+/**
+ * False only on a REAL non-zero exit: a venv whose base Python is gone keeps its folder but fails this way. On Windows a
+ * venv built on a 32-bit or ARM64 Python exits non-zero too (it cannot take FRIDAY's x64 packages), so setup sets it aside
+ * and builds a new one on the x64 Python. A timeout, a signal or a spawn error (a slow antivirus scan) proves nothing, so
+ * the venv is kept and one line says so.
+ */
+function interpreterRuns(
+  exe,
+  { spawn = spawnSync, log = console.log, host = process.platform } = {},
+) {
+  const check =
+    host === "win32"
+      ? `import sys,sysconfig;sys.exit(0 if sysconfig.get_platform().lower()=='${WINDOWS_PYTHON_PLATFORM}' else 86)`
+      : "import sys";
+  const result = spawn(exe, ["-c", check], {
     stdio: "ignore",
     cwd: root,
     shell: false,
@@ -364,19 +452,41 @@ const capture = (exe, args, opts = {}) =>
     ...opts,
   });
 
-/** A real interpreter prints its own path; the Windows Store stub does not. */
-function probe(exe, prefix = []) {
-  if (path.isAbsolute(exe) && !fs.existsSync(exe)) return null;
-  const r = capture(exe, [
+/**
+ * A real interpreter prints its own path; the Windows Store stub does not. It also prints its platform: on Windows only
+ * the x64 build (WINDOWS_PYTHON_PLATFORM) is used, and any other build answers null and is named once through `skipped`
+ * (`{ exe, executable, version, platform }`), so the caller can say why it was passed over. `run` and `existsFile` are
+ * injected by tests.
+ */
+function probe(
+  exe,
+  prefix = [],
+  { run = capture, existsFile = fs.existsSync, host = process.platform, skipped = null } = {},
+) {
+  if (path.isAbsolute(exe) && !existsFile(exe)) return null;
+  const r = run(exe, [
     ...prefix,
     "-c",
-    "import sys;print(sys.executable);print('.'.join(map(str,sys.version_info[:3])))",
+    "import sys,sysconfig;print(sys.executable);print('.'.join(map(str,sys.version_info[:3])));print(sysconfig.get_platform())",
   ]);
-  if (r.status !== 0 || !r.stdout) return null;
-  const [executable, version] = r.stdout.trim().split(/\r?\n/);
-  if (!executable || !fs.existsSync(executable)) return null;
+  if (!r || r.status !== 0 || !r.stdout) return null;
+  const [executable, version, platform = ""] = String(r.stdout).trim().split(/\r?\n/);
+  if (!executable || !existsFile(executable)) return null;
   if (!isSupported(version)) return null;
+  if (!platformFits(platform, host)) {
+    if (typeof skipped === "function")
+      skipped({ exe, executable, version, platform: platform.trim() });
+    return null;
+  }
   return { exe, prefix, executable, version };
+}
+
+/** The one line that names a Python build FRIDAY passed over (32-bit or ARM64 on Windows). */
+function skippedPythonLine({ executable, version, platform }, { named = false } = {}) {
+  const what = `${platformLabel(platform)} Python ${version || ""}`.replace(/\s+/g, " ").trim();
+  return named
+    ? `FRIDAY_PYTHON names ${executable} (${what}); it is not used: FRIDAY needs the x64 build`
+    : `${what} at ${executable} is not used; FRIDAY needs the x64 build`;
 }
 
 /**
@@ -546,8 +656,16 @@ function choosePython(found, { wheelCheck = null, proven = WHEEL_PROVEN, never =
  */
 function discoverPython({ wheelCheck = null } = {}) {
   const found = [];
+  const passedOver = [];
+  const seenSkip = new Set();
   for (const [exe, prefix] of candidates()) {
-    const hit = probe(exe, prefix);
+    const hit = probe(exe, prefix, {
+      skipped: (item) => {
+        if (seenSkip.has(item.executable)) return;
+        seenSkip.add(item.executable);
+        passedOver.push({ ...item, named: !!namedPython() && exe === namedPython() });
+      },
+    });
     if (!hit) continue;
     const explicit = (!!namedPython() && exe === namedPython()) || exe === venvPython;
     // A series on the never list (for example 3.15) is skipped unless the owner named it or it is the project venv.
@@ -563,6 +681,7 @@ function discoverPython({ wheelCheck = null } = {}) {
   const chosen = choosePython(found, { wheelCheck });
   // Only setup (which passes wheelCheck) prints; the registry reads stdout.
   if (!wheelCheck) return chosen;
+  for (const item of passedOver) log(skippedPythonLine(item, { named: item.named }));
   if (chosen && !chosen.explicit && !isWheelProven(chosen.version)) {
     log(
       chosen.wheelsProven
@@ -941,6 +1060,9 @@ function wingetPython(id) {
           "--exact",
           "--source",
           "winget",
+          // The x64 build, which python-fit judges: without it winget picks the native ARM64 installer on Windows on ARM.
+          "--architecture",
+          "x64",
           "--silent",
           "--accept-package-agreements",
           "--accept-source-agreements",
@@ -1581,6 +1703,9 @@ module.exports = {
   namedPython,
   setAsideBrokenVenv,
   interpreterRuns,
+  WINDOWS_PYTHON_PLATFORM,
+  platformFits,
+  skippedPythonLine,
   MINIMUM,
   WHEEL_PROVEN,
   PREFER,
@@ -1602,6 +1727,9 @@ module.exports = {
   onnxRuntimesIn,
   keepGpuOnnxRuntime,
   withoutPlainOnnxRuntime,
+  bundleDistsPresent,
+  gpuLibsCounts,
+  distInfoVersions,
   compare,
   isSupported,
   isWheelProven,
