@@ -20,12 +20,52 @@
 
 import { fixScript, lexiconKey } from "./voice-engine/hinglish-lexicon";
 
-/** Words people put in front of the name that must not become the command. */
-const CARRIERS = new Set(["hey", "hi", "hello", "ok", "okay", "yo", "अरे", "हे"]);
+/**
+ * Words people put in front of the name that must not become the command: the English ones and the Hindi and
+ * Hinglish call words ("suno Friday", "oye Friday", "arey Friday", "ऐ फ्राइडे").
+ */
+const CARRIERS = new Set([
+  "hey",
+  "hi",
+  "hello",
+  "ok",
+  "okay",
+  "yo",
+  "suno",
+  "sun",
+  "arey",
+  "are",
+  "arre",
+  "oye",
+  "oy",
+  "ae",
+  "अरे",
+  "हे",
+  "ऐ",
+  "सुनो",
+  "ओए",
+  "ओय",
+]);
 
-/** Devanagari (and other) spellings that mean the configured Latin wake word. */
+/**
+ * Devanagari (and other) spellings that mean the configured Latin wake word, and the Latin Hinglish spellings an ear
+ * writes that are two edits away and would fail the one-slip rule ("fraide", "frayday", "phriday").
+ */
 const TRANSLITERATIONS: Record<string, string[]> = {
-  friday: ["फ्राइडे", "फ्रायडे", "फ्रिडे", "फ्रीडे", "फ्राईडे", "फ्रैडे", "फराइडे"],
+  friday: [
+    "फ्राइडे",
+    "फ्रायडे",
+    "फ्रिडे",
+    "फ्रीडे",
+    "फ्राईडे",
+    "फ्रैडे",
+    "फराइडे",
+    "fraide",
+    "fraidey",
+    "fryday",
+    "frayday",
+    "phriday",
+  ],
 };
 
 /** Strip punctuation but keep letters/digits in any script (Latin + Devanagari). */

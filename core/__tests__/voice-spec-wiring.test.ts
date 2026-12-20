@@ -95,6 +95,34 @@ describe("speech worker cache from the worker status answer", () => {
     });
   });
 
+  it("carries the skipped model runs and the split of the last load from a newer worker, plain values only", () => {
+    const got = stt.workerCacheOf({
+      loadedModels: [],
+      skips: { total: 3, byKind: { "hindi-ear-cue-en": 3, bad: "x" } },
+      loadStages: {
+        model: "large-v3-turbo",
+        device: "cuda",
+        computeType: "int8_float16",
+        converted: true,
+        vramProbeMs: 120,
+        openMs: 5100,
+        warmMs: 900,
+        earMs: "slow",
+        secret: "x",
+      },
+    });
+    expect(got?.skips).toEqual({ total: 3, byKind: { "hindi-ear-cue-en": 3 } });
+    expect(got?.loadStages).toEqual({
+      model: "large-v3-turbo",
+      device: "cuda",
+      computeType: "int8_float16",
+      converted: true,
+      vramProbeMs: 120,
+      openMs: 5100,
+      warmMs: 900,
+    });
+  });
+
   it("is null for an older worker that reports no cache, and an unknown memory level reads ok", () => {
     expect(stt.workerCacheOf({ ok: true })).toBeNull();
     expect(stt.workerCacheOf(null)).toBeNull();

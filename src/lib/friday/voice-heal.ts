@@ -124,6 +124,18 @@ export function isEarIdleReason(text: string | null | undefined): boolean {
   return EAR_IDLE.test(String(text || ""));
 }
 
+/**
+ * The part of EAR_IDLE that is a load really in flight (electron/stt.cjs notReadyReason with a `loading` object):
+ * "is loading (N s)", "still loading (N s)", or the session's own "warming up". A worker that is not started yet or
+ * unloaded while idle is resting, not loading: nothing is getting ready until listening needs it.
+ */
+const EAR_LOADING = /\b(?:is|still) loading \(\d+ s\)|warming up/i;
+
+/** True for a speech-worker reason that says a load is in flight now (see EAR_LOADING). */
+export function isEarLoadingReason(text: string | null | undefined): boolean {
+  return EAR_LOADING.test(String(text || ""));
+}
+
 /** The speech status codes (electron/stt.cjs): read before any sentence. */
 export type EarStatusCodes = {
   ready?: boolean;

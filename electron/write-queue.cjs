@@ -81,7 +81,57 @@ function createWriteQueue() {
     }
   }
 
-  return { submit, idle, drain, flushSync };
+  /**
+   * A save that must be on disk before the caller goes on (start-up, choosing the folder): written now with the
+   * synchronous writer. What was waiting for `key` is dropped, its callers get this write's answer, and a write that is
+   * still in flight is told not to publish its older body over this one.
+   */
+  function writeNow(key, value, writeSync) {
+    const slot = slotFor(key);
+    const waiters = slot.pending ? slot.pending.waiters : [];
+    slot.pending = null;
+    slot.epoch += 1;
+    let result = false;
+    try {
+      result = writeSync(value);
+      return result;
+    } finally {
+      for (const done of waiters) done(result);
+    }
+  }
+
+  return { submit, idle, drain, flushSync, writeNow };
 }
 
-module.exports = { createWriteQueue };
+/**
+ * Many asks, one run: the first ask starts a `delayMs` timer and every ask until it fires rides on it, so a burst of
+ * changes (one per model leg of a turn) costs one save. `flush()` runs a waiting save now (the app is closing).
+ */
+function createTrailingRun(
+  run,
+  delayMs,
+  { setTimer = setTimeout, clearTimer = clearTimeout } = {},
+) {
+  let timer = null;
+  const fire = () => {
+    timer = null;
+    run();
+  };
+  return {
+    ask() {
+      if (timer) return false;
+      timer = setTimer(fire, delayMs);
+      if (timer && typeof timer.unref === "function") timer.unref();
+      return true;
+    },
+    flush() {
+      if (!timer) return false;
+      clearTimer(timer);
+      fire();
+      return true;
+    },
+    waiting: () => Boolean(timer),
+  };
+}
+
+module.exports = { createWriteQueue, createTrailingRun };

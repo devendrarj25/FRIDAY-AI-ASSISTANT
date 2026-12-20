@@ -12,11 +12,18 @@ import { describe, expect, it } from "vitest";
 import { FridayOrb } from "../../src/components/friday/FridayOrb";
 import { CircuitWires, NeuralCircuit } from "../../src/components/friday/NeuralCircuit";
 import {
+  CAPTION_DROP_OF_ORB,
+  CAPTION_TOP_CSS,
+  HUD_LOGO_SCALE,
+  HUD_RING_OF_ORB,
+  LOGO_RING_SPAN,
   MIN_READABLE_SCALE,
+  ORB_BOX_CSS,
   WIRE_PERIOD_PX,
   circuitDesignSize,
   circuitFitScale,
   circuitLayoutFor,
+  compactFit,
   largeCircuitDesignSize,
   largeCircuitFitScale,
   voiceErrorChip,
@@ -33,8 +40,9 @@ describe("the graph keeps a readable size", () => {
     expect(circuitLayoutFor(true, 1, need.width, need.height, 1080)).toEqual({
       large: true,
       scale: 1,
+      dense: false,
     });
-    expect(circuitLayoutFor(false, 1, 0, 0, 0)).toEqual({ large: false, scale: 1 });
+    expect(circuitLayoutFor(false, 1, 0, 0, 0)).toEqual({ large: false, scale: 1, dense: false });
   });
 
   it("switches to the compact graph when the large one would shrink below the readable scale", () => {
@@ -45,7 +53,9 @@ describe("the graph keeps a readable size", () => {
     expect(layout.large).toBe(false);
     expect(layout.scale).toBeGreaterThan(fitted);
     expect(layout.scale).toBeGreaterThanOrEqual(0.88);
-    expect(layout.scale).toBeLessThanOrEqual(circuitFitScale(1642, 387, 1080));
+    expect(layout.scale).toBeLessThanOrEqual(compactFit(1642, 387, 1080).scale);
+    // The cards keep one-line summaries there, so seven rows fit at that scale without touching.
+    expect(layout.dense).toBe(true);
   });
 
   it("never returns a scale below the readable one when the compact graph fits better", () => {
@@ -148,8 +158,10 @@ describe("the wire current", () => {
     // Battery: the decoration goes, the live current stays (like the pulse dots).
     expect(css).toMatch(/html\.friday-lite \.circuit-flow \{\s*display: none !important;/);
     expect(css).not.toMatch(/html\.friday-lite \.circuit-live/);
-    for (const hold of ["friday-hidden", "friday-busy", "friday-unfocused"])
+    for (const hold of ["friday-hidden", "friday-unfocused"])
       expect(css).toContain(`html.${hold} .circuit-live`);
+    // Scrolling, clicking and typing never hold the live current.
+    expect(css).not.toContain("html.friday-busy .circuit-live");
     expect(css).toMatch(/html\.friday-booting :is\([^)]*\.circuit-live/);
     expect(css).toContain("html.no-circuit .neural-circuit .circuit-current { display: none; }");
     const reduced = css.slice(
@@ -170,8 +182,20 @@ describe("the adaptive tiers hold the costly loops without a jump", () => {
   it("pauses the held loops instead of removing them", () => {
     expect(rule).toContain("animation-play-state: paused !important");
     expect(rule).not.toMatch(/animation:\s*none/);
-    for (const held of [".orb-halo", ".orb-sweep", ".node-glow"])
+    for (const held of [".orb-halo", ".orb-sweep"])
       expect(block).toContain(`html.friday-perf-balanced ${held}`);
+  });
+
+  it("never holds a status loop in the balanced or lean tier (an active card's glow, the live current, the dots)", () => {
+    const selectors = block.slice(0, block.indexOf("{"));
+    for (const status of [".node-glow", ".circuit-live", ".pulse-dot"])
+      expect(selectors).not.toContain(status);
+    expect(css).not.toMatch(/html\.friday-perf-balanced[^{,]*\.(node-glow|pulse-dot)/);
+    const lean = css.slice(css.indexOf("html.friday-perf-lean *:not("));
+    const leanSel = lean.slice(0, lean.indexOf("{"));
+    for (const status of [".circuit-live", ".node-glow", ".pulse-dot"])
+      expect(leanSel).toContain(status);
+    expect(leanSel).toContain("*:not(.animate-spin, .node-glow)::after");
   });
 
   it("keeps the breathing mark, the turning rings and both currents moving", () => {
@@ -195,9 +219,9 @@ describe("the adaptive tiers hold the costly loops without a jump", () => {
     expect(reduced.slice(0, reduced.indexOf("}"))).toMatch(/\.circuit-flow[\s\S]*animation: none/);
     expect(css).toMatch(/html\.friday-lite \.circuit-flow \{\s*display: none !important;/);
     expect(css).toMatch(
-      /html\.friday-perf-lean \*:not\(\.animate-spin\),[\s\S]*?\{\s*animation: none !important;/,
+      /html\.friday-perf-lean \*:not\(\.animate-spin[^)]*\),[\s\S]*?\{\s*animation: none !important;/,
     );
-    for (const hold of ["friday-hidden", "friday-busy", "friday-unfocused"])
+    for (const hold of ["friday-hidden", "friday-unfocused"])
       expect(css).toContain(`html.${hold} .circuit-flow`);
     expect(css).toMatch(/html\.no-motion \*,/);
   });
@@ -206,30 +230,61 @@ describe("the adaptive tiers hold the costly loops without a jump", () => {
 describe("the mark is square and the logo fits its orb", () => {
   it("sizes the HUD orb from one CSS length, so it never turns into an ellipse", () => {
     const large = renderToStaticMarkup(createElement(NeuralCircuit, { large: true }));
-    expect(large).toContain("width:min(310px, 27vh);height:min(310px, 27vh)");
+    // The orb box is the accent ring around it, one CSS length for both sides.
+    expect(ORB_BOX_CSS).toEqual({ large: "min(470px, 41vh)", compact: "min(330px, 30vh)" });
+    expect(large).toContain("--hud-orb:min(470px, 41vh)");
+    expect(large).toContain("w-[470px] max-w-[41vh]");
+    expect(large).toContain("width:var(--hud-orb);height:var(--hud-orb)");
     const compact = renderToStaticMarkup(createElement(NeuralCircuit));
-    expect(compact).toContain("width:min(220px, 20vh);height:min(220px, 20vh)");
+    expect(compact).toContain("--hud-orb:min(330px, 30vh)");
+    expect(compact).toContain("w-[330px] max-w-[30vh]");
+    expect(compact).toContain("width:var(--hud-orb);height:var(--hud-orb)");
     expect(read("src/components/friday/NeuralCircuit.tsx")).not.toMatch(/max-w-\[2[07]vh\]/);
   });
 
   it("centres the logo's ring and scales it about its centre on the HUD only", () => {
     const hud = renderToStaticMarkup(createElement(NeuralCircuit, { large: true }));
+    // The ring fills 82% of the orb box: 0.82 / 0.56 of the artwork.
+    expect(HUD_RING_OF_ORB).toBe(0.82);
+    expect(LOGO_RING_SPAN).toBe(0.56);
+    expect(HUD_LOGO_SCALE).toBe(1.464);
+    expect(LOGO_RING_SPAN * HUD_LOGO_SCALE).toBeGreaterThanOrEqual(0.8);
+    expect(LOGO_RING_SPAN * HUD_LOGO_SCALE).toBeLessThanOrEqual(0.85);
     expect(hud).toContain(
-      "transform-origin:49.3% 45.9%;transform:translate(0.7%, 4.1%) scale(1.18)",
+      "transform-origin:49.3% 45.9%;transform:translate(0.7%, 4.1%) scale(1.464)",
     );
     // The breathing loop stays on the image; the static fit sits on its wrapper.
     expect(hud).toMatch(
-      /scale\(1\.18\)"><img[^>]*class="block size-full object-contain orb-breathe"/,
+      /scale\(1\.464\)"><img[^>]*class="block size-full object-contain orb-breathe"/,
     );
     expect(hud).toContain('decoding="async"');
     const plain = renderToStaticMarkup(createElement(FridayOrb, { size: 18, still: true }));
-    expect(plain).not.toContain("scale(1.18)");
+    expect(plain).not.toContain("scale(1.464)");
     expect(plain).not.toContain("transform-origin");
     expect(read("src/components/friday/TitleStrip.tsx")).not.toMatch(/<FridayOrb[^>]*logoScale/);
   });
 
+  it("puts the caption under the scaled logo's tracery, never on it", () => {
+    const hud = renderToStaticMarkup(createElement(NeuralCircuit, { large: true }));
+    expect(hud).toContain(`top:${CAPTION_TOP_CSS}`);
+    expect(CAPTION_TOP_CSS).toBe("calc(50% + var(--hud-orb) * 0.47 + 8px)");
+    // The artwork's tracery reaches 0.565 of the ring's diameter below its centre (measured from the PNG's alpha).
+    expect(CAPTION_DROP_OF_ORB).toBeGreaterThanOrEqual(0.565 * HUD_RING_OF_ORB);
+    expect(read("src/components/friday/NeuralCircuit.tsx")).not.toMatch(/-bottom-1[46]/);
+  });
+
+  it("paints the halo's blur once on a still child and animates only its parent", () => {
+    const html = renderToStaticMarkup(createElement(FridayOrb, { size: 300 }));
+    expect(html).toMatch(
+      /<span class="absolute inset-0 rounded-full orb-halo"><span class="absolute inset-0 rounded-full blur-xl"/,
+    );
+    expect(html).not.toMatch(/orb-halo[^"]*blur-xl|blur-xl[^"]*orb-halo/);
+  });
+
   it("goes grey and still when the core is down", () => {
-    const off = renderToStaticMarkup(createElement(FridayOrb, { live: false, logoScale: 1.18 }));
+    const off = renderToStaticMarkup(
+      createElement(FridayOrb, { live: false, logoScale: HUD_LOGO_SCALE }),
+    );
     expect(off).toContain("grayscale");
     expect(off).not.toMatch(/orb-(breathe|halo|sweep|spin)/);
     expect(read("src/components/friday/NeuralCircuit.tsx")).toContain("live={coreLive}");

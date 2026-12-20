@@ -151,6 +151,8 @@ function createStallJournal({
   let sampler = null;
   let lastTick = 0;
   let writing = false;
+  /** The work that last said it was running (`mark`), so a late tick names it: `{ label, at }` or null. */
+  let activity = null;
   const restore = [];
   const totals = { count: 0, worstMs: 0, worst: null, worstRows: [], byLabel: new Map() };
 
@@ -333,7 +335,25 @@ function createStallJournal({
     const now = hrtime();
     const late = now - lastTick - sampleMs;
     lastTick = now;
-    if (late >= thresholdMs) record({ kind: "loop-lag", ms: late });
+    if (late >= thresholdMs) {
+      // A blocked stretch with no IPC channel and no wrapped call (JSON, hashing, a clone) is named by the work that
+      // marked itself during it: the mark was made after the previous tick was due.
+      const named = activity && activity.at >= now - late - sampleMs * 2 ? activity.label : "";
+      record({ kind: "loop-lag", ms: late, ...(named ? { label: named } : {}) });
+    }
+    if (activity && now - activity.at > sampleMs * 2) activity = null;
+  }
+
+  /**
+   * Work that runs outside an IPC handler (a timer, a kernel message, a catalogue save, a spoken line) says what it is,
+   * so a loop-lag row that happens while it runs carries its label. Cheap: one clock read, no timer.
+   */
+  function mark(label) {
+    try {
+      activity = { label: String(label || "").slice(0, 48), at: hrtime() };
+    } catch {
+      /* a journal must never break the app it watches */
+    }
   }
 
   /**
@@ -398,6 +418,14 @@ function createStallJournal({
     };
   }
 
+  /** The labels that cost the most this start, most first: `{ label, ms, count }` (at most `limit`). */
+  function topLabels(limit = 3) {
+    return [...totals.byLabel.entries()]
+      .map(([label, seen]) => ({ label, ms: Math.round(seen.ms), count: seen.count }))
+      .sort((a, b) => b.ms - a.ms)
+      .slice(0, Math.max(0, limit));
+  }
+
   /** The longest stalls of this start, longest first: `{ kind, ms, phase, label?, where? }` (file names only, no path). */
   function worstRows(limit = WORST_ROWS) {
     return totals.worstRows
@@ -427,6 +455,8 @@ function createStallJournal({
     arm,
     useDir,
     setPhase,
+    mark,
+    topLabels,
     record,
     timeIpc,
     flush,
@@ -487,4 +517,5 @@ module.exports = {
   shared,
   timeIpc: (channel, work) => shared.timeIpc(channel, work),
   setPhase: (name) => shared.setPhase(name),
+  mark: (label) => shared.mark(label),
 };

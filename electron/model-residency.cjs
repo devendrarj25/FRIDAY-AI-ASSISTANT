@@ -36,8 +36,8 @@ const KEEP_ALIVE_CLASS_OF_ROLE = {
   background: "background",
 };
 
-/** Roles the voice session keeps loaded while it is live. */
-const VOICE_PINNED_ROLES = new Set(["fast", "voice", "speech"]);
+/** Roles the voice session keeps loaded while it is live (`stt` is the speech worker's own role name). */
+const VOICE_PINNED_ROLES = new Set(["fast", "voice", "speech", "stt"]);
 
 const TIERS = ["T0", "T1", "T2", "T3"];
 
@@ -247,13 +247,30 @@ function createResidency({
   }
 
   /**
-   * How long a voice engine (`stt` or `wake`) may sit idle, in ms. Zero outside Auto mode or while muted, so Chat and
-   * Manual never keep an ear loaded; in Auto mode the engine class's own idle time (a worker answering requests is
-   * never idle). Under high or critical memory pressure it is 0 too.
+   * How long a voice engine (`stt` or `wake`) may sit idle, in ms. Zero outside Auto mode, so Chat and Manual never keep
+   * an ear loaded. In Auto the speech ear is held: never idle while the microphone is on (it is pinned like the rest of
+   * the live voice stack, so a wake after a quiet spell never pays the model load again), and its class time while
+   * muted (unmuting does not pay it either). The wake engine keeps its class time in Auto and is 0 while muted. High
+   * pressure frees every other voice engine but not the held ear: closing it there only moved its load onto the next
+   * spoken turn (the owner's "kaan taiyaar" after every quiet spell, on a 6 GB card whose free video memory sits near
+   * the high line). Critical pressure frees every voice engine, held or not.
    */
   function voiceEngineIdleMs(engine, { level = "ok" } = {}) {
+    const spec = { role: engine, id: `voice-${engine}`, kind: "voice-engine" };
+    if (engine === "stt" && voiceMode === "auto") {
+      if (level === "critical") return 0;
+      if (!muted) return Infinity;
+      if (level === "high") return 0;
+      // Muted: the class time, unpinned (the same rule as ttlMsFor, which would read the live session as a pin).
+      const ms = host.idleMsFor(
+        ttlClassOf(spec),
+        { tier: tier(), battery: onBattery(), level, pinned: false },
+        ttl(),
+      );
+      return Number.isFinite(ms) && ms > 0 ? Math.round(ms * idleScale) : ms;
+    }
     if (!voiceEnginesWanted()) return 0;
-    return ttlMsFor({ role: engine, id: `voice-${engine}`, kind: "voice-engine" }, { level });
+    return ttlMsFor(spec, { level });
   }
 
   // ------------------------------------------------------------------ keep_alive

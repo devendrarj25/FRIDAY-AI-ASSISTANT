@@ -158,19 +158,28 @@ export const SMOOTH_RATIO = 1.25;
 export const FPS_FLOOR_BAD = 20;
 
 /**
- * Turns one window's stats into the chip's reading. `refMedianMs` is the best median this page has shown; the window's
- * own fast gap (p10) is used too, so a page that never had a good window still knows its display. Null for a window that
- * says nothing (too few frames).
+ * Turns one window's stats into the chip's reading. `displayHz` is the panel's own refresh rate from the hardware
+ * profile (the main process reads it from the display): when it is known the page is judged against it, so a page held
+ * at 40 frames on a 240 Hz panel reads "40 of 240 Hz" and bad, not good. Without it (the browser preview, an older shell)
+ * `refMedianMs`, the best median this page has shown, and the window's own fast gap (p10) stand in for the display; a
+ * page that is steadily slow then never shows a faster frame, which is why the measured rate is only the fallback.
+ * Null for a window that says nothing (too few frames).
  */
 export function fpsReading(
   stats: FrameStats,
   refMedianMs = 0,
   at = 0,
   capHz = 0,
+  displayHz = 0,
 ): FrameReading | null {
   if (stats.frames < MIN_FRAMES || !(stats.medianMs > 0)) return null;
   const refs = [refMedianMs, stats.fastMs].filter((ms) => Number.isFinite(ms) && ms > 0);
-  const ref = refs.length ? Math.min(...refs) : stats.medianMs;
+  const ref =
+    Number.isFinite(displayHz) && displayHz > 0
+      ? 1000 / displayHz
+      : refs.length
+        ? Math.min(...refs)
+        : stats.medianMs;
   const fps = Math.round(1000 / stats.medianMs);
   const ratio = stats.medianMs / ref;
   const tone: FpsTone =
@@ -225,6 +234,8 @@ export type HardwareProfile = {
   dprCap?: number | undefined;
   character?: "high" | "balanced" | "battery" | undefined;
   reason?: string | undefined;
+  /** The panel's own refresh rate (Hz, rounded), 0 or absent when unknown: the FPS chip's reference. */
+  displayHz?: number | undefined;
 } | null;
 
 /** The part of `gpu:status` the page needs. `accelerated` is null while the card has not reported. */
@@ -321,6 +332,12 @@ function gpuPlan(report: GpuReport): StartPlan {
   return { tier: "full", floor: "full", reason: "measured" };
 }
 
+/** The panel's refresh rate the profile carries, 0 when it is unknown or malformed. */
+export function profileDisplayHz(profile: HardwareProfile | undefined): number {
+  const hz = Number(profile?.displayHz);
+  return Number.isFinite(hz) && hz > 0 && hz <= 1000 ? Math.round(hz) : 0;
+}
+
 /** A ceiling in frames per second from a profile; 0 (none) for an absent or malformed value. */
 export function profileFrameCapHz(profile: HardwareProfile | undefined): number {
   const hz = Number(profile?.frameCapHz);
@@ -371,6 +388,7 @@ const PROFILE_KEYS = [
   "dprCap",
   "character",
   "reason",
+  "displayHz",
 ] as const;
 
 /**

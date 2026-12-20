@@ -9,6 +9,7 @@
  * in kernel/router.py after the privacy and billing firewalls.
  */
 import type { LocalModelStatus } from "../desktop";
+import { isDirectAsk } from "../installer-answers";
 import type { ModelLiveState } from "../model-live";
 import { modelLiveState } from "../model-live";
 import type { RegistryModel, RegistryState } from "../model-registry";
@@ -316,6 +317,8 @@ const offered = (m: FleetModel) =>
 export function answerFleetQuestion(text: string, snap: FleetSnapshot): string | null {
   const t = text.toLowerCase().trim();
   if (t.length < 6 || t.length > 220) return null;
+  // A clear, short, direct question only; a longer thought that mentions a model goes to the chat model.
+  if (!isDirectAsk(t)) return null;
   const has = (re: RegExp) => re.test(t);
   const ask = has(
     /(\bwhich\b|\bwhat\b|\bwhy\b|\bis\b|\bare\b|\bkaun\w*|\bkon\w*|\bkya\b|\bkyu\w*|\bbata\w*|\bdikha\w*|\bsabse\b|कौन|क्या|क्यों|बताओ)/,

@@ -268,14 +268,35 @@ describe("the Intent card and the tray carry no raw worker text", () => {
     const input = { active: true, paused: false, muted: false, micAvailable: true, ear };
     const idle = listeningStatus({
       ...input,
-      sttReason:
-        "The speech model is not loaded (it unloads when idle); it loads again when listening starts.",
+      sttReason: "The speech model is loading (4 s).",
     });
     expect(idle.key).toBe("ear-preparing");
     expect(idle.intent).toBe("speech recognition warming up");
     expect(idle.tray).toBe("FRIDAY — speech recognition warming up");
     expect(idle.fix).toBe(false);
     expect(idle.needsYou).toBe(false);
+    // A worker that is not loading (unloaded while idle, or not started yet) is resting: no "getting ready" spinner
+    // stays on screen while nothing loads; the microphone listens and the ear loads on the next utterance.
+    for (const reason of [
+      "The speech model is not loaded (it unloads when idle); it loads again when listening starts.",
+      "The speech worker is not running yet; it starts when listening starts.",
+    ]) {
+      const resting = listeningStatus({ ...input, sttReason: reason });
+      expect(resting.key).toBe("listening");
+      expect(resting.chip).toBeNull();
+      expect(resting.coming).toBe(false);
+      expect(resting.fix).toBe(false);
+      expect(resting.needsYou).toBe(false);
+      expect(resting.intent).not.toContain("not ready");
+    }
+    // A resting worker is no fault, so no repair starts it: Auto warms it again itself (a bounded number of times in a
+    // row), instead of leaving "not running yet" with Fix voice on screen (the owner's run of 2026-12-20).
+    const am = read("src/lib/friday/assistant-mode.ts");
+    expect(am).toMatch(/const EAR_RESTING_RETRIES = 3;/);
+    expect(am).toMatch(
+      /isEarIdleReason\(restingReason\) &&\s*!isEarLoadingReason\(restingReason\) &&\s*this\.earRestingTries < EAR_RESTING_RETRIES[\s\S]{0,600}?this\.earRestingTries \+= 1;[\s\S]{0,300}?this\.waitForEar\(\);/,
+    );
+    expect(am).toMatch(/this\.earRestingTries = 0;\s*this\.stopWakeOnly\(\);/);
     const crash = listeningStatus({
       ...input,
       ear: { ...ear, cause: "ear-worker-crash" as const },

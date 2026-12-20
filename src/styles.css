@@ -403,14 +403,16 @@
 }
 
 /* FRIDAY live orb — breathing brand mark */
+/* The mark rests at its full drawn size at the peak and breathes in below it (the same 4.5% travel as before): a
+   will-change layer is drawn once at scale 1, so it is never stretched past the pixels it was drawn with. */
 @keyframes friday-breathe {
   0%,
   100% {
-    transform: scale(1);
+    transform: scale(0.957);
     opacity: 0.86;
   }
   50% {
-    transform: scale(1.045);
+    transform: scale(1);
     opacity: 1;
   }
 }
@@ -1776,29 +1778,12 @@ html[data-ui-style="glass"][data-ambient-motion="On"][data-friday-frame-cap]:not
 html.friday-hidden body::before {
   animation-play-state: paused;
 }
-/* Typing and scrolling: the decorative loops hold still for the moment of
-   input (interaction-pause.ts), so every keystroke lands on the next frame
-   instead of waiting behind the blur layers' redraw. They resume on their own.
-   Only the looping elements are named: a selector over every element made each
-   keystroke restyle the whole page. */
-html.friday-busy body::before,
-html.friday-busy .orb-breathe,
-html.friday-busy .orb-spin-slow,
-html.friday-busy .orb-spin-rev,
-html.friday-busy .orb-halo,
-html.friday-busy .orb-sweep,
-html.friday-busy .pulse-dot,
-html.friday-busy .friday-boot-indeterminate,
-html.friday-busy .circuit-flow,
-html.friday-busy .circuit-live,
-html.friday-busy .circuit-flicker,
-html.friday-busy .node-glow,
-html.friday-busy .typing-dot,
-html.friday-busy .flow-stage .react-flow__edge.animated .react-flow__edge-path,
-html.friday-busy .animate-spin,
-html.friday-busy .animate-pulse,
-html.friday-busy .animate-ping,
-html.friday-busy .animate-bounce {
+/* Typing and scrolling: only the ambient light holds still for the moment of input (interaction-pause.ts). It is the
+   one loop under the blurred glass, so each of its frames re-blurs every glass panel above it; holding it keeps a
+   keystroke or a wheel step on the next frame. The HUD (the mark, its rings, the wire currents, the card glow and the
+   status dots) keeps moving: those loops are transform and opacity layers the compositor draws without the main
+   thread, so holding them saved nothing and froze the graph on every scroll, click and keystroke. */
+html.friday-busy body::before {
   animation-play-state: paused !important;
 }
 /* Another window is in use (a game, another app): only the loops that never end hold still. One-shot reveals keep
@@ -1844,22 +1829,24 @@ html.friday-booting :is(
 }
 /* Adaptive quality (perf-governor.ts): only after the page measured itself missing frames, and only until it has been
    smooth for a while. The owner's settings are not changed; the costly decoration (the blurred halo, the sweep, the
-   ambient light, the card glow) is held where it is, never removed, so it resumes from the same frame instead of
-   jumping. The breathing mark, the turning rings and both currents (standby and live) are transform-only layers and
-   keep moving: the HUD current runs continuously here. It still stops for reduced motion, on battery (friday-lite),
-   while hidden, busy or unfocused, and in the lean tier. */
+   ambient light) is held where it is, never removed, so it resumes from the same frame instead of jumping. The
+   breathing mark, the turning rings, both currents (standby and live) and an active card's glow are transform or
+   opacity layers and keep moving: the HUD runs continuously here. The standby current still stops for reduced motion,
+   on battery (friday-lite), while hidden or unfocused, and in the lean tier. */
 html.friday-perf-balanced body::before,
 html.friday-perf-balanced .orb-halo,
 html.friday-perf-balanced .orb-sweep,
 html.friday-perf-balanced .circuit-flicker,
-html.friday-perf-balanced .node-glow,
 html.friday-perf-balanced .flow-stage .react-flow__edge.animated .react-flow__edge-path {
   animation-play-state: paused !important;
   will-change: auto !important;
 }
-html.friday-perf-lean *:not(.animate-spin),
+/* Lean stops every loop except the ones that carry status: a spinner, the live current on a wire the run is using,
+   an active card's glow and the status dots. They are transform or opacity layers, and without them a working FRIDAY
+   would look idle. */
+html.friday-perf-lean *:not(.animate-spin, .circuit-live, .node-glow, .pulse-dot),
 html.friday-perf-lean *:not(.animate-spin)::before,
-html.friday-perf-lean *:not(.animate-spin)::after {
+html.friday-perf-lean *:not(.animate-spin, .node-glow)::after {
   animation: none !important;
 }
 html.friday-perf-lean [class*="backdrop-blur"],

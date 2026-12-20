@@ -81,7 +81,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
-const { formatBytes, countText } = require("./console-table.cjs");
+const { formatBytes, countText, wrap, lineWidth } = require("./console-table.cjs");
 // The CUDA wheel-index tag rule lives in one place, shared with electron/toolchain.cjs (the on-demand PyTorch row).
 const cudaTags = require("./electron-module.cjs").load("cuda-tags.cjs");
 const {
@@ -905,6 +905,68 @@ function installedState(root, env, deps = {}) {
   }
 }
 
+/**
+ * Why a kit that is not in place will be installed, in the words of the plan table, worked out before the table prints:
+ * `rebuild: 3.14 -> 3.13, wheels on disk` when its environment is there on another Python minor (the lock moved to
+ * a new minor: the venv is rebuilt, and "wheels on disk" says the large wheels of the new minor are already in the shared
+ * wheel folder, so nothing large is downloaded again), `update: lock changed` when it is there on the right minor with
+ * another lock, and `install` when there is no environment yet. Never throws.
+ */
+function installWhy(root, env, deps = {}) {
+  const exists = deps.exists || fs.existsSync;
+  const readFile = deps.readFile || fs.readFileSync;
+  const dir = envDirOf(root, env);
+  const python = pythonOf(dir, deps.platform || process.platform);
+  let record = null;
+  try {
+    record = JSON.parse(readFile(path.join(dir, "friday-env.json"), "utf8"));
+  } catch {
+    record = null;
+  }
+  try {
+    if (!record || !exists(python)) return "install";
+  } catch {
+    return "install";
+  }
+  const want = minorOf(env.python);
+  // The minor the venv runs on: started where a probe is allowed, else the one the record wrote down at install.
+  const canProbe = typeof deps.readPyVersion === "function" || realPc(deps);
+  const probed = canProbe ? pythonVersionOf(python, deps) : "";
+  if (canProbe && !probed) return "rebuild: its Python does not start";
+  const have = minorOf(probed || (record.python && record.python.version) || "");
+  if (want && have && have !== want) {
+    const tag = `cp${want.replace(".", "")}`;
+    let onDisk = false;
+    try {
+      const fit = require("./fetch-file.cjs").wheelFitRank;
+      const list = deps.readdir
+        ? deps.readdir(sharedWheelDir(root))
+        : fs.readdirSync(sharedWheelDir(root));
+      onDisk = list.some(
+        (name) =>
+          /^(torch|torchvision|torchaudio)-/i.test(name) &&
+          fit(name, { python: tag, platform: platformTag(deps.platform || process.platform) }) ===
+            3,
+      );
+    } catch {
+      onDisk = false;
+    }
+    return `rebuild: ${have} -> ${want}${onDisk ? ", wheels on disk" : ""}`;
+  }
+  const sameLock =
+    record.lockSha256 === env.lockSha256 ||
+    (record.lockSource === "compiled" && compiledLockHolds(root, env, record.lockSha256, deps));
+  return sameLock ? "rebuild: the last install did not finish" : "update: lock changed";
+}
+
+/** The wheel platform tag of this PC (`win_amd64`, `linux_x86_64`, ...), "" elsewhere. */
+function platformTag(platform = process.platform) {
+  const arm = process.arch === "arm64";
+  if (platform === "win32") return arm ? "win_arm64" : "win_amd64";
+  if (platform === "linux") return arm ? "linux_aarch64" : "linux_x86_64";
+  return "";
+}
+
 /** A card of 6 GB or less (a "6 GB" card reports 6144 MB, or a little less once the display takes its share). */
 const TIGHT_VRAM_MB = 6500;
 
@@ -980,7 +1042,10 @@ function deferReason(
   return "";
 }
 
-/** One plan row per environment: `{ env, python, sizeBytes, status, reason }`; status is install, installed or skipped. */
+/**
+ * One plan row per environment: `{ env, python, sizeBytes, status, reason }`; status is install, installed or skipped. An
+ * install row also carries `why` (installWhy): a fresh install, a rebuild on another Python minor, or a changed lock.
+ */
 function planRows(manifest, envs, root, facts, deps = {}, mode = "auto", now = false) {
   const runEnv = deps.env || process.env;
   const defer = {
@@ -1027,7 +1092,7 @@ function planRows(manifest, envs, root, facts, deps = {}, mode = "auto", now = f
           ? { ...base, status: "skipped", reason: guard.reason }
           : wait
             ? { ...base, status: "skipped", reason: wait, deferred: true }
-            : { ...base, status: "install", reason: "" },
+            : { ...base, status: "install", reason: "", why: installWhy(root, env, deps) },
       );
     }
   }
@@ -1065,8 +1130,11 @@ function trainerPlan(env, rows, root, deps = {}) {
   return { status: "install", reason: "" };
 }
 
-/** The plan table as lines: env, python, size, status. Pure. */
-function renderPlan(rows) {
+/**
+ * The plan table as lines: env, python, size, status. Pure. With `width` (the console line width) a status longer than the
+ * room left wraps on its own words under the status column, so no line of the table is wider than the console.
+ */
+function renderPlan(rows, { width = Infinity } = {}) {
   const head = ["env", "python", "size", "status"];
   // An env this PC does not carry is not part of its plan: no row (the decisions hold the reason).
   const body = rows
@@ -1075,15 +1143,37 @@ function renderPlan(rows) {
       r.env,
       r.python,
       `~${gb(r.sizeBytes)}`,
-      r.status === "installed" ? "installed" : "will install",
+      r.status === "installed"
+        ? "installed"
+        : r.why && r.why !== "install"
+          ? r.why
+          : "will install",
     ]);
-  const widths = head.map((h, i) => Math.max(h.length, ...body.map((row) => row[i].length)));
+  const lead = head
+    .slice(0, -1)
+    .map((h, i) => Math.max(h.length, ...body.map((row) => row[i].length)) + 2)
+    .reduce((a, b) => a + b, 0);
+  // The status column holds at least "will install"; a longer reason wraps when the line would pass the width.
+  const room = Math.max(12, Number(width) - lead);
+  const statusOf = (text) => (text.length > room ? wrap(text, room) : [text]);
+  const widths = head.map((h, i) =>
+    Math.max(
+      h.length,
+      ...body.map((row) =>
+        i === head.length - 1 ? Math.max(...statusOf(row[i]).map((t) => t.length)) : row[i].length,
+      ),
+    ),
+  );
   const line = (cells) =>
     cells
       .map((c, i) => c.padEnd(widths[i]))
       .join("  ")
       .trimEnd();
-  return [line(head), line(widths.map((w) => "-".repeat(w))), ...body.map(line)];
+  const rowLines = (row) =>
+    statusOf(row[row.length - 1]).map((part, at) =>
+      at === 0 ? line([...row.slice(0, -1), part]) : `${" ".repeat(lead)}${part}`,
+    );
+  return [line(head), line(widths.map((w) => "-".repeat(w))), ...body.flatMap(rowLines)];
 }
 
 /**
@@ -2251,18 +2341,20 @@ function interpreterTags(python, { env = {}, platform = process.platform, probe 
   }
   const minor = minorOf(env.python).replace(".", "");
   if (!minor) return null;
-  const arm = process.arch === "arm64";
-  const plat =
-    platform === "win32"
-      ? arm
-        ? "win_arm64"
-        : "win_amd64"
-      : platform === "linux"
-        ? arm
-          ? "linux_aarch64"
-          : "linux_x86_64"
-        : "";
+  const plat = platformTag(platform);
   return plat ? { python: `cp${minor}`, platform: plat, freeThreaded: false } : null;
+}
+
+/**
+ * The wheel tags a kit WILL install with: its interpreter's tags when that venv already runs on the kit's Python minor, else
+ * the kit's own minor (a venv left on Python 3.14 by an earlier lock is rebuilt on 3.13 before anything is installed, so a
+ * fetch-ahead with the old venv's tags would download cp314 wheels no kit installs). Null when neither names a minor.
+ */
+function plannedTags(python, opts = {}) {
+  const tags = interpreterTags(python, opts);
+  const want = minorOf((opts.env || {}).python).replace(".", "");
+  if (!tags || !want || tags.python.replace(/t$/, "") === `cp${want}`) return tags;
+  return { python: `cp${want}`, platform: tags.platform, freeThreaded: false };
 }
 
 /** Removes the wheels of an earlier run that this environment cannot install (and the list that named them). Never throws. */
@@ -2282,6 +2374,139 @@ function dropWheelsThatDoNotFit(wheelDir, tags) {
 /** The one wheel folder of the PC: a wheel's file name carries its Python ABI, platform and CUDA tag, so two environments with the same tag share one file and a cp313 and a cp314 wheel sit side by side. */
 function sharedWheelDir(root) {
   return path.join(root, "cache", "wheels", "_shared");
+}
+
+/**
+ * What the training wheel cache may still need: one reference per kit of the manifest, `{ tags, lockText }` for the Python
+ * minor the kit installs on (and, while its venv still runs on another minor, that one too) with every lock it installs
+ * from: the committed lock, the closure compiled on this PC, and the CUDA torch overlay and fetch-ahead list of its last run.
+ * Null when a committed lock cannot be read: nothing is pruned on a guess. Never throws.
+ */
+function trainingWheelRefs(root, manifest, repoRoot, deps = {}) {
+  const readFile = deps.readFile || fs.readFileSync;
+  const platform = deps.platform || process.platform;
+  const plat = platformTag(platform);
+  if (!plat) return null;
+  const read = (file) => {
+    try {
+      return String(readFile(file, "utf8"));
+    } catch {
+      return "";
+    }
+  };
+  const refs = [];
+  const kits = [...((manifest && manifest.envs) || []), manifest && manifest.liteKit].filter(
+    (e) => e && e.name && e.lock,
+  );
+  if (!kits.length) return null;
+  for (const env of kits) {
+    const committed = read(path.join(repoRoot, env.lock));
+    if (!committed) return null;
+    const own = path.join(root, "cache", "wheels", env.name);
+    const planDir = path.join(root, "cache", "wheels", "_plan");
+    let planLocks = [];
+    try {
+      planLocks = fs
+        .readdirSync(planDir)
+        .filter((f) => f.endsWith(".lock.txt") && f.includes(`-${env.name}-`))
+        .map((f) => read(path.join(planDir, f)));
+    } catch {
+      planLocks = [];
+    }
+    const texts = [
+      committed,
+      read(compiledLockFile(root, env)),
+      read(path.join(own, "overlay.lock.txt")),
+      read(path.join(own, "prefetched.txt")),
+      ...planLocks,
+    ];
+    const minors = new Set([minorOf(env.python)]);
+    try {
+      const record = JSON.parse(read(path.join(envDirOf(root, env), "friday-env.json")) || "{}");
+      if (record.python && record.python.version) minors.add(minorOf(record.python.version));
+      // The CUDA torch the kit runs now is needed whatever lock named it.
+      if (record.gpuTorch && record.gpuTorch.version)
+        texts.push(`torch==${record.gpuTorch.version}`);
+    } catch {
+      /* no record: the manifest minor alone */
+    }
+    const lockText = texts.join("\n");
+    for (const minor of minors) {
+      if (!minor) continue;
+      const python = `cp${minor.replace(".", "")}`;
+      refs.push({ kit: env.name, tags: { python, platform: plat, freeThreaded: false }, lockText });
+      refs.push({ kit: env.name, tags: { python, platform: plat, freeThreaded: true }, lockText });
+    }
+  }
+  return refs;
+}
+
+/**
+ * Removes from FRIDAY's own training wheel cache (<root>/cache/wheels/_shared and the per-kit folders named in `kitNames`,
+ * nothing else) every wheel that no reference (trainingWheelRefs) installs: its name and version pinned in a kit's lock and
+ * its Python tag one that kit's interpreter takes. A cp314 torch left by a kit that moved to Python 3.13 is such a wheel.
+ * Only plain `.whl` files directly in those folders are touched (no link is followed, a `.part` download is left alone).
+ * Returns `{ removed: [file names], freedBytes }`: a hard-linked wheel frees its bytes when its last link goes. Without
+ * references nothing is removed. Never throws.
+ */
+function pruneTrainingWheels(root, refs, kitNames = [], deps = {}) {
+  const out = { removed: [], freedBytes: 0 };
+  if (!root || !Array.isArray(refs) || !refs.length) return out;
+  const { lockEntries, wheelFitRank } = require("./fetch-file.cjs");
+  const norm = (n) =>
+    String(n)
+      .toLowerCase()
+      .replace(/[-_.]+/g, "-");
+  // One spelling per PEP 440 version on both sides (a lock line and a file name of the same release must meet): lower
+  // case, no leading `v`, and trailing `.0` release parts dropped (`2.14.0+cu130` and `2.14+cu130` are one version).
+  const ver = (v) => {
+    const text = String(v).toLowerCase().replace(/^v/, "");
+    const m = /^(\d+(?:\.\d+)*)(.*)$/.exec(text);
+    return m ? `${m[1].replace(/(?:\.0+)+$/, "")}${m[2]}` : text;
+  };
+  const pinned = refs.map((r) => ({
+    tags: r.tags,
+    pins: new Set(lockEntries(r.lockText).map((e) => `${e.name}==${ver(e.version)}`)),
+  }));
+  const needed = (file) => {
+    try {
+      const parts = file.replace(/\.whl$/i, "").split("-");
+      if (parts.length < 5) return true; // not a wheel name this cache writes: left alone
+      const key = `${norm(parts[0])}==${ver(decodeURIComponent(parts[1]))}`;
+      return pinned.some((r) => r.pins.has(key) && wheelFitRank(file, r.tags) > 0);
+    } catch {
+      return true;
+    }
+  };
+  const base = path.join(root, "cache", "wheels");
+  const folders = [
+    "_shared",
+    ...kitNames.filter((n) => /^[\w.-]+$/.test(String(n)) && n !== "_plan"),
+  ];
+  const remove = deps.rm || ((file) => fs.rmSync(file, { force: true }));
+  for (const folder of folders) {
+    const dir = path.join(base, folder);
+    let names = [];
+    try {
+      names = fs.readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      if (!/\.whl$/i.test(name) || needed(name)) continue;
+      const file = path.join(dir, name);
+      try {
+        const st = fs.lstatSync(file);
+        if (!st.isFile()) continue;
+        remove(file);
+        if (Number(st.nlink || 1) <= 1) out.freedBytes += Number(st.size || 0);
+        out.removed.push(name);
+      } catch {
+        /* in use or already gone: the next run looks again */
+      }
+    }
+  }
+  return out;
 }
 
 /** Hard-links the wheels an earlier run left in an environment's own folder into the shared one (no second copy on disk, no second download). Never throws. */
@@ -2725,7 +2950,7 @@ function main(argv = process.argv.slice(2), deps = {}) {
         note: row.status === "installed" ? "already in place" : "planned",
       });
   }
-  for (const line of renderPlan(rows)) out(line);
+  for (const line of renderPlan(rows, { width: lineWidth(deps.env || process.env) })) out(line);
   // The 6 GB headroom advice is a quiet decision, never a printed note.
   const vramNote = vramHeadroomNote(rows, facts);
   if (vramNote)
@@ -3287,7 +3512,7 @@ function main(argv = process.argv.slice(2), deps = {}) {
         const dir = envDirOf(root, env);
         const { fresh, installEnv } = freshClosureOf(env, committedText);
         const lockText = fresh.ok ? fresh.text : committedText;
-        const tags = interpreterTags(pythonOf(dir, platform), {
+        const tags = plannedTags(pythonOf(dir, platform), {
           env,
           platform,
           probe: deps.probeTags,
@@ -3744,10 +3969,11 @@ function main(argv = process.argv.slice(2), deps = {}) {
       });
     // The pin is a documented cap (config/version-caps.json gguf-converter-llama-tag): the kernel runs only the files whose
     // SHA-256 it knows. The newest llama.cpp tag is read once per run and compared by its b-number, so a pin that fell
-    // behind is named here instead of waiting for `caps:check`; the pin itself is moved only by the owner (see the cap).
+    // behind is named here instead of waiting for `caps:check`, with the plain reason it stays and the one command that
+    // moves it; the pin itself is moved only by the owner (see the cap), never by setup.
     if (newestTag && bNumber(newestTag) > bNumber(spec.tag)) {
       log(
-        `NOTE ${CONVERT_NAME}: pinned to llama.cpp ${spec.tag}, the newest is ${newestTag}; see config/version-caps.json gguf-converter-llama-tag`,
+        `NOTE ${CONVERT_NAME}: pinned to llama.cpp ${spec.tag}, the newest is ${newestTag}; it stays on purpose because the kernel runs only converter files whose SHA-256 is recorded (kernel/finetune_lora.py), and a newer tag needs a new record of every file, written by the owner (the change step of config/version-caps.json gguf-converter-llama-tag)`,
       );
     }
     if (checkedBefore(id)) {
@@ -3807,6 +4033,19 @@ function main(argv = process.argv.slice(2), deps = {}) {
     if (behind.length)
       log(
         `NOTE python-fit now chooses Python ${fitMinor}; ${behind.join(", ")} stay on the minor their lock was compiled for (see config/version-caps.json training-lock-*)`,
+      );
+  }
+
+  // FRIDAY's own training wheel cache keeps only the wheels a kit lock still installs (a real run, or a test that asks).
+  if (!deps.exec || deps.pruneWheels) {
+    const refs = trainingWheelRefs(root, manifest, repoRoot, deps);
+    const kitNames = [...(manifest.envs || []), manifest.liteKit]
+      .filter((e) => e && e.name)
+      .map((e) => e.name);
+    const pruned = pruneTrainingWheels(root, refs, kitNames, deps);
+    if (pruned.removed.length)
+      log(
+        `ok training wheel cache: removed ${countText(pruned.removed.length, "wheel")} no kit lock uses any more (${gb(pruned.freedBytes)} freed)`,
       );
   }
 
@@ -3919,6 +4158,10 @@ module.exports = {
   compileOverlayLock,
   wheelPlanGroups,
   fetchWheelPlan,
+  plannedTags,
+  installWhy,
+  trainingWheelRefs,
+  pruneTrainingWheels,
   boardStep,
   sharedWheelDir,
   interpreterTags,

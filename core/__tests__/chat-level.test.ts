@@ -2,6 +2,8 @@
  * Manual chat levels: Compact (1), Expanded (2), Full chat (3). Pure rules
  * plus the shared store with an injected reader/writer — no window, no date.
  */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   CHAT_LEVEL_KEY,
@@ -13,6 +15,21 @@ import {
   createChatLevelStore,
   followsLatest,
   isTypingTarget,
+  CAPTION_DROP_OF_ORB,
+  CARD_GAP_PX,
+  COMPACT_CARD,
+  LARGE_CARD,
+  STAGE_SETTLE_MS,
+  compactCardPx,
+  compactCardRows,
+  circuitLayoutFor,
+  compactDenseAt,
+  compactFit,
+  createSettledSize,
+  largeCardPx,
+  largeCardRows,
+  largeReadoutLinesAt,
+  orbBoxPx,
   largeCircuitDesignSize,
   largeCircuitFitScale,
   levelForKey,
@@ -233,11 +250,166 @@ describe("Expanded graphic scale", () => {
   });
 
   it("needs room for seven box rows and the vh-capped mark", () => {
-    const small = circuitDesignSize(680);
-    // 7 boxes per side at a 13% pitch, each ~38px tall.
-    expect(small.height * 0.13).toBeGreaterThanOrEqual(38);
+    // 7 boxes per side spread evenly, each a measured card with clear space between and inside the edges.
+    for (const dense of [false, true]) {
+      const h = circuitDesignSize(680, dense).height;
+      const card = compactCardPx(dense);
+      expect((h - 2 * (card / 2 + 4)) / 6).toBeGreaterThanOrEqual(card + COMPACT_CARD.gap);
+    }
     const tall = circuitDesignSize(1600);
     expect(tall.height).toBeGreaterThanOrEqual(420 + 16);
+  });
+});
+
+const noOverlap = (centres: number[], card: number, h: number) => {
+  for (let i = 1; i < centres.length; i++)
+    if ((centres[i] as number) - (centres[i - 1] as number) < card + COMPACT_CARD.gap - 0.01)
+      return false;
+  return (
+    (centres[0] as number) - card / 2 >= 3.99 && h - ((centres.at(-1) as number) + card / 2) >= 3.99
+  );
+};
+
+describe("the graph's cards never overlap", () => {
+  it("measures each card once, from the same rem lengths the cards use", () => {
+    expect(largeCardPx(0)).toBe(LARGE_CARD.base);
+    expect(largeCardPx(1)).toBe(LARGE_CARD.oneLineBase + LARGE_CARD.block + LARGE_CARD.line);
+    expect(largeCardPx(2, 20)).toBeCloseTo(
+      ((LARGE_CARD.oneLineBase + LARGE_CARD.block + 2 * LARGE_CARD.line) * 20) / 16,
+    );
+    // The measured numbers (Chromium, 16 px root): a card never measures taller than its budget.
+    expect(LARGE_CARD).toEqual({ base: 93, oneLineBase: 78, block: 7, line: 17 });
+    expect(COMPACT_CARD).toEqual({ twoLine: 70, oneLine: 52, gap: 6 });
+    // The classes those numbers were measured on.
+    const circuit = readFileSync(
+      resolve(process.cwd(), "src/components/friday/NeuralCircuit.tsx"),
+      "utf8",
+    );
+    for (const cls of [
+      '"w-[13.5rem] px-2.5 py-2"',
+      '"w-[8.6rem] px-2 py-1.5"',
+      "text-[0.75rem] leading-tight",
+    ])
+      expect(circuit).toContain(cls);
+    expect(circuit).toContain('"line-clamp-1 break-words font-mono leading-tight"');
+    expect(circuit).toContain("dense || (large && maxDetails > 0)");
+    expect(compactCardPx(true)).toBe(COMPACT_CARD.oneLine);
+    expect(compactCardPx(false)).toBe(COMPACT_CARD.twoLine);
+  });
+
+  it("keeps the compact cards apart at every stage height, in both variants (the voice Expanded stage)", () => {
+    for (const vh of [680, 768, 1080, 1440])
+      for (const stageH of [180, 260, 320, 386, 420, 520, 788, 1000])
+        for (const stageW of [700, 1200, 1642]) {
+          const { scale, dense } = compactFit(stageW, stageH, vh);
+          const frameH = stageH / scale;
+          const card = compactCardPx(dense);
+          // Laid out on the unscaled frame, the cards and their edges stay apart.
+          const centres = compactCardRows(frameH, dense).map((y) => (y / 100) * frameH);
+          expect(noOverlap(centres, card, frameH), `${stageW}x${stageH}@${vh}`).toBe(true);
+          expect(circuitLayoutFor(false, scale, stageW, stageH, vh, 16, true).dense).toBe(
+            dense && frameH < 7 * COMPACT_CARD.twoLine + 6 * COMPACT_CARD.gap + 8,
+          );
+          // The orb, its tracery and the caption fit too.
+          expect(circuitDesignSize(vh, dense).height * scale).toBeLessThanOrEqual(stageH + 0.5);
+        }
+  });
+
+  it("uses the dense one-line cards only when two-line cards would shrink below the readable scale", () => {
+    // A roomy fitted stage keeps two-line cards.
+    expect(compactFit(1642, 520, 1080).dense).toBe(false);
+    // The voice Expanded stage on a 1080p window: two-line cards would read at 0.72, dense ones at 0.88.
+    const expanded = compactFit(1642, 386, 1080);
+    expect(expanded.dense).toBe(true);
+    expect(expanded.scale).toBeGreaterThanOrEqual(0.88);
+    // A 768 px window with captions open: the dense cards keep the graph larger.
+    const short = compactFit(1642, 260, 768);
+    expect(short.dense).toBe(true);
+    expect(short.scale).toBeGreaterThan(circuitFitScale(1642, 260, 768, false));
+    // Not fitted (Compact chat, fixed 13% pitch): dense whenever two-line cards would touch at scale 1.
+    expect(compactDenseAt(300)).toBe(true);
+    expect(compactDenseAt(752)).toBe(false);
+    for (const h of [400, 500, 600, 752, 900]) {
+      const card = compactCardPx(compactDenseAt(h));
+      if (h * 0.13 >= compactCardPx(true) + COMPACT_CARD.gap)
+        expect(h * 0.13, `${h}`).toBeGreaterThanOrEqual(card + COMPACT_CARD.gap);
+    }
+  });
+
+  it("places the large cards evenly inside the stage with clear space at every height", () => {
+    for (const vh of [768, 1080, 1440])
+      for (const stageH of [520, 600, 700, 788, 900, 1000, 1200]) {
+        const lines = largeReadoutLinesAt(stageH);
+        const fit = lines === 0 ? largeCircuitFitScale(1600, stageH, vh) : 1;
+        const frameH = stageH / Math.max(0.3, fit);
+        const card = largeCardPx(lines);
+        const centres = largeCardRows(frameH, lines).map((y) => (y / 100) * frameH);
+        expect(centres).toHaveLength(7);
+        for (let i = 1; i < 7; i++)
+          expect(
+            (centres[i] as number) - (centres[i - 1] as number),
+            `${stageH}@${vh}`,
+          ).toBeGreaterThanOrEqual(card + CARD_GAP_PX - 0.01);
+        expect((centres[0] as number) - card / 2).toBeGreaterThanOrEqual(3.99);
+        expect(frameH - ((centres[6] as number) + card / 2)).toBeGreaterThanOrEqual(3.99);
+      }
+    // The owner's 1080p voice stage (788 px) keeps at least one readout line, and a tall one shows more.
+    expect(largeReadoutLinesAt(788)).toBeGreaterThanOrEqual(1);
+    expect(largeReadoutLinesAt(1000)).toBeGreaterThan(largeReadoutLinesAt(788));
+  });
+
+  it("sizes the stage for the bigger mark and the caption under it", () => {
+    for (const vh of [680, 1080, 1440]) {
+      for (const large of [false, true]) {
+        const orb = orbBoxPx(vh, large);
+        const need = large ? largeCircuitDesignSize(vh) : circuitDesignSize(vh);
+        // The tracery and the caption below the centre, mirrored above it.
+        expect(need.height / 2).toBeGreaterThanOrEqual(orb * CAPTION_DROP_OF_ORB + 8 + 56);
+      }
+    }
+    expect(orbBoxPx(1080, true)).toBeCloseTo(442.8);
+    expect(orbBoxPx(2000, true)).toBe(470);
+    expect(orbBoxPx(1080, false)).toBe(324);
+  });
+});
+
+describe("the stage size settles before the graph lays out", () => {
+  it("lays out once for a caption box that animates its height, and at once for the first size", () => {
+    const commits: number[] = [];
+    let timer: (() => void) | null = null;
+    let created = 0;
+    const settled = createSettledSize<number>((h) => commits.push(h), {
+      setTimer: (fn) => {
+        created += 1;
+        timer = fn;
+        return created;
+      },
+      clearTimer: () => {
+        timer = null;
+      },
+    });
+    settled.push(738);
+    expect(commits).toEqual([738]);
+    // Ten frames of a 260 ms height transition.
+    for (const h of [700, 640, 590, 520, 461, 410, 380, 349, 338, 336]) settled.push(h);
+    expect(commits).toEqual([738]);
+    (timer as (() => void) | null)?.();
+    expect(commits).toEqual([738, 336]);
+    expect(STAGE_SETTLE_MS).toBeGreaterThanOrEqual(100);
+    expect(STAGE_SETTLE_MS).toBeLessThanOrEqual(250);
+    settled.push(500);
+    settled.stop();
+    expect(timer).toBeNull();
+  });
+
+  it("is what the graph's stage observer uses", () => {
+    const circuit = readFileSync(
+      resolve(process.cwd(), "src/components/friday/NeuralCircuit.tsx"),
+      "utf8",
+    );
+    expect(circuit).toContain("createSettledSize<StageSize>(");
+    expect(circuit).toContain("settled.push({");
+    expect(circuit).toContain("settled.stop();");
   });
 });
 

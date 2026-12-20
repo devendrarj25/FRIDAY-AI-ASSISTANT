@@ -15,6 +15,7 @@
  *   dprCap      a ceiling for the canvas pixel ratio, 0 for none
  *   character   the character rig quality: high, balanced or battery (the rig's own words)
  *   reason      one plain phrase for the title strip
+ *   displayHz   the panel's own refresh rate, rounded, 0 when unknown: the FPS chip judges the page against it
  *
  * Rules: an unknown fact never demotes (no facts at all is `measured`: full tier, nothing capped, so the measured tier
  * decides exactly as before); more cores or memory never lands on a lower tier; the worst reason wins the tier and the
@@ -71,9 +72,17 @@ function displayFacts(display) {
 /** Whether the profile a start sent and the one now are the same answer (a push goes out only when it changed). */
 function sameProfile(a, b) {
   if (!a || !b) return a === b;
-  return ["id", "tier", "floor", "frameCapHz", "blur", "dprCap", "character", "reason"].every(
-    (key) => a[key] === b[key],
-  );
+  return [
+    "id",
+    "tier",
+    "floor",
+    "frameCapHz",
+    "blur",
+    "dprCap",
+    "character",
+    "reason",
+    "displayHz",
+  ].every((key) => a[key] === b[key]);
 }
 
 /** The reasons a PC starts below full, worst first within a tier. Each is `{ tier, floor, id, reason }`. */
@@ -196,6 +205,7 @@ function profileFor({ tier, gpu, rendering, display, power, cores, ramGb, env } 
     dprCap,
     character,
     reason,
+    displayHz: Math.round(screen.refreshRate),
   });
 }
 

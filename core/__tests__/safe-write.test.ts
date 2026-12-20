@@ -142,8 +142,17 @@ describe("the files that reset the app if lost are written this way", () => {
     expect(main).toContain("safeWrite.writeJsonSafeAsync(file, body, 2, { shouldCommit })");
     expect(main).toContain("safeWrite.writeJsonSafe(file, body);");
     expect(main).toContain("safeWrite.readJsonSafe(preferencesFile(), null)");
-    expect(main).toContain("safeWrite.writeJsonSafe(bootstrap,");
-    expect(main).toContain("safeWrite.writeJsonSafe(file, next);");
+    // The desktop settings (the folder pointer and the workspace copy) are written by electron/settings-store.cjs,
+    // which main.cjs builds with this same safe writer: the pointer whole or not at all, the workspace copy through
+    // the synchronous writer at start-up and the asynchronous one at run time.
+    const store = read("electron/settings-store.cjs");
+    expect(main).toContain('require("./settings-store.cjs").createSettingsStore(');
+    expect(main).toMatch(/createSettingsStore\(\{[\s\S]{0,400}\bsafeWrite,/);
+    expect(store).toContain("safeWrite.writeJsonSafe(file, { workspaceRoot: value });");
+    expect(store).toContain("safeWrite.writeJsonSafe(file, body);");
+    expect(store).toContain(
+      "safeWrite.writeJsonSafeAsync(workspaceFile(body.workspaceRoot), body, 2, {",
+    );
     expect(main).toContain("`${file}.bak`");
   });
 

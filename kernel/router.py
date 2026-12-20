@@ -124,7 +124,10 @@ def ollama_think_setting() -> bool | None:
 _CHAT_TIERS_PATH = Path(__file__).resolve().parents[1] / "config" / "chat-tiers.json"
 _DEFAULT_NUM_CTX = 8192
 _MIN_NUM_CTX = 2048
-_VOICE_MAX_NUM_CTX = 4096
+# The fast model of the pair (the voice lane's model, and the only chat model when the main one is not ready) gets its
+# own planned window up to this, never the main model's large one: a 2b or 0.8b with an 8k key-value cache costs a few
+# hundred MB, and 4k was too small for a chat turn with FRIDAY's identity, memory and tools (Ollama then refused it).
+_FAST_MAX_NUM_CTX = 8192
 _MAX_NUM_CTX = 131072  # a tampered runtime/chat-ctx.json cannot ask Ollama for more than this
 _NUM_CTX_BY_RAM_GB = ((6.0, 2048), (9.0, 4096), (12.0, 6144))
 MAX_REPLY_TOKENS = 8192
@@ -254,8 +257,10 @@ def planned_num_ctx(model: str | None, chat: dict | None = None, tiers: dict | N
     """The window the setup plan assigns to ``model``, or None when it has none (the RAM ladder then stands).
 
     The planned chat model gets ``numCtx`` (never above its native context). The fast model of the pair gets its own
-    small window (2k to 4k), never the main model's. Any other model is not what the plan measured: the plan's window
-    at most up to the recorded default (8192), and never above its native context when the table knows it.
+    planned window (``fast.numCtx`` of the record, else the voice record's ``ctx``, else the plan's window), at most
+    8192 and never above its native context, one value for the warm-up and every turn whatever the lane, so Ollama
+    never reloads it. Any other model is not what the plan measured: the plan's window at most up to the recorded
+    default (8192), and never above its native context when the table knows it.
     """
     found = _planned_chat() if chat is None else chat
     record: dict = found if isinstance(found, dict) else {}
@@ -274,12 +279,14 @@ def planned_num_ctx(model: str | None, chat: dict | None = None, tiers: dict | N
 
     if _same_ctx_tag(record.get("tag"), model):
         return int(min(planned, native(model), _MAX_NUM_CTX))
+    fast = _dict_at(record, "fast")
+    if _same_ctx_tag(fast.get("tag"), model) and _whole(fast.get("numCtx")):
+        return max(_MIN_NUM_CTX, int(min(fast["numCtx"], _FAST_MAX_NUM_CTX, native(model))))
     voice = _dict_at(record, "voice")
     twins = [voice.get("tag"), *_voice_tags_of(cfg)]
     if any(_same_ctx_tag(tag, model) for tag in twins):
-        rules = _dict_at(cfg, "rules")
-        own = _whole(voice.get("ctx")) or _whole(rules.get("voiceCtx")) or _VOICE_MAX_NUM_CTX
-        return max(_MIN_NUM_CTX, min(own, _VOICE_MAX_NUM_CTX))
+        own = _whole(voice.get("ctx")) or planned
+        return max(_MIN_NUM_CTX, int(min(own, _FAST_MAX_NUM_CTX, native(model))))
     return int(min(planned, _DEFAULT_NUM_CTX, native(model), _MAX_NUM_CTX))
 
 
@@ -606,11 +613,12 @@ HISTORY_MAX = 8000
 
 def history_budget(models: list[Model]) -> int:
     """Characters of earlier conversation a request may carry: a quarter of the
-    smallest context window among the models that may answer, clamped."""
-    windows = [int(m.context_k or 0) for m in models if int(m.context_k or 0) > 0]
+    smallest window the models that may answer really run in (``model_window``: an Ollama model's num_ctx, not its
+    native context), clamped."""
+    windows = [model_window(m) for m in models if int(m.context_k or 0) > 0]
     if not windows:
         return HISTORY_MIN
-    chars = min(windows) * 1024 * 4 // 4
+    chars = min(windows) * 4 // 4
     return max(HISTORY_MIN, min(HISTORY_MAX, chars))
 
 
@@ -1092,6 +1100,247 @@ def model_view(messages: list[dict], limit: int = 8) -> list[dict]:
     return [*system, *turns[-keep:]]
 
 
+# ------------------------------------------------------------------ prompt budget
+# Ollama keeps every system message, the last message and every tool definition when it shortens a prompt
+# (github.com/ollama/ollama server/prompt.go), and its runner refuses a prompt at or above num_ctx - 1 with HTTP 400
+# "the prompt is longer than the context length currently available to the model" (llm/llama_server.go); llama.cpp's
+# server answers HTTP 400 "request (N tokens) exceeds the available context size (M tokens)" (tools/server). Read
+# 2026-12-20. So FRIDAY fits the prompt to the window it really sends, before the engine has to refuse it.
+_DEVANAGARI = re.compile(r"[\u0900-\u097f]")
+CHARS_PER_TOKEN_LATIN = 3.5
+CHARS_PER_TOKEN_DEVANAGARI = 1.6
+MESSAGE_OVERHEAD_TOKENS = 4
+CHAT_REPLY_RESERVE = 1024
+FIT_MARGIN_TOKENS = 256
+KEEP_HISTORY_TURNS = 2
+FIT_TOOL_SHORTLIST = 4
+NO_TOOLS_WINDOW = 4096
+OLLAMA_DEFAULT_NUM_CTX = 4096  # Ollama's own default below 24 GiB of video memory (docs.ollama.com/context-length)
+CLOUD_DEFAULT_WINDOW = 32768
+_CORE_MAX_WINDOW = 262144
+_PERSONA_PROTECT_CHARS = 1200
+HISTORY_GIST_PREFIX = "Earlier in this same conversation"
+MEMORY_BLOCK_PREFIX = "Relevant memory:"
+_RULES_MARK = "Your standing rules:"
+_OWNER_RULE_HEADS = ("Instructions from Settings", "Standing personality notes")
+_CONTEXT_OVERFLOW = re.compile(
+    r"context length|context size|context window|context overflow|prompt is longer than the context"
+    r"|exceeds the available context|larger than the max context|too many tokens",
+    re.IGNORECASE,
+)
+_LLAMA_OVERFLOW = re.compile(
+    r"\((\d+) tokens\) (?:exceeds the available context size|is larger than the max context size) \((\d+) tokens\)",
+    re.IGNORECASE,
+)
+
+
+def estimate_tokens(text: object) -> float:
+    """A planning estimate: about 3.5 characters a token for Latin text, 1.6 for Devanagari."""
+    value = str(text or "")
+    devanagari = len(_DEVANAGARI.findall(value))
+    return devanagari / CHARS_PER_TOKEN_DEVANAGARI + (len(value) - devanagari) / CHARS_PER_TOKEN_LATIN
+
+
+def _content_text(content: object) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return " ".join(str(p.get("text") or "") if isinstance(p, dict) else str(p) for p in content)
+    return "" if content is None else str(content)
+
+
+def messages_tokens(messages: list[dict]) -> float:
+    return sum(
+        estimate_tokens(_content_text(m.get("content"))) + MESSAGE_OVERHEAD_TOKENS
+        for m in messages
+        if isinstance(m, dict)
+    )
+
+
+def tools_tokens(tools: list[dict] | None) -> float:
+    return estimate_tokens(json.dumps(tools, ensure_ascii=False)) if tools else 0.0
+
+
+def is_context_overflow(text: object) -> bool:
+    """True when an engine refused a request for being longer than its window (Ollama, llama.cpp, a cloud API)."""
+    return bool(_CONTEXT_OVERFLOW.search(str(text or "")))
+
+
+def overflow_counts(text: object) -> tuple[int, int] | None:
+    """(tokens asked, tokens available) from llama.cpp's overflow error, or None."""
+    found = _LLAMA_OVERFLOW.search(str(text or ""))
+    return (int(found.group(1)), int(found.group(2))) if found else None
+
+
+def model_window(model: Model) -> int:
+    """The context window a request to ``model`` really runs in, in tokens.
+
+    Ollama: the num_ctx FRIDAY sends (``ollama_num_ctx``), never above the model's known context; FRIDAY Core: the
+    plan's window it was started with (runtime/chat-ctx.json, electron/llama-runtime.cjs readChatPlan); any other
+    engine or cloud model: its declared context.
+    """
+    native = int(model.context_k or 0) * 1024
+    if wire_for(model.provider) == "ollama":
+        sent = ollama_num_ctx(total_ram_gb(), model.wire_model) or OLLAMA_DEFAULT_NUM_CTX
+        return min(sent, native) if native > 0 else sent
+    if model.id == CORE_MODEL_ID:
+        planned = _whole((_planned_chat() or {}).get("numCtx"))
+        return planned if planned and _MIN_NUM_CTX <= planned <= _CORE_MAX_WINDOW else _DEFAULT_NUM_CTX
+    return native if native > 0 else CLOUD_DEFAULT_WINDOW
+
+
+def _tool_fn(tool: dict) -> dict:
+    """The function part of a tool definition (OpenAI's envelope), or the definition itself."""
+    inner = tool.get("function")
+    return inner if isinstance(inner, dict) else tool
+
+
+def _tool_name(tool: dict) -> str:
+    return str(_tool_fn(tool).get("name") or "")
+
+
+def _protected_chars(text: str) -> int:
+    """How much of a system text is identity and the owner's rules (never trimmed): through the standing rules and
+    the Settings instructions, or the head of a text that has no rule list."""
+    at = text.find(_RULES_MARK)
+    if at < 0:
+        return min(len(text), _PERSONA_PROTECT_CHARS)
+    end = text.find("\n\n", at)
+    end = len(text) if end < 0 else end
+    for head in _OWNER_RULE_HEADS:
+        found = text.find(head, at)
+        if found >= 0:
+            stop = text.find("\n\n", found)
+            end = max(end, len(text) if stop < 0 else stop)
+    return end
+
+
+def _tool_shortlist(tools: list[dict], prompt: str, limit: int) -> list[dict]:
+    """The ``limit`` tools whose name or description share the most words with the prompt, in their own order."""
+    words = {w for w in re.findall(r"[a-z0-9]+", prompt.lower()) if len(w) > 2}
+
+    def score(tool: dict) -> int:
+        fn = _tool_fn(tool)
+        name = set(re.findall(r"[a-z0-9]+", str(fn.get("name") or "").lower()))
+        about = str(fn.get("description") or "").lower()
+        return sum(3 if w in name else 1 for w in words if w in name or w in about)
+
+    ranked = sorted(range(len(tools)), key=lambda i: (-score(tools[i]), i))[: max(0, limit)]
+    return [tools[i] for i in sorted(ranked)]
+
+
+def fit_messages(
+    messages: list[dict],
+    tools: list[dict] | None,
+    window: int,
+    *,
+    reply_cap: int | None = None,
+    ratio: float = 1.0,
+    spoken: bool = False,
+    compact: bool = False,
+    persona: Callable[[], str] | None = None,
+) -> tuple[list[dict], list[dict], dict]:
+    """Fit one request into ``window`` tokens: (messages, tools, info). The caller's list is never changed.
+
+    A reply reserve (the reply cap, or 1024 for chat, at most a third of the window) and a 256-token margin are kept.
+    Trimmed in this order until it fits: older history turns (the last two stay), the history gist, memory lines,
+    tools (a shortlist of four, then none), the tail of the desktop's system text (the turn's evidence and notes; the
+    identity and the owner's rules stay), then FRIDAY's persona to its short identity core. The owner's own message
+    is never trimmed. ``compact`` is the retry after an engine refused the request: half the window, no tools and only
+    the last turn. A spoken turn carries a shortlist of tools; a window of 4096 or less carries none.
+    """
+    msgs = [dict(m) for m in messages if isinstance(m, dict)]
+    kept_tools = list(tools or [])
+    size = max(_MIN_NUM_CTX // 2, int(window) // 2 if compact else int(window))
+    reserve = min(reply_cap or CHAT_REPLY_RESERVE, size // 3)
+    budget = size - reserve - FIT_MARGIN_TOKENS
+    scale = max(0.5, min(3.0, float(ratio or 1.0)))
+    owner = _content_text(msgs[-1].get("content")) if msgs else ""
+    before = len(msgs), len(kept_tools)
+
+    def need() -> float:
+        return scale * (messages_tokens(msgs) + tools_tokens(kept_tools))
+
+    def kind(index: int) -> str:
+        if index == len(msgs) - 1:
+            return "owner"
+        m = msgs[index]
+        text = _content_text(m.get("content"))
+        if m.get("role") == "system":
+            return "gist" if text.startswith(HISTORY_GIST_PREFIX) else "system"
+        if m.get("role") == "user" and text.startswith(MEMORY_BLOCK_PREFIX):
+            return "memory"
+        return "turn"
+
+    def turns() -> list[int]:
+        return [i for i in range(len(msgs)) if kind(i) == "turn"]
+
+    if kept_tools and (compact or window <= NO_TOOLS_WINDOW):
+        kept_tools = []
+    elif kept_tools and spoken:
+        kept_tools = _tool_shortlist(kept_tools, owner, FIT_TOOL_SHORTLIST)
+    if compact:
+        msgs = [m for i, m in enumerate(msgs) if kind(i) not in ("turn", "gist")]
+    trimmed_text = False
+    # 1. older history turns, oldest first, the last two stay; a leading assistant turn goes with its question
+    while need() > budget and len(turns()) > KEEP_HISTORY_TURNS:
+        msgs.pop(turns()[0])
+        left = turns()
+        if len(left) > KEEP_HISTORY_TURNS and msgs[left[0]].get("role") == "assistant":
+            msgs.pop(left[0])
+    # 2. the gist of older turns
+    if need() > budget:
+        msgs = [m for i, m in enumerate(msgs) if kind(i) != "gist"]
+    # 3. memory lines, the least relevant (last) first; the block goes when only its header is left
+    for i in [i for i in range(len(msgs)) if kind(i) == "memory"]:
+        lines = _content_text(msgs[i].get("content")).split("\n")
+        while need() > budget and len(lines) > 2:
+            lines.pop()
+            msgs[i] = {**msgs[i], "content": "\n".join(lines)}
+            trimmed_text = True
+        if len(lines) <= 2 and need() > budget:
+            msgs[i] = {**msgs[i], "content": ""}
+    msgs = [m for m in msgs if not (m.get("role") == "user" and m.get("content") == "")] or msgs
+    # 4. tools: a shortlist, then none
+    if need() > budget and len(kept_tools) > FIT_TOOL_SHORTLIST:
+        kept_tools = _tool_shortlist(kept_tools, owner, FIT_TOOL_SHORTLIST)
+    if need() > budget:
+        kept_tools = []
+    # 5. the tail of the desktop's system text (this turn's evidence and notes), line by line, newest system first
+    persona_text = ""
+    if need() > budget and persona is not None:
+        try:
+            persona_text = persona().strip()
+        except Exception:  # noqa: BLE001 — the persona file is optional
+            persona_text = ""
+    for i in reversed([i for i in range(len(msgs)) if kind(i) == "system"]):
+        text = _content_text(msgs[i].get("content"))
+        if not text or (persona_text and text.strip() == persona_text):
+            continue
+        keep = _protected_chars(text)
+        head, tail = text[:keep], text[keep:].split("\n")
+        while need() > budget and tail and any(tail):
+            tail.pop()
+            msgs[i] = {**msgs[i], "content": head + "\n".join(tail)}
+            trimmed_text = True
+    # 6. FRIDAY's persona to its short identity core
+    if need() > budget and persona_text:
+        for i in [i for i in range(len(msgs)) if kind(i) == "system"]:
+            if _content_text(msgs[i].get("content")).strip() == persona_text:
+                msgs[i] = {**msgs[i], "content": voice_identity_core(persona_text)}
+                trimmed_text = True
+    total = need()
+    info = {
+        "window": int(window),
+        "budget": int(budget),
+        "need": int(total),
+        "fits": total <= budget,
+        "trimmed": trimmed_text or (len(msgs), len(kept_tools)) != before,
+        "estimate": int(messages_tokens(msgs) + tools_tokens(kept_tools)),
+    }
+    return msgs, kept_tools, info
+
+
 def is_network_error(text: str) -> bool:
     """True when a failure is transport-level, not the model refusing to answer."""
     low = str(text or "").lower()
@@ -1369,6 +1618,9 @@ class ModelRouter:
         # Local engines/models that just failed to connect or load: tried last, not first,
         # until the mark expires (key -> monotonic expiry). A mark never removes a candidate.
         self._dead: dict[str, float] = {}
+        # Engine token counts per model over FRIDAY's estimate (``fit_messages`` ratio), and the estimate last sent.
+        self._token_ratio: dict[str, float] = {}
+        self._last_fit_estimate: dict[str, int] = {}
         self._dead_clock = time.monotonic
         # Set by the app so a kernel-side grant spend is reported back to the
         # desktop, which owns the persisted record.
@@ -1610,11 +1862,17 @@ class ModelRouter:
         Runs after the escalation pick, so after the privacy and billing choices: the replacement must sit on the
         same side of the firewalls (local stays local, a cloud pick stays in its billing class) and be ready and
         spendable. When no such model has room the pick stands, since a short window is not a reason to answer nothing.
+        The window is the one a request really runs in (``model_window``): an Ollama model's num_ctx, not its native
+        context.
         """
         if pick is None or need_tokens <= 0:
             return pick
-        window = int(pick.context_k or 0) * 1024
+        window = model_window(pick) if int(pick.context_k or 0) > 0 else 0
         if window <= 0 or window >= need_tokens:
+            return pick
+        # A spoken turn is latency first: the fast model keeps it while its window holds a fitted turn (the prompt
+        # budget trims older history, memory lines and tools), rather than moving to a slower, larger model.
+        if surface == "voice" and window >= NO_TOOLS_WINDOW:
             return pick
         pool = [
             m
@@ -1623,10 +1881,21 @@ class ModelRouter:
             and self._routable(m)
             and is_local_model(m) == is_local_model(pick)
             and billing.billing_class(m) == billing.billing_class(pick)
-            and int(m.context_k or 0) * 1024 >= need_tokens
+            and int(m.context_k or 0) > 0
+            and model_window(m) >= need_tokens
         ]
         if not pool:
             return pick
+        pool.sort(key=lambda m: self.rank_key(m, "brain", surface), reverse=True)
+        return pool[0]
+
+    def _best_on_side(self, *, local: bool, surface: str | None = None) -> Model | None:
+        """The best-ranked routable model (ready, can chat, spendable under the billing policy) on one side of the
+        local/cloud line, for a route mode or private turn that ruled the auto pick out. Never a paid or
+        unknown-cost model the billing firewall would refuse."""
+        pool = [m for m in self._models.values() if self._routable(m) and is_local_model(m) == local]
+        if not pool:
+            return None
         pool.sort(key=lambda m: self.rank_key(m, "brain", surface), reverse=True)
         return pool[0]
 
@@ -1909,9 +2178,19 @@ class ModelRouter:
 
     @staticmethod
     def _turn_meta(
-        escalation: dict | None, prompt: str, history: list | None, context: list[dict] | None, privacy_mode: str
+        escalation: dict | None,
+        prompt: str,
+        history: list | None,
+        context: list[dict] | None,
+        privacy_mode: str,
+        system: str | None = None,
+        tool_tokens: float = 0.0,
     ) -> dict:
-        """Escalation meta for this turn. SENSITIVE and a private mode can only be added, never cleared."""
+        """Escalation meta for this turn. SENSITIVE and a private mode can only be added, never cleared.
+
+        ``context_tokens`` counts what the request really carries: the prompt, history, memory, the system text and
+        the tool definitions (``tool_tokens``). The system text is FRIDAY's own and is not read for SENSITIVE.
+        """
         meta = dict(escalation) if isinstance(escalation, dict) else {}
         texts = [str(prompt or "")]
         for item in history or []:
@@ -1919,7 +2198,8 @@ class ModelRouter:
                 texts.append(str(item.get("text") or item.get("content") or ""))
         texts.extend(f"{c.get('title', '')} {c.get('snippet', '')}" for c in context or [] if isinstance(c, dict))
         joined = "\n".join(texts)
-        meta["context_tokens"] = max(_meta_number(meta, "context_tokens"), len(joined) / 4)
+        carried = estimate_tokens(joined) + estimate_tokens(system or "") + max(0.0, float(tool_tokens or 0.0))
+        meta["context_tokens"] = max(_meta_number(meta, "context_tokens"), carried)
         meta["sensitive"] = bool(meta.get("sensitive")) or privacy.classify(joined).get("level") == privacy.SENSITIVE
         if privacy_mode == "private":
             meta["privacy_mode"] = "private"
@@ -1960,8 +2240,13 @@ class ModelRouter:
         max_tokens: int | None = None,
         owner_text: str | list | None = None,
         lane: str | None = None,
+        compact: bool = False,
     ) -> AsyncIterator[dict]:
-        """Fan out to the chosen models, or auto-select with ordered fallback."""
+        """Fan out to the chosen models, or auto-select with ordered fallback.
+
+        ``compact`` is the desktop's one retry after a model refused the turn as longer than its window: every
+        candidate gets the compacted fit (half the window, no tools, only the last turn).
+        """
         # Passed down only when asked for, so a caller that never sets it sees the old call shape.
         effort_kw: dict = {"reasoning_effort": reasoning_effort} if reasoning_effort else {}
         cap = clean_max_tokens(max_tokens)
@@ -1993,7 +2278,9 @@ class ModelRouter:
         if auto:
             # Escalation first (Core, or up to a heavy local or cloud model); best_available is the fallthrough.
             # Both then go through _stream_one, which runs the privacy and billing guards on whatever is picked.
-            turn_meta = self._turn_meta(escalation, prompt, history, context, privacy_mode)
+            turn_meta = self._turn_meta(
+                escalation, prompt, history, context, privacy_mode, system=system, tool_tokens=self._tools_tokens()
+            )
             best = (
                 self.pick_voice_fast(turn_meta, surface=surface, lane=lane)
                 or self.pick_escalated(turn_meta, surface=surface)
@@ -2001,32 +2288,11 @@ class ModelRouter:
             )
             if best:
                 if norm_mode == "local-only" and not is_local_model(best):
-                    best = next(
-                        (
-                            m
-                            for m in self._models.values()
-                            if m.status == "ready" and is_local_model(m) and self.can_chat(m)
-                        ),
-                        None,
-                    )
+                    best = self._best_on_side(local=True, surface=surface)
                 elif norm_mode == "cloud-only" and is_local_model(best):
-                    best = next(
-                        (
-                            m
-                            for m in self._models.values()
-                            if m.status == "ready" and not is_local_model(m) and self.can_chat(m)
-                        ),
-                        None,
-                    )
+                    best = self._best_on_side(local=False, surface=surface)
                 elif privacy_mode == "private" and norm_mode != "cloud-only" and not is_local_model(best):
-                    best = next(
-                        (
-                            m
-                            for m in self._models.values()
-                            if m.status == "ready" and is_local_model(m) and self.can_chat(m)
-                        ),
-                        None,
-                    )
+                    best = self._best_on_side(local=True, surface=surface)
             best = self.context_guard(best, _meta_number(turn_meta, "context_tokens") * 1.25, surface)
             targets = [best] if best else []
         if privacy_mode == "private":
@@ -2105,6 +2371,7 @@ class ModelRouter:
                 "privacy_yes": privacy_yes,
                 "surface": surface,
                 **({"no_tools": True} if tools_ran else {}),
+                **({"compact": True} if compact else {}),
             }
 
         # Auto mode: try the best model, then the next candidate if it fails
@@ -2160,6 +2427,7 @@ class ModelRouter:
                     explicit_paid and model in targets,
                     privacy_confirmed=privacy_confirmed,
                     privacy_yes=privacy_yes,
+                    **({"compact": True} if compact else {}),
                     **effort_kw,
                     **hint_kw(model),
                 ):
@@ -2246,6 +2514,7 @@ class ModelRouter:
         privacy_yes: dict | None = None,
         no_tools: bool = False,
         surface: str | None = None,
+        compact: bool = False,
     ) -> AsyncIterator[str]:
         # FINAL PRIVACY FIREWALL (mirrors electron/privacy-firewall.cjs).
         # Privacy outranks cost: SENSITIVE content never leaves without a
@@ -2339,10 +2608,40 @@ class ModelRouter:
             raise RuntimeError(
                 f"{model.id}: the app's resource governor held this model's load back; trying the next model"
             )
+        # The prompt budget: the tail fitted to the window this request really runs in (an Ollama model's num_ctx),
+        # trimmed by priority, never the owner's own message. A request the engine still refuses as too long is
+        # retried once on this same model, compacted (half the window, no tools, only the last turn); a context
+        # error is the request's size, never the model's health, so the model is not marked dead for it.
+        window = model_window(model)
+        all_tools = [] if no_tools else self._model_tools(model)
         try:
-            async for chunk in handler(model, model_view(messages), reasoning_effort, **extra):
-                streamed = True
-                yield chunk
+            try:
+                async for chunk in self._fitted_attempt(
+                    handler, model, messages, all_tools, window, reasoning_effort, extra, max_tokens, surface, compact
+                ):
+                    streamed = True
+                    yield chunk
+            except Exception as exc:
+                if streamed or compact or not is_context_overflow(exc):
+                    raise
+                counts = overflow_counts(exc)
+                sent = self._last_fit_estimate.get(model.id, 0)
+                if counts and sent > 0:
+                    self._learn_token_ratio(model, counts[0], sent)
+                    window = min(window, counts[1])
+                _turn_debug("router.context_retry", extra=f"{model.id} window={window}")
+                try:
+                    async for chunk in self._fitted_attempt(
+                        handler, model, messages, all_tools, window, reasoning_effort, extra, max_tokens, surface, True
+                    ):
+                        streamed = True
+                        yield chunk
+                except Exception as again:
+                    if streamed or not is_context_overflow(again):
+                        raise
+                    raise RuntimeError(
+                        f"context window exceeded ({window} tokens) even after trimming: {again}"
+                    ) from again
         except Exception as exc:
             # A one-shot grant is given back only when the FIRST provider request of the call was refused before the
             # provider did any work and no byte reached the owner; after any completed round, a retry, the first
@@ -2353,6 +2652,51 @@ class ModelRouter:
             raise
         finally:
             lease_release()
+
+    async def _fitted_attempt(
+        self,
+        handler: Callable,
+        model: Model,
+        messages: list[dict],
+        all_tools: list[dict],
+        window: int,
+        reasoning_effort: str | None,
+        extra: dict,
+        max_tokens: int | None,
+        surface: str | None,
+        compact: bool,
+    ) -> AsyncIterator[str]:
+        """One request through ``handler`` with the turn fitted to ``window`` (``fit_messages``)."""
+        fitted, kept, info = fit_messages(
+            model_view(messages),
+            all_tools,
+            window,
+            reply_cap=max_tokens,
+            ratio=self._token_ratio.get(model.id, 1.0),
+            spoken=surface == "voice",
+            compact=compact,
+            persona=friday_persona,
+        )
+        self._last_fit_estimate[model.id] = info["estimate"]
+        if info["trimmed"]:
+            _turn_debug("router.fit", extra=f"{model.id} window={info['window']} need={info['need']}")
+        call = dict(extra)
+        if all_tools and len(kept) < len(all_tools):
+            if not kept:
+                call["no_tools"] = True
+            elif _takes_keyword(handler, "tool_names"):
+                call["tool_names"] = frozenset(_tool_name(t) for t in kept)
+        async for chunk in handler(model, fitted, reasoning_effort, **call):
+            yield chunk
+
+    def _learn_token_ratio(self, model: Model, observed: object, estimated: float) -> None:
+        """Correct the token estimate for this model from what the engine counted. Only an engine count above the
+        estimate raises it at once; a lower one lowers it slowly, never under 1 (a cached prompt counts fewer)."""
+        if not isinstance(observed, (int, float)) or isinstance(observed, bool) or observed <= 0 or estimated <= 0:
+            return
+        seen = min(3.0, float(observed) / float(estimated))
+        old = self._token_ratio.get(model.id, 1.0)
+        self._token_ratio[model.id] = seen if seen > old else max(1.0, 0.9 * old + 0.1 * seen)
 
     async def _restore_grant(self, before: dict, after: dict) -> None:
         """Give back the one-shot grant spent for a request that never reached the provider.
@@ -2373,6 +2717,7 @@ class ModelRouter:
         max_tokens: int | None = None,
         no_tools: bool = False,
         wire_progress: dict | None = None,
+        tool_names: frozenset[str] | None = None,
     ) -> AsyncIterator[str]:
         """Anthropic Messages API — its own wire format, streamed."""
         import json as _json
@@ -2393,7 +2738,7 @@ class ModelRouter:
                 "description": t["function"]["description"],
                 "input_schema": t["function"]["parameters"],
             }
-            for t in ([] if no_tools else self._model_tools(model))
+            for t in ([] if no_tools else self._model_tools(model, tool_names))
         ]
         convo = list(turns)
         tool_budget_t0: float | None = None
@@ -2505,15 +2850,29 @@ class ModelRouter:
             if answered:
                 yield "\n"
 
-    def _model_tools(self, model: Model) -> list[dict]:
-        """The read-only tools this model may call, or [] when unavailable."""
+    def _model_tools(self, model: Model, names: frozenset[str] | None = None) -> list[dict]:
+        """The read-only tools this model may call, or [] when unavailable. ``names`` keeps only those (the prompt
+        budget's shortlist for a small window)."""
         registry = self.tools
         if registry is None or NO_TOOLS.get() or model.options.get("tools") is False:
             return []
         try:
-            return registry.model_schemas()
+            schemas = registry.model_schemas()
         except Exception:  # noqa: BLE001 — a tool problem never breaks chat
             return []
+        if names is None:
+            return schemas
+        return [t for t in schemas if isinstance(t, dict) and _tool_name(t) in names]
+
+    def _tools_tokens(self) -> float:
+        """The size of the tool definitions a turn would carry, in estimated tokens (0 without tools)."""
+        registry = self.tools
+        if registry is None or NO_TOOLS.get():
+            return 0.0
+        try:
+            return tools_tokens(registry.model_schemas())
+        except Exception:  # noqa: BLE001 — a tool problem never breaks chat
+            return 0.0
 
     async def _run_model_tool(self, name: str, raw_args: str) -> str:
         """Execute one model-requested tool and return its JSON result."""
@@ -2579,6 +2938,7 @@ class ModelRouter:
         max_tokens: int | None = None,
         no_tools: bool = False,
         wire_progress: dict | None = None,
+        tool_names: frozenset[str] | None = None,
     ) -> AsyncIterator[str]:
         import json as _json
 
@@ -2591,7 +2951,7 @@ class ModelRouter:
         base = model.endpoint.rstrip("/") or (PROVIDER_SURFACES.get(str(model.provider).lower(), {}).get("base") or "")
         url = openai_chat_url(base, model.options.get("chat_path"))
 
-        tools = [] if no_tools else self._model_tools(model)
+        tools = [] if no_tools else self._model_tools(model, tool_names)
         # Each model gets its own copy: `messages` is shared by every model in
         # a multi-model turn, so tool results must never leak between them.
         convo = list(messages)
@@ -2742,6 +3102,7 @@ class ModelRouter:
         max_tokens: int | None = None,
         no_tools: bool = False,
         wire_progress: dict | None = None,
+        tool_names: frozenset[str] | None = None,
     ) -> AsyncIterator[str]:
         """Ollama /api/chat, including the same read-only tool loop as the other wires.
 
@@ -2751,11 +3112,12 @@ class ModelRouter:
         import json as _json
 
         url = model.endpoint.rstrip("/") + "/api/chat"
-        tools = [] if no_tools else self._model_tools(model)
+        tools = [] if no_tools else self._model_tools(model, tool_names)
         # Each model gets its own copy: `messages` is shared by every model in
         # a multi-model turn, so tool results must never leak between them.
         convo = list(messages)
         tool_budget_t0: float | None = None
+        first_estimate = messages_tokens(convo) + tools_tokens(tools)
         for _round in range(MODEL_TOOL_ROUNDS + 1):
             final_round = _round == MODEL_TOOL_ROUNDS
             if final_round:
@@ -2821,6 +3183,9 @@ class ModelRouter:
                             if isinstance(call, dict):
                                 raw_calls.append(call)
             if usage_seen:
+                if _round == 0:
+                    # What Ollama counted for the first request corrects FRIDAY's token estimate for this model.
+                    self._learn_token_ratio(model, usage_seen[0], first_estimate)
                 yield usage_notice(*usage_seen)
             calls = ollama_calls_from_message({"tool_calls": raw_calls})
             if not calls or final_round:

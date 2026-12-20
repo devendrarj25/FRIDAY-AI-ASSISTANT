@@ -34,7 +34,7 @@ Sidebar labels come from `src/lib/friday/navigation.ts`. Settings is the shell f
 ### The window at a glance
 
 - **Title strip:** the **Manual / Auto** switch, a live frames-per-second chip, a live **GPU** chip, the network state, the time and the date.
-  - **FPS chip:** how smoothly FRIDAY is drawing on this display, not the display's own rate. Its tone is judged against your screen (60, 144 or 240 Hz): the accent tone is smooth, the warning tone means some frames were dropped, red means many were. It shows `--` while it is still measuring. Hover it for the frames against the display's rate, the share dropped, and the rate the decoration is drawn at. It keeps its last reading while the window is hidden or not in use.
+  - **FPS chip:** how smoothly FRIDAY is drawing on this display, not the display's own rate. Its tone is judged against the refresh rate Windows reports for your screen (60, 144 or 240 Hz), so 40 FPS on a 240 Hz screen reads red, not green; before that rate is known it uses the fastest frames it has seen. The accent tone is smooth, the warning tone means some frames were dropped, red means many were. It shows `--` while it is still measuring. Hover it for the frames against the display's rate, the share dropped, and the rate the decoration is drawn at. It keeps its last reading while the window is hidden or not in use.
   - **GPU chip:** the load of the graphics card FRIDAY computes on. Hover it for the card's name, load, video memory used, temperature, and whether FRIDAY is computing on it now. It takes the accent tone while a model or speech of FRIDAY's runs on the card, and the warning tone when the card is very hot or almost full. A PC with no graphics reading shows no chip. On a narrow window the chip hides.
 - **Sidebar:** four groups (Core, Capabilities, Connectivity, Operations). Below 1200 pixels wide it shows as icons; your saved choice returns on a wider window, and **Sidebar default** in Settings, Appearance sets it. The phone companion builds its menu from the same list, so a page added to the registry appears on the phone too.
 - **Footer:** the Settings button.
@@ -132,6 +132,15 @@ Pick them on the captions strip (**Compact**, **Expanded**, **Transcript**), or 
 Ctrl+Space (in this window) and Ctrl+Alt+Space (anywhere) hold to talk at every size. Voice settings, How Auto mode listens, chooses **Always listening** (wake word and follow-ups decide a turn) or **Push to talk** (only speech while the key or button is held).
 
 The captions strip has **diagnostics** and **pipeline** buttons; each opens a pane beside the captions (below them on a narrow window), and the same button or Esc closes it.
+
+**The HUD graphic.** The FRIDAY logo fills most of the glow in the centre, in chat and in voice. The live current, the glow on the working card and the status dots keep moving while she works and while you scroll, click or type; only the soft ambient light behind the glass pauses for a moment. When the window is short, the cards show one line each so they never overlap; point at a card for its full text. On a busy or weaker PC she slows the decoration first (halo, sweep, flicker, ambient light); the status keeps moving. Not yet checked on a 240 Hz Windows screen.
+
+### Waking her and talking on
+
+- **Her name.** Say "Friday" at the start of a line, alone or after a call word: hey, hi, hello, okay, suno, oye, arey, सुनो or ऐ. "Friday ko meeting hai" (Friday the day) does not wake her. In Auto mode she can wake as soon as the start of your line shows her name, before your line is finished.
+- **Name only.** Say just "Hey Friday" and she answers in a word; your next line is the command, unless it is plainly said to someone else in the room ("mummy khana de do"). "Mom ko call karo" still goes to her.
+- **Follow-up window.** Right after her reply you can talk on without her name: a short line, a thank you or "how are you", or a line said to "you" is taken as hers. A line about someone else, a story in the past tense, a line said to another person, Friday as a weekday and her own voice are not.
+- Waking her never approves anything: actions still follow the autonomy dial.
 
 ### Voice settings you can change yourself (Settings → Voice)
 

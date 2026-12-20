@@ -103,17 +103,28 @@ describe("interaction pause", () => {
     const read = (p: string) => readFileSync(resolve(process.cwd(), p), "utf8");
     expect(read("src/components/friday/AppShell.tsx")).toContain("installInteractionPause()");
     const css = read("src/styles.css");
-    // Only the looping elements hold still while typing: no selector reaches every element on the page.
+    // Only the ambient light under the glass holds still while typing or scrolling: no selector reaches every element.
     expect(css).not.toMatch(/html\.friday-busy\s*(\*|,|\{)/);
-    for (const looping of [
-      "body::before",
+    expect(css).toMatch(
+      /html\.friday-busy body::before \{\s*animation-play-state: paused !important;\s*\}/,
+    );
+    // The HUD never freezes on a wheel step, a click or a keystroke: no busy rule names any of its loops.
+    const busy = css.match(/html\.friday-busy[^{]*\{/g) ?? [];
+    expect(busy).toEqual(["html.friday-busy body::before {"]);
+    for (const hud of [
+      ".orb-breathe",
+      ".orb-spin-slow",
+      ".orb-spin-rev",
       ".orb-halo",
+      ".orb-sweep",
+      ".pulse-dot",
       ".circuit-flow",
       ".circuit-live",
+      ".circuit-flicker",
       ".node-glow",
+      ".typing-dot",
       ".animate-spin",
-      ".animate-pulse",
     ])
-      expect(css).toContain(`html.friday-busy ${looping}`);
+      expect(css).not.toContain(`html.friday-busy ${hud}`);
   });
 });

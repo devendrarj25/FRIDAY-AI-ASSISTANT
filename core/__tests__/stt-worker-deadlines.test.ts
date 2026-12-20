@@ -323,6 +323,49 @@ describe("the speech profile's idle time reaches the worker", () => {
     expect(r.sent("status").length).toBe(before);
   });
 
+  it("a live voice session holds the ear: the worker's idle unload is off until the session ends", async () => {
+    const r = installFakeWorker(stt);
+    r.control.respond = healthy;
+    await stt.setSpeechProfile({ profile: "quality", idleUnloadMs: 900_000 });
+    await stt.transcribe({ audioBytes: WAV, localOnly: true });
+    expect(await stt.setVoiceHold(true)).toEqual({ idleUnloadSec: 0 });
+    await settle();
+    expect(r.sent("status").at(-1)).toMatchObject({ op: "status", idleUnloadSec: 0 });
+    // The same hold again sends nothing.
+    const before = r.sent("status").length;
+    await stt.setVoiceHold(true);
+    expect(r.sent("status").length).toBe(before);
+    expect(await stt.setVoiceHold(false)).toEqual({ idleUnloadSec: 900 });
+    await settle();
+    expect(r.sent("status").at(-1)).toMatchObject({ op: "status", idleUnloadSec: 900 });
+    expect(read("electron/main.cjs")).toMatch(
+      /stt\.setVoiceHold\?\.\(residency\.voiceEnginesWanted\(\)\)/,
+    );
+  });
+
+  it("with no speech profile, the end of a hold gives the worker its own idle time back instead of keeping 0", async () => {
+    const r = installFakeWorker(stt);
+    r.control.respond = healthy;
+    vi.spyOn(req("../../electron/voice-weights.cjs"), "budgetFor").mockReturnValue({});
+    await stt.transcribe({ audioBytes: WAV, localOnly: true });
+    // No profile and no hold yet: nothing is sent, the worker keeps its own default.
+    expect(await stt.setVoiceHold(false)).toEqual({});
+    expect(await stt.setVoiceHold(true)).toEqual({ idleUnloadSec: 0 });
+    await settle();
+    expect(await stt.setVoiceHold(false)).toEqual({ idleUnloadSec: 600 });
+    await settle();
+    expect(r.sent("status").at(-1)).toMatchObject({ op: "status", idleUnloadSec: 600 });
+  });
+
+  it("after the model loads, the worker is asked to open the Hindi ear for the listening language", async () => {
+    const r = installFakeWorker(stt);
+    r.control.respond = healthy;
+    await stt.transcribe({ audioBytes: WAV, localOnly: true, speechPref: "auto" });
+    await settle();
+    expect(r.sent("load").length).toBeGreaterThan(0);
+    expect(r.sent("warm-ears").length).toBeGreaterThan(0);
+  });
+
   it("a profile set before any worker is used the next start", async () => {
     const r = installFakeWorker(stt);
     r.control.respond = healthy;

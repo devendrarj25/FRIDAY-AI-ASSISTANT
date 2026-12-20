@@ -315,9 +315,12 @@ function applyEarListen(n: TurnEngineState, turn: StreamTurn, out: TurnCommand[]
     clipped: turn.clipped === true || n.facts.clipped,
     ...(lockedLang ? { streamLang: lockedLang } : {}),
   };
-  if (turn.event === "start" || turn.event === "partial" || turn.event === "resumed") {
-    n.lastVoiceFrame = n.frame;
-  }
+  // A decoded partial is words from a clip already captured, not voice now: the end-of-turn wait keeps running.
+  const freshVoice =
+    turn.event === "start" ||
+    turn.event === "resumed" ||
+    (turn.event === "partial" && turn.decoded !== true);
+  if (freshVoice) n.lastVoiceFrame = n.frame;
   if (turn.event === "resumed") cancelDraft(n, out);
   if (turn.event === "eager" && n.text.trim() !== "" && !n.draft.inFlight) {
     const audioMs = Math.max(0, n.frame - n.listenStartFrame) * FRAME_MS;

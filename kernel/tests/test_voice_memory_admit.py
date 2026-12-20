@@ -302,6 +302,21 @@ def test_the_punctuation_model_is_skipped_when_it_is_refused(machine, monkeypatc
     monkeypatch.setattr(hindi_punct, "_runtime", None)
     monkeypatch.setattr(hindi_punct, "apply", lambda text: pytest.fail("the punctuation model must not open"))
     monkeypatch.setattr(hindi_ear, "admit_hook", lambda kind, mb: kind != "punct")
+    line = hindi_ear.transcribe([0.01] * 16000)
+    assert line == "आज मौसम अच्छा है"
+    assert hindi_ear.punctuate(line) == "आज मौसम अच्छा है"
+
+
+def test_the_ear_returns_its_raw_line_and_never_punctuates_inside_transcribe(machine, monkeypatch, tmp_path):
+    # A line the confidence or English gate throws away must not pay for the punctuation model (350 MB admission and a
+    # run): the ear hands back the raw line and the speech worker punctuates only a line it keeps.
+    _stage(tmp_path)
+    _fake_onnx_asr(monkeypatch)
+    import hindi_punct
+
+    monkeypatch.setattr(hindi_punct, "ready", lambda: True)
+    monkeypatch.setattr(hindi_punct, "apply", lambda text: pytest.fail("transcribe must not punctuate"))
+    monkeypatch.setattr(hindi_ear, "admit_hook", lambda kind, mb: True)
     assert hindi_ear.transcribe([0.01] * 16000) == "आज मौसम अच्छा है"
 
 
@@ -479,3 +494,25 @@ def test_a_lock_left_held_by_another_thread_does_not_reach_the_admission_of_this
     machine["empty"] = 2200.0  # 800 MB free: dropping both makes room for the stream engine
     assert stt.admit("stream", 900) is True
     assert stt.cache_status()["admit"].get("lockBusy") is None
+
+
+def test_warm_ears_opens_the_hindi_ear_once_ahead_of_the_first_auto_turn(machine, monkeypatch, tmp_path):
+    # The owner's PC paid a 2531 ms Hindi-ear load inside his first auto turn: the worker now opens it after the
+    # whisper warm-up, through the same memory admission, and only for a language that reaches the ear.
+    _stage(tmp_path)
+    loads = _fake_onnx_asr(monkeypatch)
+    monkeypatch.setattr(hindi_ear, "admit_hook", lambda kind, mb: True)
+    assert stt.handle_request({"op": "warm-ears", "speech_pref": "en-US"})["warmed"] == []
+    assert loads == [] and not hindi_ear.loaded()
+    reply = stt.handle_request({"op": "warm-ears", "speech_pref": "auto"})
+    assert reply["ok"] and reply["warmed"] == [stt.HINDI_EAR_NAME] and hindi_ear.loaded() and len(loads) == 1
+    again = stt.handle_request({"op": "warm-ears", "speech_pref": "hi-IN"})
+    assert again["warmed"] == [] and again["reason"] == "already-open" and len(loads) == 1
+
+
+def test_warm_ears_refused_by_memory_is_not_an_error(machine, monkeypatch, tmp_path):
+    _stage(tmp_path)
+    loads = _fake_onnx_asr(monkeypatch)
+    monkeypatch.setattr(hindi_ear, "admit_hook", lambda kind, mb: False)
+    reply = stt.handle_request({"op": "warm-ears", "speech_pref": "auto"})
+    assert reply["ok"] and reply["warmed"] == [] and reply["reason"] == "low-memory" and loads == []

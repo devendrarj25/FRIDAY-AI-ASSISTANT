@@ -43,8 +43,10 @@ const AUTH =
   /\b40[13]\b|unauthori[sz]ed|invalid[_ ]api[_ ]key|incorrect api key|api key (?:rejected|invalid)|forbidden|authentication failed|\b407\b|proxy authentication/i;
 const TLS =
   /unable to verify the first certificate|self[- ]signed certificate|cert_has_expired|certificate has expired|certificate is not yet valid|unable_to_get_issuer_cert|err_cert|ssl routines|ssl_error|tlsv1 alert|altnames/i;
+// Ollama: "the prompt is longer than the context length ..."; llama.cpp (FRIDAY Core): "request (N tokens) exceeds the
+// available context size (M tokens)" and "input (N tokens) is larger than the max context size".
 const CONTEXT =
-  /context[_ ]length|context window|maximum context|too many tokens|\b413\b|payload too large|request entity too large/i;
+  /context[_ ]length|context window|context size|maximum context|exceeds the available context|larger than the max context|prompt is longer than the context|too many tokens|\b413\b|payload too large|request entity too large/i;
 const DISK = /enospc|disk full|no space left/i;
 const DENIED = /eacces|eperm|permission denied|access is denied/i;
 const CLOCK = /clock jump|time jump|clock skew/i;

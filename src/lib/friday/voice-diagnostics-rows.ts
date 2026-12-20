@@ -22,6 +22,34 @@ export function stampedFigure(metric: string, monitor: LatencyMonitor = voiceLat
 const decibels = (value: number | null): string =>
   value === null || !Number.isFinite(value) ? "no measurement yet" : `${value.toFixed(1)} dB`;
 
+/**
+ * The live wake word row: which path really wakes her. The opt-in frame scorer (`voice.liveWake`) is idle in
+ * hands-free and needs a trained wake model FRIDAY does not ship, so "off" alone read as "the wake is broken"; the row
+ * now names the transcript path (partial and final lines) whenever the scorer is not the one listening.
+ */
+export function liveWakeStatus(input: {
+  liveWake: boolean;
+  handsFree: boolean;
+  /** The frame feed, when one exists: whether it found no model, and its counts. */
+  feed: { unavailable: boolean; chunks: number; lastScore: number } | null;
+  note: string;
+}): string {
+  if (!input.liveWake) return "off — waking by transcript (partial + final)";
+  if (input.handsFree) return "on, idle while hands-free listens — waking by transcript";
+  if (!input.feed) return "on, waiting for Auto mode — waking by transcript";
+  if (input.feed.unavailable)
+    return `on, no trained wake model — waking by transcript${input.note ? ` (${input.note})` : ""}`;
+  const base = input.note || "starting";
+  return `${base} · ${input.feed.chunks} chunks scored · last score ${input.feed.lastScore.toFixed(2)}`;
+}
+
+/** The hands-free state in words: "asleep" with hands-free on means her name is needed again, not that she is off. */
+function handsFreeStateLine(snapshot: WakeGuardSnapshot): string {
+  if (snapshot.state === "asleep" && snapshot.handsFree)
+    return "asleep — needs her name (conversation window closed)";
+  return snapshot.state;
+}
+
 /** Hands-free wake gates: the state, the false-wake count, what was blocked and why. Counts only, no audio. */
 export function wakeGuardRows(snapshot: WakeGuardSnapshot): DiagnosticsRow[] {
   const { counters } = snapshot;
@@ -32,7 +60,7 @@ export function wakeGuardRows(snapshot: WakeGuardSnapshot): DiagnosticsRow[] {
   return [
     {
       label: "hands-free state",
-      value: `${snapshot.state}${snapshot.locked ? ` (locked: ${snapshot.locked})` : ""} · hands-free ${onOff(snapshot.handsFree)}`,
+      value: `${handsFreeStateLine(snapshot)}${snapshot.locked ? ` (locked: ${snapshot.locked})` : ""} · hands-free ${onOff(snapshot.handsFree)}`,
     },
     {
       label: "wakes (accepted / false)",
@@ -340,6 +368,20 @@ const POWER_LINES: Record<GovernorStatus["power"]["stress"], string> = {
 };
 
 /**
+ * The main-process lag line: this window's p99 and longest, the longest of the last minute when it was longer, and
+ * the work that cost the main thread most this start (the stall journal), so a stall names its cause.
+ */
+export function lagLine(lag: GovernorStatus["lag"]): string {
+  let line = `p99 ${lag.p99Ms} ms, longest ${lag.maxMs} ms`;
+  if (typeof lag.recentMaxMs === "number" && lag.recentMaxMs > lag.maxMs)
+    line += ` (${lag.recentMaxMs} ms in the last minute)`;
+  const top = Array.isArray(lag.top) ? lag.top.filter((row) => row && row.label) : [];
+  if (top.length)
+    line += `; most time in ${top.map((row) => `${row.label} ${row.ms} ms`).join(", ")}`;
+  return line;
+}
+
+/**
  * The read-only "Resources" group of the Voice diagnostics (electron/resource-governor.cjs `status`): memory and
  * video memory pressure, what holds a lease, the job queues, the main process lag and the last things the
  * governor did. Loading, offline and error say so on every row.
@@ -402,9 +444,7 @@ export function resourceRows(view: ResourceView): DiagnosticsRow[] {
     },
     {
       label: labels[4] ?? "",
-      value: s.lag.paused
-        ? `p99 ${s.lag.p99Ms} ms, longest ${s.lag.maxMs} ms: background work is paused`
-        : `p99 ${s.lag.p99Ms} ms, longest ${s.lag.maxMs} ms`,
+      value: `${lagLine(s.lag)}${s.lag.paused ? ": background work is paused" : ""}`,
       ...(s.lag.paused ? { bad: true } : {}),
     },
     { label: labels[5] ?? "", value: POWER_LINES[s.power.stress] ?? POWER_LINES.none },

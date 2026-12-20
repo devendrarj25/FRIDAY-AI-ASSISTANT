@@ -6,7 +6,9 @@
     "voice": { "tags": ["qwen3.5:0.8b"] },
     "tiers": [
       { "tag": "qwen3.5:9b", "contextK": 256, "voice": { "tag": "qwen3.5:0.8b" } },
-      { "tag": "tiny:1b", "contextK": 4 }
+      { "tag": "tiny:1b", "contextK": 4 },
+      { "tag": "qwen3.5:4b", "contextK": 256, "voice": { "tag": "qwen3.5:2b" } },
+      { "tag": "qwen3.5:2b", "contextK": 256 }
     ]
   },
   "ramGb": 16,
@@ -48,14 +50,14 @@
       "expected": 3072
     },
     {
-      "name": "a twin the plan did not record falls back to the table's voice window",
+      "name": "a twin the plan did not record gets the plan's window, at most 8k",
       "record": { "tag": "qwen3.5:9b", "numCtx": 32768, "voice": null },
       "model": "qwen3.5:0.8b",
       "env": "",
-      "expected": 4096
+      "expected": 8192
     },
     {
-      "name": "a twin window above 4k is cut to 4k",
+      "name": "a twin window above 8k is cut to 8k",
       "record": {
         "tag": "qwen3.5:9b",
         "numCtx": 32768,
@@ -63,7 +65,69 @@
       },
       "model": "qwen3.5:0.8b",
       "env": "",
+      "expected": 8192
+    },
+    {
+      "name": "the fast model of the pair gets its own planned window on every lane (gpu-6 pair)",
+      "record": {
+        "tag": "qwen3.5:4b",
+        "numCtx": 32768,
+        "voice": null,
+        "fast": { "tag": "qwen3.5:2b", "numCtx": 8192 }
+      },
+      "model": "qwen3.5:2b",
+      "env": "",
+      "expected": 8192
+    },
+    {
+      "name": "a fast window above 8k is cut to 8k",
+      "record": {
+        "tag": "qwen3.5:4b",
+        "numCtx": 32768,
+        "voice": null,
+        "fast": { "tag": "qwen3.5:2b", "numCtx": 65536 }
+      },
+      "model": "qwen3.5:2b",
+      "env": "",
+      "expected": 8192
+    },
+    {
+      "name": "a small fast window stands (a PC whose plan says less)",
+      "record": {
+        "tag": "qwen3.5:4b",
+        "numCtx": 32768,
+        "voice": null,
+        "fast": { "tag": "qwen3.5:2b", "numCtx": 4096 }
+      },
+      "model": "qwen3.5:2b",
+      "env": "",
       "expected": 4096
+    },
+    {
+      "name": "a fast model from an older record without fast gets the plan's window, at most 8k",
+      "record": { "tag": "qwen3.5:4b", "numCtx": 16384, "voice": null },
+      "model": "qwen3.5:2b",
+      "env": "",
+      "expected": 8192
+    },
+    {
+      "name": "a twin never gets more than a small plan",
+      "record": { "tag": "qwen3.5:4b", "numCtx": 4096, "voice": null },
+      "model": "qwen3.5:2b",
+      "env": "",
+      "expected": 4096
+    },
+    {
+      "name": "the main model is not changed by the fast record",
+      "record": {
+        "tag": "qwen3.5:4b",
+        "numCtx": 32768,
+        "voice": null,
+        "fast": { "tag": "qwen3.5:2b", "numCtx": 8192 }
+      },
+      "model": "qwen3.5:4b",
+      "env": "",
+      "expected": 32768
     },
     {
       "name": "another model is not what the plan measured: the recorded default at most",

@@ -70,6 +70,14 @@ describe("a latency figure whose stage nothing stamps is shown as not used, neve
     const monitor = new LatencyMonitor();
     monitor.record("endToFirstAudible", 900);
     expect(figureLine("endToFirstAudible", monitor)).toMatch(/^900 ms typical/);
-    expect(figureLine("eagerOverlap", monitor)).toBe("not used yet");
+    // Every declared stage is stamped now: the early start's figure reads its samples, or says its switch is off.
+    expect(UNSTAMPED_STAGES).toEqual([]);
+    expect(unstampedStagesLine()).toBe("none: every stage is stamped");
+    expect(figureLine("eagerOverlap", monitor)).toBe("no finished turn measured yet");
+    expect(figureLine("eagerOverlap", monitor, { eagerTurn: false })).toBe(
+      "off (Settings → Voice)",
+    );
+    monitor.record("eagerOverlap", 250);
+    expect(figureLine("eagerOverlap", monitor, { eagerTurn: false })).toMatch(/^250 ms typical/);
   });
 });

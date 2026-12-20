@@ -730,3 +730,126 @@ def test_the_lock_floors_are_one_named_table():
     assert stt.route_after_english_gate(stt.route_turn("", "auto", ""), "cue-en").min_logprob == floors["cue-en"]
     assert stt.route_after_english_gate(stt.route_turn("", "auto", ""), "prior-en").min_logprob == floors["prior-en"]
     assert stt.route_after_english_gate(stt.route_turn("", "auto", "")).min_logprob == stt.LOCK_MIN_LOGPROB
+
+
+# ---- the card tier asks the clip's language before the Hindi ear ---------------------------------------------------
+# The owner's PC (RTX 2060, large-v3-turbo on CUDA, recognition language auto) logged hindi-ear-to-whisper 16 of 19:
+# every auto turn, English ones included, was read by the Hindi ear first and then thrown away by its own gate. With the
+# owner's model resident on the card, one language guess on the first two seconds decides the ear before it reads.
+
+
+def _card_turn(monkeypatch, *, probs, ear, own_by=None, seconds=2.5):
+    monkeypatch.setattr(stt, "live_ear_outranks_english_ears", lambda: True)
+    tape, _result, own, fast = _turn(monkeypatch, ear=ear, own_by=own_by, probs=probs)
+    tape.clear()
+    own.calls.clear()
+    monkeypatch.setattr(stt, "_skips", {})
+    monkeypatch.setattr(stt, "_fallbacks", {})
+    result = _final(pref="auto", seconds=seconds)
+    return tape, result, own, fast
+
+
+def test_on_the_card_clear_english_skips_the_hindi_ear_and_is_read_once_locked_to_english(monkeypatch):
+    tape, result, own, fast = _card_turn(monkeypatch, probs={"en": 0.9, "hi": 0.02}, ear=("ओपन द कैलेंडर", -0.9))
+    assert tape == ["cue", "own"]  # was ["ear", "own"] plus a language pass inside the open decode
+    assert [c["language"] for c in own.calls] == ["en"] and fast.calls == []
+    assert "initial_prompt" not in own.calls[0]  # a locked English read carries no Hinglish prompt
+    assert result["engine"] == "faster-whisper" and result["text"] == "open the calendar"
+    assert stt._skips == {"hindi-ear-cue-en": 1} and "hindi-ear-to-whisper" not in stt._fallbacks
+    assert "English" in result["languageNote"]
+
+
+def test_on_the_card_clear_hindi_is_read_by_the_ear_and_the_cue_is_never_asked_twice(monkeypatch):
+    tape, result, own, _ = _card_turn(monkeypatch, probs={"en": 0.02, "hi": 0.9}, ear=("खाओ माम", -0.23))
+    assert tape == ["cue", "ear"] and own.calls == []
+    assert result["engine"] == "hindi-ear" and stt._skips == {}
+
+
+def test_on_the_card_an_unclear_cue_keeps_the_ear_first(monkeypatch):
+    tape, result, _, _ = _card_turn(monkeypatch, probs={"en": 0.4, "hi": 0.3}, ear=("मौसम कैसा है", -0.05))
+    assert tape == ["cue", "ear"] and result["engine"] == "hindi-ear"
+
+
+def test_on_the_card_no_cue_keeps_the_ear_first(monkeypatch):
+    monkeypatch.setattr(stt, "ear_language_cue", lambda samples: None)
+    tape, result, _, _ = _card_turn(monkeypatch, probs={"en": 0.9, "hi": 0.0}, ear=("मौसम कैसा है", -0.05))
+    assert tape == ["ear"] and result["engine"] == "hindi-ear"
+
+
+def test_on_the_card_a_poor_cue_locked_read_is_heard_again_with_the_ear_first(monkeypatch):
+    # Hindi safety: an English-sounding opening on a Hindi turn reads poorly locked to English and goes to the open
+    # route, where the Hindi ear listens first again.
+    tape, result, own, _ = _card_turn(
+        monkeypatch,
+        probs={"en": 0.9, "hi": 0.02},
+        ear=("कल का मौसम", -0.05),
+        own_by={"en": [_seg("a day ago", lp=-1.4)]},
+    )
+    assert tape == ["cue", "own", "ear"] and result["engine"] == "hindi-ear"
+    assert [c["language"] for c in own.calls] == ["en"]
+
+
+def test_on_the_card_a_long_clip_and_a_chosen_language_keep_the_order_of_before(monkeypatch):
+    tape, _, _, _ = _card_turn(monkeypatch, probs={"en": 0.9, "hi": 0.0}, ear=("मौसम कैसा है", -0.05), seconds=10.0)
+    assert tape[0] == "ear"
+    route = stt.route_turn("", "hi-IN", "")
+    assert not stt.early_cue_wanted(route, "", "hi-IN", {}, [0.0] * 32000)
+
+
+def test_on_a_processor_tier_the_ear_still_reads_first(monkeypatch):
+    monkeypatch.setattr(stt, "live_ear_outranks_english_ears", lambda: False)
+    tape, _, _, _ = _turn(monkeypatch, ear=("मौसम कैसा है", -0.05), probs={"en": 0.9, "hi": 0.0})
+    assert tape == ["ear"]
+
+
+def test_punctuation_runs_only_on_a_line_the_worker_keeps(monkeypatch):
+    marks: list[str] = []
+    monkeypatch.setattr(stt.hindi_ear, "punctuate", lambda text: marks.append(text) or text + "।")
+    model = _Whisper()
+    _wire(monkeypatch, model)
+    _ear(monkeypatch, "ओपन द कैलेंडर", -0.9)  # refused by the ear's own floor
+    _final(pref="auto")
+    assert marks == []
+    _ear(monkeypatch, "मौसम कैसा है", -0.05)
+    result = _final(pref="auto")
+    assert marks == ["मौसम कैसा है"] and result["text"] == "मौसम कैसा है।"
+
+
+# ---- the final decode of a short clip ------------------------------------------------------------------------------
+
+
+def test_a_short_final_is_one_greedy_decode_with_no_timestamp_tokens(monkeypatch):
+    model = _Whisper()
+    _wire(monkeypatch, model)
+    _no_ear(monkeypatch)
+    _final(pref="en-US", seconds=2.0)
+    assert model.calls[0]["temperature"] == 0.0 and model.calls[0]["without_timestamps"] is True
+    assert model.calls[0]["beam_size"] == 1 and model.calls[0]["condition_on_previous_text"] is False
+
+
+def test_a_long_clip_and_word_timings_keep_what_they_need(monkeypatch):
+    model = _Whisper()
+    _wire(monkeypatch, model)
+    _no_ear(monkeypatch)
+    _final(pref="en-US", seconds=12.0)
+    assert "temperature" not in model.calls[0] and "without_timestamps" not in model.calls[0]
+    model.calls.clear()
+    _final(pref="en-US", seconds=2.0, extras={"word_timestamps": True})
+    assert model.calls[0]["temperature"] == 0.0 and "without_timestamps" not in model.calls[0]
+
+
+def test_the_short_decode_policy_is_one_named_table():
+    assert stt.short_decode_options(2.0, False) == {"temperature": 0.0, "without_timestamps": True}
+    assert stt.short_decode_options(stt.SHORT_DECODE_POLICY["maxClipS"] + 0.1, False) == {}
+    assert stt.short_decode_options(None, False) == {}
+    # An open or Hindi read keeps its timestamp tokens: the segment boundaries carry the Hinglish rescore.
+    assert stt.short_decode_options(2.0, False, keep_segments=True) == {"temperature": 0.0}
+
+
+def test_an_open_short_read_keeps_its_segments_for_the_hinglish_rescore(monkeypatch):
+    model = _Whisper()
+    _wire(monkeypatch, model)
+    _no_ear(monkeypatch)
+    _final(pref="hi-Latn", seconds=2.0)  # Roman Hinglish: the Hindi ear never listens, the read is open
+    assert model.calls[0]["language"] is None
+    assert model.calls[0]["temperature"] == 0.0 and "without_timestamps" not in model.calls[0]

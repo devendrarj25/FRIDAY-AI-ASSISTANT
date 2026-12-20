@@ -129,6 +129,33 @@ describe("the window comes from the plan of the current hardware facts", () => {
     ).toBe(fast);
   });
 
+  it("the fast model of a pair gets the window setup planned for it (at most 8k), not a 4k voice cap", async () => {
+    for (const facts of [nvidia(6), nvidia(12)]) {
+      models.resetChatPlan();
+      const expected = plan.buildSetupPlan({ ...facts, diskFreeGb: null }, {}).chat;
+      const chat = (await models.refreshChatPlan({ facts, root: dir })) as Record<
+        string,
+        unknown
+      > & {
+        fast?: { tag: string; numCtx: number };
+      };
+      if (!expected.bestModel || expected.fastModel.tag === expected.tag) continue;
+      expect(chat?.fast).toEqual({
+        tag: expected.fastModel.tag,
+        numCtx: expected.fastModel.numCtx,
+      });
+      const want = Math.max(2048, Math.min(expected.fastModel.numCtx, 8192));
+      const fast = models.ollamaNumCtx({ env: {}, model: expected.fastModel.tag, chat });
+      expect(fast).toBe(want);
+      // one window for the warm-up and the turn, so Ollama never reloads the fast model
+      expect(
+        models.ollamaWarmBody(expected.fastModel.tag, "5m", { env: {}, chat }).options?.num_ctx,
+      ).toBe(fast);
+      const record = JSON.parse(readFileSync(path.join(dir, "runtime", "chat-ctx.json"), "utf8"));
+      expect(record.fast).toEqual(chat?.fast);
+    }
+  });
+
   it("is never above the model's native context", () => {
     const tiers = { tiers: [{ tag: "tiny:1b", contextK: 4 }] };
     const chat = { tag: "tiny:1b", numCtx: 65536, voice: null };

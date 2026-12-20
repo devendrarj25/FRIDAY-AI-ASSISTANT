@@ -44,7 +44,45 @@ const REPLY_WORD =
 const IMPERATIVE =
   /^(?:please\s+|ok(?:ay)?\s+|and\s+|now\s+|also\s+)*(?:make|give|tell|call|find|search|write|create|delete|remove|move|copy|add|change|turn|switch|increase|decrease|undo|redo|summari[sz]e|translate|explain|repeat|continue|go|do|try|use|save|print|share|email|text|message|read|show|play|pause|resume|mute|unmute|lock|close|open)\b/i;
 
-const SECOND_PERSON = /\b(?:you|your|tum|tumhe|tumhara|aap|aapko|aapka|friday)\b/i;
+const SECOND_PERSON =
+  /(?:^|[^\p{L}\p{M}])(?:you|your|yours|tum|tumhe|tumhara|tumhari|tumse|tu|tujhe|tujhse|tera|teri|aap|aapko|aapka|aapki|aapse|friday|तुम|तुम्हें|तुम्हारा|तुम्हारी|तुमसे|आप|आपको|आपका|आपकी|आपसे|तू|तुझे|तेरा|तेरी)(?=$|[^\p{L}\p{M}])/iu;
+
+/**
+ * A social line said to her (thanks, love, how are you, good night): short, warm and plainly hers inside the window.
+ * Matched anywhere in a line of at most ten words.
+ */
+const SOCIAL =
+  /(?:^|[^\p{L}\p{M}])(?:love you|miss you|how are you|how r you|how are u|good (?:night|morning|evening|afternoon)|kaise ho|kaisi ho|kaise hain|kaisi hain|kya haal|kya hal|shukriya|thanks|thank you|bahut (?:acha|achha|accha|badiya|badhiya)|well done|good job|great job|sorry|maaf karna|suno|aur batao|aur sunao|सुनो|कैसी हो|कैसे हो|धन्यवाद|शुक्रिया|और बताओ)(?=$|[^\p{L}\p{M}])/iu;
+
+/** Someone else's name or kin word ("mom", "bhai", "मम्मी"). */
+const OTHER_ADDRESSEE_WORD =
+  /^(?:mom|mum|mummy|mumma|mama|maa|dad|daddy|papa|bhai|bhaiya|didi|beta|bro|dude|sir|maam|madam|uncle|aunty|alex|मम्मी|पापा|भाई|दीदी|बेटा)$/i;
+/** Words before a person that make the person the object of an order to her ("send it to mom", "call dad"). */
+const OBJECT_BEFORE = /^(?:to|call|message|text|email|mail|ping|remind|tell|ask|for|with|about)$/i;
+/** Hindi case markers after a person that make the person the object or topic ("mummy ko", "papa ka", "भाई से"). */
+const OBJECT_AFTER = /^(?:ko|ke|ki|ka|se|को|के|की|का|से)$/i;
+
+/**
+ * Someone else spoken to in the line ("ok bye mom talk to you later", "bhai tum kab aaoge", "haan maa aa raha hoon"):
+ * its "you" is that person, not her. A person who is the object of an order to her ("send it to mom", "remind me to
+ * call dad", "papa ka number") is not spoken to.
+ */
+function speaksToSomeoneElse(norm: string): boolean {
+  const tokens = norm.split(" ").filter(Boolean);
+  return tokens.some(
+    (token, index) =>
+      OTHER_ADDRESSEE_WORD.test(token) &&
+      !OBJECT_BEFORE.test(tokens[index - 1] ?? "") &&
+      !OBJECT_AFTER.test(tokens[index + 1] ?? ""),
+  );
+}
+
+/**
+ * Signs that a short line belongs to somebody else's conversation: talk about a third person, or a past-tense story.
+ * A short line in the window without one of these is taken as said to her.
+ */
+const THIRD_PERSON =
+  /\b(?:he|she|they|him|them|his|their|uska|uski|uske|unka|unki|unke|usko|unko|unhe|wo|woh|vo|ye log|everybody|everyone|someone|somebody|was|were|yesterday|tha|thi)\b|(?:^|\s)(?:वो|वह|उसने|उसको|उन्होंने|था|थी)(?=$|\s)/i;
 
 const CORRECTION =
   /\b(?:no no|not that|wrong|actually|instead|i meant|i mean|galat|nahi nahi|maine kaha|mera matlab)\b/i;
@@ -130,6 +168,12 @@ export function followUpFits(input: { text: string; lastSpoken?: string; recentW
   if (OWN_PLAN.test(norm) && !SECOND_PERSON.test(norm)) {
     return { fits: false, reason: "own-plan" };
   }
+  if (OTHER_PERSON.test(norm)) return { fits: false, reason: "other-person" };
+  // Another person spoken to anywhere ("ok bye mom talk to you later", "haan maa aa raha hoon"): the "you" or the
+  // "haan" in it is for that person, not her. An order to her that names someone ("call mom", "send it to mom",
+  // "remind me to call dad") is still hers.
+  if (speaksToSomeoneElse(norm) && !IMPERATIVE.test(norm))
+    return { fits: false, reason: "other-person" };
   if (CORRECTION.test(norm)) return { fits: true, reason: "correction" };
   if (words.length <= 6 && REPLY_WORD.test(norm)) return { fits: true, reason: "reply" };
   const askedBack = /[?？]|\b(?:kya|batao|bataiye|chahiye|chahte|want|should|shall)\b/i.test(
@@ -142,6 +186,15 @@ export function followUpFits(input: { text: string; lastSpoken?: string; recentW
   const heard = [...contentWords(input.text)].filter((word) => word.length >= 5);
   const before = contentWords(`${input.recentWork || ""} ${input.lastSpoken || ""}`);
   if (heard.some((word) => before.has(word))) return { fits: true, reason: "same-topic" };
+  // Short owner speech inside the window is a reply to her unless it is plainly another conversation: a social line
+  // ("i love you", "tum kaisi ho", "thank you so much"), a line said to "you", or any short line with no third person
+  // and no story in it. Every refusal above (reported speech, own plan, another person by name) still wins, and a
+  // line that sounds like her own voice was already refused before this (decideAddressing, self-echo).
+  if (words.length <= 10 && SOCIAL.test(norm)) return { fits: true, reason: "social" };
+  if (words.length <= 10 && SECOND_PERSON.test(norm))
+    return { fits: true, reason: "second-person" };
+  if (words.length <= 6 && !THIRD_PERSON.test(norm))
+    return { fits: true, reason: "short-in-window" };
   // A long stretch of talk with no sign it is for her is somebody's conversation, not a request.
   return { fits: false, reason: words.length > 12 ? "long-ambient-talk" : "unrelated" };
 }
@@ -160,7 +213,23 @@ export function decideAddressing(input: {
    * line then counts as addressed to her, whatever the address mode, unless it is her own echo or a dismissal.
    */
   wakeHeard?: boolean;
+  /**
+   * She answered a name-only wake ("hey Friday" → "I'm here.") and is waiting for the command inside the awake
+   * window: the next line is that command, judged like a heard wake word (her own echo and a dismissal still refuse).
+   */
+  awaitingCommand?: boolean;
+  /**
+   * Her name opened a partial of this same clip and the wake guard accepted it. Unlike `wakeHeard` (the live wake
+   * scorer), it is judged after the other-person and weekday checks, because the partial only saw the line's start.
+   */
+  partialWake?: boolean;
+  /** The line the echo filter compares against: the last sentence she sounded. */
   lastSpoken?: string;
+  /**
+   * Her whole last reply (or wake line), which a hold, a backchannel or a failure line does not replace: the follow-up
+   * window reads it to know whether she asked something and what the talk is about.
+   */
+  lastReply?: string;
   recentlySpeaking?: boolean;
   /** She is speaking right now (not only in the short tail after she finished). */
   speaking?: boolean;
@@ -219,6 +288,18 @@ export function decideAddressing(input: {
       closeFollowUp: false,
     };
   }
+  // The line after a name-only wake is the command she waits for, unless it is plainly said to somebody else in the
+  // room ("mummy khana de do"): an order to her that names a person ("mom ko call karo") is still hers.
+  if (input.awaitingCommand && !(speaksToSomeoneElse(norm) && !IMPERATIVE.test(norm))) {
+    return {
+      tag: "addressed",
+      answer: true,
+      reason: "after-wake",
+      confidence: 0.88,
+      tools: true,
+      closeFollowUp: false,
+    };
+  }
   if (OTHER_PERSON.test(norm) && !named(text, wakeWord)) {
     return {
       tag: "ambient",
@@ -249,10 +330,23 @@ export function decideAddressing(input: {
       closeFollowUp: false,
     };
   }
+  // Her name opened a partial of this same clip and the final lost it (the decode dropped or misspelt the name): the
+  // early wake stands for this one line. It comes after the other-person and weekday checks, so a partial "Friday…"
+  // that ends as "Friday ko meeting hai" stays a weekday.
+  if (input.partialWake) {
+    return {
+      tag: "addressed",
+      answer: true,
+      reason: "wake-word-partial",
+      confidence: 0.86,
+      tools: true,
+      closeFollowUp: false,
+    };
+  }
   if (input.followUpOpen && mode !== "name-only") {
     const fit = followUpFits({
       text,
-      lastSpoken: input.lastSpoken || "",
+      lastSpoken: [input.lastReply || "", input.lastSpoken || ""].join(" ").trim(),
       recentWork: input.recentWork || "",
     });
     if (fit.fits) {

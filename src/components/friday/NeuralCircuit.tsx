@@ -34,9 +34,15 @@ import {
   voiceDebugOn,
 } from "@/lib/friday/voice-doctor";
 import {
+  CAPTION_TOP_CSS,
+  HUD_LOGO_SCALE,
+  ORB_BOX_CSS,
   circuitDesignSize,
-  circuitFitScale,
   circuitLayoutFor,
+  compactFit,
+  createSettledSize,
+  compactCardRows,
+  largeCardRows,
   largeCircuitDesignSize,
   largeCircuitFitScale,
   wireSegments,
@@ -117,11 +123,14 @@ const ComponentBox = memo(function ComponentBox({
   large = false,
   onSelect,
   maxDetails = 3,
+  dense = false,
 }: {
   node: LiveComponent;
   large?: boolean;
   onSelect?: (node: LiveComponent) => void;
   maxDetails?: number;
+  /** Compact cards on a short stage: a one-line summary, so seven rows never touch (chat-level.ts compactFit). */
+  dense?: boolean;
 }) {
   const Icon = ICONS[node.id];
   const { active, tone } = node;
@@ -140,10 +149,11 @@ const ComponentBox = memo(function ComponentBox({
           : undefined
       }
       className={cn(
-        "gpu-layer pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 rounded-md border transition-[border-color] duration-300",
+        "pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 rounded-md border transition-[border-color] duration-300",
         large ? "w-[13.5rem] px-2.5 py-2" : "w-[8.6rem] px-2 py-1.5",
         onSelect && "cursor-pointer",
-        active && "node-glow",
+        // Only a glowing card gets its own layer: fourteen idle cards are static paint inside the stage's layer.
+        active && "node-glow gpu-layer",
       )}
       style={{
         left: `${node.x}%`,
@@ -183,7 +193,10 @@ const ComponentBox = memo(function ComponentBox({
         className={cn(
           // A summary such as "9 installed · 6 routed" is longer than the compact card is wide: it wraps to a second
           // line instead of ending in "6 r…". The full text stays in the tooltip.
-          "line-clamp-2 break-words font-mono leading-tight",
+          // One line on a dense compact card, and on a large card that shows readout lines (chat-level.ts LARGE_CARD).
+          dense || (large && maxDetails > 0)
+            ? "line-clamp-1 break-words font-mono leading-tight"
+            : "line-clamp-2 break-words font-mono leading-tight",
           large ? "text-[0.75rem]" : "text-[0.75rem]",
           active ? "text-foreground/85" : "text-muted-foreground",
           node.side === "right" && "text-right",
@@ -372,7 +385,8 @@ const CircuitCaption = memo(function CircuitCaption({
   step: string;
 }) {
   return (
-    <div className={cn("absolute w-64 text-center", big ? "-bottom-16" : "-bottom-14")}>
+    // Just under the scaled logo's tracery, whatever the orb's size (chat-level.ts CAPTION_DROP_OF_ORB).
+    <div className="absolute w-64 text-center" style={{ top: CAPTION_TOP_CSS }}>
       <p
         className={cn(
           "font-display font-bold tracking-[0.3em] text-primary glow-text",
@@ -391,9 +405,6 @@ const CircuitCaption = memo(function CircuitCaption({
     </div>
   );
 });
-
-/** The HUD logo, a little larger and centred in its orb (same asset, colours and theme). */
-const HUD_LOGO_SCALE = 1.18;
 
 /**
  * `large` only changes presentation (bigger boxes, wider spread, bigger rings
@@ -416,7 +427,7 @@ type NeuralCircuitProps = {
   onSelectNode?: (node: LiveComponent) => void;
 };
 
-type StageSize = { w: number; h: number; vh: number };
+type StageSize = { w: number; h: number; vh: number; rem: number };
 
 /** Placed Auto cards by id: a card keeps its object while its source card and slot are unchanged. */
 const placedCards = new Map<ComponentId, { src: LiveComponent; node: LiveComponent }>();
@@ -446,68 +457,106 @@ export const NeuralCircuit = memo(function NeuralCircuit({
   // Whole pixels only, and an unchanged size is no update, so a panel that
   // animates its height does not re-render the graph on every frame.
   const stageRef = useRef<HTMLDivElement>(null);
-  const [stage, setStage] = useState<StageSize>({ w: 0, h: 0, vh: 0 });
+  const [stage, setStage] = useState<StageSize>({ w: 0, h: 0, vh: 0, rem: 16 });
   useEffect(() => {
     const el = stageRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
+    // The first size lays the graph out at once; a size that keeps changing (the caption box animating its height)
+    // lays it out once, after it has settled, instead of on every frame of the transition.
+    const settled = createSettledSize<StageSize>(
+      (next) =>
+        setStage((prev) =>
+          prev.w === next.w && prev.h === next.h && prev.vh === next.vh && prev.rem === next.rem
+            ? prev
+            : next,
+        ),
+      { setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: (h) => clearTimeout(h as number) },
+    );
     const ro = new ResizeObserver(([entry]) => {
-      const next: StageSize = {
+      const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+      settled.push({
         w: Math.round(entry?.contentRect.width ?? 0),
         h: Math.round(entry?.contentRect.height ?? 0),
         vh: typeof window === "undefined" ? 0 : window.innerHeight,
-      };
-      setStage((prev) =>
-        prev.w === next.w && prev.h === next.h && prev.vh === next.vh ? prev : next,
-      );
+        rem: Number.isFinite(rem) && rem > 0 ? rem : 16,
+      });
     });
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      ro.disconnect();
+      settled.stop();
+    };
   }, []);
-  const { w: stageW, h: stageH, vh: viewportH } = stage;
-  // Slot pitch = 82% of the canvas spread across 6 gaps; a box needs ~62px of
-  // chrome plus ~13px per readout line, and 10px of breathing room.
-  const maxDetails = circuitReadoutLines(stageH, large, heldLines);
+  const { w: stageW, h: stageH, vh: viewportH, rem } = stage;
+  // Seven measured cards per column (chat-level.ts LARGE_CARD): as many readout lines as fit without two cards or a
+  // card and the stage edge ever touching.
+  const maxDetails = circuitReadoutLines(stageH, large, heldLines, rem);
   // Auto Mode hides readout lines first; only when a bare box still cannot
   // fit does the whole graphic scale down. Manual scales only when asked.
   const fitted = large
     ? maxDetails === 0
-      ? largeCircuitFitScale(stageW, stageH, viewportH)
+      ? largeCircuitFitScale(stageW, stageH, viewportH, rem)
       : 1
     : fit
-      ? circuitFitScale(stageW, stageH, viewportH)
+      ? compactFit(stageW, stageH, viewportH, rem).scale
       : 1;
-  const { large: big, scale } = circuitLayoutFor(large, fitted, stageW, stageH, viewportH);
+  const {
+    large: big,
+    scale,
+    dense,
+  } = circuitLayoutFor(large, fitted, stageW, stageH, viewportH, rem, fit);
   if (maxDetails !== heldLines) setHeldLines(maxDetails);
+  // The unscaled graphic's size in px: the stage divided by the scale, or the
+  // design size before the first measurement.
+  const design = big
+    ? largeCircuitDesignSize(viewportH, rem)
+    : circuitDesignSize(viewportH, dense, rem);
+  const frameW = stageW > 0 ? Math.round(stageW / scale) : design.width;
+  const frameH = stageH > 0 ? Math.round(stageH / scale) : design.height;
+  // Rows (percent of the graphic's height) for the evenly spread columns: the large cards, and the compact ones when the
+  // graph is fitted (Expanded, or Auto's compact fallback). Compact chat keeps its fixed staggered rows.
+  // Before the first measurement a fitted compact graph draws exactly like Compact.
+  const spread = big || ((fit || large) && stageH > 0);
+  const rowsKey = big
+    ? largeCardRows(frameH, maxDetails, rem).join(",")
+    : spread
+      ? compactCardRows(frameH, dense, rem).join(",")
+      : "";
   // Auto Mode boxes are much taller (they carry real readouts), so they are
   // laid out as two fixed-slot columns: evenly spaced, never overlapping. A
   // placed card keeps its object while its source card and slot are unchanged.
   const components = useMemo(() => {
-    if (!big) return liveRaw.components;
+    if (!rowsKey) return liveRaw.components;
     const bySide = { left: [] as LiveComponent[], right: [] as LiveComponent[] };
     for (const c of [...liveRaw.components].sort((a, b) => a.y - b.y)) bySide[c.side].push(c);
     const slot = new Map<ComponentId, { x: number; y: number }>();
+    const rows = rowsKey.split(",").map(Number);
     const place = (list: LiveComponent[], x: number) =>
       list.forEach((c, i) =>
-        slot.set(c.id, { x, y: list.length > 1 ? 7 + (i * 86) / (list.length - 1) : 50 }),
+        slot.set(c.id, {
+          x,
+          y:
+            list.length === rows.length
+              ? (rows[i] as number)
+              : list.length > 1
+                ? (rows[0] as number) + (i * (100 - 2 * (rows[0] as number))) / (list.length - 1)
+                : 50,
+        }),
       );
     place(bySide.left, 12);
     place(bySide.right, 88);
     return liveRaw.components.map((c) => {
-      const at = slot.get(c.id) ?? { x: c.x, y: c.y };
+      const row = slot.get(c.id);
+      // Large cards sit in straight columns; compact ones keep their staggered x.
+      const at = row ? { x: big ? row.x : c.x, y: row.y } : { x: c.x, y: c.y };
       const held = placedCards.get(c.id);
       if (held && held.src === c && held.node.x === at.x && held.node.y === at.y) return held.node;
       const node = { ...c, x: at.x, y: at.y };
       placedCards.set(c.id, { src: c, node });
       return node;
     });
-  }, [big, liveRaw.components]);
+  }, [big, rowsKey, liveRaw.components]);
   const anyActive = components.some((c) => c.active);
-
-  // The unscaled graphic's size in px: the stage divided by the scale, or the
-  // design size before the first measurement.
-  const design = big ? largeCircuitDesignSize(viewportH) : circuitDesignSize(viewportH);
-  const frameW = stageW > 0 ? Math.round(stageW / scale) : design.width;
-  const frameH = stageH > 0 ? Math.round(stageH / scale) : design.height;
   const graphic = (
     <>
       {/* Neon circuit wires: a quiet standby current on every wire while the
@@ -522,6 +571,7 @@ export const NeuralCircuit = memo(function NeuralCircuit({
             key={c.id}
             node={c}
             large={big}
+            dense={dense}
             maxDetails={maxDetails}
             {...(onSelectNode ? { onSelect: onSelectNode } : {})}
           />
@@ -530,7 +580,10 @@ export const NeuralCircuit = memo(function NeuralCircuit({
 
       {/* The FRIDAY mark: a square orb at any window height, the logo centred in it */}
       <div className="pointer-events-none relative grid size-full place-items-center">
-        <div className="relative grid place-items-center">
+        <div
+          className="relative grid place-items-center"
+          style={{ "--hud-orb": big ? ORB_BOX_CSS.large : ORB_BOX_CSS.compact } as CSSProperties}
+        >
           {/* The core glow: round at any stage shape (a stretched SVG drew it as an ellipse). */}
           <span
             className={cn(
@@ -563,11 +616,8 @@ export const NeuralCircuit = memo(function NeuralCircuit({
               big ? "w-[340px] max-w-[30vh]" : "w-[240px] max-w-[22vh]",
             )}
           />
-          <FridayOrb
-            size={big ? "min(310px, 27vh)" : "min(220px, 20vh)"}
-            live={coreLive}
-            logoScale={HUD_LOGO_SCALE}
-          />
+          {/* The logo's ring fills HUD_RING_OF_ORB of the orb box, the box is the accent ring (chat-level.ts). */}
+          <FridayOrb size="var(--hud-orb)" live={coreLive} logoScale={HUD_LOGO_SCALE} />
 
           {/* REAL action + emotion, directly under the logo */}
           <CircuitCaption

@@ -503,3 +503,119 @@ describe("the boot timeline", () => {
     ).toBeNull();
   });
 });
+
+describe("a stall outside IPC names the work that was running", () => {
+  type Marked = Journal & {
+    mark: (label: string) => void;
+    topLabels: (n?: number) => Array<{ label: string; ms: number; count: number }>;
+    worstRows: () => Row[];
+  };
+
+  it("mark('catalogue') then a 300 ms late tick records a loop-lag row labelled catalogue", () => {
+    const c = clock();
+    const journal = mod.createStallJournal({ ...c }) as Marked;
+    journal.arm({ fallbackDir: temp(), env: {} });
+    c.advance(100);
+    journal.sample();
+    journal.mark("catalogue");
+    c.advance(100 + 300);
+    journal.sample();
+    expect(journal.worstRows()[0]).toMatchObject({ kind: "loop-lag", ms: 300, label: "catalogue" });
+    expect(journal.topLabels(3)[0]).toMatchObject({ label: "catalogue", ms: 300, count: 1 });
+    journal.disarm();
+  });
+
+  it("an old mark does not name a later stall, and the top labels are the costliest three, most first", () => {
+    const c = clock();
+    const journal = mod.createStallJournal({ ...c }) as Marked;
+    journal.arm({ fallbackDir: temp(), env: {} });
+    journal.mark("settings-save");
+    c.advance(100);
+    journal.sample();
+    c.advance(100);
+    journal.sample();
+    c.advance(100);
+    journal.sample();
+    c.advance(100 + 400);
+    journal.sample();
+    expect(journal.worstRows()[0]).toMatchObject({ kind: "loop-lag", ms: 400 });
+    expect(journal.worstRows()[0]?.label).toBeUndefined();
+    for (const [label, ms] of [
+      ["a", 200],
+      ["b", 900],
+      ["c", 500],
+      ["d", 300],
+    ] as const)
+      journal.record({ kind: "sync-fs", ms, label });
+    expect(journal.topLabels(3).map((row) => row.label)).toEqual(["b", "c", "loop-lag"]);
+    journal.disarm();
+  });
+
+  it("the governor status and the voice diagnostics line carry the top labels and the last minute's longest", async () => {
+    const governorApi = require_("../../electron/resource-governor.cjs") as {
+      createResourceGovernor: (o: Record<string, unknown>) => {
+        onLag: (w: Record<string, unknown>) => Promise<void>;
+        status: () => { lag: Record<string, unknown> };
+      };
+    };
+    const governor = governorApi.createResourceGovernor({
+      getStalls: () => [{ label: "atomics-wait", ms: 930, count: 2 }],
+      getRecentLagMax: () => 994,
+    });
+    await governor.onLag({ p99Ms: 71, maxMs: 120 });
+    expect(governor.status().lag).toMatchObject({
+      p99Ms: 71,
+      maxMs: 120,
+      recentMaxMs: 994,
+      top: [{ label: "atomics-wait", ms: 930, count: 2 }],
+    });
+    const { lagLine } = await import("../../src/lib/friday/voice-diagnostics-rows");
+    const line = lagLine(governor.status().lag as never);
+    expect(line).toBe(
+      "p99 71 ms, longest 120 ms (994 ms in the last minute); most time in atomics-wait 930 ms",
+    );
+    expect(lagLine({ p99Ms: 5, maxMs: 9, paused: false })).toBe("p99 5 ms, longest 9 ms");
+  });
+
+  it("loop-lag keeps the longest delay of the last minute after its window resets", () => {
+    const lagApi = require_("../../electron/loop-lag.cjs") as {
+      createLoopLag: (o: Record<string, unknown>) => {
+        start: (ms?: number) => boolean;
+        stop: () => void;
+        recentMaxMs: () => number;
+      };
+      RECENT_WINDOWS: number;
+    };
+    let max = 994e6;
+    const timers: Array<() => void> = [];
+    const realSetInterval = globalThis.setInterval;
+    globalThis.setInterval = ((fn: () => void) => {
+      timers.push(fn);
+      return { unref() {} } as unknown as ReturnType<typeof setInterval>;
+    }) as typeof setInterval;
+    try {
+      const histogram = {
+        enable: () => undefined,
+        disable: () => undefined,
+        reset: () => {
+          max = 20e6;
+        },
+        percentile: () => 10e6,
+        get max() {
+          return max;
+        },
+      };
+      const l = lagApi.createLoopLag({ perfHooks: { monitorEventLoopDelay: () => histogram } });
+      l.start(10_000);
+      timers[0]!();
+      expect(l.recentMaxMs()).toBe(994);
+      for (let i = 1; i < lagApi.RECENT_WINDOWS; i += 1) timers[0]!();
+      expect(l.recentMaxMs()).toBe(994);
+      timers[0]!();
+      expect(l.recentMaxMs()).toBe(20);
+      l.stop();
+    } finally {
+      globalThis.setInterval = realSetInterval;
+    }
+  });
+});

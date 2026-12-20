@@ -288,16 +288,27 @@ def english_gate(text: str | None, confidence: float | None, hotwords: Sequence[
     return verdict("listen", "unclear")
 
 
+def cue_verdict(cue: Mapping[str, float] | None) -> str:
+    """``en`` or ``hi`` when the clip's own language guess (``{"en": p, "hi": p}``) is clear by the gate's numbers
+    (``cueMin``, and ``cueRatio`` times the other language), else an empty string. No guess is no verdict."""
+    en, hi = float((cue or {}).get("en") or 0.0), float((cue or {}).get("hi") or 0.0)
+    least, ratio = ENGLISH_GATE["cueMin"], ENGLISH_GATE["cueRatio"]
+    if en >= least and en >= ratio * hi:
+        return "en"
+    if hi >= least and hi >= ratio * en:
+        return "hi"
+    return ""
+
+
 def settle_gate(gate: Mapping[str, Any], cue: Mapping[str, float] | None, prior: str) -> dict:
     """The final verdict of a ``listen`` line: the clip's own language guess (``{"en": p, "hi": p}``) when it is
     clear, then the turn before it (English after English), else the ear's line stands as before this gate."""
     if gate.get("verdict") != "listen":
         return dict(gate)
-    en, hi = float((cue or {}).get("en") or 0.0), float((cue or {}).get("hi") or 0.0)
-    least, ratio = ENGLISH_GATE["cueMin"], ENGLISH_GATE["cueRatio"]
-    if en >= least and en >= ratio * hi:
+    said = cue_verdict(cue)
+    if said == "en":
         return {**gate, "verdict": "english", "why": "cue-en"}
-    if hi >= least and hi >= ratio * en:
+    if said == "hi":
         return {**gate, "verdict": "keep", "why": "cue-hi"}
     if prior == "en":
         return {**gate, "verdict": "english", "why": "prior-en"}
@@ -345,8 +356,9 @@ def _load(folder: Path):
     return _model
 
 
-def _punctuate(text: str) -> str:
-    """Marks from the optional punctuation model, when it is open or the worker admits opening it."""
+def punctuate(text: str) -> str:
+    """Marks from the optional punctuation model, when it is open or the worker admits opening it. The caller runs it
+    only on a line it keeps (``transcribe`` returns the raw line), so a line the gates throw away never pays for it."""
     opened = getattr(hindi_punct, "_runtime", None) is not None
     if hindi_punct.ready() and not opened and not admit_hook("punct", PUNCT_LOAD_MB):
         return text
@@ -388,6 +400,22 @@ def _bias_for(model) -> dict:
 def loaded() -> bool:
     """True while the ear holds its model in memory."""
     return _model is not None
+
+
+def warm() -> bool:
+    """Open the ear ahead of the first turn (the speech worker's ``warm-ears`` op, after the owner's model is warm), so
+    that turn pays no load. True when it is open now; a missing, refused or broken folder is False and never raises
+    (the first turn then tries again, as before)."""
+    global _last_skip
+    folder = model_dir()
+    if folder is None:
+        return False
+    try:
+        _load(folder)
+    except Exception:  # noqa: BLE001 — EarSkipped (memory, broken) or anything else: the turn decides later
+        return False
+    _last_skip = ""
+    return True
 
 
 def unload() -> bool:
@@ -588,8 +616,9 @@ def transcribe(samples) -> str | None:
     except Exception:  # noqa: BLE001 — any failure here means faster-whisper hears it instead
         _last_confidence = None
         return None
-    # A Hindi recogniser that wrote no Devanagari heard nothing it understands.
-    return _punctuate(text) if _DEVANAGARI.search(text) else None
+    # A Hindi recogniser that wrote no Devanagari heard nothing it understands. The line is raw: the caller punctuates
+    # only a line it keeps (``punctuate``), so a line the confidence or English gate refuses costs no punctuation run.
+    return text if _DEVANAGARI.search(text) else None
 
 
 def transcribe_words(samples) -> dict | None:

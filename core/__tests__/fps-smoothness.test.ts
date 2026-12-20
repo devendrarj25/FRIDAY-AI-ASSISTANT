@@ -14,6 +14,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   fpsReading,
+  profileDisplayHz,
   frameStats,
   getFrameReading,
   publishFrameReading,
@@ -64,6 +65,23 @@ describe("the FPS reading", () => {
     expect(reading?.tone).not.toBe("good");
     // A page at a quarter of the display is bad.
     expect(fpsReading(steady(gaps(1000 / 60)), 1000 / 240)?.tone).toBe("bad");
+  });
+
+  it("judges a steadily slow page against the panel the profile names, never against its own slow frames", () => {
+    // 25 ms every frame: no faster frame is ever seen, so without the profile the page looks like a 40 Hz display.
+    const slow = steady(gaps(25));
+    expect(fpsReading(slow)?.tone).toBe("good");
+    const honest = fpsReading(slow, 0, 0, 0, 240);
+    expect(honest).toMatchObject({ fps: 40, displayHz: 240, tone: "bad" });
+    expect(fpsReading(steady(gaps(1000 / 240)), 0, 0, 0, 240)).toMatchObject({
+      fps: 240,
+      tone: "good",
+    });
+    // A malformed rate is no rate: the measured reference stands in.
+    expect(fpsReading(slow, 0, 0, 0, Number.NaN)?.displayHz).toBe(40);
+    expect(profileDisplayHz({ displayHz: 239.76 })).toBe(240);
+    expect(profileDisplayHz({ displayHz: -1 })).toBe(0);
+    expect(profileDisplayHz(null)).toBe(0);
   });
 
   it("knows its display from the window's own fast frames when it has no reference yet", () => {

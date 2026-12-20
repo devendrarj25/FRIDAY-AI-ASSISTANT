@@ -1040,3 +1040,23 @@ describe("the settings cache reads a file once and is never older than the file"
     expect(cache.stats().size).toBe(1);
   });
 });
+
+describe("the process list for the QoS opt-out reuses the governor window's metrics", () => {
+  it("qosRows never asks app.getAppMetrics() for an answer younger than five seconds", () => {
+    const main = read("electron/main.cjs");
+    const body = main.slice(
+      main.indexOf("function qosRows()"),
+      main.indexOf("function applyQosNow()"),
+    );
+    const ages = [...body.matchAll(/appMetricsCached\(\s*([\d_]+)\s*\)/g)].map((m) =>
+      Number(String(m[1]).replace(/_/g, "")),
+    );
+    expect(ages.length).toBeGreaterThan(0);
+    for (const age of ages) expect(age).toBeGreaterThanOrEqual(5000);
+    const code = body
+      .split("\n")
+      .filter((line) => !line.trim().startsWith("//"))
+      .join("\n");
+    expect(code).not.toContain("getAppMetrics(");
+  });
+});

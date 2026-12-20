@@ -204,13 +204,30 @@ describe("setup installs the build of this PC, not only the plan for it", () => 
     expect(text).toMatch(
       /downloaded cudart-llama-bin-win-cuda-13\.5-x64\.zip .* SHA-256 [0-9a-f]{12} verified/,
     );
-    // the build zip is dropped once the build started; the untagged cudart zip (the same file in every build of CUDA
-    // 13.5) stays for the next update, and nothing else does
+    // both zips are dropped once the build started: the marker records every file the cudart zip unpacked with its
+    // SHA-256, so the next update copies them from this folder by the cudart asset name (no 426 MB zip kept to go stale)
     const kept = existsSync(path.join(dir, "runtime", "installers", "llama.cpp"))
       ? readdirSync(path.join(dir, "runtime", "installers", "llama.cpp"))
       : [];
-    expect(kept.filter((n) => n.endsWith(".zip"))).toEqual([
-      "cudart-llama-bin-win-cuda-13.5-x64.zip",
+    expect(kept.filter((n) => n.endsWith(".zip"))).toEqual([]);
+    const cudart = rel.pin.assets.find(
+      (a: { name: string }) => a.name === "cudart-llama-bin-win-cuda-13.5-x64.zip",
+    );
+    expect(cudart?.sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(marker.runtime).toEqual([
+      {
+        name: "cudart-llama-bin-win-cuda-13.5-x64.zip",
+        sha256: cudart?.sha256,
+        files: [
+          {
+            name: "cudart64_13.dll",
+            sha256: createHash("sha256")
+              .update(readFileSync(path.join(folder, "cudart64_13.dll")))
+              .digest("hex"),
+            bytes: 1,
+          },
+        ],
+      },
     ]);
   });
 

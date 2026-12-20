@@ -123,7 +123,7 @@ function findServer(root) {
 const installed = (root) => Boolean(findServer(root));
 
 /**
- * The build in use, read from its engine marker: `{ server, backend, trusted }`, or null with nothing installed.
+ * The build in use, read from its engine marker: `{ server, backend, trusted, marked, installedAt }`, or null with nothing installed.
  * `backend` is null for a folder with no marker (a build the owner put there); `trusted` is false when the marker
  * says the build is unhealthy or inactive. The folder order is the one `findServer` uses.
  */
@@ -134,7 +134,15 @@ function installedBuild(root, fsApi = fs) {
       const found = walk(dir, 2, (name) => name.toLowerCase() === wanted);
       if (found) {
         const backend = typeof marker?.backend === "string" ? marker.backend : null;
-        return { server: found, backend, trusted, marked: Boolean(marker) };
+        // When the installer put this build in (epoch ms), or null: the update cadence reads its age.
+        const at = Number(marker?.installedAt);
+        return {
+          server: found,
+          backend,
+          trusted,
+          marked: Boolean(marker),
+          installedAt: Number.isFinite(at) && at > 0 ? at : null,
+        };
       }
     }
   }

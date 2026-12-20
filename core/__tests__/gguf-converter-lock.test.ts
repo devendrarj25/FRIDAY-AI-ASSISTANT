@@ -109,6 +109,26 @@ describe("the converter record generator", () => {
     expect(plan.bundleSha256).toBe(lock.bundleDigest(plan.siblings));
   });
 
+  it("leaves out sub-folders of the two packages (gguf-py/gguf/scripts/ is not imported by the converter)", async () => {
+    const nested = {
+      ...FILES,
+      "gguf-py/gguf/scripts/gguf_dump.py": "# a stand-alone tool\n",
+      "conversion/sub/extra.py": "# nested\n",
+    };
+    const plan = await lock.planLock({ fetchImpl: github("b20001", nested) });
+    expect(Object.keys(plan.siblings)).toEqual([
+      "conversion/__init__.py",
+      "conversion/base.py",
+      "gguf-py/gguf/__init__.py",
+      "gguf-py/gguf/constants.py",
+    ]);
+    expect(
+      Object.keys(manifest.siblings).every(
+        (rel: string) => !/^(conversion|gguf-py\/gguf)\/.+\//.test(rel),
+      ),
+    ).toBe(true);
+  });
+
   it("refuses a tag that is not a b-tag, a missing script, and a truncated tree", async () => {
     await expect(lock.planLock({ tag: "v1.2.3", fetchImpl: github("b1") })).rejects.toThrow(
       /b12345/,

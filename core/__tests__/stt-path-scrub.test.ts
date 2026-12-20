@@ -82,7 +82,8 @@ describe("scrubPaths: URL forms, encoded forms, shares and spaces", () => {
 describe("what reaches the renderer", () => {
   it("a failed write of the clip answers write-failed without the profile path", async () => {
     installFakeWorker(stt);
-    vi.spyOn(fs, "writeFileSync").mockImplementation(() => {
+    // The clip is written off the main thread (fs.promises), so that is the write that fails here.
+    vi.spyOn(fs.promises, "writeFile").mockImplementation(async () => {
       throw new Error(`EACCES: permission denied, open '${WIN_PATH}'`);
     });
     const out = await stt.transcribe({ audioBytes: WAV, localOnly: true });

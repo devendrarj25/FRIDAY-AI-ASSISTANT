@@ -7,7 +7,8 @@ import { cn } from "@/lib/utils";
  * ring and a radar sweep that only animate while the kernel is connected.
  */
 /**
- * The logo's main ring is not centred in its image: it sits at 49.3% / 45.9% and spans about 56% of it. A fitted mark
+ * The logo's main ring is not centred in its image: it sits at 49.3% / 45.9% and spans about 56% of it (chat-level.ts
+ * LOGO_RING_SPAN). A fitted mark
  * moves the ring to the centre of the orb and scales it about its own centre. The wrapper carries this static
  * transform because the breathing loop animates the image's own transform.
  */
@@ -42,16 +43,22 @@ export function FridayOrb({
       style={{ width: size, height: size }}
       aria-hidden="true"
     >
+      {/* The halo: the blur sits on a still child and is painted once; only the parent's transform and opacity
+          animate, so the compositor moves a finished layer instead of re-running a 24 px blur every frame. */}
       <span
         className={cn(
-          "absolute inset-0 rounded-full blur-xl",
+          "absolute inset-0 rounded-full",
           moving ? "orb-halo" : still && live ? "opacity-35" : "opacity-20",
         )}
-        style={{
-          background:
-            "conic-gradient(from 0deg, var(--color-primary), oklch(0.72 0.16 200), oklch(0.7 0.18 300), var(--color-primary))",
-        }}
-      />
+      >
+        <span
+          className="absolute inset-0 rounded-full blur-xl"
+          style={{
+            background:
+              "conic-gradient(from 0deg, var(--color-primary), oklch(0.72 0.16 200), oklch(0.7 0.18 300), var(--color-primary))",
+          }}
+        />
+      </span>
       <span
         className={cn(
           "absolute inset-[6%] rounded-full border border-primary/25",

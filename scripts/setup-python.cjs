@@ -819,6 +819,8 @@ if (stillVerified.reuse) {
   python = venvPython;
   console.log(verifiedStamp.stageLine("runtimes", stillVerified.hit));
   tallyVerified("runtimes", stillVerified.hit);
+  // Still verified means the whole kernel list is met right now: the app's after-update sync is told so (recordKernelDepsStamp).
+  recordKernelDepsStamp();
   onnxBefore = installedOnnxRuntimes();
   finishRun();
   return;
@@ -1922,6 +1924,8 @@ let installed = installWithMethods(["-r", req], {
   what: "kernel requirements",
   pinnedName: "kernel",
 });
+// The whole kernel list is in place (installed now, or already met): the app's own after-update sync is told so below.
+const kernelListInstalled = installed;
 if (!installed) {
   const pins = parsePins(req);
   const startup = pins.filter((pin) => !voiceNames.has(pin.name));
@@ -1984,6 +1988,40 @@ if (
   console.error("[FRIDAY] this Python build cannot use SQLite - reinstall Python from python.org.");
   process.exit(1);
 }
+
+/**
+ * The app's after-update package sync (electron/kernel-deps.cjs) runs a plain `pip install -r kernel/requirements.txt`
+ * in the background whenever that file's hash differs from <root>/updates/kernel-deps.json. Plain pip does not know that
+ * onnxruntime-gpu provides `onnxruntime`, so faster-whisper's requirement puts the CPU wheel over the GPU build, and the
+ * next setup restores the GPU build again (237 MB) and its plan counts the GPU build as missing. Setup has just installed
+ * that same list (the CPU wheel kept out), so it records the hash the way the app does and the app has nothing to sync.
+ * Only that stamp file is written; a failure to write it changes nothing else. Returns true when it was written.
+ */
+function recordKernelDepsStamp(deps = {}) {
+  const at = deps.root !== undefined ? deps.root : noticeRoot();
+  const file = deps.file || req;
+  if (!at || !file) return false;
+  try {
+    // Through electron-module: in the installed app scripts/ sits outside app.asar, where electron/ is.
+    const kernelDeps = deps.kernelDeps || require("./electron-module.cjs").load("kernel-deps.cjs");
+    const fsx = deps.fs || fs;
+    const stampFile = path.join(at, kernelDeps.STAMP);
+    const hash = kernelDeps.hashRequirements(file);
+    fsx.mkdirSync(path.dirname(stampFile), { recursive: true });
+    fsx.writeFileSync(
+      stampFile,
+      JSON.stringify(
+        { hash, at: deps.now !== undefined ? deps.now : Date.now(), python: deps.python || python },
+        null,
+        2,
+      ),
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+if (kernelListInstalled) recordKernelDepsStamp();
 
 /**
  * Speech, turn-taking and the small chat model. This runs AFTER every Python package is installed, so a

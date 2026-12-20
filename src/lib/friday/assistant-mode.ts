@@ -78,6 +78,7 @@ import { commandHints, streamHotwords } from "./voice-engine/hotwords";
 import { detectTurnLanguage } from "./voice-engine/hinglish-lexicon";
 import type { CommandHit, CommandRegistryEntry } from "./voice-engine/command-lane";
 import { judgeAddressedness } from "./voice-engine/addressedness";
+import { liveWakeStatus } from "./voice-diagnostics-rows";
 import { earLocalOnly, stageMode } from "./voice-engine/voice-mode";
 import {
   answeredByLine,
@@ -128,7 +129,9 @@ import { wakeThreshold } from "./wake-room";
 import { assessTone, type VoiceTone } from "./voice-tone";
 import {
   beginVoiceTurn,
+  currentVoiceTurnId,
   markTurnStage,
+  onTurnRouted,
   turnTraceLine,
   voiceTurn,
   whereItStopped,
@@ -153,7 +156,14 @@ import {
   stripDeliveryTags,
   type TagAnchor,
 } from "./voice-engine/delivery-tags";
-import { StageClock, voiceLatency, type LatencyMonitor } from "./voice-engine/latency-monitor";
+import {
+  finishReplyClock,
+  LiveStageClock,
+  StageClock,
+  TurnClocks,
+  voiceLatency,
+  type LatencyMonitor,
+} from "./voice-engine/latency-monitor";
 import { createRealtimeStt } from "./voice-engine/sarvam-realtime-stt";
 import { ShadowLedger, shadowVerdict, verdictLine } from "./voice-engine/shadow-evaluation";
 import { SoakRecorder } from "./voice-engine/soak-recorder";
@@ -194,7 +204,13 @@ import {
   type VoiceDefect,
 } from "./voice-readiness";
 import { SUPERVISOR_COOLDOWN_MS, superviseVoice } from "./voice-supervisor";
-import { startPrewarm, cancelPrewarm, ackClipFor, readyAckClipIds } from "./voice-prewarm";
+import {
+  startPrewarm,
+  cancelPrewarm,
+  ackClipFor,
+  keepVoiceWarm,
+  readyAckClipIds,
+} from "./voice-prewarm";
 import { playAckSamples, stopAckClip } from "./voice-engine/ack-player";
 import { clearEchoReference, echoDiagnostics } from "./voice-engine/echo-live";
 import { prewarmLine, type PrewarmOutcome } from "./voice-engine/prewarm";
@@ -506,6 +522,8 @@ import {
 import {
   emptyHealMemory,
   healFault,
+  isEarIdleReason,
+  isEarLoadingReason,
   micFaultText,
   noteHealFixed,
   planVoiceHeal,
@@ -700,6 +718,11 @@ const FRESH_OPEN_MS = 1_500;
 const MIN_VOICE_RETRY_MS = 2_000;
 /** How often Auto looks again while the speech model downloads (no repair attempt is spent). */
 const EAR_WAIT_MS = 3_000;
+/**
+ * How many times in a row a warm that came back with the worker resting ("not running yet", "unloads when idle") starts
+ * it again before the reason is shown: a resting worker is not a fault, so no repair would ever start it.
+ */
+const EAR_RESTING_RETRIES = 3;
 /** The shortest gap between two "I noticed speech" status lines while the ear is not ready (wake-only). */
 const WAKE_NOTICE_GAP_MS = 15_000;
 /** How many pipeline steps the Auto Mode screen keeps. */
@@ -709,6 +732,9 @@ const HOLD_TURN_MS = 15_000;
 
 /** After the live wake scorer hears the name, the next line is addressed to her for this long (ms). */
 const LIVE_WAKE_MS = 8_000;
+/** How long a wake taken from a partial line stands for the final of the same turn. */
+const PARTIAL_WAKE_MS = 8_000;
+
 /** Live captions send audio only while speech was heard this recently (ms). */
 const CAPTION_TAIL_MS = 1_500;
 /** A quiet gap this long between provisional transcripts is a new utterance, so one more draft is allowed (ms). */
@@ -1049,13 +1075,6 @@ export function voiceBudgetLine(monitor = voiceLatency): string {
   return `${v.firstSound.p50} ms typical, ${v.firstSound.p95} ms slow end of ${v.budgetMs} ms (${v.turns} turns), ${words}${biggest}`;
 }
 
-/** Record only the named stage gaps (the budget was already recorded for this turn). */
-function recordGapsOnly(clock: StageClock, monitor = voiceLatency): Record<string, number> {
-  const out = clock.durations();
-  for (const [name, ms] of Object.entries(out)) monitor.record(name, ms);
-  return out;
-}
-
 // ---------- the turn engine in shadow ----------
 
 /** Events the shadow keeps for its metrics: about three minutes of 80 ms voice frames and the turn events. */
@@ -1093,6 +1112,11 @@ export type TurnShadowCounters = {
   agree: number;
   /** Where they differed, by kind (commit-missing, commit-extra, barge:<live>/<classifier>). */
   disagree: Record<string, number>;
+  /**
+   * Turns of the batch ear: the engine had no streaming words before the final (only post-capture decode lines, or
+   * none), so it could not commit first. Not a disagreement; the final's words are given to it then.
+   */
+  finalOnly: number;
   steps: number;
   verdicts: number;
 };
@@ -1198,7 +1222,20 @@ export class TurnEngineAdapter {
   private readonly monitor: LatencyMonitor;
   private readonly metrics = createTurnMetricsRecorder({ maxEvents: TURN_SHADOW_EVENTS });
   private readonly book = new CalibrationBook();
-  private readonly counters: TurnShadowCounters = { agree: 0, disagree: {}, steps: 0, verdicts: 0 };
+  private readonly counters: TurnShadowCounters = {
+    agree: 0,
+    disagree: {},
+    finalOnly: 0,
+    steps: 0,
+    verdicts: 0,
+  };
+  /** The turn whose live final already arrived: a later engine commit of it is that same turn, not an extra one. */
+  private finalTurn = "";
+  /** This turn carried words from the streaming ear (not only post-capture decode lines). */
+  private streamText = false;
+  /** The batch turn whose end the shadow wrote itself (at the engine's commit): it never tunes the live plan. */
+  private syntheticEnd = "";
+  private lastStartT = 0;
   private readonly log: TurnShadowRow[] = [];
   private lastT = 0;
   private lastVadFrame = -1;
@@ -1248,10 +1285,14 @@ export class TurnEngineAdapter {
 
   private noteCommand(t: number, cmd: TurnCommand): void {
     switch (cmd.k) {
-      case "commit":
-        this.commits += 1;
+      case "commit": {
+        const id = this.engine.turnId;
+        // The batch ear sends no end event: the engine's own commit is that turn's end in the trace.
+        if (!this.streamText) this.endBatchTurn(t, id);
         this.row(t, "commit", `wait ${cmd.record.eotWaitMs ?? "-"} ms`);
+        if (id === "" || id !== this.finalTurn) this.commits += 1;
         return;
+      }
       case "draft-start":
       case "draft-cancel":
       case "draft-adopt":
@@ -1285,7 +1326,20 @@ export class TurnEngineAdapter {
   }
 
   private record(event: TraceEvent): void {
+    if (event.k === "ear" && event.event === "start") this.lastStartT = event.t;
     this.metrics.record(event);
+  }
+
+  /** Where a batch turn began in the trace: where the engine started listening, never before the last turn's start. */
+  private batchStartT(t: number): number {
+    if (this.engine.state !== "listen") return t;
+    return Math.min(t, Math.max(this.lastStartT, this.engine.listenStartFrame * TURN_FRAME_MS));
+  }
+
+  private endBatchTurn(t: number, turnId: string): void {
+    if (!turnId || turnId === this.syntheticEnd || turnId !== this.partialTurn) return;
+    this.syntheticEnd = turnId;
+    this.record({ t, k: "ear", event: "end", turnId, text: "" });
   }
 
   /** A new turn: the old one is settled, and the engine learns the expectation and this PC's measured wait. */
@@ -1311,6 +1365,7 @@ export class TurnEngineAdapter {
     if (turn.event === "start" && turn.turnId !== this.turnId) this.openTurn(t);
     this.turnId = turn.turnId;
     this.streamOpen = true;
+    if (turn.text.trim() !== "" && turn.decoded !== true) this.streamText = true;
     this.record({
       t,
       k: "ear",
@@ -1321,22 +1376,38 @@ export class TurnEngineAdapter {
     this.feed({ t, k: "ear", turn: { ...turn, text: engineText(turn.text) } });
   }
 
-  /** A desktop partial: on the ear's open turn, or on a turn of its own when no ear turn is open. */
+  /**
+   * A desktop partial: on the ear's open turn, or on a turn of its own when no ear turn is open. Desktop partials are
+   * decoded from the finished clip (`voice:partial` while it is transcribed), so they are marked `decoded`: words, not
+   * fresh voice, and the engine's end-of-turn wait is not restarted by them.
+   */
   partial(text: string, now: number): void {
     const t = this.at(now);
-    let turnId = this.streamOpen ? this.turnId : this.partialTurn;
-    if (!turnId) {
-      this.partialSeq += 1;
-      turnId = `p${this.partialSeq}`;
-      this.partialTurn = turnId;
-      this.openTurn(t);
-      this.record({ t, k: "ear", event: "start", turnId, text: "" });
-    }
+    const turnId = this.streamOpen ? this.turnId : this.batchTurn(t);
     this.feed({
       t,
       k: "ear",
-      turn: { turnId, event: "partial", text: engineText(text), vadP: null, speechMs: null },
+      turn: {
+        turnId,
+        event: "partial",
+        text: engineText(text),
+        vadP: null,
+        speechMs: null,
+        decoded: true,
+      },
     });
+  }
+
+  /** The batch ear's turn id: the open one, or a new one that starts where the engine began listening. */
+  private batchTurn(t: number): string {
+    if (this.partialTurn) return this.partialTurn;
+    this.partialSeq += 1;
+    const turnId = `p${this.partialSeq}`;
+    this.partialTurn = turnId;
+    const startT = this.batchStartT(t);
+    this.openTurn(t);
+    this.record({ t: startT, k: "ear", event: "start", turnId, text: "" });
+    return turnId;
   }
 
   /** The voice gate's beat, at most once per 80 ms frame: the engine's voice frame and its clock. */
@@ -1390,13 +1461,36 @@ export class TurnEngineAdapter {
     const t = this.at(now);
     this.feed({ t, k: "tick" });
     const kept = shadowText(text);
+    this.finalLang = eotLangOf(text);
+    const committed = this.commits > 0;
+    if (committed) this.counters.agree += 1;
+    else if (this.streamText) this.disagree("commit-missing");
+    else {
+      // The batch ear: no streaming words reached the engine before this final, so it could not have committed.
+      // It is counted on its own, and the final's words are given to the engine now, so it reaches "think" and the
+      // reply's first audio, the wait and the calibration book are measured for this turn too.
+      this.counters.finalOnly += 1;
+      const turnId = this.streamOpen ? this.turnId : this.batchTurn(t);
+      this.finalTurn = turnId;
+      this.feed({
+        t,
+        k: "ear",
+        turn: {
+          turnId,
+          event: "partial",
+          text: engineText(text),
+          vadP: null,
+          speechMs: null,
+          decoded: true,
+        },
+      });
+    }
     this.record({ t, k: "final", text: kept });
     this.row(t, "final", kept);
-    this.finalLang = eotLangOf(text);
-    if (this.commits > 0) this.counters.agree += 1;
-    else this.disagree("commit-missing");
+    if (committed || this.streamText) this.finalTurn = this.engine.turnId;
     this.commits = 0;
     this.streamOpen = false;
+    this.streamText = false;
     this.partialTurn = "";
   }
 
@@ -1408,7 +1502,10 @@ export class TurnEngineAdapter {
     if (last.ttfaMs !== null) this.monitor.record("turn.ttfaMs", last.ttfaMs);
     if (last.bargeToSilenceMs !== null)
       this.monitor.record("turn.bargeToSilenceMs", last.bargeToSilenceMs);
-    if (last.eotWaitMs !== null) {
+    // A batch turn's end was written by the shadow engine itself at its commit, which waits for the decoded words: its
+    // "wait" holds the capture tail and the decode, not an end-of-turn wait. It is not reported as one, never fills
+    // the calibration book and never tunes the listening plan; its time to first audio above is real and stays.
+    if (last.eotWaitMs !== null && last.turnId !== this.syntheticEnd) {
       this.monitor.record("turn.eotWaitMs", last.eotWaitMs);
       this.book.push(this.finalLang, { eotWaitMs: last.eotWaitMs, falseCut: last.falseCut });
       // The same turn feeds the measured end-of-speech wait of the listening plan (voice-engine/audio-plan-live.ts).
@@ -1543,6 +1640,11 @@ type SpeakMeta = {
   first?: boolean;
   /** A repair, ready or failure line: said while the boot screen still holds, it is kept briefly and spoken once the screen is gone. */
   keepWhileBooting?: boolean;
+  /**
+   * The answer to a side question asked beside the running reply: bound to that question's traced turn (or to none),
+   * never to the reply's turn, and it stamps none of the reply clock's stages.
+   */
+  aside?: { turnId: number | null };
 };
 
 type EagerSnapshot = {
@@ -1645,11 +1747,18 @@ class AssistantModeStore {
   private quietHealSent = false;
   private sttRecoveryTimer: number | null = null;
   private sttGaveUp = false;
+  /** Warms in a row that found the worker resting (EAR_RESTING_RETRIES); a ready ear or a reset clears it. */
+  private earRestingTries = 0;
   /** Causes already spoken this session. */
   private spokenCauses = new Set<string>();
   private lastFailure = "";
   /** Last text handed to the speech synthesiser, used for echo rejection. */
   private spokenText = "";
+  /**
+   * Her whole last reply (a Brain answer, or the wake line), for the follow-up window. `spokenText` is the last
+   * sentence sounded and a hold, backchannel or failure line replaces it; this one only a new reply replaces.
+   */
+  private lastReplyText = "";
   /** The part of the reply that was heard, taken at the moment the voice was cut for a possible interruption. */
   private heldPlayed: PlayedReply | null = null;
   /**
@@ -1893,6 +2002,37 @@ class AssistantModeStore {
   /** Named stamps of this turn (speech start, speech requested, first sound) and of an interruption. */
   private turnStages = new StageClock();
   private budgetRecorded = false;
+  /** The reply clock above was already closed (its gaps recorded); a second close records nothing. */
+  private turnStagesClosed = false;
+  /**
+   * The hearing side of the next turn: a voice onset, the clip in recognition, its transcript. A reply in flight is
+   * never reset by it; only an accepted transcript becomes `turnStages` (see `promoteTurnStages`).
+   */
+  private hearingStages = new TurnClocks();
+  /** Session-long streams stamp through these: the caption stream on the hearing side, the cloud voice on the reply. */
+  private hearingClock = new LiveStageClock((stage) =>
+    stage === "sttFinalReceived" ? this.hearingStages.heard() : this.hearingStages.listening,
+  );
+  private replyClock = new LiveStageClock(() => this.turnStages);
+  /** The traced turn the reply being spoken belongs to (set when a turn is routed ✓), and each queued line's turn. */
+  private replyTurnId: number | null = null;
+  private readonly itemTurns = new Map<string, { turnId: number | null; aside: boolean }>();
+  /** The traced turn of the side question asked beside the running reply; its quick answer marks it spoken. */
+  private sideTurnId: number | null = null;
+  private readonly stopRoutedWatch = onTurnRouted((turnId) => {
+    if (this.routingSideQuestion) {
+      // A side question answered beside the running reply leaves that reply, its clock and its turn binding alone:
+      // the reply's next clause must not mark the side question spoken. Its clip is dropped; its own answer is bound
+      // to it (see `speakQuickAnswer`).
+      this.sideTurnId = turnId;
+      this.hearingStages.take();
+      return;
+    }
+    this.replyTurnId = turnId;
+    this.promoteTurnStages(false);
+  });
+  /** Set while a side question that leaves the running reply alone is marked routed (quick lane, clarify). */
+  private routingSideQuestion = false;
   private pcmNoteSaid = "";
   private interruptStages = new StageClock();
   private turnClock = {
@@ -2333,7 +2473,12 @@ class AssistantModeStore {
         this.stepInterruptGate(false);
       }
       const now = Date.now();
-      if (now - this.partialSeenAt > DRAFT_TURN_GAP_MS) this.draftsThisTurn = 0;
+      if (now - this.partialSeenAt > DRAFT_TURN_GAP_MS) {
+        this.draftsThisTurn = 0;
+        this.desktopPartialTurn += 1;
+      }
+      // Her name at the start of a partial wakes her now, before the clip is finished and decoded.
+      this.partialWake(text, `desk-${this.desktopPartialTurn}`);
       this.partialSeenAt = now;
       const stableMs = text === this.partialText ? now - this.partialAt : 0;
       const plan = partialPlan({
@@ -2510,10 +2655,15 @@ class AssistantModeStore {
       // Hands-free keeps the conversation open for the attention window after
       // FRIDAY last woke or answered, so a follow-up needs no name.
       wakeHeard: Date.now() - this.liveWakeAt < LIVE_WAKE_MS,
+      // Her name opened a partial of this clip: it counts for this final, after the weekday and other-person checks.
+      partialWake: this.partialWakeLive(),
+      // A name-only wake was answered ("I'm here."): the next line inside the awake window is the command she waits for.
+      awaitingCommand: this.wakeAwaitingCommand && Date.now() < this.awakeUntil,
       followUpOpen:
         Date.now() < this.followUpUntil ||
         (this.state.handsFree && !this.wakeWordRequired && Date.now() < this.awakeUntil),
       lastSpoken: this.spokenText,
+      lastReply: this.lastReplyText,
       recentlySpeaking: this.recentlySpeaking(),
       speaking: this.state.speaking,
       recentWork: [this.spokenText, brain.getSnapshot().runs[0]?.prompt || ""].join(" "),
@@ -2602,7 +2752,9 @@ class AssistantModeStore {
     // The room tag can only RAISE the wake threshold (wake-guard.ts); it never lowers a gate or approves anything.
     if (turn.env) voiceGate.wake.observeScene(turn.env, performance.now());
     this.noteHold(turn, now);
+    if (turn.event !== "end" && turn.text) this.partialWake(turn.text, turn.turnId, turn.speechMs);
     // A new turn id is a new turn: its first draft is allowed again.
+
     if (turn.turnId !== this.streamTurnId || now - this.partialSeenAt > DRAFT_TURN_GAP_MS)
       this.draftsThisTurn = 0;
     // When this turn's voice began: a yes is bound to the digest that was asked before it (answeredBefore).
@@ -2710,6 +2862,7 @@ class AssistantModeStore {
       ...this.turnHintsOption(),
     });
     if (!started.started) return;
+    this.hearingStages.heard().mark("eagerStarted");
     this.draftsThisTurn += 1;
     this.speculative = command;
     this.speculativeKind = "brain";
@@ -2729,6 +2882,13 @@ class AssistantModeStore {
     this.speculativeKind = "";
     this.draftId = "";
     this.draftSnapshot = null;
+    if (kind === "brain" && draftId) {
+      // The draft is settled (taken over or thrown away) on whichever clock saw it start.
+      const seen = [this.turnStages, this.hearingStages.heard()].find(
+        (clock) => clock.at("eagerStarted") !== null,
+      );
+      seen?.mark("eagerResolved");
+    }
     if (adopted || kind !== "brain" || !draftId) return;
     brain.discardDraft(draftId);
   }
@@ -3315,10 +3475,13 @@ class AssistantModeStore {
    * before it) rule on it. A push-to-talk turn and a stop word are never held up. A refused wake only loses the
    * wake privilege; what follows is judged by the ordinary addressing rules, so nothing is executed because of it.
    */
-  private wakeGuardAllows(text: string): boolean {
+  private wakeGuardAllows(text: string, probeScore: number | null = null): boolean {
     if (this.listenStyle() === "push-to-talk" || this.isStopHeard(text, true)) return true;
     // No open microphone means no frames for the gate to judge by: it cannot rule, so the transcript decides.
     if (!this.state.micReady) return true;
+    // The name was already ruled on from a partial of this very clip: one decision per utterance, not two.
+    const early = this.partialWakeSeen;
+    if (early?.accept && !early.spent && Date.now() - early.at < PARTIAL_WAKE_MS) return true;
     const verdict = voiceGate.wake.consider({
       nowMs: performance.now(),
       score: 1,
@@ -3328,6 +3491,12 @@ class AssistantModeStore {
       playbackEnergy: speechRms(),
       echoRefLive: this.echoReferenceLive(),
       selfEchoText: this.recentlySpeaking() && this.isSelfEcho(text),
+      // The transcript is the witness, so the TV and music corroboration rule applies to it.
+      source: this.turnPersonalWake ? "personal" : "transcript",
+      leading: matchWakeWord(text, wakeWord()).leading,
+      ...(probeScore !== null ? { probeScore } : {}),
+      // The clip's own speech backs the wake when the final arrives after the VAD's recency window (a cold decode).
+      clipSpeechMs: this.lastSpeechMs,
     });
     if (!verdict.accept) {
       this.trace("wake", `wake word not taken (${verdict.reason})`);
@@ -3347,6 +3516,86 @@ class AssistantModeStore {
     if (this.wakeFalseTimer) clearTimeout(this.wakeFalseTimer);
     this.wakeFalseTimer = null;
     voiceGate.wake.reportFalseWake(performance.now());
+  }
+
+  /** Her name at the start of a partial, once per turn: when it was seen and how the wake guard ruled on it. */
+  private partialWakeSeen: { turnId: string; at: number; accept: boolean; spent: boolean } | null =
+    null;
+  /** The desktop partials have no turn id: a new one starts after the same gap that starts a new draft turn. */
+  private desktopPartialTurn = 0;
+
+  /** A partial woke her and the final of that turn has not been taken yet. */
+  private partialWakeLive(): boolean {
+    const seen = this.partialWakeSeen;
+    return Boolean(seen?.accept && !seen.spent && Date.now() - seen.at < PARTIAL_WAKE_MS);
+  }
+
+  /**
+   * Her name opening a partial line ("Friday…", "suno Friday…", "ऐ फ्राइडे…") wakes her at once, while the owner is
+   * still speaking, instead of after the clip is captured, end-pointed and decoded. The same wake guard rules
+   * (locked, cooldown, her own voice, speech heard), once per turn, while the VAD's speech run is fresh. It only
+   * wakes: it never dispatches, never approves and never starts a tool. The final transcript still goes through every
+   * gate; the wake counts as heard only for that same turn's final, and is spent by it.
+   */
+  private partialWake(text: string, turnId: string, speechMs: number | null = null): void {
+    if (!turnId || this.partialWakeSeen?.turnId === turnId) return;
+    // A new turn began: an early wake its own final never used (the clip was dropped, empty or gated) does not carry
+    // over to this turn, so a line nobody named her in is not taken as woken.
+    this.spendPartialWake();
+    if (this.state.mode !== "auto" || !this.micAllowed() || this.stopped()) return;
+    if (this.state.paused || this.state.muted || this.callHold) return;
+    if (this.listenStyle() === "push-to-talk" || !this.state.micReady) return;
+    const wake = matchWakeWord(text, wakeWord());
+    // A name in the middle of a partial is too weak a sign: only a leading name wakes early.
+    if (!wake.matched || !wake.leading) return;
+    // Her own voice never wakes her: not while she is audible in the room, not an echo of her last line.
+    if (this.recentlySpeaking() && this.isSelfEcho(text)) return;
+    const nowMs = performance.now();
+    if (voiceGate.wake.speakingNow(nowMs)) return;
+    const verdict = voiceGate.wake.consider({
+      nowMs,
+      score: 1,
+      threshold: wakeThreshold(0.02, null),
+      kind: "utterance",
+      source: "transcript",
+      leading: true,
+      ...(nowMs - this.bargeMicAt <= 1000 ? { ownerEnergy: this.bargeMicLevel } : {}),
+      playbackEnergy: speechRms(),
+      echoRefLive: this.echoReferenceLive(),
+      selfEchoText: false,
+      // The streaming ear measures the turn's speech so far; a desktop partial has no such figure.
+      clipSpeechMs: speechMs,
+    });
+    this.partialWakeSeen = { turnId, at: Date.now(), accept: verdict.accept, spent: false };
+    if (!verdict.accept) {
+      this.trace("wake", `name in a partial not taken (${verdict.reason})`);
+      return;
+    }
+    this.trace("wake", `name heard in a partial "${wake.token}" — awake while you speak`);
+    // Heard while the owner is still speaking: the wake belongs to the utterance being listened to, not the reply.
+    this.hearingStages.listening.mark("wakeDetected");
+    this.state.awake = true;
+    this.state.status = this.line("listening");
+    this.emit();
+    // The early wake opens no attention window: if no final takes it, the awake look ends with it.
+    const seen = this.partialWakeSeen;
+    if (this.partialWakeTimer) clearTimeout(this.partialWakeTimer);
+    this.partialWakeTimer = setTimeout(() => {
+      this.partialWakeTimer = null;
+      // A final took the wake (it is spent there) or a real wake opened a window: that path owns the look now.
+      if (seen?.spent || this.partialWakeSeen !== seen) return;
+      if (Date.now() < this.awakeUntil || !this.state.awake) return;
+      seen.spent = true;
+      this.state.awake = false;
+      this.state.status = this.idleLine();
+      this.emit();
+    }, PARTIAL_WAKE_MS + 200);
+  }
+  private partialWakeTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /** The final of the turn a partial woke: the early wake is used up, so a later unrelated turn needs her name again. */
+  private spendPartialWake(): void {
+    if (this.partialWakeSeen) this.partialWakeSeen.spent = true;
   }
 
   /** A wake word with nothing after it: if no command comes inside the awake window, it was a false wake. */
@@ -3691,6 +3940,18 @@ class AssistantModeStore {
       .catch(() => undefined);
   }
 
+  /**
+   * The once-per-session warm-up does not survive the speech worker's idle unload. While Auto mode listens and can
+   * speak with the local voice, each voice onset or wake asks the worker to be warm (throttled, a no-op when it is),
+   * so a cold model loads while the owner is still talking, not after the answer is ready.
+   */
+  private warmVoiceIfCold() {
+    if (this.state.mode !== "auto" || this.state.paused || this.state.muted || this.stopped())
+      return;
+    if (!this.offlineVoiceReady || !preferences.getSnapshot().voice.speakReplies) return;
+    void keepVoiceWarm().catch(() => undefined);
+  }
+
   /** The timing of one warm-up step goes into the same latency record as the turn stages. */
   private stampPrewarm(outcome: PrewarmOutcome) {
     if (outcome.state === "done") voiceLatency.record(`prewarm.${outcome.step}`, outcome.ms);
@@ -3812,7 +4073,13 @@ class AssistantModeStore {
     void this.stopCloudCaptions();
     this.stopLiveWake();
     this.stopBargeShadow();
+    this.finishTurnStages();
     this.soak.stop(Date.now());
+    // The next session hears with fresh clocks: no clip, reply binding or side question of this one carries over.
+    this.hearingStages = new TurnClocks();
+    this.replyTurnId = null;
+    this.sideTurnId = null;
+    this.itemTurns.clear();
     // Nothing from this Auto session may survive into the next one: queued requests, a paused reply, a spent wake.
     this.queuedCommands = [];
     this.queuedHints.clear();
@@ -3848,6 +4115,9 @@ class AssistantModeStore {
     if (this.awakeTimer) window.clearTimeout(this.awakeTimer);
     this.awakeTimer = null;
     this.awakeUntil = 0;
+    this.partialWakeSeen = null;
+    if (this.partialWakeTimer) clearTimeout(this.partialWakeTimer);
+    this.partialWakeTimer = null;
     this.state.awake = false;
     this.state.interim = "";
     this.state.pending = null;
@@ -3966,6 +4236,22 @@ class AssistantModeStore {
           return;
         }
         if (!ready) {
+          const restingReason = dictationEngine ? live.reason || sttNotReadyReason(state) : "";
+          if (
+            isEarIdleReason(restingReason) &&
+            !isEarLoadingReason(restingReason) &&
+            this.earRestingTries < EAR_RESTING_RETRIES
+          ) {
+            // The warm ended with the worker resting (closed between the load and this read): no fault class names
+            // it, so no repair would start it and the strip stayed on "getting ready" with this reason. Warm it again.
+            this.earRestingTries += 1;
+            this.state.listening = false;
+            this.state.status = this.line("preparing-model");
+            this.waitForEar();
+            this.armWakeOnly();
+            this.emit();
+            return;
+          }
           this.state.listening = false;
           this.state.supported = false;
           // The measured reason, never the Windows-pack text of a rung this session cannot listen with.
@@ -3979,6 +4265,7 @@ class AssistantModeStore {
           this.armWakeOnly();
           return;
         }
+        this.earRestingTries = 0;
         this.stopWakeOnly();
         this.earRecovered();
         this.clearSttError();
@@ -4025,6 +4312,7 @@ class AssistantModeStore {
   /** Owner (or a real install) asked again — same as a manual kernel restart. */
   resetVoiceRecovery() {
     this.sttGaveUp = false;
+    this.earRestingTries = 0;
     this.sttRecoveryAttempt = 0;
     this.sttBlockedUntil = 0;
     this.earHoldUntil = 0;
@@ -5423,15 +5711,10 @@ class AssistantModeStore {
       onListeningPaused: (pause) => this.showListeningPaused(pause),
       admit: () => pttAdmits(this.listenStyle()),
       onSpeechStart: () => {
-        // A turn whose budget was already recorded at its first sound adds only its stage gaps here.
-        const finished = this.budgetRecorded
-          ? recordGapsOnly(this.turnStages)
-          : this.turnStages.finish();
-        this.budgetRecorded = false;
-        if (Object.keys(finished).length)
-          this.soak.turn(Date.now(), finished["firstAudible"] ?? null);
-        this.turnStages.reset();
-        this.turnStages.mark("micSpeechStart");
+        // A voice onset starts the hearing clock of a possible next turn. The reply in flight keeps its own clock: a
+        // noise onset, a room voice or her own voice leaking back can no longer wipe its speech end or first sound.
+        this.hearingStages.speechStart();
+        this.warmVoiceIfCold();
         this.turnClock = {
           heardAt: Date.now(),
           finalAt: null,
@@ -5470,6 +5753,8 @@ class AssistantModeStore {
       wakeProbe: async ({ audioBytes, mime }) => {
         if (!this.state.wakeEngine.ready) return null;
         const probe = await detectWake({ audioBytes, mime, wakeWord: wakeWord() });
+        // The probe scores the clip before it is handed to recognition: it is still the listening clock.
+        if (probe?.detected) this.hearingStages.listening.mark("wakeDetected");
         if (probe) {
           this.state.lastWake = { engine: probe.engine, detail: probe.detail, at: Date.now() };
           this.emit();
@@ -5477,6 +5762,9 @@ class AssistantModeStore {
         return probe;
       },
       onEarlyWake: (probe) => {
+        this.hearingStages.listening.mark("wakeDetected");
+        // The voice is about to be needed: a cold speech worker starts loading while the owner is still talking.
+        this.warmVoiceIfCold();
         this.state.lastWake = {
           engine: probe.engine,
           detail: `early ${probe.detail}`,
@@ -5544,7 +5832,11 @@ class AssistantModeStore {
       },
       onStateChange: (listening) => {
         // "thinking" is the moment the endpoint hold ran out and the clip was sent: no new timer.
-        if (listening === "thinking") stampEndpoint(this.turnStages, this.endpointHoldMs());
+        // The clip then waits in recognition on its own clock; the local ear gets the whole clip at this moment, and a
+        // realtime stream that already sent audio keeps its earlier stamp.
+        if (listening === "thinking")
+          stampEndpoint(this.hearingStages.listening, this.endpointHoldMs());
+        if (listening === "thinking") this.hearingStages.sent().mark("sttAudioFirstSent");
         if (listening === "listening") {
           this.soak.recovered();
           this.shownMicFault = "";
@@ -6306,7 +6598,7 @@ class AssistantModeStore {
     // prize — so a name that is visible in the transcript always counts.
     const heardWake = Boolean(probe?.detected) || transcriptWake.matched || this.turnPersonalWake;
     // The hands-free gates rule on a wake word that was heard (cooldown, her own voice, speech before it).
-    const guardAllows = heardWake ? this.wakeGuardAllows(text) : true;
+    const guardAllows = heardWake ? this.wakeGuardAllows(text, probe?.score ?? null) : true;
     // In hands-free a refused wake still names her: the "Friday," prefix is stripped from the command text.
     const matched = heardWake && (guardAllows || this.state.handsFree);
     const wake = {
@@ -6349,7 +6641,17 @@ class AssistantModeStore {
       decision.reason = "push-to-talk";
     }
     this.noteAddress(text, decision);
-    if (decision.closeFollowUp) this.followUpUntil = 0;
+    // The wake a partial of this clip gave is used by this final, whatever it decided.
+    this.spendPartialWake();
+    if (decision.closeFollowUp) {
+      this.followUpUntil = 0;
+      // "Rehne do" after a name-only wake answers her: the wake was real, so it is not counted as a false one.
+      if (this.wakeAwaitingCommand) {
+        this.wakeAwaitingCommand = false;
+        if (this.wakeFalseTimer) clearTimeout(this.wakeFalseTimer);
+        this.wakeFalseTimer = null;
+      }
+    }
     if (decision.tag === "self") {
       if (wake.matched) this.reportFalseWake();
       this.trace("dropped", "ignored FRIDAY's own voice (echo)");
@@ -6422,8 +6724,9 @@ class AssistantModeStore {
     // command left after the split, so a change that needs the screen never reaches the Brain by voice.
     if (wake.matched && command && this.stagedSettingsGate(command, room)) return;
     this.turnClock = { ...this.turnClock, finalAt: Date.now() };
-    this.turnStages.mark("sttFinalReceived");
-    this.turnStages.mark("brainRequestStarted");
+    this.hearingStages.heard().mark("sttFinalReceived");
+    // With the transcript fallback the wake word is known only now, after recognition.
+    if (wake.matched) this.hearingStages.heard().mark("wakeDetected");
     this.to("wake-matched");
     // A spoken self-repair ("do nahi nahi teen") acts on the repaired line; the raw words stay in the transcript and
     // the audit. A repair that changes a number, a name, a target or a consequential order is read back first.
@@ -6517,6 +6820,9 @@ class AssistantModeStore {
     if (!command) {
       this.expectCommandAfterWake();
       const ready = this.variedLine("wake", text);
+      // The wake line is her last reply now: the follow-up window reads it, not an older answer.
+      this.lastReplyText = ready;
+
       // Quiet hours and Do not disturb keep the wake answer off the speaker; the caption and the status still show.
       const wakeReady = wakeLinePlan(ready, alertsAudible());
       this.caption("friday", wakeReady.caption);
@@ -6530,6 +6836,8 @@ class AssistantModeStore {
     if (!wake.matched) voiceGate.wake.followUpSpeech(turnAt);
     voiceGate.wake.turnAccepted(turnAt);
     this.wakeAwaitingCommand = false;
+    // A new command moves the talk on: the reply to it (or her next line) is what the window reads next.
+    this.lastReplyText = "";
     if (this.wakeFalseTimer) clearTimeout(this.wakeFalseTimer);
     this.wakeFalseTimer = null;
     const lastCaption = this.state.captions[this.state.captions.length - 1];
@@ -7178,7 +7486,14 @@ class AssistantModeStore {
       this.clearHoldLines();
       this.pendingUserEcho += 1;
       this.markTurnAccepted(command);
+      // The draft may already hold answer lines: they are this turn's reply, so they are bound to it before replay.
+      this.replyTurnId = currentVoiceTurnId() ?? this.replyTurnId;
       if (brain.adoptDraft(this.draftId, this.speculative, this.turnHints())) {
+        // The adopted run's request really started with the draft.
+        this.turnStages.mark(
+          "brainRequestStarted",
+          this.turnStages.at("eagerStarted") ?? undefined,
+        );
         this.discardEager(true);
         this.remember("speculative", command, "already-started");
         this.openFollowUp();
@@ -7359,8 +7674,37 @@ class AssistantModeStore {
     return true;
   }
 
+  /**
+   * An accepted transcript becomes the reply clock: the reply before it is closed first (its gaps, its budget, its soak
+   * row), so every later stamp of this reply lands on the clock that holds its own speech end. `fresh` gives a typed
+   * turn a clean clock; a routed ✓ with no transcript waiting changes nothing.
+   */
+  private promoteTurnStages(fresh: boolean) {
+    let next = this.hearingStages.take();
+    if (!next) {
+      // Nothing waits in recognition: a typed turn, or a voice turn whose clock a routed ✓ already took. A clock that
+      // is open and has spoken nothing yet is this turn's own and is kept; otherwise the typed turn starts clean.
+      if (!fresh) return;
+      if (!this.turnStagesClosed && this.turnStages.at("ttsRequestStarted") === null) return;
+      next = new StageClock();
+    }
+    this.finishTurnStages();
+    this.turnStages = next;
+    this.budgetRecorded = false;
+    this.turnStagesClosed = false;
+  }
+
+  /** Close the reply clock once: soak first sound is speech end to first sound (see `finishReplyClock`). */
+  private finishTurnStages() {
+    if (this.turnStagesClosed) return;
+    this.turnStagesClosed = true;
+    const done = finishReplyClock(this.turnStages, this.budgetRecorded);
+    if (done) this.soak.turn(Date.now(), done.firstSoundMs);
+  }
+
   /** A turn is on its way to the Brain: the speech bookkeeping of the last reply restarts, and she is Thinking. */
   private markTurnAccepted(command = "") {
+    this.promoteTurnStages(true);
     this.turnSensitive = looksSensitive(command) || asksForSecret(command);
     this.voicedRunId = "";
     this.voicedChars = 0;
@@ -7513,6 +7857,7 @@ class AssistantModeStore {
       : fullPayload();
     this.pendingUserEcho += 1;
     affect.noteVoice({ tone: this.lastTone, speechMs: this.lastSpeechMs });
+    (side ? this.hearingStages.heard() : this.turnStages).mark("brainRequestStarted");
     let result = brain.send(command, payload);
     this.shadowTurn((a) => a.dispatch(command, Date.now()));
     if (side && !result.accepted && result.refused && result.foregroundUntouched) {
@@ -7566,18 +7911,29 @@ class AssistantModeStore {
       // already keeps it to one ask inside 30 s.
       this.pendingUserEcho = Math.max(0, this.pendingUserEcho - 1);
       this.remember("clarify", command, "asked: low confidence");
-      markTurnStage("routed", true, "", "clarifying question");
+      // Asked beside a running reply, the clarifying question is the side question's answer, not the reply's.
+      this.routingSideQuestion = side;
+      try {
+        markTurnStage("routed", true, "", "clarifying question");
+      } finally {
+        this.routingSideQuestion = false;
+      }
       this.caption("friday", result.message);
-      this.speak(result.message);
+      this.speak(result.message, side ? this.asideMeta() : {});
       this.emit();
       return true;
     }
-    markTurnStage(
-      "routed",
-      result.accepted,
-      result.message || result.reason || "the brain did not accept the turn",
-      modelIds.length ? `${modelIds.length} model(s) preferred` : "auto",
-    );
+    this.routingSideQuestion = side && result.accepted && result.reason === "quick-lane";
+    try {
+      markTurnStage(
+        "routed",
+        result.accepted,
+        result.message || result.reason || "the brain did not accept the turn",
+        modelIds.length ? `${modelIds.length} model(s) preferred` : "auto",
+      );
+    } finally {
+      this.routingSideQuestion = false;
+    }
     this.shadowTurn((a) =>
       a.brain(result.accepted ? "lane" : "refused", result.runId ?? "", Date.now()),
     );
@@ -8545,8 +8901,30 @@ class AssistantModeStore {
       markTurnStage("spoken", false, "the line was dropped by the speech queue");
       return;
     }
+    // A line of the answer (not a hold line) is speakable now, and it belongs to the turn that was routed: its first
+    // sound marks that turn spoken even when newer lines were heard meanwhile.
+    if (meta.aside) {
+      this.bindItem(queued.id, meta.aside.turnId, true);
+    } else if ((meta.priority ?? "direct") !== "chatter") {
+      this.turnStages.mark("firstSpeakableSentence");
+      if (this.replyTurnId !== null) this.bindItem(queued.id, this.replyTurnId, false);
+    }
     if (this.arbiter.size() === 1 && this.state.speaking) this.prefetchNext(this.speechGen);
     void this.drainSpeech();
+  }
+
+  /** Remember which traced turn a queued line belongs to (a short ring: a dropped line never grows it). */
+  private bindItem(id: string, turnId: number | null, aside: boolean) {
+    this.itemTurns.set(id, { turnId, aside });
+    if (this.itemTurns.size > 32)
+      this.itemTurns.delete(this.itemTurns.keys().next().value as string);
+  }
+
+  /** The speak meta of a side question's answer: bound to its traced turn, which it then hands over. */
+  private asideMeta(): SpeakMeta {
+    const turnId = this.sideTurnId;
+    this.sideTurnId = null;
+    return { aside: { turnId } };
   }
 
   /** Play what the arbiter hands out, one clause at a time; a line is never cut by a later one. */
@@ -8578,7 +8956,13 @@ class AssistantModeStore {
               ...(item.taskId ? { taskId: item.taskId } : {}),
               text: item.text,
             };
-            await this.playSpoken(item.text, gen, item.sensitive);
+            const bound = this.itemTurns.get(item.id);
+            this.itemTurns.delete(item.id);
+            await this.playSpoken(item.text, gen, item.sensitive, {
+              turnId: bound?.turnId ?? null,
+              chatter: item.priority === "chatter",
+              aside: bound?.aside === true,
+            });
           }
         } finally {
           this.playingItem = null;
@@ -9341,13 +9725,15 @@ class AssistantModeStore {
 
   /** One line for Voice diagnostics: off, listening, blocked, or why it cannot run. */
   liveWakeLine(): string {
-    if (preferences.getSnapshot().voice.liveWake !== true) return "off (Settings → Voice)";
-    if (!this.wakeFeed) return "on, waiting for Auto mode";
-    const stats = this.wakeFeed.stats();
-    const base = this.liveWakeNote || "starting";
-    return stats.unavailable
-      ? base
-      : `${base} · ${stats.chunks} chunks scored · last score ${stats.lastScore.toFixed(2)}`;
+    const stats = this.wakeFeed?.stats() ?? null;
+    return liveWakeStatus({
+      liveWake: preferences.getSnapshot().voice.liveWake === true,
+      handsFree: this.state.handsFree,
+      feed: stats
+        ? { unavailable: stats.unavailable, chunks: stats.chunks, lastScore: stats.lastScore }
+        : null,
+      note: this.liveWakeNote,
+    });
   }
 
   /** How the utterance being handled scored against the owner's saved voice (null: no saved voice, or not scored). */
@@ -9667,8 +10053,9 @@ class AssistantModeStore {
       const stt = createRealtimeStt({
         api,
         sessionId: "auto",
-        // First send and first partial are stamped on the turn clock, so the self-test can show a real measurement.
-        clock: this.turnStages,
+        // First send and first partial are stamped on the hearing clock of the utterance (its final on the clip in
+        // recognition), so the self-test can show a real measurement and a reply in flight is never touched.
+        clock: this.hearingClock,
         onTranscript: (event) => {
           if (event.type !== "partial") return;
           if (this.state.mode !== "auto" || this.state.paused || this.state.speaking) return;
@@ -9780,7 +10167,8 @@ class AssistantModeStore {
           ok: false,
           error: "cloud speech runs in the installed desktop app",
         },
-      clock: this.turnStages,
+      // Stamps land on the reply being spoken at that moment, not on the clock of the turn the stream was made in.
+      clock: this.replyClock,
       // Play while it arrives only when the owner switched it on and the browser can do it.
       media:
         sanitizeCloudPrefs(preferences.getSnapshot().voice.cloudVoice).streamPlayback &&
@@ -9882,12 +10270,25 @@ class AssistantModeStore {
    * the old clip must not start. The microphone stays open so the owner can
    * interrupt; isSelfEcho drops FRIDAY's own voice.
    */
-  private playSpoken(spoken: string, gen: number, sensitive = false): Promise<void> {
+  private playSpoken(
+    spoken: string,
+    gen: number,
+    sensitive = false,
+    bind: { turnId?: number | null; chatter?: boolean; aside?: boolean } = {},
+  ): Promise<void> {
     if (gen !== this.speechGen) return Promise.resolve();
     if (!spokenReplyAllowed(this.state.mode, this.state.muted)) return Promise.resolve();
-    // "Requested" is not "heard": the first sound is stamped separately, when the player really starts.
-    this.turnStages.mark("firstSpeakableSentence");
-    this.turnStages.mark("ttsRequestStarted");
+    // The clock of the reply this line belongs to, held for the whole clip: a newer turn gets a clock of its own. A
+    // hold line is not the answer, so it stamps none of the answer's stages, and neither does a side question's
+    // answer, which is not the running reply's sound (it marks only its own turn spoken).
+    const clock = this.turnStages;
+    // An aside with no traced turn of its own (a typed side question) marks no turn: never the reply's.
+    const marksSpoken = bind.chatter !== true && !(bind.aside === true && bind.turnId == null);
+    const stamp = marksSpoken && bind.aside !== true;
+    const turnId = bind.turnId ?? null;
+    // "Requested" is not "heard": the first sound is stamped separately, when the first sample really plays.
+    if (stamp) clock.mark("firstSpeakableSentence");
+    if (stamp) clock.mark("ttsRequestStarted");
     if (this.turnClock.audioAt == null) {
       this.turnClock = { ...this.turnClock, audioAt: Date.now() };
       const latency = firstAudioLatency(this.turnClock.tokenAt, this.turnClock.audioAt);
@@ -9915,13 +10316,25 @@ class AssistantModeStore {
     return speakText(spoken, argTuning, {
       ...(first ? { first: true } : {}),
       onFirstAudio: () => {
-        if (gen === this.speechGen) this.turnStages.mark("ttsFirstAudioReceived");
+        if (gen === this.speechGen && stamp) clock.mark("ttsFirstAudioReceived");
+      },
+      onDecoded: () => {
+        if (gen === this.speechGen && stamp) clock.mark("audioFirstDecoded");
+      },
+      // The first sample really reaches the speaker (the scheduled start of raw samples plus the output latency, or
+      // the audio element's "playing"): the first sound of the reply, and the moment its turn counts as spoken.
+      onFirstSample: () => {
+        if (gen !== this.speechGen) return;
+        if (stamp && clock === this.turnStages) {
+          clock.mark("playbackFirstSample");
+          if (!this.budgetRecorded) this.budgetRecorded = recordTurnBudget(this.turnStages);
+        }
+        if (turnId !== null)
+          markTurnStage("spoken", true, "", this.spokenDetail(), Date.now(), turnId);
       },
       onStart: () => {
         if (gen !== this.speechGen) return;
         this.shadowTurn((a) => a.tts("first-audio", `g${gen}`, 0, Date.now()));
-        this.turnStages.mark("playbackFirstSample");
-        if (!this.budgetRecorded) this.budgetRecorded = recordTurnBudget(this.turnStages);
         this.replyStartedAt = Date.now();
         this.noteApprovalSpoken("start");
         this.bargeDetector.playbackStarted(performance.now());
@@ -10005,12 +10418,17 @@ class AssistantModeStore {
           this.pcmNoteSaid = pcmNote;
           this.trace("segment", pcmNote);
         }
-        markTurnStage(
-          "spoken",
-          how !== "none",
-          "no speech engine could speak the reply",
-          `${engine}${route.voiceId ? ` · ${route.voiceId}` : ""}${lastClipUsedPcm() ? " · pcm" : ""}${pcmNote ? ` · ${pcmNote}` : ""}`,
-        );
+        // The first sample already marked the turn spoken; this row names a failure, or a voice that gave no
+        // first-sample event. A hold line never marks the answer spoken.
+        if (marksSpoken || how === "none")
+          markTurnStage(
+            "spoken",
+            how !== "none",
+            "no speech engine could speak the reply",
+            `${engine}${route.voiceId ? ` · ${route.voiceId}` : ""}${lastClipUsedPcm() ? " · pcm" : ""}${pcmNote ? ` · ${pcmNote}` : ""}`,
+            Date.now(),
+            turnId,
+          );
         this.trace("segment", `turn: ${turnTraceLine(voiceTurn())}`);
         if (how !== "none") {
           this.noteTtsOutcome(true);
@@ -10031,7 +10449,7 @@ class AssistantModeStore {
         if (gen !== this.speechGen) return;
         const detail = String((error as Error)?.message || error);
         this.state.tts = { ...this.state.tts, engine: "none", lastError: detail };
-        markTurnStage("spoken", false, detail);
+        markTurnStage("spoken", false, detail, "", Date.now(), turnId);
         this.noteTtsOutcome(false);
         this.to("tts-failed");
         this.state.speaking = false;
@@ -10040,6 +10458,13 @@ class AssistantModeStore {
         this.showVoiceOutputFailure(`voice output failed — ${detail}`);
         this.emit();
       });
+  }
+
+  /** The voice that made the first sound of a clip, for the turn trace's "spoken" row. */
+  private spokenDetail(): string {
+    const route = lastSpeechRoute();
+    const engine = route.engine.includes("supertonic") ? "supertonic" : route.engine || "voice";
+    return `${engine}${route.voiceId ? ` · ${route.voiceId}` : ""} · first sound`;
   }
 
   /** Speak finished sentences of a live answer, then the tail when it ends. */
@@ -10075,11 +10500,14 @@ class AssistantModeStore {
       this.deferredStream = { runId, text, final };
       return;
     }
+    // The reply so far is her last reply for the follow-up window (did she ask something, what is the talk about).
+    this.lastReplyText = stripDeliveryTags(text).slice(-600);
     if (this.voicedRunId !== runId) {
       this.voicedRunId = runId;
       this.voicedChars = 0;
       this.voicedPrefix = "";
       this.firstClauseDue = true;
+
       // The clauses heard of an earlier reply are not part of this one.
       beginPlayedReply(runId);
     }
@@ -10232,7 +10660,7 @@ class AssistantModeStore {
     this.spokenUpTo = at + 1;
     this.caption("friday", answer.text);
     this.emit();
-    this.speak(answer.text);
+    this.speak(answer.text, this.asideMeta());
   }
 
   /** Read back FRIDAY's answers while auto mode is on. */

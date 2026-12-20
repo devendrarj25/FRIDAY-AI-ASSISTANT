@@ -370,6 +370,7 @@ function cacheSummary() {
 
 /** Remove the spoken-reply, raw-clip, wake and system-voice audio. Returns how many files went, per group. */
 function clearCaches() {
+  resetTtsCacheIndex();
   const cleared = { replies: 0, rawClips: 0, wakeClips: 0, systemClips: 0 };
   for (const target of cacheTargets()) {
     for (const file of cacheFiles(target)) {
@@ -416,6 +417,7 @@ function boundTtsCache({
   keep = [],
 } = {}) {
   const none = { removed: 0, freed: 0, kept: 0, keptBytes: 0 };
+  resetTtsCacheIndex();
   const target = cacheTargets().find((entry) => entry.group === "replies");
   if (!target || !insideBase(target)) return none;
   const protectedNames = new Set(keep.map((file) => path.basename(String(file))));
@@ -453,6 +455,151 @@ function boundTtsCache({
   return { removed, freed, kept: count, keptBytes: bytes };
 }
 
+// ----------------------------------------------------------------------------- the bound on the speaking path
+// Every new spoken line used to walk the whole folder (a directory read and one lstat per file, up to 2000) on the
+// thread that owns the window; on Windows each lstat passes the antivirus filter, so the HUD stuttered while FRIDAY
+// spoke. The speaking path keeps an index instead: built once, off the thread, then kept by each write and removal.
+// The owner's own actions (delete voice data, the sync bound above) drop it, so it is rebuilt from the disk.
+
+/** { key, dir, files: Map<name, { size, at }>, bytes } once built, else null. */
+let ttsIndex = null;
+let ttsChain = Promise.resolve();
+
+function resetTtsCacheIndex() {
+  ttsIndex = null;
+}
+
+/** insideBase without blocking the thread. */
+async function insideBaseAsync(target) {
+  try {
+    if (!(await fs.promises.lstat(target.dir)).isDirectory()) return false;
+    const [base, dir] = await Promise.all([
+      fs.promises.realpath(target.base),
+      fs.promises.realpath(target.dir),
+    ]);
+    const rel = path.relative(base, dir);
+    return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+  } catch {
+    return false;
+  }
+}
+
+/** Runs `work` over `items`, at most `limit` at a time. */
+async function eachLimited(items, limit, work) {
+  let next = 0;
+  const lane = async () => {
+    while (next < items.length) {
+      const item = items[next];
+      next += 1;
+      await work(item);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, lane));
+}
+
+async function lstatRegular(file) {
+  try {
+    const stat = await fs.promises.lstat(file);
+    return stat.isFile() ? stat : null;
+  } catch {
+    return null;
+  }
+}
+
+async function buildTtsIndex(key) {
+  const target = cacheTargets().find((entry) => entry.group === "replies");
+  if (!target || !(await insideBaseAsync(target))) return null;
+  let entries;
+  try {
+    entries = await fs.promises.readdir(target.dir, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  const index = { key, dir: target.dir, files: new Map(), bytes: 0 };
+  const names = entries
+    .filter((entry) => entry.isFile() && TTS_CACHE_NAME.test(entry.name))
+    .map((entry) => entry.name);
+  await eachLimited(names, 16, async (name) => {
+    const stat = await lstatRegular(path.join(target.dir, name));
+    if (!stat) return;
+    index.files.set(name, { size: stat.size, at: stat.mtimeMs });
+    index.bytes += stat.size;
+  });
+  return index;
+}
+
+/** Puts a file just written into the index (or takes it out when it is gone). */
+async function noteTtsFile(index, file) {
+  const name = path.basename(String(file || ""));
+  if (!TTS_CACHE_NAME.test(name) || path.dirname(String(file)) !== index.dir) return;
+  const before = index.files.get(name);
+  if (before) index.bytes -= before.size;
+  index.files.delete(name);
+  const stat = await lstatRegular(file);
+  if (!stat) return;
+  index.files.set(name, { size: stat.size, at: stat.mtimeMs });
+  index.bytes += stat.size;
+}
+
+async function boundOnce({
+  maxBytes = TTS_CACHE_MAX_BYTES,
+  maxFiles = TTS_CACHE_MAX_FILES,
+  keep = [],
+  added = [],
+} = {}) {
+  const none = { removed: 0, freed: 0, kept: 0, keptBytes: 0 };
+  const key = `${paths.root() || ""}`;
+  if (!ttsIndex || ttsIndex.key !== key) {
+    ttsIndex = await buildTtsIndex(key);
+    if (!ttsIndex) return none;
+  } else {
+    for (const file of added) await noteTtsFile(ttsIndex, file);
+  }
+  const index = ttsIndex;
+  let count = index.files.size;
+  let bytes = index.bytes;
+  let removed = 0;
+  let freed = 0;
+  if (count > maxFiles || bytes > maxBytes) {
+    const protectedNames = new Set(keep.map((file) => path.basename(String(file))));
+    const ordered = [...index.files.entries()].sort(
+      (a, b) => a[1].at - b[1].at || (a[0] < b[0] ? -1 : 1),
+    );
+    for (const [name, item] of ordered) {
+      if (count <= maxFiles && bytes <= maxBytes) break;
+      if (protectedNames.has(name)) continue;
+      const file = path.join(index.dir, name);
+      // Looked at again just before it goes: a link put there since the index was built is never removed.
+      const stat = await lstatRegular(file);
+      if (stat) {
+        try {
+          await fs.promises.rm(file, { force: true });
+        } catch {
+          continue;
+        }
+        removed += 1;
+        freed += stat.size;
+      }
+      index.files.delete(name);
+      index.bytes -= item.size;
+      count -= 1;
+      bytes -= item.size;
+    }
+  }
+  return { removed, freed, kept: count, keptBytes: bytes };
+}
+
+/**
+ * boundTtsCache for the speaking path: the same limits, names and link rules, with no synchronous file call. `added`
+ * lists files just written (they join the index); `keep` the ones that stay whatever the limits say. Calls run one
+ * after another, and a failure is an empty answer, never a throw.
+ */
+function boundTtsCacheAsync(options = {}) {
+  const run = ttsChain.then(() => boundOnce(options));
+  ttsChain = run.catch(() => {});
+  return run.catch(() => ({ removed: 0, freed: 0, kept: 0, keptBytes: 0 }));
+}
+
 /** Remove one FRIDAY-named regular file (never a link). Returns its size, or -1 when it stayed. */
 function removeClip(file) {
   try {
@@ -472,6 +619,7 @@ function removeClip(file) {
  * Answers how many files went (the voiceprint counts as one), their size, and how many stayed.
  */
 function clearVoiceData() {
+  resetTtsCacheIndex();
   let removed = 0;
   let bytes = 0;
   let failed = 0;
@@ -646,6 +794,8 @@ module.exports = {
   deleteAll,
   clearVoiceData,
   boundTtsCache,
+  boundTtsCacheAsync,
+  resetTtsCacheIndex,
   TTS_CACHE_MAX_BYTES,
   TTS_CACHE_MAX_FILES,
   useForTests,

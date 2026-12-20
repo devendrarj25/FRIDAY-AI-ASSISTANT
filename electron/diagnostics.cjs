@@ -1352,14 +1352,21 @@ async function applyFix(ctx, id, helpers = {}) {
         say(
           `installing kernel dependencies with ${python.executable} (this can take a few minutes)`,
         );
-        const base = [...python.prefix, "-m", "pip", "install", "--prefer-binary", "-r", req];
-        const out = await run(python.exe, base, 600000);
+        // faster-whisper, rapidocr, chromadb and magika declare the CPU onnxruntime wheel: with a GPU build of ONNX
+        // Runtime installed it is kept out, and put back if it lands anyway (electron/kernel-deps.cjs, shared guard).
+        const installRequirements = (extra) =>
+          require("./kernel-deps.cjs").withGpuOnnxRuntimeKept({
+            python,
+            args: [...extra, "--prefer-binary", "-r", req],
+            install: (args) =>
+              run(python.exe, [...python.prefix, "-m", "pip", "install", ...args], 600000),
+            root,
+            log: say,
+            what: "the kernel packages",
+          });
+        const out = await installRequirements([]);
         if (out === null) {
-          const user = await run(
-            python.exe,
-            [...python.prefix, "-m", "pip", "install", "--user", "--prefer-binary", "-r", req],
-            600000,
-          );
+          const user = await installRequirements(["--user"]);
           if (user === null) {
             return {
               ok: false,

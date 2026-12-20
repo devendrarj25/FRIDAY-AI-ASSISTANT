@@ -274,8 +274,22 @@ export function VoiceDiagnostics({ voice }: { voice: AssistantModeState }) {
       label: "first clause to first sound (brain not included)",
       value: figureLine("firstClauseToFirstAudible"),
     },
-    { label: "early recognition overlap", value: figureLine("eagerOverlap") },
-    { label: "acknowledgement (armed to audible)", value: figureLine("ackArmedToAudible") },
+    {
+      label: "wake word to first sound (the transcript fallback knows the wake after recognition)",
+      value: figureLine("wakeToFirstSound"),
+    },
+    {
+      label: "early recognition overlap",
+      value: figureLine("eagerOverlap", voiceLatency, {
+        eagerTurn: preferences.getSnapshot().voice.eagerTurn === true,
+      }),
+    },
+    {
+      label: "acknowledgement (armed to audible)",
+      value: figureLine("ackArmedToAudible", voiceLatency, {
+        instantAck: preferences.getSnapshot().voice.instantAck === true,
+      }),
+    },
     ...earlyStartRows(preferences.getSnapshot().voice),
     ...echoReferenceRows(echoDiagnostics()),
     ...voiceGate.trackProcessingRows(),

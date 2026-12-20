@@ -23,12 +23,15 @@ import {
   EARLY_EVERY_MS,
   EARLY_WINDOW_MS,
   GOOD_TO_STEP_UP,
+  GOOD_TO_STEP_UP_AFTER_FREEZE,
   MIN_FRAMES,
   UNFOCUSED_CEILING_HZ,
   UNFOCUSED_CLASS,
   createGovernor,
   getPerfStatus,
   installPerfGovernor,
+  isWorkInFlight,
+  setWorkInFlight,
   judgeSample,
 } from "../../src/lib/friday/perf-governor";
 
@@ -72,6 +75,20 @@ describe("the quality tier", () => {
     expect(g.tier()).toBe("lean");
     expect(g.push("idle")).toBe("lean");
     expect(g.push("good")).toBe("balanced");
+  });
+
+  it("comes back after a short smooth stretch when one freeze alone stepped it down", () => {
+    const g = createGovernor();
+    expect(g.push("bad", true)).toBe("balanced");
+    expect(GOOD_TO_STEP_UP_AFTER_FREEZE).toBeLessThan(GOOD_TO_STEP_UP);
+    for (let i = 0; i < GOOD_TO_STEP_UP_AFTER_FREEZE - 1; i++)
+      expect(g.push("good")).toBe("balanced");
+    expect(g.push("good")).toBe("full");
+    // Two slow windows in a row are not a moment: the long return applies.
+    g.push("bad");
+    expect(g.push("bad")).toBe("balanced");
+    for (let i = 0; i < GOOD_TO_STEP_UP - 1; i++) expect(g.push("good")).toBe("balanced");
+    expect(g.push("good")).toBe("full");
   });
 
   it("a PC that copes never leaves the full look", () => {
@@ -198,6 +215,32 @@ describe("installing it in the page", () => {
     await f.tick();
     expect(f.classes.has("friday-perf-balanced")).toBe(true);
     off();
+  });
+
+  it("does not step down at once for a long task while a run is in flight, and does after it", async () => {
+    const f = fakeEnv();
+    let working = true;
+    const off = installPerfGovernor({ ...f.env, working: () => working, now: () => 100_000 });
+    await f.tick();
+    f.longTask(900);
+    expect(f.classes.has("friday-perf-balanced")).toBe(false);
+    working = false;
+    f.longTask(900);
+    expect(f.classes.has("friday-perf-balanced")).toBe(true);
+    off();
+  });
+
+  it("the page reads the run flag the live model sets", () => {
+    setWorkInFlight(true);
+    expect(isWorkInFlight()).toBe(true);
+    setWorkInFlight(false);
+    expect(isWorkInFlight()).toBe(false);
+    const src = fs.readFileSync(path.resolve("src/lib/friday/perf-governor.ts"), "utf8");
+    expect(src).toContain("working: isWorkInFlight,");
+    const live = fs.readFileSync(path.resolve("src/lib/friday/use-friday-live.ts"), "utf8");
+    expect(live).toMatch(/setWorkInFlight\(/);
+    // Cleared when the graph unmounts, so a run marked in flight never outlives the screen that set it.
+    expect(live).toMatch(/return \(\) => setWorkInFlight\(false\)/);
   });
 
   it("pauses longer between samples in the first minute after boot (12 s) than after it (10 s)", async () => {

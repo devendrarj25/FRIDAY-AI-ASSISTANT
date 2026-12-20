@@ -109,6 +109,8 @@ _last_used: float | None = None
 _idle_limit_s = 600.0
 _load_ms: dict[str, int] = {}
 _fallbacks: dict[str, int] = {}
+_skips: dict[str, int] = {}  # model runs a turn did not need (note_skip)
+_load_stages: dict[str, Any] = {}  # the split of the last whisper load (get_model, the load op, warm_ears)
 _unloads = 0
 _cache_lock = threading.RLock()  # held for a whole request, so the idle watch never unloads a model mid-decode
 _whisper_error: str | None = None
@@ -249,6 +251,53 @@ def ear_language_cue(samples) -> dict | None:
         return None
     touch()
     return {"en": probs.get("en", 0.0), "hi": probs.get("hi", 0.0)}
+
+
+def early_cue_wanted(route: Route, language: str, speech_pref: str, extras: dict | None, samples) -> bool:
+    """True when an auto turn asks the clip's language BEFORE the Hindi ear reads it: the turn is ear-first with no
+    lock, the ear is installed, nothing was read of this clip yet, and the owner's large model is resident on the card
+    (``live_ear_outranks_english_ears``), where one language guess on the first seconds costs a few tens of ms and an
+    ear decode of an English turn (thrown away by its own gate) costs far more. On a processor tier the ear stays first,
+    as before: there the ear is the cheaper read."""
+    return (
+        samples is not None
+        and route.ear
+        and route.why == "ear-first"
+        and route.lock is None
+        and hindi_ear.listen_mode(language, speech_pref) == "auto"
+        and len(samples) / RATE <= SHORT_DECODE_POLICY["maxClipS"]
+        and not (extras or {}).get("ear_heard")
+        and hindi_ear.ready()
+        and live_ear_outranks_english_ears()
+    )
+
+
+def note_skip(kind: str) -> None:
+    """Count one model run the worker did not need (reported beside the fallbacks, never as one)."""
+    _skips[kind] = _skips.get(kind, 0) + 1
+
+
+# The final decode of a short clip (the usual spoken command). faster-whisper's own defaults re-decode a turn whose mean
+# token log-probability is under -1.0 at temperatures 0.2 to 1.0 with sampling and keep the best failed sample (up to
+# six decodes, and the kept text is a sampled guess: "i love you", "thank you"); they also decode timestamp tokens.
+# Greedy at temperature 0 with no timestamp tokens is one decode; a poor read is judged by the gates and the ladder
+# that already exist (the lock floor, the hearing ladder), never by sampling. Long clips keep the library's ladder
+# (its compression-ratio check catches a repetition loop over many windows). Sources (fetched 2026-12-20):
+# github.com/SYSTRAN/faster-whisper faster_whisper/transcribe.py (transcribe defaults and the fallback loop).
+SHORT_DECODE_POLICY: dict[str, Any] = {"maxClipS": 8.0, "temperature": 0.0, "withoutTimestamps": True}
+
+
+def short_decode_options(seconds: float | None, word_timestamps: bool, keep_segments: bool = False) -> dict:
+    """The decode options of a short final (``SHORT_DECODE_POLICY``); nothing for a long or unknown clip. Word timings
+    need the timestamp tokens, so they keep them, and so does a read whose segments may be read again in their own
+    language (``keep_segments``: ``rescore_segments`` splits a Hinglish turn at its segment boundaries, and with no
+    timestamp tokens the whole clip is one segment)."""
+    if seconds is None or seconds > SHORT_DECODE_POLICY["maxClipS"]:
+        return {}
+    out: dict = {"temperature": SHORT_DECODE_POLICY["temperature"]}
+    if SHORT_DECODE_POLICY["withoutTimestamps"] and not word_timestamps and not keep_segments:
+        out["without_timestamps"] = True
+    return out
 
 
 def ear_keeps_live(mode: str, heard: dict | None, hotwords: list[str]) -> bool:
@@ -920,7 +969,9 @@ def open_whisper(cls, wanted: str, spec: dict):
     step_down = bool(spec.get("step_down"))
     cpu_reason = "cuda-libraries-not-loaded"
     if spec["device"] == "cuda":
+        probe_started = _now()  # the probe is the cost here (a short nvidia-smi run); the plan itself is arithmetic
         plan = cuda_load_plan(wanted, spec["compute_type"], free_vram_gb())
+        _load_stages["vramProbeMs"] = int((_now() - probe_started) * 1000)
         if plan["action"] == "compute":
             spec["compute_type"] = plan["compute_type"]
         elif plan["action"] == "small":
@@ -1172,6 +1223,7 @@ HEAVY_RANK = 4
 USE_OPS = frozenset(
     {
         "load",
+        "warm-ears",
         "transcribe",
         "flush",
         "self-test",
@@ -1402,6 +1454,8 @@ def cache_status() -> dict:
         "idleUnloadSec": int(_idle_limit_s),
         "unloadCount": _unloads,
         "fallbacks": {"total": sum(_fallbacks.values()), "byKind": dict(_fallbacks)},
+        "skips": {"total": sum(_skips.values()), "byKind": dict(_skips)},
+        "loadStages": dict(_load_stages),
         "memory": memory_pressure(),
         "admit": _last_admit,
     }
@@ -1573,6 +1627,7 @@ def get_model(name: str, model_path: str | None = None, auto: bool = False, comp
     admit("whisper", load_estimate_mb(wanted), required=True)
     started = _now()
     spec["step_down"] = auto  # an automatic pick may step a big size down to small on the CPU (`open_whisper`)
+    _load_stages.clear()
     _model, _used = open_whisper(cls, wanted, spec)
     if _used != spec["device"]:
         note_fallback("cuda-to-cpu")
@@ -1584,8 +1639,39 @@ def get_model(name: str, model_path: str | None = None, auto: bool = False, comp
     _model_name = wanted
     _load_count += 1
     _load_ms[wanted] = int((_now() - started) * 1000)
+    # What the load cost, by stage, so the real split is read from the owner's Voice diagnostics: the free-memory probe,
+    # the open (disk, CUDA set-up, and a weight conversion whenever the compute type differs from the saved float16
+    # weights: opennmt.net/CTranslate2/quantization.html), then the warm-up decodes (the load op adds ``warmMs``).
+    _load_stages.update(
+        {
+            "model": wanted,
+            "device": _device_name,
+            "computeType": _compute_type,
+            "converted": _device_name == "cuda" and _compute_type != "float16",
+            "openMs": max(0, _load_ms[wanted] - int(_load_stages.get("vramProbeMs") or 0)),
+        }
+    )
     touch()
     return _model
+
+
+def warm_ears(req: dict) -> dict:
+    """The ``warm-ears`` op: open the Hindi ear ahead of the first turn when this listening language reaches it
+    (``hindi_ear.tries_ear``: Hindi or auto), so the first Hindi or auto turn pays no ear load. English, Roman Hinglish
+    and other languages open nothing. The worker's memory admission still decides (a refusal is not an error)."""
+    language = str(req.get("language") or "")
+    pref = str(req.get("speech_pref") or req.get("speechPref") or "")
+    if not hindi_ear.tries_ear(language, pref) or not hindi_ear.ready():
+        return {"ok": True, "warmed": [], "reason": "not-wanted"}
+    if hindi_ear.loaded():
+        return {"ok": True, "warmed": [], "reason": "already-open"}
+    started = _now()
+    if not hindi_ear.warm():
+        return {"ok": True, "warmed": [], "reason": hindi_ear.last_skip() or "not-opened"}
+    _load_ms[HINDI_EAR_NAME] = int((_now() - started) * 1000)
+    _load_stages["earMs"] = _load_ms[HINDI_EAR_NAME]
+    touch()
+    return {"ok": True, "warmed": [HINDI_EAR_NAME], "earMs": _load_ms[HINDI_EAR_NAME]}
 
 
 def warm_model(model) -> int:
@@ -3465,6 +3551,25 @@ def _transcribe_prepared(
     ear_heard: dict | None = None  # the ear's line and cue behind an English gate, handed to the open re-read
     gate_why, ear_unsure = "", False
     skip_note = ""  # the Hindi ear could not open for this turn: said in the reply, never a silent English decode
+    pre_cue: dict | None = None  # the clip's language guess asked before the ear (``early_cue_wanted``)
+    pre_cue_known = False
+    if (
+        trelis is None
+        and not own_ears_off
+        and not moon_text
+        and not swift_text
+        and early_cue_wanted(route, language, speech_pref, extras, samples)
+    ):
+        # Ask the clip first, then send it to the right ear: clear English skips the Hindi ear (its decode, its gate and
+        # the whisper read after it) and is read by the owner's model locked to English (no language pass, no Hinglish
+        # prompt); clear Hindi and an unclear clip keep the ear first, with this guess handed to its English gate. A
+        # locked read under the cue floor still goes to the open route, which puts the ear first again.
+        pre_cue, pre_cue_known = ear_language_cue(samples), True
+        if hindi_ear.cue_verdict(pre_cue) == "en":
+            route = Route(False, "en", "cue-en", LOCK_FLOORS["cue-en"], "")
+            note_skip("hindi-ear-cue-en")
+            ear_note = "the clip's own language guess said English: faster-whisper heard it locked to English"
+        check_cancel()
     if trelis is None and pick.action == ear_pick.SWIFT_FIRST and not moon_text and samples is not None:
         # The owner picked FRIDAY Ear Swift for Hindi: it reads before the Hindi ear. When it cannot (not installed,
         # refused, silent) the Hindi ear and the usual order follow, and the reply says the pick was not honoured.
@@ -3508,6 +3613,8 @@ def _transcribe_prepared(
             gate = hindi_ear.english_gate(hindi_text, ear_conf, hotword_list((extras or {}).get("hotwords")))
             cue_known = bool(held) and "cue" in held
             cue = held["cue"] if held and cue_known else None
+            if not cue_known and pre_cue_known:
+                cue, cue_known = pre_cue, True  # asked before the ear: never asked twice
             if gate["verdict"] == "listen":
                 if not cue_known:
                     cue, cue_known = ear_language_cue(samples), True
@@ -3525,7 +3632,8 @@ def _transcribe_prepared(
             swift_text = swift_final(samples, mode, hotword_list((extras or {}).get("hotwords")))
         if hindi_text:
             engine = "hindi-ear"
-            hindi_text = snap_text(hindi_text, hotword_list((extras or {}).get("hotwords")))
+            # Punctuation runs on the kept line only (the ear returns it raw): a refused line never paid for it.
+            hindi_text = snap_text(hindi_ear.punctuate(hindi_text), hotword_list((extras or {}).get("hotwords")))
         elif swift_text:
             engine = SWIFT.engine
         elif gate_english:
@@ -3710,6 +3818,14 @@ def _transcribe_prepared(
         "condition_on_previous_text": False,
         **decode_options(extras, lang is not None),
     }
+    kwargs.update(
+        short_decode_options(
+            len(samples) / RATE if samples is not None else None,
+            bool(kwargs.get("word_timestamps")),
+            # A read the Hinglish rescore may split: no ear of its own, not English-locked, not declared English.
+            alt is None and lang != "en" and turn_mode(speech_pref or language) != "en",
+        )
+    )
     if hint:
         kwargs["initial_prompt"] = hint[:800]
     guard_hotwords(kwargs)
@@ -4592,6 +4708,8 @@ def _handle_op(req: dict) -> dict:
             loaded_ms = int((time.time() - started) * 1000)
             # Only a model this call opened is warmed; a request for the one already open costs nothing.
             warm_ms = warm_model(model) if _load_count != before else 0
+            if _load_count != before:
+                _load_stages["warmMs"] = warm_ms
             return {
                 "ok": True,
                 "model": opened_model_name(),
@@ -4599,11 +4717,14 @@ def _handle_op(req: dict) -> dict:
                 "elapsedMs": loaded_ms,
                 "loadMs": _load_ms.get(_model_name or ""),
                 "warmMs": warm_ms,
+                "loadStages": dict(_load_stages),
                 "loadCount": _load_count,
                 "inference": "verified",
             }
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "reason": "model-load-failed", "error": str(exc)[-600:], "loadCount": _load_count}
+    if op == "warm-ears":
+        return warm_ears(req)
     if op == "cancel":
         return request_cancel(str(req.get("utteranceId") or ""))
     if op == "score-turn":

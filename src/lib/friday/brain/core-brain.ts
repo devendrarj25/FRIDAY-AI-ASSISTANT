@@ -317,6 +317,14 @@ export const VOICE_WEB_DEADLINE_MS = VOICE_ROUTER_DEADLINE_MS;
 const SPOKEN_EVIDENCE_CHARS = 1500;
 const SPOKEN_NOTE_LIMIT = 3;
 const SPOKEN_NOTE_CHARS = 160;
+/**
+ * The most evidence a typed turn sends. The model's window is shared with FRIDAY's identity, memory, history and tool
+ * definitions; uncapped evidence pushed a small local model past its context length. The rest stays on this PC.
+ */
+export const CHAT_EVIDENCE_CHARS = 8000;
+/** A typed turn carries every note that shapes the answer, and only the last few trace notes. */
+export const CHAT_TRACE_NOTE_LIMIT = 4;
+const CHAT_NOTE_CHARS = 400;
 /** A note that changes the answer (a failure to name, a thing not to invent), not a trace line. */
 const ANSWER_SHAPING_NOTE =
   /failed|say so|not treating as fact|do not |did not ask|use only|contradict|unavailable|not live|nothing|not installed|waits for/i;
@@ -366,6 +374,28 @@ export function resetCapabilityOfferForTests(): void {
 
 const capSpoken = (text: string, max: number): string =>
   text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
+
+/**
+ * The notes a typed turn sends: every note that changes the answer (a failure to name, a thing not to invent) and the
+ * last four trace notes, in their own order, each capped. The full trace stays on `Cognition.notes` for the owner.
+ */
+export function chatNotes(notes: string[]): string {
+  const trace = notes
+    .map((note, index) => ({ note, index }))
+    .filter(({ note }) => !ANSWER_SHAPING_NOTE.test(note))
+    .slice(-CHAT_TRACE_NOTE_LIMIT)
+    .map(({ index }) => index);
+  const keep = new Set(trace);
+  return notes
+    .filter((note, index) => keep.has(index) || ANSWER_SHAPING_NOTE.test(note))
+    .map((note) => `Note: ${capSpoken(note, CHAT_NOTE_CHARS)}`)
+    .join("\n");
+}
+
+/** Typed-turn evidence, capped like the spoken one but larger. */
+export function capChatEvidence(evidence: string): string {
+  return capSpoken(evidence, CHAT_EVIDENCE_CHARS);
+}
 
 /** At most three short notes that shape the spoken answer; the rest stay on `Cognition.notes`. */
 function spokenNotes(notes: string[]): string {
@@ -1771,9 +1801,9 @@ class CoreBrain {
           capSpoken(evidence, SPOKEN_EVIDENCE_CHARS),
           spokenNotes(notes),
         ].filter(Boolean) as string[])
-      : ([options.extra, evidence].filter(Boolean) as string[]);
+      : ([options.extra, capChatEvidence(evidence)].filter(Boolean) as string[]);
     if (!spoken) {
-      if (notes.length) extraParts.push(notes.map((n) => `Note: ${n}`).join("\n"));
+      if (notes.length) extraParts.push(chatNotes(notes));
       extraParts.push(IDENTITY_DIRECTIVE);
     }
 

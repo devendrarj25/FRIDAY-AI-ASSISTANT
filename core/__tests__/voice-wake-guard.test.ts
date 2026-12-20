@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { advanceVad, suppressSelfVoice } from "../../src/lib/friday/voice-audio";
-import { wakeGuardRows } from "../../src/lib/friday/voice-diagnostics-rows";
+import { liveWakeStatus, wakeGuardRows } from "../../src/lib/friday/voice-diagnostics-rows";
 import { MAX_RING_MS, PcmRing, TARGET_RATE } from "../../src/lib/friday/pcm-capture";
 import {
   normalizeWakeGuardConfig,
@@ -144,6 +144,45 @@ describe("wake guard: VAD must have heard speech first", () => {
     expect(room.guard.speechHeardMs(room.now)).toBeGreaterThanOrEqual(240);
     room.quiet(4000);
     expect(wakeAt(room).reason).toBe("no-speech");
+  });
+
+  it("a transcript judged after a slow decode is backed by the clip's own speech, a frame never is", () => {
+    const transcript = { kind: "utterance" as const, source: "transcript" as const, score: 1 };
+    const room = new Room();
+    room.quiet(400);
+    room.talk(800);
+    // The closing pause and a cold decode: the final arrives 6 s after the speech ended.
+    room.quiet(6000);
+    expect(wakeAt(room, transcript).reason).toBe("no-speech");
+    expect(wakeAt(room, { ...transcript, clipSpeechMs: 600 })).toEqual({
+      accept: true,
+      reason: "accepted",
+    });
+    const short = new Room();
+    short.quiet(400);
+    short.talk(800);
+    short.quiet(6000);
+    expect(wakeAt(short, { ...transcript, clipSpeechMs: 100 }).reason).toBe("no-speech");
+    // An engine frame and a candidate without a source keep the VAD's own reading.
+    expect(wakeAt(short, { kind: "frame", clipSpeechMs: 900 }).reason).toBe("no-speech");
+    expect(wakeAt(short, { score: 1, clipSpeechMs: 900 }).reason).toBe("no-speech");
+  });
+
+  it("the clip's speech never lets her own voice through", () => {
+    const room = new Room();
+    room.quiet(400);
+    room.talk(800);
+    room.guard.speakStart(room.now);
+    room.quiet(6000);
+    expect(
+      wakeAt(room, {
+        kind: "utterance",
+        source: "transcript",
+        score: 1,
+        clipSpeechMs: 900,
+        selfEchoText: true,
+      }).reason,
+    ).toBe("self-voice");
   });
 
   it("the threshold and the patience frames apply to engine scores", () => {
@@ -647,6 +686,36 @@ describe("wake guard: config, bounds and diagnostics", () => {
     expect(falseRow?.value).toBe("0 accepted · 200 false");
     expect(falseRow?.bad).toBe(true);
     expect(rows.find((row) => row.label === "hands-free state")?.value).toContain("hands-free off");
+  });
+
+  it("names the path that really wakes her: off never stands alone, hands-free is not 'waiting for Auto mode'", () => {
+    const off = liveWakeStatus({ liveWake: false, handsFree: true, feed: null, note: "" });
+    expect(off).toMatch(/^off/);
+    expect(off).toContain("transcript");
+    const idle = liveWakeStatus({ liveWake: true, handsFree: true, feed: null, note: "" });
+    expect(idle).not.toContain("waiting for Auto mode");
+    expect(idle).toContain("hands-free");
+    const noModel = liveWakeStatus({
+      liveWake: true,
+      handsFree: false,
+      feed: { unavailable: true, chunks: 0, lastScore: 0 },
+      note: "unavailable — no model",
+    });
+    expect(noModel).toContain("no trained wake model");
+    expect(noModel).toContain("transcript");
+    expect(
+      liveWakeStatus({
+        liveWake: true,
+        handsFree: false,
+        feed: { unavailable: false, chunks: 12, lastScore: 0.31 },
+        note: "listening",
+      }),
+    ).toBe("listening · 12 chunks scored · last score 0.31");
+    const guard = new WakeGuard();
+    guard.setHandsFree(true);
+    const row = wakeGuardRows(guard.snapshot(0)).find((r) => r.label === "hands-free state");
+    expect(row?.value).toContain("needs her name");
+    expect(row?.value).toContain("hands-free on");
   });
 
   it("is quiet when nothing happened", () => {
