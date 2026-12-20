@@ -1086,6 +1086,152 @@ describe("Doctor's llama.cpp update: an awaited check, a demoting rollback and a
       expect(notices.readNotices(root).find((n) => n.id === "runtime:ollama")).toBeUndefined();
     });
 
+    it("a refused download changes nothing: no installer runs, nothing is closed, and the restore says so instead of 'restored'", async () => {
+      const root = freshRoot();
+      const runs: string[] = [];
+      const s = runners.defaultSteps({
+        root,
+        platform: "win32",
+        pause: async () => {},
+        run: (file: string) => {
+          runs.push(file);
+          return { status: 0 };
+        },
+        fetchImpl: async () => {
+          throw new Error("ECONNRESET");
+        },
+      }) as RealSteps & { restore: (id: string) => Promise<unknown> };
+      await expect(
+        s.apply("ollama", { id: "ollama", tag: "v0.41.0", version: "0.41.0" }),
+      ).rejects.toThrow();
+      await expect(s.restore("ollama")).resolves.toEqual({ untouched: true });
+      // Neither taskkill nor an installer (the new or the earlier one) ran.
+      expect(runs).toEqual([]);
+    });
+
+    it("an update refused for its signature is KEPT with the real cause, and never says 'could not be restored'", async () => {
+      const root = freshRoot();
+      const refused =
+        "the signature was refused: signed by CN=Someone Else, not the expected publisher Ollama Inc.";
+      const rows = await runners.runUpdate(ollama.config, {
+        root,
+        ...ollama,
+        apply: async () => {
+          throw new Error(refused);
+        },
+        health: async () => ({ ok: true }),
+        restore: async () => ({ untouched: true }),
+        repair: async () => {
+          throw new Error("no repair runs after an update that changed nothing");
+        },
+      });
+      expect(rows[0]).toMatchObject({ state: "KEPT", attention: true });
+      expect(rows[0]?.reason).toContain(refused);
+      expect(rows[0]?.reason).toContain("nothing was changed, v0.40.17 stays in use as it was");
+      expect(rows[0]?.reason).not.toMatch(/could not be restored|restored/);
+      expect(notices.readNotices(root).find((n) => n.id === "runtime:ollama")).toBeUndefined();
+    });
+
+    it("an untouched update leaves an earlier 'Ollama does not answer' notice as it was (nothing was checked)", async () => {
+      const root = freshRoot();
+      notices.recordNotice(
+        {
+          id: "runtime:ollama",
+          kind: "runtime",
+          label: "Local engine: Ollama",
+          reason: "no Ollama answers",
+          state: "failed",
+          required: true,
+          stage: 6,
+        },
+        { root, print: false },
+      );
+      const rows = await runners.runUpdate(ollama.config, {
+        root,
+        ...ollama,
+        apply: async () => {
+          throw new Error("the signature was refused: signed by CN=Someone Else");
+        },
+        health: async () => ({ ok: true }),
+        restore: async () => ({ untouched: true }),
+      });
+      expect(rows[0]).toMatchObject({ state: "KEPT", attention: true });
+      expect(notices.readNotices(root).find((n) => n.id === "runtime:ollama")).toMatchObject({
+        reason: "no Ollama answers",
+      });
+    });
+
+    it("a signature refusal is tried again once the expected publisher name changed, and only then", async () => {
+      const root = freshRoot();
+      const named = (publisher: string) => ({
+        runners: [
+          {
+            id: "ollama",
+            name: "Ollama",
+            source: { sources: [], verify: { authenticode: { publisher } } },
+          },
+        ],
+      });
+      expect(runnersApi().readFailed(root)).toEqual({});
+      const calls: string[] = [];
+      const deps = {
+        root,
+        ...ollama,
+        env: {},
+        apply: async () => {
+          calls.push("apply");
+          throw new Error("the signature was refused: signed by CN=Ollama Inc., not Ollama");
+        },
+        health: async () => ({ ok: true }),
+        restore: async () => ({ untouched: true }),
+      };
+      await runners.runUpdate(named("Ollama"), deps);
+      expect(runnersApi().readFailed(root)).toMatchObject({
+        ollama: { tag: "v0.41.0", signer: "Ollama" },
+      });
+      // Same release, same expected name: it waits for a newer release.
+      const again = await runners.runUpdate(named("Ollama"), deps);
+      expect(calls).toEqual(["apply"]);
+      expect(again[0]?.reason).toContain("it waits for a newer release");
+      // A corrected name decides again (as strictly): the release is tried once more.
+      await runners.runUpdate(named("Ollama Inc."), deps);
+      expect(calls).toEqual(["apply", "apply"]);
+      // A record written before the signer was kept (the owner's run) is tried again too.
+      fs.writeFileSync(
+        path.join(root, "runtime", "runner-update-failed.json"),
+        JSON.stringify({
+          ollama: { id: "ollama", tag: "v0.41.0", reason: "x; the signature was refused: y" },
+        }),
+      );
+      await runners.runUpdate(named("Ollama Inc."), deps);
+      expect(calls).toHaveLength(3);
+      // Any other cause of a rollback still waits for a newer release.
+      fs.writeFileSync(
+        path.join(root, "runtime", "runner-update-failed.json"),
+        JSON.stringify({
+          ollama: { id: "ollama", tag: "v0.41.0", reason: "failed its health check (x)" },
+        }),
+      );
+      await runners.runUpdate(named("Ollama Inc."), deps);
+      expect(calls).toHaveLength(3);
+    });
+
+    it("the health check bounds each look at Ollama's port, so a silent port cannot hold the update", async () => {
+      const signals: unknown[] = [];
+      const s = runners.defaultSteps({
+        platform: "win32",
+        pause: async () => {},
+        fetchImpl: async (_url: string, init: { signal?: unknown } = {}) => {
+          signals.push(init.signal);
+          return { text: async () => JSON.stringify({ version: "0.41.0" }) };
+        },
+      }) as RealSteps & {
+        health: (id: string, resolved: unknown) => Promise<{ ok: boolean }>;
+      };
+      await expect(s.health("ollama", { version: "0.41.0" })).resolves.toEqual({ ok: true });
+      expect(signals[0]).toBeInstanceOf(AbortSignal);
+    });
+
     it("the default repair asks Ollama's port: an answer is 'in use', silence is the cause", async () => {
       const answering = runners.defaultSteps({
         platform: "win32",

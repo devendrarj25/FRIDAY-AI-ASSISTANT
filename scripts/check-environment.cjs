@@ -1142,27 +1142,31 @@ let setupPlanData = null;
     const recordedPlan = Boolean(
       planRecord && (Array.isArray(planRecord.required) || Array.isArray(planRecord.table)),
     );
-    const liveVoicePlan =
-      planRecord && planData
-        ? null
-        : (() => {
-            try {
-              return require("../electron/voice-weights.cjs").voiceInstallPlan(
-                pickedRoot,
-                prefetchModels.setupProbe(process.env, {
-                  root: pickedRoot,
-                  hardwareFacts: () => {
-                    const facts = prefetchModels.readPcRecord(pickedRoot, process.env)?.facts;
-                    if (!facts) throw new Error("no PC record");
-                    return facts;
-                  },
-                }),
-                { exists: fs.existsSync },
-              );
-            } catch {
-              return null;
-            }
-          })();
+    // Made at most once: the plan record's skips need it only without a record, the Moonshine row below always.
+    let voicePlanMade = false;
+    let voicePlanOfPc = null;
+    const thisPcVoicePlan = () => {
+      if (voicePlanMade) return voicePlanOfPc;
+      voicePlanMade = true;
+      try {
+        voicePlanOfPc = require("../electron/voice-weights.cjs").voiceInstallPlan(
+          pickedRoot,
+          prefetchModels.setupProbe(process.env, {
+            root: pickedRoot,
+            hardwareFacts: () => {
+              const facts = prefetchModels.readPcRecord(pickedRoot, process.env)?.facts;
+              if (!facts) throw new Error("no PC record");
+              return facts;
+            },
+          }),
+          { exists: fs.existsSync },
+        );
+      } catch {
+        voicePlanOfPc = null;
+      }
+      return voicePlanOfPc;
+    };
+    const liveVoicePlan = planRecord && planData ? null : thisPcVoicePlan();
     const planSkips = probes.planSkipMap({
       record: planRecord,
       planData,
@@ -1359,38 +1363,37 @@ let setupPlanData = null;
       path.join(pickedRoot, ...prefetchModels.MOONSHINE_DIR),
     );
     // Setup fetches the tiny English ear (Moonshine) on a lite or low-end PC only (electron/voice-weights.cjs
-    // englishTinyEarPlanned); every other PC has a better ear for that job. It is required where this PC's plan
-    // carries it (or while no plan could be read), and "not fetched here" says why otherwise: its switch (or all of
-    // prefetch) is off, no Python runtime exists to fetch it with, or the plan leaves it out.
+    // englishTinyEarPlanned); every other PC has a better ear for that job. It is one of the voice plan's extras, which
+    // the recorded plan (setup-plan.cjs toJSON) does not carry, so the row reads the same voice plan the model step
+    // fetches by (prefetch-models.cjs: voiceInstallPlan(...).extras). It is required only where that plan carries it; with
+    // no plan of this PC (a fresh folder, no PC measured yet) nothing says it is wanted, so it is never required then.
+    // Not wanted here it is an INFO row ("not fetched here" and why), never open, never a NOTICE and never a repair.
     const moonshineOff = ["FRIDAY_PREFETCH_MOONSHINE", "FRIDAY_PREFETCH"].some(
       (key) => String(process.env[key] ?? "1").trim() === "0",
     );
-    const planVoice = setupPlanData?.voice;
-    const moonshinePlanned = !planVoice?.profile
-      ? true
-      : require("../electron/voice-weights.cjs").englishTinyEarPlanned(
-          {
-            profile: planVoice.profile,
-            optionalInstall: [
-              ...(planVoice.install || []),
-              ...(planVoice.onDisk || []),
-              ...(planVoice.skipped || []).map((row) => row.id),
-            ],
-          },
-          { cpuClass: setupPlanData.pc?.cpuClass },
-        );
-    const moonshineWhy = moonshineOff
-      ? "its prefetch is switched off (FRIDAY_PREFETCH_MOONSHINE=0)"
-      : !pythonExecutable
-        ? "no Python runtime yet; npm run setup:python fetches it"
-        : !moonshinePlanned
-          ? "setup fetches it on lite or low-end PCs only"
-          : "";
+    const moonshineExtra = (() => {
+      const extras =
+        english || moonshineOff || !pythonExecutable ? null : thisPcVoicePlan()?.extras;
+      return Array.isArray(extras) ? extras.find((extra) => extra.id === "moonshine-en") : null;
+    })();
+    const moonshinePlanned = Boolean(moonshineExtra) && moonshineExtra.state !== "skipped";
+    const moonshineWhy = english
+      ? ""
+      : moonshineOff
+        ? "its prefetch is switched off (FRIDAY_PREFETCH_MOONSHINE=0)"
+        : !pythonExecutable
+          ? "no Python runtime yet; npm run setup:python fetches it"
+          : moonshineExtra?.state === "skipped"
+            ? String(moonshineExtra.reason || "this PC's voice plan leaves it out")
+            : !moonshinePlanned
+              ? "setup fetches it on lite or low-end PCs only"
+              : "";
     add({
       name: "Speech model: English streaming (Moonshine)",
-      required: toolsRequired && !moonshineWhy,
+      required: toolsRequired && moonshinePlanned && !moonshineWhy,
       noticeId: "moonshine-en",
       group: "local-models",
+      ...(moonshineWhy ? { intentional: true, info: true } : {}),
       hosts: ["download.moonshine.ai"],
       ok: english || !!moonshineWhy,
       found: english ? "on disk" : moonshineWhy ? `not fetched here: ${moonshineWhy}` : "missing",

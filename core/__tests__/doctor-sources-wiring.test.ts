@@ -157,16 +157,30 @@ describe("the wiring that only runs on Windows is in the source", () => {
     expect(src).toMatch(/required: planned && toolsRequired && !job\.optional/);
   });
 
-  it("Moonshine is skipped on this PC only when switched off, without Python, or left out of the plan, otherwise required", () => {
-    expect(src).toContain("required: toolsRequired && !moonshineWhy");
+  it("Moonshine is required only where this PC's voice plan carries it; anywhere else it is an INFO row, never open", () => {
+    expect(src).toContain("required: toolsRequired && moonshinePlanned && !moonshineWhy");
     expect(src).toContain("FRIDAY_PREFETCH_MOONSHINE");
-    // Planned on a lite or low-end PC only: the row follows this PC's plan, and with no plan read it stays required.
-    // The same rule as the voice plan (electron/voice-weights.cjs englishTinyEarPlanned), from the plan's own profile.
-    expect(src).toMatch(/const moonshinePlanned = !planVoice\?\.profile\s*\?\s*true/);
-    expect(src).toContain('require("../electron/voice-weights.cjs").englishTinyEarPlanned(');
-    expect(src).toContain("{ cpuClass: setupPlanData.pc?.cpuClass }");
+    // Planned on a lite or low-end PC only, as one of the voice plan's extras (the recorded plan does not carry the
+    // extras): the row reads the same voice plan the model step fetches by, and no plan of this PC means not wanted.
+    expect(src).toContain("thisPcVoicePlan()?.extras");
+    expect(src).toContain('extras.find((extra) => extra.id === "moonshine-en")');
+    expect(src).toMatch(
+      /const moonshinePlanned = Boolean\(moonshineExtra\) && moonshineExtra\.state !== "skipped"/,
+    );
+    // The old rule read a voice profile the recorded plan never had, so every PC (and every fresh folder) required it.
+    expect(src).not.toMatch(/!planVoice\?\.profile\s*\?\s*true/);
+    expect(src).toContain("...(moonshineWhy ? { intentional: true, info: true } : {})");
     expect(src).toContain('"setup fetches it on lite or low-end PCs only"');
     expect(src).not.toMatch(/fetches the English streaming speech on every PC/);
+  });
+
+  it("the recorded setup plan carries no voice profile, so a row can never read one from it", () => {
+    const setupPlan = require_(path.join(root, "electron/setup-plan.cjs"));
+    const json = setupPlan.toJSON({
+      voice: { planned: true, profile: "quality", install: ["stt-large-v3-turbo"], onDisk: [] },
+    });
+    expect(json.voice).toBeUndefined();
+    expect(json.required.map((row: { id: string }) => row.id)).toEqual(["stt-large-v3-turbo"]);
   });
 
   it("every download row carries hosts: models, Ollama, FFmpeg, Tesseract, CUDA libraries, packages, toolkit", () => {

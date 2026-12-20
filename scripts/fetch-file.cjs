@@ -243,6 +243,10 @@ async function request(url, headers, onResponse, redirects = 0, signal = null) {
 
 function requestOnce(url, headers, onResponse, redirects = 0, signal = null) {
   return new Promise((resolve, reject) => {
+    // Once a response is being read, its reader decides the outcome: it settles only after the bytes it took are on the
+    // disk. A request error then ends the response with that cause instead of settling here first (a pool that settled
+    // early closed its file and saved a range table that claimed bytes still waiting to be written: a corrupt resume).
+    let reading = null;
     const req = https.get(
       url,
       {
@@ -267,6 +271,7 @@ function requestOnce(url, headers, onResponse, redirects = 0, signal = null) {
           return reject(Object.assign(new Error(`HTTP ${status}`), { status }));
         }
         res.setTimeout(IDLE_MS, () => req.destroy(interrupted("the connection went quiet")));
+        reading = res;
         return onResponse(res, url).then(resolve, reject);
       },
     );
@@ -275,7 +280,17 @@ function requestOnce(url, headers, onResponse, redirects = 0, signal = null) {
     signal?.addEventListener("abort", () => req.destroy(interrupted("the download was stopped")), {
       once: true,
     });
-    req.on("error", (error) => reject(Object.assign(error, { keepPart: true })));
+    req.on("error", (error) => {
+      const cause = Object.assign(error, { keepPart: true });
+      if (!reading) return reject(cause);
+      if (reading.complete || reading.destroyed) return;
+      // A reader with no error handler would turn the destroy into an uncaught error: it is settled here instead.
+      if (reading.listenerCount("error") > 0) reading.destroy(cause);
+      else {
+        reading.destroy();
+        reject(cause);
+      }
+    });
   });
 }
 
@@ -411,6 +426,8 @@ function pipeRange(res, fd, row, want, onBytes, clock = Date.now) {
           new Promise((done) => {
             fs.write(fd, buffer, 0, buffer.length, at, (error) => {
               pending -= buffer.length;
+              // What is on the disk: the range table records only this (a run killed mid-write resumes cleanly).
+              if (!error && Number.isInteger(row.written)) row.written += buffer.length;
               if (error) fail(error);
               else if (pending <= WRITE_BUFFER) res.resume();
               done();
@@ -435,7 +452,13 @@ function pipeRange(res, fd, row, want, onBytes, clock = Date.now) {
     };
     res.on("error", (error) => cutAfterWrites(Object.assign(error, { keepPart: true })));
     res.on("aborted", () => cutAfterWrites(interrupted("the connection was cut")));
+    let ended = false;
+    // A response closed with no end and no error (its request was destroyed) is a cut too, so this always settles.
+    res.on("close", () => {
+      if (!ended) cutAfterWrites(interrupted("the connection was cut"));
+    });
     res.on("end", () => {
+      ended = true;
       flush();
       writing.then(() => {
         if (failed) return;
@@ -470,7 +493,12 @@ async function pooled(url, part, onProgress, options) {
   const sum = () => rows.reduce((n, r) => n + r.got, 0);
   const save = () => {
     try {
-      fs.writeFileSync(table, JSON.stringify({ total, segments: rows }));
+      const segments = rows.map((r) => ({
+        start: r.start,
+        end: r.end,
+        got: Number.isInteger(r.written) ? r.written : r.got,
+      }));
+      fs.writeFileSync(table, JSON.stringify({ total, segments }));
     } catch {
       /* the table only allows a later resume */
     }
@@ -507,6 +535,7 @@ async function pooled(url, part, onProgress, options) {
         total = range.total;
         live = finalUrl;
         rows = readTable(table, total) || planChunks(total);
+        for (const r of rows) r.written = r.got;
         fs.mkdirSync(path.dirname(part), { recursive: true });
         fd = fs.openSync(part, fs.existsSync(part) ? "r+" : "w+");
         fs.ftruncateSync(fd, total);
@@ -1459,7 +1488,7 @@ async function fetchWheelGroups(groups, outDir, { page = pageText, fetch = fetch
  */
 function fetchVia(
   { url, out, sha256 = "", alternates = [], id = "" },
-  { onProgress, onNotice } = {},
+  { onProgress, onNotice, sleep } = {},
 ) {
   const engine = require("./electron-module.cjs").load("model-download.cjs");
   return engine.fetchWithFallback(
@@ -1478,6 +1507,8 @@ function fetchVia(
       onNotice,
     },
     {
+      // The wait before a cut connection is resumed on the same host (the engine's own backoff; a test passes a short one).
+      ...(sleep ? { sleep } : {}),
       // The transport asks the server itself (its first request is a Range request, so one answer gives the size, the
       // range support and the first bytes), checks a resumed range (a 206 must start at the kept byte), and the SHA-256
       // decides. The parallel pool of up to 16 connections runs here: a CDN that caps each connection is not left idle.

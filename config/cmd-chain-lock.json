@@ -4,7 +4,7 @@
   "files": {
     "scripts/build-pipeline.cjs": "936c84ed867b6e75dff26827416793c5a2f93588013d54450d99a282281351e9",
     "scripts/build-windows.cmd": "8db6df9d051d6bd6eb8e472ff0fe7fdb03e528b7955da3cc84c304e45e293719",
-    "scripts/check-environment.cjs": "6790b041e35d7ea9de2f3d33500de9372d78ff8a4fb81b41e5ce61a31b6904ae",
+    "scripts/check-environment.cjs": "9517bc356c3156b20450feaec17910b470bad1625fc82b70aae7a93ee01cfb32",
     "scripts/console-bar.cjs": "b76d858785bdad824d2a69a79263b05c5643ffd9820d1ffc48c9646f96db5c1c",
     "scripts/doctor.cjs": "7ea56b553d58fde55ba613d2b8be952451d3fb8ebb1c12462489e0a847db5f63",
     "scripts/download-board.cjs": "f30dc2ed6062cf57df56e46f8956ef3ee119bc3508f1fa24dd81f94eaf858680",

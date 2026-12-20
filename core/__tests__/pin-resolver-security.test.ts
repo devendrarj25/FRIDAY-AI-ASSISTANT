@@ -523,6 +523,42 @@ describe("Authenticode: the expected publisher's valid signature (M3)", () => {
     expect(got.signer).toContain("Python Software Foundation");
   });
 
+  it("the official OllamaSetup.exe signer (the owner's Windows run) is the publisher config/local-runners.json expects, by whole name", async () => {
+    const runners = require_("../../config/local-runners.json") as {
+      runners: Array<{
+        id: string;
+        source?: { verify?: { authenticode?: { publisher?: string } } };
+      }>;
+    };
+    const publisher = String(
+      runners.runners.find((r) => r.id === "ollama")?.source?.verify?.authenticode?.publisher,
+    );
+    // The subject Get-AuthenticodeSignature printed for the official installer on the owner's PC.
+    const official =
+      "CN=Ollama Inc., O=Ollama Inc., L=Toronto, S=Ontario, C=CA, SERIALNUMBER=2713355, OID.2.5.4.15=Private Organization, OID.1.3.6.1.4.1.311.60.2.1.2=Ontario, OID.1.3.6.1.4.1.311.60.2.1.3=CA";
+    const good = await pr.verifyAuthenticode("C:/t/OllamaSetup.exe", {
+      publisher,
+      platform: "win32",
+      run: script("Valid", official),
+    });
+    expect(good).toMatchObject({ ok: true, status: "Valid" });
+    // Still strict: a part of the name, a longer name, a name only in another field, or an invalid signature is refused.
+    for (const [status, subject] of [
+      ["Valid", "CN=Ollama, O=Ollama"],
+      ["Valid", "CN=Ollama Inc. Updates Ltd, O=Ollama Inc. Updates Ltd"],
+      ["Valid", "CN=Someone, O=Someone, L=Ollama Inc."],
+      ["HashMismatch", official],
+      ["NotSigned", ""],
+    ] as Array<[string, string]>) {
+      const got = await pr.verifyAuthenticode("C:/t/OllamaSetup.exe", {
+        publisher,
+        platform: "win32",
+        run: script(status, subject),
+      });
+      expect(got.ok, `${status} ${subject}`).toBe(false);
+    }
+  });
+
   it("a Valid signature from another publisher is refused", async () => {
     const got = await pr.verifyAuthenticode("C:/t/setup.exe", {
       publisher: "Python Software Foundation",
