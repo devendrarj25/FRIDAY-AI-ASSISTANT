@@ -8,7 +8,12 @@
  * `runVoiceRepair` walks a plan one awaited step at a time and re-checks at the end, so the state after a repair comes
  * from the check that follows it and never from the fact that a button was pressed.
  */
-import { classifyVoiceFault, type HealClass } from "./voice-heal";
+import {
+  classifyVoiceFault,
+  earStatusFault,
+  type EarStatusCodes,
+  type HealClass,
+} from "./voice-heal";
 
 export type ReadinessProbe = {
   id: string;
@@ -217,11 +222,37 @@ export type LiveVoiceFacts = {
   /** null before the first thing she said: unknown, not a fault. */
   ttsEngine: string | null;
   ttsError: string | null;
+  /** The speech status codes: they decide before the words of `sttError`. */
+  sttCodes?: EarStatusCodes | null;
 };
 
-/** Words that say the engine has not answered (not loaded, still loading, not verified), as against files that are missing. */
+/** The speech defect the status codes decide (`earStatusFault`), or null when the words decide. */
+function speechDefectOfCodes(
+  codes: EarStatusCodes | null | undefined,
+  text: string,
+): VoiceDefect | null {
+  const decided = earStatusFault(codes);
+  if (!decided || decided.repair === "none") return null;
+  const base = { id: "speech", label: "speech recognition", installId: "", detail: clip(text) };
+  if (decided.repair === "engine") return { ...base, ...ENGINE, fault: decided.fault };
+  // Out of memory is no button here: the ear panel offers an installed size.
+  if (decided.repair === "smaller-size")
+    return {
+      ...base,
+      ...NOTHING,
+      kind: "repair",
+      fault: decided.fault,
+      detail: clip(`${text} The speech model ran out of memory: use a smaller installed size.`),
+    };
+  return { ...base, ...STT_WORKER };
+}
+
+/**
+ * Words that say the engine has not answered (not running, not loaded, still loading, not verified), as against files
+ * that are missing. A worker that is not running while the voice check wants it is started again.
+ */
 const NOT_ANSWERING =
-  /not verified|unverified|not loaded|(?:still )?loading|is starting|still starting/i;
+  /not verified|unverified|not running|not loaded|(?:still )?loading|is starting|still starting/i;
 const FILES_MISSING =
   /not installed|not on (?:this pc|disk)|not on this|download|offline|fetch failed|checksum|\bpin(?:ned|s)?\b/i;
 
@@ -252,7 +283,10 @@ export function liveDefects(facts: LiveVoiceFacts): VoiceDefect[] {
   const sttOk = facts.sttReady && !facts.sttError;
   if (!sttOk) {
     const text = facts.sttError || "speech model not verified";
-    out.push(defectForFault(speechFaultOf(text), "speech", "speech recognition", text));
+    out.push(
+      speechDefectOfCodes(facts.sttCodes, text) ??
+        defectForFault(speechFaultOf(text), "speech", "speech recognition", text),
+    );
   }
   const ttsOk = !facts.ttsError && facts.ttsEngine !== "none";
   if (!ttsOk)
@@ -298,9 +332,10 @@ export type RepairStep = {
 
 const STEP_LABEL: Record<RepairStepId, string> = {
   engine: "speech engine",
-  "tts-engine": "voice engine",
+  // "Speaking voice" names her output, so a repair of it is never read as a repair of her hearing.
+  "tts-engine": "speaking voice engine",
   "stt-weights": "speech model",
-  "tts-weights": "voice model",
+  "tts-weights": "speaking voice model",
   "stt-worker": "speech recognition",
   mic: "microphone",
   kernel: "local service",

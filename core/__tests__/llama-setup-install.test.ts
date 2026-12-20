@@ -204,11 +204,14 @@ describe("setup installs the build of this PC, not only the plan for it", () => 
     expect(text).toMatch(
       /downloaded cudart-llama-bin-win-cuda-13\.5-x64\.zip .* SHA-256 [0-9a-f]{12} verified/,
     );
-    // the installer zips are dropped once the build started
+    // the build zip is dropped once the build started; the untagged cudart zip (the same file in every build of CUDA
+    // 13.5) stays for the next update, and nothing else does
     const kept = existsSync(path.join(dir, "runtime", "installers", "llama.cpp"))
       ? readdirSync(path.join(dir, "runtime", "installers", "llama.cpp"))
       : [];
-    expect(kept.filter((n) => n.endsWith(".zip"))).toEqual([]);
+    expect(kept.filter((n) => n.endsWith(".zip"))).toEqual([
+      "cudart-llama-bin-win-cuda-13.5-x64.zip",
+    ]);
   });
 
   it("compute capability 6.1 (Pascal) with a CUDA 13 driver gets the CUDA 12.4 build only", async () => {

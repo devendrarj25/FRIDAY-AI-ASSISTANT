@@ -11,7 +11,6 @@ import asyncio
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import time
@@ -19,6 +18,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 import win_console
+from env_guard import which
 
 CATALOG = {
     "Python": {
@@ -157,11 +157,12 @@ class RuntimeManager:
         return {"gpu": gpu, "inference": inference}
 
     def gpu_info(self) -> str:
-        if shutil.which("nvidia-smi") is None:
+        smi = which("nvidia-smi")
+        if smi is None:
             return "no NVIDIA GPU detected"
         try:
             out = subprocess.run(
-                ["nvidia-smi", "--query-gpu=name,driver_version", "--format=csv,noheader"],
+                [smi, "--query-gpu=name,driver_version", "--format=csv,noheader"],
                 capture_output=True,
                 text=True,
                 timeout=10,
@@ -208,10 +209,13 @@ class RuntimeManager:
     def _installed(self, name: str) -> str | None:
         spec = CATALOG[name]
         exe = spec["probe"][0]
-        if shutil.which(exe) is None:
+        found = which(exe)
+        if found is None:
             return None
         try:
-            out = subprocess.run(spec["probe"], capture_output=True, text=True, timeout=15, **win_console.hidden())
+            out = subprocess.run(
+                [found, *spec["probe"][1:]], capture_output=True, text=True, timeout=15, **win_console.hidden()
+            )
             return (out.stdout or out.stderr).strip().splitlines()[0]
         except Exception:
             return "unknown"

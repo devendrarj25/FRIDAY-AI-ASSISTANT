@@ -226,13 +226,48 @@ function bootModel(input) {
             : `${best} is on disk and fits this PC; ${planned} is its planned size`,
       };
     }
-    // Nothing that fits is on disk: listening starts on the quick size and the planned one follows.
+    // Only a size above the plan is on disk: the nearest one listens now (a size on disk is never fetched again as a
+    // smaller download), and the planned size stays the one to fetch when the owner asks.
+    const above = order.filter(
+      (size) => order.indexOf(size) > at && input.installed.includes(size),
+    );
+    if (above.length) {
+      return {
+        model: above[0],
+        upgrade: planned,
+        reason: `${above[0]} is on disk, so it listens now instead of downloading ${planned}`,
+      };
+    }
+    // Nothing is on disk: listening starts on the quick size and the planned one follows.
     return {
       model: at > order.indexOf("base") ? "base" : planned,
       upgrade: at > order.indexOf("base") ? planned : null,
       reason: `${planned} is the planned size and is not on disk yet, so listening starts on a quick size`,
     };
   }
+  const pick = withoutPlan(input);
+  // No plan yet, but sizes on disk: the pick when it is installed, else the nearest installed size (at or below it
+  // first, then the nearest larger one). Auto never downloads while a speech model is on disk.
+  const installed = Array.isArray(input?.installed)
+    ? MODEL_ORDER.filter((size) => input.installed.includes(size))
+    : [];
+  if (installed.length && !installed.includes(pick.model)) {
+    const order = MODEL_ORDER.slice().reverse();
+    const at = order.indexOf(pick.model);
+    const have = order.filter((size) => installed.includes(size));
+    const below = have.filter((size) => order.indexOf(size) < at);
+    const stand = below.length ? below[below.length - 1] : have[0];
+    return {
+      model: stand,
+      upgrade: pick.model,
+      reason: `${stand} is on disk, so it listens now instead of downloading ${pick.model}`,
+    };
+  }
+  return pick;
+}
+
+/** The Auto pick before any plan of this PC is known (memory, language and the two quick sizes on disk). */
+function withoutPlan(input) {
   const hardware = hardwareSize(input);
   if (hardware) return hardware;
   if (input?.baseCached && !input?.smallCached) {

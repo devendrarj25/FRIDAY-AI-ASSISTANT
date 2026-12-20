@@ -202,9 +202,21 @@ def test_the_small_folder_beside_a_big_one_is_preferred(tmp_path):
     big = tmp_path / "large-v3-turbo"
     small = tmp_path / "small"
     small.mkdir()
-    assert stt.step_down_target(str(big)) == "small"
+    # A folder with no small weights beside it has nothing to step down to offline: "" (never the bare name, which the
+    # offline open would fail on before the big size opens anyway).
+    assert stt.step_down_target(str(big)) == ""
     (small / "model.bin").write_bytes(b"x")
     assert stt.step_down_target(str(big)) == str(small)
+    # A bare size keeps the bare name (the cache folder answers for it).
+    assert stt.step_down_target("large-v3-turbo") == "small"
+
+
+def test_a_big_folder_with_no_small_beside_it_opens_once_and_records_no_step_down(opened, tmp_path):
+    big = tmp_path / "large-v3-turbo"
+    big.mkdir()
+    stt.open_whisper(opened, str(big), spec("cpu"))
+    assert opened.log == [("large-v3-turbo", "cpu", "int8")]
+    assert stt._step_down is None
 
 
 def test_the_ram_slack_is_the_one_of_the_setup_thresholds_file():

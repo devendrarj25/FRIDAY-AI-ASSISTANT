@@ -1358,16 +1358,34 @@ let setupPlanData = null;
     const english = prefetchModels.moonshineReady(
       path.join(pickedRoot, ...prefetchModels.MOONSHINE_DIR),
     );
-    // Setup fetches the English streaming speech on every PC unless its own switch (or all of prefetch) is off, so
-    // "skipped on this PC" is said only for that, or while no Python runtime exists to fetch it with.
+    // Setup fetches the tiny English ear (Moonshine) on a lite or low-end PC only (electron/voice-weights.cjs
+    // englishTinyEarPlanned); every other PC has a better ear for that job. It is required where this PC's plan
+    // carries it (or while no plan could be read), and "not fetched here" says why otherwise: its switch (or all of
+    // prefetch) is off, no Python runtime exists to fetch it with, or the plan leaves it out.
     const moonshineOff = ["FRIDAY_PREFETCH_MOONSHINE", "FRIDAY_PREFETCH"].some(
       (key) => String(process.env[key] ?? "1").trim() === "0",
     );
+    const planVoice = setupPlanData?.voice;
+    const moonshinePlanned = !planVoice?.profile
+      ? true
+      : require("../electron/voice-weights.cjs").englishTinyEarPlanned(
+          {
+            profile: planVoice.profile,
+            optionalInstall: [
+              ...(planVoice.install || []),
+              ...(planVoice.onDisk || []),
+              ...(planVoice.skipped || []).map((row) => row.id),
+            ],
+          },
+          { cpuClass: setupPlanData.pc?.cpuClass },
+        );
     const moonshineWhy = moonshineOff
       ? "its prefetch is switched off (FRIDAY_PREFETCH_MOONSHINE=0)"
       : !pythonExecutable
         ? "no Python runtime yet; npm run setup:python fetches it"
-        : "";
+        : !moonshinePlanned
+          ? "setup fetches it on lite or low-end PCs only"
+          : "";
     add({
       name: "Speech model: English streaming (Moonshine)",
       required: toolsRequired && !moonshineWhy,
@@ -1376,7 +1394,7 @@ let setupPlanData = null;
       hosts: ["download.moonshine.ai"],
       ok: english || !!moonshineWhy,
       found: english ? "on disk" : moonshineWhy ? `not fetched here: ${moonshineWhy}` : "missing",
-      want: "the fastest English listening, fetched by npm run setup",
+      want: "the tiny English ear of a lite or low-end PC, fetched by npm run setup",
       fix: "npm run doctor",
       url: "https://github.com/moonshine-ai/moonshine",
     });
@@ -1672,8 +1690,8 @@ let setupPlanData = null;
         fix: "npm run doctor",
         url: "https://github.com/tesseract-ocr/tessdata",
       });
-    // Setup writes TESSDATA_PREFIX for the user, so a console opened before it does not hold it: the user's own value
-    // and the FRIDAY tessdata folder are read too.
+    // Setup puts hin into Tesseract's own folder (listed); until then it sits in FRIDAY's own folder, which FRIDAY's OCR points
+    // at per process (no user TESSDATA_PREFIX is written), so the user's own value and the FRIDAY tessdata folder are read too.
     const hindi = probes.tesseractHindi({
       langs,
       folders: probes.tessdataFolders({
@@ -1691,7 +1709,7 @@ let setupPlanData = null;
       found: hindi.listed
         ? "hin"
         : hindi.present
-          ? `hin (in ${hindi.folder}; open a new terminal for TESSDATA_PREFIX to apply here)`
+          ? `hin (in ${hindi.folder}, used by FRIDAY's OCR; Tesseract's own folder does not list it yet, npm run setup adds it)`
           : "not installed",
       want: "hin.traineddata, so Hindi text on the screen and in PDFs is read",
       skip: "the Hindi pack is a language pack: npm run setup installs it, and OCR of Devanagari text waits for it",

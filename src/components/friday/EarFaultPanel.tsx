@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AlertTriangle, Ear, Loader2, Mic, RotateCcw, X } from "lucide-react";
 import { assistantMode } from "@/lib/friday/assistant-mode";
 import { desktopApi } from "@/lib/friday/desktop";
@@ -16,10 +16,25 @@ import {
   EAR_CANCEL_LABEL,
   EAR_RETRY_LABEL,
   earPanelModel,
+  plannedEarSize,
   sizeButtonLabel,
 } from "@/components/friday/ear-fault-panel-model";
 import type { EarLang } from "@/lib/friday/ear-lines";
 import { cn } from "@/lib/utils";
+
+/** This PC's planned speech size (voice:budget sttSize), read once per app run when the panel first needs it. */
+let plannedSizeRead: Promise<string> | null = null;
+function readPlannedSize(): Promise<string> {
+  plannedSizeRead ??= Promise.resolve(desktopApi()?.voiceBudget?.())
+    .then((budget) => (budget?.ok && budget.sttSize ? String(budget.sttSize) : ""))
+    .catch(() => "")
+    .then((size) => {
+      // An unanswered read is asked again next time; a planned size stands for the run.
+      if (!size) plannedSizeRead = null;
+      return size;
+    });
+  return plannedSizeRead;
+}
 
 /**
  * The speech ear is on its way or cannot hear: what is happening, how far it is, and what the owner can do now.
@@ -37,21 +52,42 @@ export function EarFaultPanel() {
       state.voiceState !== "STOPPING",
   );
   const repairRunning = useAssistantSlice((state) => state.repair.running);
+  // The Auto bar's download chip shows the same fetch with its own Cancel (VoiceDownloadBar): read it, so the
+  // panel does not repeat it.
+  const downloadShown = useAssistantSlice(
+    (state) =>
+      state.download !== null &&
+      state.download.stage !== "ready" &&
+      state.download.stage !== "failed",
+  );
   const modelsState = useModels();
   const net = useNetwork();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [budgetSize, setBudgetSize] = useState("");
   const voice = preferences.getSnapshot().voice;
+  const needsPlan = active && ear.state !== "ready" && String(voice.sttSize || "auto") === "auto";
+  useEffect(() => {
+    if (!needsPlan) return;
+    let live = true;
+    void readPlannedSize().then((size) => {
+      if (live && size) setBudgetSize(size);
+    });
+    return () => {
+      live = false;
+    };
+  }, [needsPlan]);
   const language = faultLanguage(voice) as EarLang;
   const model = earPanelModel({
     ear,
     active,
     repairRunning,
+    downloadShown,
     canRepair: Boolean(desktopApi()?.repairVoice),
     online: net.online,
     installedSizes: installedEarSizes(modelsState.installed),
     chosenSize: String(voice.sttSize || "auto"),
-    plannedSize: String(voice.sttSize === "auto" ? "base" : voice.sttSize || "base"),
+    plannedSize: plannedEarSize(voice.sttSize, budgetSize),
     language,
   });
   if (model.page === "none") return null;

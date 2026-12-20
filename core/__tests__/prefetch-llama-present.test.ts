@@ -77,6 +77,8 @@ async function engines(root: string, newest: string, extra: Record<string, strin
     log: (line: string) => lines.push(line),
     phases: ["engines"],
     board: null,
+    // the day stamps of this test's own folder, never this checkout's
+    policyRoot: root,
     huggingFaceTools: () => "1.0.0",
     // the newest release as the installer's pin (no network): its CPU zip is what an update of a CPU build asks for
     llama: {

@@ -25,9 +25,12 @@ import { livePoller } from "./live-poll";
 import toolkitJson from "../../../config/agent-toolkit.json";
 import {
   answerInstallerQuestion,
+  canonicalCommand,
   parseServiceRequest,
+  type EstateView,
   type InstallerView,
 } from "./installer-answers";
+import { actionMode, autonomyAllows } from "./brain/action-risk";
 import { readLocalState, restoreFromDisk, writeState } from "./persist";
 import { consentWording, type AutonomyDial } from "./installer-fit";
 
@@ -242,6 +245,8 @@ export type DesktopInstallerApi = {
   ) => Promise<{ ok: boolean; id: string; running?: boolean; detail?: string; error?: string }>;
   setToolServiceIdle?: (minutes: number) => Promise<{ idleMinutes: number }>;
   onToolServicesChanged?: (cb: () => void) => () => void;
+  /** Main's `installer:catalog-changed` (reasons scan, latest, update, environment). */
+  onInstallerCatalogChanged?: (cb: (change: { reason: string; at: number }) => void) => () => void;
   detectTools?: (force?: boolean) => Promise<{ at: number; tools: DetectedTool[] }>;
   latestToolVersions?: (force?: boolean) => Promise<Record<string, string>>;
   /** Which cloud providers actually have a stored credential right now. */
@@ -563,6 +568,16 @@ class InstallerStore {
     ];
     const off = this.desktopApi()?.onToolServicesChanged?.(() => void this.refreshServices());
     if (off) this.offPolls.push(off);
+    // Main's word that what is installed changed: a forced scan, setup's record adopted at boot, an update, or the
+    // PC's environment (reason "environment": PATH, CUDA_PATH, a winget install made outside the app). The catalogue
+    // reads main's fresh result again at once (main already scanned: this read is not forced), never waiting for the
+    // five-minute poll. A read already running, or a job, is left to finish; its own end reads the machine.
+    const offCatalog = this.desktopApi()?.onInstallerCatalogChanged?.(() => {
+      if (this.state.scanning || this.detectInflight) return;
+      if (this.state.jobs.some((j) => isActive(j.phase))) return;
+      void this.refreshFromSystem(false).catch(() => undefined);
+    });
+    if (offCatalog) this.offPolls.push(offCatalog);
   }
 
   private stopPolls() {
@@ -2112,11 +2127,62 @@ function installerView(): InstallerView {
       .slice(-4)
       .map((j) => ({ pkg: j.pkg, detail: j.error ?? j.detail })),
     match: (text) => installer.matchPackage(text),
+    estate: installerEstate(),
   };
 }
 
+/**
+ * The root index for the answers (installer-awareness.ts registers it when it loads; this module never imports it, so
+ * the two stay one store each). Until then the first question loads it, and the answers use the Install Manager alone.
+ */
+let estateProvider: (() => EstateView | undefined) | null = null;
+export function provideInstallerEstate(provider: (() => EstateView | undefined) | null): void {
+  estateProvider = provider;
+}
+function installerEstate(): EstateView | undefined {
+  if (!estateProvider) {
+    if (typeof window !== "undefined") void import("./installer-awareness").catch(() => undefined);
+    return undefined;
+  }
+  try {
+    return estateProvider();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A typed or spoken "start docker", "ollama band karo", "restart redis" as one service and op, or null. The Hinglish
+ * and Devanagari forms read as their English twins (installer-answers.ts canonicalCommand).
+ */
+export type ServiceCommand = {
+  id: string | null;
+  op: "start" | "stop" | "restart";
+  pkg: string | null;
+};
+
+/** id null: the package is known but runs no background service. */
+export function serviceCommandFor(text: string): ServiceCommand | null {
+  const req = parseServiceRequest(text.trim());
+  if (!req) return null;
+  const entry = installer.matchPackage(req.target);
+  const known = installer.getSnapshot().services;
+  const id = entry ? serviceIdFor(entry.pkg, known) : serviceIdFor(req.target, known);
+  if (id) return { id, op: req.op, pkg: entry?.pkg ?? null };
+  return entry ? { id: null, pkg: entry.pkg, op: req.op } : null;
+}
+
+/** What the autonomy dial says about a service op: a start uses the PC (background), a stop changes state. */
+export function serviceDecision(op: "start" | "stop" | "restart"): "run" | "approve" | "block" {
+  return autonomyAllows(op === "stop" ? "reversible" : "background", actionMode());
+}
+
+export const SERVICE_HALTED =
+  "Stop everything is on, so I am not starting any service. Resume FRIDAY first; stopping one is still fine.";
+
 export function handleInstallerCommand(text: string): string | null {
-  const message = text.trim();
+  // "git update karo", "sab update karo", "zaroori tools install karo": the English command they mean.
+  const message = canonicalCommand(text.trim());
   const lower = message.toLowerCase();
   if (
     /^(scan (the )?(install(er|ation)? manager|packages?|catalog)|scan all packages|rescan (the )?install manager)\b/.test(
@@ -2167,18 +2233,18 @@ export function handleInstallerCommand(text: string): string | null {
       ...snap.log.slice(0, 6).map((line) => `${line.at} [${line.level}] ${line.line}`),
     ].join("\n");
   }
-  const serviceReq = parseServiceRequest(message);
-  if (serviceReq) {
-    const entry = installer.matchPackage(serviceReq.target);
-    const known = installer.getSnapshot().services;
-    const id = entry ? serviceIdFor(entry.pkg, known) : serviceIdFor(serviceReq.target, known);
-    if (id) {
-      void installer.serviceAction(id, serviceReq.op);
-      const verb = { start: "Starting", stop: "Stopping", restart: "Restarting" }[serviceReq.op];
-      return `${verb} ${id}. The Install Manager shows when it is done.`;
-    }
+  const service = serviceCommandFor(message);
+  if (service) {
     // Not a service: "start X" is not ours, let the rest of FRIDAY have it.
-    if (entry) return `${entry.pkg} has no background service for me to ${serviceReq.op}.`;
+    if (!service.id) return `${service.pkg} has no background service for me to ${service.op}.`;
+    // The autonomy dial and Stop everything gate a service like any other action (a stop always may run when halted).
+    const decision = serviceDecision(service.op);
+    if (decision === "block" && service.op !== "stop") return SERVICE_HALTED;
+    if (decision === "approve")
+      return `${service.op[0]!.toUpperCase()}${service.op.slice(1)} ${service.id} needs your OK first: press ${service.op === "stop" ? "Stop" : "Start"} on its row in the Install Manager, or set the autonomy dial to Full.`;
+    void installer.serviceAction(service.id, service.op);
+    const verb = { start: "Starting", stop: "Stopping", restart: "Restarting" }[service.op];
+    return `${verb} ${service.id}. The Install Manager shows when it is done.`;
   }
   const answered = answerInstallerQuestion(message, installerView());
   if (answered) return answered;

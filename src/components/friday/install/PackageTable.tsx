@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   Copy,
   Download,
@@ -33,6 +33,11 @@ import {
   type JobAction,
   type JobPhase,
 } from "@/lib/friday/installer-engine";
+import {
+  refreshInventoryRows,
+  setupNotesByPkg,
+  type SetupRowNote,
+} from "@/lib/friday/installer-awareness";
 import { checkedText, sourceLabel } from "@/lib/friday/installer-fit";
 import {
   LIST_COLUMNS,
@@ -67,14 +72,39 @@ export type PackageTableProps = {
   confirm: (question: Confirm) => void;
 };
 
+/**
+ * What setup recorded for the rows it did not leave ready (the root index, IPC inventory:read), read again after each
+ * scan. Empty in the browser preview or before the first read.
+ */
+let notesForcedForScan: number | null = null;
+function useSetupNotes(): ReadonlyMap<string, SetupRowNote> {
+  const scannedAt = installer.getSnapshot().lastScanAt;
+  const [notes, setNotes] = useState<ReadonlyMap<string, SetupRowNote>>(() => new Map());
+  useEffect(() => {
+    let live = true;
+    // Only a new scan re-reads the disk; a tab switch or a second table reads the cached index.
+    const force = Boolean(scannedAt) && scannedAt !== notesForcedForScan;
+    if (force) notesForcedForScan = scannedAt;
+    void refreshInventoryRows(force).then((index) => {
+      if (live && index) setNotes(setupNotesByPkg(index.items));
+    });
+    return () => {
+      live = false;
+    };
+  }, [scannedAt]);
+  return notes;
+}
+
 function StatusCell({
   entry,
   status,
   job,
+  setupNote,
 }: {
   entry: CatalogEntry;
   status: CatalogStatus;
   job?: Job | undefined;
+  setupNote?: SetupRowNote | undefined;
 }) {
   if (job && isJobActive(job.phase)) {
     return (
@@ -107,6 +137,11 @@ function StatusCell({
       ) : null}
       {installer.serviceOf(entry.pkg)?.running ? (
         <StatusPill label="running" tone="accent" />
+      ) : null}
+      {setupNote && status !== "Up to date" ? (
+        <span title={setupNote.note}>
+          <StatusPill label={setupNote.label} tone={setupNote.tone} />
+        </span>
       ) : null}
     </span>
   );
@@ -362,6 +397,7 @@ const SourceLink = ({ entry }: { entry: CatalogEntry }) => (
 /** One list (Installed, Updates or Catalog) on the shared DataTable, with one action cluster per row. */
 export function PackageTable(props: PackageTableProps) {
   const { variant, rows, statuses } = props;
+  const setupNotes = useSetupNotes();
   return (
     <DataTable
       pinLast
@@ -407,7 +443,13 @@ export function PackageTable(props: PackageTableProps) {
             >
               {path || "—"}
             </span>,
-            <StatusCell key="s" entry={entry} status={status} job={job} />,
+            <StatusCell
+              key="s"
+              entry={entry}
+              status={status}
+              job={job}
+              setupNote={setupNotes.get(entry.pkg.toLowerCase())}
+            />,
             actions,
           ];
         }
@@ -444,7 +486,13 @@ export function PackageTable(props: PackageTableProps) {
             {entry.size}
           </span>,
           <SourceLink key="src" entry={entry} />,
-          <StatusCell key="s" entry={entry} status={status} job={job} />,
+          <StatusCell
+            key="s"
+            entry={entry}
+            status={status}
+            job={job}
+            setupNote={setupNotes.get(entry.pkg.toLowerCase())}
+          />,
           actions,
         ];
       })}

@@ -1,8 +1,9 @@
 /**
  * The GitHub API limit gate (electron/vendor-sources.cjs `githubGateFor`, `githubApiGet`; electron/pin-resolver.cjs):
- * FRIDAY reads no token and no login, so the first 403/429 (or an empty quota) is recorded as "limited until <reset>"
+ * FRIDAY reads no token and no login, so the first real limit answer (a 429, or a 403 with GitHub's own limit signal:
+ * x-ratelimit-remaining 0, retry-after or a rate-limit message), or an empty quota, is recorded as "limited until <reset>"
  * in the data root, and until then every GitHub source goes straight to the github.com pages with no call to the API,
- * no pause and no second ask. A stored ETag makes an unchanged release a 304 that costs no quota, and one run asks the
+ * no pause and no second ask. A stored ETag makes an unchanged release a 304 that costs no body, and one run asks the
  * API once per repository. Fixtures stand in for every host; nothing touches the network.
  */
 import { mkdtempSync, rmSync, existsSync, readFileSync } from "node:fs";
@@ -29,6 +30,8 @@ const vendor = require_("../../electron/vendor-sources.cjs") as {
     o?: Json,
   ) => { limitedUntil: () => number; note: (i: Json) => number };
   resetGithubGates: () => void;
+  githubRateLimited: (error: Json) => boolean;
+  githubLimitLine: (until: number, o?: { shortTerm?: boolean; now?: number }) => string;
   setGithubLimitAnnouncer: (fn: ((line: string) => unknown) | null) => void;
 };
 
@@ -73,6 +76,11 @@ function net(
 }
 
 const H = (c: string) => c.repeat(64);
+/** GitHub's own sign of a used-up hourly limit; a 403 without a limit signal is a refusal, not a limit. */
+const SPENT = { "x-ratelimit-remaining": "0" };
+/** The one limit line: which limit, and until when on this PC's clock with its zone named (like update:root's limitText). */
+const LIMIT_LINE =
+  /^GitHub API limit reached until (\d{4}-\d\d-\d\d )?\d\d:\d\d \S+ \((the hourly limit for anonymous API reads, 60 an hour per network address|GitHub's short-term limit: it asked to wait)\); using github\.com pages$/;
 const apiUrl = (repo: string) => `https://api.github.com/repos/${repo}/releases?per_page=30`;
 const atomUrl = (repo: string) => `https://github.com/${repo}/releases.atom`;
 const fragment = (repo: string, tag: string) =>
@@ -115,7 +123,7 @@ describe("a 403 from the API is recorded once and every later GitHub source uses
     const root = fresh();
     const seen: Seen = [];
     const table: Record<string, Hop> = { ...pagesFor(31) };
-    for (let n = 1; n <= 31; n += 1) table[apiUrl(`o/r${n}`)] = { status: 403 };
+    for (let n = 1; n <= 31; n += 1) table[apiUrl(`o/r${n}`)] = { status: 403, headers: SPENT };
     const fetchImpl = net(table, seen);
     const started = Date.now();
     const got: Json[] = [];
@@ -148,7 +156,8 @@ describe("a 403 from the API is recorded once and every later GitHub source uses
     gate.note({ resetMs: clock + 600_000 });
     for (let i = 0; i < 40; i += 1) expect(gate.limitedUntil()).toBe(clock + 600_000);
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatch(/^GitHub API limit reached until \d\d:\d\d; using github\.com pages$/);
+    expect(lines[0]).toMatch(LIMIT_LINE);
+    expect(lines[0]).toContain("anonymous API reads, 60 an hour per network address");
   });
 
   it("another process of the same run reads the record, skips the API and does not repeat the line", () => {
@@ -221,7 +230,7 @@ describe("a 403 from the API is recorded once and every later GitHub source uses
     const reset = clock / 1000 + 600;
     const table: Record<string, Hop | ((n: number) => Hop)> = {
       ...pagesFor(2),
-      [apiUrl("o/r1")]: { status: 403, headers: { "x-ratelimit-reset": String(reset) } },
+      [apiUrl("o/r1")]: { status: 403, headers: { ...SPENT, "x-ratelimit-reset": String(reset) } },
       [apiUrl("o/r2")]: { body: apiList("o/r2", "1.2.3") },
     };
     const fetchImpl = net(table, seen);
@@ -238,12 +247,82 @@ describe("a 403 from the API is recorded once and every later GitHub source uses
   it("when every source of an item fails, the chain is still asked once more after the listed pause", async () => {
     const root = fresh();
     const seen: Seen = [];
-    const fetchImpl = net({ [apiUrl("o/r1")]: { status: 403 } }, seen);
+    const fetchImpl = net({ [apiUrl("o/r1")]: { status: 403, headers: SPENT } }, seen);
     const got = await pr.resolve(row(1), { root, fetchImpl, passPausesMs: [0], runId: "run-d" });
     expect(got.ok).toBe(false);
     expect(String(got.reason)).toMatch(/403/);
     expect(seen.filter((r) => r.url === apiUrl("o/r1"))).toHaveLength(1);
     expect(seen.filter((r) => r.url === atomUrl("o/r1")).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("a 403 with no limit signal is a refusal: the gate stays open and the next row asks the API", async () => {
+    const root = fresh();
+    const seen: Seen = [];
+    const table: Record<string, Hop> = {
+      ...pagesFor(2),
+      [apiUrl("o/r1")]: { status: 403, body: '{"message":"Resource not accessible"}' },
+      [apiUrl("o/r2")]: { body: apiList("o/r2", "1.2.3") },
+    };
+    const fetchImpl = net(table, seen);
+    const o = { root, fetchImpl, runId: "run-refused", passPausesMs: [0, 0] };
+    await pr.resolve(row(1), o);
+    const two = await pr.resolve(row(2), o);
+    expect(two).toMatchObject({ ok: true, version: "1.2.3", sha256: H("b") });
+    expect(seen.filter((r) => r.url === apiUrl("o/r2"))).toHaveLength(1);
+    expect(existsSync(join(root, "cache", "github-limit.json"))).toBe(false);
+  });
+
+  it("GitHub's own limit signals close the gate: 429, remaining 0, retry-after, a rate-limit message", () => {
+    const limited = (error: Json) => vendor.githubRateLimited(error);
+    expect(limited({ status: 429 })).toBe(true);
+    expect(limited({ status: 403, rateRemaining: 0 })).toBe(true);
+    expect(limited({ status: 403, retryAfterRawMs: 60_000 })).toBe(true);
+    expect(limited({ status: 403, rateLimitMessage: true })).toBe(true);
+    expect(limited({ status: 403 })).toBe(false);
+    expect(limited({ status: 403, rateRemaining: 12, retryAfterRawMs: 0 })).toBe(false);
+    expect(limited({ status: 404, rateRemaining: 0 })).toBe(false);
+    expect(limited(null as unknown as Json)).toBe(false);
+  });
+
+  it("a secondary-limit 403 named only in its body closes the gate", async () => {
+    const root = fresh();
+    const seen: Seen = [];
+    const table: Record<string, Hop> = {
+      ...pagesFor(2),
+      [apiUrl("o/r1")]: {
+        status: 403,
+        body: '{"message":"You have exceeded a secondary rate limit."}',
+      },
+      [apiUrl("o/r2")]: { body: apiList("o/r2", "1.2.3") },
+    };
+    const fetchImpl = net(table, seen);
+    const o = { root, fetchImpl, runId: "run-secondary", passPausesMs: [0, 0] };
+    await pr.resolve(row(1), o);
+    await pr.resolve(row(2), o);
+    expect(seen.filter((r) => r.url === apiUrl("o/r2"))).toHaveLength(0);
+    expect(existsSync(join(root, "cache", "github-limit.json"))).toBe(true);
+  });
+
+  it("the line names the limit and the reset time with its zone; a wait with no reset is the short-term limit", () => {
+    const clock = 1_700_000_000_000;
+    const hourly = vendor.githubLimitLine(clock + 600_000, { now: clock });
+    expect(hourly).toMatch(LIMIT_LINE);
+    expect(hourly).toContain(
+      "the hourly limit for anonymous API reads, 60 an hour per network address",
+    );
+    expect(hourly).not.toMatch(/^GitHub API limit reached until \d{4}-/);
+    expect(vendor.githubLimitLine(clock + 2 * 86_400_000, { now: clock })).toMatch(
+      /until \d{4}-\d\d-\d\d \d\d:\d\d \S+ /,
+    );
+    const lines: string[] = [];
+    const gate = vendor.githubGateFor(join(fresh(), "cache", "github-limit.json"), {
+      now: () => clock,
+      announce: (l: string) => lines.push(l),
+    });
+    gate.note({ retryAfterMs: 90_000, status: 403 });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(LIMIT_LINE);
+    expect(lines[0]).toContain("GitHub's short-term limit: it asked to wait");
   });
 });
 
@@ -481,10 +560,6 @@ describe("GitHub is not answering: the breaker closes the gate after two network
     gate.note({ resetMs: clock + 300_000 });
     expect(gate.limitedUntil()).toBe(clock + 300_000);
     expect(gate.noAnswerUntil()).toBe(clock + 600_000);
-    expect(
-      lines.some((l) =>
-        /^GitHub API limit reached until \d\d:\d\d; using github\.com pages$/.test(l),
-      ),
-    ).toBe(true);
+    expect(lines.some((l) => LIMIT_LINE.test(l))).toBe(true);
   });
 });

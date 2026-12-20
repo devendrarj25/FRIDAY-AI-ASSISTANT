@@ -75,6 +75,20 @@ describe("readiness hears the build's own speech weights", () => {
       fs.writeFileSync(path.join(small, "config.json"), "{}");
       fs.writeFileSync(path.join(small, "model.bin"), "x");
       expect(verify.stagedSttEnv({ roots: [dir] })?.["FRIDAY_STT_MODEL"]).toBe("small");
+      // A folder that staged only the planned large size (a card PC) is found too.
+      const only = fs.mkdtempSync(path.join(os.tmpdir(), "friday-staged-turbo-"));
+      try {
+        const turbo = path.join(only, "cache", "stt", "large-v3-turbo");
+        fs.mkdirSync(turbo, { recursive: true });
+        fs.writeFileSync(path.join(turbo, "config.json"), "{}");
+        fs.writeFileSync(path.join(turbo, "model.bin"), "x");
+        expect(verify.stagedSttEnv({ roots: [only] })).toEqual({
+          FRIDAY_STT_MODEL: "large-v3-turbo",
+          FRIDAY_STT_MODEL_PATH: turbo,
+        });
+      } finally {
+        fs.rmSync(only, { recursive: true, force: true });
+      }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

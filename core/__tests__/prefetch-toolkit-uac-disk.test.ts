@@ -21,18 +21,17 @@ describe("rows that show a UAC prompt are marked", () => {
       .filter((row) => row.uac)
       .map((row) => row.id)
       .sort();
-    for (const id of [
-      "Git",
-      "7-Zip",
-      "CMake",
-      "Go",
-      "PowerShell 7",
-      "Pandoc",
-      "Graphviz",
-      "Ruby",
-    ]) {
+    for (const id of ["Git", "7-Zip", "CMake", "Go", "PowerShell 7", "Graphviz", "Ruby"]) {
       expect(marked, id).toContain(id);
     }
+    // Pandoc's official MSI is a per-user package and is run per user (ALLUSERS=2 MSIINSTALLPERUSER=1): no prompt, no mark.
+    expect(marked).not.toContain("Pandoc");
+    expect(require_(path.join(root, "electron/toolchain.cjs")).toolById("Pandoc")?.msiPerUser).toBe(
+      true,
+    );
+    expect(
+      String(require_("node:fs").readFileSync(path.join(root, "electron/toolchain.cjs"), "utf8")),
+    ).toMatch(/T\("Pandoc"[\s\S]{0,900}msiPerUser: true/);
     const plan = toolkit.toolkitPlan({ detected: {}, elevated: true }) as Array<{
       id: string;
       uac?: boolean;

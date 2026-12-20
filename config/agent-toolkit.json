@@ -162,7 +162,6 @@
     },
     {
       "id": "Pandoc",
-      "uac": true,
       "group": "developer",
       "category": "Docs",
       "verdict": "DEFAULT",
@@ -1059,7 +1058,8 @@
       "approxBytes": 20000000,
       "probe": {
         "cmd": ["qpdf", "qpdf.exe"],
-        "args": ["--version"]
+        "args": ["--version"],
+        "dirs": ["%ProgramFiles%\\qpdf*\\bin"]
       },
       "install": {
         "winget": "QPDF.QPDF",

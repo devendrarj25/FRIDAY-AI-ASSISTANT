@@ -142,6 +142,19 @@ function apply({
     if (value === undefined) app.commandLine.appendSwitch(name);
     else app.commandLine.appendSwitch(name, value);
   }
+  // A hybrid laptop whose window the last start measured on the integrated chip draws on the fast card from this start
+  // (process-local; no Windows setting is written). The record is the GPU state file main writes (gpu-state.json).
+  const highPerformance = chromiumSwitches.highPerformanceSwitch({
+    lastWindow: gpuManager.readWindowRecord({
+      file: path.join(app.getPath("userData"), "gpu-state.json"),
+      fsApi: fs,
+    }),
+    graphicsMode: gpuMode.graphics,
+    softwareMode: rendering.software,
+    harness: isHarness(env),
+    env,
+  });
+  for (const [name] of highPerformance) app.commandLine.appendSwitch(name);
   // FRIDAY listens, speaks and works for the owner while her window is hidden, minimized or behind another window, so
   // the renderer is not backgrounded (the page also opts out of throttling). The harness runs keep the defaults.
   if (!isHarness(env)) {
@@ -160,6 +173,8 @@ function apply({
     gpuGuard,
     gpuMode,
     rendering,
+    /** True when this start asked Chromium for the high-performance adapter (a hybrid PC, see above). */
+    highPerformance: highPerformance.length > 0,
     attachLog(fn) {
       sink = fn;
       while (pending.length) fn(pending.shift());

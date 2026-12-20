@@ -1,6 +1,12 @@
-import { onVisibleSecond, startFpsSampler } from "@/lib/friday/frame-clock";
-import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
+import { onVisibleSecond } from "@/lib/friday/frame-clock";
+import { lazy, memo, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { getPerfStatus, subscribePerfStatus } from "@/lib/friday/perf-governor";
+import {
+  getFrameReading,
+  subscribeFrameReading,
+  type FpsTone,
+  type FrameReading,
+} from "@/lib/friday/frame-budget";
 import { Minus, Wifi, WifiOff, X } from "lucide-react";
 // Pulls in the `window.friday` global type declaration.
 import "@/lib/friday/bridge";
@@ -15,15 +21,21 @@ import { cn } from "@/lib/utils";
 /**
  * The custom FRIDAY title strip. The native Windows title bar is hidden
  * (`frame: false` in electron/main.cjs) so this is the only chrome: brand on
- * the left, live FPS / network / clock and window controls on the right.
+ * the left, live FPS / GPU / network / clock and window controls on the right.
  *
- * Performance: one rAF loop that only commits state once per second, one 1s
- * clock interval and event-driven network status. Nothing polls the system.
+ * Performance: the FPS chip reads the quality governor's frame sample (the
+ * page's one sampler) and holds no frame of its own; the clock is its own small
+ * child on the shared one-second clock, so a tick re-renders the clock text and
+ * not the strip, the mode switch or the chips; network status is event-driven.
+ * Nothing polls the system.
  */
 
 // The switch is driven by the voice engine, which is a large module: it loads right after the first paint, and the
 // switch is drawn meanwhile (a click during that moment loads the engine and then toggles).
 const TitleModeSwitch = lazy(() => import("@/components/friday/TitleModeSwitch"));
+// The live GPU chip rides the shared system sampler: it loads after the first paint, so the first screen does not wait
+// on the metrics module, and shows nothing until then.
+const TitleGpuChip = lazy(() => import("@/components/friday/TitleGpuChip"));
 
 // The saved mode is read from the light persistence module so the switch draws the right side while the engine loads.
 // One click is in flight at a time: a second click during the load does not toggle back.
@@ -46,16 +58,44 @@ function ModeSwitchPending() {
   );
 }
 
-export function TitleStrip() {
-  const [fps, setFps] = useState(60);
-  const effects = useSyncExternalStore(subscribePerfStatus, getPerfStatus, getPerfStatus);
-  const net = useNetwork();
-  const [now, setNow] = useState<Date | null>(null);
-  // Live FPS: one short measurement window every few seconds, on the shared frame clock, so a quiet page is not
-  // kept drawing just to count frames. The chip holds the last reading between windows.
-  useEffect(() => startFpsSampler(setFps), []);
+const FPS_TONE: Record<FpsTone, string> = {
+  good: "text-accent",
+  warn: "text-warning",
+  bad: "text-destructive",
+};
 
-  // Clock — the app's one shared one-second clock, paused while the window is hidden.
+/** The tooltip detail of one reading: the display's own rate, the dropped share and the decorative cap. */
+function fpsDetail(reading: FrameReading | null): string {
+  if (!reading) return "Measuring.";
+  const cap = reading.capHz > 0 ? `, decoration drawn at up to ${reading.capHz} Hz` : "";
+  return `${reading.fps} of ${reading.displayHz} Hz, ${reading.droppedPct}% dropped${cap}.`;
+}
+
+/**
+ * Live FPS: the frames the page really drew in the governor's last sample, toned against this display's own rate. The
+ * chip holds the last reading between samples and while the window is not in use.
+ */
+const FpsChip = memo(function FpsChip() {
+  const reading = useSyncExternalStore(subscribeFrameReading, getFrameReading, getFrameReading);
+  const effects = useSyncExternalStore(subscribePerfStatus, getPerfStatus, getPerfStatus);
+  return (
+    <span
+      className={cn(
+        "title-chip hidden rounded-ctl px-1.5 @min-[40rem]:inline",
+        reading && FPS_TONE[reading.tone],
+      )}
+      aria-label="Live frames per second"
+      title={`Live frames per second: ${fpsDetail(reading)} ${effects.text}`}
+    >
+      {reading ? reading.fps : "--"} FPS
+    </span>
+  );
+});
+
+/** The clock, date and weekday: the only part of the strip the one-second clock re-renders. */
+const TitleClock = memo(function TitleClock() {
+  const [now, setNow] = useState<Date | null>(null);
+  // The app's one shared one-second clock, paused while the window is hidden.
   useEffect(() => {
     const kick = window.setTimeout(() => setNow(new Date()), 0);
     const off = onVisibleSecond(() => setNow(new Date()));
@@ -64,6 +104,26 @@ export function TitleStrip() {
       off();
     };
   }, []);
+  return (
+    <>
+      <span className="hidden text-primary/25 @min-[64rem]:inline">|</span>
+      <span className="hidden text-foreground @min-[64rem]:inline" suppressHydrationWarning>
+        {now ? now.toLocaleTimeString("en-GB", { hour12: false }) : "--:--:--"}
+      </span>
+      <span className="hidden text-primary/25 @min-[80rem]:inline">|</span>
+      <span className="hidden @min-[80rem]:inline" suppressHydrationWarning>
+        {now ? now.toLocaleDateString("en-GB") : "--/--/----"}
+      </span>
+      <span className="hidden text-primary/25 @min-[96rem]:inline">|</span>
+      <span className="hidden @min-[96rem]:inline" suppressHydrationWarning>
+        {now ? now.toLocaleDateString("en-GB", { weekday: "long" }) : "—"}
+      </span>
+    </>
+  );
+});
+
+export function TitleStrip() {
+  const net = useNetwork();
 
   const desktop = typeof window !== "undefined" ? window.friday : undefined;
   const minimize = () => desktop?.minimizeWindow?.();
@@ -79,8 +139,6 @@ export function TitleStrip() {
     event.preventDefault();
     desktop?.openWindowSystemMenu?.();
   };
-
-  const fpsTone = fps >= 50 ? "text-accent" : fps >= 30 ? "text-warning" : "text-destructive";
 
   return (
     <header
@@ -104,13 +162,10 @@ export function TitleStrip() {
           <TitleModeSwitch />
         </Suspense>
         <span className="hidden text-primary/25 @min-[40rem]:inline">|</span>
-        <span
-          className={`title-chip hidden rounded-ctl px-1.5 @min-[40rem]:inline ${fpsTone}`}
-          aria-label="Live frames per second"
-          title={`Live frames per second. ${effects.text}`}
-        >
-          {fps} FPS
-        </span>
+        <FpsChip />
+        <Suspense fallback={null}>
+          <TitleGpuChip />
+        </Suspense>
         <span className="hidden text-primary/25 @min-[40rem]:inline">|</span>
         <span
           className={
@@ -140,18 +195,7 @@ export function TitleStrip() {
           {net.online ? <Wifi className="size-3" /> : <WifiOff className="size-3" />}
           {net.label}
         </span>
-        <span className="hidden text-primary/25 @min-[64rem]:inline">|</span>
-        <span className="hidden text-foreground @min-[64rem]:inline" suppressHydrationWarning>
-          {now ? now.toLocaleTimeString("en-GB", { hour12: false }) : "--:--:--"}
-        </span>
-        <span className="hidden text-primary/25 @min-[80rem]:inline">|</span>
-        <span className="hidden @min-[80rem]:inline" suppressHydrationWarning>
-          {now ? now.toLocaleDateString("en-GB") : "--/--/----"}
-        </span>
-        <span className="hidden text-primary/25 @min-[96rem]:inline">|</span>
-        <span className="hidden @min-[96rem]:inline" suppressHydrationWarning>
-          {now ? now.toLocaleDateString("en-GB", { weekday: "long" }) : "—"}
-        </span>
+        <TitleClock />
 
         <div className="ml-1 flex items-center gap-1">
           <NotificationCenter />

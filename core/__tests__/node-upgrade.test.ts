@@ -203,6 +203,9 @@ describe.runIf(pwsh !== null && process.platform !== "win32")(
         "$script:UpdateWanted = $true",
         "$script:ToolVanished = ''",
         "$script:Installed = '2.0.0'",
+        "$script:WingetNothingNewer = @{}",
+        // winget's catalogue offer is not read in these runs: the upgrade itself answers.
+        "function Test-WingetNothingNewer($l, $i, $v) { $false }",
         "function winget.exe { }",
         'function Write-Step([string]$m) { Write-Host "STEP: $m" }',
         'function Write-MethodFailure([string]$a, [string]$b) { Write-Host "FAIL: $a | $b" }',

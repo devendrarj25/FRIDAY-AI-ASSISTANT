@@ -32,9 +32,12 @@ import {
   MIN_FRAMES,
   SLOW_FRAME_MS,
   STALL_MS,
+  fpsReading,
   frameStats,
   getHardwareProfile,
   judgeFrames,
+  profileFrameCapHz,
+  publishFrameReading,
   sampleFrameGaps,
   setHardwareProfile,
   setLiveTier,
@@ -213,6 +216,13 @@ type Env = {
   hardware?: () => HardwareHint;
   /** Calls the function once the boot screen has gone (at once when it has); absent means there is no boot screen. */
   whenBootDone?: (fn: () => void) => () => void;
+  /**
+   * Whether FRIDAY is loading a model right now (the main process's one-at-a-time model-load slot). A load competes with
+   * the compositor on the same card for a moment: slow frames then hold the tier instead of stepping the look down, and
+   * the settle that follows brings nothing back because nothing was taken. Absent in the preview and in tests that do
+   * not need it.
+   */
+  heavyWork?: () => Promise<boolean>;
   /** The page moved to another screen: mounting it is work, not a measurement of the page. */
   onRouteChange?: (fn: () => void) => () => void;
   now?: () => number;
@@ -285,9 +295,27 @@ function pageEnv(): Env | null {
         .friday;
       return bridge?.gpuStatus ? await bridge.gpuStatus() : null;
     },
+    heavyWork: async () => {
+      const bridge = (
+        window as unknown as {
+          friday?: {
+            governorStatus?: () => Promise<{ jobs?: Record<string, { running?: number }> }>;
+          };
+        }
+      ).friday;
+      if (!bridge?.governorStatus) return false;
+      return modelLoadRunning(await bridge.governorStatus());
+    },
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
   };
+}
+
+/** True while the main process runs a model load (`governor:status` jobs.modelLoad.running). */
+export function modelLoadRunning(status: unknown): boolean {
+  const jobs = (status as { jobs?: Record<string, { running?: unknown } | undefined> } | null)
+    ?.jobs;
+  return Number(jobs?.["modelLoad"]?.running) > 0;
 }
 
 const SAMPLE_MS = 2000;
@@ -427,7 +455,12 @@ export function installPerfGovernor(env?: Env | null, settleMs?: number): () => 
   };
   const index = (t: PerfTier) => ORDER.indexOf(t);
   const offProfile = subscribeHardwareProfile(() => {
-    if (!stopped) applyReport({ ...lastReport, profile: getHardwareProfile() });
+    if (stopped) return;
+    // A new profile follows a display or power change: the window may now be on a panel with another refresh rate, so
+    // the best median learned on the old one is no reference any more (a 240 Hz median would judge every 60 Hz window
+    // slow). The next good window learns it again.
+    refMedianMs = 0;
+    applyReport({ ...lastReport, profile: getHardwareProfile() });
   });
   if (e.probeGpu) {
     void e
@@ -462,9 +495,26 @@ export function installPerfGovernor(env?: Env | null, settleMs?: number): () => 
       };
       lastStats = frameStats(frameMs, { steady });
       // A window that held a screen change measured the mounting, not the page: it counts as neither good nor bad.
-      const verdict = routeChanged ? "idle" : judgeSample(sample);
+      let verdict = routeChanged ? "idle" : judgeSample(sample);
       if (verdict === "good" && lastStats.frames >= MIN_FRAMES && lastStats.medianMs > 0)
         refMedianMs = refMedianMs ? Math.min(refMedianMs, lastStats.medianMs) : lastStats.medianMs;
+      // The FPS chip shows this same window (one sampler for the page): the frames really drawn, judged against this
+      // display. A window that held a screen change or a focus change keeps the last reading.
+      if (steady && !routeChanged)
+        publishFrameReading(
+          fpsReading(
+            lastStats,
+            refMedianMs,
+            (e.epoch ?? Date.now)(),
+            profileFrameCapHz(getHardwareProfile()),
+          ),
+        );
+      // Slow frames while a model loads are the card being shared for a moment, not this page failing: the tier holds.
+      if (verdict === "bad" && !reactedThisWindow && e.heavyWork) {
+        const loading = await e.heavyWork().catch(() => false);
+        if (stopped) return;
+        if (loading) verdict = "idle";
+      }
       // A freeze that already stepped the tier down inside this window is one bad window, not a second step.
       const next = governor.push(
         verdict,

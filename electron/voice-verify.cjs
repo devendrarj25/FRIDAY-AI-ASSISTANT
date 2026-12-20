@@ -263,6 +263,12 @@ function sttEnv(size, prepared, gpuEnv) {
  * folder the build recorded, and returns the environment that points the test at real weights (or nothing).
  */
 function stagedSttEnv({ roots = [], preferred = ["small", "base"] } = {}) {
+  // The preferred sizes first, then any other size on disk (largest first): a build or a PC that staged only the size
+  // its plan picked (large-v3-turbo on a card) still has its speech test pointed at real weights.
+  const order = [
+    ...preferred,
+    ...[...STT_SIZES].reverse().filter((size) => !preferred.includes(size)),
+  ];
   const folders = [...roots.filter(Boolean)];
   try {
     const pointer = require("./staged-assets.cjs").readPointer();
@@ -270,7 +276,7 @@ function stagedSttEnv({ roots = [], preferred = ["small", "base"] } = {}) {
   } catch {
     /* no staging record: only the folders given count */
   }
-  for (const size of preferred) {
+  for (const size of order) {
     for (const folder of folders) {
       const dir = path.join(folder, "cache", "stt", size);
       if (
@@ -284,10 +290,21 @@ function stagedSttEnv({ roots = [], preferred = ["small", "base"] } = {}) {
   return undefined;
 }
 
-/** The size live listening picks on "auto" (electron/stt.cjs uses the same call). */
-function liveAutoSize() {
+/**
+ * The size live listening picks on "auto" (electron/stt.cjs uses the same call): the plan of this PC (`planned`, the
+ * FRIDAY_STT_PLAN_SIZE of the live worker's env) and the sizes on disk, so the check tests the ear the app listens with
+ * and never a size that is not installed.
+ */
+function liveAutoSize(planned = "") {
   try {
-    const picked = require("./voice-install.cjs").bootModel({ requested: "auto" }).model;
+    const installed = require("./voice-weights.cjs").installedSizes(paths.root() || "", (file) =>
+      fs.existsSync(file),
+    );
+    const picked = require("./voice-install.cjs").bootModel({
+      requested: "auto",
+      installed,
+      ...(STT_SIZES.includes(planned) ? { planned } : {}),
+    }).model;
     return STT_SIZES.includes(picked) ? picked : "base";
   } catch {
     return "base";
@@ -592,7 +609,13 @@ async function verifyVoiceRuntime({
   gpuEnv,
   live,
 } = {}) {
-  let size = STT_SIZES.includes(model) ? model : liveAutoSize();
+  // The resident ear's own size when one is loaded, else the size Auto loads on this PC.
+  const residentModel = typeof live?.resident === "function" ? live.resident()?.model : "";
+  let size = STT_SIZES.includes(model)
+    ? model
+    : STT_SIZES.includes(residentModel)
+      ? residentModel
+      : liveAutoSize(String(gpuEnv?.FRIDAY_STT_PLAN_SIZE || ""));
   let prepared = null;
   const checks = [];
   // The speech worker the app listens with, when it is loaded (`live.resident()`): the checks then ask it, so no

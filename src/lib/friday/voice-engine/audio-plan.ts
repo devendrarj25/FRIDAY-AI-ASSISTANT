@@ -27,6 +27,7 @@
  * Tested on facts only; a real room, a real device list and a real CPU are not measured here.
  */
 import thresholds from "../../../../config/setup-thresholds.json";
+import { classifyPc, type HardwareView, type PcClass } from "./hardware-profile";
 import tuning from "../../../../config/voice-audio-tuning.json";
 import { bluetoothHandsFree } from "../mic-faults";
 import {
@@ -39,13 +40,6 @@ import {
 import { EAGERNESS_ORDER, steppedEagerness, steppedSize, type AudioTuning } from "./latency-tuner";
 
 /* ------------------------------------------------------------------ facts */
-
-export type HardwareView = {
-  cpuClass: "low" | "mid" | "high" | null;
-  threads: number | null;
-  ramGb: number | null;
-  gpu: boolean | null;
-};
 
 export type AudioFacts = {
   /** False until the capability probe has answered once. Until then every Auto choice is what FRIDAY did before the plan. */
@@ -117,45 +111,10 @@ export type EchoLiveState = {
 
 /* ------------------------------------------------------------------ PC class and route */
 
-export type PcClass = "weak" | "standard" | "strong" | "unknown";
-
-/** Windows reports a little under the nominal memory (a 16 GB PC 15.8 GB, an 8 GB one 7.7 GB): the same `ramSlack` the speech plan draws every line with. */
-const nominalRamGb = (gb: number): number => gb * thresholds.ramSlack;
-
-export function classifyPc(hardware: HardwareView | null): { pcClass: PcClass; reason: string } {
-  if (
-    !hardware ||
-    (hardware.cpuClass === null && hardware.threads === null && hardware.ramGb === null)
-  ) {
-    return {
-      pcClass: "unknown",
-      reason:
-        "This PC could not be read, so it is planned as a standard PC and heavy options stay off.",
-    };
-  }
-  const { cpuClass, threads, ramGb, gpu } = hardware;
-  const weak: string[] = [];
-  if (cpuClass === "low") weak.push("a low-class processor");
-  if (threads !== null && threads <= 4) weak.push(`${threads} processor threads`);
-  if (ramGb !== null && ramGb < nominalRamGb(8))
-    weak.push(`${Math.round(ramGb * 10) / 10} GB of memory`);
-  if (weak.length)
-    return {
-      pcClass: "weak",
-      reason: `A light PC (${weak.join(", ")}): the cheapest options are used.`,
-    };
-  const strong =
-    (cpuClass === "high" || gpu === true) &&
-    (threads === null || threads >= 8) &&
-    (ramGb === null || ramGb >= nominalRamGb(16));
-  if (strong)
-    return {
-      pcClass: "strong",
-      reason:
-        "A strong PC (a high-class processor or a GPU, with room to spare): the fuller options are allowed.",
-    };
-  return { pcClass: "standard", reason: "A standard PC: the balanced options are used." };
-}
+// The PC class lives with the speech plan (hardware-profile.ts), so what setup fetches and what this plan runs share
+// one rule: the cleaner setup plans is the one this plan picks first.
+export { classifyPc };
+export type { HardwareView, PcClass };
 
 export type AudioRoute = "headset" | "bluetooth-call" | "speakers" | "unknown";
 

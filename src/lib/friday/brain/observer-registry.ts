@@ -35,7 +35,8 @@ export const OBSERVERS: readonly Observer[] = [
   },
   {
     id: "pc-awareness",
-    answers: "this PC's hardware, Windows, installed software, running apps, ports and devices",
+    answers:
+      "this PC's hardware, Windows, installed software, running apps, ports and devices, and whether she computes on the GPU and which model sits on it",
     claims: (text) => pcAwarenessKind(text) !== null,
   },
   {

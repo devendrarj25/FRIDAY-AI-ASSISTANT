@@ -140,6 +140,26 @@ export type GithubCheck = {
   /** A failed check says whether Retry can work (a limit or a network blip) or the input must change. */
   retryable?: boolean;
   status?: number;
+  /**
+   * The owner's FRIDAY source folder seen beside the release check (main: githubSync.checkFolder): behind GitHub's
+   * branch (new commits without a release) or built into an older EXE. Absent when there is nothing to say.
+   */
+  folder?: GithubFolderState;
+};
+
+/** A FRIDAY source folder against GitHub and the running build: the same facts the Update the folder tab acts on. */
+export type GithubFolderState = {
+  ok?: boolean;
+  root?: string;
+  behind: boolean;
+  stale: boolean;
+  /** The commit the folder is on (git HEAD, else the update record of `npm run update:root`). */
+  folderCommit?: string;
+  builtCommit?: string;
+  buildId?: string;
+  reason?: string;
+  remoteCommit?: string;
+  remoteTitle?: string;
 };
 
 /**
@@ -417,7 +437,13 @@ export type GithubReleaseSummary = {
 
 /** The persistent GitHub session FRIDAY restores herself on every startup. */
 export type GithubConnectionState =
-  "unknown" | "not-configured" | "connected" | "auth-failed" | "reauth-required" | "offline";
+  | "unknown"
+  | "not-configured"
+  | "connected"
+  | "auth-failed"
+  | "reauth-required"
+  | "offline"
+  | "rate-limited";
 
 export type GithubConnection = {
   state: GithubConnectionState;
@@ -427,7 +453,42 @@ export type GithubConnection = {
   canRelease?: boolean;
   hasToken?: boolean;
   at?: number;
+  /** rate-limited: when GitHub's API limit comes back (ms). */
+  rateLimitedUntil?: number;
+  /** The non-secret facts of the test the session was set from, so the page shows one truth after a reopen. */
+  test?: GithubTest & { testedAt?: number };
 };
+
+/**
+ * The test the page shows: its own newest press, else the one the session was set from (startup, a save, another
+ * window). One truth for the CONNECTED chip and the access pill.
+ */
+export const effectiveConnectionTest = (
+  local: GithubTest | null,
+  session: GithubConnection,
+): (GithubTest & { testedAt?: number }) | null => {
+  if (local) return local;
+  const kept = session.test;
+  if (!kept) return null;
+  return kept.warning || !kept.notes?.length ? kept : { ...kept, warning: kept.notes.join(" ") };
+};
+
+/** owner/name in lower case from what the owner typed or saved (a github.com URL, .git, git@ form), as main stores it. */
+export const repoSlug = (repo: string | null | undefined): string => {
+  const value = String(repo ?? "")
+    .trim()
+    .replace(/^git@github\.com:/i, "")
+    .replace(/^ssh:\/\/git@github\.com\//i, "")
+    .replace(/^https?:\/\/(www\.)?github\.com\//i, "")
+    .replace(/\.git$/i, "")
+    .replace(/\/+$/, "");
+  const parts = value.split("/").filter(Boolean);
+  return (parts.length >= 2 ? `${parts[0]}/${parts[1]}` : value).toLowerCase();
+};
+
+/** Only a real network failure is "offline": a used-up API limit is its own state with a reset time. */
+export const sessionOffline = (session: GithubConnection, online = true): boolean =>
+  session.state === "offline" || online === false;
 
 type Bridge = {
   githubConfig?: () => Promise<GithubConfig>;
@@ -651,9 +712,11 @@ export const connectionLabel = (state?: GithubConnectionState): string =>
         ? "REAUTH REQUIRED"
         : state === "offline"
           ? "OFFLINE"
-          : state === "not-configured"
-            ? "not connected"
-            : "checking…";
+          : state === "rate-limited"
+            ? "RATE LIMITED"
+            : state === "not-configured"
+              ? "not connected"
+              : "checking…";
 
 /**
  * Download the ref, review it through the normal importer and — when the owner

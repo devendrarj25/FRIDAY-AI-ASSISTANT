@@ -84,7 +84,7 @@ def test_windows_launch_uses_an_argument_vector(monkeypatch):
 
     monkeypatch.setattr(control, "WINDOWS", True)
     monkeypatch.setattr(control.os.path, "exists", lambda _path: False)
-    monkeypatch.setattr(control.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(control, "env_which", lambda _name: None)
     monkeypatch.setattr(control.subprocess, "Popen", fake_popen)
     monkeypatch.setattr(control.time, "sleep", lambda _seconds: None)
     result = control.launch_app("Notepad", ["note.txt"])
@@ -156,7 +156,7 @@ def test_resolve_app_never_guesses():
 def test_launch_stops_on_an_ambiguous_start_menu_name(monkeypatch):
     monkeypatch.setattr(control, "WINDOWS", True)
     monkeypatch.setattr(control.os.path, "exists", lambda _path: False)
-    monkeypatch.setattr(control.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(control, "env_which", lambda _name: None)
     monkeypatch.setattr(
         control,
         "_start_menu_entries",
@@ -177,7 +177,7 @@ def test_launch_uses_the_one_start_menu_match(monkeypatch):
 
     monkeypatch.setattr(control, "WINDOWS", True)
     monkeypatch.setattr(control.os.path, "exists", lambda path: str(path).endswith(".lnk"))
-    monkeypatch.setattr(control.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(control, "env_which", lambda _name: None)
     monkeypatch.setattr(control, "_start_menu_entries", lambda: {"Google Chrome": "chrome.lnk", "Notepad": "np.lnk"})
     monkeypatch.setattr(control.subprocess, "Popen", lambda cmd, **k: (calls.append(cmd), Proc())[1])
     monkeypatch.setattr(control.time, "sleep", lambda _s: None)

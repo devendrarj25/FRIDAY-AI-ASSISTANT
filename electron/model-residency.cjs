@@ -156,6 +156,52 @@ function createResidency({
     return idleMinutes;
   }
   const getIdleMinutes = () => idleMinutes;
+
+  // The owner's model switches (Settings, System): "Unload idle models to free VRAM" (off: a chat model is never idle
+  // unloaded; memory pressure still frees it), "Keep local models loaded between requests" (on: the chat class idle time
+  // of this PC's tier; off: the owner's own idle minutes, `idleMs`, exactly) and the conversation model, which counts as
+  // in use while the window is on screen.
+  // `activeChat`: the conversation model's ids (catalog id and engine tag), as the governor may have booked either.
+  const policy = { unloadIdle: true, keepWarm: true, idleMs: 0, activeChat: [] };
+  let foreground = () => false;
+  function setIdlePolicy({ unloadIdle, keepWarm, idleMs, activeChat } = {}) {
+    if (typeof unloadIdle === "boolean") policy.unloadIdle = unloadIdle;
+    if (typeof keepWarm === "boolean") policy.keepWarm = keepWarm;
+    if (idleMs !== undefined) {
+      const n = Number(idleMs);
+      policy.idleMs = Number.isFinite(n) && n > 0 ? Math.min(60 * 60_000, Math.round(n)) : 0;
+    }
+    if (activeChat !== undefined)
+      policy.activeChat = [
+        ...new Set(
+          (Array.isArray(activeChat) ? activeChat : [activeChat])
+            .map((id) => normalizeTag(id))
+            .filter(Boolean),
+        ),
+      ].slice(0, 4);
+    return { ...policy, activeChat: [...policy.activeChat] };
+  }
+  /** `fn()` true while the FRIDAY window is on screen (the conversation model is then in use). */
+  function setForeground(fn) {
+    foreground = typeof fn === "function" ? fn : () => false;
+  }
+  const isForeground = () => {
+    try {
+      return foreground() === true;
+    } catch {
+      return false;
+    }
+  };
+  const CHAT_ROLES = new Set(["chat", "best", "fast"]);
+  const isChatSpec = (spec) =>
+    CHAT_ROLES.has(String(spec?.role || "")) && spec?.kind !== "voice-engine";
+  // The conversation model on screen is in use for its idle time only: it is never pinned, so a voice load (a higher
+  // priority) can still evict it and memory pressure still frees it.
+  const isConversationOnScreen = (spec) =>
+    policy.activeChat.length > 0 &&
+    isChatSpec(spec) &&
+    policy.activeChat.includes(normalizeTag(spec?.id)) &&
+    isForeground();
   function setOwnerPins(ids) {
     ownerPins.clear();
     for (const id of Array.isArray(ids) ? ids : []) {
@@ -186,6 +232,11 @@ function createResidency({
    * Under high or critical memory pressure every unpinned class is 0.
    */
   function ttlMsFor(spec, { level = "ok" } = {}) {
+    // The owner's switches decide a chat model's idle time; pressure (level high or critical) still frees it.
+    if (isChatSpec(spec) && level === "ok" && !isPinned(spec)) {
+      if (!policy.unloadIdle || isConversationOnScreen(spec)) return Infinity;
+      if (!policy.keepWarm) return policy.idleMs > 0 ? policy.idleMs : idleMinutes * 60_000;
+    }
     const ms = host.idleMsFor(
       ttlClassOf(spec),
       { tier: tier(), battery: onBattery(), level, pinned: isPinned(spec) },
@@ -370,6 +421,7 @@ function createResidency({
       muted,
       ownerPins: [...ownerPins],
       idleMinutes,
+      idlePolicy: { ...policy, activeChat: [...policy.activeChat] },
       maxChatModels: maxChatModels(),
       ollamaMaxLoaded: ollamaMaxLoaded(),
       marginBytes: marginBytes(),
@@ -391,6 +443,8 @@ function createResidency({
     setOwnerPins,
     setIdleMinutes,
     getIdleMinutes,
+    setIdlePolicy,
+    setForeground,
     ownerPinned,
     isPinned,
     ttlClassOf,
@@ -414,11 +468,14 @@ function createResidency({
  * Turn "unload this spec" into the right engine call. The governor's `evictModel` action and its idle sweep both go
  * through it, so a model of any engine and the speech worker leave memory the same way:
  *   chat, fast, best, vision on Ollama   `ollamaUnload(tag)` (keep_alive 0)
- *   chat on another engine               `unloadEngineModel(engine, id)` when the caller has one, else left to its idle stop
+ *   chat on another engine               `unloadEngineModel(engine, id)` (main: the runner manager's unload, else a stop of
+ *                                        an engine FRIDAY started; an engine the owner started is left alone)
+ *   chat on llama.cpp, FRIDAY Core       `stopCore()` for Core's own id (`friday-core`), and for any llama.cpp spec when
+ *                                        `unloadEngineModel` is missing or refused it (llama.cpp holds one model a process)
  *   speech                               `releaseSpeech()` (the worker closes only with nothing in flight)
  *   embed                                `unloadEmbed()` (the kernel drops the model; its own idle timer does the same)
  *   core                                 `stopCore()`
- * Every injected function is optional and a failure is reported as `{ ok: false }`, never thrown.
+ * main.cjs passes all five. Every injected function is optional and a failure is reported as `{ ok: false }`, never thrown.
  */
 function createEvictor({
   ollamaUnload,
@@ -438,12 +495,125 @@ function createEvictor({
         const r = await ollamaUnload?.(String(spec?.id || ""));
         return { ok: Boolean(r?.ok ?? r) };
       }
-      const r = await unloadEngineModel?.(engine, String(spec?.id || ""));
-      return { ok: Boolean(r?.ok ?? r) };
+      const id = String(spec?.id || "");
+      const isCore = /(^|[/:])friday-core$/i.test(id);
+      if (engine === "llamacpp" && isCore && typeof stopCore === "function")
+        return { ok: Boolean(await stopCore(spec)) };
+      const r = await unloadEngineModel?.(engine, id);
+      const ok = Boolean(r?.ok ?? r);
+      if (!ok && engine === "llamacpp" && typeof stopCore === "function" && !unloadEngineModel)
+        return { ok: Boolean(await stopCore(spec)) };
+      return ok ? { ok } : { ok, ...(r?.error ? { error: String(r.error) } : {}) };
     } catch (error) {
       return { ok: false, error: String(error?.message || error) };
     }
   };
+}
+
+/**
+ * The `unloadEngineModel(engine, id)` main hands the evictor: the runner manager's per-model unload first (it updates
+ * its resident map); a runner that has none (LM Studio, llama.cpp: one model a process) is stopped instead, but only when
+ * FRIDAY started it (`isManaged(engine)`). An engine the owner started is never stopped. Never throws.
+ */
+function createEngineUnload({ unloadModel, isManaged, stopEngine } = {}) {
+  return async function unloadEngineModel(engine, id) {
+    const name = String(engine || "");
+    try {
+      const r =
+        typeof unloadModel === "function" ? await unloadModel(name, String(id || "")) : null;
+      if (r?.ok) return { ok: true };
+      if (!(typeof isManaged === "function" && isManaged(name)))
+        return { ok: false, error: r?.error || "an engine the owner started is left alone" };
+      const stopped = await stopEngine?.(name);
+      return stopped?.ok
+        ? { ok: true, stopped: true }
+        : { ok: false, error: String(stopped?.error || `${name} did not stop`) };
+    } catch (error) {
+      return { ok: false, error: String(error?.message || error) };
+    }
+  };
+}
+
+/**
+ * The rows `governor.reconcile` books from what the engines measured: Ollama's /api/ps (`size` and `size_vram`, in
+ * GB here) and the runner manager's loaded models of the other runners (FRIDAY Core as `friday-core` on llama.cpp).
+ * The planned row of a model (matched by tag) gives its role and planned size; a measured size fills what the plan does
+ * not know, and the measured VRAM share is the placement. Returns `{ rows, engines }`: `engines` are the engines that
+ * answered, so a booked model of an engine that did not answer is not dropped. A runner counts as an answer only when
+ * the manager probed it within `maxProbeAgeMs` of `now` and it reports its loaded models (`reportsLoaded`). Pure.
+ */
+function measuredResidents({
+  ollama = null,
+  runners = null,
+  plannedRows = [],
+  residency,
+  now = Date.now(),
+  maxProbeAgeMs = 60_000,
+} = {}) {
+  const rows = [];
+  const engines = [];
+  const build = ({ id, engine, sizeGb, vramGb }) => {
+    const planned = findPlannedRow(plannedRows, id);
+    const size = Number(sizeGb) > 0 ? Number(sizeGb) : 0;
+    const vram = Math.min(size, Number(vramGb) > 0 ? Number(vramGb) : 0);
+    const placement =
+      size > 0 && vram > 0
+        ? vram >= size * 0.98
+          ? { kind: "gpu" }
+          : { kind: "hybrid", gpuShare: Math.round((vram / size) * 100) / 100 }
+        : null;
+    const base = residency?.specForChat
+      ? residency.specForChat({
+          tag: id,
+          role: planned?.role || "chat",
+          fit: size > 0 ? { needGb: size } : null,
+          placement: placement || planned?.placement || { kind: "cpu" },
+          rows: plannedRows,
+          engine,
+        })
+      : { id, role: planned?.role || "chat", engine, weightBytes: size * GIB };
+    const spec = { ...base, ...(placement && !planned ? { placement } : {}) };
+    const role = String(spec.role || "chat");
+    rows.push({ spec, priority: role === "embed" ? "background" : "chat" });
+  };
+  if (ollama && ollama.ok) {
+    engines.push("ollama");
+    for (const m of Array.isArray(ollama.models) ? ollama.models : [])
+      if (m?.id) build({ id: String(m.id), engine: "ollama", sizeGb: m.sizeGb, vramGb: m.vramGb });
+  }
+  if (runners && Array.isArray(runners.runners)) {
+    // A runner answered only when the manager probed it lately and it reports its loaded models: a stale or missing
+    // probe (the manager reads its runners on demand, not on a clock) says nothing, so its bookings stay.
+    const answered = (r) =>
+      Number(r?.lastProbeAt) > 0 &&
+      now - Number(r.lastProbeAt) <= maxProbeAgeMs &&
+      r.reportsLoaded !== false;
+    const fresh = runners.runners.filter((r) => r?.id && r.id !== "ollama" && answered(r));
+    const engineOf = (r) => (r.id === "friday-core" ? "llamacpp" : String(r.id));
+    // Core and a stock llama-server share the engine name: it has answered only when every runner of it answered.
+    const stale = new Set(
+      runners.runners.filter((r) => r?.id && !fresh.includes(r)).map((r) => engineOf(r)),
+    );
+    for (const r of fresh) {
+      const engine = engineOf(r);
+      // One that is not running holds nothing.
+      if (!stale.has(engine)) engines.push(engine);
+      if (r.id === "friday-core" || r.running === false) continue;
+      for (const m of Array.isArray(r.resident) ? r.resident : []) {
+        if (!m?.id || (m.state && m.state !== "ready")) continue;
+        build({ id: String(m.id), engine, sizeGb: Number(m.sizeMb) > 0 ? m.sizeMb / 1024 : 0 });
+      }
+    }
+    const core = fresh.find((r) => r.id === "friday-core" && r.running !== false);
+    const coreModel = core?.resident?.find((m) => m?.id && (!m.state || m.state === "ready"));
+    if (coreModel)
+      build({
+        id: "friday-core",
+        engine: "llamacpp",
+        sizeGb: Number(coreModel.sizeMb) > 0 ? coreModel.sizeMb / 1024 : 0,
+      });
+  }
+  return { rows, engines: [...new Set(engines)] };
 }
 
 /**
@@ -569,6 +739,8 @@ function bootEngines(engines, { autoStartEngines = true } = {}) {
 module.exports = {
   createResidency,
   createEvictor,
+  createEngineUnload,
+  measuredResidents,
   createEngineLifecycle,
   createClassUnload,
   createIdleSweep,

@@ -264,7 +264,7 @@ describe("speech ladder, hearing, and self-heal", () => {
         micAvailable: true,
         sttReason: "not verified",
       }),
-    ).toBe("speech recognition not ready (not verified)");
+    ).toBe("speech recognition not ready");
     expect(intentStatusLine({ voice: "unavailable", paused: true, micAvailable: true })).toBe(
       "microphone paused",
     );

@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { HudPanel, MetricBar, StatusPill, ToggleRow } from "@/components/friday/ui";
 import { useLiveMetrics, useSystemSample } from "@/lib/friday/use-live-metrics";
+import { fridayGpuUse } from "@/lib/friday/pc-status";
 import { useNetwork } from "@/lib/friday/use-network";
 import { useKernelStatus } from "@/lib/friday/use-kernel-status";
 import { desktopApi, revealWorkspaceFolder } from "@/lib/friday/desktop";
@@ -155,6 +156,18 @@ export function SystemSettings() {
         <dl className="mt-4 space-y-1 text-meta text-muted-foreground">
           <Row k="cpu" v={sample ? `${sample.cpu.model} · ${sample.cpu.cores} cores` : "—"} />
           <Row k="gpu" v={sample?.gpu.name ?? sample?.gpu.reason ?? "—"} />
+          {/* Every adapter beside the compute card (an integrated chip, a second card), live from the same sampler. */}
+          {(sample?.gpu.adapters?.length ?? 0) > 1 ? (
+            <Row
+              k="adapters"
+              v={(sample?.gpu.adapters ?? [])
+                .map((a) => `${a.name}${a.percent !== null ? ` ${a.percent}%` : ""}`)
+                .join(" · ")}
+            />
+          ) : null}
+          {fridayGpuUse(sample?.gpu.processes).length ? (
+            <Row k="on the card" v={fridayGpuUse(sample?.gpu.processes).join(" · ")} />
+          ) : null}
           <Row
             k="network"
             v={

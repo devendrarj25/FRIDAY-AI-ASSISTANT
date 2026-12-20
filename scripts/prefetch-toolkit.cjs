@@ -366,12 +366,23 @@ function copiesOf(root, entry, tool, deps = {}) {
       installed = null;
     }
     if (installed?.bin) add(path.dirname(installed.bin));
-    for (const text of entry?.probe?.dirs || [])
-      add(
-        String(text)
-          .replace(/%([^%]+)%/g, (_m, name) => env[name] ?? "\0")
-          .replace(/^.*\0.*$/, ""),
-      );
+    for (const text of entry?.probe?.dirs || []) {
+      const dir = String(text)
+        .replace(/%([^%]+)%/g, (_m, name) => env[name] ?? "\0")
+        .replace(/^.*\0.*$/, "");
+      // A versioned folder (`%ProgramFiles%\\qpdf*\\bin`: winget's QPDF.QPDF installs into "qpdf 12.3.2\\bin", which is not
+      // on PATH) is matched against the folders that exist, the way every scan matches it (managed-path expandProbeDir).
+      if (dir.includes("*")) {
+        try {
+          const managed = deps.managedPath?.expandProbeDir
+            ? deps.managedPath
+            : require("./electron-module.cjs").load("managed-path.cjs");
+          for (const found of managed.expandProbeDir(dir, deps.readdir || null)) add(found);
+        } catch {
+          /* a pattern that cannot be matched names no copy */
+        }
+      } else add(dir);
+    }
     for (const dir of wingetPackageDirs(entry, env, { ...deps, tool })) add(dir);
     add(wingetLinksDir(env));
     const copies = dirs
@@ -475,6 +486,9 @@ function updateOutcome(result, to, seen, transient = false) {
   if (transient) return "unreached";
   if (!result?.ok) return "failed";
   if (result.vendorUpdateFailed) return "failed";
+  // The administrator prompt was declined: nothing was installed, whatever copy answers now (one found beside it, put first
+  // on PATH, is not this run's install). The ledger says what happened, so a later run never reasons from an install.
+  if (result.declined) return "declined";
   // A copy winget did not install is not "nothing newer": the next run's note says which of the two it was.
   // The copy winget manages already is the release (SQLite): installed when it now answers first, else shadowed.
   if (result.managedCopy) return seen && newer(to, seen) ? "shadowed" : "installed";
@@ -1947,11 +1961,10 @@ async function prefetchToolkit(root, deps = {}) {
       // Step 2 (the toolchain) already checked or updated this tool in this run: it is not asked a second time.
       if (checkedInToolchain.has(String(row.id).toLowerCase()))
         return { ...row, action: "tried", outcome: "checked in step 2" };
-      const earlier = alreadyTried(history, row.id, row.to);
-      if (!earlier) return row;
-      if (earlier.outcome !== "installed" && earlier.outcome !== "shadowed")
-        return { ...row, action: "tried", outcome: earlier.outcome };
-      // The ledger says the release is here, yet detection reads an older copy: look again (once per run).
+      // Detection read an older copy, but a copy at the release (or newer) may already be on this PC beside it (an earlier
+      // per-user install of Pandoc in %LOCALAPPDATA%, a winget portable folder): every place FRIDAY looks is asked first
+      // (once per run). Such a copy is used first and nothing is installed, so no installer and no permission prompt runs,
+      // and the next run does not plan the same update again.
       const look = lookedAgain(row);
       if (look.verdict === "front")
         return {
@@ -1960,6 +1973,10 @@ async function prefetchToolkit(root, deps = {}) {
           version: look.version,
           ...(look.promoted ? { promoted: { dir: look.dir, version: look.version } } : {}),
         };
+      const earlier = alreadyTried(history, row.id, row.to);
+      if (!earlier) return row;
+      if (earlier.outcome !== "installed" && earlier.outcome !== "shadowed")
+        return { ...row, action: "tried", outcome: earlier.outcome };
       // The copy is gone from every place FRIDAY looks: the release is installed again, once per release.
       if (look.verdict === "gone" && !earlier.reinstalled) return { ...row, reinstall: true };
       return { ...row, action: "tried", outcome: earlier.outcome };
@@ -2297,7 +2314,9 @@ async function prefetchToolkit(root, deps = {}) {
                 "winget answered that it had nothing newer last time; tried again tomorrow"
               : row.outcome === "outside-winget"
                 ? "the installed copy was not put there by winget, so winget cannot update it; tried again tomorrow"
-                : "its installer did not finish last time; tried again tomorrow";
+                : row.outcome === "declined"
+                  ? "the administrator prompt was declined last time; asked again tomorrow"
+                  : "its installer did not finish last time; tried again tomorrow";
       notes.push({
         status: "kept",
         tool: row.id,
@@ -2568,8 +2587,11 @@ async function prefetchToolkit(root, deps = {}) {
           } catch {
             /* the earlier version stays the one seen */
           }
+          // A declined prompt installed nothing: the copy put first was already on this PC, and the line says so.
           log(
-            `${PREFIX} ok       ${row.id} ${front.version} is used first from now on (${front.dir}; the older copy stays installed)`,
+            result.declined
+              ? `${PREFIX} ok       ${row.id} ${front.version} was already on this PC (${front.dir}) and is used first from now on; nothing was installed (the administrator prompt for ${row.to} was declined)`
+              : `${PREFIX} ok       ${row.id} ${front.version} is used first from now on (${front.dir}; the older copy stays installed)`,
           );
           frontLogged = true;
         }
@@ -2610,7 +2632,9 @@ async function prefetchToolkit(root, deps = {}) {
       }
     }
     if (result?.ok) {
-      if (row.action === "update" && result.declined) {
+      if (row.action === "update" && result.declined && frontLogged) {
+        // The line above already says what happened (an existing copy is used first, nothing was installed). One fact, one line.
+      } else if (row.action === "update" && result.declined) {
         // The person said No to the administrator prompt: the installed copy stays, and the way to try again is named.
         log(
           `${PREFIX} ok       ${row.id} ${row.from} stays installed; the administrator prompt for ${row.to} was declined (choose Yes next time, or run setup from an administrator window; retry: npm run doctor)`,

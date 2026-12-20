@@ -9,6 +9,12 @@
  * Windows service needs administrator rights, so it is started and stopped only
  * on request (with the owner's UAC approval) and never by the sweep.
  *
+ * The idle sweep has no timer of its own: main runs `sweep({ everyMs: SWEEP_MS })`
+ * on the resource governor's tick, so one clock owns every idle stop. A model
+ * server (Ollama, LM Studio, the Hugging Face runner) holding a model that is in
+ * use (`isBusy`) is never stopped by the sweep, and each status row carries the
+ * memory its models hold (`usage`: the governor's booked residents of that runner).
+ *
  * Everything outside this file is injected, which keeps it testable without a
  * network, a clock or a process.
  */
@@ -112,6 +118,8 @@ const hasService = (id) => Boolean(SERVICES[id]);
  *  elevated(cmd,args) -> {ok,error}         run with administrator rights
  *  winServices() -> string[]                names of installed Windows services
  *  lastUsed(id) -> ms|0                     the last time FRIDAY used the service
+ *  isBusy(id) -> bool                       a model of this server is in use now (the sweep leaves it)
+ *  usage(id) -> {ramMb,vramMb,models}|null  the memory the server's loaded models hold
  *  now() -> ms, isWin
  */
 function createServices(deps) {
@@ -120,12 +128,15 @@ function createServices(deps) {
     isWin: process.platform === "win32",
     lastUsed: () => 0,
     winServices: async () => [],
+    isBusy: () => false,
+    usage: () => null,
     ...deps,
   };
   const owned = new Map(); // id -> { pid, startedAt }
   const touched = new Map(); // id -> ms
   let idleMinutes = IDLE_DEFAULT_MIN;
-  let timer = null;
+  let lastSweepAt = 0;
+  let sweeping = false;
 
   const healthy = async (spec) => {
     const h = spec.health || {};
@@ -172,17 +183,6 @@ function createServices(deps) {
     return null;
   }
 
-  function schedule() {
-    const sweepable = [...owned.keys()].some((id) => SERVICES[id]?.kind !== "winservice");
-    if (sweepable && !timer) {
-      timer = setInterval(() => void sweep(), SWEEP_MS);
-      if (timer.unref) timer.unref();
-    } else if (!sweepable && timer) {
-      clearInterval(timer);
-      timer = null;
-    }
-  }
-
   const touch = (id) => touched.set(id, d.now());
 
   async function status(id) {
@@ -197,6 +197,18 @@ function createServices(deps) {
     const own = owned.get(id);
     const idleMs =
       d.now() - Math.max(touched.get(id) || 0, d.lastUsed(id) || 0, own?.startedAt || 0);
+    let usage = null;
+    try {
+      const u = running ? d.usage(id) : null;
+      if (u && typeof u === "object")
+        usage = {
+          ramMb: Math.max(0, Math.round(Number(u.ramMb) || 0)),
+          vramMb: Math.max(0, Math.round(Number(u.vramMb) || 0)),
+          models: Math.max(0, Math.round(Number(u.models) || 0)),
+        };
+    } catch {
+      usage = null;
+    }
     return {
       id,
       supported: true,
@@ -209,6 +221,7 @@ function createServices(deps) {
       canStart: installed && !running,
       canStop: running,
       idleMinutes: own ? Math.floor(idleMs / 60_000) : null,
+      usage,
       ...(win ? { serviceName: win } : {}),
     };
   }
@@ -279,7 +292,6 @@ function createServices(deps) {
       return { ok: false, id, running: false, error: `${cmd} started but nothing answers yet` };
     owned.set(id, { pid: child.pid || 0, startedAt: d.now(), imagesClean });
     touch(id);
-    schedule();
     return { ok: true, id, running: true, detail: `started ${cmd}` };
   }
 
@@ -288,7 +300,6 @@ function createServices(deps) {
     if (!spec) return { ok: false, id, error: `no service called "${id}"` };
     if (!(await healthy(spec))) {
       owned.delete(id);
-      schedule();
       return { ok: true, id, running: false, detail: "already stopped" };
     }
     if (spec.kind === "winservice") {
@@ -317,10 +328,7 @@ function createServices(deps) {
       down = !(await healthy(spec));
       if (!down) await (d.sleep ? d.sleep(500) : new Promise((r) => setTimeout(r, 500)));
     }
-    if (down) {
-      owned.delete(id);
-      schedule();
-    }
+    if (down) owned.delete(id);
     return down
       ? { ok: true, id, running: false, detail: "stopped" }
       : { ok: false, id, running: true, error: "it is still answering after the stop command" };
@@ -332,16 +340,36 @@ function createServices(deps) {
     return start(id);
   }
 
-  /** Stop what FRIDAY started and nobody has used for the idle time. */
-  async function sweep() {
-    if (idleMinutes <= 0) return [];
+  /**
+   * Stop what FRIDAY started and nobody has used for the idle time. `everyMs` rate limits it (the governor tick passes
+   * SWEEP_MS); a sweep never overlaps itself, and a server whose model is in use (`isBusy`) is left running.
+   */
+  async function sweep({ everyMs = 0 } = {}) {
+    if (idleMinutes <= 0 || sweeping || !owned.size) return [];
+    if (everyMs > 0 && d.now() - lastSweepAt < everyMs) return [];
+    sweeping = true;
+    lastSweepAt = d.now();
     const stopped = [];
-    for (const [id, own] of [...owned]) {
-      if (SERVICES[id]?.kind === "winservice") continue;
-      const last = Math.max(touched.get(id) || 0, d.lastUsed(id) || 0, own.startedAt || 0);
-      if (d.now() - last < idleMinutes * 60_000) continue;
-      const result = await stop(id);
-      if (result.ok) stopped.push(id);
+    try {
+      for (const [id, own] of [...owned]) {
+        if (SERVICES[id]?.kind === "winservice") continue;
+        const last = Math.max(touched.get(id) || 0, d.lastUsed(id) || 0, own.startedAt || 0);
+        if (d.now() - last < idleMinutes * 60_000) continue;
+        let busy = false;
+        try {
+          busy = d.isBusy(id) === true;
+        } catch {
+          busy = false;
+        }
+        if (busy) {
+          touch(id);
+          continue;
+        }
+        const result = await stop(id);
+        if (result.ok) stopped.push(id);
+      }
+    } finally {
+      sweeping = false;
     }
     return stopped;
   }
@@ -366,10 +394,6 @@ function createServices(deps) {
         /* the process may already be gone */
       }
       owned.delete(id);
-    }
-    if (timer) {
-      clearInterval(timer);
-      timer = null;
     }
   }
 

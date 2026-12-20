@@ -10,6 +10,7 @@
 import {
   PC_FACTS_HEADER,
   describeApps,
+  describeGpuUse,
   describeHardware,
   describeOs,
   describePeripherals,
@@ -17,7 +18,8 @@ import {
   describeSoftware,
 } from "./pc-awareness";
 
-export type PcAwarenessKind = "hardware" | "os" | "software" | "apps" | "ports" | "peripherals";
+export type PcAwarenessKind =
+  "gpu" | "hardware" | "os" | "software" | "apps" | "ports" | "peripherals";
 
 /* Devanagari has no \b: a lead/end guard on letters and marks stands in for it. */
 const L = String.raw`(?<![\p{L}\p{M}\p{N}])`;
@@ -49,10 +51,33 @@ const PERIPH_ASK = word(
   String.raw`(?:what|which|list|show)\b.*\b(?:displays?|monitors?|screens?|usb|peripherals?|audio devices?|speakers?|microphones?|webcams?|cameras?|network adapters?|drivers?)\b|(?:driver|drivers)\s+(?:problems?|errors?|issues?)|(?:connected|plugged)\s+(?:devices?|hardware)|peripherals?|मॉनिटर|डिस्प्ले`,
 );
 
+/** Whether FRIDAY computes on the GPU, why not, and which model sits on it (the GPU manager's verdict, not the card's name). */
+const GPU_NOUN = String.raw`(?:gpu|graphics card|vram|video memory)`;
+const GPU_USE_ASK = new RegExp(
+  [
+    String.raw`\b(?:are|r)\s+(?:you|u)\s+(?:using|running on|on|computing on)\s+(?:the\s+|my\s+|a\s+)?${GPU_NOUN}\b`,
+    String.raw`\b(?:is|does)\s+friday\s+(?:using|use|run(?:ning)? on|on)\s+(?:the\s+|my\s+)?${GPU_NOUN}\b`,
+    String.raw`\b(?:tum|aap|friday)\s+${GPU_NOUN}\s+(?:use|istemal|istemaal|par|pe|pr)\s+(?:kar|chal)\w*`,
+    String.raw`\b${GPU_NOUN}\s+(?:use|istemal|istemaal)\s+(?:ho|kar)\s*(?:raha|rahi|rha|rhi|rahe)\b`,
+    String.raw`\bwhy\b.*\b(?:not|n't)\s+(?:using|use|on|running on)\s+(?:the\s+|my\s+)?${GPU_NOUN}\b`,
+    String.raw`\bwhy\b.*\b${GPU_NOUN}\b.*\b(?:not|n't|unused|idle)\b`,
+    String.raw`\b${GPU_NOUN}\b.*\b(?:kyu|kyun|kyon|kiyu)\b`,
+    String.raw`\b(?:kyu|kyun|kyon|kiyu)\b.*\b${GPU_NOUN}\b`,
+    String.raw`\b(?:which|what|kaun\s*sa|kaunsa|kon\s*sa)\s+models?\s+(?:is\s+|are\s+)?(?:on|loaded on|using|in|uses)\s+(?:the\s+|my\s+)?${GPU_NOUN}\b`,
+    String.raw`\bwhat(?:'s|\s+is)\s+(?:on|using|filling|holding)\s+(?:the\s+|my\s+)?${GPU_NOUN}\b`,
+    String.raw`\b(?:who|kisne|kaun)\b.*\b${GPU_NOUN}\b.*\b(?:using|use|li|le|liya|rakhi|bhari)\b`,
+    String.raw`\b${GPU_NOUN}\s+(?:kisne|kaun)\b`,
+    String.raw`जीपीयू.*(?:इस्तेमाल|यूज़|यूज|उपयोग).*(?:कर|हो)`,
+    String.raw`जीपीयू.*क्यों|क्यों.*जीपीयू`,
+  ].join("|"),
+  "iu",
+);
+
 /** The kind of PC question this line asks, or null. More specific questions are tried first. */
 export function pcAwarenessKind(text: string): PcAwarenessKind | null {
   const line = String(text || "").trim();
   if (!line || line.length > 400) return null;
+  if (GPU_USE_ASK.test(line)) return "gpu";
   if (PORTS_ASK.test(line)) return "ports";
   if (APPS_ASK.test(line)) return "apps";
   if (SOFTWARE_ASK.test(line)) return "software";
@@ -90,6 +115,8 @@ export function softwareQuery(text: string): string | null {
 export async function describePcAwareness(kind: PcAwarenessKind, text = ""): Promise<string> {
   try {
     switch (kind) {
+      case "gpu":
+        return await describeGpuUse();
       case "hardware":
         return await describeHardware();
       case "os":

@@ -19,6 +19,7 @@ import { useModels } from "./use-models";
 import { useOps } from "./use-ops";
 import { ledger, type LedgerState } from "./self/task-ledger";
 import { useLedger } from "./self/use-self";
+import { earIntentLine } from "./voice-health";
 import { voicePhaseFromState, type VoicePhase, type VoiceState } from "./voice-state";
 import { describeActivity } from "./brain/live-activity";
 
@@ -68,6 +69,48 @@ export type LiveComponent = {
 };
 
 export type { VoicePhase } from "./voice-state";
+
+/** Every field of the card, so a field added later is compared too; readout lines by their text. */
+function sameComponent(a: LiveComponent, b: LiveComponent): boolean {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof LiveComponent>;
+  for (const key of keys) if (key !== "details" && a[key] !== b[key]) return false;
+  return (
+    a.details.length === b.details.length &&
+    a.details.every((d, i) => d.k === b.details[i]?.k && d.v === b.details[i]?.v)
+  );
+}
+
+/**
+ * Structural sharing for the HUD cards. The brain emits on every tick of a run (a stage's clock moves), and each
+ * emit derives every card again. A card whose fields did not change keeps its previous object, so the memoised card
+ * skips its render, and when no card changed the previous array itself comes back: a progress tick touches only the
+ * card that shows the progress.
+ */
+export function shareComponents(
+  previous: readonly LiveComponent[] | null,
+  next: LiveComponent[],
+): LiveComponent[] {
+  if (!previous) return next;
+  const byId = new Map(previous.map((c) => [c.id, c]));
+  let changed = previous.length !== next.length;
+  const shared = next.map((c, i) => {
+    const old = byId.get(c.id);
+    if (old && sameComponent(old, c)) {
+      if (previous[i] !== old) changed = true;
+      return old;
+    }
+    changed = true;
+    return c;
+  });
+  return changed ? shared : (previous as LiveComponent[]);
+}
+
+/** The cards of the last derivation, so the next one can keep the unchanged ones. */
+let lastComponents: LiveComponent[] | null = null;
+function keepUnchangedCards(next: LiveComponent[]): LiveComponent[] {
+  lastComponents = shareComponents(lastComponents, next);
+  return lastComponents;
+}
 
 export type FridayLive = {
   busy: boolean;
@@ -302,12 +345,8 @@ export function intentStatusLine(input: {
   if (input.voice === "unavailable") {
     if (input.paused) return "microphone paused";
     if (input.micAvailable && input.earPreparing) return "getting the speech model ready";
-    if (input.micAvailable) {
-      const reason = String(input.sttReason || "not verified")
-        .replace(/\s+/g, " ")
-        .slice(0, 80);
-      return `speech recognition not ready (${reason})`;
-    }
+    // The worker's raw words stay in Voice diagnostics; a normal idle worker is warming up, not "not ready".
+    if (input.micAvailable) return earIntentLine(input.sttReason);
     return "microphone unavailable";
   }
   if (input.voice === "listening" || input.voice === "hearing") return "wake word armed";
@@ -691,7 +730,7 @@ export function useFridayLive(): FridayLive {
       ],
     };
 
-    const components: LiveComponent[] = ORDER.map((id) => {
+    const derived: LiveComponent[] = ORDER.map((id) => {
       const layout = LAYOUT[id];
       const pipelineActive = activeIds.has(id);
       const voiceOn = voiceActive.has(id);
@@ -732,6 +771,8 @@ export function useFridayLive(): FridayLive {
           : {}),
       };
     });
+
+    const components = keepUnchangedCards(derived);
 
     // Emotion reflects what is genuinely happening, including a short warm
     // window right after a completed answer.

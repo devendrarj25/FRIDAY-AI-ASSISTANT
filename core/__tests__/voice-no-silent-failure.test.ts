@@ -73,7 +73,14 @@ describe("Auto Mode never fails silently at any stage", () => {
     );
     // TEST_REWRITE_OK: the failed-voice line moved to tts-ladder (noVoiceFailure); the conductor sets it as the error.
     // TEST_REWRITE_OK: the reason is the local voice's, passed only for a local-engine failure (failureReason).
-    expect(assistant).toMatch(/this\.state\.error = noVoiceFailure\(spoken, failureReason\)/);
+    // TEST_REWRITE_OK: the line goes through showVoiceOutputFailure, which sets it as the error unless a hearing fault
+    // (the ear or the microphone) is already on the error line; the speaking failure is then in tts.lastError.
+    expect(assistant).toMatch(
+      /this\.showVoiceOutputFailure\(noVoiceFailure\(spoken, failureReason\)\)/,
+    );
+    expect(assistant).toMatch(
+      /private showVoiceOutputFailure\(line: string\) \{[\s\S]{0,400}if \(!hearing\) this\.state\.error = line;/,
+    );
     expect(assistant).toMatch(/return route\.engine === "" \|\| [^;]*\? this\.offlineVoiceReason/);
     expect(noVoiceFailure("Hello")).toMatch(
       /voice output failed — no speech engine could speak the reply/,

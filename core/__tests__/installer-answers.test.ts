@@ -6,8 +6,10 @@ import { describe, expect, it } from "vitest";
 import {
   answerInstallerQuestion,
   parseServiceRequest,
+  type EstateView,
   type InstallerView,
 } from "../../src/lib/friday/installer-answers";
+import type { InventoryRow } from "../../src/lib/friday/desktop";
 import type { CatalogEntry } from "../../src/lib/friday/catalog";
 import { handleInstallerCommand } from "../../src/lib/friday/installer-engine";
 
@@ -133,5 +135,166 @@ describe("service requests", () => {
     expect(handleInstallerCommand("start the meeting")).toBeNull();
     expect(handleInstallerCommand("stop everything")).toBeNull();
     expect(handleInstallerCommand("start git")).toMatch(/Git has no background service/);
+  });
+});
+
+describe("answers from the root index", () => {
+  const rowOf = (over: Partial<InventoryRow>): InventoryRow => ({
+    id: "x",
+    category: "Tool",
+    installed: true,
+    status: "Ready",
+    version: null,
+    latest: null,
+    updateAvailable: false,
+    manager: "files",
+    home: "friday-runtime",
+    path: null,
+    removedByDeleteAllData: true,
+    ...over,
+  });
+  const rows: InventoryRow[] = [
+    rowOf({
+      id: "llama.cpp",
+      category: "Engine",
+      version: "b9000",
+      path: "runtime/engines/llama.cpp/b9000-cuda/llama-server.exe",
+      setup: { state: "verified", status: "ok" },
+    }),
+    rowOf({
+      id: "stt-large-v3-turbo",
+      category: "Speech",
+      home: "friday-speech",
+      path: "cache/stt/large-v3-turbo",
+      setup: { state: "verified", status: "ok" },
+    }),
+    rowOf({
+      id: "qpdf",
+      installed: false,
+      status: "Missing",
+      manager: "winget",
+      home: "machine",
+      setup: { state: "failed", status: "unknown", note: "Setup could not install it: cut off" },
+    }),
+    rowOf({
+      id: "Pandoc",
+      home: "machine",
+      manager: "winget",
+      path: "<home>/AppData/Local/Pandoc",
+    }),
+  ];
+  const estate = (over: Partial<EstateView> = {}): EstateView => ({
+    rows,
+    line: (row) => `${row.id} ${row.status} at ${row.path || "-"}`,
+    inRoot: (home) => (home === "machine" ? false : true),
+    setup: { found: true, stale: false, records: 3 },
+    ...over,
+  });
+
+  it("says where a thing is installed, asked in English, Hinglish or Hindi", () => {
+    const v = view({ estate: estate() });
+    for (const ask of [
+      "where is llama.cpp installed?",
+      "llama.cpp kahan install hai",
+      "llama.cpp kahan hai?",
+      "llama.cpp कहाँ इंस्टॉल है",
+    ]) {
+      expect(answerInstallerQuestion(ask, v), ask).toBe(
+        "From the root index: llama.cpp Ready at runtime/engines/llama.cpp/b9000-cuda/llama-server.exe.",
+      );
+    }
+    // the speech weights answer to "whisper" and "speech model"
+    expect(answerInstallerQuestion("whisper model kahan hai", v)).toContain(
+      "cache/stt/large-v3-turbo",
+    );
+    expect(answerInstallerQuestion("speech model कहाँ है", v)).toContain("stt-large-v3-turbo");
+    // a tool the index has not listed: the Install Manager's own probe answers
+    expect(answerInstallerQuestion("git kahan install hai", v)).toMatch(
+      /Git is at 2\.50\.0 \(C:\\tools\\Git\.exe\)/,
+    );
+    // a name neither knows is not hers: the brain gets it
+    expect(answerInstallerQuestion("where is my tax report saved", v)).toBeNull();
+  });
+
+  it("says what setup installed, and what it did not leave ready", () => {
+    const v = view({ estate: estate() });
+    for (const ask of [
+      "what did setup install?",
+      "setup ne kya install kiya",
+      "सेटअप ने क्या इंस्टॉल किया",
+    ]) {
+      const text = answerInstallerQuestion(ask, v)!;
+      expect(text, ask).toContain("Setup recorded 3 item(s).");
+      expect(text).toContain("Ready and in use: llama.cpp, stt-large-v3-turbo.");
+      expect(text).toContain("Not ready: qpdf (Setup could not install it: cut off).");
+    }
+    expect(
+      answerInstallerQuestion(
+        "setup ne kya install kiya",
+        view({ estate: estate({ setup: null }) }),
+      ),
+    ).toMatch(/No setup record/);
+    expect(
+      answerInstallerQuestion(
+        "what did setup install",
+        view({ estate: estate({ setup: { found: true, stale: true, records: 2 } }) }),
+      ),
+    ).toMatch(/another PC/);
+    expect(answerInstallerQuestion("what did setup install", view())).toMatch(/desktop app/);
+    expect(
+      answerInstallerQuestion("what did setup install", view({ estate: estate({ rows: [] }) })),
+    ).toMatch(/not read the root index yet/);
+  });
+
+  it("says what the root folder holds, inside it and elsewhere on the PC", () => {
+    const v = view({ estate: estate() });
+    for (const ask of [
+      "what is in the friday folder?",
+      "root folder me kya hai",
+      "रूट फ़ोल्डर में क्या है",
+    ]) {
+      const text = answerInstallerQuestion(ask, v)!;
+      expect(text, ask).toContain("The root index lists 4 item(s), 3 ready.");
+      expect(text).toContain(
+        "In the FRIDAY folder: friday-runtime 1/1 ready, friday-speech 1/1 ready.",
+      );
+      expect(text).toContain("Elsewhere on this PC: machine 1/2 ready.");
+    }
+  });
+
+  it("the engine hands the answers the root index", async () => {
+    const { setInventoryReaderForTest, refreshInventoryRows } =
+      await import("../../src/lib/friday/installer-awareness");
+    setInventoryReaderForTest(async () => ({
+      ok: true,
+      notice: "",
+      inventory: {
+        schemaVersion: 2,
+        root: "<root>",
+        version: "1",
+        scannedAt: null,
+        homes: { "friday-runtime": { label: "runtime", inRoot: true } },
+        setup: { found: true, stale: false, records: 1 },
+        totals: {
+          items: 1,
+          installed: 1,
+          missing: 0,
+          unverified: 0,
+          updatesAvailable: 0,
+          setupNotes: 0,
+          byHome: {},
+        },
+        items: [rows[0]!],
+      },
+    }));
+    try {
+      await refreshInventoryRows();
+      const answer = await handleInstallerCommand("llama.cpp kahan install hai");
+      expect(answer).toContain(
+        "From the root index: llama.cpp [Engine] Ready b9000 in the FRIDAY folder",
+      );
+    } finally {
+      setInventoryReaderForTest(null);
+    }
   });
 });

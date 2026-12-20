@@ -751,8 +751,14 @@ describe("a model folder on disk is Ready only when it is whole", () => {
     expect(rowOf("pinned").row).toMatchObject({ installed: true, status: "Ready" });
   });
 
-  it("a folder no pin knows stays Ready, and an injected state replaces the default", () => {
+  it("a folder no pin knows is Ready only with weights, and an injected state replaces the default", () => {
     seed("qwen-local", {});
+    expect(rowOf("qwen-local").row).toMatchObject({ installed: null, status: "Unverified" });
+    expect(rowOf("qwen-local").built.totals).toMatchObject({ installed: 0, unverified: 1 });
+    seed("qwen-local", { "qwen.gguf.part": "x" });
+    expect(rowOf("qwen-local").row).toMatchObject({ installed: false, status: "Downloading" });
+    fs.rmSync(path.join(root, "models", "qwen-local", "qwen.gguf.part"));
+    seed("qwen-local", { "qwen.gguf": "weights" });
     expect(rowOf("qwen-local").row).toMatchObject({ installed: true, status: "Ready" });
     const forced = rowOf("qwen-local", { folderState: () => "incomplete" });
     expect(forced.row).toMatchObject({ installed: false, status: "Incomplete" });

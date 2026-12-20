@@ -74,6 +74,39 @@ class OcrLanguageTests(unittest.TestCase):
             self.assertEqual(control.ocr_language("t"), "hin+eng")
             self.assertEqual(os.environ.get("TESSDATA_PREFIX"), folder)
 
+    def test_per_user_folder_without_english_is_not_used(self):
+        # A per-user folder that gives hin but no eng would lose English: the engine's own English stays, and no
+        # TESSDATA_PREFIX is set for the process.
+        folder = os.path.join(os.sep, "u", "FRIDAY", "tools", "tessdata")
+
+        def languages(_binary, env=None):
+            if env and env.get("TESSDATA_PREFIX") == folder:
+                return ["hin"]
+            return ["eng", "osd"]
+
+        with (
+            mock.patch.object(control, "_tesseract_languages", side_effect=languages),
+            mock.patch.object(control, "_user_tessdata", return_value=folder),
+            mock.patch.object(control.os.path, "isfile", return_value=True),
+            mock.patch.dict(os.environ, {}, clear=False),
+        ):
+            os.environ.pop("TESSDATA_PREFIX", None)
+            self.assertEqual(control.ocr_language("t"), "eng")
+            self.assertIsNone(os.environ.get("TESSDATA_PREFIX"))
+
+    def test_engine_folder_with_hindi_needs_no_prefix(self):
+        # Setup puts hin into the engine's own folder: the per-user folder is not even looked at.
+        with (
+            mock.patch.object(control, "_tesseract_languages", return_value=["eng", "hin", "osd"]) as spy,
+            mock.patch.object(control, "_user_tessdata", return_value="/u/tessdata") as user,
+            mock.patch.dict(os.environ, {}, clear=False),
+        ):
+            os.environ.pop("TESSDATA_PREFIX", None)
+            self.assertEqual(control.ocr_language("t"), "hin+eng")
+            self.assertIsNone(os.environ.get("TESSDATA_PREFIX"))
+        self.assertEqual(spy.call_count, 1)
+        user.assert_not_called()
+
     def test_answer_is_cached_for_a_minute(self):
         with mock.patch.object(control, "_tesseract_languages", return_value=["eng", "hin"]) as spy:
             control.ocr_language("t")
@@ -88,7 +121,7 @@ class BinaryTests(unittest.TestCase):
         with (
             mock.patch.object(control, "WINDOWS", True),
             mock.patch.object(control, "child_env", return_value=env),
-            mock.patch.object(control.shutil, "which", return_value=None),
+            mock.patch.object(control, "env_which", return_value=None),
             mock.patch.object(control.os.path, "isfile", side_effect=lambda p: p == exe),
         ):
             self.assertEqual(control._tesseract_binary(), exe)
@@ -96,13 +129,13 @@ class BinaryTests(unittest.TestCase):
     def test_prefers_path_and_returns_none_when_nowhere(self):
         with (
             mock.patch.object(control, "child_env", return_value={"PATH": "x"}),
-            mock.patch.object(control.shutil, "which", return_value="/usr/bin/tesseract"),
+            mock.patch.object(control, "env_which", return_value="/usr/bin/tesseract"),
         ):
             self.assertEqual(control._tesseract_binary(), "/usr/bin/tesseract")
         with (
             mock.patch.object(control, "WINDOWS", False),
             mock.patch.object(control, "child_env", return_value={"PATH": "x"}),
-            mock.patch.object(control.shutil, "which", return_value=None),
+            mock.patch.object(control, "env_which", return_value=None),
         ):
             self.assertIsNone(control._tesseract_binary())
 

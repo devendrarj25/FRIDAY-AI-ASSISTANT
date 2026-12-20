@@ -157,9 +157,16 @@ describe("the wiring that only runs on Windows is in the source", () => {
     expect(src).toMatch(/required: planned && toolsRequired && !job\.optional/);
   });
 
-  it("Moonshine is skipped on this PC only when switched off or without Python, otherwise required", () => {
+  it("Moonshine is skipped on this PC only when switched off, without Python, or left out of the plan, otherwise required", () => {
     expect(src).toContain("required: toolsRequired && !moonshineWhy");
     expect(src).toContain("FRIDAY_PREFETCH_MOONSHINE");
+    // Planned on a lite or low-end PC only: the row follows this PC's plan, and with no plan read it stays required.
+    // The same rule as the voice plan (electron/voice-weights.cjs englishTinyEarPlanned), from the plan's own profile.
+    expect(src).toMatch(/const moonshinePlanned = !planVoice\?\.profile\s*\?\s*true/);
+    expect(src).toContain('require("../electron/voice-weights.cjs").englishTinyEarPlanned(');
+    expect(src).toContain("{ cpuClass: setupPlanData.pc?.cpuClass }");
+    expect(src).toContain('"setup fetches it on lite or low-end PCs only"');
+    expect(src).not.toMatch(/fetches the English streaming speech on every PC/);
   });
 
   it("every download row carries hosts: models, Ollama, FFmpeg, Tesseract, CUDA libraries, packages, toolkit", () => {

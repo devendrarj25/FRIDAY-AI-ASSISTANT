@@ -10,7 +10,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { installFakeWorker, settle } from "./helpers/fake-stt-worker";
+import { healthyReplies, installFakeWorker, settle } from "./helpers/fake-stt-worker";
 
 const req = createRequire(import.meta.url);
 const stt = req("../../electron/stt.cjs");
@@ -100,14 +100,56 @@ describe("a plan that arrives after the worker started", () => {
     expect(stt.crashLoopWaitMs?.() ?? 0).toBe(0);
   });
 
-  it("keeps a worker that already runs on the planned device, and one that is busy", async () => {
+  it("restarts a worker that started before any plan once when the plan puts speech on the card", async () => {
     const r = installFakeWorker(stt);
     await stt.status(true, { localOnly: true, warm: true });
-    // The worker picked its own device; a CUDA plan agrees with the usual pick and restarts nothing.
+    expect(spawnEnv(r, 0)["FRIDAY_GPU"]).toBeUndefined();
+    // A worker started with no plan had no card asked for (kernel/stt.py cuda_runtime_ready): it ran on the CPU, so a
+    // CUDA plan restarts it once, and the new start carries the card and the planned size.
+    await stt.setSpeechProfile(
+      { sttDevice: "cuda", sttSize: "large-v3-turbo", idleUnloadMs: 600_000 },
+      { cardVramGb: 6, computeCap: 7.5 },
+    );
+    await settle();
+    expect(r.killTree).toHaveBeenCalledTimes(1);
+    await stt.status(true, { localOnly: true, warm: true });
+    expect(r.spawn).toHaveBeenCalledTimes(2);
+    expect(spawnEnv(r, 1)).toMatchObject({
+      FRIDAY_GPU: "1",
+      FRIDAY_STT_VRAM_GB: "6",
+      FRIDAY_STT_GPU_CC: "7.5",
+      FRIDAY_STT_PLAN_SIZE: "large-v3-turbo",
+    });
+    // The same plan again restarts nothing.
+    await stt.setSpeechProfile(
+      { sttDevice: "cuda", sttSize: "large-v3-turbo", idleUnloadMs: 600_000 },
+      { cardVramGb: 6, computeCap: 7.5 },
+    );
+    await settle();
+    await stt.status(true, { localOnly: true, warm: true });
+    expect(r.spawn).toHaveBeenCalledTimes(2);
+    expect(stt.crashLoopWaitMs?.() ?? 0).toBe(0);
+  });
+
+  it("keeps a worker that already runs on the planned device, and one that is busy", async () => {
+    const r = installFakeWorker(stt);
+    await stt.setSpeechProfile({ sttDevice: "cuda", idleUnloadMs: 600_000 }, { cardVramGb: 8 });
+    await stt.status(true, { localOnly: true, warm: true });
     await stt.setSpeechProfile({ sttDevice: "cuda", idleUnloadMs: 600_000 }, { cardVramGb: 8 });
     await settle();
     await stt.status(true, { localOnly: true, warm: true });
     expect(r.spawn).toHaveBeenCalledTimes(1);
+    // A busy worker is never restarted by a plan: a request in flight keeps it.
+    r.control.respond = (msg) => (msg.op === "transcribe" ? undefined : healthyReplies(msg));
+    const turn = stt.transcribe({
+      audioBase64: Buffer.from("RIFFxxxx").toString("base64"),
+      mime: "audio/wav",
+    });
+    await settle();
+    await stt.setSpeechProfile({ sttDevice: "cpu", idleUnloadMs: 600_000 }, {});
+    await settle();
+    expect(r.killTree).not.toHaveBeenCalled();
+    void turn.catch(() => undefined);
   });
 });
 

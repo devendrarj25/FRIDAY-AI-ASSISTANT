@@ -20,6 +20,7 @@ import { preferences } from "@/lib/friday/preferences";
 import { models } from "@/lib/friday/models-engine";
 import { healFault } from "@/lib/friday/voice-heal";
 import { faultIsFixable } from "@/lib/friday/voice-readiness";
+import { sttDiagnosticsValue, ttsDiagnosticsValue } from "@/lib/friday/voice-selfcheck";
 import { hearingCounters, hearingCountersLine } from "@/lib/friday/voice-hearing";
 import {
   figureLine,
@@ -134,7 +135,16 @@ export function VoiceDiagnostics({ voice }: { voice: AssistantModeState }) {
         api.sttStatus(true, true, false),
         api.voiceBudget?.() ?? Promise.resolve(null),
       ]);
-      return { phase: "ready", cache: status?.cache ?? null, budget: budget?.ok ? budget : null };
+      return {
+        phase: "ready",
+        cache: status?.cache ?? null,
+        budget: budget?.ok ? budget : null,
+        // The worker's own codes: the cause of its last crash and the CUDA block, never guessed from words.
+        crash: status?.exitCause
+          ? { cause: status.exitCause, line: String(status.reason || "").slice(0, 200) }
+          : null,
+        cudaBlocked: status?.cudaBlocked || "",
+      };
     } catch (error) {
       return { phase: "error", message: String((error as Error)?.message || error).slice(0, 120) };
     }
@@ -209,10 +219,9 @@ export function VoiceDiagnostics({ voice }: { voice: AssistantModeState }) {
     },
     {
       label: "stt",
-      value: `${voice.stt.engine}${voice.stt.model ? ` · ${voice.stt.model}` : ""} · ${
-        voice.stt.ready ? "verified" : "not verified"
-      }${voice.stt.lastLatencyMs ? ` · ${voice.stt.lastLatencyMs}ms` : ""}`,
-      bad: Boolean(voice.stt.lastError),
+      value: sttDiagnosticsValue(voice.stt),
+      // Red only for a real fault: a worker that is not started yet, unloaded while idle or still loading is normal.
+      bad: Boolean(voice.stt.lastError) && healFault(voice.stt.lastError || "") !== "none",
     },
     { label: "last transcript", value: voice.stt.lastTranscript || "—" },
     { label: "heard by (last turn)", value: assistantMode.heardByLine() },
@@ -321,9 +330,7 @@ export function VoiceDiagnostics({ voice }: { voice: AssistantModeState }) {
     { label: "route", value: liveVoiceRuntimeLine(voice) },
     {
       label: "tts",
-      value: voice.tts.engine
-        ? `${voice.tts.engine.toUpperCase()}${voice.tts.voice ? ` · ${voice.tts.voice}` : ""}`
-        : "not used yet",
+      value: ttsDiagnosticsValue(voice.tts),
       bad: voice.tts.engine === "none",
     },
     {

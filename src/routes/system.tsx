@@ -8,7 +8,7 @@ import { useLiveMetrics, useSystemSample } from "@/lib/friday/use-live-metrics";
 import { useNetwork } from "@/lib/friday/use-network";
 import { PcStatusPanel } from "@/components/friday/PcStatusPanel";
 import { usePcStatus } from "@/lib/friday/use-pc-status";
-import { vramHeadline } from "@/lib/friday/pc-status";
+import { fridayGpuUse, gpuAdapterRows, vramHeadline } from "@/lib/friday/pc-status";
 
 const UNKNOWN_MACHINE = [
   { label: "Motherboard", value: null, reason: "unknown" },
@@ -68,10 +68,15 @@ function SystemPage() {
       : null);
   const memPercent = sample?.ram.percent ?? live.ram.value;
   const gpu = detected?.gpus[0] ?? null;
-  const vramPercent =
-    gpu?.vramTotalMb && gpu.vramUsedMb
+  // The live reading of the compute card first (every vendor, the one shared sampler); the detection figure after it.
+  const vramPercent = live.vram.available
+    ? live.vram.value
+    : gpu?.vramTotalMb && gpu.vramUsedMb
       ? Math.round((gpu.vramUsedMb / gpu.vramTotalMb) * 100)
       : live.vram.value;
+  const gpuName = sample?.gpu.available ? sample.gpu.name : (gpu?.name ?? null);
+  const adapterRows = gpuAdapterRows(sample?.gpu);
+  const fridayOnGpu = fridayGpuUse(sample?.gpu.processes);
 
   return (
     <AppShell
@@ -95,7 +100,7 @@ function SystemPage() {
             <Ring
               value={live.gpu.value}
               label="GPU"
-              sub={gpu?.name ?? live.gpu.detail}
+              sub={gpuName ?? live.gpu.detail}
               tone="accent"
             />
             <Ring
@@ -137,6 +142,49 @@ function SystemPage() {
         </HudPanel>
 
         <PcStatusPanel state={pc} />
+
+        <HudPanel
+          title="Graphics cards"
+          hint={adapterRows.length ? "live · every adapter" : "no live reading"}
+        >
+          {adapterRows.length ? (
+            <div className="space-y-3">
+              {adapterRows.map((row) => (
+                <MetricBar
+                  key={row.key}
+                  label={row.label}
+                  value={row.value}
+                  detail={row.detail}
+                  tone="accent"
+                />
+              ))}
+              <div className="border-t border-border pt-3">
+                <p className="text-note text-muted-foreground">Used by FRIDAY</p>
+                {fridayOnGpu.length ? (
+                  <div
+                    className="mt-1.5 flex flex-wrap gap-1.5"
+                    aria-label="FRIDAY on the graphics card"
+                  >
+                    {fridayOnGpu.map((line) => (
+                      <StatusPill key={line} label={line} tone="primary" />
+                    ))}
+                  </div>
+                ) : (
+                  <p className="mt-0.5 font-mono text-xs text-muted-foreground">
+                    {sample?.gpu.source?.startsWith("windows") ||
+                    sample?.gpu.source?.includes("counters")
+                      ? "nothing of FRIDAY's holds the card right now"
+                      : "per-process use needs the Windows GPU counters"}
+                  </p>
+                )}
+              </div>
+            </div>
+          ) : (
+            <p className="font-mono text-xs text-muted-foreground">
+              {sample?.gpu.reason ?? live.gpu.detail}
+            </p>
+          )}
+        </HudPanel>
 
         {detected && (
           <HudPanel
@@ -200,8 +248,9 @@ function SystemPage() {
                   {
                     label: "VRAM",
                     value: vramPercent,
-                    detail:
-                      gpu?.vramTotalMb && facts?.gpus[0]?.vramCapped !== true
+                    detail: live.vram.available
+                      ? live.vram.detail
+                      : gpu?.vramTotalMb && facts?.gpus[0]?.vramCapped !== true
                         ? `${Math.round((gpu.vramUsedMb ?? 0) / 1024)} / ${Math.round(gpu.vramTotalMb / 1024)} GB`
                         : (vramHeadline(facts, null) ?? live.vram.detail),
                     tone: "warning",

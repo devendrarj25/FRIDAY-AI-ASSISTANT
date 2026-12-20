@@ -125,6 +125,10 @@ RISK = {
     "docker.run": "exec",
     # A throwaway Windows (Windows Sandbox): the workspace is read-only inside it.
     "sandbox.run": "exec",
+    # FRIDAY's own installed inventory (<root>/inventory.json, written by the desktop's index). Read-only: what is
+    # installed where, its version and whether a newer one exists. Managing runners stays in the desktop, behind
+    # the autonomy dial and Stop everything.
+    "friday.inventory": "safe",
 }
 
 
@@ -276,6 +280,10 @@ SUMMARY = {
     "docker.pull": "Pull a container image from its registry",
     "docker.run": "Run a command in a throwaway container with the workspace mounted, no network by default",
     "sandbox.run": "Run a command in a throwaway Windows Sandbox, workspace read-only, no network by default",
+    "friday.inventory": (
+        "List what FRIDAY has installed (models, speech weights, runners, tools, Python, training kits): "
+        "where each is, its version, whether it is ready and whether an update exists (read-only)"
+    ),
 }
 
 
@@ -384,6 +392,15 @@ MODEL_TOOL_PARAMS: dict[str, dict] = {
         "properties": {"seconds": {"type": "number", "description": "Scan duration."}},
     },
     "network.discover": {"type": "object", "properties": {}},
+    "friday.inventory": {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string", "description": "Part of an item's name or id, e.g. whisper, llama, qwen."},
+            "home": {"type": "string", "description": "Only this home, e.g. friday-models, friday-speech, machine."},
+            "kind": {"type": "string", "description": "Only this kind or category, e.g. model, voice, tool, engine."},
+            "limit": {"type": "integer", "description": "Most items to return (1-200)."},
+        },
+    },
 }
 
 
@@ -443,6 +460,128 @@ def validate_args(tool: str, args: object) -> list[str]:
         if "enum" in spec and value not in spec["enum"]:
             problems.append(f"{key} must be one of: {', '.join(map(str, spec['enum']))}")
     return problems
+
+
+#: The fields of an inventory row the planner may see (electron/install-inventory.cjs rows: ``installed`` true is
+#: Ready, false missing or incomplete, null unverified); anything else (hashes, raw records) stays out.
+_INVENTORY_FIELDS = (
+    "id",
+    "name",
+    "fridayName",
+    "label",
+    "home",
+    "kind",
+    "category",
+    "installed",
+    "status",
+    "state",
+    "manager",
+    "version",
+    "latest",
+    "updateAvailable",
+    "bytes",
+    "sizeMb",
+    "langs",
+    "foundBy",
+)
+
+
+#: A full path inside setup's note line (a drive path, or a Unix home or system folder): shown as <path>.
+_NOTE_PATH = re.compile(r"[A-Za-z]:[\\/][^\s\"']*|(?<![\w.])/(?:home|Users|root|mnt|var|tmp|opt)/[^\s\"']*")
+
+
+def _shown_path(raw: object, root: Path | None) -> str | None:
+    """A row's path relative to the FRIDAY root, or under ~ for the user's folders; never a full home path."""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    if text.startswith(("<root>", "<home>", "<path>", "~/")):
+        # Already scrubbed by the desktop (electron/path-scrub.cjs forms).
+        return text.replace("\\", "/")
+    path = Path(text)
+    if not path.is_absolute() and not (len(text) > 2 and text[1] == ":"):
+        # Already relative to the root (the scrubbed index form), never to the kernel's own working folder.
+        rel = re.sub(r"^(?:\./)+", "", text.replace("\\", "/")).strip("/")
+        return f"<root>/{rel}" if rel and rel != "." else "<root>"
+    for base, label in ((root, "<root>"), (Path.home(), "~")):
+        if base is None:
+            continue
+        try:
+            rel = path.resolve().relative_to(Path(base).resolve())
+        except (ValueError, OSError):
+            continue
+        return f"{label}/{rel.as_posix()}" if str(rel) != "." else label
+    # A machine install (Program Files, a PATH folder) keeps its own path: it names no user.
+    return path.as_posix()
+
+
+def read_inventory(root: Path | None, args: dict | None = None) -> dict:
+    """Read <root>/inventory.json (the desktop's one install index) and return a filtered slice. Never writes."""
+    args = args or {}
+    if root is None:
+        return {"ok": False, "reason": "the FRIDAY root is not known to the kernel"}
+    file = Path(root) / "inventory.json"
+    if not file.is_file():
+        return {"ok": False, "reason": "no inventory yet: the desktop writes it on its first scan"}
+    try:
+        import json
+
+        data = json.loads(file.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return {"ok": False, "reason": f"inventory.json is not readable: {exc}"}
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return {"ok": False, "reason": "inventory.json has no items"}
+    name = str(args.get("name") or "").strip().lower()
+    home = str(args.get("home") or "").strip().lower()
+    kind = str(args.get("kind") or "").strip().lower()
+    try:
+        limit = max(1, min(200, int(args.get("limit") or 50)))
+    except (TypeError, ValueError):
+        limit = 50
+    out: list[dict] = []
+    matched = 0
+    for row in items:
+        if not isinstance(row, dict):
+            continue
+        words = " ".join(str(row.get(k) or "") for k in ("id", "name", "label")).lower()
+        if name and name not in words:
+            continue
+        if home and str(row.get("home") or "").lower() != home:
+            continue
+        if kind and kind not in {str(row.get("kind") or "").lower(), str(row.get("category") or "").lower()}:
+            continue
+        matched += 1
+        if len(out) >= limit:
+            continue
+        # ``installed: null`` is a fact (unverified), so it is kept; any other empty field is left out.
+        shown = {k: row[k] for k in _INVENTORY_FIELDS if k in row and (row[k] not in (None, "") or k == "installed")}
+        where = _shown_path(row.get("path"), Path(root))
+        if where:
+            shown["path"] = where
+        engine = row.get("engine")
+        if isinstance(engine, dict):
+            # The llama.cpp build in use: backend (cuda, vulkan, cpu), tag and trust; never a folder path.
+            picked = {k: engine[k] for k in ("backend", "tag", "trusted") if engine.get(k) not in (None, "")}
+            if picked:
+                shown["engine"] = picked
+        elif isinstance(engine, str) and engine.strip():
+            shown["engine"] = engine.strip()[:60]
+        setup = row.get("setup")
+        if isinstance(setup, dict) and setup.get("state"):
+            shown["setup"] = str(setup.get("state"))
+            # Setup's one line on why it did not leave the item ready (already scrubbed of paths by the desktop).
+            if isinstance(setup.get("note"), str) and setup["note"].strip():
+                shown["setupNote"] = _NOTE_PATH.sub("<path>", setup["note"].strip())[:200]
+        out.append(shown)
+    return {
+        "ok": True,
+        "scannedAt": data.get("scannedAt"),
+        "totals": data.get("totals") if isinstance(data.get("totals"), dict) else None,
+        "matched": matched,
+        "items": out,
+        "truncated": matched > len(out),
+    }
 
 
 class ToolRegistry:
@@ -679,6 +818,9 @@ class ToolRegistry:
             return await handler(args)
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
+
+    async def _friday_inventory(self, args: dict) -> dict:
+        return await asyncio.to_thread(read_inventory, self.root, args)
 
     async def _fs_read(self, args: dict) -> dict:
         path, _ = self._resolve_read(args["path"])

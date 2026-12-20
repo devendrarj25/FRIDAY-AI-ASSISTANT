@@ -93,8 +93,19 @@ describe("packaged-app hardening of the real probes", () => {
 
   it("looks for nvidia-smi where drivers actually install it", () => {
     const runner = fs.readFileSync(path.join(process.cwd(), "electron/probe-exec.cjs"), "utf8");
-    expect(runner).toContain("NVIDIA Corporation\\\\NVSMI");
+    expect(runner).toContain('"NVIDIA Corporation", "NVSMI"');
     expect(runner).toContain("CUDA_PATH");
+    // System32 and the driver's NVSMI folder under this PC's own Program Files (any drive).
+    const env = { SystemRoot: "D:\\Windows", ProgramFiles: "E:\\PF", PATH: "" };
+    const legacy = "E:\\PF\\NVIDIA Corporation\\NVSMI\\nvidia-smi.exe";
+    const system = "D:\\Windows\\System32\\nvidia-smi.exe";
+    expect(
+      probe.nvidiaSmiPath({ platform: "win32", env, exists: (p: string) => p === legacy }),
+    ).toBe(legacy);
+    expect(
+      probe.nvidiaSmiPath({ platform: "win32", env, exists: (p: string) => p === system }),
+    ).toBe(system);
+    expect(probe.nvidiaSmiPath({ platform: "win32", env, exists: () => false })).toBeNull();
   });
 
   it("treats null adapter sums as a failed read, not as zero traffic", () => {

@@ -19,16 +19,25 @@
  * a reinstall and a normal uninstall. "Delete all FRIDAY data" removes the
  * friday-* homes (they live in the root; the whole root when FRIDAY made it) and never touches machine installs.
  *
- * `inventory.json` in the root is the readable record of that: one row per
+ * `inventory.json` in the root is the ONE root index of that (schema 2): one row per
  * thing with its home, path, version and whether a newer one exists, rebuilt
- * from the real scan (`tools:detect`) and the real folders. It adds no second
- * installer or detector; it only writes down what those found.
+ * from the real scan (`tools:detect`) and the real folders: models, speech
+ * weights, the llama.cpp engine folders, the training kits, runtime/.venv,
+ * FRIDAY Core, the models Ollama holds (read offline from its own store) and
+ * the Tesseract language data. Setup's own per-item record
+ * (runtime/setup-ledger.json and runtime/install-inventory.json, written by
+ * scripts/setup-ledger.cjs) is merged in as `row.setup`: what setup did with
+ * the item (verified, failed with its reason, skipped, reboot-required) and
+ * whether the path it left is still there unchanged. No third file. It adds
+ * no second installer or detector; it only writes down what those found.
  */
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 
 const FILE = "inventory.json";
+/** 2: the whole root (engines, training kits, venv, Ollama store, OCR data) and setup's records merged in. */
+const SCHEMA = 2;
 
 const HOMES = {
   "friday-python-env": { inRoot: true, label: "FRIDAY Python environment (runtime/.venv)" },
@@ -37,6 +46,10 @@ const HOMES = {
   "friday-models": { inRoot: true, label: "Models (models)" },
   "friday-speech": { inRoot: true, label: "Speech weights (cache/stt)" },
   machine: { inRoot: false, label: "This PC (Windows folders, PATH, services)" },
+  "ollama-store": {
+    inRoot: false,
+    label: "Ollama's own model store (OLLAMA_MODELS, else the user's .ollama/models)",
+  },
   "npm-global": { inRoot: false, label: "npm global packages (the user's npm prefix)" },
 };
 
@@ -86,6 +99,7 @@ function toolRow(tool, root, latest) {
     home,
     path: tool.path || null,
     removedByDeleteAllData: installed && HOMES[home].inRoot,
+    source: "scan",
   };
 }
 
@@ -120,24 +134,98 @@ function defaultFolderPin(name) {
   }
 }
 
+/** Leftovers of a download or copy that is still running (or was cut off): the folder is not whole yet. */
+const IN_FLIGHT = /\.(part|partial|incomplete|download|tmp|lock|adopting)$/i;
+/** Files that make a folder an actual model when no pin knows it. */
+const WEIGHT_FILE = /\.(gguf|safetensors|bin|onnx|pt|pth|ckpt|npz|tflite|ggml|model)$/i;
+
 /**
- * "ready" or "incomplete" for one model folder. A record of this revision inside the folder (`.friday-pin.json`, left by
- * the verified copy) means ready. Without one, a folder a pin knows must hold every pinned file at its size; a folder no
- * pin knows cannot be judged and stays ready. Sizes only, so a scan stays cheap: the hash pass is the model check.
+ * What a folder holds, two levels deep at most: `{ weights, inFlight, files }`. A weight is a non-empty file with a model
+ * extension; `inFlight` is a download leftover (IN_FLIGHT) or an hf `.incomplete` blob. Never throws.
+ */
+function folderFacts(dir, depth = 2) {
+  const out = { weights: 0, inFlight: 0, files: 0 };
+  const walk = (folder, left) => {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(folder, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(folder, entry.name);
+      if (entry.isDirectory()) {
+        if (left > 0) walk(full, left - 1);
+        continue;
+      }
+      out.files += 1;
+      if (IN_FLIGHT.test(entry.name)) {
+        out.inFlight += 1;
+        continue;
+      }
+      if (!WEIGHT_FILE.test(entry.name)) continue;
+      try {
+        if (fs.statSync(full).size > 0) out.weights += 1;
+      } catch {
+        /* unreadable: not counted */
+      }
+    }
+  };
+  walk(dir, depth);
+  return out;
+}
+
+/**
+ * "ready", "incomplete", "downloading" or "unverified" for one model folder. A record of this revision inside the folder
+ * (`.friday-pin.json`, left by the verified copy) means ready. A folder a pin knows must hold every pinned file at its
+ * size. A folder no pin knows is ready only when it holds model weights; one with a download leftover is downloading;
+ * an empty or unreadable one is unverified, never ready. Sizes only, so a scan stays cheap: the hash pass is the model
+ * check.
  */
 function defaultFolderState(name, dir, folderPin = defaultFolderPin) {
   try {
     const pin = folderPin(name);
-    if (!pin?.files) return "ready";
+    if (!pin?.files) {
+      const facts = folderFacts(dir);
+      if (facts.inFlight) return "downloading";
+      return facts.weights ? "ready" : "unverified";
+    }
     const marker = require("./voice-pins.cjs").readMarker(dir);
     if (marker && marker.revision === pin.revision) return "ready";
     for (const [file, row] of Object.entries(pin.files)) {
-      if (!sizeOnDisk(path.join(dir, ...file.split("/")), row.bytes)) return "incomplete";
+      if (!sizeOnDisk(path.join(dir, ...file.split("/")), row.bytes)) {
+        return folderFacts(dir).inFlight ? "downloading" : "incomplete";
+      }
     }
     return "ready";
   } catch {
-    return "ready";
+    return "unverified";
   }
+}
+
+/** Row fields for a folder state: only "ready" is installed; "unverified" is neither installed nor missing (null). */
+const STATE_ROW = {
+  ready: { installed: true, status: "Ready" },
+  incomplete: { installed: false, status: "Incomplete" },
+  downloading: { installed: false, status: "Downloading" },
+  unverified: { installed: null, status: "Unverified" },
+};
+const stateRow = (state) => STATE_ROW[state] || STATE_ROW.unverified;
+
+/**
+ * Folder names under models/ that are part of the layout, not models: the canonical children of `models`
+ * (friday-contract FOLDERS and TREES), the capability manifests and the candidate staging folder. Read lazily.
+ */
+function structuralModelFolders() {
+  const names = new Set(["manifests", "candidates", "configs", "voice", "wake"]);
+  try {
+    const contract = require("./friday-contract.cjs");
+    for (const name of contract.FOLDERS?.models?.children || []) names.add(name);
+    for (const name of contract.TREES?.models?.segments || []) names.add(name);
+  } catch {
+    /* the fixed names above still apply */
+  }
+  return names;
 }
 
 /**
@@ -155,53 +243,546 @@ function defaultFridayNames() {
   return names;
 }
 
-/** Model and speech folders as they are on disk. A model folder that is not whole is listed as Incomplete, not installed. */
-function diskRows(root, { folderState, folderPin, fridayNames = defaultFridayNames() } = {}) {
+/** The voice and speech models whose files are whole on disk (voice-weights.voiceModelsOnDisk, the Models page's rule). */
+function defaultVoiceOnDisk(root) {
+  try {
+    return require("./voice-weights.cjs").voiceModelsOnDisk(root, (file) => fs.existsSync(file));
+  } catch {
+    return [];
+  }
+}
+
+/** Whether a cache/stt/<name> folder holds a whole faster-whisper set: the pinned size check for a known size. */
+function sttReady(root, name, dir) {
+  try {
+    const weights = require("./voice-weights.cjs");
+    const repo = weights.STT_REPOS?.[name];
+    const pin = repo ? require("./voice-pins.cjs").pinForRepo(repo) : null;
+    const sizeOf = (file) => {
+      try {
+        return fs.statSync(file).size;
+      } catch {
+        return -1;
+      }
+    };
+    return weights.weightsReady(dir, (file) => fs.existsSync(file), pin ? { pin, sizeOf } : {});
+  } catch {
+    return false;
+  }
+}
+
+const sameDir = (a, b) => foldCase(path.resolve(a)) === foldCase(path.resolve(b));
+
+/**
+ * Model and speech folders as they are on disk, each with the truth the voice code uses: a model folder is Ready only
+ * when whole (pin, record or real weights), a speech folder only with its whole faster-whisper set; a folder being
+ * written is Downloading, an empty or unknown one Unverified. Layout folders (models/local, models/configs, ...) are not
+ * models; a voice model inside one (models/voice/supertonic-3) is listed by its own path from voiceModelsOnDisk.
+ */
+function diskRows(
+  root,
+  {
+    folderState,
+    folderPin,
+    fridayNames = defaultFridayNames(),
+    voiceOnDisk = defaultVoiceOnDisk,
+    speechState,
+    core,
+  } = {},
+) {
   if (!root) return [];
   const rows = [];
   const named = (place) => {
     const fridayName = fridayNames.get(place);
     return fridayName ? { fridayName } : {};
   };
+  const structural = structuralModelFolders();
+  const modelRow = (id, dir, state, extra = {}) => ({
+    id,
+    category: "Model",
+    ...stateRow(state),
+    version: null,
+    latest: null,
+    updateAvailable: false,
+    manager: "files",
+    home: "friday-models",
+    path: dir,
+    removedByDeleteAllData: true,
+    ...extra,
+  });
   for (const name of listDir(path.join(root, "models"))) {
     const dir = path.join(root, "models", name);
+    if (!isDir(dir)) continue;
+    if (structural.has(name) && typeof folderState !== "function") {
+      // A layout folder is listed only when it holds weights itself (a trained wake word in models/wake).
+      if (folderFacts(dir, 0).weights)
+        rows.push(modelRow(name, dir, "ready", named(`models/${name}`)));
+      continue;
+    }
     const state =
       typeof folderState === "function"
         ? folderState(name, dir)
-        : defaultFolderState(name, dir, folderPin);
-    const whole = state !== "incomplete";
+        : name === "friday-core"
+          ? coreState(root, { core })
+          : defaultFolderState(name, dir, folderPin);
+    rows.push(modelRow(name, dir, state, named(`models/${name}`)));
+  }
+  // Voice models that live deeper than models/<name> (models/voice/<id>, a helper file) and are whole.
+  let voice = [];
+  try {
+    voice = typeof voiceOnDisk === "function" ? voiceOnDisk(root) || [] : [];
+  } catch {
+    voice = [];
+  }
+  for (const found of voice) {
+    if (!found?.path || !found.catalogId) continue;
+    if (inside(found.path, path.join(root, "cache", "stt"))) continue;
+    if (rows.some((row) => row.path && sameDir(row.path, found.path))) continue;
+    if (rows.some((row) => row.id === found.catalogId)) continue;
+    rows.push(modelRow(found.catalogId, found.path, "ready", { kind: found.kind || "voice" }));
+  }
+  for (const name of listDir(path.join(root, "cache", "stt"))) {
+    const dir = path.join(root, "cache", "stt", name);
+    if (!isDir(dir)) continue;
+    let state;
+    if (typeof speechState === "function") state = speechState(name, dir);
+    else if (sttReady(root, name, dir)) state = "ready";
+    else {
+      const facts = folderFacts(dir);
+      state = facts.inFlight ? "downloading" : facts.files ? "incomplete" : "unverified";
+    }
     rows.push({
-      id: name,
-      category: "Model",
-      installed: whole,
-      status: whole ? "Ready" : "Incomplete",
+      id: `stt-${name}`,
+      category: "Speech",
+      ...stateRow(state),
       version: null,
       latest: null,
       updateAvailable: false,
       manager: "files",
-      home: "friday-models",
+      home: "friday-speech",
       path: dir,
       removedByDeleteAllData: true,
-      ...named(`models/${name}`),
+      ...named(`cache/stt/${name}`),
     });
   }
-  for (const name of listDir(path.join(root, "cache", "stt"))) {
-    rows.push({
-      id: `stt-${name}`,
-      category: "Speech",
+  return rows;
+}
+
+function isDir(dir) {
+  try {
+    return fs.statSync(dir).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/* ------------------------------------------------------------------ the rest of the root
+ * Pure producers, one per kind of thing setup or the app installs into the root (or reads from its own store). Each
+ * reads the disk only and never throws.
+ */
+
+/** The llama.cpp engine folders (runtime/engines/llama.cpp/<tag>), from llama-runtime: the build in use first. */
+function engineRows(root, { runtime } = {}) {
+  if (!root) return [];
+  try {
+    const llama = runtime || require("./llama-runtime.cjs");
+    const folders = llama.orderedFolders(llama.engineDir(root));
+    if (!folders.length) return [];
+    const build = llama.installedBuild(root);
+    const active = folders[0];
+    const marker = active.marker || {};
+    const usable = Boolean(build);
+    return [
+      {
+        id: "llama.cpp",
+        category: "Engine",
+        installed: usable,
+        status: !usable ? "Incomplete" : build.trusted ? "Ready" : "Untrusted",
+        version: String(marker.tag || active.name || "") || null,
+        latest: null,
+        updateAvailable: false,
+        manager: "vendor",
+        home: "friday-runtime",
+        path: build?.server || active.dir,
+        removedByDeleteAllData: true,
+        engine: {
+          backend: build?.backend || (typeof marker.backend === "string" ? marker.backend : null),
+          tag: String(marker.tag || active.name || ""),
+          trusted: Boolean(build?.trusted),
+          folders: folders.map((row) => row.name),
+        },
+      },
+    ];
+  } catch {
+    return [];
+  }
+}
+
+const pythonIn = (dir) =>
+  process.platform === "win32"
+    ? path.join(dir, "Scripts", "python.exe")
+    : path.join(dir, "bin", "python");
+
+/** The fine-tune kit environments (<root>/training/envs/<name>, the path setup-training and finetune share). */
+function trainingRows(root) {
+  if (!root) return [];
+  const base = path.join(root, "training", "envs");
+  return listDir(base)
+    .filter((name) => isDir(path.join(base, name)))
+    .map((name) => {
+      const dir = path.join(base, name);
+      let record = null;
+      try {
+        record = JSON.parse(fs.readFileSync(path.join(dir, "friday-env.json"), "utf8"));
+      } catch {
+        record = null;
+      }
+      const python = fs.existsSync(pythonIn(dir));
+      const state =
+        python && record ? "ready" : folderFacts(dir).inFlight ? "downloading" : "incomplete";
+      return {
+        id: `training:${name}`,
+        category: "Training kit",
+        ...stateRow(state),
+        version: record?.python ? String(record.python) : null,
+        latest: null,
+        updateAvailable: false,
+        manager: "pip",
+        home: "friday-training",
+        path: dir,
+        removedByDeleteAllData: true,
+      };
+    });
+}
+
+/** The managed Python environment (runtime/.venv) the kernel and the voice workers run in. */
+function venvRows(root) {
+  if (!root) return [];
+  const dir = path.join(root, "runtime", ".venv");
+  if (!isDir(dir)) return [];
+  const python = fs.existsSync(pythonIn(dir));
+  return [
+    {
+      id: "python-venv",
+      category: "Runtime",
+      ...stateRow(python ? "ready" : "incomplete"),
+      version: null,
+      latest: null,
+      updateAvailable: false,
+      manager: "pip",
+      home: "friday-python-env",
+      path: dir,
+      removedByDeleteAllData: true,
+    },
+  ];
+}
+
+/** The models Ollama holds, read offline from its own store (local-library), so they count with the daemon stopped. */
+function ollamaRows(root, { held, store } = {}) {
+  let rows = held;
+  let base = store;
+  if (rows === undefined) {
+    try {
+      const library = require("./local-library.cjs");
+      base = base || library.ollamaStoreDir(process.env);
+      rows = library.ollamaHeldFromManifests(process.env, { store: base });
+    } catch {
+      rows = null;
+    }
+  }
+  return (Array.isArray(rows) ? rows : []).map((row) => ({
+    id: `ollama:${row.name}`,
+    category: "Model",
+    installed: true,
+    status: "Ready",
+    version: null,
+    latest: null,
+    updateAvailable: false,
+    manager: "ollama",
+    home: "ollama-store",
+    path: base || null,
+    removedByDeleteAllData: Boolean(root && base && inside(base, root)),
+    name: row.name,
+    bytes: Number(row.size) || 0,
+  }));
+}
+
+/** FRIDAY Core (models/friday-core): Ready only when a whole variant is on disk, Incomplete with some of its files. */
+function coreState(root, { core } = {}) {
+  try {
+    const engine = core || require("./friday-core.cjs");
+    const manifest = engine.read({});
+    let some = false;
+    for (const variant of manifest?.variants || []) {
+      const plan = engine.planAssets(root, variant.id, {});
+      if (!plan.ok || !plan.assets.length) continue;
+      const present = plan.assets.filter((asset) => asset.present).length;
+      if (present === plan.assets.length) return "ready";
+      if (present) some = true;
+    }
+    return some ? "incomplete" : "unverified";
+  } catch {
+    return "unverified";
+  }
+}
+
+/**
+ * The Tesseract language data FRIDAY added outside the engine's own folder (the per-user tessdata folder setup falls back
+ * to, diagram-ocr.userTessdataDir): one row naming the languages there, so the index knows the Hindi data exists.
+ */
+function ocrRows(root, { folder } = {}) {
+  let dir = folder;
+  if (dir === undefined) {
+    try {
+      dir = require("./diagram-ocr.cjs").userTessdataDir(process.env, process.platform);
+    } catch {
+      dir = "";
+    }
+  }
+  if (!dir || !isDir(dir)) return [];
+  const langs = listDir(dir)
+    .filter((name) => name.endsWith(".traineddata"))
+    .map((name) => name.slice(0, -".traineddata".length));
+  if (!langs.length) return [];
+  return [
+    {
+      id: "ocr:tessdata",
+      category: "OCR data",
       installed: true,
       status: "Ready",
       version: null,
       latest: null,
       updateAvailable: false,
       manager: "files",
-      home: "friday-speech",
-      path: path.join(root, "cache", "stt", name),
-      removedByDeleteAllData: true,
-      ...named(`cache/stt/${name}`),
+      home: root && inside(dir, root) ? "friday-runtime" : "machine",
+      path: dir,
+      removedByDeleteAllData: Boolean(root && inside(dir, root)),
+      langs,
+    },
+  ];
+}
+
+/* ------------------------------------------------------------------ setup's own record
+ * scripts/setup-ledger.cjs keeps what setup did with each item (runtime/setup-ledger.json) and where it put it
+ * (runtime/install-inventory.json), bound to this PC's identity. Read through the same resource path toolchain.cjs uses
+ * to write it; a record of another PC is ignored by the ledger itself.
+ */
+function defaultLedger() {
+  try {
+    const file = require("./resource-paths.cjs").resolveResourceFile("scripts/setup-ledger.cjs");
+    return file ? require(file) : null;
+  } catch {
+    return null;
+  }
+}
+
+const LEDGER_NOTE_STATES = new Set(["failed", "skipped", "reboot-required"]);
+
+/**
+ * `{ found, stale, records: Map<id, record> }`. A record: `{ id, state, stage, kind, reason, action, newest, version,
+ * path, home, status }` where `status` is the ledger's inventoryStatus (ok, changed, missing, wrong-place, unknown).
+ */
+function setupRecords(root, { ledger } = {}) {
+  const out = { found: false, stale: false, records: new Map() };
+  if (!root) return out;
+  const book = ledger === undefined ? defaultLedger() : ledger;
+  if (!book) return out;
+  try {
+    const items = book.readLedger({ root });
+    const places = book.readInventory({ root });
+    out.stale = Boolean(items.stale || places.stale);
+    const ids = new Set([...Object.keys(items.items || {}), ...Object.keys(places.entries || {})]);
+    out.found = ids.size > 0 || out.stale;
+    for (const id of ids) {
+      const item = items.items?.[id] || {};
+      const place = places.entries?.[id] || {};
+      out.records.set(id, {
+        id,
+        state: String(item.state || (place.path ? "installed" : "planned")),
+        stage: String(item.stage || ""),
+        kind: String(item.kind || place.kind || ""),
+        reason: String(item.reason || ""),
+        action: String(item.action || ""),
+        newest: String(item.newest || ""),
+        version: String(item.version || place.version || ""),
+        path: String(place.path || ""),
+        home: String(place.home || ""),
+        status: place.path ? String(book.inventoryStatus(id, { root }) || "unknown") : "unknown",
+      });
+    }
+  } catch {
+    /* no readable record: the rows stand on the live scan */
+  }
+  return out;
+}
+
+/**
+ * Where setup left one item, when that place is still there unchanged (inventoryStatus "ok") and the record belongs to
+ * this PC: the path, else null. The hook a live probe that missed calls before it reports Missing (`tool:<id>`,
+ * `engine:llamacpp`, ...), so an item setup put outside PATH is found where it is and never fetched again.
+ */
+function setupPathFor(root, id, { ledger } = {}) {
+  if (!root || !id) return null;
+  const setup = setupRecords(root, ledger === undefined ? {} : { ledger });
+  if (setup.stale) return null;
+  const record = setup.records.get(String(id));
+  return record && record.status === "ok" && record.path ? record.path : null;
+}
+
+/** The ledger keys that name one row: its own id, `tool:<id>`, `engine:<id>`, `<stage>:<id>` and its FRIDAY name. */
+function rowKeys(row) {
+  const keys = new Set([row.id]);
+  const id = String(row.id || "");
+  const low = id.toLowerCase();
+  if (row.source === "scan") keys.add(`tool:${id}`);
+  if (low === "ollama") keys.add("engine:ollama");
+  if (low === "llama.cpp") keys.add("engine:llamacpp");
+  if (row.id === "python-venv") keys.add("pip:venv");
+  if (id.startsWith("training:")) keys.add(id.slice("training:".length));
+  if (id.startsWith("ollama:")) keys.add(id.slice("ollama:".length));
+  if (id.startsWith("stt-")) keys.add(id.slice(4));
+  if (row.fridayName) keys.add(row.fridayName);
+  return keys;
+}
+
+const CATEGORY_OF_KIND = {
+  tool: "Tool",
+  engine: "Engine",
+  model: "Model",
+  package: "Python package",
+  "training-env": "Training kit",
+};
+
+/** The id a record answers to after its `<stage>:` prefix (`voice:friday-ear` -> friday-ear). */
+const bareId = (id) => {
+  const at = id.indexOf(":");
+  return at > 0 ? id.slice(at + 1) : id;
+};
+
+/** One short note for the Install Manager row: what setup recorded when it did not leave the item ready. */
+function setupNote(record) {
+  if (!record) return "";
+  if (record.state === "failed") return `Setup could not install it: ${record.reason || "failed"}`;
+  if (record.state === "reboot-required")
+    return `Setup installed it; ${record.reason || "Windows asks for a restart to finish it"}`;
+  if (record.state === "skipped")
+    return `Setup skipped it: ${record.reason || "not needed on this PC"}`;
+  if (record.status === "missing") return "Setup installed it, but its files are gone";
+  if (record.status === "wrong-place") return "Setup's copy is not where FRIDAY keeps it";
+  return "";
+}
+
+/**
+ * Attach each setup record to its row (`row.setup`) and add a row for a record no scan or folder lists (pip packages
+ * the venv row sums up are folded into it, not listed one by one). A recorded item whose path is still there unchanged
+ * and that the live scan did not find reads Ready with `foundBy: "setup"`: setup put it there, so it is not downloaded
+ * again. A record of another PC (stale) is not used at all.
+ */
+function mergeSetup(rows, setup) {
+  if (!setup || setup.stale || !setup.records.size) return rows;
+  const byKey = new Map();
+  for (const row of rows) for (const key of rowKeys(row)) if (!byKey.has(key)) byKey.set(key, row);
+  const extra = [];
+  for (const record of setup.records.values()) {
+    const row = byKey.get(record.id) || byKey.get(bareId(record.id));
+    const fields = {
+      state: record.state,
+      ...(record.stage ? { stage: record.stage } : {}),
+      ...(record.reason ? { reason: record.reason } : {}),
+      ...(record.action ? { action: record.action } : {}),
+      ...(record.newest ? { newest: record.newest } : {}),
+      ...(record.version ? { version: record.version } : {}),
+      status: record.status,
+    };
+    const note =
+      LEDGER_NOTE_STATES.has(record.state) || ["missing", "wrong-place"].includes(record.status)
+        ? setupNote(record)
+        : "";
+    if (note) fields.note = note;
+    if (row) {
+      row.setup = fields;
+      if (!row.installed && record.status === "ok" && record.path) {
+        rememberScan(row);
+        row.installed = true;
+        row.status = "Ready";
+        row.foundBy = "setup";
+        if (!row.path) row.path = record.path;
+        if (!row.version && record.version) row.version = record.version;
+      }
+      continue;
+    }
+    if (record.id.startsWith("pip:")) continue;
+    const ok = record.status === "ok" && Boolean(record.path);
+    const home = HOMES[record.home] ? record.home : "machine";
+    extra.push({
+      id: record.id,
+      category: CATEGORY_OF_KIND[record.kind] || "Setup item",
+      installed: ok ? true : record.state === "skipped" ? null : false,
+      status: ok
+        ? "Ready"
+        : record.state === "skipped"
+          ? "Skipped"
+          : record.state === "failed"
+            ? "Failed"
+            : "Missing",
+      version: record.version || null,
+      latest: record.newest || null,
+      updateAvailable: false,
+      manager: "setup",
+      home,
+      path: record.path || null,
+      removedByDeleteAllData: ok && HOMES[home].inRoot,
+      foundBy: "setup",
+      setup: fields,
     });
   }
-  return rows;
+  return [...rows, ...extra];
+}
+
+/**
+ * A scan row's own state before the engine folder or setup's record lifted it (`scanState`), so a later index that keeps
+ * the last scan's rows starts from what the scan found, not from the last merge: a record that is gone or changed since
+ * never leaves a row Ready.
+ */
+function rememberScan(row) {
+  if (row.source !== "scan" || row.scanState) return;
+  row.scanState = {
+    installed: row.installed,
+    status: row.status,
+    path: row.path ?? null,
+    version: row.version ?? null,
+  };
+}
+
+/** A kept tool row as the scan wrote it: the merge's fields (setup, engine, foundBy, localSource) are made again. */
+function scanOnly(row) {
+  const {
+    setup: _setup,
+    engine: _engine,
+    foundBy: _foundBy,
+    localSource: _local,
+    scanState,
+    ...rest
+  } = row;
+  return scanState ? { ...rest, ...scanState, source: "scan" } : { ...rest, source: "scan" };
+}
+
+/** Ready rows only, per home: the counts of the index. */
+function totalsOf(items) {
+  const byHome = {};
+  for (const item of items) {
+    if (!item.installed) continue;
+    byHome[item.home] = (byHome[item.home] || 0) + 1;
+  }
+  return {
+    items: items.length,
+    installed: items.filter((item) => item.installed === true).length,
+    missing: items.filter((item) => item.installed === false).length,
+    unverified: items.filter((item) => item.installed === null).length,
+    updatesAvailable: items.filter((item) => item.updateAvailable).length,
+    setupNotes: items.filter((item) => item.setup?.note).length,
+    byHome,
+  };
 }
 
 /* ------------------------------------------------------------------ locally built copies
@@ -362,8 +943,11 @@ function withLocalSources(items, { localSources, verifyLocal, root = null, pinOf
 }
 
 /**
- * The inventory object for one scan. Pure: tools come from `tools:detect`,
- * `latest` from `tools:latest`, and the folders from the disk.
+ * The inventory object for one scan. Pure: tools come from `tools:detect`, `latest` from `tools:latest`, the folders and
+ * stores from the disk, and setup's records from the ledger. Every producer can be injected for a test:
+ * `engines`, `training`, `venv`, `ollama` (`{ held, store }`), `ocr` (`{ folder }`), `ledger` (null: none),
+ * `voiceOnDisk`, `speechState`, `core`. `keepTools`: tool rows of the last index, used when this scan has none (the
+ * index written before the first Install Manager scan keeps what an earlier scan found).
  */
 function buildInventory(
   root,
@@ -377,35 +961,68 @@ function buildInventory(
     pinOf,
     folderState,
     folderPin,
+    voiceOnDisk,
+    speechState,
+    core,
+    runtime,
+    ollama,
+    ocr,
+    ledger,
+    keepTools = [],
   } = {},
 ) {
-  const items = withLocalSources(
-    [
-      ...tools.filter((tool) => !tool.aliasOf).map((tool) => toolRow(tool, root, latest)),
-      ...diskRows(root, { folderState, folderPin }),
-    ],
-    { localSources, verifyLocal, root, pinOf },
-  );
-  const byHome = {};
-  for (const item of items) {
-    if (!item.installed) continue;
-    byHome[item.home] = (byHome[item.home] || 0) + 1;
+  const scanned = tools.filter((tool) => !tool.aliasOf).map((tool) => toolRow(tool, root, latest));
+  const toolRows = scanned.length
+    ? scanned
+    : (Array.isArray(keepTools) ? keepTools : []).map(scanOnly);
+  const rows = [
+    ...toolRows,
+    ...diskRows(root, {
+      folderState,
+      folderPin,
+      ...(voiceOnDisk ? { voiceOnDisk } : {}),
+      speechState,
+      core,
+    }),
+  ];
+  // The llama.cpp engine folder enriches the scan's llama.cpp row; it is its own row only when the scan has none.
+  for (const engine of engineRows(root, { runtime })) {
+    const same = rows.find((row) => row.id.toLowerCase() === engine.id.toLowerCase());
+    if (same) {
+      same.engine = engine.engine;
+      if (!same.installed && engine.installed) {
+        rememberScan(same);
+        same.installed = true;
+        same.status = engine.status;
+        same.path = same.path || engine.path;
+        same.version = same.version || engine.version;
+        same.foundBy = "engine-folder";
+      }
+    } else rows.push(engine);
   }
+  rows.push(
+    ...trainingRows(root),
+    ...venvRows(root),
+    ...ollamaRows(root, ollama || {}),
+    ...ocrRows(root, ocr || {}),
+  );
+  const setup = setupRecords(root, ledger === undefined ? {} : { ledger });
+  const items = withLocalSources(mergeSetup(rows, setup), {
+    localSources,
+    verifyLocal,
+    root,
+    pinOf,
+  });
   return {
-    schemaVersion: 1,
+    schemaVersion: SCHEMA,
     root,
     version: String(version),
     scannedAt: at ? new Date(at).toISOString() : null,
     homes: Object.fromEntries(
       Object.entries(HOMES).map(([key, row]) => [key, { label: row.label, inRoot: row.inRoot }]),
     ),
-    totals: {
-      items: items.length,
-      installed: items.filter((item) => item.installed).length,
-      missing: items.filter((item) => !item.installed).length,
-      updatesAvailable: items.filter((item) => item.updateAvailable).length,
-      byHome,
-    },
+    setup: { found: setup.found, stale: setup.stale, records: setup.records.size },
+    totals: totalsOf(items),
     items,
   };
 }
@@ -414,22 +1031,12 @@ const stable = (inventory) => JSON.stringify({ ...inventory, scannedAt: null });
 
 /**
  * Write <root>/inventory.json, only when the content changed. Never throws. The post-update model check
- * (`modelCheck`) lives in the same file: a rewrite from a new scan keeps the last record.
+ * (`modelCheck`) lives in the same file: a rewrite from a new scan keeps the last record. A scan with no tools (the
+ * index written before Install Manager ever scanned) keeps the tool rows of the last index written for this root.
  */
 function writeInventory(root, scan, options = {}) {
   if (!root || !scan) return { written: false };
   try {
-    const inventory = buildInventory(root, {
-      tools: scan.tools,
-      latest: options.latest,
-      version: options.version,
-      at: scan.at,
-      localSources: options.localSources,
-      verifyLocal: options.verifyLocal,
-      pinOf: options.pinOf,
-      folderState: options.folderState,
-      folderPin: options.folderPin,
-    });
     const file = path.join(root, FILE);
     let previous = null;
     try {
@@ -437,7 +1044,19 @@ function writeInventory(root, scan, options = {}) {
     } catch {
       /* first write */
     }
-    const kept = options.modelCheck || previous?.modelCheck;
+    const ours = previous && sameRoot(previous.root, root) ? previous : null;
+    const inventory = buildInventory(root, {
+      ...options,
+      tools: scan.tools || [],
+      at: scan.at,
+      // Tool rows of the last index (schema 1 marked none: its tool rows are the ones not read from folders).
+      keepTools: (ours?.items || []).filter(
+        (item) =>
+          item &&
+          (item.source === "scan" || (ours.schemaVersion === 1 && item.manager !== "files")),
+      ),
+    });
+    const kept = options.modelCheck || ours?.modelCheck;
     if (kept) inventory.modelCheck = kept;
     if (previous && stable(previous) === stable(inventory)) return { written: false, inventory };
     return atomicWrite(file, inventory) ? { written: true, inventory } : { written: false };
@@ -445,6 +1064,9 @@ function writeInventory(root, scan, options = {}) {
     return { written: false };
   }
 }
+
+const sameRoot = (a, b) =>
+  Boolean(a && b) && foldCase(path.resolve(a)) === foldCase(path.resolve(b));
 
 function atomicWrite(file, value) {
   const tmp = `${file}.tmp`;
@@ -459,6 +1081,59 @@ function readInventory(root) {
   } catch {
     return null;
   }
+}
+
+/**
+ * The index as the app should read it: `{ inventory, fresh, notice }`. An index of an older schema, or one written for
+ * another folder (the FRIDAY folder moved, or setup ran from another folder), is rebuilt here from the disk and setup's
+ * record of THIS root (and written), so the app never shows another folder's state. `scan` is the last tools:detect scan
+ * (or null); `rebuild` reads the disk again even for a current index (the tool rows of the last scan are kept, and the
+ * file is rewritten only when something changed); `options` are writeInventory's. Never throws.
+ */
+function readIndex(root, { scan = null, rebuild = false, ...options } = {}) {
+  if (!root) return { inventory: null, fresh: false, notice: "no FRIDAY folder is set" };
+  const current = readInventory(root);
+  const foreign = current && current.root && !sameRoot(current.root, root);
+  const usable = current && current.schemaVersion === SCHEMA && !foreign;
+  if (usable && !scan && !rebuild) return { inventory: current, fresh: false, notice: "" };
+  const result = writeInventory(root, scan || { tools: [], at: Date.now() }, options);
+  const inventory = result.inventory || (usable ? current : null);
+  const notice = foreign
+    ? "the last index was written for another folder; this folder was indexed again"
+    : inventory && !inventory.setup?.found
+      ? "setup has not recorded anything in this FRIDAY folder"
+      : "";
+  return { inventory, fresh: Boolean(result.inventory), notice };
+}
+
+/**
+ * The index with every path made relative to the root (a path outside it is scrubbed by path-scrub), for the renderer,
+ * chat and MCP: no absolute path of this PC leaves the main process.
+ */
+function scrubbedIndex(inventory, root) {
+  if (!inventory || typeof inventory !== "object") return null;
+  let scrub = (text) => text;
+  try {
+    scrub = require("./path-scrub.cjs").scrubPaths;
+  } catch {
+    /* the relative form below still hides the root */
+  }
+  const rel = (value) => {
+    if (!value) return value ?? null;
+    const text = String(value);
+    if (root && (sameRoot(text, root) || inside(text, root)))
+      return path.relative(root, text).split(path.sep).join("/") || ".";
+    return scrub(text);
+  };
+  const clean = (row) => {
+    const { scanState: _scanState, ...own } = row;
+    const out = { ...own, path: rel(row.path) };
+    if (row.setup?.reason) out.setup = { ...row.setup, reason: scrub(row.setup.reason) };
+    if (out.setup?.note) out.setup = { ...out.setup, note: scrub(out.setup.note) };
+    if (row.localSource) out.localSource = { ...row.localSource, dir: scrub(row.localSource.dir) };
+    return out;
+  };
+  return { ...inventory, root: root ? "<root>" : null, items: (inventory.items || []).map(clean) };
 }
 
 /* ------------------------------------------------------------------ the check after an update
@@ -725,11 +1400,23 @@ async function verifyModelHashes(root, deps = {}) {
 
 module.exports = {
   FILE,
+  SCHEMA,
   HOMES,
   homeOf,
   buildInventory,
   writeInventory,
   readInventory,
+  readIndex,
+  scrubbedIndex,
+  setupRecords,
+  setupPathFor,
+  setupNote,
+  engineRows,
+  trainingRows,
+  venvRows,
+  ollamaRows,
+  ocrRows,
+  diskRows,
   newer,
   localSourceFor,
   checkDownloadedModels,

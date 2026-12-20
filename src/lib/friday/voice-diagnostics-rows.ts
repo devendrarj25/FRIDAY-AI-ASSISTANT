@@ -118,7 +118,14 @@ export type SpeechWorkerView =
   | { phase: "loading" }
   | { phase: "offline" }
   | { phase: "error"; message: string }
-  | { phase: "ready"; cache: SttWorkerCache | null; budget: VoiceBudget | null };
+  | {
+      phase: "ready";
+      cache: SttWorkerCache | null;
+      budget: VoiceBudget | null;
+      /** The last crash's cause code and line, and the CUDA block (electron/stt.cjs). */
+      crash?: { cause: string; line: string } | null;
+      cudaBlocked?: string;
+    };
 
 const seconds = (value: number): string => {
   if (value < 90) return `${Math.round(value)} s`;
@@ -137,7 +144,14 @@ export function voiceBudgetProfileLine(budget: VoiceBudget): string {
  * The "GPU speech" row: the upgrade offer (a GPU was found but the CUDA runtime libraries were not confirmed) or the
  * confirmed GPU size. Null when the budget has nothing to say about a GPU. The driver alone never claims CUDA works.
  */
-function gpuSpeechRow(budget: VoiceBudget | null): DiagnosticsRow | null {
+function gpuSpeechRow(budget: VoiceBudget | null, cudaBlocked = ""): DiagnosticsRow | null {
+  // Not a fault: speech hears on the CPU meanwhile.
+  if (cudaBlocked) {
+    return {
+      label: "GPU speech",
+      value: `off for now, speech runs on the CPU: ${cudaBlocked}. Fix voice repairs the CUDA runtime libraries and tries the GPU again`,
+    };
+  }
   if (!budget) return null;
   if (budget.gpuUpgrade) {
     return {
@@ -183,8 +197,17 @@ export function speechWorkerRows(view: SpeechWorkerView): DiagnosticsRow[] {
     value: budget ? voiceBudgetProfileLine(budget) : "this PC's speech budget is not available",
     ...(budget ? {} : { bad: true }),
   };
-  const gpuRow = gpuSpeechRow(budget);
-  const gpuRows: DiagnosticsRow[] = gpuRow ? [gpuRow] : [];
+  const gpuRow = gpuSpeechRow(budget, view.cudaBlocked || "");
+  const crashRows: DiagnosticsRow[] = view.crash?.cause
+    ? [
+        {
+          label: "speech worker stopped by",
+          value: `${view.crash.cause}${view.crash.line ? ` · ${view.crash.line}` : ""}`,
+          bad: true,
+        },
+      ]
+    : [];
+  const gpuRows: DiagnosticsRow[] = [...(gpuRow ? [gpuRow] : []), ...crashRows];
   if (!cache) {
     const none = "no speech worker is running yet; it starts on the first turn";
     return [

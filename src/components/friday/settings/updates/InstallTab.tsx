@@ -48,7 +48,7 @@ export function InstallTab() {
             : "Press Check for updates (Check tab) to find the newest release."}
         </p>
         <div className="mt-3 flex flex-wrap gap-2">
-          <Button variant="outline" disabled={!desktop || locked} onClick={() => c.checkNow()}>
+          <Button variant="outline" disabled={!desktop || c.locked} onClick={() => c.checkNow()}>
             Check for updates
           </Button>
           {/* Source "Download & apply" is a DEVELOPER action. An installed

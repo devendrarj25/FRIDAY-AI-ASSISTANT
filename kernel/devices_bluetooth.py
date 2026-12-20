@@ -11,16 +11,16 @@ from __future__ import annotations
 import asyncio
 import json
 import platform
-import shutil
 import subprocess
 
 import win_console
+from env_guard import which
 
 WIN = platform.system() == "Windows"
 
 
 def _powershell(script: str, timeout: int = 25) -> dict:
-    exe = shutil.which("powershell") or shutil.which("pwsh")
+    exe = which("powershell") or which("pwsh")
     if not exe:
         return {"ok": False, "error": "PowerShell is not available on this machine."}
     try:
@@ -159,7 +159,7 @@ def send_file(path: str, device: str) -> dict:
     """OBEX push. Windows exposes this through fsquirt; unsupported devices are reported."""
     if not WIN:
         return {"ok": False, "error": "Bluetooth file transfer is Windows-only."}
-    exe = shutil.which("fsquirt")
+    exe = which("fsquirt")
     if not exe:
         return {"ok": False, "error": "Windows Bluetooth file transfer (fsquirt) is unavailable."}
     try:

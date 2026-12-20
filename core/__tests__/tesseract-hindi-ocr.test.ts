@@ -106,6 +106,18 @@ describe("chooseLanguages", () => {
     expect(picked.env?.["TESSDATA_PREFIX"]).toBe(folder);
   });
 
+  it("never uses a per-user folder that gives hin without eng: English stays (owner log 2026-12-20)", async () => {
+    const local = "C:\\Users\\a\\AppData\\Local";
+    const folder = `${local}\\FRIDAY\\tools\\tessdata`;
+    const picked = await ocr.chooseLanguages(bin, {
+      env: { LOCALAPPDATA: local },
+      platform: "win32",
+      listLangs: lister({ "": ["eng", "osd"], [folder]: ["hin"] }),
+      exists: (file: string) => file === `${folder}\\hin.traineddata`,
+    });
+    expect(picked).toEqual({ lang: "eng", env: null });
+  });
+
   it("never looks in a per-user folder off Windows", () => {
     expect(ocr.userTessdataDir({ LOCALAPPDATA: "/x" }, "linux")).toBe("");
   });
@@ -258,6 +270,21 @@ describe("ensureHindiData", () => {
     expect(fs.files.size).toBe(0);
   });
 
+  it("writes into the TESSDATA_PREFIX folder the refreshed environment names, before the engine's own", async () => {
+    const prefix = "D:\\OCR\\tessdata";
+    const fs = memory([`${prefix}\\eng.traineddata`, `${own}\\eng.traineddata`]);
+    const result = await ocr.ensureHindiData(
+      base({
+        env: { LOCALAPPDATA: local, TESSDATA_PREFIX: prefix } as Env,
+        fsApi: fs.api,
+        listLangs: listerFor(fs.files),
+      }),
+    );
+    expect(result).toEqual({ ok: true, folder: prefix });
+    expect(fs.files.has(`${prefix}\\hin.traineddata`)).toBe(true);
+    expect(fs.files.has(`${own}\\hin.traineddata`)).toBe(false);
+  });
+
   it("writes the pinned data into the engine's own folder when it can", async () => {
     const fs = memory([`${own}\\eng.traineddata`]);
     const result = await ocr.ensureHindiData(
@@ -373,6 +400,22 @@ describe("the wiring", () => {
     expect(row.slice(0, 900)).toContain('pinRow: "Tesseract OCR"');
     expect(row.slice(0, 900)).toContain('postInstall: "tesseract-hindi"');
     expect(toolchain).toMatch(/postInstall === "tesseract-hindi"[\s\S]*ensureHindiData/);
+  });
+
+  it("reads TESSDATA_PREFIX from the live environment, refreshed before the Hindi data is added", () => {
+    // The defaults are process.env read at call time (never a copy taken at load), and the Install Manager refreshes
+    // PATH and the allow-listed variables (TESSDATA_PREFIX among them) before the tesseract-hindi step runs.
+    const source = read("electron/diagram-ocr.cjs");
+    const ensure = source.slice(source.indexOf("async function ensureHindiData("));
+    expect(ensure.slice(0, 400)).toMatch(/env = process\.env,/);
+    expect(source).not.toMatch(/const \w+ = \{ \.\.\.process\.env \}/);
+    expect(read("electron/windows-path.cjs")).toMatch(/"TESSDATA_PREFIX"/);
+    const toolchain = read("electron/toolchain.cjs");
+    const job = toolchain.slice(toolchain.indexOf("const code = await launchWithElevationRetry("));
+    expect(job.indexOf("await refreshProcessPath(root)")).toBeGreaterThan(-1);
+    expect(job.indexOf("await refreshProcessPath(root)")).toBeLessThan(
+      job.indexOf("await runPostInstall("),
+    );
   });
 
   it("no OCR caller hard-codes eng any more", () => {

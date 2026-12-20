@@ -30,7 +30,11 @@ export type GpuState = {
   rendering: { mode: GraphicsMode; software: boolean; reason: string };
   vram: { totalMb: number; usedMb: number; freeMb: number | null } | null;
   reasons: string[];
+  /** The plain sentence for each reason that is a note about the card, not a fallback, keyed by its code. */
+  notes?: Record<string, string>;
   fallback: { active: boolean; code: string; text: string };
+  /** How the window draws on a hybrid PC (the graphics report); `discrete` names the fast card, or is empty. */
+  window?: { integratedActive: boolean; discrete: string; forced: boolean };
   headline: string;
   needsOwner: boolean;
 };

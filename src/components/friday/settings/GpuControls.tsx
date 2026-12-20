@@ -8,6 +8,7 @@ import {
   type ComputeMode,
   type GraphicsMode,
 } from "@/lib/friday/gpu-state";
+import { useGpuLive } from "@/lib/friday/use-live-metrics";
 
 /**
  * Graphics acceleration (Auto, On, Off) and Compute (Auto, GPU, CPU), with the adapter FRIDAY really uses and the one
@@ -16,6 +17,8 @@ import {
  */
 export function GpuControls() {
   const gpu = useGpuState();
+  // Live video memory from the one shared sampler (every vendor), not only the reading taken when the page opened.
+  const live = useGpuLive();
   const { view, status } = gpu;
   if (status === "no-desktop") {
     return (
@@ -39,6 +42,14 @@ export function GpuControls() {
   const mode = view?.mode ?? { graphics: "auto" as GraphicsMode, compute: "auto" as ComputeMode };
   const restartPending = (view?.appliedGraphics ?? "auto") !== mode.graphics;
   const vram = state?.vram;
+  const liveVram =
+    live.vramUsed !== null && live.vramTotal
+      ? { freeMb: Math.max(0, live.vramTotal - live.vramUsed), totalMb: live.vramTotal }
+      : null;
+  const shownVram = liveVram ?? (vram && vram.freeMb !== null ? vram : null);
+  // Notes about the card that are not a fallback (electron/gpu-manager.cjs buildState `notes`).
+  const notes = state?.notes ?? {};
+  const windowNote = notes["window-on-integrated"] ?? "";
   return (
     <div className="space-y-3 border-b border-border/60 pb-3">
       <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
@@ -74,10 +85,11 @@ export function GpuControls() {
       {state ? (
         <p className="text-meta text-muted-foreground" role="status">
           {state.headline}
-          {vram && vram.freeMb !== null
-            ? ` Video memory: ${(vram.freeMb / 1024).toFixed(1)} GB free of ${(vram.totalMb / 1024).toFixed(1)} GB.`
+          {shownVram && shownVram.freeMb !== null
+            ? ` Video memory: ${(shownVram.freeMb / 1024).toFixed(1)} GB free of ${(shownVram.totalMb / 1024).toFixed(1)} GB${liveVram ? " (live)" : ""}.`
             : ""}
           {state.fallback.active && state.fallback.text ? ` ${state.fallback.text}` : ""}
+          {windowNote ? ` ${windowNote}` : ""}
         </p>
       ) : null}
       <div className="flex flex-wrap items-center gap-2">
@@ -86,7 +98,8 @@ export function GpuControls() {
             Restart now
           </Button>
         ) : null}
-        {state?.reasons.includes("power-saving") ? (
+        {state?.reasons.includes("power-saving") ||
+        state?.reasons.includes("window-on-integrated") ? (
           <Button size="sm" variant="outline" onClick={() => gpu.pinFastCard()}>
             Use the fast graphics card
           </Button>

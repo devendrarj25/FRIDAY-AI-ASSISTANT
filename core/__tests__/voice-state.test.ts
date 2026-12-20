@@ -198,7 +198,9 @@ describe("voice check uses the live speech model", () => {
     expect(verify).toContain("speechSelfTest(sttEnv(size, prepared, gpuEnv))");
     expect(verify).toContain("hearingSelfTest(sttEnv(size, prepared, gpuEnv))");
     expect(verify).toContain('"--load-probe", "--model", size');
-    expect(verify).toContain('bootModel({ requested: "auto" })');
+    // Auto's size for the check is the live one: the plan of this PC and the sizes on disk (never a size not installed).
+    expect(verify).toMatch(/bootModel\(\{\s*requested: "auto",\s*installed,/);
+    expect(verify).toContain("liveAutoSize(String(gpuEnv?.FRIDAY_STT_PLAN_SIZE");
     const mode = readFileSync(join(process.cwd(), "src/lib/friday/assistant-mode.ts"), "utf8");
     expect(mode).toMatch(
       /verifyVoiceRuntime\(\{\s*loadModel: options\.loadModel !== false,\s*\.\.\.\(sttSize/,

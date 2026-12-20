@@ -43,6 +43,54 @@ class VoiceWorkerError extends Error {
   }
 }
 
+/**
+ * The cause of a worker that died on its own, read from the tail of its stderr: `{ cause, line }`. `line` is the last
+ * meaningful line (a traceback's error line, a loader's message), on one line, with this PC's paths scrubbed, at most
+ * 160 characters; `cause` is one of:
+ *   cuda-libs       a CUDA library (cuBLAS, cuDNN and its sub-libraries, the CUDA runtime) did not load
+ *   missing-module  a Python package the worker imports is not installed
+ *   memory          the process ran out of memory
+ *   python          the interpreter itself failed (a fatal error, a syntax error in the script)
+ *   unknown         anything else, or no stderr at all (`line` is "")
+ */
+const EXIT_CAUSES = [
+  [
+    "cuda-libs",
+    /cudnn|cublas|cudart|libcuda|nvcuda|cuda (?:driver|runtime)|CUDA failed|CUDA error/i,
+  ],
+  ["missing-module", /ModuleNotFoundError|No module named|ImportError|DLL load failed/i],
+  ["memory", /MemoryError|out of memory|bad_alloc|Cannot allocate memory/i],
+  ["python", /Fatal Python error|SyntaxError|IndentationError/i],
+];
+const NOISE_LINE =
+  /^(Traceback \(most recent call last\):|File ".*", line \d+|\^+|~+|Current thread|Thread 0x|Stack \(most recent call first\):|\s*$)/;
+
+function exitCause(stderrTail) {
+  const lines = String(stderrTail || "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !NOISE_LINE.test(line));
+  let cause = "unknown";
+  let chosen = lines.length ? lines[lines.length - 1] : "";
+  for (const [name, pattern] of EXIT_CAUSES) {
+    const hit = [...lines].reverse().find((line) => pattern.test(line));
+    if (hit) {
+      cause = name;
+      chosen = hit;
+      break;
+    }
+  }
+  let line = chosen;
+  try {
+    line = require("./path-scrub.cjs").scrubPaths(chosen);
+  } catch {
+    /* the line stays as read */
+  }
+  line = line.replace(/\s+/g, " ").trim();
+  if (line.length > 160) line = `${line.slice(0, 157)}...`;
+  return { cause, line };
+}
+
 /** The whole-tree stop. Windows uses the shared lifecycle helper (taskkill /T); elsewhere the child is signalled. */
 function defaultKillTree(child) {
   if (!child || !child.pid) return;
@@ -249,8 +297,15 @@ function createVoiceWorker(options) {
     if (target.exited) return;
     target.exited = true;
     target.stdoutDecoder.end();
-    lastExit = { code: code ?? null, signal: signal ?? null, stderrTail: target.stderrTail };
     const crash = !target.intentional;
+    // A crash says what ended it (the last meaningful stderr line and its kind), so the owner and the repair can act.
+    const why = crash ? exitCause(target.stderrTail) : { cause: "", line: "" };
+    lastExit = {
+      code: code ?? null,
+      signal: signal ?? null,
+      stderrTail: target.stderrTail,
+      ...(crash ? { cause: why.cause, causeLine: why.line } : {}),
+    };
     if (crash) noteCrash();
     if (session === target) {
       session = null;
@@ -260,11 +315,12 @@ function createVoiceWorker(options) {
       target,
       new VoiceWorkerError(
         "exit",
-        `Voice worker exited (code ${code ?? "none"}, signal ${signal ?? "none"}).`,
+        `Voice worker exited (code ${code ?? "none"}, signal ${signal ?? "none"})${why.line ? `: ${why.line}` : "."}`,
         {
           code: code ?? null,
           signal: signal ?? null,
           stderrTail: target.stderrTail,
+          ...(crash ? { cause: why.cause, causeLine: why.line } : {}),
         },
       ),
     );
@@ -614,4 +670,4 @@ function createVoiceWorker(options) {
   return { ensure, request, status, stop, onExit };
 }
 
-module.exports = { createVoiceWorker, VoiceWorkerError, STDERR_RING_BYTES, childEnv };
+module.exports = { createVoiceWorker, VoiceWorkerError, STDERR_RING_BYTES, childEnv, exitCause };

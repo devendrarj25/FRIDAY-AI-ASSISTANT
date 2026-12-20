@@ -7,7 +7,7 @@
     "2025-11-25",
     "2026-07-28"
   ],
-  "kernelTools": 79,
+  "kernelTools": 80,
   "exposedTools": [
     {
       "name": "friday.ask",
@@ -509,6 +509,19 @@
     },
     {
       "name": "kernel.docker.status",
+      "risk": "safe",
+      "scopes": [
+        "read"
+      ],
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "kernel.friday.inventory",
       "risk": "safe",
       "scopes": [
         "read"
@@ -1159,6 +1172,7 @@
     "friday://pc",
     "friday://models",
     "friday://catalog",
+    "friday://inventory",
     "friday://memory/{id}",
     "friday://workspace/{path}",
     "friday://docs/{name}"

@@ -399,8 +399,75 @@ export type InstallerUpdateResult = {
 /** The answer of `tools:reveal` (electron/main.cjs "Open folder"): the folder opened, or why it was refused. */
 export type ToolRevealResult = { ok: true; path: string } | { ok: false; error: string };
 
+/** What setup recorded for one item of the root index (scripts/setup-ledger.cjs, merged by electron/install-inventory.cjs). */
+export type InventorySetupRecord = {
+  state: string;
+  status: "ok" | "changed" | "missing" | "wrong-place" | "unknown" | string;
+  stage?: string;
+  reason?: string;
+  action?: string;
+  newest?: string;
+  version?: string;
+  /** One short line for the Install Manager row when setup did not leave the item ready. */
+  note?: string;
+};
+
+/** One row of the root index (<root>/inventory.json, schema 2). Paths are relative to the root, or scrubbed. */
+export type InventoryRow = {
+  id: string;
+  category: string;
+  /** true Ready, false missing / incomplete / downloading, null unverified or skipped. */
+  installed: boolean | null;
+  status: string;
+  version: string | null;
+  latest: string | null;
+  updateAvailable: boolean;
+  manager: string;
+  home: string;
+  path: string | null;
+  removedByDeleteAllData: boolean;
+  source?: string;
+  fridayName?: string;
+  foundBy?: "setup" | "engine-folder" | string;
+  setup?: InventorySetupRecord;
+  engine?: { backend: string | null; tag: string; trusted: boolean; folders: string[] };
+  langs?: string[];
+  name?: string;
+  bytes?: number;
+};
+
+export type InventoryIndex = {
+  schemaVersion: number;
+  root: string | null;
+  version: string;
+  scannedAt: string | null;
+  homes: Record<string, { label: string; inRoot: boolean }>;
+  setup: { found: boolean; stale: boolean; records: number };
+  totals: {
+    items: number;
+    installed: number;
+    missing: number;
+    unverified: number;
+    updatesAvailable: number;
+    setupNotes: number;
+    byHome: Record<string, number>;
+  };
+  items: InventoryRow[];
+};
+
+export type InventoryReadResult = {
+  ok: boolean;
+  inventory: InventoryIndex | null;
+  notice: string;
+  fresh?: boolean;
+  error?: string;
+};
+
 /** Why main asks the catalogue's list to read again (`installer:catalog-changed`). */
-export type InstallerCatalogChange = { reason: "scan" | "latest" | "update"; at: number };
+export type InstallerCatalogChange = {
+  reason: "scan" | "latest" | "update" | "environment";
+  at: number;
+};
 
 /** One item of "Use local builds": what happened to a file or folder a build on this PC holds. */
 export type InstallerAdoptItem = {
@@ -912,6 +979,8 @@ type DesktopApi = {
   pcApps?: (force?: boolean) => Promise<PcAppsReport>;
   pcPeripherals?: (force?: boolean) => Promise<PcPeripheralsReport>;
   installerCatalog?: () => Promise<InstallerCatalog>;
+  /** The root index (electron/install-inventory.cjs readIndex): every item setup and the app installed. */
+  inventoryRead?: (force?: boolean) => Promise<InventoryReadResult>;
   refreshInstallerCatalog?: () => Promise<InstallerRefreshResult>;
   adoptLocalBuilds?: () => Promise<InstallerAdoptResult>;
   updateInstallerRow?: (request: InstallerUpdateRequest) => Promise<InstallerUpdateResult>;
@@ -919,11 +988,27 @@ type DesktopApi = {
   toolsReveal?: (pkg: string) => Promise<ToolRevealResult>;
   onInstallerCatalogChanged?: (cb: (change: InstallerCatalogChange) => void) => () => void;
   governorStatus?: () => Promise<GovernorStatus>;
+  /** Unload one resident model now (chat and voice "unload X"); the renderer gates it behind the autonomy dial. */
+  governorEvict?: (id: string, runner?: string) => Promise<GovernorEvictResult>;
+  /** Free memory now: every idle, unpinned, unleased resident leaves (refused while Stop everything is on). */
+  governorRelieve?: (options?: { gpuOnly?: boolean }) => Promise<GovernorRelieveResult>;
+  /** Warm (load) a local model ahead of use, through the governor's prewarm (electron/main.cjs models:prewarm). */
+  prewarmModel?: (payload: {
+    trigger?: "chat-focus" | "model-switch";
+    ids?: string[];
+  }) => Promise<{ status: string; reason?: string }>;
   /** Owner-pinned local models ("keep loaded") and the release-after-idle minutes (electron/main.cjs). */
   keepLoadedModels?: () => Promise<{ ids: string[] }>;
   setKeepLoadedModels?: (ids: string[]) => Promise<{ ids: string[] }>;
   modelIdleMinutes?: () => Promise<{ minutes: number }>;
   setModelIdleMinutes?: (minutes: number) => Promise<{ minutes: number }>;
+  /** The owner's idle switches and the conversation model, for the governor's one idle-unload policy. */
+  setModelIdlePolicy?: (policy: {
+    unloadIdle?: boolean;
+    keepWarm?: boolean;
+    idleMs?: number;
+    activeChat?: string[];
+  }) => Promise<{ unloadIdle: boolean; keepWarm: boolean; idleMs: number; activeChat: string[] }>;
   /** Start, stop or retry one plugin or MCP server through the capability host. */
   startCapability?: (id: string) => Promise<{ ok: boolean; error?: string }>;
   stopCapability?: (id: string) => Promise<{ ok: boolean; error?: string }>;
@@ -1140,7 +1225,9 @@ type DesktopApi = {
     model: string,
     opts?: { downloadedId?: string; repos?: string[] },
   ) => Promise<{ ok: boolean; error?: string; removed?: string[] }>;
-  unloadModel?: (model: string) => Promise<{ ok: boolean; error?: string }>;
+  unloadModel?: (
+    model: string,
+  ) => Promise<{ ok: boolean; error?: string; id?: string; freedMb?: number }>;
   probeModel?: (model: string, prompt?: string) => Promise<ModelProbeRun>;
   /** Models this machine can actually route to right now, best first. */
   routableModels?: (force?: boolean) => Promise<{ at: number; models: RoutableModel[] }>;
@@ -1227,6 +1314,9 @@ type DesktopApi = {
     worker?: string;
     inference?: string;
     loadCount?: number;
+    /** The crash cause code and the CUDA block (electron/stt.cjs). */
+    exitCause?: string;
+    cudaBlocked?: string;
     /** What the speech worker holds right now; null while no worker is up or an older worker sends none. */
     cache?: SttWorkerCache | null;
   }>;
@@ -1730,6 +1820,24 @@ export type LocalModelStatus = {
     line: string;
   }>;
   models: Array<{ id: string; runner: string; state: LocalRunnerState; line: string }>;
+};
+
+/** `governor:evict`: one model unloaded, or why not (in-use, not-resident, unsupported, engine-refused). */
+export type GovernorEvictResult = {
+  ok: boolean;
+  id: string;
+  freedMb: number;
+  reason?: string | null;
+  runner?: string;
+  error?: string;
+};
+
+/** `governor:relieve`: the idle models freed, or why nothing was (halted, nothing-to-free). */
+export type GovernorRelieveResult = {
+  ok: boolean;
+  freed: Array<{ id: string; freedMb: number }>;
+  freedMb: number;
+  reason: string | null;
 };
 
 export type EngineResult = {

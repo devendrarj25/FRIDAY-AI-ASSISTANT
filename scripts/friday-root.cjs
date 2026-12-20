@@ -476,6 +476,44 @@ function workspaceRootOrDev(options = {}) {
   }
 }
 
+/**
+ * The drive or network share a folder lives on: D:\ for D:\FRIDAY, \\server\share\ for a UNC path, / elsewhere.
+ * Windows paths are parsed with path.win32 whatever this machine is, so the rule is testable everywhere.
+ */
+function driveRootOf(value, platform = process.platform) {
+  const p = platform === "win32" ? path.win32 : path.posix;
+  const text = String(value || "");
+  return p.parse(p.isAbsolute(text) ? text : p.resolve(text)).root || text;
+}
+
+/**
+ * True when the drive (or share) of a folder is there and readable now. A missing drive letter, a removed disk,
+ * a locked BitLocker volume, an empty card reader or a disconnected mapped or UNC drive all throw, and count as
+ * not ready: only then is a missing saved folder treated as an unplugged drive.
+ */
+function driveReady(value, deps = {}) {
+  const stat = deps.statSync || fs.statSync;
+  try {
+    return stat(driveRootOf(value, deps.platform)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * True only when the folder itself is reported absent (ENOENT, or a path through a file: ENOTDIR). A folder that is there
+ * but cannot be read now (access denied, busy, a share that refuses this user) is not gone, so its pointer is never
+ * rewritten.
+ */
+function folderGone(value, deps = {}) {
+  const stat = deps.statSync || fs.statSync;
+  try {
+    return !stat(value).isDirectory();
+  } catch (error) {
+    return error?.code === "ENOENT" || error?.code === "ENOTDIR";
+  }
+}
+
 /** Folders already repaired in this process: the pointer is rewritten once per run, never again. */
 const repairedPointers = new Set();
 
@@ -550,17 +588,42 @@ function pickWorkspaceRoot({
       }
     }
   } else if (cmdHome && !found) {
-    // A saved pointer to a folder that is not there (an unplugged drive): the CMD folder is used for this run only.
-    // The pointer is never overwritten, so plugging the drive back in restores it.
+    // A saved pointer to a folder that is not there. When its drive (or network share) is present the folder was
+    // deleted or moved: the pointer is stale, and it is re-pointed to the CMD folder once, so the line never repeats.
+    // Only when the drive itself is missing (an unplugged disk, a locked or disconnected volume) is the CMD folder
+    // used for this run only and the pointer kept, so plugging the drive back in restores it.
     const gone = lastRegistryPointer || fromSettingsPointer(false);
     if (gone && !sameFolder(gone, project, platform)) {
       if (record) clearDevFolderNotice(project);
+      // Re-pointed only when the drive is there and the folder is really absent from it (never merely unreadable).
+      const driveUp = (deps.driveReady || ((value) => driveReady(value, { platform })))(gone);
+      const absent = driveUp && (deps.folderGone || folderGone)(gone);
+      const optOut = process.env.FRIDAY_USE_CMD_FOLDER === "0";
+      const drive = printable(driveRootOf(gone, platform));
+      if (absent && !optOut) {
+        const repaired = repairSavedPointer(project, gone, platform, deps.recordRoot);
+        return {
+          root: project,
+          development: false,
+          fromCheckout: true,
+          source: "cmd-override",
+          note:
+            `the saved folder ${printable(gone)} no longer exists (drive ${drive} is present), ` +
+            `${repaired ? "so the saved pointer now names" : "so this run uses"} the CMD folder ${printable(project)}; ` +
+            "nothing was deleted or moved",
+        };
+      }
+      const why = !driveUp
+        ? `is missing (unplugged drive?): its drive ${drive} is not connected`
+        : absent
+          ? `no longer exists (drive ${drive} is present), and FRIDAY_USE_CMD_FOLDER=0 keeps the saved pointer`
+          : "cannot be read now (access is refused or the folder is busy), so it is not treated as deleted";
       return {
         root: project,
         development: false,
         fromCheckout: true,
         source: "cmd-override",
-        note: `the saved folder ${printable(gone)} is missing (unplugged drive?); using ${printable(project)} for this run; the saved pointer is kept so the drive works again when it is plugged back in; to choose a folder permanently set FRIDAY_WORKSPACE_ROOT`,
+        note: `the saved folder ${printable(gone)} ${why}; using ${printable(project)} for this run; the saved pointer is kept${driveUp ? "" : " so the drive works again when it is plugged back in"}; to choose a folder permanently set FRIDAY_WORKSPACE_ROOT`,
       };
     }
   }
@@ -696,4 +759,7 @@ module.exports = {
   isGarbledPath,
   printable,
   sameFolder,
+  driveRootOf,
+  driveReady,
+  folderGone,
 };

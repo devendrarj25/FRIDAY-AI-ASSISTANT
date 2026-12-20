@@ -1395,7 +1395,9 @@ function Assert-InstallerSignature([string]$File, [string[]]$Publishers = @(), [
         $signature = Get-AuthenticodeSignature -LiteralPath $File
         $status = "$($signature.Status)"
       }
-      if ($status -ne 'Valid' -and $signature.StatusMessage) { Write-Step "signature status $status`: $($signature.StatusMessage)" }
+      # Windows' own StatusMessage is not printed for the other statuses: for NotSigned it is the generic script-signing text
+      # ("You cannot run this script ... about_Execution_Policies") whatever the file type, which misreads an unsigned .exe. The
+      # decision below names the status once: on the accepted row, or in the reason the file was refused.
       if ($signature.SignerCertificate) {
         $subject = $signature.SignerCertificate.GetNameInfo('SimpleName', $false)
         $signerNames = Get-SignerNames $signature.SignerCertificate
@@ -1416,7 +1418,9 @@ function Assert-InstallerSignature([string]$File, [string[]]$Publishers = @(), [
     }
   }
   if ($ChecksumVerified) {
-    Write-DownloadRow 'sha256' "signature $status, signer '$subject'"
+    # Accepted by its published SHA-256: an unsigned installer (the tesseract-ocr GitHub build) is said as such, in plain words.
+    $how = if ($status -eq 'NotSigned') { 'not Authenticode-signed; its published SHA-256 matched' } elseif ($subject) { "signature $status, signer '$subject'; its published SHA-256 matched" } else { "signature $status; its published SHA-256 matched" }
+    Write-DownloadRow 'sha256' $how
     return
   }
   if ($status -eq 'UnknownError') {
@@ -1874,6 +1878,8 @@ function Repair-Winget {
 }
 
 function Install-WingetPackage([string]$PackageId, [string]$Version = '', [string]$Architecture = '') {
+  # The extra installer switches FRIDAY wants for this id ($script:WingetCustomArgs; Tesseract: its Hindi data).
+  $custom = if ($script:WingetCustomArgs -is [hashtable] -and $script:WingetCustomArgs.ContainsKey($PackageId)) { "$($script:WingetCustomArgs[$PackageId])" } else { '' }
   if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) {
     if (-not (Repair-Winget)) { throw 'winget (App Installer) is not available on this PC' }
   }
@@ -1887,6 +1893,7 @@ function Install-WingetPackage([string]$PackageId, [string]$Version = '', [strin
   # A build the caller needs (Python: x64, the build python-fit judges) is asked for by name: without it winget picks the
   # native ARM64 installer on Windows on ARM.
   if ($Architecture -match '^(x64|x86|arm64)$') { $installArgs += @('--architecture', $Architecture) }
+  if ($custom) { $installArgs += @('--custom', $custom) }
   Invoke-WingetQuiet $installArgs "winget install $PackageId"
   $code = $LASTEXITCODE
   # Beside an installed ARM64 or 32-bit Python, winget may count the series as installed and add no x64 build: that answer
@@ -1902,6 +1909,8 @@ function Install-WingetPackage([string]$PackageId, [string]$Version = '', [strin
   # An update (Ensure-Tool asked for a newer version than the installed one): 0x8A15002B (no applicable update) and 0x8A150061
   # (already installed) both say winget has nothing newer. That is no install result: the next official method runs at once.
   if ($script:ToolMustImprove -and ($code -eq -1978335189 -or $code -eq -1978335135)) {
+    # Remembered for this run: no later method or step asks winget about this id again.
+    if ($script:WingetNothingNewer -is [hashtable]) { $script:WingetNothingNewer[$PackageId] = "exit code $code" }
     throw "winget has nothing newer for $PackageId (exit code $code)"
   }
   $wingetRow = "winget finished for $PackageId with exit code $code after $(Format-Elapsed (((Get-Date) - $wingetStarted).TotalSeconds))"
@@ -2540,7 +2549,7 @@ function Install-ResolvedTesseract {
   $name = Split-Path -Leaf ([uri]"$($found.url)").AbsolutePath
   if (-not $name -or $name -match '[\\/:]' -or $name -match '\.\.') { throw "refusing to download to the file name '$($name -replace '[^\x20-\x7e]', '?')'" }
   $file = Receive-DataRow 'Tesseract OCR' $name $found
-  Install-Package $file @('/S') @($script:PublisherMannheim)
+  Install-Package $file @('/S', $script:TesseractLanguagesArg) @($script:PublisherMannheim)
   # The record checks that the SHA-256 is the hash of the file at --path: the installer file and its own hash go together
   # (the installed tesseract.exe is another file with another hash).
   Save-DataRow 'Tesseract OCR' $found $file
@@ -2628,6 +2637,104 @@ function Install-PwshArchive {
 # hin.traineddata (the pin resolver's row "Tesseract data fast hin", or "Tesseract data best hin" on a 16 GB PC; both are
 # tesseract-ocr/tessdata_* files at the commit the resolver found) is added when `tesseract --list-langs` does not list it.
 # Detect first; skipped offline; never fails the setup.
+#
+# Where Hindi lives, so every program finds it with no TESSDATA_PREFIX: Tesseract's OWN tessdata folder, which every consumer
+# reads (the console, pytesseract, PyMuPDF, FRIDAY's kernel and diagram OCR). The official installer downloads extra
+# tessdata_fast languages into that folder itself with /LANGUAGES=<list>, with and without /S (tesseract-ocr/tesseract,
+# nsis/tesseract.nsi), so every road that runs the installer anyway (winget --custom, the GitHub release, the resolver) passes
+# it. A Tesseract that is already installed without Hindi gets the checked file copied into its folder (one permission prompt
+# when Program Files is not writable). FRIDAY's own folder (%LOCALAPPDATA%\FRIDAY\tools\tessdata) stays the complete fallback
+# (hin, eng, osd and the configs) that FRIDAY's own processes point at per process while the engine folder lacks Hindi.
+$script:TesseractLanguagesArg = '/LANGUAGES=hin'
+$script:WingetCustomArgs = @{ 'tesseract-ocr.tesseract' = $script:TesseractLanguagesArg; 'UB-Mannheim.TesseractOCR' = $script:TesseractLanguagesArg }
+function Get-FridayTessdataFolder {
+  $base = $env:LOCALAPPDATA
+  if (-not $base) { $base = Join-Path $env:USERPROFILE 'AppData\Local' }
+  return (Join-Path $base 'FRIDAY\tools\tessdata')
+}
+function Test-SameFolder([string]$A, [string]$B) {
+  if (-not "$A".Trim() -or -not "$B".Trim()) { return $false }
+  try { return ([IO.Path]::GetFullPath("$A").TrimEnd('\') -ieq [IO.Path]::GetFullPath("$B").TrimEnd('\')) } catch { return $false }
+}
+# The language codes `tesseract --list-langs` lists, with TESSDATA_PREFIX set to $Prefix for that one call ('' = as it is).
+function Get-TesseractLangs([string]$Exe, [string]$Prefix = '') {
+  $prior = $env:TESSDATA_PREFIX
+  $before = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    if ($Prefix) { $env:TESSDATA_PREFIX = $Prefix }
+    $text = (& $Exe --list-langs 2>&1 | Out-String)
+    return @([regex]::Matches($text, '(?m)^\s*([A-Za-z0-9_]+)\s*$') | ForEach-Object { $_.Groups[1].Value })
+  } catch { return @() } finally {
+    $env:TESSDATA_PREFIX = $prior
+    $ErrorActionPreference = $before
+  }
+}
+# True when the folder alone gives Tesseract Hindi AND English (a folder with hin but no eng would lose English).
+function Test-TessdataComplete([string]$Exe, [string]$Folder) {
+  if (-not $Folder -or -not (Test-Path -LiteralPath (Join-Path $Folder 'eng.traineddata'))) { return $false }
+  $langs = @(Get-TesseractLangs $Exe $Folder)
+  return (($langs -contains 'hin') -and ($langs -contains 'eng'))
+}
+# Puts the checked hin.traineddata of $Folder into Tesseract's own tessdata folder, so every program reads Hindi with no
+# TESSDATA_PREFIX: a plain copy when the folder can be written, else one elevated copy (a permission prompt). The copy is
+# verified by SHA-256. A declined prompt is remembered (.cache), so the next run does not ask again (FRIDAY_SETUP_UPDATE=1
+# asks again); FRIDAY's own OCR keeps using $Folder meanwhile. Never a notice and never fatal. $true when the engine lists hin.
+function Add-TesseractEngineHindi([string]$Exe, [string]$Folder) {
+  $engine = Join-Path (Split-Path -Parent $Exe) 'tessdata'
+  $source = Join-Path $Folder 'hin.traineddata'
+  if (-not (Test-Path -LiteralPath $engine -PathType Container) -or -not (Test-Path -LiteralPath $source)) { return $false }
+  if (Test-SameFolder $engine $Folder) { return $true }
+  $target = Join-Path $engine 'hin.traineddata'
+  $declined = Join-Path $Root '.cache\tesseract-engine-hindi-declined.stamp'
+  $askAgain = "$env:FRIDAY_SETUP_UPDATE".Trim().ToLowerInvariant() -in @('1', 'force', 'true')
+  $fallback = "FRIDAY's OCR uses $Folder (hin, eng, osd); Tesseract's own folder $engine keeps its own languages"
+  if ($env:CI -or $env:GITHUB_ACTIONS) { Write-Step $fallback; return $false }
+  if ((Test-Path -LiteralPath $declined) -and -not $askAgain) {
+    Write-Step "$fallback (the copy was declined before; FRIDAY_SETUP_UPDATE=1 asks again)"
+    return $false
+  }
+  $tool = 'Tesseract Hindi data'
+  try {
+    if (Test-FolderWritable $engine) {
+      Copy-Item -LiteralPath $source -Destination $target -Force
+    } else {
+      # Paths go in as PowerShell literals of a small script file under .cache: no quoting of the folder can break the
+      # copy (a Windows path never holds a double quote, so the file's own path is safe inside one).
+      $literal = { param($Text) "'" + ("$Text" -replace "'", "''") + "'" }
+      $copyScript = Join-Path $Root '.cache\tesseract-engine-hindi-copy.ps1'
+      New-Item -ItemType Directory -Force -Path (Split-Path -Parent $copyScript) | Out-Null
+      Set-Content -LiteralPath $copyScript -Encoding ASCII -Value "Copy-Item -LiteralPath $(& $literal $source) -Destination $(& $literal $target) -Force"
+      $script:CurrentTool = $tool
+      Write-Step "Tesseract Hindi data: copying hin.traineddata into the engine folder"
+      try {
+        $process = Start-InstallerProcess 'powershell.exe' @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $copyScript + '"')) $true
+        Wait-InstallerProcess $process 'copying hin.traineddata'
+      } finally {
+        Remove-Item -LiteralPath $copyScript -Force -ErrorAction SilentlyContinue
+      }
+    }
+  } catch {
+    Write-Step "Tesseract Hindi data was not copied into $engine ($($_.Exception.Message))"
+  }
+  $same = $false
+  try { $same = ((Test-Path -LiteralPath $target) -and ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash)) } catch { $same = $false }
+  # Read from the engine folder itself (a TESSDATA_PREFIX of this run must not answer for it).
+  if ($same -and (@(Get-TesseractLangs $Exe $engine) -contains 'hin')) {
+    Remove-Item -LiteralPath $declined -Force -ErrorAction SilentlyContinue
+    Write-Step "Tesseract hin added to ${engine}: every program reads Hindi and English"
+    return $true
+  }
+  if ($script:UacDeclinedTools.ContainsKey($tool)) {
+    try {
+      New-Item -ItemType Directory -Force -Path (Split-Path -Parent $declined) | Out-Null
+      Set-Content -LiteralPath $declined -Value (Get-Date).ToString('o')
+    } catch { }
+  }
+  Write-Step $fallback
+  return $false
+}
+
 function Get-TesseractExe {
   $command = Get-Command 'tesseract.exe' -ErrorAction SilentlyContinue
   if ($command) { return $command.Source }
@@ -2713,26 +2820,32 @@ function Install-TesseractHindi {
     Install-TesseractBestData $exe
     return
   }
-  # The engine does not list Hindi: say what it listed and which data folder it used, and look for hin.traineddata where it may be
-  # (the engine's own folder, TESSDATA_PREFIX, the per-user folder) before the file is called missing.
-  $listing = ''
-  try { $listing = ((& $exe --list-langs 2>&1 | Out-String) -split "`r?`n" | Where-Object { "$_".Trim() } | Select-Object -First 4) -join ' | ' } catch { }
+  # The engine does not list Hindi. hin.traineddata may already be in a known folder (TESSDATA_PREFIX, the per-user folder of
+  # FRIDAY): FRIDAY's own folder is made complete again (eng, osd and the configs of the engine, added when missing; a newer
+  # tessdata_best copy there is kept), and a folder that gives Hindi AND English is used. The checked file then goes into the
+  # engine's own folder too, so no program needs TESSDATA_PREFIX.
   $dataFolder = Find-TessdataFolder $exe
-  $dataWhere = if ($dataFolder) { "hin.traineddata is in $dataFolder" } else { 'no hin.traineddata in any known folder' }
-  Write-Step "Tesseract does not list Hindi (hin): --list-langs says '$listing'"
-  Write-Step "TESSDATA_PREFIX is '$env:TESSDATA_PREFIX'; $dataWhere"
   if ($dataFolder) {
-    $priorPrefix = $env:TESSDATA_PREFIX
-    $env:TESSDATA_PREFIX = $dataFolder
-    if (Test-TesseractHindi $exe) {
+    $own = Get-FridayTessdataFolder
+    if (Test-SameFolder $dataFolder $own) { Merge-TessdataFolder @((Join-Path (Split-Path -Parent $exe) 'tessdata')) $own }
+    if (Test-TessdataComplete $exe $dataFolder) {
       Write-Step "Tesseract Hindi data (hin) found in $dataFolder - detected, kept"
-      Write-Step 'TESSDATA_PREFIX points there for this run'
       $script:ToolsKept++
       Clear-Notice (Get-NoticeId 'Tesseract Hindi data')
+      # Only FRIDAY's own folder holds a file the resolver checked: that one is refreshed and copied into the engine folder.
+      if (Test-SameFolder $dataFolder $own) {
+        Install-TesseractBestData $exe
+        [void](Add-TesseractEngineHindi $exe $dataFolder)
+      }
       return
     }
-    $env:TESSDATA_PREFIX = $priorPrefix
   }
+  # Nothing usable: say what the engine listed and which data folder it used before the file is called missing.
+  $listing = ''
+  try { $listing = ((& $exe --list-langs 2>&1 | Out-String) -split "`r?`n" | Where-Object { "$_".Trim() } | Select-Object -First 4) -join ' | ' } catch { }
+  $dataWhere = if ($dataFolder) { "hin.traineddata is in $dataFolder, but that folder does not give Tesseract both hin and eng" } else { 'no hin.traineddata in any known folder' }
+  Write-Step "Tesseract does not list Hindi (hin): --list-langs says '$listing'"
+  Write-Step "TESSDATA_PREFIX is '$env:TESSDATA_PREFIX'; $dataWhere"
   if ("$env:FRIDAY_OFFLINE".Trim() -eq '1') {
     Write-Step 'Tesseract Hindi data (hin) not fetched while offline'
     Add-FollowUp 'Tesseract Hindi data (hin.traineddata) was not fetched offline: screens are read in English until setup is run again online'
@@ -2769,9 +2882,11 @@ function Install-TesseractHindi {
       $placed = Join-Path $folder 'hin.traineddata'
       $write = Get-TessdataPrefixToWrite $env:TESSDATA_PREFIX $folder
       if ($write) {
-        # This run only: FRIDAY's own processes get the variable per process (kernel and diagram-ocr); the user variable stays unset.
+        # The rest of this setup reads that folder (the check below); FRIDAY's own processes point at it per process (kernel and
+        # diagram-ocr) while the engine folder lacks Hindi. The user variable stays unset.
         $env:TESSDATA_PREFIX = $write
-        Write-Step "Tesseract Hindi data added to $folder (your TESSDATA_PREFIX stays unset)"
+        Write-Step "Tesseract Hindi data added to $folder (FRIDAY's OCR folder)"
+        Write-Step 'Tesseract Hindi data: your TESSDATA_PREFIX stays unset'
       } else {
         Write-Step "Tesseract Hindi data added to $folder; TESSDATA_PREFIX kept as it is"
         Add-FollowUp "Your TESSDATA_PREFIX ($env:TESSDATA_PREFIX) cannot be written, so Hindi OCR needs hin.traineddata there: copy it from $folder, or point TESSDATA_PREFIX at $folder"
@@ -2783,6 +2898,9 @@ function Install-TesseractHindi {
       $script:ToolsInstalled++
       Clear-Notice (Get-NoticeId 'Tesseract Hindi data')
       Install-TesseractBestData $exe
+      # Placed in FRIDAY's folder only (the engine folder was not writable): the checked file goes into the engine folder too.
+      $placedIn = Split-Path -Parent $placed
+      if (-not (Test-SameFolder $placedIn (Join-Path (Split-Path -Parent $exe) 'tessdata'))) { [void](Add-TesseractEngineHindi $exe $placedIn) }
     } else {
       Add-FollowUp 'Tesseract still does not list the Hindi data (hin): open a new terminal and run npm run setup again'
       Record-Notice (Get-NoticeId 'Tesseract Hindi data') 'Tesseract Hindi data' 'Tesseract still does not list the Hindi data (hin): open a new terminal and run npm run setup again'
@@ -3065,6 +3183,59 @@ function Restore-VanishedTool([string]$Label, [string]$Id, [string]$Command, [st
   return $false
 }
 
+# What winget's own source offers is read BEFORE it is asked to install or upgrade anything: `winget show` prints the version its
+# catalogue holds (only reads, nothing is installed). An id whose offer is not newer than the installed copy is skipped with one
+# line, and the official download is next, so a lagging catalogue never costs three failing winget runs (0x8A15002B,
+# UPDATE_NOT_APPLICABLE) on every setup. An id winget itself answered "nothing newer" for is remembered too
+# ($script:WingetNothingNewer, this run only). An offer that cannot be read (no winget, a localized label, no answer within
+# 60 s) is '' and changes nothing: winget is then asked as before.
+$script:WingetNothingNewer = @{}
+$script:WingetOffered = @{}
+function Get-WingetShowVersion([string]$Text) {
+  $match = [regex]::Match("$Text", '(?m)^\s*Version:\s*v?(\d+(?:\.\d+)+)\s*$')
+  if ($match.Success) { return $match.Groups[1].Value }
+  return ''
+}
+function Get-WingetOfferedVersion([string]$Id) {
+  if ($script:WingetOffered.ContainsKey($Id)) { return $script:WingetOffered[$Id] }
+  $offered = ''
+  if ($Id -match '^[A-Za-z0-9][A-Za-z0-9.+_-]*$' -and (Get-Command winget.exe -ErrorAction SilentlyContinue)) {
+    $process = $null
+    try {
+      $info = New-Object System.Diagnostics.ProcessStartInfo 'winget.exe'
+      $info.Arguments = "show --id $Id --exact --source winget --disable-interactivity --accept-source-agreements"
+      $info.UseShellExecute = $false
+      $info.RedirectStandardOutput = $true
+      $info.RedirectStandardError = $true
+      $info.CreateNoWindow = $true
+      $process = [System.Diagnostics.Process]::Start($info)
+      $out = $process.StandardOutput.ReadToEndAsync()
+      $null = $process.StandardError.ReadToEndAsync()
+      if ($process.WaitForExit(60000)) { $offered = Get-WingetShowVersion $out.Result }
+      else { try { $process.Kill() } catch { } }
+    } catch { $offered = '' } finally { if ($process) { $process.Dispose() } }
+  }
+  $script:WingetOffered[$Id] = $offered
+  return $offered
+}
+# True (and one line) when winget has nothing newer than $Installed for $Id: remembered from an earlier answer of this run, or read
+# from `winget show` now. False when winget may have something newer or its offer cannot be read.
+function Test-WingetNothingNewer([string]$Label, [string]$Id, [string]$Installed) {
+  if (-not $Id) { return $false }
+  if ($script:WingetNothingNewer.ContainsKey($Id)) { return $true }
+  if (-not $Installed) { return $false }
+  $offered = Get-WingetOfferedVersion $Id
+  if (-not $offered) { return $false }
+  # Git for Windows prints 2.56.1.windows.2; its winget version is 2.56.1.2.
+  $have = "$Installed" -replace '\.windows\.', '.'
+  $order = Compare-ToolVersion $offered $have
+  if ($null -eq $order -or $order -gt 0) { return $false }
+  $script:WingetNothingNewer[$Id] = "offers $offered"
+  Write-Step "$Label - winget offers $offered ($Id), not newer than $Installed"
+  Write-Step "$Label - winget skipped; the official download is next"
+  return $true
+}
+
 function Update-IfNewer([string]$Label, [string[]]$Ids, [string]$Command = '', [string[]]$VersionArguments = @()) {
   if (-not $script:UpdateWanted) { return }
   if (-not $Ids -or $Ids.Count -eq 0) { return }
@@ -3084,12 +3255,17 @@ function Update-IfNewer([string]$Label, [string[]]$Ids, [string]$Command = '', [
     Write-VendorLatest $Label $Command $VersionArguments
     return
   }
+  $skippedIds = 0
   foreach ($id in $Ids) {
+    $before = if ($Command) { Get-Version $Command $VersionArguments } else { $null }
+    # winget's catalogue holds nothing newer than the installed copy: it is not asked to upgrade (one line says so).
+    if ($before -and (Test-WingetNothingNewer $Label $id "$before")) { $skippedIds++; continue }
     Write-Step "$Label - asking the official winget source for a newer release ($id)"
     $code = -1
-    $before = if ($Command) { Get-Version $Command $VersionArguments } else { $null }
     try {
-      Invoke-WingetQuiet @('upgrade', '--id', $id, '--exact', '--source', 'winget', '--include-unknown', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity') "winget $Label"
+      $customArgs = @()
+      if ($script:WingetCustomArgs -is [hashtable] -and $script:WingetCustomArgs.ContainsKey($id)) { $customArgs = @('--custom', "$($script:WingetCustomArgs[$id])") }
+      Invoke-WingetQuiet @('upgrade', '--id', $id, '--exact', '--source', 'winget', '--include-unknown', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity'; $customArgs) "winget $Label"
       $code = $LASTEXITCODE
     } catch { $code = -1 }
     # The tool is read again (the file, not winget's word): a run that did something and left it unanswering removed it.
@@ -3129,6 +3305,7 @@ function Update-IfNewer([string]$Label, [string[]]$Ids, [string]$Command = '', [
     # -1978335189 (0x8A15002B): no applicable update, so this is already the newest release.
     if ($code -eq -1978335189) {
       Write-Step "$Label - winget has nothing newer ($id)"
+      $script:WingetNothingNewer[$id] = "exit code $code"
       Set-ToolChecked $Label $false
       return
     }
@@ -3138,6 +3315,11 @@ function Update-IfNewer([string]$Label, [string[]]$Ids, [string]$Command = '', [
     # Said only after the tool was read again above: it answers, so the installed version stays.
     $stays = if ($Command) { Get-Version $Command $VersionArguments } else { $null }
     if ($stays) { Write-Step "$Label - the installed version stays ($stays answers)" } else { Write-Step "$Label - the installed version stays" }
+    return
+  }
+  # Every id was skipped because winget offers nothing newer (said once per id above): that is the answer, not "unmanaged".
+  if ($skippedIds -gt 0) {
+    Set-ToolChecked $Label $false
     return
   }
   Write-Step "$Label - winget does not manage this copy, so it is kept as it is"
@@ -4041,6 +4223,8 @@ function Ensure-Tool(
   $otherFailures = 0
   foreach ($method in $Methods) {
     if ($updateSeries -and $method.Series -and "$($method.Series)" -ne $updateSeries) { continue }
+    # A winget method whose catalogue holds nothing newer than the installed copy is not run (one line, no failure row).
+    if ($mustImprove -and $method.WingetId -and (Test-WingetNothingNewer $Label "$($method.WingetId)" "$found")) { $notNewerFailures++; continue }
     $script:CurrentTool = $Label
     Write-Step "$Label - trying $($method.Label)"
     try {
@@ -4064,7 +4248,7 @@ function Ensure-Tool(
     } catch {
       $reason = $_.Exception.Message
       if ($mustImprove -and (Test-NetworkReason $reason)) { $networkFailures++ }
-      elseif ($mustImprove -and $reason -match 'is not newer than the installed') { $notNewerFailures++ }
+      elseif ($mustImprove -and $reason -match 'is not newer than the installed|winget has nothing newer') { $notNewerFailures++ }
       else { $otherFailures++; Write-MethodFailure $method.Label $reason }
     }
   }
@@ -4482,7 +4666,12 @@ try {
   Write-Stage 2 'Toolchain'
   Write-Step 'Preparing the toolchain: each tool is detected, kept, or updated'
   if ($script:UpdateWanted) {
-    Write-Step 'latest-release check: on, once a day (FRIDAY_SETUP_UPDATE=0 turns it off)'
+    # Per item, as it really runs: each tool's newest stable is read from its own official source and recorded in the setup
+    # ledger (scripts\toolchain-newest.cjs), and a later step or a run soon after reuses that one answer for the same installed
+    # version; winget is asked about a tool only when its catalogue offers something newer. Nothing here is once a day for all.
+    Write-Step 'latest-release check: on, per tool (its official source)'
+    Write-Step 'a recent answer of the same source is reused'
+    Write-Step 'FRIDAY_SETUP_UPDATE=1 asks every source now, =0 turns it off'
   } elseif ((Get-UpdateOffReason) -eq 'asked less than a day ago') {
     Write-Step 'latest-release check: the vendor answer of the last run is reused'
     Write-Step '(asked less than a day ago)'
@@ -4526,7 +4715,7 @@ try {
   $pythonMethods = New-Object System.Collections.Generic.List[object]
   foreach ($series in $pythonSeries) {
     $wingetId = "Python.Python.$series"
-    $pythonMethods.Add(@{ Label = "official winget package ($wingetId)"; Series = "$series"; Action = [scriptblock]::Create("Install-WingetPackage '$wingetId' '' 'x64'") })
+    $pythonMethods.Add(@{ Label = "official winget package ($wingetId)"; Series = "$series"; WingetId = "$wingetId"; Action = [scriptblock]::Create("Install-WingetPackage '$wingetId' '' 'x64'") })
   }
   $pythonDirect = @{ Label = 'official python.org installer download'; Action = { Install-PythonDirect } }
   # Beside another build the python.org x64 installer goes first: it installs side by side, where winget may answer
@@ -4540,12 +4729,12 @@ try {
   # The build does not run Git (only the optional runtime source builds clone with it), so a Git that cannot be
   # installed is a notice, like PowerShell 7 below.
   Ensure-Tool 'Git' 'git.exe' @('--version') $Versions.gitMinimum @(
-    @{ Label = 'official winget package (Git.Git)'; Action = { Install-WingetPackage 'Git.Git' } },
+    @{ Label = 'official winget package (Git.Git)'; WingetId = 'Git.Git'; Action = { Install-WingetPackage 'Git.Git' } },
     @{ Label = 'official Git for Windows release download'; Action = { Install-FromGitHubRelease 'git-for-windows/git' 'Git-*-64-bit.exe' @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOCANCEL', '/SP-', '/CLOSEAPPLICATIONS', '/RESTARTAPPLICATIONS', '/SKIPIFINUSE=1', '/SKIPDOWNGRADE=1', "/LOG=`"$(Join-Path (Get-DownloadFolder) ('git-install-{0}.log' -f [guid]::NewGuid().ToString('N')))`"") @('Johannes Schindelin') 'https://registry.npmmirror.com/-/binary/git-for-windows/{tag}/{asset}' } }
   ) @('Git.Git') $false 'git'
 
   Ensure-Tool 'PowerShell' 'pwsh.exe' @('-NoProfile', '-Command', '$PSVersionTable.PSVersion.ToString()') $Versions.powershellMinimum @(
-    @{ Label = 'official winget package (Microsoft.PowerShell)'; Action = { Install-WingetPackage 'Microsoft.PowerShell' } },
+    @{ Label = 'official winget package (Microsoft.PowerShell)'; WingetId = 'Microsoft.PowerShell'; Action = { Install-WingetPackage 'Microsoft.PowerShell' } },
     @{ Label = 'official PowerShell release MSI download'; Action = { Install-FromGitHubRelease 'PowerShell/PowerShell' '*win-x64.msi' @('/qn', '/norestart') @('Microsoft Corporation') } },
     @{ Label = 'official PowerShell release ZIP download (per-user)'; Action = { Install-PwshArchive } }
   ) @('Microsoft.PowerShell') $false 'powershell'
@@ -4616,6 +4805,8 @@ try {
     $notNewerFailures = 0
     $otherFailures = 0
     foreach ($method in $Methods) {
+      # A winget method whose catalogue holds nothing newer than the installed copy is not run (one line, no failure row).
+      if ($mustImprove -and $method.WingetId -and (Test-WingetNothingNewer $Label "$($method.WingetId)" "$found")) { $notNewerFailures++; continue }
       $script:CurrentTool = $Label
       Write-Step "$Label - trying $($method.Label)"
       try {
@@ -4644,7 +4835,7 @@ try {
       } catch {
         $reason = $_.Exception.Message
         if ($mustImprove -and (Test-NetworkReason $reason)) { $networkFailures++ }
-        elseif ($mustImprove -and $reason -match 'is not newer than the installed') { $notNewerFailures++ }
+        elseif ($mustImprove -and $reason -match 'is not newer than the installed|winget has nothing newer') { $notNewerFailures++ }
         else { $otherFailures++; Write-MethodFailure $method.Label $reason }
       }
     }
@@ -4668,15 +4859,15 @@ try {
   }
 
   Ensure-RequiredCommand 'FFmpeg' 'ffmpeg.exe' @(
-    @{ Label = 'official winget package (Gyan.FFmpeg)'; Action = { Install-WingetPackage 'Gyan.FFmpeg' } },
-    @{ Label = 'official winget package (Gyan.FFmpeg.Essentials)'; Action = { Install-WingetPackage 'Gyan.FFmpeg.Essentials' } },
+    @{ Label = 'official winget package (Gyan.FFmpeg)'; WingetId = 'Gyan.FFmpeg'; Action = { Install-WingetPackage 'Gyan.FFmpeg' } },
+    @{ Label = 'official winget package (Gyan.FFmpeg.Essentials)'; WingetId = 'Gyan.FFmpeg.Essentials'; Action = { Install-WingetPackage 'Gyan.FFmpeg.Essentials' } },
     @{ Label = 'official Gyan.dev FFmpeg release archive (GitHub, per-user)'; Action = { Install-FfmpegArchive } }
   ) @('Gyan.FFmpeg', 'Gyan.FFmpeg.Essentials') 'ffmpeg' @('-version')
 
   Ensure-RequiredCommand 'Tesseract OCR' 'tesseract.exe' @(
-    @{ Label = 'official winget package (tesseract-ocr.tesseract)'; Action = { Install-WingetPackage 'tesseract-ocr.tesseract' } },
-    @{ Label = 'official winget package (UB-Mannheim.TesseractOCR)'; Action = { Install-WingetPackage 'UB-Mannheim.TesseractOCR' } },
-    @{ Label = 'official tesseract-ocr GitHub installer (published SHA-256)'; Action = { Install-FromGitHubRelease 'tesseract-ocr/tesseract' '*w64-setup*.exe' @('/S') @($script:PublisherMannheim) 'https://digi.bib.uni-mannheim.de/tesseract/{asset}' } },
+    @{ Label = 'official winget package (tesseract-ocr.tesseract)'; WingetId = 'tesseract-ocr.tesseract'; Action = { Install-WingetPackage 'tesseract-ocr.tesseract' } },
+    @{ Label = 'official winget package (UB-Mannheim.TesseractOCR)'; WingetId = 'UB-Mannheim.TesseractOCR'; Action = { Install-WingetPackage 'UB-Mannheim.TesseractOCR' } },
+    @{ Label = 'official tesseract-ocr GitHub installer (published SHA-256)'; Action = { Install-FromGitHubRelease 'tesseract-ocr/tesseract' '*w64-setup*.exe' @('/S', $script:TesseractLanguagesArg) @($script:PublisherMannheim) 'https://digi.bib.uni-mannheim.de/tesseract/{asset}' } },
     @{ Label = 'official Tesseract installer found by the pin resolver'; Action = { Install-ResolvedTesseract } }
   ) @('tesseract-ocr.tesseract', 'UB-Mannheim.TesseractOCR') 'tesseract' @('--version')
   Install-TesseractHindi

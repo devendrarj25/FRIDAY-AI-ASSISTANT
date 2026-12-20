@@ -10,11 +10,15 @@ import { CheckFailedRow } from "@/components/friday/settings/CheckFailedRow";
 import { githubCancelDownload } from "@/lib/friday/github-updates";
 import { updateStore } from "@/lib/friday/update-store";
 import { UpdateProgress } from "./UpdateProgress";
+import { when } from "./shared";
 import { useUpdates } from "./UpdatesContext";
 
 export function UpdateAlerts() {
   const c = useUpdates();
-  const { desktop, blocked, stored, checkError, installError, offline } = c;
+  const { desktop, blocked, locked, stored, checkError, installError, offline } = c;
+  // A used-up API limit is not "offline": it has a reset time, and the github.com pages answer meanwhile.
+  const limited = c.rateLimited === true;
+  const limitedText = `GitHub's API limit is used up${c.rateLimitedUntil ? ` until ${when(c.rateLimitedUntil)}` : " for now"}, and the github.com pages did not answer either. `;
   return (
     <div className="space-y-3">
       {c.lockHolder ? (
@@ -34,10 +38,12 @@ export function UpdateAlerts() {
           <span className="text-warning">
             {offline
               ? "FRIDAY cannot reach GitHub right now (this PC looks offline). "
-              : "The last check did not finish: "}
+              : limited
+                ? limitedText
+                : "The last check did not finish: "}
             {checkError}
           </span>
-          <Button size="sm" variant="outline" disabled={!desktop || blocked} onClick={() => c.checkNow()}>
+          <Button size="sm" variant="outline" disabled={!desktop || locked} onClick={() => c.checkNow()}>
             <RefreshCw className="size-4" /> Retry
           </Button>
         </div>
@@ -45,12 +51,16 @@ export function UpdateAlerts() {
         <p role="status" className="text-xs text-muted-foreground">
           Offline — FRIDAY keeps working; Check for updates is available once the network is back.
         </p>
+      ) : limited && !installError ? (
+        <p role="status" className="text-xs text-muted-foreground">
+          {limitedText}FRIDAY keeps working; a token (Repository and token) raises the limit from 60 to 5,000 requests an hour.
+        </p>
       ) : null}
 
       {stored.lastFailure && !checkError ? (
         <CheckFailedRow
           failure={stored.lastFailure}
-          disabled={!desktop || blocked}
+          disabled={!desktop || locked}
           onRetry={() => c.checkNow()}
         />
       ) : null}

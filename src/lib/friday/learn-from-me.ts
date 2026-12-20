@@ -232,15 +232,11 @@ export function proposeScheduledFinetune(input: {
   method?: Parameters<typeof proposeFinetune>[0]["method"];
   propose?: typeof proposeFinetune;
 }) {
-  if (!input.base) {
-    return Promise.resolve({
-      started: false,
-      reason: "No base model is stored for on-device learning, so nothing was proposed.",
-    });
-  }
+  // No stored base: proposeFinetune trains this PC's own plan base (FinetunePlan chat.base, the best chat model that
+  // fits its card), and says the plan's reason when none fits.
   const preferences = preferenceRowsFromExperiences(input.feedback ?? []);
   return (input.propose ?? proposeFinetune)({
-    base: input.base,
+    ...(input.base ? { base: input.base } : {}),
     adaptersEnabled: input.adaptersEnabled,
     gate: gateFromGovernor(input.governor),
     rows: rowsFromExperiences(input.experiences),

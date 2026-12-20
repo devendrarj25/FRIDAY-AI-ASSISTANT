@@ -212,6 +212,10 @@ function statusRecord(report, { at = null } = {}) {
     adapter: r.adapter && typeof r.adapter === "object" ? r.adapter : null,
     adapters: Array.isArray(r.adapters) ? r.adapters : [],
     hybrid: Boolean(r.hybrid),
+    // A hybrid PC whose window draws on the integrated chip beside a discrete card (hybridVerdict), so the CLI Doctor and
+    // the next start know it without asking Chromium.
+    integratedActive: r.integratedActive === true,
+    discreteAvailable: typeof r.discreteAvailable === "string" ? r.discreteAvailable : "",
     angle: typeof r.angle === "string" ? r.angle : "",
     softwareFeatures: Array.isArray(r.softwareFeatures) ? r.softwareFeatures : [],
     softwareReason: typeof r.softwareReason === "string" ? r.softwareReason : "",

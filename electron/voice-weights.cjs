@@ -131,6 +131,9 @@ const OPTIONAL_PLAN_FALLBACKS = {
   "hindi-vaani-ear": "the Hindi ear and the Hindi Whisper backup of today",
 };
 
+/** The lighter ear of the same job, planned in place of a best ear that cannot be fetched on this PC (voiceInstallPlan). */
+const OPTIONAL_JOB_STAND_INS = { "hinglish-ear-pro": "hinglish-ear" };
+
 /**
  * Catalog ids a setup plan carries that stay optional: a failed fetch is a NOTE that names the fallback, never a FAIL,
  * and the Doctor shows the absent model as missing but not required: the streaming ear (off by default) and the models of OPTIONAL_PLAN_FALLBACKS.
@@ -2139,36 +2142,60 @@ const IDLE_UNLOAD_MS = { lite: 180_000, balanced: 600_000, quality: 900_000 };
 const round1 = (value) => Math.round(value * 10) / 10;
 
 /**
- * The voice extras a fresh setup plans on this PC (see OPTIONAL_PLAN_FALLBACKS), smallest need first: the Roman Hinglish
- * ear on every profile, the Hindi Whisper backup when the speech budget carries it (the disk is checked by
- * `voiceInstallPlan`), the light Hindi voice from 8 GB of RAM, and, on a CPU PC that may be promoted (`cpuPromotion`
- * pending its bench), the large-v3-turbo weights the bench opens. The two denoisers are planned because the listening
- * plan reads both (src/lib/friday/voice-engine/audio-plan.ts): FRIDAY Denoise Lite (GTCRN, 0.5 MB) on every profile, since
- * it is the one cleaner a light PC can run, and FRIDAY Denoise (DPDFNet2, 10 MB) on the balanced and quality profiles only
- * (it is 20 times larger and a light PC never picks it). RNNoise is not planned: nothing ships or runs it.
- * `hardware-profile.ts` `optionalPlanFor` is the same table.
+ * The PC class the listening plan reads (src/lib/friday/voice-engine/audio-plan.ts `classifyPc`, the same lines): weak
+ * (a low-class processor, 4 threads or fewer, or under 8 GB nominal), strong (a high-class processor or a GPU, 8 threads
+ * or more and 16 GB nominal, each unknown reading allowed), standard otherwise, unknown when nothing was read. One rule
+ * for what setup fetches and what the plan runs, so the planned cleaner is the one the listening plan picks first.
+ */
+function listeningPcClass({ cpuClass = null, threads = null, ramGb = null, gpu = null } = {}) {
+  if (cpuClass === null && threads === null && ramGb === null) return "unknown";
+  if (
+    cpuClass === "low" ||
+    (threads !== null && threads <= 4) ||
+    (ramGb !== null && ramGb < nominalGb(8))
+  )
+    return "weak";
+  const strong =
+    (cpuClass === "high" || gpu === true) &&
+    (threads === null || threads >= 8) &&
+    (ramGb === null || ramGb >= nominalGb(16));
+  return strong ? "strong" : "standard";
+}
+
+/**
+ * The voice extras a fresh setup plans on this PC (see OPTIONAL_PLAN_FALLBACKS): exactly ONE item per job, the best this
+ * PC carries, and nothing that has no consumer by default.
+ *   Roman Hinglish ear   hinglish-ear-pro when the tier plans it and the speech budget carries it, else hinglish-ear (Swift)
+ *   noise clean-up       the cleaner the listening plan picks first for this PC class (audio-plan.ts): DPDFNet2 on a strong
+ *                        PC, GTCRN (0.5 MB) on every other
+ *   speaker check        speaker-wespeaker (owner versus another voice, kernel/ear_scene.py)
+ *   English final        the tier's English ear (parakeet on the CPU tiers; the live Whisper ear on G6), never on the lite
+ *                        profile, where the tiny English ear of voiceInstallPlan serves instead
+ *   CPU promotion        the large-v3-turbo weights the bench opens, only while the bench is pending
+ * Not planned (on demand from the Models page or their setting, each a duplicate job or off by default): the Hindi Whisper
+ * backup (the Hindi ear is essential, the backup reads only when it is missing), the light Hindi voice (Supertonic 3 speaks
+ * Hindi; voice.hindiLightVoice is off by default), and the mixed-script Trelis ear (voice.hinglishEar is off by default).
+ * RNNoise is not planned: nothing ships or runs it. `hardware-profile.ts` `optionalPlanFor` is the same table.
  */
 function optionalPlanFor(
-  total,
+  _total,
   speechBudgetGb,
   benchCandidate = false,
   tierIds = [],
   profile = "balanced",
+  pcClass = "standard",
 ) {
-  const ids = ["hinglish-ear"];
-  if (speechBudgetGb >= (manifestOf("hindi-fallback-ear")?.minRamGb ?? Infinity))
-    ids.push("hindi-fallback-ear");
-  if (total >= nominalGb(8)) ids.push("hindi-light-tts");
-  // The helpers the listening plan and the voice check read: the 0.5 MB cleaner and the speaker model on every profile,
-  // the 10 MB cleaner on the balanced and quality profiles.
-  ids.push("denoise-gtcrn");
-  if (profile !== "lite") ids.push("denoise-dpdfnet");
+  const fits = (id) => (manifestOf(id)?.minRamGb ?? Infinity) <= speechBudgetGb;
+  const tier = tierIds.filter(
+    (id, at) =>
+      tierIds.indexOf(id) === at && fits(id) && !(profile === "lite" && id === "parakeet-ear"),
+  );
+  const ids = [];
+  if (!tier.includes("hinglish-ear-pro")) ids.push("hinglish-ear");
+  ids.push(pcClass === "strong" ? "denoise-dpdfnet" : "denoise-gtcrn");
   ids.push("speaker-wespeaker");
   if (benchCandidate) ids.push(STT_CATALOG[CPU_PROMOTION_SIZE]);
-  // The best ears of the tier (speechTierPlan), each only when the speech budget carries its resident memory.
-  for (const id of tierIds) {
-    if (!ids.includes(id) && (manifestOf(id)?.minRamGb ?? Infinity) <= speechBudgetGb) ids.push(id);
-  }
+  for (const id of tier) if (!ids.includes(id)) ids.push(id);
   return ids;
 }
 
@@ -2327,15 +2354,14 @@ function speechTierPlan(total, vram, gpuInfo, choice) {
   };
 }
 
-/** The pinned catalog ids a tier adds to the optional install list (RAM-checked and disk-checked by the caller). */
+/**
+ * The pinned catalog ids a tier adds to the optional install list (RAM-checked and disk-checked by the caller). The
+ * mixed-script cell stays plan data and is not fetched: no route uses it unless the owner turns voice.hinglishEar on,
+ * and that setting installs it on demand.
+ */
 function tierOptionalIds(plan) {
   const ids = [];
-  for (const cellRow of [
-    plan.stt.english.best,
-    plan.stt.hindi.best,
-    plan.stt.romanHinglish.best,
-    plan.stt.mixedHinglish.best,
-  ]) {
+  for (const cellRow of [plan.stt.english.best, plan.stt.hindi.best, plan.stt.romanHinglish.best]) {
     if (cellRow && !Object.values(STT_CATALOG).includes(cellRow.id) && !ids.includes(cellRow.id))
       ids.push(cellRow.id);
   }
@@ -2547,6 +2573,17 @@ function budgetFor(totalRamGb, _freeRamGb, vramGb, gpuInfo = {}, options = {}) {
     promotion?.state === "pending-bench",
     tierIds,
     profile,
+    listeningPcClass({
+      cpuClass: options.cpuClass ?? null,
+      threads: Number(options.cpuThreads) > 0 ? Math.floor(Number(options.cpuThreads)) : null,
+      ramGb: Number(totalRamGb) > 0 ? Number(totalRamGb) : null,
+      gpu:
+        gpuInfo?.cudaDriverReady === true || gpuInfo?.cudaRuntimeReady === true || vram >= 4
+          ? true
+          : vram > 0 || gpuInfo?.name
+            ? false
+            : null,
+    }),
   );
   const packs = VOICE_PACKS.filter((pack) => LANGUAGE_PACKS.includes(pack.id)).map((pack) => {
     const members = packMemberIds(pack, size);
@@ -2746,6 +2783,29 @@ function gpuProofBlock(deps = {}) {
 }
 
 /**
+ * True when setup proved GPU speech on this PC and the proof is fresh (GPU_PROOF_MAX_AGE_MS): the speech model ran on
+ * the card (`gpu-smoke.json` proof ok at the model level), or setup's own kernel verdict said the CUDA 12 libraries are
+ * there (`pc-measure.json` cudaVerdict ready). Read only when the live kernel verdict is unknown; a live "false" wins.
+ * `deps.gpuSmoke`, `deps.pcMeasure` (records) and `deps.now` are injectable for tests.
+ */
+function recordedCudaPass(deps = {}) {
+  const now = deps.now ?? Date.now();
+  const fresh = (at) => {
+    const age = now - Date.parse(at);
+    return Number.isFinite(age) && age <= GPU_PROOF_MAX_AGE_MS && age >= -3600 * 1000;
+  };
+  const smoke = deps.gpuSmoke !== undefined ? deps.gpuSmoke : readGpuSmoke(deps.fridayRoot);
+  const proof = smoke?.proof;
+  if (proof && proof.ok === true && proof.level === "model" && fresh(proof.at)) return true;
+  const pc =
+    deps.pcMeasure !== undefined
+      ? deps.pcMeasure
+      : readRuntimeRecord(deps.fridayRoot, "pc-measure.json");
+  const record = pc?.cudaVerdict;
+  return Boolean(record && record.ready === true && fresh(record.at));
+}
+
+/**
  * The size that DID run on the card when the planned one did not: a fresh proof that passed with `plannedFailed` set
  * (kernel/gpu_proof.py: the planned weights were on disk and failed, a smaller size on disk ran). `{ planned, model,
  * compute }` or null; a stand-in that only means "the planned weights are not on disk yet" is not one.
@@ -2777,15 +2837,27 @@ function probeHardware(deps = {}) {
   const gb = (bytes) => round1(Number(bytes) / 1024 ** 3);
   const facts = readFacts(deps);
   // A recorded GPU proof that failed overrides the kernel's verdict: the plan never promises GPU speech it could not run.
+  // A CUDA load that ended the app's own speech worker (`deps.cudaBlocked`, electron/stt.cjs) counts the same way.
   // `deps.ignoreGpuProof` is for the proof itself (it asks what the plan WOULD pick before any proof exists).
-  const proofBlock = deps.ignoreGpuProof === true ? "" : gpuProofBlock(deps);
+  const blockedByApp = deps.ignoreGpuProof === true ? "" : String(deps.cudaBlocked || "");
+  const proofBlock =
+    deps.ignoreGpuProof === true
+      ? ""
+      : blockedByApp
+        ? `the GPU speech load ended the speech worker (${blockedByApp.slice(0, 120)})`
+        : gpuProofBlock(deps);
+  // `deps.cudaRuntimeReady === null` means the kernel was asked and could not answer in time: setup's fresh proof that
+  // the speech model ran on this card (or setup's own kernel verdict) stands in, so the plan is the one setup proved.
+  const verdict =
+    deps.cudaRuntimeReady === true ||
+    (deps.cudaRuntimeReady === null && deps.ignoreGpuProof !== true && recordedCudaPass(deps));
   const gpu = {
     name: "",
     vramGb: 0,
     vramFreeGb: undefined,
     source: "none",
-    cudaRuntimeReady: deps.cudaRuntimeReady === true && !proofBlock,
-    ...(proofBlock && deps.cudaRuntimeReady === true ? { proofFailed: proofBlock } : {}),
+    cudaRuntimeReady: verdict && !proofBlock,
+    ...(proofBlock && (verdict || blockedByApp) ? { proofFailed: proofBlock } : {}),
     cudaDriverReady: facts?.cudaReady === true,
   };
   const standIn = deps.ignoreGpuProof === true ? null : gpuProofStandIn(deps);
@@ -3086,6 +3158,14 @@ function extraSizesFor(primary) {
   return [...(primary === "tiny" ? [] : ["tiny"]), ...(above ? ["small"] : [])];
 }
 
+/** True when the tiny English ear is this PC's English final: the lite profile or a low-end processor (no parakeet planned). */
+function englishTinyEarPlanned(budget, probe) {
+  return (
+    (budget?.profile === "lite" || probe?.cpuClass === "low") &&
+    !(budget?.optionalInstall || []).includes("parakeet-ear")
+  );
+}
+
 /**
  * Whether a setup on this PC fetches the streaming ear, from the same budget: `{ state, reason }` with state `on-disk`
  * (a verified copy is reused, never fetched again), `download`, or `skipped` with the reason. Never on the lite profile,
@@ -3250,18 +3330,22 @@ function voiceInstallPlan(root, probe, deps = {}) {
       ),
     );
   }
-  // English streaming speech: the pinned file set (real bytes, real presence). When it must be fetched the plan carries
-  // the per-file jobs (url, SHA-256, bytes), so the fetcher needs no second list.
-  const moonshine = fileSets().find((set) => set.id === "moonshine-en");
+  // The tiny English ear (Moonshine, 78 MB): the English final of a lite or low-end PC only, where neither the English ear
+  // (parakeet) nor the streaming ear is planned. Every other tier has a better ear for that job (parakeet on the CPU tiers,
+  // the live large-v3-turbo on a card), so it is not fetched there; a copy already on disk is kept and reported. The
+  // pinned file set carries the per-file jobs (url, SHA-256, bytes), so the fetcher needs no second list.
   const moonshineHere = fileSetReady(root, "moonshine-en", { exists });
-  const moonshineItem = extraItem(
-    "moonshine-en",
-    "engine",
-    moonshine?.diskBytes ?? MOONSHINE_DISK_BYTES,
-    moonshineHere,
-  );
-  if (moonshineItem.state === "download") moonshineItem.jobs = fileSetJobs(root, "moonshine-en");
-  extras.push(moonshineItem);
+  if (moonshineHere || englishTinyEarPlanned(budget, probe)) {
+    const moonshine = fileSets().find((set) => set.id === "moonshine-en");
+    const moonshineItem = extraItem(
+      "moonshine-en",
+      "engine",
+      moonshine?.diskBytes ?? MOONSHINE_DISK_BYTES,
+      moonshineHere,
+    );
+    if (moonshineItem.state === "download") moonshineItem.jobs = fileSetJobs(root, "moonshine-en");
+    extras.push(moonshineItem);
+  }
   // The streaming ear: planned only on a PC that can carry it (see streamEarDecision), reused when already verified on
   // disk. Planned, it stays optional: a failed fetch is a note naming the fallback, and the Doctor shows it missing but
   // not required; a plan that skips it says why, and the Doctor shows that as skipped, never missing.
@@ -3303,7 +3387,11 @@ function voiceInstallPlan(root, probe, deps = {}) {
   // every voice plan must list) as `optionalItems`; their bytes stay out of `downloadBytes` (`optionalBytes`).
   const optionalItems = [];
   let optionalBytes = 0;
-  for (const id of budget.optionalInstall) {
+  // One item per job: when the best ear of a job cannot be fetched here (no pinned conversion, no room), the lighter ear
+  // of the same job takes its place in this plan, so the job is never left without an ear.
+  const queue = [...budget.optionalInstall];
+  for (let at = 0; at < queue.length; at += 1) {
+    const id = queue[at];
     const facts = manifestOf(id);
     if (!facts) continue;
     const item = {
@@ -3337,6 +3425,8 @@ function voiceInstallPlan(root, probe, deps = {}) {
     }
     measured(item);
     optionalItems.push(item);
+    const standIn = OPTIONAL_JOB_STAND_INS[id];
+    if (item.state === "skipped" && standIn && !queue.includes(standIn)) queue.push(standIn);
   }
   // A size the plan carries as a voice-extras row (the turbo bench candidate) is a normal row, never a blocked one.
   const kept = new Set(budget.optionalInstall);
@@ -3357,7 +3447,12 @@ function voiceInstallPlan(root, probe, deps = {}) {
   }));
   // Pack members this PC does not get: not planned, not downloaded. What it does get (`budget.install`, the voice extras
   // of `budget.optionalInstall`) is subtracted, so nothing that setup fetches is listed here.
-  const placed = new Set([...budget.install, ...budget.optionalInstall, STREAM_EAR_ID]);
+  const placed = new Set([
+    ...budget.install,
+    ...budget.optionalInstall,
+    ...optionalItems.map((item) => item.id),
+    STREAM_EAR_ID,
+  ]);
   const optional = [
     ...new Set(budget.packs.flatMap((pack) => pack.optional).filter((id) => !placed.has(id))),
   ];
@@ -3676,6 +3771,9 @@ module.exports = {
   cachedNvidiaSmi,
   resetNvidiaSmiCache,
   gpuProofBlock,
+  recordedCudaPass,
+  listeningPcClass,
+  englishTinyEarPlanned,
   readGpuSmoke,
   TTS_REPO,
   TTS_ARCHIVE_REPO,

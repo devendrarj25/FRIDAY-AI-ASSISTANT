@@ -1,6 +1,6 @@
 /**
  * The toolchain's version check (scripts/toolchain-newest.cjs) under the GitHub API limit: no token or login is read
- * or sent, a 403/429 is asked once, recorded in the one limit gate and never retried with a pause, and the item's other
+ * or sent, a real limit answer (429, or a 403 with GitHub's limit signal) is asked once, recorded in the one limit gate and never retried with a pause, and the item's other
  * official source (the github.com feed or page) answers at once. The command's own output stays one JSON line.
  * Every reader is an injected fixture or a stubbed fetch; nothing touches the network or the clock.
  */
@@ -40,7 +40,7 @@ describe("a 403 on the releases API", () => {
     const asked: string[] = [];
     const json = async (url: string) => {
       asked.push(url);
-      throw refused(403, { rateResetMs: Date.now() + 600_000 });
+      throw refused(403, { rateRemaining: 0, rateResetMs: Date.now() + 600_000 });
     };
     const text = async (url: string) => {
       asked.push(url);
@@ -90,6 +90,39 @@ describe("a 403 on the releases API", () => {
     const again = await newest.resolveNewest("vcredist", {}, deps);
     expect(again.version).toBe("14.50.35719");
     expect(asked.filter((u) => u.startsWith("https://api.github.com/"))).toHaveLength(1);
+  });
+
+  it("a 403 with no limit signal is a refusal: the gate stays open and the next item asks the API", async () => {
+    const asked: string[] = [];
+    const json = async (url: string) => {
+      asked.push(url);
+      throw refused(403, { rateRemaining: 41, rateResetMs: Date.now() + 600_000 });
+    };
+    const text = async (url: string) => {
+      asked.push(url);
+      return atom("v2.56.1.windows.2");
+    };
+    const first = await newest.resolveNewest("git", {}, { json, text });
+    expect(first.version).toBe("2.56.1.windows.2");
+    await newest.resolveNewest("git", {}, { json, text });
+    expect(asked.filter((u) => u.startsWith("https://api.github.com/"))).toHaveLength(2);
+    expect(vendor.defaultGithubGate().limitedUntil()).toBe(0);
+  });
+
+  it("a 403 whose body names the secondary rate limit closes the gate like an empty quota", async () => {
+    const asked: string[] = [];
+    const json = async (url: string) => {
+      asked.push(url);
+      throw refused(403, { rateLimitMessage: true });
+    };
+    const text = async (url: string) => {
+      asked.push(url);
+      return atom("v2.56.1.windows.2");
+    };
+    await newest.resolveNewest("git", {}, { json, text });
+    await newest.resolveNewest("git", {}, { json, text });
+    expect(asked.filter((u) => u.startsWith("https://api.github.com/"))).toHaveLength(1);
+    expect(vendor.defaultGithubGate().limitedUntil()).toBeGreaterThan(Date.now());
   });
 
   it("an item whose API and page both fail says so once, with the first cause", async () => {

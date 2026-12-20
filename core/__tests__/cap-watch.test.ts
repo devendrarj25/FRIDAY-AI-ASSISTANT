@@ -580,7 +580,9 @@ describe("config/version-caps.json", () => {
       "training-lock-friday-train-lite",
       "training-lock-friday-train-memory",
       "training-lock-friday-train-voice",
+      "training-python-friday-train-brain",
       "training-python-friday-train-memory",
+      "training-python-friday-train-voice",
       "typescript-below-7",
       "visual-studio-18",
       "wheelhouse-lock-age",
@@ -656,6 +658,26 @@ describe("config/version-caps.json", () => {
       tag: "cp314",
       platform: "win_amd64",
     });
+    // brain and voice share memory's Python minor (one CUDA torch per PC), held by the same wheel gap and lifted with it
+    for (const env of ["brain", "voice"]) {
+      expect(training.envs.find((e) => e.name === `friday-train-${env}`)?.python, env).toBe("3.13");
+      expect(byId(`training-python-friday-train-${env}`)?.lift, env).toEqual(
+        byId("training-python-friday-train-memory")?.lift,
+      );
+      // the lock cap lifts by age only, like memory's: a Python-fit branch would read as lifted for good
+      expect(byId(`training-lock-friday-train-${env}`)?.lift, env).toEqual({
+        kind: "config-date-older-than",
+        file: "config/training-envs.json",
+        path: `envs.friday-train-${env}.lockCompiled`,
+        days: 30,
+      });
+      expect(byId(`training-lock-friday-train-${env}`)?.heldBack, env).toContain(
+        "compiled on 2026-12-19",
+      );
+    }
+    expect(byId("training-python-friday-train-brain")?.source).toContain(
+      "https://docs.unsloth.ai/get-started/beginner-start-here/unsloth-requirements",
+    );
     expect(byId("xformers-below-0-0-36")?.lift).toMatchObject({
       kind: "pypi-newer-than",
       package: "mslk",

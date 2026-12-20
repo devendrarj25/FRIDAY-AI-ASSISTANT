@@ -42,7 +42,6 @@ import {
 } from "./model-catalog";
 import { downloadSources } from "./model-sources";
 import { livePoller } from "./live-poll";
-import { isUiVisible } from "./visibility-store";
 import { preferences, type VoicePreferences } from "./preferences";
 import { modelIdleMs, shouldKeepModelsWarm, shouldUnloadIdleModels } from "./settings-runtime";
 import { modelRegistry } from "./model-registry";
@@ -533,12 +532,28 @@ class ModelsStore {
         "models.inventory",
         async () => {
           if (this.state.bridge !== "desktop" || this.state.scanning) return;
-          if (await this.refreshFromDesktop()) this.emit(false);
+          // A quiet read: nothing is logged, synced or re-rendered unless the inventory really changed.
+          if (await this.refreshFromDesktop({ quiet: true })) this.emit(false);
         },
         INVENTORY_POLL_MS,
         undefined,
         false,
       );
+    }
+    // An install, update or environment change made in the Install Manager (or by setup) reaches main first; its
+    // word re-reads the inventory at once instead of waiting for the next poll. Quiet: a no-op change emits nothing.
+    if (!this.offCatalog && typeof window !== "undefined") {
+      const onCatalog = desktopApi()?.onInstallerCatalogChanged;
+      if (onCatalog) {
+        this.offCatalog = onCatalog(() => {
+          if (this.state.bridge !== "desktop" || this.state.scanning) return;
+          void this.refreshFromDesktop({ quiet: true })
+            .then((changed) => {
+              if (changed) this.emit(false);
+            })
+            .catch(() => {});
+        });
+      }
     }
     return () => {
       this.listeners.delete(l);
@@ -546,6 +561,8 @@ class ModelsStore {
         this.stopTimer();
         this.offInventory?.();
         this.offInventory = null;
+        this.offCatalog?.();
+        this.offCatalog = null;
         this.offPrefs?.();
         this.offPrefs = null;
       }
@@ -553,6 +570,7 @@ class ModelsStore {
   };
 
   private offInventory: (() => void) | null = null;
+  private offCatalog: (() => void) | null = null;
   private offPrefs: (() => void) | null = null;
 
   /** Settings → Voice → Speech model size is the same choice as Task routing → Speech. */
@@ -561,7 +579,34 @@ class ModelsStore {
     return size && size !== "auto" ? (STT_SIZE_MODEL[size] ?? null) : null;
   }
 
+  /**
+   * The owner's idle switches (Settings, System) and the conversation model go to the main process, where the
+   * governor's residency policy is the one idle-unload owner; sent only when they changed.
+   */
+  private lastIdlePolicy = "";
+  private syncIdlePolicy() {
+    const api = desktopApi();
+    if (this.state.bridge !== "desktop" || !api?.setModelIdlePolicy) return;
+    const brain = this.state.routing.brain;
+    const spec = brain ? modelById.get(brain) : undefined;
+    const tag = spec ? registryTag(spec) : null;
+    const policy = {
+      unloadIdle: shouldUnloadIdleModels(),
+      keepWarm: shouldKeepModelsWarm(),
+      idleMs: modelIdleMs(),
+      activeChat: [brain, tag].filter((id): id is string => Boolean(id)),
+    };
+    const print = JSON.stringify(policy);
+    if (print === this.lastIdlePolicy) return;
+    this.lastIdlePolicy = print;
+    void Promise.resolve(api.setModelIdlePolicy(policy)).catch(() => {
+      this.lastIdlePolicy = "";
+    });
+  }
+
   private syncSpeechFromPrefs = () => {
+    // The same preferences carry the owner's idle switches: they go to the governor when they changed.
+    this.syncIdlePolicy();
     const id = this.speechFromPrefs();
     if (this.state.routing.speech === id) return;
     this.state.routing.speech = id;
@@ -711,7 +756,7 @@ class ModelsStore {
    * OpenAI-compatible servers, cloud key validation and local model folders.
    * Everything written back into state here comes from a live service.
    */
-  private async refreshFromDesktop(): Promise<boolean> {
+  private async refreshFromDesktop({ quiet = false }: { quiet?: boolean } = {}): Promise<boolean> {
     const api = desktopApi();
     if (!api?.modelsInventory) return false;
     // Until the first real look this session, a stored key's status is unknown,
@@ -813,13 +858,48 @@ class ModelsStore {
     }
 
     this.state.lastScanAt = inventory.at;
+    // A background re-read that found the same inventory changes nothing: no log line, no kernel sync, no re-render.
+    const print = this.inventoryPrint();
+    const same = print === this.lastInventoryPrint;
+    this.lastInventoryPrint = print;
+    if (quiet && same) return false;
     this.push(
       "ok",
       `scan complete — ${inventory.totals.providersOnline}/${inventory.providers.length} providers online, ` +
         `${inventory.totals.localModels} local model(s) present`,
     );
     void this.syncKernel();
+    this.syncIdlePolicy();
     return true;
+  }
+
+  private lastInventoryPrint = "";
+
+  /** What a re-read can change on screen: providers, installed versions, local tags and the running models. */
+  private inventoryPrint(): string {
+    const providers = Object.entries(this.state.providerState)
+      .map(([id, ps]) => [
+        id,
+        ps.detected,
+        ps.online,
+        ps.models,
+        ps.error ?? "",
+        ps.endpoint ?? "",
+        Boolean(ps.apiKey),
+      ])
+      .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+    const installed = Object.entries(this.state.installed)
+      .filter(([, version]) => version)
+      .sort(([a], [b]) => a.localeCompare(b));
+    const running = Object.values(this.state.runtimes)
+      .map((rt) => [
+        rt.modelId,
+        rt.state,
+        Math.round((rt.vramGb || 0) * 10) / 10,
+        Math.round((rt.ramGb || 0) * 10) / 10,
+      ])
+      .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+    return JSON.stringify([providers, installed, [...this.state.localTags].sort(), running]);
   }
 
   /**
@@ -2129,7 +2209,10 @@ class ModelsStore {
             );
           }
           this.emit();
-          return this.refreshFromDesktop().then(() => this.emit());
+          // A quiet re-read: the rows follow the engines without a "scan complete" line for every unload.
+          return this.refreshFromDesktop({ quiet: true }).then((changed) => {
+            if (changed) this.emit(false);
+          });
         })
         .catch((err: Error) => this.log("error", `${model.name} — ${err.message}`));
       return;
@@ -2145,11 +2228,37 @@ class ModelsStore {
       return;
     }
     const model = modelById.get(modelId);
+    const name = model?.name ?? modelId;
     const tag = model ? registryTag(model) : null;
-    if (this.state.bridge === "desktop" && tag) void desktopApi()?.unloadModel?.(tag);
+    const unloadApi = desktopApi()?.unloadModel;
+    if (this.state.bridge === "desktop" && tag && unloadApi) {
+      // The governor unloads it (any engine); "VRAM released" is said only when the engine let it go.
+      void Promise.resolve(unloadApi(tag))
+        .then((r) => {
+          if (r?.ok) {
+            delete this.state.runtimes[modelId];
+            if (!silent) this.push("info", `${name} unloaded — VRAM released`);
+          } else {
+            this.push(
+              "warn",
+              `${name} was not unloaded — ${r?.error ?? "the engine did not answer"}`,
+            );
+          }
+          this.emit();
+          // A quiet re-read: the rows follow the engines without a "scan complete" line for every unload.
+          return this.refreshFromDesktop({ quiet: true }).then((changed) => {
+            if (changed) this.emit(false);
+          });
+        })
+        .catch((err: Error) => {
+          this.push("warn", `${name} was not unloaded — ${err?.message ?? String(err)}`);
+          this.emit();
+        });
+      this.emit();
+      return;
+    }
     delete this.state.runtimes[modelId];
-    if (!silent)
-      this.push("info", `${modelById.get(modelId)?.name ?? modelId} unloaded — VRAM released`);
+    if (!silent) this.push("info", `${name} unloaded — VRAM released`);
     this.emit();
   }
 
@@ -2225,6 +2334,7 @@ class ModelsStore {
       "ok",
       modelId ? `${label} → ${modelById.get(modelId)?.name ?? modelId}` : `${label} cleared`,
     );
+    if (task === "brain") this.syncIdlePolicy();
     this.emit();
   }
 
@@ -2431,21 +2541,8 @@ class ModelsStore {
     this.lastTick = now;
     let changed = false;
 
-    if (this.state.bridge === "desktop" && shouldUnloadIdleModels() && !shouldKeepModelsWarm()) {
-      const idleMs = modelIdleMs();
-      // The conversation model is in use for as long as the window is on screen: a chat turn does
-      // not touch lastUsed, so the idle clock alone would unload it under the owner's hands.
-      const inUse = isUiVisible() ? this.state.routing.brain : null;
-      for (const id of Object.keys(this.state.runtimes)) {
-        const rt = this.state.runtimes[id];
-        if (!rt || rt.state !== "Running" || id === inUse) continue;
-        const last = rt.lastUsed || 0;
-        if (last && now - last > idleMs) {
-          this.unload(id, true);
-          changed = true;
-        }
-      }
-    }
+    // Idle unload is not decided here: the main process's governor owns it (its class idle times with the owner's
+    // switches, forwarded by syncIdlePolicy), so the page never runs a second idle clock.
 
     if (this.state.scanning) {
       this.state.scanProgress = Math.min(100, this.state.scanProgress + dt * 60);
@@ -2580,8 +2677,8 @@ class ModelsStore {
     for (const rt of Object.values(this.state.runtimes)) {
       const model = modelById.get(rt.modelId);
       if (!model) continue;
-      changed = true;
       if (rt.state === "Loading") {
+        changed = true;
         rt.vramGb = Math.min(model.vramGb, rt.vramGb + dt * Math.max(1, model.vramGb / 2.2));
         rt.ramGb = Math.min(model.ramGb * 0.4, rt.ramGb + dt * 2);
         if (rt.vramGb >= model.vramGb - 0.05) {
@@ -2597,6 +2694,7 @@ class ModelsStore {
       // Desktop runtime counters come from the real runner (probeModel /
       // loadModel). Never overwrite measured numbers with estimates.
       if (this.state.bridge === "desktop") continue;
+      changed = true;
       const bench = this.state.benchmarks[rt.modelId];
       const target =
         bench?.tokensPerSec ??
@@ -2616,10 +2714,13 @@ class ModelsStore {
     }
 
     if (changed) this.emit(false);
+    // A running desktop model has nothing to animate (its counters come from the real runner), so it keeps no timer.
     const hasWork =
       this.state.scanning ||
       this.state.jobs.some((job) => isJobActive(job.phase)) ||
-      Object.keys(this.state.runtimes).length > 0;
+      Object.values(this.state.runtimes).some(
+        (rt) => this.state.bridge !== "desktop" || rt.state === "Loading",
+      );
     if (!hasWork) {
       this.stopTimer();
       this.persist();

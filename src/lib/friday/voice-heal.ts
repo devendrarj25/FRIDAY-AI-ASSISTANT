@@ -2,6 +2,7 @@
  * One voice self-heal policy. Auto mode and the Voice buttons call this.
  * A class gets three attempts inside ten minutes, then one Needs-you line.
  */
+import { EAR_LINES } from "./ear-lines";
 
 export const HEAL_WINDOW_MS = 10 * 60 * 1000;
 export const HEAL_MAX_ATTEMPTS = 3;
@@ -63,7 +64,7 @@ const NEEDS: Record<HealClass, string> = {
   "stt-pin-mismatch":
     "Needs you: the speech model files do not match the expected version. Press Fix voice, or remove the model on the Models page and install it again.",
   "stt-dependency-incompatible":
-    "Needs you: PyAV does not match faster-whisper. Press Fix voice to install av>=18.1.1.",
+    "Needs you: the speech engine needs repair (PyAV, a module or CUDA). Press Fix voice to install av>=18.1.1.",
   "stt-engine-crash":
     "Needs you: the speech worker stopped three times in a row. The last error is on the voice log in Voice diagnostics.",
   "mic-permission-denied":
@@ -110,10 +111,74 @@ export function emptyHealMemory(): HealMemory {
   return { attempts: {}, reported: {} };
 }
 
+/**
+ * The speech worker's normal idle and warm-up states, in its own words (electron/stt.cjs notReadyReason): not started
+ * yet, unloaded while idle, or loading. These are not faults: they never become a crash class, a red row or a repair.
+ * A worker that stopped by itself says "stopped" and a model that failed says "could not load"; neither matches here.
+ */
+const EAR_IDLE =
+  /not running yet|unloads when idle|(?:loads|starts) (?:again )?when listening starts|\b(?:is|still) loading \(\d+ s\)|warming up/i;
+
+/** True for a speech-worker reason that describes a normal idle or warm-up state (see EAR_IDLE). */
+export function isEarIdleReason(text: string | null | undefined): boolean {
+  return EAR_IDLE.test(String(text || ""));
+}
+
+/** The speech status codes (electron/stt.cjs): read before any sentence. */
+export type EarStatusCodes = {
+  ready?: boolean;
+  engine?: string;
+  dependency?: string;
+  worker?: string;
+  inference?: string;
+  loading?: unknown;
+  exitCause?: string;
+  cudaBlocked?: string;
+};
+
+/** The ear repair: start the worker, repair the speech engine, or use a smaller installed size. */
+export type EarRepair = "worker" | "engine" | "smaller-size" | "none";
+
+/** The codes say the worker is idle or warming up (never red). Unknown codes are not. */
+export function isEarIdleStatus(s: EarStatusCodes | null | undefined): boolean {
+  if (!s || s.ready === true) return false;
+  if (s.loading) return true;
+  if ((s.engine && s.engine !== "faster-whisper") || s.dependency !== "ready") return false;
+  if (s.inference === "failed") return false;
+  return s.worker === "stopped" || (s.worker === "ready" && s.inference === "unverified");
+}
+
+/**
+ * The fault and repair the codes call for; null when they do not decide (the words then do). A crash is repaired by
+ * its cause: cuda-libs and missing-module the speech engine (voice-repair.cjs repairs the CUDA libraries first),
+ * memory a smaller installed size, else a worker restart. The whisper.cpp fallback means the engine needs repair.
+ */
+export function earStatusFault(
+  s: EarStatusCodes | null | undefined,
+): { fault: HealClass | "none"; repair: EarRepair; idle: boolean } | null {
+  const of = (fault: HealClass | "none", repair: EarRepair, idle = false) => ({
+    fault,
+    repair,
+    idle,
+  });
+  if (!s) return null;
+  if (s.ready === true) return of("none", "none");
+  if (s.worker === "crashed") {
+    const cause = String(s.exitCause || "");
+    if (cause === "cuda-libs" || cause === "missing-module")
+      return of("stt-dependency-incompatible", "engine");
+    return of("stt-engine-crash", cause === "memory" ? "smaller-size" : "worker");
+  }
+  if (s.engine === "whisper.cpp") return of("stt-dependency-incompatible", "engine");
+  if (isEarIdleStatus(s)) return of("none", "worker", true);
+  return s.dependency === "missing" ? of("stt-model-missing", "engine") : null;
+}
+
 export function classifyVoiceFault(text: string): HealClass | "none" {
   const raw = String(text || "").toLowerCase();
   if (!raw) return "none";
   if (raw.includes("ipc budget expired")) return "none";
+  if (EAR_IDLE.test(raw)) return "none";
   if (raw.includes("checksum")) return "stt-checksum";
   if (
     raw.includes("do not match") ||
@@ -121,7 +186,12 @@ export function classifyVoiceFault(text: string): HealClass | "none" {
     raw.includes("pin mismatch")
   )
     return "stt-pin-mismatch";
-  if (raw.includes("dependency-incompatible") || raw.includes("metadata_errors"))
+  // The whisper.cpp fallback hears because Python's speech engine cannot run (stt.cjs whisperCppStatus).
+  if (
+    raw.includes("dependency-incompatible") ||
+    raw.includes("metadata_errors") ||
+    raw.includes("speech engine in python cannot run")
+  )
     return "stt-dependency-incompatible";
   if (raw.includes("not allowlisted") || raw.includes("blocked:")) return "stt-blocked";
   if (raw.includes("permission") && raw.includes("microphone")) return "mic-permission-denied";
@@ -221,6 +291,14 @@ export function healFault(text: string): HealClass | "none" {
   )
     return "none";
   if (HEAL_CLASSES.includes(text as HealClass)) return text as HealClass;
+  if (EAR_IDLE.test(String(text || ""))) return "none";
+  // The short "speech recognition not ready" line, in any of the owner's languages: the ear is down, so the worker is
+  // started again (the raw worker text stays in Voice diagnostics).
+  const trimmed = String(text || "")
+    .trim()
+    .replace(/[.!?\u0964]+$/, "");
+  if (Object.values(EAR_LINES["not-ready"]).some((line) => line === trimmed))
+    return "stt-engine-crash";
   const named = classifyVoiceFault(text);
   if (named !== "none") return named;
   if (/not installed|speech recognition|faster-whisper|weights|model/i.test(text)) {
@@ -232,6 +310,35 @@ export function healFault(text: string): HealClass | "none" {
 export function noteHealFixed(fault: HealClass | string): string {
   if (HEAL_CLASSES.includes(fault as HealClass)) return FIXED[fault as HealClass];
   return "Fixed: voice";
+}
+
+/**
+ * The part of a voice error line that is the microphone's own fault, else null. An allowlist: only a microphone,
+ * sleep or audio-context class is the microphone's. A speech, download, voice or unknown line (for example "Model
+ * download ho raha hai") is never handed to the microphone part, which made a working microphone read as broken.
+ */
+export function micFaultText(fault: string | null | undefined): string | null {
+  const text = String(fault || "").trim();
+  if (!text) return null;
+  const named = classifyVoiceFault(text);
+  if (/^(mic-|vad-)/.test(named) || named === "sleep-resume" || named === "audio-context-suspended")
+    return text;
+  // A line no class names is the microphone's only when it speaks of the microphone (in English, Hinglish or Hindi,
+  // as plainFaultLine writes it) and of nothing being fetched or heard.
+  return named === "none" &&
+    /\bmic(?:rophone)?\b|\u092e\u093e\u0907\u0915\u094d\u0930\u094b\u092b(?:\u093c)?\u094b\u0928/i.test(
+      text,
+    ) &&
+    !/download|speech|voice|\u0921\u093e\u0909\u0928\u0932\u094b\u0921|\u092c\u094b\u0932\u0940/i.test(
+      text,
+    )
+    ? text
+    : null;
+}
+
+/** True when a fault line is the speech recognition (ear) part: a speech class, never an idle or warm-up state. */
+export function isEarFault(text: string | null | undefined): boolean {
+  return healFault(String(text || "")).startsWith("stt-");
 }
 
 /** Raw installer and host errors stay on the status line. Captions get this. */

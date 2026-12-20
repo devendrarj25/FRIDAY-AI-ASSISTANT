@@ -239,6 +239,48 @@ describe("the record of a job's outcome", () => {
     expect(seen[0]?.[0]).toBe("tool:Gradle");
     expect(seen[0]?.[1]).toMatchObject({ state: "verified", version: "9.2.1", action: "reuse" });
   });
+  it("records where the tool now is in the install inventory, with its home", async () => {
+    const places: Array<[string, Record<string, unknown>]> = [];
+    const ledger = {
+      setItem: () => undefined,
+      recordInventory: (id: string, entry: Record<string, unknown>) => places.push([id, entry]),
+    };
+    await toolchain.recordedOutcome(
+      { id: "Gradle", winget: "Gradle.Gradle" },
+      "install",
+      "C:\\FRIDAY",
+      Promise.resolve({ ok: true, version: "9.2.1" }),
+      ledger,
+      async () => ({ path: "D:\\Tools\\gradle\\bin\\gradle.bat", manager: "winget" }),
+    );
+    expect(places).toEqual([
+      [
+        "tool:Gradle",
+        {
+          kind: "tool",
+          version: "9.2.1",
+          path: "D:\\Tools\\gradle\\bin\\gradle.bat",
+          home: "machine",
+        },
+      ],
+    ]);
+  });
+  it("writes no inventory place when the tool cannot be located", async () => {
+    const places: unknown[] = [];
+    const ledger = {
+      setItem: () => undefined,
+      recordInventory: (...a: unknown[]) => places.push(a),
+    };
+    await toolchain.recordedOutcome(
+      { id: "G" },
+      "install",
+      "R",
+      Promise.resolve({ ok: true, version: "1" }),
+      ledger,
+      async () => ({ path: null }),
+    );
+    expect(places).toEqual([]);
+  });
   it("records nothing for a failure or an uninstall", async () => {
     const seen: unknown[] = [];
     const ledger = { setItem: (...a: unknown[]) => seen.push(a) };

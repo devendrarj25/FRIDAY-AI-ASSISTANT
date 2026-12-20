@@ -193,7 +193,17 @@ async function probe() {
   // bitsandbytes is optional: without it FRIDAY trains plain LoRA instead of
   // 4-bit QLoRA, which still works, just slower and heavier on memory.
   const missing = REQUIRED_MODULES.filter((m) => !chosen.found[m]);
+  // The best fine-tune of each kind this PC runs (finetunePlan): the page shows it and a run without an owner choice uses it.
+  let plan = null;
+  try {
+    plan = (ctx.finetunePlan || finetunePlan)(await (ctx.facts || gatherFacts)(), {
+      quantised: Boolean(chosen.found.bitsandbytes),
+    });
+  } catch {
+    plan = null;
+  }
   return {
+    ...(plan ? { plan } : {}),
     ready: missing.length === 0,
     python: chosen.exe,
     source: chosen.source,
@@ -642,18 +652,27 @@ async function start(options = {}) {
     };
   }
   const readiness = await (ctx.probe || probe)();
-  if (!options.base) return { ok: false, error: "No base model was selected." };
-
   // Choose the backend from what this PC can do and what the owner set; a refusal names the reason.
   const facts = await (ctx.facts || gatherFacts)();
-  const registry = trainerRegistry();
-  const probeEnv = { facts, readiness, ...(ctx.trainerEnv || {}), custom: options.customTrainer };
-  const probes = await Promise.all(registry.map((desc) => probeTrainer(desc, probeEnv)));
+  // The PC's own plan fills what the owner did not choose: the base (his best chat model that fits this PC), its size,
+  // and the rank, batch and sequence length of the highest level this PC reaches. An owner value always wins.
+  // The adapter type comes first: without bitsandbytes (or when the owner asks for plain LoRA) the plan measures the
+  // PC for 16-bit LoRA, so its default base is one that run can really train.
   const requestedType = ADAPTER_TYPES.includes(options.adapterType)
     ? options.adapterType
     : options.quantised !== false && readiness.quantised !== false
       ? "qlora"
       : "lora";
+  const plan = (ctx.finetunePlan || finetunePlan)(facts, {
+    quantised: requestedType === "qlora",
+  }).chat;
+  options = withPlanDefaults(options, plan, preference);
+  if (!options.base) {
+    return { ok: false, error: `No base model was selected, and ${plan.reason}.` };
+  }
+  const registry = trainerRegistry();
+  const probeEnv = { facts, readiness, ...(ctx.trainerEnv || {}), custom: options.customTrainer };
+  const probes = await Promise.all(registry.map((desc) => probeTrainer(desc, probeEnv)));
   const chosen = chooseTrainer({
     setting: typeof ctx.trainerSetting === "function" ? ctx.trainerSetting() : options.trainer,
     job: {
@@ -875,7 +894,10 @@ async function startEmbed(options = {}) {
       output,
       epochs: num(options.epochs, 1),
       learningRate: num(options.learningRate, 2e-5),
-      batchSize: Math.round(num(options.batchSize, 16)),
+      // The batch of this PC's ladder (finetunePlan embed): a bigger card or more memory trains on bigger batches.
+      batchSize: Math.round(
+        num(options.batchSize, (ctx.finetunePlan || finetunePlan)(facts).embed.batchSize),
+      ),
       k: Math.round(num(options.k, 3)),
       seed: Number.isFinite(Number(options.seed)) ? Number(options.seed) : 42,
       privacy: { vetted: true, droppedByReason: dropped },
@@ -1174,6 +1196,7 @@ async function startVoice(options = {}) {
     const output = path.join(VOICE_TUNED_DIR(), id);
     fs.mkdirSync(output, { recursive: true });
     const num = (v, d) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d);
+    const voicePlan = (ctx.finetunePlan || finetunePlan)(facts).voice;
     const job = {
       protocol: JOB_PROTOCOL,
       task: "voice",
@@ -1186,8 +1209,9 @@ async function startVoice(options = {}) {
       output,
       epochs: num(options.epochs, 3),
       learningRate: num(options.learningRate, 1e-4),
-      batchSize: Math.round(num(options.batchSize, 4)),
-      rank: Math.round(num(options.rank, 8)),
+      // The batch and rank of this PC's ladder (finetunePlan voice); an owner value wins.
+      batchSize: Math.round(num(options.batchSize, voicePlan.batchSize)),
+      rank: Math.round(num(options.rank, voicePlan.rank)),
       mergeWeight: Math.min(1, num(options.mergeWeight, 1)),
       quantization: "int8",
       language: typeof options.language === "string" && options.language ? options.language : "en",
@@ -2014,6 +2038,288 @@ async function gatherFacts() {
   return facts;
 }
 
+/* ------------------------------------------------------------------ the per-PC ceiling and defaults (pcFit) */
+
+/** `trainers.pcFit` of config/training-envs.json, or null when the manifest has none. */
+function fitTable(manifest = readManifest()) {
+  const fit = manifest?.trainers?.pcFit;
+  return isObject(fit) && Array.isArray(fit.qloraVramGb) && fit.qloraVramGb.length ? fit : null;
+}
+
+/** Sorted [paramsB, GB] rows of a table, numbers only. */
+function tableRows(rows) {
+  return (Array.isArray(rows) ? rows : [])
+    .filter((r) => Array.isArray(r) && r.length >= 2 && r.every((v) => Number(v) > 0))
+    .map((r) => [Number(r[0]), Number(r[1])])
+    .sort((a, b) => a[0] - b[0]);
+}
+
+/**
+ * The GB a base of `paramsB` needs by the table: linear between two rows, and the last row's slope beyond the end. Below
+ * the first row (the source lists nothing smaller) the first two rows' slope is carried down, never under the first
+ * row's figure scaled by size, so a small base needs less than the first row and is never refused by the table's start.
+ * NaN for an empty table.
+ */
+function needGb(rows, paramsB) {
+  const t = tableRows(rows);
+  if (!t.length) return NaN;
+  const p = Math.max(0, Number(paramsB) || 0);
+  const [f0, h0] = t[0];
+  if (p <= f0) {
+    const [f1, h1] = t[1] || [f0, h0];
+    const slope = f1 > f0 ? (h1 - h0) / (f1 - f0) : 0;
+    return Math.max(h0 - slope * (f0 - p), (h0 * p) / f0);
+  }
+  for (let i = 1; i < t.length; i += 1) {
+    const [p1, g1] = t[i];
+    const [p0, g0] = t[i - 1];
+    if (p <= p1) return g0 + ((g1 - g0) * (p - p0)) / (p1 - p0);
+  }
+  const [pa, ga] = t[t.length - 2] || [0, 0];
+  const [pb, gb] = t[t.length - 1];
+  return gb + ((gb - ga) / (pb - pa || 1)) * (p - pb);
+}
+
+/**
+ * The largest base (in billions, one decimal) whose need by the table (needGb, which rises with the size) fits `gb`,
+ * up to the table's last row; 0 when not even a 0.1B base fits.
+ */
+function paramsForGb(rows, gb) {
+  const t = tableRows(rows);
+  const have = Number(gb);
+  if (!t.length || !(have > 0)) return 0;
+  // Tenths of a billion, searched by halves over the rising need.
+  const fits = (tenths) => needGb(t, tenths / 10) <= have + 1e-9;
+  let lo = 0;
+  let hi = Math.round(t[t.length - 1][0] * 10);
+  if (fits(hi)) return hi / 10;
+  while (hi - lo > 1) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (fits(mid)) lo = mid;
+    else hi = mid;
+  }
+  return lo / 10;
+}
+
+const GB_MB = 1024;
+
+/**
+ * The ceiling of THIS PC for one backend and job: `{ maxParamsB, by: "vram" | "ram", how }`, or null when the PC was
+ * not measured (no memory figure) or the manifest has no pcFit table (the descriptor's maxParamsB then applies).
+ * CUDA (an NVIDIA card and a backend that trains on it): the QLoRA table for a qlora job, the LoRA table otherwise,
+ * within vramShare of the card, and never more than the memory can load (cudaRamFactor). CPU: the fp16 weights times
+ * cpuRamFactor plus overheadGb within ramShare of the memory, the run's own headroom rule (preflightCheck).
+ */
+function pcMaxParamsB(desc, job = {}, facts = {}, manifest = readManifest()) {
+  const fit = fitTable(manifest);
+  const ramMb = Number(facts?.ramTotalMb);
+  if (!fit || !(ramMb > 0)) return null;
+  const caps = desc?.capabilities || {};
+  const bytes = Number(fit.bytesPerParam) || 2;
+  const overhead = Number(fit.overheadGb) || 1;
+  const ramGb = (ramMb / GB_MB) * (Number(fit.ramShare) || 0.75);
+  const ramFor = (factor) =>
+    Math.max(0, Math.floor(((ramGb - overhead) / (bytes * factor)) * 10) / 10);
+  const cuda = facts.gpu?.nvidia === true && caps.supportsCuda === true;
+  if (cuda && Number(facts.gpu.vramMb) > 0) {
+    const qlora = job.adapterType === "qlora";
+    const vramGb = (Number(facts.gpu.vramMb) / GB_MB) * (Number(fit.vramShare) || 0.9);
+    const byVram = paramsForGb(qlora ? fit.qloraVramGb : fit.loraVramGb, vramGb);
+    const byRam = ramFor(Number(fit.cudaRamFactor) || 1.2);
+    return byRam < byVram
+      ? { maxParamsB: byRam, by: "ram", how: "in this PC's memory" }
+      : {
+          maxParamsB: byVram,
+          by: "vram",
+          how: `${qlora ? "4-bit QLoRA" : "16-bit LoRA"} on ${Math.round(Number(facts.gpu.vramMb) / GB_MB)} GB of video memory`,
+        };
+  }
+  if (!caps.supportsCpu) return null;
+  return {
+    maxParamsB: ramFor(Number(fit.cpuRamFactor) || 2.5),
+    by: "ram",
+    how: `on the CPU with ${Math.round(ramMb / GB_MB)} GB of memory`,
+  };
+}
+
+/** `4` out of `unsloth/Qwen3.5-4B-GGUF`, `0.8` out of `Qwen3.5-0.8B`, `35` out of `Qwen3.5-35B-A3B`; null when unnamed. */
+function paramsOfName(name) {
+  const last =
+    String(name || "")
+      .split("/")
+      .pop() || "";
+  const m = /(?:^|[-_.:])(\d+(?:\.\d+)?)b(?![a-z])/i.exec(last);
+  return m ? Number(m[1]) : null;
+}
+
+/** Every pin of config/chat-tiers.json (any depth) as tag -> GGUF repo, so a planned chat tag names its weights. */
+function tierRepos(tiers) {
+  const out = new Map();
+  const walk = (node) => {
+    if (Array.isArray(node)) return node.forEach(walk);
+    if (!isObject(node)) return;
+    if (typeof node.ollamaTag === "string" && isObject(node.gguf) && node.gguf.repo) {
+      if (!out.has(node.ollamaTag)) out.set(node.ollamaTag, String(node.gguf.repo));
+    }
+    Object.values(node).forEach(walk);
+  };
+  walk(tiers);
+  return out;
+}
+
+/**
+ * The PC's own chat models as training bases, best first: `[{ role, tag, base, paramsB }]` from the plan setup recorded
+ * (runtime/setup-plan.json `specs`, roles best and fast) and the GGUF repo the tier table names for each tag; the
+ * training base is that repo's own weights (the repo without `-GGUF`), so an adapter trains the model the PC chats with.
+ * `deps.plan` and `deps.tiers` replace the two files in tests. [] when nothing was recorded.
+ */
+function chatBases(deps = {}) {
+  const read = (file) => {
+    try {
+      return JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch {
+      return null;
+    }
+  };
+  const plan =
+    deps.plan !== undefined
+      ? deps.plan
+      : read(path.join(paths.base(), "runtime", "setup-plan.json"));
+  let tiers = deps.tiers;
+  if (tiers === undefined) {
+    try {
+      tiers = require("./resource-paths.cjs").readConfigJson("chat-tiers.json", null)?.value;
+    } catch {
+      tiers = null;
+    }
+  }
+  const specs = Array.isArray(plan?.specs) ? plan.specs : [];
+  const repos = tierRepos(tiers);
+  const out = [];
+  for (const role of ["best", "fast"]) {
+    const spec = specs.find((s) => isObject(s) && s.role === role && typeof s.id === "string");
+    if (!spec || out.some((b) => b.tag === spec.id)) continue;
+    const repo = repos.get(spec.id);
+    if (!repo) continue;
+    const base = repo.replace(/-GGUF$/i, "");
+    const paramsB = paramsOfName(base);
+    if (paramsB) out.push({ role, tag: spec.id, base, paramsB });
+  }
+  return out;
+}
+
+/** The first level whose minRatio the PC reaches (the levels are listed from the highest). */
+function levelFor(levels, ratio) {
+  const list = (Array.isArray(levels) ? levels : []).filter(isObject);
+  return list.find((l) => ratio >= Number(l.minRatio || 0)) || list[list.length - 1] || null;
+}
+
+/** The first row of a device-or-memory ladder this PC meets (minVramMb on an NVIDIA card, else minRamMb). */
+function ladderFor(rows, facts = {}) {
+  const vram = facts.gpu?.nvidia === true ? Number(facts.gpu.vramMb) || 0 : 0;
+  const ram = Number(facts.ramTotalMb) || 0;
+  return (
+    (Array.isArray(rows) ? rows : [])
+      .filter(isObject)
+      .find((r) =>
+        r.minVramMb !== undefined
+          ? vram > 0 && vram >= Number(r.minVramMb)
+          : ram >= Number(r.minRamMb || 0),
+      ) || null
+  );
+}
+
+/**
+ * The best fine-tune of each kind THIS PC can run, at its highest level: `{ chat, embed, voice }`.
+ * chat: the backend road (unsloth on a card that meets its floor, else FRIDAY's own trainer on the card or the CPU), the
+ * adapter type (4-bit QLoRA on a card, 16-bit LoRA when `deps.quantised` is false or on the CPU), the ceiling (pcMaxParamsB), the base (the PC's best chat model
+ * when it fits, else its fast one; null when none was recorded or none fits) and the rank, batch, accumulation and
+ * sequence length of its level. embed and voice: the device and the batch (and rank) of their ladder. Never throws.
+ */
+function finetunePlan(facts = {}, deps = {}) {
+  const manifest = deps.manifest || readManifest();
+  const fit = fitTable(manifest);
+  const all = allTrainers(manifest);
+  const byId = (id) => all.find((d) => d.id === id);
+  const card = facts.gpu?.nvidia === true && Number(facts.gpu.vramMb) > 0;
+  const unsloth = byId("unsloth");
+  const own = byId("friday-own");
+  const onUnsloth =
+    card &&
+    unsloth &&
+    Number(facts.gpu.vramMb) >= Number(unsloth.capabilities.minVramMb || 0) &&
+    (!Number(facts.gpu.computeCap) || Number(facts.gpu.computeCap) >= 7.5);
+  const desc = onUnsloth ? unsloth : own;
+  // 4-bit QLoRA on a card unless the run cannot quantise (no bitsandbytes, or the owner asked for LoRA): then 16-bit LoRA.
+  const adapterType = card && deps.quantised !== false ? "qlora" : "lora";
+  const ceiling = desc ? pcMaxParamsB(desc, { adapterType }, facts, manifest) : null;
+  const max = ceiling ? ceiling.maxParamsB : 0;
+  const bases = deps.bases || chatBases(deps);
+  const pick = bases.find((b) => max > 0 && b.paramsB <= max) || null;
+  const level = levelFor(
+    card ? fit?.cudaLevels : fit?.cpuLevels,
+    pick && pick.paramsB > 0 ? max / pick.paramsB : 0,
+  );
+  const batch = Math.max(1, Math.round(Number(level?.batch) || 1));
+  const effective = Math.max(batch, Math.round(Number(fit?.effectiveBatch) || 8));
+  const embedRow = ladderFor(fit?.embedBatch, facts);
+  const voiceRow = ladderFor(fit?.voiceLevels, facts);
+  return {
+    chat: {
+      backend: desc ? desc.id : null,
+      device: card ? "cuda" : "cpu",
+      adapterType,
+      maxParamsB: max,
+      ceiling: ceiling ? ceiling.how : "this PC was not measured",
+      base: pick ? pick.base : null,
+      baseParamsB: pick ? pick.paramsB : null,
+      baseTag: pick ? pick.tag : null,
+      rank: Number(level?.rank) || 16,
+      batchSize: batch,
+      gradientAccumulation: Math.max(1, Math.round(effective / batch)),
+      maxLength: Number(level?.maxLength) || 1024,
+      reason: pick
+        ? `${pick.base} (the ${pick.role} chat model of this PC) fits: up to ${max}B ${ceiling.how}`
+        : bases.length
+          ? `none of this PC's chat models fits: up to ${max}B ${ceiling ? ceiling.how : ""}`.trim()
+          : "no chat model is recorded for this PC yet (run Setup)",
+    },
+    embed: { device: card ? "cuda" : "cpu", batchSize: Number(embedRow?.batch) || 16 },
+    voice: {
+      device: card ? "cuda" : "cpu",
+      batchSize: Number(voiceRow?.batch) || 4,
+      rank: Number(voiceRow?.rank) || 8,
+    },
+  };
+}
+
+/**
+ * The job options with the plan's defaults under them: the base and its size when none was chosen (or the size when
+ * the chosen base is the planned one), then rank, batch, accumulation and sequence length. A preference run keeps the
+ * trainer's own batch unless the plan's batch is 2 or more (KTO compares rows inside a batch).
+ */
+function withPlanDefaults(options = {}, plan = {}, preference = false) {
+  const out = { ...options };
+  if (!out.base && plan.base) {
+    out.base = plan.base;
+    out.baseParamsB = plan.baseParamsB;
+  } else if (out.base && out.base === plan.base && !(Number(out.baseParamsB) > 0)) {
+    out.baseParamsB = plan.baseParamsB;
+  } else if (out.base && !(Number(out.baseParamsB) > 0) && paramsOfName(out.base)) {
+    out.baseParamsB = paramsOfName(out.base);
+  }
+  const fill = (key, value) => {
+    if (!(Number(out[key]) > 0) && Number(value) > 0) out[key] = Number(value);
+  };
+  fill("rank", plan.rank);
+  fill("maxLength", plan.maxLength);
+  if (!preference || Number(plan.batchSize) >= 2) {
+    fill("batchSize", plan.batchSize);
+    fill("gradientAccumulation", plan.gradientAccumulation);
+  }
+  return out;
+}
+
 /** Does the descriptor cover this job (method, adapter type, base size, CPU or GPU)? */
 function supportsJob(desc, job, facts = {}) {
   const caps = desc.capabilities;
@@ -2024,7 +2330,16 @@ function supportsJob(desc, job, facts = {}) {
   }
   if (job.adapterType === "qlora" && !caps.supportsCuda)
     return { ok: false, reason: "QLoRA needs a CUDA backend" };
-  if (caps.maxParamsB && Number(job.paramsB) > caps.maxParamsB) {
+  // A measured PC has its own ceiling (pcMaxParamsB, from its video memory or memory); the descriptor's fixed
+  // maxParamsB is only the answer for a PC that was not measured.
+  const fit = pcMaxParamsB(desc, job, facts);
+  if (fit && Number(job.paramsB) > fit.maxParamsB) {
+    return {
+      ok: false,
+      reason: `a ${Number(job.paramsB)}B base needs more ${fit.by === "vram" ? "video memory" : "memory"} than this PC has (up to ${fit.maxParamsB}B fits ${fit.how})`,
+    };
+  }
+  if (!fit && caps.maxParamsB && Number(job.paramsB) > caps.maxParamsB) {
     return { ok: false, reason: `the base is over ${caps.maxParamsB}B parameters` };
   }
   const gpu = facts.gpu?.nvidia === true;
@@ -2271,6 +2586,11 @@ function buildJob({ id, options, vetted, readiness, desc, dataset, heldOut, outp
     learningRate: num(options.learningRate, PREFERENCE_METHODS.includes(method) ? 5e-5 : 2e-4),
     ...(PREFERENCE_METHODS.includes(method) ? { beta: num(options.beta, 0.1) } : {}),
     maxLength: num(options.maxLength, 1024),
+    // The per-device batch and the accumulation of the PC's level (finetunePlan); absent, the trainer's own defaults.
+    ...(num(options.batchSize, 0) ? { batchSize: Math.round(num(options.batchSize, 1)) } : {}),
+    ...(num(options.gradientAccumulation, 0)
+      ? { gradientAccumulation: Math.round(num(options.gradientAccumulation, 1)) }
+      : {}),
     seed: Number.isFinite(Number(options.seed)) ? Number(options.seed) : 42,
     budget: {
       maxMinutes: num(options.maxMinutes, 360),
@@ -2304,8 +2624,8 @@ function llamafactoryYaml(job, datasetName, datasetDir) {
     cutoff_len: job.maxLength,
     num_train_epochs: job.epochs,
     learning_rate: job.learningRate,
-    per_device_train_batch_size: 1,
-    gradient_accumulation_steps: 4,
+    per_device_train_batch_size: job.batchSize || 1,
+    gradient_accumulation_steps: job.gradientAccumulation || 4,
     seed: job.seed,
     output_dir: job.output,
     logging_steps: 1,
@@ -3124,6 +3444,11 @@ module.exports = {
   probeTrainer,
   chooseTrainer,
   supportsJob,
+  pcMaxParamsB,
+  finetunePlan,
+  chatBases,
+  withPlanDefaults,
+  paramsOfName,
   preflightCheck,
   estimateSeconds,
   recordTiming,

@@ -45,12 +45,39 @@ export type FinetuneAdapter = {
   active: boolean;
 };
 
+/**
+ * The best fine-tune of each kind THIS PC can run, at its highest level (electron/finetune.cjs finetunePlan): measured
+ * from its video memory, memory and card at run time, never a fixed size. `chat.base` is the PC's own chat model that
+ * fits (null when none was recorded or none fits; `chat.reason` says why).
+ */
+export type FinetunePlan = {
+  chat: {
+    backend: string | null;
+    device: "cuda" | "cpu";
+    adapterType: AdapterType;
+    maxParamsB: number;
+    ceiling: string;
+    base: string | null;
+    baseParamsB: number | null;
+    baseTag: string | null;
+    rank: number;
+    batchSize: number;
+    gradientAccumulation: number;
+    maxLength: number;
+    reason: string;
+  };
+  embed: { device: "cuda" | "cpu"; batchSize: number };
+  voice: { device: "cuda" | "cpu"; batchSize: number; rank: number };
+};
+
 export type FinetuneReadiness = {
   ready: boolean;
   python: string | null;
   missing: string[];
   quantised?: boolean;
   detail: string;
+  /** This PC's plan; absent outside the desktop app or when the PC could not be read. */
+  plan?: FinetunePlan;
 };
 
 export type FinetuneState = { runs: FinetuneRun[]; activeAdapter: string | null; busy: boolean };
@@ -424,7 +451,8 @@ export function acceptAdapter(
  * the real numbers so the approval is informed, and the run itself is local-only.
  */
 export async function proposeFinetune(options: {
-  base: string;
+  /** The base to train. Unset: this PC's own chat model that fits (FinetunePlan chat.base). */
+  base?: string;
   epochs?: number;
   rank?: number;
   learningRate?: number;
@@ -463,6 +491,17 @@ export async function proposeFinetune(options: {
 
   const readiness = await finetuneProbe();
   if (!readiness.ready) return { started: false, reason: readiness.detail };
+  const planned = readiness.plan?.chat;
+  const base = options.base || planned?.base || "";
+  if (!base) {
+    return {
+      started: false,
+      reason: `No base model is chosen, and ${planned?.reason ?? "this PC has no plan yet"}.`,
+    };
+  }
+  const baseParamsB =
+    options.baseParamsB ??
+    (base === planned?.base && planned.baseParamsB ? planned.baseParamsB : undefined);
 
   const selection = await selectTrainingRows(options.rows ?? [], {
     classesAccepted: options.classesAccepted ?? [],
@@ -493,14 +532,14 @@ export async function proposeFinetune(options: {
   };
   const item = await governance.submit({
     kind: "self-upgrade",
-    title: `Train a local adapter for ${options.base}`,
+    title: `Train a local adapter for ${base}`,
     rationale:
       method === "sft"
-        ? `${examples.length} verified successes become a LoRA${readiness.quantised ? "/QLoRA" : ""} adapter for ${options.base}, with ${heldOut.length} held out to check it. Everything runs on this PC — no data leaves the machine — and the current model stays available to switch back to.`
-        : `Your own edits and thumbs (${options.preferences?.length ?? 0} rows) become a ${method.toUpperCase()} LoRA adapter for ${options.base}. It must pass the same checks as any adapter before it is used. Everything runs on this PC — no data leaves the machine — and the current model stays available to switch back to.`,
+        ? `${examples.length} verified successes become a LoRA${readiness.quantised ? "/QLoRA" : ""} adapter for ${base}, with ${heldOut.length} held out to check it. Everything runs on this PC — no data leaves the machine — and the current model stays available to switch back to.`
+        : `Your own edits and thumbs (${options.preferences?.length ?? 0} rows) become a ${method.toUpperCase()} LoRA adapter for ${base}. It must pass the same checks as any adapter before it is used. Everything runs on this PC — no data leaves the machine — and the current model stays available to switch back to.`,
     risk: "review",
     evidence: [
-      `base:${options.base}`,
+      `base:${base}`,
       `examples:${examples.length}`,
       `heldout:${heldOut.length}`,
       ...(method === "sft" ? [] : [`method:${method}`]),
@@ -513,7 +552,7 @@ export async function proposeFinetune(options: {
     ],
     apply: async () => {
       const result = await bridge()!.finetuneStart!({
-        base: options.base,
+        base,
         examples,
         heldOut,
         ...((options.preferences?.length ?? 0) > 0 ? { preferences: options.preferences } : {}),
@@ -527,7 +566,7 @@ export async function proposeFinetune(options: {
         ...(options.trainer ? { trainer: options.trainer } : {}),
         ...(options.adapterType ? { adapterType: options.adapterType } : {}),
         ...(options.baseSha256 ? { baseSha256: options.baseSha256 } : {}),
-        ...(options.baseParamsB ? { baseParamsB: options.baseParamsB } : {}),
+        ...(baseParamsB ? { baseParamsB } : {}),
         ...(options.skill ? { skill: options.skill } : {}),
       });
       holder.run = result.run;

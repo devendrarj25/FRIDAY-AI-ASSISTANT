@@ -338,6 +338,89 @@ function ollamaLocations(env = process.env) {
   ].filter(Boolean);
 }
 
+/** Where Ollama keeps its models: `OLLAMA_MODELS`, else `<home>/.ollama/models` (docs.ollama.com/faq, read 2026-12-20). */
+function ollamaStoreDir(env = process.env, home = require("node:os").homedir()) {
+  const set = String(env?.OLLAMA_MODELS || "").trim();
+  return set || path.join(home, ".ollama", "models");
+}
+
+/**
+ * The models Ollama holds on disk, read from its own store without its server (a PC where Ollama is installed but not
+ * running): `{ name, size, digest }` rows, from `<store>/manifests/registry.ollama.ai/<namespace>/<name>/<tag>`. A model
+ * counts as held only when every layer blob of its manifest is in `blobs/` with the size the manifest lists, so a
+ * half-pulled model is not held. `name` is written the way `ollama list` writes it (`qwen3.5:2b`, `owner/model:tag`).
+ * Null when the store cannot be read; a broken manifest is skipped. Read-only, never throws.
+ */
+function ollamaHeldFromManifests(env = process.env, { homeDir, store } = {}) {
+  try {
+    const base = store || ollamaStoreDir(env, homeDir || require("node:os").homedir());
+    const registry = path.join(base, "manifests", "registry.ollama.ai");
+    const blobs = path.join(base, "blobs");
+    const dirs = (folder) =>
+      fs
+        .readdirSync(folder, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name);
+    const rows = [];
+    for (const ns of dirs(registry)) {
+      for (const name of dirs(path.join(registry, ns))) {
+        const folder = path.join(registry, ns, name);
+        let tags = [];
+        try {
+          tags = fs
+            .readdirSync(folder, { withFileTypes: true })
+            .filter((entry) => entry.isFile())
+            .map((entry) => entry.name);
+        } catch {
+          continue;
+        }
+        for (const tag of tags) {
+          try {
+            const raw = fs.readFileSync(path.join(folder, tag));
+            const manifest = JSON.parse(raw.toString("utf8"));
+            const layers = [
+              manifest.config,
+              ...(Array.isArray(manifest.layers) ? manifest.layers : []),
+            ]
+              .filter((layer) => layer && layer.digest)
+              .map((layer) => ({ digest: String(layer.digest), size: Number(layer.size) || 0 }));
+            if (!layers.length) continue;
+            const complete = layers.every((layer) => {
+              if (!/^sha256:[0-9a-f]{64}$/i.test(layer.digest)) return false;
+              try {
+                return (
+                  fs.statSync(path.join(blobs, layer.digest.replace(":", "-"))).size === layer.size
+                );
+              } catch {
+                return false;
+              }
+            });
+            if (!complete) continue;
+            const seen = new Set();
+            let size = 0;
+            for (const layer of Array.isArray(manifest.layers) ? manifest.layers : []) {
+              const key = String(layer?.digest || "");
+              if (!key || seen.has(key)) continue;
+              seen.add(key);
+              size += Number(layer.size) || 0;
+            }
+            rows.push({
+              name: `${ns === "library" ? "" : `${ns}/`}${name}:${tag}`,
+              size,
+              digest: require("node:crypto").createHash("sha256").update(raw).digest("hex"),
+            });
+          } catch {
+            /* a broken or unreadable manifest is not a held model */
+          }
+        }
+      }
+    }
+    return rows.sort((a, b) => a.name.localeCompare(b.name));
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The version `ollama --version` reports for the client. A running older
  * daemon prints its own line first and the client on a "client version is"
@@ -581,6 +664,8 @@ async function latestOfficialRelease(id, options = {}) {
 
 module.exports = {
   ollamaLocations,
+  ollamaStoreDir,
+  ollamaHeldFromManifests,
   ollamaClientVersion,
   findInstalledOllama,
   findInstalledOllamaAsync,

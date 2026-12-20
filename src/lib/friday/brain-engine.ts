@@ -386,8 +386,22 @@ import {
   registerTaskRunners,
 } from "./self/task-runners";
 import { handleDoctorCommand } from "./doctor-engine";
-import { handleInstallerCommand } from "./installer-engine";
-import { handleModelsCommand } from "./models-command";
+import {
+  handleInstallerCommand,
+  installer,
+  SERVICE_HALTED,
+  serviceCommandFor,
+  serviceDecision,
+} from "./installer-engine";
+import {
+  handleModelsCommand,
+  parseRuntimeRequest,
+  RUNTIME_HALTED,
+  runRuntimeRequest,
+  runtimeDecision,
+  runtimeFreesOnly,
+  runtimeLabel,
+} from "./models-command";
 import { parseImageRequest, runImageRequest } from "./image-command";
 import {
   desktopApi,
@@ -595,6 +609,9 @@ export type AnsweredBy = {
   line: string;
   parts?: string[];
 };
+
+/** The approval card's tool name for a runtime or service command (load, unload, free memory, start, stop). */
+const RUNTIME_TOOL = "friday.runtime";
 
 /** What a tool says when the kernel is down: FRIDAY restarts it on its own, and Setup is the way when it stays down. */
 const KERNEL_DOWN_LINE =
@@ -2659,6 +2676,39 @@ class BrainStore {
       return;
     }
 
+    // "qwen unload karo", "GPU free karo", "llama.cpp band karo", "start docker": a runtime or service action, gated by
+    // the autonomy dial (the one approval card) and Stop everything, then read back from the live runner state.
+    const runtimeReq = parseRuntimeRequest(work);
+    const serviceReq = runtimeReq ? null : serviceCommandFor(work);
+    if (runtimeReq || serviceReq?.id) {
+      stampUnderstanding("runtime command — no model");
+      const label = runtimeReq
+        ? runtimeLabel(runtimeReq)
+        : `${serviceReq!.op} the ${serviceReq!.id} service`;
+      void this.answerFromBaseline(run, {
+        handled: true,
+        kind: "action",
+        text: "",
+        confidence: 1,
+        resolve: () =>
+          this.runGatedCommand(
+            run,
+            label,
+            runtimeReq ? runtimeDecision(runtimeReq) : serviceDecision(serviceReq!.op),
+            runtimeReq ? RUNTIME_HALTED : SERVICE_HALTED,
+            runtimeReq ? { ...runtimeReq } : { service: serviceReq!.id, op: serviceReq!.op },
+            async () => {
+              if (runtimeReq) return runRuntimeRequest(runtimeReq);
+              const out = await installer.serviceAction(serviceReq!.id!, serviceReq!.op);
+              return out.message;
+            },
+            // Unloading a model or stopping an engine or a service only frees the PC, so it still may while halted.
+            runtimeReq ? runtimeFreesOnly(runtimeReq) : serviceReq!.op === "stop",
+          ),
+      });
+      return;
+    }
+
     const doctorReply = handleDoctorCommand(work);
     if (doctorReply) {
       stampUnderstanding("doctor command — no model");
@@ -3500,6 +3550,37 @@ class BrainStore {
     this.noteTurn(run, "orchestrator.report", `answered locally (${reply.kind})`);
     this.finishTurnStep(run, "done");
     this.finish(run);
+  }
+
+  /**
+   * A runtime or service command from chat or voice: refused while Stop everything is on (except an unload or a stop,
+   * which only frees the PC, and then still behind the dial), asked through the one approval card when the dial says
+   * so, otherwise run at once.
+   */
+  private async runGatedCommand(
+    run: Run,
+    label: string,
+    decision: "run" | "approve" | "block",
+    haltedLine: string,
+    args: Record<string, unknown>,
+    act: () => Promise<string>,
+    allowWhileHalted = false,
+  ): Promise<string> {
+    if (decision === "block" && !allowWhileHalted) return haltedLine;
+    // Halted but only freeing the PC: the dial still decides (Full runs, anything else asks), never a silent run.
+    const dial =
+      decision === "block"
+        ? autonomy.getSnapshot().approvalLevel === "full"
+          ? "run"
+          : "approve"
+        : decision;
+    if (dial === "approve") {
+      const allowed = await this.gateAction(run, RUNTIME_TOOL, "write", label, args);
+      if (!allowed) return `Cancelled — I did not ${label}.`;
+      if (autonomy.getSnapshot().halted && !allowWhileHalted) return haltedLine;
+    }
+    this.noteTurn(run, "execution.runners", label);
+    return act();
   }
 
   /**

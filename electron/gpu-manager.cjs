@@ -104,6 +104,9 @@ function visibleAdapters(facts) {
   }));
 }
 
+/** The reasons that keep models off the card. Everything else is a note about it. */
+const FALLBACK_CODES = Object.freeze(["owner-cpu", "no-adapter", "integrated-only"]);
+
 const REASON_TEXT = Object.freeze({
   "owner-cpu":
     "Compute is set to CPU in Settings, so models and speech stay off the graphics card.",
@@ -116,7 +119,10 @@ const REASON_TEXT = Object.freeze({
   "integrated-only":
     "This PC has only integrated graphics, so models use the CPU and shared memory.",
   "vram-low": "Video memory is nearly full, so FRIDAY runs fewer layers on the card for now.",
-  "vram-unread": "Video memory could not be read right now, so FRIDAY stays on the CPU for models.",
+  "vram-unread":
+    "Video memory could not be read right now; the engines place models on the card themselves.",
+  "window-on-integrated":
+    "Windows draws the FRIDAY window on the integrated chip while the fast card idles. Use the fast graphics card for FRIDAY to move it.",
   "software-render": "Chromium reports software drawing for this window.",
   none: "",
 });
@@ -133,6 +139,12 @@ const REASON_TEXT = Object.freeze({
  *   rendering   the decision this start made (renderingDecision), when known
  *   portable    true for the portable EXE (no Windows preference is read or written)
  *   maxVramGb   FRIDAY_MAX_VRAM_GB cap, 0 or missing for none
+ *   window      { integratedActive, discrete } from the graphics report (electron/gpu-status.cjs hybridVerdict): the
+ *               window draws on the integrated chip while a discrete card is present
+ *
+ * Video memory that could not be read ("vram-unread") is a note, never a fallback: one failed nvidia-smi read right after
+ * an Optimus card wakes used to put chat and speech on the CPU for the whole run. The engines (Ollama, llama.cpp) place
+ * layers on the card themselves when FRIDAY has no measurement, and placement stays "unknown".
  */
 function buildState({
   facts,
@@ -145,6 +157,7 @@ function buildState({
   rendering = null,
   portable = false,
   maxVramGb = 0,
+  window = null,
 } = {}) {
   const adapters = visibleAdapters(facts);
   const saved = normalizeMode(mode);
@@ -176,16 +189,17 @@ function buildState({
       ? Math.max(0, vram.totalMb - vram.usedMb)
       : null;
   if (discrete && gpu?.vendor === "nvidia" && !vram) reasons.push("vram-unread");
+  const preferenceHigh = preference?.state === "set" && preference.value === "2";
+  if (window?.integratedActive === true && !software && !preferenceHigh && !portable) {
+    reasons.push("window-on-integrated");
+  }
   if (freeMb !== null && vram.totalMb > 0 && freeMb < reserveMb(vram.totalMb) * 1.2) {
     reasons.push("vram-low");
   }
 
-  const computeOnGpu =
-    Boolean(gpu) && saved.compute !== "cpu" && discrete && !reasons.includes("vram-unread");
+  const computeOnGpu = Boolean(gpu) && saved.compute !== "cpu" && discrete;
   const fallbackCode =
-    reasons.find((r) =>
-      ["owner-cpu", "no-adapter", "integrated-only", "vram-unread"].includes(r),
-    ) || "none";
+    reasons.find((r) => FALLBACK_CODES.includes(r)) || (gpu ? "integrated-only" : "no-adapter");
 
   // This start asked for the card but Chromium reports software drawing: that is its own reason, not the saved mode's.
   const renderReason =
@@ -229,13 +243,28 @@ function buildState({
     vram: vram ? { totalMb: vram.totalMb, usedMb: vram.usedMb, freeMb } : null,
     maxVramGb: Number(maxVramGb) > 0 ? Number(maxVramGb) : 0,
     reasons: [...new Set(reasons)],
+    // The plain sentence for every reason that is a note about the card, not a fallback (keyed by its code).
+    notes: Object.fromEntries(
+      [...new Set(reasons)]
+        .filter((r) => !FALLBACK_CODES.includes(r) && REASON_TEXT[r])
+        .map((r) => [r, REASON_TEXT[r]]),
+    ),
     fallback: {
       active: !computeOnGpu,
       code: computeOnGpu ? "none" : fallbackCode,
-      text: computeOnGpu ? "" : REASON_TEXT[fallbackCode === "none" ? "vram-unread" : fallbackCode],
+      text: computeOnGpu ? "" : REASON_TEXT[fallbackCode],
+    },
+    // How the window draws on a hybrid PC, for pre-ready's high-performance switch on the next start.
+    window: {
+      integratedActive: window?.integratedActive === true,
+      discrete: typeof window?.discrete === "string" ? window.discrete : "",
+      forced: window?.forced === true,
     },
     headline,
-    needsOwner: reasons.includes("power-saving") || reasons.includes("driver-fault"),
+    needsOwner:
+      reasons.includes("power-saving") ||
+      reasons.includes("driver-fault") ||
+      reasons.includes("window-on-integrated"),
   };
 }
 
@@ -304,14 +333,30 @@ function createPlacementGovernor() {
 
 /** The environment the kernel and its workers read (kernel/gpu_budget.py). */
 function kernelEnv({ state, mode, maxVramGb = 0, stateFile = "" }) {
-  const out = {
-    FRIDAY_GPU_COMPUTE: normalizeMode(mode).compute,
-    FRIDAY_GPU_FALLBACK: state?.fallback?.active ? state.fallback.code : "",
-  };
+  const out = { FRIDAY_GPU_COMPUTE: normalizeMode(mode).compute };
+  // No state yet (the first kernel start often comes before the first reading): the plan's own fallback code stays.
+  if (state) out.FRIDAY_GPU_FALLBACK = state.fallback?.active ? state.fallback.code : "";
   const cap = Number(maxVramGb) > 0 ? String(maxVramGb) : "";
   if (cap) out.FRIDAY_MAX_VRAM_GB = cap;
   if (stateFile) out.FRIDAY_GPU_STATE = stateFile;
   return out;
+}
+
+/** What the state file says, without its clock. Pure. */
+function stateBody(state) {
+  return {
+    computeOnGpu: Boolean(state?.compute?.onGpu),
+    fallback: state?.fallback?.code || "none",
+    vramFreeMb: state?.vram?.freeMb ?? null,
+    vramTotalMb: state?.vram?.totalMb ?? null,
+    maxVramGb: state?.maxVramGb || 0,
+    // The window's adapter on a hybrid PC: pre-ready reads it synchronously for the next start's switch.
+    window: {
+      integratedActive: state?.window?.integratedActive === true,
+      discrete: String(state?.window?.discrete || ""),
+      forced: state?.window?.forced === true,
+    },
+  };
 }
 
 /** Writes the state file the kernel re-reads before each model load (atomic). Never throws. */
@@ -319,19 +364,48 @@ function writeStateFile({ file, state, fsApi = fs, now = Date.now } = {}) {
   try {
     fsApi.mkdirSync(path.dirname(file), { recursive: true });
     const tmp = `${file}.tmp`;
-    const body = {
-      at: now(),
-      computeOnGpu: Boolean(state?.compute?.onGpu),
-      fallback: state?.fallback?.code || "none",
-      vramFreeMb: state?.vram?.freeMb ?? null,
-      vramTotalMb: state?.vram?.totalMb ?? null,
-      maxVramGb: state?.maxVramGb || 0,
-    };
-    fsApi.writeFileSync(tmp, JSON.stringify(body), "utf8");
+    fsApi.writeFileSync(tmp, JSON.stringify({ at: now(), ...stateBody(state) }), "utf8");
     fsApi.renameSync(tmp, file);
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * The state file on the live sampler's cadence: rewritten when the answer changed, and at least every `refreshMs` so the
+ * kernel's two-minute staleness never fires while FRIDAY runs. `write(state)` returns "written", "unchanged" or "failed".
+ */
+function createStateFileWriter({ file, fsApi = fs, now = Date.now, refreshMs = 60_000 } = {}) {
+  let last = { key: "", at: 0 };
+  return {
+    write(state) {
+      const key = JSON.stringify(stateBody(state));
+      const t = now();
+      if (key === last.key && t - last.at < refreshMs) return "unchanged";
+      if (!writeStateFile({ file, state, fsApi, now: () => t })) return "failed";
+      last = { key, at: t };
+      return "written";
+    },
+  };
+}
+
+/**
+ * The window's adapter as the last start recorded it in gpu-state.json, read synchronously before ready. Returns
+ * { integratedActive, discrete, forced } or null for a missing or damaged file. Never throws.
+ */
+function readWindowRecord({ file, fsApi = fs } = {}) {
+  try {
+    const body = JSON.parse(fsApi.readFileSync(file, "utf8"));
+    const w = body && typeof body === "object" ? body.window : null;
+    if (!w || typeof w !== "object") return null;
+    return {
+      integratedActive: w.integratedActive === true,
+      discrete: String(w.discrete || ""),
+      forced: w.forced === true,
+    };
+  } catch {
+    return null;
   }
 }
 
@@ -377,6 +451,10 @@ module.exports = {
   placementFor,
   createPlacementGovernor,
   kernelEnv,
+  FALLBACK_CODES,
+  stateBody,
   writeStateFile,
+  createStateFileWriter,
+  readWindowRecord,
   readVram,
 };

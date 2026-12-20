@@ -147,6 +147,39 @@
       }
     },
     {
+      "id": "training-python-friday-train-brain",
+      "heldBack": "the brain training env (friday-train-brain) stays on Python 3.13 with friday-train-memory",
+      "reason": "Every training kit that takes a CUDA torch (brain, voice, memory) shares one Python minor, so the PC downloads one CUDA torch wheel and every overlay is held to the torch the brain kit takes. The memory kit is held on 3.13 because scikit-network (needed by ragas) has Windows wheels for cp310 to cp313 only, so this kit stays on 3.13 with it. For brain also: Unsloth's own requirements list Python 3.11 to 3.13 for training, although PyPI unsloth declares <3.15.",
+      "source": [
+        "https://pypi.org/pypi/scikit-network/json",
+        "https://pypi.org/pypi/scikit-network/0.33.5/json",
+        "https://docs.unsloth.ai/get-started/beginner-start-here/unsloth-requirements"
+      ],
+      "change": "config/training-envs.json (friday-train-brain python and lockSha256): recompile config/training-envs/friday-train-brain.lock.txt with uv --python-version 3.14 together with friday-train-memory (see its header), set python and lockSha256, then drop this entry",
+      "lift": {
+        "kind": "pypi-wheel-exists",
+        "package": "scikit-network",
+        "tag": "cp314",
+        "platform": "win_amd64"
+      }
+    },
+    {
+      "id": "training-python-friday-train-voice",
+      "heldBack": "the voice training env (friday-train-voice) stays on Python 3.13 with friday-train-memory",
+      "reason": "Every training kit that takes a CUDA torch (brain, voice, memory) shares one Python minor, so the PC downloads one CUDA torch wheel and every overlay is held to the torch the brain kit takes. The memory kit is held on 3.13 because scikit-network (needed by ragas) has Windows wheels for cp310 to cp313 only, so this kit stays on 3.13 with it.",
+      "source": [
+        "https://pypi.org/pypi/scikit-network/json",
+        "https://pypi.org/pypi/scikit-network/0.33.5/json"
+      ],
+      "change": "config/training-envs.json (friday-train-voice python and lockSha256): recompile config/training-envs/friday-train-voice.lock.txt with uv --python-version 3.14 together with friday-train-memory (see its header), set python and lockSha256, then drop this entry",
+      "lift": {
+        "kind": "pypi-wheel-exists",
+        "package": "scikit-network",
+        "tag": "cp314",
+        "platform": "win_amd64"
+      }
+    },
+    {
       "id": "elkjs-0-12-2",
       "heldBack": "elkjs stays at ^0.12.2 (0.13.0 exists)",
       "reason": "elkjs 0.13.0 is published but deprecated by its maintainers (\"this package has been deprecated\"), and the npm latest tag still points to 0.12.2, so 0.12.2 is the newest supported release.",
@@ -207,46 +240,28 @@
     },
     {
       "id": "training-lock-friday-train-brain",
-      "heldBack": "the committed hash lock of friday-train-brain (compiled on 2026-12-04, config/training-envs/friday-train-brain.lock.txt) is the offline fallback only: setup compiles the newest closure on this PC (uv pip compile --generate-hashes) and installs that, and uses this lock when it cannot compile",
-      "reason": "An install with --require-hashes is the integrity guarantee of the opt-in training kit: every wheel is named by SHA-256, so nothing can be swapped in transit, and that closure only moves when a newer one is compiled and recorded. The cap names its own end: after 30 days, or as soon as python-fit chooses a newer Python series than the lock was compiled for, a newer lock is due.",
+      "heldBack": "the committed hash lock of friday-train-brain (compiled on 2026-12-19, config/training-envs/friday-train-brain.lock.txt) is the offline fallback only: setup compiles the newest closure on this PC (uv pip compile --generate-hashes) and installs that, and uses this lock when it cannot compile",
+      "reason": "An install with --require-hashes is the integrity guarantee of the opt-in training kit: every wheel is named by SHA-256, so nothing can be swapped in transit, and that closure only moves when a newer one is compiled and recorded. The cap names its own end: after 30 days, a newer lock is due (its Python minor is held by its own training-python cap).",
       "source": ["https://docs.astral.sh/uv/pip/compile/", "https://pypi.org/simple/"],
       "change": "recompile config/training-envs/friday-train-brain.lock.txt with `uv pip compile --generate-hashes` using the Inputs and Resolved-with lines in its header, then in config/training-envs.json set lockSha256 (sha256 of the file with LF line ends) and lockCompiled to the new date; drop nothing else",
       "lift": {
-        "any": [
-          {
-            "kind": "config-date-older-than",
-            "file": "config/training-envs.json",
-            "path": "envs.friday-train-brain.lockCompiled",
-            "days": 30
-          },
-          {
-            "kind": "python-fit-differs-from-config",
-            "file": "config/training-envs.json",
-            "path": "envs.friday-train-brain.python"
-          }
-        ]
+        "kind": "config-date-older-than",
+        "file": "config/training-envs.json",
+        "path": "envs.friday-train-brain.lockCompiled",
+        "days": 30
       }
     },
     {
       "id": "training-lock-friday-train-voice",
-      "heldBack": "the committed hash lock of friday-train-voice (compiled on 2026-12-04, config/training-envs/friday-train-voice.lock.txt) is the offline fallback only: setup compiles the newest closure on this PC (uv pip compile --generate-hashes) and installs that, and uses this lock when it cannot compile",
-      "reason": "An install with --require-hashes is the integrity guarantee of the opt-in training kit: every wheel is named by SHA-256, so nothing can be swapped in transit, and that closure only moves when a newer one is compiled and recorded. The cap names its own end: after 30 days, or as soon as python-fit chooses a newer Python series than the lock was compiled for, a newer lock is due.",
+      "heldBack": "the committed hash lock of friday-train-voice (compiled on 2026-12-19, config/training-envs/friday-train-voice.lock.txt) is the offline fallback only: setup compiles the newest closure on this PC (uv pip compile --generate-hashes) and installs that, and uses this lock when it cannot compile",
+      "reason": "An install with --require-hashes is the integrity guarantee of the opt-in training kit: every wheel is named by SHA-256, so nothing can be swapped in transit, and that closure only moves when a newer one is compiled and recorded. The cap names its own end: after 30 days, a newer lock is due (its Python minor is held by its own training-python cap).",
       "source": ["https://docs.astral.sh/uv/pip/compile/", "https://pypi.org/simple/"],
       "change": "recompile config/training-envs/friday-train-voice.lock.txt with `uv pip compile --generate-hashes` using the Inputs and Resolved-with lines in its header, then in config/training-envs.json set lockSha256 (sha256 of the file with LF line ends) and lockCompiled to the new date; drop nothing else",
       "lift": {
-        "any": [
-          {
-            "kind": "config-date-older-than",
-            "file": "config/training-envs.json",
-            "path": "envs.friday-train-voice.lockCompiled",
-            "days": 30
-          },
-          {
-            "kind": "python-fit-differs-from-config",
-            "file": "config/training-envs.json",
-            "path": "envs.friday-train-voice.python"
-          }
-        ]
+        "kind": "config-date-older-than",
+        "file": "config/training-envs.json",
+        "path": "envs.friday-train-voice.lockCompiled",
+        "days": 30
       }
     },
     {

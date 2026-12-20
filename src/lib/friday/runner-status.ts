@@ -15,6 +15,13 @@ export type RunnerResident = {
   state: "loading" | "ready" | "unloading";
   sizeMb: number | null;
   lastUsedAt: number | null;
+  /** Megabytes of the model held in video memory, when the runner reports it (Ollama /api/ps size_vram). */
+  gpuMb?: number | null;
+  /** Where the weights sit: all on the GPU, all on the CPU, or split. Null when the runner does not say. */
+  placement?: "gpu" | "cpu" | "hybrid" | null;
+  /** Layers offloaded to the GPU out of the model's total, when the runner reports them (llama.cpp). */
+  gpuLayers?: number | null;
+  totalLayers?: number | null;
 };
 
 export type RunnerRow = {
@@ -109,6 +116,37 @@ export function runnerLine(row: RunnerRow): string {
     );
   else if (row.lastError) parts.push(row.lastError);
   return parts.join(" · ");
+}
+
+/**
+ * Where a resident model runs, in plain words: "on the GPU", "on the CPU", "3.1 of 4.7 GB on the GPU" or
+ * "28 of 33 layers on the GPU". "" when the runner reported nothing, so the caller never guesses.
+ */
+export function placementText(
+  row: Pick<RunnerResident, "sizeMb" | "gpuMb" | "placement" | "gpuLayers" | "totalLayers">,
+): string {
+  const gpuMb = Number(row.gpuMb);
+  const sizeMb = Number(row.sizeMb);
+  const layers = Number(row.gpuLayers);
+  const total = Number(row.totalLayers);
+  const gb = (mb: number) => (mb / 1024).toFixed(1);
+  let placement = row.placement ?? null;
+  if (!placement && Number.isFinite(gpuMb) && row.gpuMb !== null && row.gpuMb !== undefined) {
+    if (gpuMb <= 0) placement = "cpu";
+    else if (sizeMb > 0 && gpuMb < sizeMb * 0.98) placement = "hybrid";
+    else placement = "gpu";
+  }
+  if (!placement && total > 0 && row.gpuLayers !== null && row.gpuLayers !== undefined) {
+    placement = layers >= total ? "gpu" : layers <= 0 ? "cpu" : "hybrid";
+  }
+  if (!placement) return "";
+  if (placement === "gpu") return "on the GPU";
+  if (placement === "cpu") return "on the CPU (nothing on the GPU)";
+  if (total > 0 && layers >= 0 && row.gpuLayers !== null && row.gpuLayers !== undefined)
+    return `${layers} of ${total} layers on the GPU, the rest on the CPU`;
+  if (gpuMb > 0 && sizeMb > 0)
+    return `${gb(gpuMb)} of ${gb(sizeMb)} GB on the GPU, the rest on the CPU`;
+  return "split between the GPU and the CPU";
 }
 
 /** The model being loaded now (for the live loading line), or null. */

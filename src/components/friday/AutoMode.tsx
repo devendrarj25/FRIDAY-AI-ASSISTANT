@@ -55,6 +55,7 @@ import {
   useVoiceLevel,
   voiceBarFit,
   voiceDisplayLevel,
+  voiceErrorChip,
   voiceLevel,
   type ChatLevel,
 } from "@/lib/friday/chat-level";
@@ -512,6 +513,23 @@ const ControlBar = memo(function ControlBar({
   const errorLine = voice.error
     ? plainFaultLine(voice.error, faultLang, faultContext(voice))
     : null;
+  // One owner per status on the bar. The mic chip already says a fault in the same words, so the error chip then
+  // carries only its Fix control; a running download bar owns its repair (percent and Cancel), so the chip steps
+  // back; and a running repair shows what it is fixing, not the stale fault it is fixing.
+  const micLine = plainFaultLine(voice.status, faultLang, faultContext(voice));
+  const downloadShown = Boolean(
+    voice.download && voice.download.stage !== "ready" && voice.download.stage !== "failed",
+  );
+  // The class of the error line: a line no fault class names (a notice, a warm-up) is shown neutral, never red.
+  const errorFault = voice.error ? healFault(voice.error) : "none";
+  const fixable = voice.error ? voice.repair.fixable || faultIsFixable(errorFault) : false;
+  const errorChip = voiceErrorChip({
+    error: errorLine,
+    micLine,
+    repairRunning: voice.repair.running,
+    downloadShown,
+    fixable,
+  });
 
   return (
     <div
@@ -527,7 +545,7 @@ const ControlBar = memo(function ControlBar({
         <span
           role="status"
           aria-live="polite"
-          aria-label={`Microphone ${micState(voice)}: ${plainFaultLine(voice.status, faultLang, faultContext(voice))}`}
+          aria-label={`Microphone ${micState(voice)}: ${micLine}`}
           data-mic={micState(voice)}
           className={cn(
             "voice-mic-chip inline-flex h-6 items-center gap-1.5 rounded-ctl border px-2",
@@ -540,7 +558,7 @@ const ControlBar = memo(function ControlBar({
         >
           {voice.listening ? <Mic className="size-3 pulse-dot" /> : <MicOff className="size-3" />}
           {voice.muted ? "muted · " : ""}
-          {plainFaultLine(voice.status, faultLang, faultContext(voice))}
+          {micLine}
         </span>
         <VoiceLevelMeter active={voice.listening && !voice.muted && !voice.paused} />
         <PhaseChip
@@ -654,9 +672,17 @@ const ControlBar = memo(function ControlBar({
 
       <RunChip />
       <VoiceDownloadBar download={voice.download} />
-      {voice.error ? (
-        <span className="inline-flex min-h-6 max-w-full items-center gap-1.5 rounded-ctl border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-destructive">
-          <span className="min-w-0 break-words">{errorLine}</span>
+      {errorChip.show && voice.error ? (
+        <span
+          data-voice-error-fault={errorFault}
+          className={cn(
+            "inline-flex min-h-6 max-w-full items-center gap-1.5 rounded-ctl border px-2 py-0.5",
+            errorFault === "none"
+              ? "border-primary/30 bg-primary/5 text-primary"
+              : "border-destructive/40 bg-destructive/10 text-destructive",
+          )}
+        >
+          {errorChip.text ? <span className="min-w-0 break-words">{errorChip.text}</span> : null}
           {/* The Fix control shows only for a defect FRIDAY can repair, and not while a repair is already running. */}
           {voice.repair.running ? (
             <span
@@ -667,7 +693,7 @@ const ControlBar = memo(function ControlBar({
               <Loader2 className="size-3 animate-spin" aria-hidden="true" />
               Fixing {voice.repair.step}
             </span>
-          ) : voice.repair.fixable || faultIsFixable(healFault(voice.error)) ? (
+          ) : fixable ? (
             <button
               type="button"
               title="Fix voice"
@@ -964,7 +990,13 @@ const CaptionBox = memo(function CaptionBox({
     <div
       className={cn(
         "hud-panel flex shrink-0 flex-col overflow-hidden rounded-lg transition-[height] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)]",
-        full ? "voice-glass min-h-0 flex-1" : tall ? "h-[42vh]" : "h-[5.6rem]",
+        // Open captions or a side pane take 42vh, but never the stage's reserved height
+        // (--friday-voice-stage-min): the graph keeps a readable size and the captions scroll.
+        full
+          ? "voice-glass min-h-0 flex-1"
+          : tall
+            ? "h-[42vh] max-h-[max(6rem,calc(100%_-_var(--friday-voice-stage-min)))]"
+            : "h-[5.6rem]",
         streaming && "transition-none",
       )}
     >

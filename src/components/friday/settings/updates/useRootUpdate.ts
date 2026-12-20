@@ -24,23 +24,14 @@ import {
   type RootApplyChoice,
   type RootEvent,
   type RootResult,
-  type RootRow,
+  type RootRunState,
   type RootStatus,
+  foldRootEvent,
 } from "@/lib/friday/root-update";
 import type { ListLoad } from "./shared";
 
-export type RootRun = {
-  op: "check" | "apply" | "undo" | "retry-setup" | "build";
-  /** The step the engine is on (1..8) and its text, as the engine names them. */
-  step: number;
-  steps: number;
-  text: string;
-  /** What each step said when it started, by number, so finished steps stay readable. */
-  stepTexts: Record<number, string>;
-  rows: RootRow[];
-  fetch: { phase: string; percent: number } | null;
-  log: string[];
-};
+/** The run this page started: the step the engine is on, the rows, the fetch and the log (see foldRootEvent). */
+export type RootRun = RootRunState;
 
 export function useRootUpdate() {
   const available = rootUpdateAvailable();
@@ -66,6 +57,11 @@ export function useRootUpdate() {
     setError(null);
     try {
       const next = await rootUpdateStatus();
+      // A busy answer is not a broken folder: the last status stays on screen and the next read fills it in.
+      if (next.busy) {
+        setLoad((current) => (current === "loading" ? "idle" : current));
+        return;
+      }
       if (next.ok === false && next.error) {
         setError(next.error);
         setLoad("error");
@@ -84,25 +80,9 @@ export function useRootUpdate() {
   useEffect(
     () =>
       onRootUpdateProgress((event: RootEvent) => {
-        const base: RootRun = runRef.current ?? {
-          op: (event.op as RootRun["op"]) || "apply",
-          step: 0,
-          steps: 8,
-          text: "",
-          stepTexts: {},
-          rows: [],
-          fetch: null,
-          log: [],
-        };
-        const next: RootRun = { ...base };
-        if (event.type === "step") {
-          next.step = event.step;
-          next.steps = event.steps;
-          next.text = event.text;
-          next.stepTexts = { ...base.stepTexts, [event.step]: event.text };
-        } else if (event.type === "row") next.rows = [...base.rows, event.row].slice(-300);
-        else if (event.type === "fetch") next.fetch = { phase: event.phase, percent: event.percent };
-        else if (event.type === "log") next.log = [...base.log, event.line].slice(-300);
+        // Only the job this page started is shown: a status read, another op, an "end" or a late event never makes one.
+        const next = foldRootEvent(runRef.current, event);
+        if (!next || next === runRef.current) return;
         runRef.current = next;
         setRun(next);
       }),
@@ -160,7 +140,7 @@ export function useRootUpdate() {
     error,
     run,
     result,
-    running: run !== null || Boolean(status?.running),
+    running: run !== null || status?.running === true,
     cancelling,
     zip,
     /** The native file dialog: the page gets the file's name and size and an opaque id, never its path. */

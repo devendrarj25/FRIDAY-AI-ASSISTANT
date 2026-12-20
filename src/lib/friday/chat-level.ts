@@ -302,6 +302,84 @@ export function largeCircuitFitScale(stageW: number, stageH: number, viewportH: 
   return Math.max(0.3, Math.floor(scale * 1000) / 1000);
 }
 
+/** Below this the large cards' 12px text reads at under ~10px: the compact graphic is used instead when it fits larger. */
+export const MIN_READABLE_SCALE = 0.8;
+/** The fit scale moves in steps, so a panel that animates its height does not re-scale the graph on every frame. */
+const SCALE_STEP = 0.02;
+
+/**
+ * Which presentation the circuit uses and at what scale. `fitted` is the scale the chosen presentation needs. The
+ * large Auto graph falls back to the compact cards, wires and mark (the ones Manual Expanded uses) when it would
+ * shrink below MIN_READABLE_SCALE and the compact graph fits larger, so a stage squeezed by open captions or
+ * diagnostics stays readable. At full size nothing changes.
+ */
+export function circuitLayoutFor(
+  large: boolean,
+  fitted: number,
+  stageW: number,
+  stageH: number,
+  viewportH: number,
+): { large: boolean; scale: number } {
+  const step = (v: number) => (v >= 1 ? 1 : Math.max(0.3, Math.floor(v / SCALE_STEP) * SCALE_STEP));
+  if (large && fitted < MIN_READABLE_SCALE) {
+    const compact = circuitFitScale(stageW, stageH, viewportH);
+    if (compact > fitted) return { large: false, scale: step(compact) };
+  }
+  return { large, scale: step(fitted) };
+}
+
+/** One straight piece of a circuit wire, in px of the unscaled graphic, pointing toward the core. */
+export type WireSegment = {
+  key: string;
+  left: number;
+  top: number;
+  length: number;
+  /** Rotation in degrees (0 = pointing right). */
+  angle: number;
+  /** Pattern offset in px, so the current runs on through the bend without a jump. */
+  phase: number;
+};
+/** One period of the current's dash pattern, in px (CSS: .wire-current). */
+export const WIRE_PERIOD_PX = 36;
+
+/**
+ * The two pieces of each wire: card to the bend, bend to the core at (50%, 50%). The SVG draws the same path in a
+ * 0-100 viewBox stretched to the graphic, so a point (x%, y%) is (x * W / 100, y * H / 100) here. The current is
+ * drawn on these pieces with transforms only (compositor), never with stroke-dashoffset.
+ */
+export function wireSegments(
+  nodes: ReadonlyArray<{ id: string; side: "left" | "right"; x: number; y: number }>,
+  width: number,
+  height: number,
+): Array<{ id: string; segments: [WireSegment, WireSegment] }> {
+  const px = (x: number, y: number) => [(x * width) / 100, (y * height) / 100] as const;
+  const piece = (
+    key: string,
+    from: readonly [number, number],
+    to: readonly [number, number],
+    phase: number,
+  ) => {
+    const dx = to[0] - from[0];
+    const dy = to[1] - from[1];
+    return {
+      key,
+      left: Math.round(from[0] * 10) / 10,
+      top: Math.round(from[1] * 10) / 10,
+      length: Math.round(Math.hypot(dx, dy) * 10) / 10,
+      angle: Math.round(((Math.atan2(dy, dx) * 180) / Math.PI) * 100) / 100,
+      phase,
+    };
+  };
+  return nodes.map((n) => {
+    const start = px(n.side === "left" ? n.x + 5 : n.x - 5, n.y);
+    const bend = px(n.side === "left" ? 34 : 66, n.y);
+    const core = px(50, 50);
+    const first = piece(`${n.id}-a`, start, bend, 0);
+    const carry = Math.round((first.length % WIRE_PERIOD_PX) * 10) / 10;
+    return { id: n.id, segments: [first, piece(`${n.id}-b`, bend, core, carry)] };
+  });
+}
+
 /* Voice control bar widths in px, estimated from the rendered HUD chips at
    font-mono 10px, h-6, px-2. Below VOICE_LABELS_MIN_WIDTH the buttons show
    icons only (styles.css, the same width as a 48rem container). */
@@ -324,6 +402,24 @@ export function voiceBarFit(width: number, count: number): number {
   if (labelled) return n;
   const widths = VOICE_SECONDARY_WIDTHS.iconOnly.slice(0, n);
   return toolbarFit(widths, width - VOICE_FIXED_WIDTH.iconOnly, MORE_WIDTH);
+}
+
+/**
+ * The voice bar's error chip, with one owner per status. A fault the mic chip already states in the same words keeps
+ * only the chip's Fix control; while a repair runs the chip shows what it is fixing instead of the stale fault; and a
+ * download bar that is showing owns its running repair (percent and Cancel), so the chip steps back.
+ */
+export function voiceErrorChip(input: {
+  error: string | null;
+  micLine: string;
+  repairRunning: boolean;
+  downloadShown: boolean;
+  fixable: boolean;
+}): { show: boolean; text: string | null } {
+  if (!input.error) return { show: false, text: null };
+  if (input.repairRunning) return { show: !input.downloadShown, text: null };
+  const text = input.error.trim() === input.micLine.trim() ? null : input.error;
+  return { show: text !== null || input.fixable, text };
 }
 
 /** Measured width of an element, from one ResizeObserver; no polling. */

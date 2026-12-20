@@ -30,7 +30,11 @@ const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), "utf8");
 describe("the Updates section is split into focused files", () => {
   it("keeps the old import path and no file grows past about 500 lines", () => {
     expect(read("src/components/friday/settings/GithubUpdates.tsx")).toContain("UpdatesSection");
-    expect(read("src/routes/settings.tsx")).toContain("<GithubUpdates />");
+    // Rendered once in the Updates section; a deep link (?section=updates&tab=root) opens it on the tab it names.
+    expect(read("src/routes/settings.tsx")).toMatch(
+      /<GithubUpdates\s+key=\{updatesTab \?\? ""\}\s+\{\.\.\.\(updatesTab \? \{ initialTab: updatesTab \} : \{\}\)\}\s*\/>/,
+    );
+    expect(read("src/routes/settings.tsx").match(/<GithubUpdates\b/g)).toHaveLength(1);
     for (const file of updatesFiles()) {
       const lines = read(`src/components/friday/settings/${file}`).split("\n").length;
       expect(lines, file).toBeLessThanOrEqual(520);

@@ -52,6 +52,8 @@ export type SavedCopy = {
 export type RootStatus = {
   ok?: boolean;
   error?: string;
+  /** The read was refused because another read or job held the worker (older main): not a broken folder. */
+  busy?: boolean;
   root?: string;
   isCheckout?: boolean;
   /** A FRIDAY source tree is here (package.json and config/friday-version.json); an installed app's data folder has none. */
@@ -74,7 +76,10 @@ export type RootStatus = {
   backups?: SavedCopy[];
   pendingSetup?: string[];
   stale?: { state: "current" | "stale" | "unknown"; reason: string };
+  /** A folder job runs now (in this app; the CMD route shows as `lock`). Always a plain boolean from main. */
   running?: boolean;
+  /** Which job runs when `running` is true ("apply", "build", ...), or "". */
+  runningOp?: string;
   packaged?: boolean;
   connected?: { repo: string; branch: string };
 };
@@ -136,7 +141,46 @@ export type RootEvent =
   | { type: "row"; row: RootRow; at: number; op?: string }
   | { type: "fetch"; phase: string; percent: number; line: string; at: number; op?: string }
   | { type: "log"; line: string; scope?: string; at: number; op?: string }
-  | { type: "done"; at: number; op?: string };
+  | { type: "done"; at: number; op?: string }
+  /** Main's closing event of a job that streams progress (check, apply, undo, retry-setup, build). */
+  | { type: "end"; at: number; op?: string; code?: number };
+
+/** The jobs the page shows as a run; a status read, a snapshot list, a removal or a trust fix never are. */
+export const ROOT_PROGRESS_OPS = ["check", "apply", "undo", "retry-setup", "build"] as const;
+export type RootProgressOp = (typeof ROOT_PROGRESS_OPS)[number];
+
+export type RootRunState = {
+  op: RootProgressOp;
+  step: number;
+  steps: number;
+  text: string;
+  stepTexts: Record<number, string>;
+  rows: RootRow[];
+  fetch: { phase: string; percent: number } | null;
+  log: string[];
+};
+
+/**
+ * One progress event folded into the run this page owns. Pure: no run (the page started no job), another job's event,
+ * a read-only op or a closing "end"/"done" never creates or changes a run, so a status read or a late event after the
+ * job settled can never leave a phantom "running" behind.
+ */
+export function foldRootEvent(run: RootRunState | null, event: RootEvent): RootRunState | null {
+  if (!run) return null;
+  if (event.type === "end" || event.type === "done") return run;
+  if (event.op && event.op !== run.op) return run;
+  const next: RootRunState = { ...run };
+  if (event.type === "step") {
+    next.step = event.step;
+    next.steps = event.steps;
+    next.text = event.text;
+    next.stepTexts = { ...run.stepTexts, [event.step]: event.text };
+  } else if (event.type === "row") next.rows = [...run.rows, event.row].slice(-300);
+  else if (event.type === "fetch") next.fetch = { phase: event.phase, percent: event.percent };
+  else if (event.type === "log") next.log = [...run.log, event.line].slice(-300);
+  else return run;
+  return next;
+}
 
 /** Where the newest FRIDAY comes from: GitHub, a zip the owner picked (by its opaque id), or this checkout's Git remote. */
 export type RootSource = "github" | "local" | "git";

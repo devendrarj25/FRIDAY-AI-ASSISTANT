@@ -159,7 +159,8 @@ async function resolveHead({ repo, branch, hosts = {}, fetchImpl = globalThis.fe
   const api = hosts.api || "https://api.github.com";
   const web = hosts.web || "https://github.com";
   const ref = branch.split("/").map(encodeURIComponent).join("/");
-  const out = { sha: "", via: "", limited: false };
+  // signedIn: the limit then belongs to the token (5,000 an hour), not to this network address (60 an hour).
+  const out = { sha: "", via: "", limited: false, signedIn: Boolean(token) };
   try {
     const res = await timedFetch(fetchImpl, `${api}/repos/${repo}/commits/heads/${ref}`, {
       headers: { ...gitHeaders(token), accept: "application/vnd.github.sha" },
@@ -168,9 +169,11 @@ async function resolveHead({ repo, branch, hosts = {}, fetchImpl = globalThis.fe
       const sha = String(await res.text()).trim();
       if (SHA.test(sha)) return { ...out, sha: sha.toLowerCase(), via: "api" };
     }
-    if (res.status === 403 || res.status === 429) {
+    const limit = await rateLimitOf(res);
+    if (limit.limited) {
       out.limited = true;
-      out.waitSeconds = waitSeconds(res);
+      out.waitSeconds = limit.waitSeconds;
+      if (limit.resetMs) out.resetMs = limit.resetMs;
     }
     out.status = res.status;
   } catch {
@@ -223,6 +226,48 @@ async function folderDrift({ root, baseline, ui, ctl, sourceUpdate }) {
 function waitSeconds(res) {
   const raw = Number(res?.headers?.get?.("retry-after"));
   return Number.isFinite(raw) && raw > 0 ? Math.min(Math.ceil(raw), 3600) : 0;
+}
+
+/**
+ * Whether an answer is GitHub's rate limit, by GitHub's own signals (docs.github.com, rate limits for the REST API): a 429;
+ * or a 403 with x-ratelimit-remaining 0 (the hourly limit), a retry-after header or a body that names a rate limit (the
+ * secondary limit). Any other 403 is a refusal of this read (a private repository, SSO, a token without access), never
+ * a limit, so the token question still comes. { limited, waitSeconds, resetMs }.
+ */
+async function rateLimitOf(res) {
+  const status = Number(res?.status);
+  if (status !== 403 && status !== 429) return { limited: false, waitSeconds: 0, resetMs: 0 };
+  const wait = waitSeconds(res);
+  const remaining = res?.headers?.get?.("x-ratelimit-remaining");
+  const reset = Number(res?.headers?.get?.("x-ratelimit-reset"));
+  const resetMs = remaining === "0" && Number.isFinite(reset) && reset > 0 ? reset * 1000 : 0;
+  let limited = status === 429 || wait > 0 || remaining === "0";
+  if (!limited) {
+    try {
+      limited = /rate limit/i.test(String(await res.text()).slice(0, 2000));
+    } catch {
+      /* no body: an ordinary refusal */
+    }
+  }
+  return { limited, waitSeconds: wait, resetMs };
+}
+
+/** "until 03:59 UTC" (with the date when it is not today), or "for now" when GitHub gave no reset time. */
+function limitUntilText(resetMs, now = Date.now()) {
+  if (!resetMs) return "for now";
+  const at = new Date(resetMs).toISOString();
+  const sameDay = at.slice(0, 10) === new Date(now).toISOString().slice(0, 10);
+  return `until ${sameDay ? at.slice(11, 16) : `${at.slice(0, 10)} ${at.slice(11, 16)}`} UTC`;
+}
+
+/** One honest sentence for a limited API read: what is used up, until when, and that the github.com pages answer instead. */
+function limitText(head, now = Date.now()) {
+  if (head.waitSeconds)
+    return `GitHub asks to wait ${head.waitSeconds} seconds before the next API read (its short-term limit)`;
+  const which = head.signedIn
+    ? "API reads with this token"
+    : "anonymous API reads (60 an hour per network address)";
+  return `GitHub's hourly limit for ${which} is used up ${limitUntilText(head.resetMs, now)}`;
 }
 
 /** Can this token read the repository? { ok:true } or { ok:false, message } in plain words (never echoes the token). */
@@ -803,9 +848,7 @@ async function run(h) {
         info.unknownHead = true;
         const authNeeded = !head.limited && [401, 403, 404].includes(head.status);
         if (authNeeded && !options.token) info.needsToken = true;
-        const wait = head.limited
-          ? ` GitHub's request limit is used up for now${head.waitSeconds ? `; it asks to wait ${head.waitSeconds} seconds` : ""}.`
-          : "";
+        const wait = head.limited ? ` ${limitText(head)}.` : "";
         if (options.fromApp) {
           return finish(
             info.needsToken ? EXIT.REFUSED : EXIT.OK,
@@ -816,7 +859,7 @@ async function run(h) {
         }
         return finish(
           EXIT.OK,
-          `GitHub did not say which commit ${branch} is on${head.limited ? ` (its limit is used up for now${head.waitSeconds ? `; it asks to wait ${head.waitSeconds} seconds` : ""})` : ""}; a repository that needs a sign-in cannot be read without a token. Run this without --check to download it. Nothing was changed.`,
+          `GitHub did not say which commit ${branch} is on${head.limited ? ` (${limitText(head)}, and the github.com page did not answer either)` : ""}; a repository that needs a sign-in cannot be read without a token. Run this without --check to download it. Nothing was changed.`,
         );
       }
       rows.push({
@@ -894,12 +937,17 @@ async function run(h) {
       detail: `${interrupted.length} unfinished snapshot(s) kept: ${interrupted.slice(0, 3).join(", ")}`,
     });
   }
-  if (deps.isRunning(root)) {
-    out(
-      `${identity.EXECUTABLE} is running. Close FRIDAY (tray, Quit) before the build so no file is held open, then run the update again. Nothing was stopped.`,
-    );
-    rows.push({ state: "NOTICE", what: "FRIDAY.exe", detail: "running; close it before building" });
-  }
+  // A FRIDAY that runs from this folder is settled before anything changes: one answer, shared with the Git route.
+  const runningGate = await E.runningFridayGate({
+    root,
+    options,
+    deps,
+    canAsk: canAsk && !options.fromApp && !options.jsonEvents,
+    ask,
+    say: out,
+    rows,
+  });
+  if (runningGate) return finish(EXIT.REFUSED, runningGate.refuse);
 
   /* ---- 2: get the archive ---- */
   let source = "";
@@ -1730,6 +1778,8 @@ module.exports = {
   repoName,
   cleanPath,
   askLine,
+  rateLimitOf,
+  limitText,
   askHidden,
   resolveHead,
   probeToken,

@@ -10,13 +10,12 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import win_console
-from env_guard import child_env
+from env_guard import child_env, which
 
 OUT_VIDEO = {"mp4", "webm", "mkv", "mov", "gif"}
 OUT_AUDIO = {"mp3", "wav", "m4a", "ogg", "flac", "opus"}
@@ -27,7 +26,8 @@ _TIME = re.compile(r"^\d{1,5}(\.\d{1,3})?$")
 
 
 def _binary(name: str) -> str | None:
-    return shutil.which(name)
+    # The PATH a spawned ffmpeg gets (registry and managed folders): a winget or Install Manager copy is seen at once.
+    return which(name)
 
 
 def missing_tool() -> dict:

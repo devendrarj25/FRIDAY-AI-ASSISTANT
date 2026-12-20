@@ -95,7 +95,12 @@ describe("trainer backend registry (one registry in config/training-envs.json)",
     const raw = ft
       .readManifest()
       .trainers.backends.find((b: { id: string }) => b.id === "llamafactory");
-    expect(raw.install).toMatchObject({ requirement: "llamafactory", python: "3.14" });
+    // On the one Python minor of the CUDA kits (the brain kit's), so its CUDA torch is the same wheel, downloaded once.
+    const brain = ft
+      .readManifest()
+      .envs.find((e: { name: string }) => e.name === "friday-train-brain");
+    expect(raw.install).toMatchObject({ requirement: "llamafactory", python: brain.python });
+    expect(raw.install.python).toMatch(/^3\.\d+$/);
     expect(raw.install.requirement).not.toMatch(/[=<>]/);
     expect(raw.env).toBe("friday-train-llamafactory");
     expect(byId("llamafactory").installable).toBe(true);

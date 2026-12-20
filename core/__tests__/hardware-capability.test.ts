@@ -575,6 +575,25 @@ describe("4. GPU extras: driver date, Vulkan and the CUDA files", () => {
     );
   });
 
+  it("searches the versioned CUDA_PATH_V* folders too, so a toolkit without CUDA_PATH is still found", async () => {
+    const v13 = "C:\\Program Files\\NVIDIA GPU Computing Toolkit\\CUDA\\v13.0";
+    const fsApi = fakeFs([`${v13}\\bin\\cublas64_12.dll`]);
+    const found = await hw.findCudaRuntimeFiles({
+      platform: "win32",
+      env: { ...WIN_ENV, CUDA_PATH_V13_0: v13 },
+      fsApi,
+    });
+    expect(found).toMatchObject({ cublas12: true });
+    const roots = (hw as unknown as { cudaRootsOf: (env: Rec) => string[] }).cudaRootsOf({
+      CUDA_PATH: "C:\\CUDA\\v13.0",
+      CUDA_PATH_V12_4: "C:\\CUDA\\v12.4",
+      CUDA_PATH_V13_0: "c:\\cuda\\V13.0",
+      CUDA_PATH_V9_2: "C:\\CUDA\\v9.2",
+      CUDA_PATHX: "C:\\nope",
+    });
+    expect(roots).toEqual(["C:\\CUDA\\v13.0", "C:\\CUDA\\v12.4", "C:\\CUDA\\v9.2"]);
+  });
+
   it("nothing found is false (searched), and a stat that never answers cannot stall the answer", async () => {
     const none = await hw.findCudaRuntimeFiles({
       platform: "win32",

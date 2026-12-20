@@ -32,6 +32,7 @@ import { NotificationSettings } from "@/components/friday/settings/NotificationS
 import { PermissionSettings } from "@/components/friday/settings/PermissionSettings";
 import { SystemSettings } from "@/components/friday/settings/SystemSettings";
 import { GithubUpdates } from "@/components/friday/settings/GithubUpdates";
+import type { UpdatesTab } from "@/components/friday/settings/updates/UpdatesContext";
 import { RepairAndRemove } from "@/components/friday/settings/RepairAndRemove";
 import { AppearanceSettings } from "@/components/friday/settings/AppearanceSettings";
 import { TextSettings } from "@/components/friday/settings/TextSettings";
@@ -77,16 +78,34 @@ const SECTIONS = [
   { key: "advanced", label: "Advanced", icon: Terminal },
 ] as const;
 
-function SettingsPage() {
-  const navigate = useNavigate();
-  const sectionParam = useRouterState({
+/** The Updates tabs a deep link may name; anything else opens the tab the owner last used. */
+const UPDATES_TABS: readonly UpdatesTab[] = [
+  "overview",
+  "check",
+  "install",
+  "root",
+  "repository",
+  "history",
+];
+
+/** One string search parameter of this page, from a parsed or a raw search. */
+function useSearchParam(name: string): string | undefined {
+  return useRouterState({
     select: (s) => {
       const raw = s.location.search;
-      if (typeof raw === "string") return new URLSearchParams(raw).get("section") ?? undefined;
-      const section = (raw as { section?: unknown }).section;
-      return typeof section === "string" ? section : undefined;
+      if (typeof raw === "string") return new URLSearchParams(raw).get(name) ?? undefined;
+      const value = (raw as Record<string, unknown>)[name];
+      return typeof value === "string" ? value : undefined;
     },
   });
+}
+
+function SettingsPage() {
+  const navigate = useNavigate();
+  const sectionParam = useSearchParam("section");
+  // A deep link into Settings > Updates names its tab (/settings?section=updates&tab=root, the folder notice).
+  const tabParam = useSearchParam("tab");
+  const updatesTab = UPDATES_TABS.find((t) => t === tabParam);
   const requested =
     sectionParam && SECTIONS.some((s) => s.key === sectionParam) ? sectionParam : "";
   const [section, setSection] = useState<string>(requested || "general");
@@ -151,7 +170,10 @@ function SettingsPage() {
           {section === "notifications" ? <NotificationSettings /> : null}
           {section === "updates" ? (
             <>
-              <GithubUpdates />
+              <GithubUpdates
+                key={updatesTab ?? ""}
+                {...(updatesTab ? { initialTab: updatesTab } : {})}
+              />
               <RepairAndRemove />
             </>
           ) : null}

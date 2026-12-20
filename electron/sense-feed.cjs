@@ -51,14 +51,16 @@ function defaultRunAsync(script) {
 
 let titleRead = null;
 let titleReadAt = 0;
+let titlePending = false;
 /**
  * The caption of the window in front, read without a synchronous spawn. The foreground poll and the clipboard poll share
- * one read: a read that is under a second old, or still running, answers both. Off Windows, or on any error, it is "".
+ * one read: a read that is under a second old, or still running (however long it has run), answers both, so a slow
+ * PowerShell start never stacks a second process beside the first. Off Windows, or on any error, it is "".
  */
 async function readForegroundTitleAsync(runAsync = defaultRunAsync, platform = process.platform) {
   if (platform !== "win32") return "";
   const shared = runAsync === defaultRunAsync;
-  if (shared && titleRead && Date.now() - titleReadAt < 1000) return titleRead;
+  if (shared && titleRead && (titlePending || Date.now() - titleReadAt < 1000)) return titleRead;
   const read = (async () => {
     try {
       return String((await runAsync(FOREGROUND_TITLE_SCRIPT)) || "")
@@ -72,6 +74,13 @@ async function readForegroundTitleAsync(runAsync = defaultRunAsync, platform = p
   if (shared) {
     titleRead = read;
     titleReadAt = Date.now();
+    titlePending = true;
+    void read.then(() => {
+      if (titleRead === read) {
+        titlePending = false;
+        titleReadAt = Date.now();
+      }
+    });
   }
   return read;
 }

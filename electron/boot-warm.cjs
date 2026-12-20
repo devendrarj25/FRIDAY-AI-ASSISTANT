@@ -1,5 +1,6 @@
 /**
- * The two warm-ups that start beside the kernel instead of after FRIDAY is ready: loading the speech ear on this PC
+ * The two warm-ups that start beside the kernel instead of after FRIDAY is ready (and the one adopt of what setup
+ * installed, `adoptInventory`, below): loading the speech ear on this PC
  * (the stage "Preparing speech recognition") and loading the fast chat model (the stage "Warming the chat model").
  *
  * The kernel needs seconds to import and answer, and the main process waits for it anyway. Used to be that the ear and
@@ -53,6 +54,15 @@ const MODEL_SKIP_TEXT = {
  *     peek: () => Promise<Record<string, unknown>>,
  *   },
  *   model: { hasIntent: () => boolean, warm: () => Promise<{ status: string, reason?: string }> },
+ *   inventory?: {
+ *     read: () => { scannedAt?: string | null } | null,
+ *     setupAt: () => number | null,
+ *     adoptedAt?: () => number | null,
+ *     markAdopted?: (at: number) => unknown,
+ *     allowed: () => boolean,
+ *     detect: () => Promise<unknown>,
+ *     announce: () => unknown,
+ *   },
  *   halted?: () => boolean,
  *   now?: () => number,
  *   sleep?: (ms: number) => Promise<void>,
@@ -69,6 +79,7 @@ function createBootWarm(deps) {
     whenReady = Promise.resolve(),
     speech,
     model,
+    inventory = null,
     halted = () => false,
     now = Date.now,
     sleep = (ms) =>
@@ -182,7 +193,47 @@ function createBootWarm(deps) {
     });
   }
 
-  return { warmSpeech, warmModel };
+  /**
+   * Adopt what setup installed. The root index (`<root>/inventory.json`) is what the Install Manager, the Models page
+   * and FRIDAY's own answers read; setup writes the things themselves (runners, speech weights, models) and its ledger,
+   * but the index is only rebuilt by a scan. So once FRIDAY is ready: an index that is missing, never scanned, or older
+   * than setup's last record gets ONE background scan (the same `tools:detect` as the page, never forced), and the pages
+   * and the brain are told to read again. A fresh index costs nothing. Nothing runs after Stop everything or while the
+   * governor holds background work; it is retried by the next start, never by a timer.
+   * Resolves `{ ran, reason }`.
+   */
+  async function adoptInventory() {
+    if (!inventory) return { ran: false, reason: "no-inventory-hooks" };
+    await gate(90_000);
+    try {
+      if (halted()) return { ran: false, reason: "halted" };
+      const index = inventory.read();
+      const scannedAt = Date.parse(String(index?.scannedAt || ""));
+      const setupAt = Number(inventory.setupAt()) || 0;
+      // The index is rewritten only when its content changes, so a scan that found the same things leaves the old
+      // scannedAt: the last adopt is remembered too, and one adopt per setup record is enough.
+      const seen = Math.max(
+        Number.isFinite(scannedAt) ? scannedAt : 0,
+        Number(inventory.adoptedAt?.()) || 0,
+      );
+      const stale = !index || !Number.isFinite(scannedAt) || (setupAt > 0 && seen < setupAt);
+      if (!stale) return { ran: false, reason: "fresh" };
+      if (!inventory.allowed()) return { ran: false, reason: "busy" };
+      await inventory.detect();
+      inventory.markAdopted?.(now());
+      inventory.announce();
+      log(
+        `boot adopt: the install index was ${index ? "older than setup" : "missing"}; scanned once`,
+      );
+      return { ran: true, reason: index ? "older-than-setup" : "missing" };
+    } catch (error) {
+      const why = String((error && error.message) || error).slice(0, 120);
+      log(`boot adopt: ${why}`);
+      return { ran: false, reason: "error" };
+    }
+  }
+
+  return { warmSpeech, warmModel, adoptInventory };
 }
 
 module.exports = { createBootWarm, VOICE_LABEL, MODEL_LABEL, POLL_MS };

@@ -595,7 +595,35 @@ describe("the environment check prints one summary line when all is fine", () =>
         { id: "c", phase: "toolchain", ok: true },
       ],
     );
-    expect(lines.join("\n")).toContain("environment check: 3 ready, nothing to repair");
+    expect(lines).toContain(
+      "environment check (owner, toolchain): 3 of 3 ready, nothing to repair",
+    );
+  });
+
+  it("names its slice and the whole-PC count setup prints, so the two numbers never look like a loss", async () => {
+    const { lines } = await runStep(
+      {
+        name: "environment check and repair",
+        run: undefined,
+        needsProbe: true,
+        phases: ["owner", "toolchain"],
+        tier: "blocker",
+      },
+      [{}, {}],
+      [
+        { id: "a", phase: "owner", ok: true },
+        { id: "b", phase: "toolchain", ok: true },
+        // checked by later steps (models, voice): counted by setup's step 11, not by this step's slice
+        { id: "m1", phase: "ollama-models", ok: true },
+        { id: "v1", phase: "voice-models", ok: true },
+        { id: "v2", phase: "voice-models", ok: true, info: true },
+      ],
+    );
+    // the console wraps a long line; the words are read across the wrap
+    const text = lines.join(" ").replace(/\s+/g, " ");
+    expect(text).toContain(
+      "environment check (owner, toolchain): 2 of 2 ready, nothing to repair; 4 ready on the whole PC, as setup counts (models, voice and packs come in later steps)",
+    );
   });
 
   it("counts ready by setup's rule: informational, skipped and intentional rows are not ready", async () => {
@@ -617,8 +645,8 @@ describe("the environment check prints one summary line when all is fine", () =>
       ],
     );
     const text = lines.join("\n");
-    expect(text).toContain("environment check: 2 ready, nothing to repair");
-    expect(text).not.toMatch(/environment check: [345] ready/);
+    expect(text).toContain("environment check (owner, toolchain): 2 of 2 ready, nothing to repair");
+    expect(text).not.toMatch(/environment check[^:]*: [345] (of \d+ )?ready/);
   });
 });
 

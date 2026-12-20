@@ -92,9 +92,21 @@ describe("Fix voice appears only for a real, fixable defect", () => {
       expect(src, file).toContain("voice.repair.running");
       expect(src, file).toContain("faultIsFixable(");
       const at = src.indexOf("onClick={() => assistantMode.fixVoice()}");
+      expect(at, file).toBeGreaterThan(-1);
       const gate = src.lastIndexOf("voice.repair.fixable", at);
       expect(gate, file).toBeGreaterThan(-1);
-      expect(at - gate, file).toBeLessThan(400);
+      if (at - gate >= 400) {
+        // The gate is one named value worked out once (it also feeds the error chip): it must be built from the
+        // repair's own flag and the fault class, and it must be the condition right in front of the control.
+        expect(src, file).toMatch(
+          /const fixable = voice\.error \? voice\.repair\.fixable \|\| faultIsFixable\(\w+\) : false;/,
+        );
+        const near = src.lastIndexOf("fixable ? (", at);
+        expect(near, file).toBeGreaterThan(gate);
+        expect(at - near, file).toBeLessThan(400);
+      } else {
+        expect(at - gate, file).toBeLessThan(400);
+      }
     }
   });
 

@@ -572,10 +572,12 @@ describe("the plan decides the extra speech sizes and English streaming speech",
   it("a mid PC keeps the lite size, and the sizes the plan did not choose are skipped with the plan's reason", () => {
     const voice = voicePlan(probe(16, 10));
     expect(voice.budget.sttSize).toBe("small");
-    expect(voice.extras.map((extra: { id: string }) => extra.id)).toEqual([
-      "stt-tiny",
-      "moonshine-en",
-    ]);
+    // The tiny English ear is not an extra here: parakeet is this PC's English final (one ear per job).
+    expect(voice.extras.map((extra: { id: string }) => extra.id)).toEqual(["stt-tiny"]);
+    const lowEnd = voicePlan({ ...probe(8, 4), cpuThreads: 4, cpuClass: "low" } as ReturnType<
+      typeof probe
+    >);
+    expect(lowEnd.extras.map((extra: { id: string }) => extra.id)).toContain("moonshine-en");
     const jobs = plan({}, { plan: voice });
     expect(find(jobs, "stt-small").skipReason).toBeUndefined();
     // the lite spare is the plan's, but setup fetches only the Auto size unless the owner opts in
@@ -590,10 +592,10 @@ describe("the plan decides the extra speech sizes and English streaming speech",
   it("a GPU PC keeps small as its CPU companion; base and medium are not fetched", () => {
     const voice = voicePlan(probe(32, 24, true));
     expect(voice.budget.sttSize).toBe("large-v3-turbo");
+    // The live large-v3-turbo on the card is the English final: no tiny English ear beside it.
     expect(voice.extras.map((extra: { id: string }) => extra.id)).toEqual([
       "stt-tiny",
       "stt-small",
-      "moonshine-en",
     ]);
     const jobs = plan({}, { plan: voice });
     expect(find(jobs, "stt-large-v3-turbo")?.skipReason).toBeUndefined();
@@ -614,10 +616,13 @@ describe("the plan decides the extra speech sizes and English streaming speech",
 
   it("a disk too full for the extras skips them with the disk reason, and the essentials stay", () => {
     const voice = voicePlan(probe(16, 10), 1);
-    expect(voice.extras.map((extra: { state: string }) => extra.state)).toEqual([
-      "skipped",
-      "skipped",
-    ]);
+    expect(voice.extras.map((extra: { state: string }) => extra.state)).toEqual(["skipped"]);
+    const lowEnd = voicePlan(
+      { ...probe(8, 4), cpuThreads: 4, cpuClass: "low" } as ReturnType<typeof probe>,
+      1,
+    );
+    expect(lowEnd.extras.length).toBeGreaterThan(0);
+    expect(lowEnd.extras.every((extra: { state: string }) => extra.state === "skipped")).toBe(true);
     const jobs = plan({}, { plan: voice });
     expect(find(jobs, "stt-tiny").skipReason).toBeTruthy();
     expect(find(jobs, "stt-small").skipReason).toBeUndefined();

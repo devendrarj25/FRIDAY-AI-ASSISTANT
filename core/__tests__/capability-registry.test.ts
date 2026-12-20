@@ -92,6 +92,26 @@ describe("FRIDAY capability registry", () => {
     expect(installCap?.capabilities).toContain("toolchain");
   });
 
+  it("lists runners and memory (ask) and the installed inventory (open) as inspect-only; Install Manager stays open", () => {
+    const snapshot = capabilityRegistry.refresh();
+    const runtime = snapshot.resources.find((resource) => resource.ref === "runtime-manager");
+    const inventory = snapshot.resources.find((resource) => resource.ref === "inventory");
+    expect(runtime?.type).toBe("system");
+    expect(runtime?.runnable).toBe(false);
+    expect(runtime?.permission).toBe("ask");
+    expect(runtime?.capabilities).toEqual(
+      expect.arrayContaining(["load", "unload", "start", "stop", "gpu", "vram"]),
+    );
+    expect(runtime?.detail).toMatch(/Stop everything halts/);
+    expect(inventory?.type).toBe("system");
+    expect(inventory?.runnable).toBe(false);
+    expect(inventory?.permission).toBe("open");
+    expect(inventory?.capabilities).toEqual(expect.arrayContaining(["installed", "path"]));
+    expect(
+      snapshot.resources.find((resource) => resource.ref === "install-manager")?.permission,
+    ).toBe("open");
+  });
+
   it("lists source health as a built-in capability, not a hardcoded side list", () => {
     const snapshot = capabilityRegistry.refresh();
     const source = snapshot.resources.find((resource) => resource.ref === "source-health");

@@ -504,9 +504,9 @@ import {
   voiceFailureLine,
 } from "./voice-recovery";
 import {
-  classifyVoiceFault,
   emptyHealMemory,
   healFault,
+  micFaultText,
   noteHealFixed,
   planVoiceHeal,
   spokenRepairLine,
@@ -2397,6 +2397,21 @@ class AssistantModeStore {
       this.recomputeOfflineVoice();
       void this.refreshOfflineVoice();
     });
+    // What setup put on disk reaches voice without a page scan: the root index is read again on main's
+    // installer:catalog-changed (the boot adopt of setup's record, a scan, an environment change). A speech size whose
+    // weights are already whole in cache/stt is used as it is (the worker opens it; nothing is fetched again), so a
+    // voice that gave up for want of a model tries again as soon as one is on disk.
+    void import("./installer-awareness").then(({ onEstateChanged, speechSizesOnDisk }) => {
+      let lastSpeech = speechSizesOnDisk().length > 0;
+      onEstateChanged(() => {
+        const now = speechSizesOnDisk().length > 0;
+        if (now && (!lastSpeech || this.sttGaveUp)) {
+          this.resetVoiceRecovery();
+          this.noteVoiceTrigger("model-ready");
+        }
+        lastSpeech = now;
+      });
+    });
   }
 
   setMode(mode: AssistantMode) {
@@ -3986,6 +4001,20 @@ class AssistantModeStore {
     this.recognitionRun = done;
   }
 
+  /**
+   * A speaking failure goes on the error line unless a hearing fault (the ear or the microphone) is already there: that
+   * one stays, because the self-check and the repair read it. The speaking failure is kept in `tts.lastError` and on
+   * the status line, so neither fault replaces the other.
+   */
+  private showVoiceOutputFailure(line: string) {
+    const current = this.state.error;
+    const hearing =
+      Boolean(current) &&
+      ((this.sttErrorLine !== "" && current === this.sttErrorLine) ||
+        (this.micErrorLine !== "" && current === this.micErrorLine));
+    if (!hearing) this.state.error = line;
+  }
+
   /** A start that worked leaves no speech failure behind: the stored error and the line it put on screen go. */
   private clearSttError() {
     if (this.state.stt.lastError) this.state.stt = { ...this.state.stt, lastError: null };
@@ -4591,10 +4620,9 @@ class AssistantModeStore {
         return result;
       }
       const blocked = result.defects.find((defect) => !defect.fixable) ?? result.defects[0];
-      const line = problemLine(result, register, {
-        fixing: false,
-        ...(blocked ? { measured: blocked.detail } : {}),
-      });
+      // The defect's own detail is already in the line (problemLine names it); it is not passed again as a
+      // measurement, which said the same sentence twice.
+      const line = problemLine(result, register, { fixing: false });
       this.state.status = `Voice needs you: ${blocked?.label ?? "a part"}`;
       this.caption("friday", line);
       this.speak(line, { keepWhileBooting: true });
@@ -4623,6 +4651,8 @@ class AssistantModeStore {
       sttReady: this.state.stt.ready,
       sttModel: this.state.stt.model,
       sttError: this.state.stt.lastError,
+      // The worker's own codes decide before its words (a crash is repaired by its cause, voice-heal earStatusFault).
+      sttCodes: this.lastSttFacts,
       ttsEngine: this.state.tts.engine,
       ttsError: this.state.tts.lastError,
       wakeReady: this.state.wakeEngine.ready,
@@ -4632,16 +4662,14 @@ class AssistantModeStore {
   }
 
   /**
-   * The part of the error line that belongs to the microphone. The line may hold a speech or voice failure, and that
-   * is not a microphone defect: it is read as the speech part from the engine's own state.
+   * The part of the error line that belongs to the microphone (an allowlist, `micFaultText`). The line may hold a
+   * speech, download or voice failure, and that is not a microphone defect: it is read as the speech part from the
+   * engine's own state.
    */
   private micFaultOf(fault: string): string | null {
-    if (!fault) return null;
-    const named = classifyVoiceFault(fault);
-    if (/^(stt-|tts-|kernel-|heard-|wake-)/.test(named)) return null;
-    if (named === "none" && /speech (recognition|model|engine)|voice error/i.test(fault))
-      return null;
-    return fault;
+    // The microphone's own plain line (setMicError) is its fault in any language, word for word.
+    if (this.micErrorLine && fault === this.micErrorLine) return fault;
+    return micFaultText(fault);
   }
 
   /** What the Fix controls read: set from a check's defects, never from a button press. */
@@ -5262,9 +5290,13 @@ class AssistantModeStore {
    */
   private noteSpeechNotReady() {
     const failure = this.state.stt.lastError;
-    if (failure) {
-      this.state.status = `speech recognition not ready (${failure})`;
+    // A normal idle or warm-up reason ("not running yet", "unloads when idle", "loading") is not a fault.
+    if (failure && healFault(failure) !== "none") {
+      // One short line in the owner's language; the worker's raw words stay in Voice diagnostics.
+      this.state.status = earLine("not-ready", this.lineLang());
       this.state.error = this.state.status;
+      // It is the ear's line: a start that works clears it, and a speaking failure does not replace it.
+      this.sttErrorLine = this.state.error;
       return;
     }
     this.state.status = "Speech recognition is warming up";
@@ -7176,11 +7208,10 @@ class AssistantModeStore {
     this.state.status = status || this.line("voice-error");
     const cause = failureCause(message);
     this.lastFailure = cause;
-    const spoken = voiceFailureLine(
-      cause,
-      this.spokenCauses.size + 1,
-      ownerVoiceLang(preferences.getSnapshot().voice.recognitionLang),
-    );
+    const lang = ownerVoiceLang(preferences.getSnapshot().voice.recognitionLang);
+    // A speech-recognition fault is said as one (failureCause "ear"): the generic "voice failed" line made the owner
+    // think her speaking voice had failed while it was the ear that was down.
+    const spoken = voiceFailureLine(cause, this.spokenCauses.size + 1, lang);
     const spokenLine = spokenRepairLine(message, spoken);
     this.caption("friday", spokenLine);
     if (!mayAnnounce(cause, this.spokenCauses)) {
@@ -9991,7 +10022,7 @@ class AssistantModeStore {
         voiceGate.setSpeakingGuard(false);
         voiceGate.wake.speakEnd(performance.now());
         this.echoUntil = Date.now() + 400;
-        this.state.error = noVoiceFailure(spoken, failureReason);
+        this.showVoiceOutputFailure(noVoiceFailure(spoken, failureReason));
         // The status line says why too, not only that the voice failed.
         if (failureReason) this.state.status = `Voice failed: ${failureReason}`;
         this.emit();
@@ -10006,7 +10037,7 @@ class AssistantModeStore {
         this.state.speaking = false;
         voiceGate.setSpeakingGuard(false);
         voiceGate.wake.speakEnd(performance.now());
-        this.state.error = `voice output failed — ${detail}`;
+        this.showVoiceOutputFailure(`voice output failed — ${detail}`);
         this.emit();
       });
   }

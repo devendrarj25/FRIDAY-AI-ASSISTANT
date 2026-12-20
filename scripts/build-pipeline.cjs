@@ -741,14 +741,16 @@ const PROBE_TIMEOUT_MS = Object.freeze({
   "get-pip": 120_000,
   wheelhouse: 120_000,
   "stt-self-test": 300_000,
+  "stt-self-test-runtime": 300_000,
 });
 const DEFAULT_PROBE_TIMEOUT_MS = 60_000;
 const probeTimeout = (name) => PROBE_TIMEOUT_MS[name] || DEFAULT_PROBE_TIMEOUT_MS;
 
-function defaultSelfCheckRunner({ command, cwd, stdin, timeoutMs }) {
+function defaultSelfCheckRunner({ command, cwd, stdin, timeoutMs, env }) {
   const result = spawnDirect(command[0], command.slice(1), {
     cwd,
     input: stdin,
+    ...(env ? { env } : {}),
     encoding: "utf8",
     ...(timeoutMs ? { timeout: timeoutMs, killSignal: "SIGKILL" } : {}),
   });
@@ -1103,9 +1105,75 @@ function runPackagedSelfCheck(input = {}) {
         `packaged self-check: stt-self-test failed (${speechStatus === null || speechStatus === undefined ? "no exit" : speechStatus}${speechStatus === 0 ? (answer ? ", ok is not true" : ", no answer") : ""})${detail ? `: ${detail}` : ""}`,
       );
     }
-    lines.push(skipped ? `stt-self-test not run${skipReason(speechOut)}` : "stt-self-test ok");
+    // The bundled embeddable Python carries no speech packages by design: the installed app runs the ear with the runtime
+    // venv of this PC (electron/python.cjs puts <root>\runtime first). That venv is checked too, so the build proves
+    // the ear the EXE will run; its result is a notice in the line, never a stop.
+    lines.push(
+      skipped
+        ? `stt-self-test not run${skipReason(speechOut)}: the bundled Python carries no speech packages (the app uses <root>\\runtime); ${runtimeSpeechCheck(input, sttScript, runner)}`
+        : "stt-self-test ok",
+    );
   }
   return lines.join("; ");
+}
+
+/** True when setup's GPU speech proof on this PC passed (<root>/runtime/gpu-smoke.json `proof.ok`). Never throws. */
+function speechProofOnCuda(input = {}) {
+  try {
+    const dataRoot =
+      input.dataRoot || require("./friday-root.cjs").workspaceRootOrDev({ record: false }).root;
+    return (
+      Boolean(dataRoot) &&
+      require("./gpu-speech-proof.cjs").readRecord(dataRoot)?.proof?.ok === true
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The speech self-test with the Python the installed app uses (`input.venvPython`, default the runtime venv of this PC,
+ * scripts/python-runtime.cjs resolveVenvPython), with FRIDAY_STT_CUDA=1 when setup proved speech on the card
+ * (`input.sttCuda`, default the GPU speech proof), so the planned size loads where it will run. Returns the words for the
+ * self-check line: "checked with the runtime venv: ok", or a NOTICE with the cause; never throws, never stops the build.
+ */
+function runtimeSpeechCheck(input, sttScript, runner) {
+  let python = "";
+  try {
+    python =
+      input.venvPython !== undefined
+        ? String(input.venvPython || "")
+        : require("./python-runtime.cjs").resolveVenvPython() || "";
+  } catch {
+    python = "";
+  }
+  if (!python || !fs.existsSync(python))
+    return "no runtime venv on this PC to check it with (setup and Doctor check the ear)";
+  const cuda = input.sttCuda !== undefined ? Boolean(input.sttCuda) : speechProofOnCuda(input);
+  const where = `checked with the runtime venv${cuda ? " on CUDA" : ""}`;
+  let got;
+  try {
+    got =
+      runner({
+        name: "stt-self-test-runtime",
+        command: [python, sttScript, "--self-test"],
+        cwd: path.dirname(sttScript),
+        timeoutMs: probeTimeout("stt-self-test-runtime"),
+        env: { ...process.env, ...(cuda ? { FRIDAY_STT_CUDA: "1", FRIDAY_GPU: "1" } : {}) },
+      }) || {};
+  } catch (error) {
+    return `NOTICE ${where}: it did not run (${String(error?.message || error).slice(0, 160)})`;
+  }
+  const out = String(got.stdout || "");
+  if (got.timedOut)
+    return `NOTICE ${where}: timed out after ${probeTimeout("stt-self-test-runtime") / 1000} s`;
+  const answer = selfTestAnswer(out);
+  if (answer && answer.skipped) return `${where}: not run${skipReason(out)}`;
+  if (got.status === 0 && answer && answer.ok === true) return `${where}: ok`;
+  // The tail names the cause (an import error, a missing DLL); the user folder is not printed.
+  const home = os.homedir();
+  const tail = (home ? out.split(home).join("~") : out).replace(/\s+/g, " ").trim().slice(-200);
+  return `NOTICE ${where}: failed (${got.status === null || got.status === undefined ? "no exit" : got.status}${got.status === 0 ? (answer ? ", ok is not true" : ", no answer") : ""})${tail ? `: ${tail}` : ""}`;
 }
 
 /**

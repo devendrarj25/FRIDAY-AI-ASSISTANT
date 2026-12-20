@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 from pathlib import Path, PurePath
+
+from env_guard import which
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "config" / "toolchain-manifest.json"
@@ -215,7 +216,7 @@ def _bind_mount(folder: PurePath) -> str:
 
 def plan_docker(action: str, args: dict, workspace: Path) -> dict:
     """Docker, scoped to one workspace: no privilege, no network unless asked, caps dropped."""
-    docker = str(args.get("docker") or shutil.which("docker") or "")
+    docker = str(args.get("docker") or which("docker") or "")
     if not docker:
         return {
             "ok": False,

@@ -52,6 +52,8 @@ export type FrameStats = {
   droppedRatio: number;
   /** The longest gap kept (ms). */
   maxMs: number;
+  /** The tenth-percentile gap (ms): the display's own frame time, since even a page that drops frames lands many on vsync. */
+  fastMs: number;
   /** Gaps of STALL_MS or more that were kept as stalls (only when the window did not resume from hidden). */
   stalls: number;
 };
@@ -62,6 +64,7 @@ const EMPTY: FrameStats = {
   p95Ms: 0,
   droppedRatio: 0,
   maxMs: 0,
+  fastMs: 0,
   stalls: 0,
 };
 
@@ -95,6 +98,7 @@ export function frameStats(
     p95Ms: at(0.95),
     droppedRatio: sorted.filter((g) => g > line).length / sorted.length,
     maxMs: sorted[sorted.length - 1] ?? 0,
+    fastMs: at(0.1),
     stalls,
   };
 }
@@ -129,6 +133,79 @@ export function judgeFrames(
   )
     return "bad";
   return "good";
+}
+
+/**
+ * What the FPS chip shows: the frames the page really drew, from the frame times of the governor's own sample (one
+ * sampler for the whole page), not a count of animation callbacks. `fps` is the median frame rate, `displayHz` the
+ * display's own rate (the fastest steady gap seen), `droppedPct` the share of hitches, and `tone` how smooth that is
+ * relative to this display: 120 fps on a 240 Hz panel is not "good", 60 fps on a 60 Hz panel is.
+ */
+export type FpsTone = "good" | "warn" | "bad";
+export type FrameReading = {
+  fps: number;
+  displayHz: number;
+  droppedPct: number;
+  tone: FpsTone;
+  /** The decorative frame cap of this PC (0 for none): the character and glass loops draw at most this often. */
+  capHz: number;
+  at: number;
+};
+
+/** A median this much slower than the display is still smooth (scheduling jitter, a 1-in-5 late frame). */
+export const SMOOTH_RATIO = 1.25;
+/** Under this many frames a second the page is slow on any display. */
+export const FPS_FLOOR_BAD = 20;
+
+/**
+ * Turns one window's stats into the chip's reading. `refMedianMs` is the best median this page has shown; the window's
+ * own fast gap (p10) is used too, so a page that never had a good window still knows its display. Null for a window that
+ * says nothing (too few frames).
+ */
+export function fpsReading(
+  stats: FrameStats,
+  refMedianMs = 0,
+  at = 0,
+  capHz = 0,
+): FrameReading | null {
+  if (stats.frames < MIN_FRAMES || !(stats.medianMs > 0)) return null;
+  const refs = [refMedianMs, stats.fastMs].filter((ms) => Number.isFinite(ms) && ms > 0);
+  const ref = refs.length ? Math.min(...refs) : stats.medianMs;
+  const fps = Math.round(1000 / stats.medianMs);
+  const ratio = stats.medianMs / ref;
+  const tone: FpsTone =
+    fps < FPS_FLOOR_BAD || stats.stalls > 0 || ratio > RELATIVE_SLOW
+      ? "bad"
+      : stats.droppedRatio <= DROPPED_RATIO_BAD && ratio <= SMOOTH_RATIO
+        ? "good"
+        : "warn";
+  return {
+    fps,
+    displayHz: Math.round(1000 / ref),
+    droppedPct: Math.max(0, Math.min(100, Math.round(stats.droppedRatio * 100))),
+    tone,
+    capHz: Number.isFinite(capHz) && capHz > 0 ? capHz : 0,
+    at,
+  };
+}
+
+let frameReading: FrameReading | null = null;
+const readingListeners = new Set<() => void>();
+/** The last reading (null until the page has been measured once). */
+export const getFrameReading = (): FrameReading | null => frameReading;
+/** The FPS chip subscribes here; the governor's sample is the only writer, so nothing else holds a frame open. */
+export function subscribeFrameReading(fn: () => void): () => void {
+  readingListeners.add(fn);
+  return () => void readingListeners.delete(fn);
+}
+export function publishFrameReading(next: FrameReading | null): void {
+  if (!next) return;
+  frameReading = next;
+  for (const fn of readingListeners) fn();
+}
+/** Tests start from no reading. */
+export function resetFrameReading(): void {
+  frameReading = null;
 }
 
 /**
@@ -307,14 +384,31 @@ export function setHardwareProfile(next: HardwareProfile | undefined): void {
     hardwareProfile !== null && PROFILE_KEYS.every((key) => hardwareProfile?.[key] === next[key]);
   if (same) return;
   hardwareProfile = next;
-  setFrameCap(profileFrameCapHz(next));
+  const cap = profileFrameCapHz(next);
+  setFrameCap(cap);
+  markFrameCap(cap);
   for (const fn of profileListeners) fn();
+}
+
+/**
+ * The page root carries `data-friday-frame-cap` while the profile caps the decoration (a 144 or 240 Hz panel, a weaker
+ * tier), so the CSS loops under the glass blur (the ambient drift) step at a low rate there instead of re-blurring
+ * every glass panel at the panel's rate. A 60 Hz full-tier PC has no cap and no attribute: nothing changes there.
+ */
+function markFrameCap(cap: number): void {
+  if (typeof document === "undefined" || !document.documentElement) return;
+  // A root without a dataset (a stub document, an embedder's bare element) has nothing to mark: the cap still holds.
+  const data = document.documentElement.dataset as DOMStringMap | undefined;
+  if (!data) return;
+  if (cap > 0) data["fridayFrameCap"] = String(cap);
+  else delete data["fridayFrameCap"];
 }
 
 /** Tests start from no profile and no cap. */
 export function resetHardwareProfile(): void {
   hardwareProfile = null;
   setFrameCap(0);
+  markFrameCap(0);
 }
 
 /**

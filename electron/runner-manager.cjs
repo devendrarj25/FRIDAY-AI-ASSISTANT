@@ -55,6 +55,24 @@ const num = (v, fallback) =>
 // ------------------------------------------------------------------------------------------------ the matrix file
 
 /** The parsed matrix, or null when the file cannot be read. */
+const PLACEMENTS = new Set(["gpu", "cpu", "hybrid"]);
+/** The placement fields an adapter reported for a resident model, checked; fields it did not report stay out. */
+function placementFields(item = {}) {
+  const out = {};
+  const whole = (v) =>
+    Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.round(Number(v)) : null;
+  if (item.gpuMb !== null && item.gpuMb !== undefined && whole(item.gpuMb) !== null)
+    out.gpuMb = whole(item.gpuMb);
+  if (PLACEMENTS.has(item.placement)) out.placement = item.placement;
+  const layers = item.gpuLayers == null ? null : whole(item.gpuLayers);
+  const total = item.totalLayers == null ? null : whole(item.totalLayers);
+  if (layers !== null && total !== null && total > 0 && layers <= total) {
+    out.gpuLayers = layers;
+    out.totalLayers = total;
+  }
+  return out;
+}
+
 function loadMatrix(read) {
   try {
     const reader =
@@ -606,6 +624,7 @@ function createRunnerManager({
               loadedAt: prev?.loadedAt || now(),
               lastUsedAt: prev?.lastUsedAt || 0,
               sizeMb: Number.isFinite(item.sizeMb) ? item.sizeMb : (prev?.sizeMb ?? null),
+              ...placementFields(item),
             });
           }
           if (map.size) resident.set(id, map);
@@ -759,6 +778,14 @@ function createRunnerManager({
     const adapter = adapterOf(id);
     const modelId = text(typeof model === "string" ? model : model?.id, 300);
     if (!adapter || !modelId) return { ok: false };
+    // A runner with no per-model unload (LM Studio, llama.cpp: one model a process) cannot free just this model; saying
+    // ok here would let the governor believe the memory is free. The caller stops the engine instead, when it may.
+    if (typeof adapter.unloadModel !== "function")
+      return {
+        ok: false,
+        unsupported: true,
+        error: `${runners[id]?.name || id} has no per-model unload`,
+      };
     const map = resident.get(id);
     const entry = map?.get(modelId);
     if (entry) entry.state = "unloading";
@@ -768,8 +795,8 @@ function createRunnerManager({
         hints.resource || "gpu",
         `${runners[id].name} unloading ${modelId}`,
         async () => {
-          if (typeof adapter.unloadModel === "function")
-            await adapter.unloadModel({ model: { id: modelId } });
+          const r = await adapter.unloadModel({ model: { id: modelId } });
+          if (r && r.ok === false) throw new Error(r.error || `${modelId} did not unload`);
         },
         { timeoutMs: timeouts.unload },
       );
@@ -1002,6 +1029,11 @@ function createRunnerManager({
         state: m.state,
         sizeMb: m.sizeMb,
         lastUsedAt: m.lastUsedAt || null,
+        // Where the weights sit, only as the runner reported it (Ollama /api/ps, llama-server's offload line).
+        gpuMb: m.gpuMb ?? null,
+        placement: m.placement ?? null,
+        gpuLayers: m.gpuLayers ?? null,
+        totalLayers: m.totalLayers ?? null,
       }));
       return {
         id,
@@ -1020,6 +1052,8 @@ function createRunnerManager({
         retryInMs: view.retryInMs || 0,
         lastError: lastError.get(id) || row?.lastError || null,
         resident: models,
+        // Its resident list comes from the runner itself (the adapter lists loaded models) as well as FRIDAY's loads.
+        reportsLoaded: typeof adapterOf(id)?.loaded === "function",
         formats: def.formats,
         tasks: def.tasks,
         coldMs: coldStats.median(`${id}`),

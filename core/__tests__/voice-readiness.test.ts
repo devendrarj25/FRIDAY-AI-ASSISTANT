@@ -628,7 +628,9 @@ describe("source contracts", () => {
 
   it("the Fix controls show only for a real, fixable defect", () => {
     const auto = read("src/components/friday/AutoMode.tsx");
-    expect(auto).toContain("voice.repair.fixable || faultIsFixable(healFault(voice.error))");
+    // The fault class is read once (it also colours the error chip) and gates the Fix control with the repair flag.
+    expect(auto).toContain('const errorFault = voice.error ? healFault(voice.error) : "none";');
+    expect(auto).toContain("voice.repair.fixable || faultIsFixable(errorFault)");
     const diagnostics = read("src/components/friday/VoiceDiagnostics.tsx");
     expect(diagnostics).toContain("voice.repair.fixable ||");
     expect(diagnostics).toContain("Optional extra");

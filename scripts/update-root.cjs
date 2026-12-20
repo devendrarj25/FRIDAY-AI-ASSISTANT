@@ -703,7 +703,7 @@ function defaultDeps() {
   return {
     out: (text) => process.stdout.write(`${text}\n`),
     now: () => new Date(),
-    isRunning: (root) => appIsRunning(root),
+    isRunning: (root) => runningFriday(root),
     runNpm: (args, cwd, onLine, extra) => runNpm(args, cwd, onLine, extra),
     // The newest-packages step and the running-process check load their scripts when they run (a copy of this engine without
     // them still updates; the step then reads as unchecked).
@@ -716,20 +716,180 @@ function defaultDeps() {
   };
 }
 
-/** Warn-only check: FRIDAY.exe in the process list (Windows). Nothing is ever stopped. */
-function appIsRunning() {
-  if (process.platform !== "win32") return false;
-  const out = spawnSync(
-    "tasklist",
-    ["/FI", `IMAGENAME eq ${identity.EXECUTABLE}`, "/FO", "CSV", "/NH"],
-    {
-      encoding: "utf8",
-      windowsHide: true,
-    },
-  );
-  return Boolean(
-    out.stdout && out.stdout.toLowerCase().includes(identity.EXECUTABLE.toLowerCase()),
-  );
+/** Folders whose running programs the build replaces (electron/root-update.cjs BUILD_OUTPUTS keeps the same list). */
+const RUNNING_BUILD_DIRS = ["release", "dist-desktop"];
+/** Folders of the installed FRIDAY and the runtime it runs (kernel Python, llama.cpp): the build refreshes files there. */
+const RUNNING_INSTALLED_DIRS = ["App", "TestApp", "runtime", "tools"];
+/** The console, shells and Node.js that run this very update (a runtime\node\node.exe parent included) are never FRIDAY. */
+const NOT_FRIDAY =
+  /^(node|npm|npx|cmd|conhost|powershell|pwsh|git|bash|sh|openconsole|windowsterminal)(\.exe)?$/i;
+
+/**
+ * Which FRIDAY processes run from this FRIDAY folder, by full executable path (build-pipeline.cjs processesUnder, the
+ * same CIM read the build uses): `build` runs from what the build replaces (release\, dist-desktop\), `installed` is
+ * the installed copy in <root>\App or <root>\TestApp and its kernel (python.exe, llama-server.exe under runtime\ or
+ * tools\). A FRIDAY.exe anywhere else holds nothing this update or build writes, so it is not listed.
+ */
+function runningFriday(root, deps = {}) {
+  const empty = { build: [], installed: [] };
+  if ((deps.platform || process.platform) !== "win32") return empty;
+  const under =
+    deps.processesUnder || ((dir) => require("./build-pipeline.cjs").processesUnder(dir));
+  const skip = new Set([process.pid, process.ppid]);
+  const read = (dir) => {
+    try {
+      return (under(dir) || []).filter(
+        (item) =>
+          item &&
+          item.pid > 0 &&
+          !skip.has(item.pid) &&
+          !NOT_FRIDAY.test(String(item.name || "").trim()),
+      );
+    } catch {
+      return [];
+    }
+  };
+  // One read of the whole folder first: the usual answer (nothing runs) costs a single query.
+  if (!read(root).length) return empty;
+  const seen = new Set();
+  const take = (dirs) => {
+    const list = [];
+    for (const dir of dirs) {
+      for (const item of read(path.join(root, dir))) {
+        if (seen.has(item.pid)) continue;
+        seen.add(item.pid);
+        list.push({ pid: item.pid, name: item.name, where: dir });
+      }
+    }
+    return list;
+  };
+  const build = take(RUNNING_BUILD_DIRS);
+  return { build, installed: take(RUNNING_INSTALLED_DIRS) };
+}
+
+/**
+ * The answer of deps.isRunning as { build, installed }. An older probe answers true or false: true is the app's own
+ * "running from the build output" (electron/root-update.cjs runningInside), so it reads as a build copy with no pid.
+ */
+function runningShape(value) {
+  if (value && typeof value === "object")
+    return {
+      build: Array.isArray(value.build) ? value.build : [],
+      installed: Array.isArray(value.installed) ? value.installed : [],
+    };
+  return value === true
+    ? { build: [{ pid: 0, name: identity.EXECUTABLE, where: "release" }], installed: [] }
+    : { build: [], installed: [] };
+}
+
+/** "FRIDAY.exe (pid 41, App)" for at most three processes, then "and N more". */
+function runningLabel(list) {
+  const shown = list
+    .slice(0, 3)
+    .map(
+      (item) =>
+        `${item.name}${item.pid > 0 ? ` (pid ${item.pid}${item.where ? `, ${item.where}` : ""})` : ""}`,
+    );
+  return list.length > 3 ? `${shown.join(", ")} and ${list.length - 3} more` : shown.join(", ");
+}
+
+/** Stops exactly these pids and their trees (taskkill /PID /T /F, as the installer and the build's clean step do). */
+function stopPids(pids) {
+  for (const pid of pids) {
+    try {
+      spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
+        windowsHide: true,
+        stdio: "ignore",
+        timeout: 15_000,
+      });
+    } catch {
+      /* the check after the stop reports what still runs */
+    }
+  }
+}
+
+/**
+ * A FRIDAY that runs from this folder, before anything changes. One consistent answer, never "run again" while the run
+ * goes on:
+ * - no build: the installed copy needs nothing (the update writes sources only); a build-output copy gets one line;
+ * - a build from an interactive console: the owner is asked to close FRIDAY; yes stops exactly those pids and waits;
+ * - no (or no console): a copy under release\ refuses before any change (the build would have to replace a running
+ *   program); the installed copy stays open, the update and the build go on, and the line says what that means.
+ * Resolves null to go on, or { refuse } with the message the caller finishes with.
+ */
+async function runningFridayGate({ root, options, deps, canAsk, ask, say, rows }) {
+  const found = runningShape(await deps.isRunning(root));
+  if (!found.build.length && !found.installed.length) return null;
+  const outputs = "release\\";
+  if (!options.build || options.check) {
+    if (found.build.length) {
+      say(
+        `FRIDAY is running from the build output (${runningLabel(found.build)}). The update goes on; a build replaces ${outputs}, so FRIDAY must be closed for it (the CMD build closes it itself).`,
+      );
+      rows.push({
+        state: "NOTICE",
+        what: "FRIDAY.exe",
+        detail: `running from ${outputs}; a build needs it closed`,
+      });
+    }
+    return null;
+  }
+  const targets = [...found.build, ...found.installed].filter((item) => item.pid > 0);
+  if (canAsk && targets.length) {
+    const what = [
+      found.build.length ? `replaces ${outputs}` : "",
+      "refreshes files it uses (the kernel's Python packages and the llama.cpp engine under runtime\\)",
+    ]
+      .filter(Boolean)
+      .join(" and ");
+    const said = await ask(
+      `FRIDAY is running (${runningLabel(targets)}). The build ${what}. Close FRIDAY now? [Y/n]`,
+      { eof: null },
+    );
+    if (said !== null && !/^n/i.test(String(said).trim())) {
+      const pids = targets.map((item) => item.pid);
+      await (deps.stopPids || stopPids)(pids);
+      const waitMs = deps.stopWaitMs ?? 10_000;
+      const pollMs = deps.stopPollMs ?? 500;
+      const started = Date.now();
+      let left = pids;
+      for (;;) {
+        const now = runningShape(await deps.isRunning(root));
+        const alive = new Set([...now.build, ...now.installed].map((item) => item.pid));
+        left = pids.filter((pid) => alive.has(pid));
+        if (!left.length || Date.now() - started >= waitMs) break;
+        await new Promise((resolve) => setTimeout(resolve, pollMs));
+      }
+      if (!left.length) {
+        say(`FRIDAY was closed (${runningLabel(targets)}); start it again after the build.`);
+        rows.push({
+          state: "DONE",
+          what: "FRIDAY.exe",
+          detail: "closed for the build; start it again after the build",
+        });
+        return null;
+      }
+      say(`FRIDAY did not close (pid ${left.join(", ")} still runs).`);
+      found.build = found.build.filter((item) => left.includes(item.pid));
+      found.installed = found.installed.filter((item) => left.includes(item.pid));
+    }
+  }
+  if (found.build.length) {
+    return {
+      refuse: `FRIDAY is running from ${outputs} (${runningLabel(found.build)}), and the build replaces ${outputs} (Windows will not replace a running program). Close FRIDAY (tray, Quit), then start the update again. Nothing was changed.`,
+    };
+  }
+  if (found.installed.length) {
+    say(
+      `FRIDAY keeps running (${runningLabel(found.installed)}). The update and the build go on; files it holds (the kernel's Python packages, the llama.cpp engine) may stay at their current version until the next setup or build; installing the new EXE needs FRIDAY closed.`,
+    );
+    rows.push({
+      state: "NOTICE",
+      what: "FRIDAY.exe",
+      detail: "running (installed copy), kept open; close it before installing",
+    });
+  }
+  return null;
 }
 
 /**
@@ -1718,12 +1878,21 @@ async function runUpdate(options, depsIn, ctl) {
       `${branch} has no commit in this folder yet, so nothing was changed. Clone ${identity.REPOSITORY}.git into a new folder instead.`,
     );
   }
-  if (deps.isRunning(root)) {
-    say(
-      `${identity.EXECUTABLE} is running. Close FRIDAY (tray, Quit) before the build so no file is held open, then run the update again. Nothing was stopped.`,
-    );
-    rows.push({ state: "NOTICE", what: "FRIDAY.exe", detail: "running; close it before building" });
-  }
+  // A FRIDAY that runs from this folder is settled before the lock and the snapshot, while nothing has changed yet.
+  const runningGate = await runningFridayGate({
+    root,
+    options,
+    deps,
+    canAsk,
+    // The question is never drawn over by the live spinner of a real console.
+    ask: (...args) => {
+      const askFn = deps.ask || require("./update-root-archive.cjs").askLine;
+      return deps.ui && deps.ui.quiet ? deps.ui.quiet(() => askFn(...args)) : askFn(...args);
+    },
+    say,
+    rows,
+  });
+  if (runningGate) return finish(EXIT.REFUSED, runningGate.refuse);
   // One update at a time on this folder, whichever way it runs (this script, the app, the assistant's own change). A check
   // changes nothing, so it never waits for the lock.
   if (!options.check) {
@@ -2957,6 +3126,9 @@ module.exports = {
   SQLITE_SIDECAR,
   sqliteDatabaseOf,
   holdsNodeModules,
+  runningFriday,
+  runningShape,
+  runningFridayGate,
 };
 
 if (require.main === module) {

@@ -6,6 +6,11 @@
  * scrolling smooth on any GPU, and it resumes by itself right after. The class
  * is only a hook for CSS (`html.friday-busy body::before`); nothing else
  * changes, and no timer runs while the page is idle.
+ *
+ * Only the owner's own scrolling holds: the wheel, a touch drag and the scroll
+ * keys. A `scroll` event also fires when code scrolls (the captions and the
+ * chat follow every new line), and holding on that froze the HUD every 350 ms
+ * while FRIDAY spoke or streamed.
  */
 
 export const BUSY_CLASS = "friday-busy";
@@ -21,6 +26,9 @@ type Env = {
   setTimer: (fn: () => void, ms: number) => unknown;
   clearTimer: (h: unknown) => void;
 };
+
+/** Keys that scroll the page when focus is not in a field. */
+const SCROLL_KEYS = new Set(["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "]);
 
 /** True for keyboard input that lands in a field the owner is typing into. */
 export function isTypingTarget(node: unknown): boolean {
@@ -53,13 +61,16 @@ export function installInteractionPause(env?: Env): () => void {
   };
   const onKey = (ev: Event) => {
     if (isTypingTarget(ev.target)) hold(TYPING_IDLE_MS);
+    else if (SCROLL_KEYS.has((ev as KeyboardEvent).key)) hold(SCROLL_IDLE_MS);
   };
   const onScroll = () => hold(SCROLL_IDLE_MS);
   e.target.addEventListener("keydown", onKey, true);
-  e.target.addEventListener("scroll", onScroll, { capture: true, passive: true });
+  e.target.addEventListener("wheel", onScroll, { capture: true, passive: true });
+  e.target.addEventListener("touchmove", onScroll, { capture: true, passive: true });
   return () => {
     e.target.removeEventListener("keydown", onKey, true);
-    e.target.removeEventListener("scroll", onScroll, { capture: true });
+    e.target.removeEventListener("wheel", onScroll, { capture: true });
+    e.target.removeEventListener("touchmove", onScroll, { capture: true });
     if (handle !== null) e.clearTimer(handle);
     e.root.classList.remove(BUSY_CLASS);
   };

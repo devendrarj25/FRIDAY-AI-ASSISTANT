@@ -337,33 +337,80 @@ const LADDER = ["tiny", "base", "small", "medium", "large-v3-turbo"];
 const round1 = (value: number) => Math.round(value * 10) / 10;
 const minRam = (id: string) => voiceModelFacts[id]?.minRamGb ?? 0;
 
+/* The PC class of the listening plan (src/lib/friday/voice-engine/audio-plan.ts re-exports it; electron/voice-weights.cjs
+ * `listeningPcClass` is the same rule): what setup fetches for clean-up and what the listening plan runs agree. */
+export type HardwareView = {
+  cpuClass: "low" | "mid" | "high" | null;
+  threads: number | null;
+  ramGb: number | null;
+  gpu: boolean | null;
+};
+
+export type PcClass = "weak" | "standard" | "strong" | "unknown";
+
+export function classifyPc(hardware: HardwareView | null): { pcClass: PcClass; reason: string } {
+  if (
+    !hardware ||
+    (hardware.cpuClass === null && hardware.threads === null && hardware.ramGb === null)
+  ) {
+    return {
+      pcClass: "unknown",
+      reason:
+        "This PC could not be read, so it is planned as a standard PC and heavy options stay off.",
+    };
+  }
+  const { cpuClass, threads, ramGb, gpu } = hardware;
+  const weak: string[] = [];
+  if (cpuClass === "low") weak.push("a low-class processor");
+  if (threads !== null && threads <= 4) weak.push(`${threads} processor threads`);
+  if (ramGb !== null && ramGb < nominalGb(8))
+    weak.push(`${Math.round(ramGb * 10) / 10} GB of memory`);
+  if (weak.length)
+    return {
+      pcClass: "weak",
+      reason: `A light PC (${weak.join(", ")}): the cheapest options are used.`,
+    };
+  const strong =
+    (cpuClass === "high" || gpu === true) &&
+    (threads === null || threads >= 8) &&
+    (ramGb === null || ramGb >= nominalGb(16));
+  if (strong)
+    return {
+      pcClass: "strong",
+      reason:
+        "A strong PC (a high-class processor or a GPU, with room to spare): the fuller options are allowed.",
+    };
+  return { pcClass: "standard", reason: "A standard PC: the balanced options are used." };
+}
+
 /**
- * The voice extras a fresh setup plans (the same table as `optionalPlanFor` in electron/voice-weights.cjs): the Roman
- * Hinglish ear on every profile, the Hindi Whisper backup when the speech budget carries it, the light Hindi voice from
- * 8 GB of RAM, FRIDAY Denoise Lite (0.5 MB) and FRIDAY Speaker on every profile, FRIDAY Denoise (10 MB) on the balanced and
- * quality profiles, and the large-v3-turbo weights a CPU PC benches before it may promote them. RNNoise is not planned:
- * nothing ships or runs it.
+ * The voice extras a fresh setup plans (the same table as `optionalPlanFor` in electron/voice-weights.cjs): exactly ONE
+ * item per job, the best this PC carries. Roman Hinglish: hinglish-ear-pro when the tier plans it and the budget carries
+ * it, else hinglish-ear (Swift). Noise clean-up: the cleaner the listening plan picks first for this PC class
+ * (`classifyPc` of audio-plan.ts): DPDFNet2 on a strong PC, GTCRN elsewhere. FRIDAY Speaker on every profile. The tier's
+ * English ear, never on the lite profile (the tiny English ear serves there). The large-v3-turbo weights a CPU PC benches.
+ * Not planned (on demand): the Hindi Whisper backup, the light Hindi voice and the mixed-script Trelis ear.
  */
 export function optionalPlanFor(
-  total: number,
+  _total: number,
   speechBudgetGb: number,
   benchCandidate = false,
   tierIds: string[] = [],
   profile: ProfileName = "balanced",
+  pcClass: PcClass = "standard",
 ): string[] {
-  const ids = ["hinglish-ear"];
-  if (speechBudgetGb >= (voiceModelFacts["hindi-fallback-ear"]?.minRamGb ?? Infinity))
-    ids.push("hindi-fallback-ear");
-  if (total >= nominalGb(8)) ids.push("hindi-light-tts");
-  ids.push("denoise-gtcrn");
-  if (profile !== "lite") ids.push("denoise-dpdfnet");
+  const fits = (id: string) => (voiceModelFacts[id]?.minRamGb ?? Infinity) <= speechBudgetGb;
+  const tier = tierIds.filter(
+    (id, at) =>
+      tierIds.indexOf(id) === at && fits(id) && !(profile === "lite" && id === "parakeet-ear"),
+  );
+  const ids: string[] = [];
+  if (!tier.includes("hinglish-ear-pro")) ids.push("hinglish-ear");
+  ids.push(pcClass === "strong" ? "denoise-dpdfnet" : "denoise-gtcrn");
   ids.push("speaker-wespeaker");
   if (benchCandidate)
     ids.push(STT_SIZE_MODEL[CPU_PROMOTION_SIZE] ?? "faster-whisper-large-v3-turbo");
-  for (const id of tierIds) {
-    if (!ids.includes(id) && (voiceModelFacts[id]?.minRamGb ?? Infinity) <= speechBudgetGb)
-      ids.push(id);
-  }
+  for (const id of tier) if (!ids.includes(id)) ids.push(id);
   return ids;
 }
 
@@ -511,12 +558,8 @@ function tierOptionalIds(plan: SpeechTierPlan): string[] {
     ["tiny", "base", "small", "medium", "large-v3-turbo", "large-v3"].map(WHISPER),
   );
   const ids: string[] = [];
-  for (const row of [
-    plan.stt.english.best,
-    plan.stt.hindi.best,
-    plan.stt.romanHinglish.best,
-    plan.stt.mixedHinglish.best,
-  ]) {
+  // The mixed-script cell is plan data only: it installs on demand with voice.hinglishEar (off by default).
+  for (const row of [plan.stt.english.best, plan.stt.hindi.best, plan.stt.romanHinglish.best]) {
     if (!whisper.has(row.id) && !ids.includes(row.id)) ids.push(row.id);
   }
   return ids;
@@ -734,6 +777,17 @@ export function budgetFor(
     promotion?.state === "pending-bench",
     tierIds,
     profile,
+    classifyPc({
+      cpuClass: (options.cpuClass as HardwareView["cpuClass"]) ?? null,
+      threads: Number(options.cpuThreads) > 0 ? Math.floor(Number(options.cpuThreads)) : null,
+      ramGb: Number(totalRamGb) > 0 ? Number(totalRamGb) : null,
+      gpu:
+        gpuInfo.cudaDriverReady === true || gpuInfo.cudaRuntimeReady === true || vram >= 4
+          ? true
+          : vram > 0 || gpuInfo.name
+            ? false
+            : null,
+    }).pcClass,
   );
   const packs = LANGUAGE_PACKS.flatMap((id) => {
     const pack = voicePackById.get(id);

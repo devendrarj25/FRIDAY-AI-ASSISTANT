@@ -318,6 +318,11 @@ describe("the screens", () => {
     expect(tune).toContain("kernelApi.privacy.classify");
     expect(tune).toContain("rows");
     expect(tune).toContain("gate");
+    // No base chosen: the PC's plan base applies (proposeFinetune), and the panel says the plan's reason.
+    expect(tune).toContain("...(base ? { base } : {})");
+    expect(tune).toContain("const canPropose = Boolean(base || planned?.base);");
+    expect(tune).toContain("!canPropose ||");
+    expect(tune).toContain("planned.reason");
   });
 });
 

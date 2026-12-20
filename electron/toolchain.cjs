@@ -124,24 +124,72 @@ const refreshPathFromRegistry = async (exec = run, platformIsWin = WIN) => {
  */
 let lastRegistryRead = 0;
 const refreshProcessPath = async (root = "", opts = {}) => {
-  const { force = true, exec = run, platformIsWin = WIN, tools = TOOLS } = opts;
+  const {
+    force = true,
+    exec = run,
+    platformIsWin = WIN,
+    tools = TOOLS,
+    env = process.env,
+    appPaths = null,
+  } = opts;
+  // A fresh read of the PC (after an install, before a scan) also re-lists the winget roots: a package folder an
+  // install made a moment ago is never hidden by the scan memo below.
+  forgetWingetScan();
   try {
     const winPath = require("./windows-path.cjs");
     let fresh = "";
+    let vars = null;
+    let programs;
     if (platformIsWin && (force || Date.now() - lastRegistryRead > 20_000)) {
-      fresh = winPath.decodePathOutput(await exec("powershell", winPath.READ_ARGS, 8000));
+      // PATH and the allow-listed variables (CUDA_PATH, TESSDATA_PREFIX, JAVA_HOME ...) in one PowerShell read, and
+      // the App Paths index beside it: what an installer registered while FRIDAY ran is seen now, by the kernel too.
+      const [out, index] = await Promise.all([
+        exec("powershell", winPath.READ_ENV_ARGS, 8000),
+        appPaths ? appPaths() : require("./registry-read.cjs").readAppPathsAsync({ force, env }),
+      ]);
+      ({ path: fresh, vars } = winPath.decodeEnvOutput(out));
+      if (index instanceof Map && index.size) programs = Object.fromEntries(index);
       lastRegistryRead = Date.now();
     }
     return winPath.refreshProcessPath({
       root,
       tools,
-      env: process.env,
+      env,
       platform: platformIsWin ? "win32" : process.platform,
       fresh,
+      vars,
+      programs,
     }).changed;
   } catch {
     return false;
   }
+};
+
+/**
+ * refreshProcessPath with a deadline, for the kernel start: the read keeps going after `ms` (and still updates this
+ * process and runtime\managed-path.json, which the running kernel re-reads), but the caller waits no longer; the
+ * managed folders are applied at once so the kernel never starts without them. Never rejects.
+ */
+const refreshProcessPathWithin = async (root = "", ms = 1500, opts = {}) => {
+  let timer = null;
+  const job = refreshProcessPath(root, { force: false, ...opts }).then(
+    () => "done",
+    () => "done",
+  );
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve("late"), Math.max(0, ms));
+    timer.unref?.();
+  });
+  const outcome = await Promise.race([job, late]);
+  clearTimeout(timer);
+  if (outcome === "late") {
+    try {
+      require("./managed-path.cjs").applyManagedPath(root, opts.tools || TOOLS);
+    } catch {
+      /* the kernel then starts with the PATH it already has */
+    }
+  }
+  return outcome;
 };
 
 const semver = (text) => {
@@ -1985,8 +2033,10 @@ const TOOLS = [
     url: "https://github.com/UB-Mannheim/tesseract/wiki",
     source: "github.com/UB-Mannheim",
     pinRow: "Tesseract OCR",
-    installerArgs: ["/S"],
-    // The installer carries English and OSD only: the Hindi data is added after the install (pinned, detect-first).
+    // /LANGUAGES=hin: the installer adds Hindi to its own tessdata (winget passes it on), so no TESSDATA_PREFIX is needed.
+    installerArgs: [...vendorSources.TESSERACT_INSTALLER_ARGS],
+    wingetArgs: ["--custom", vendorSources.TESSERACT_INSTALLER_ARGS.slice(1).join(" ")],
+    // An installer that ignores the switch: the Hindi data is still added after the install (pinned, detect-first).
     postInstall: "tesseract-hindi",
   }),
   T("Docker Desktop", "Developer Tools", {
@@ -2779,6 +2829,11 @@ const TOOLS = [
     cmd: "pandoc",
     args: ["--version"],
     winget: "JohnMacFarlane.Pandoc",
+    // Pandoc's official MSI is a per-user package (jgm/pandoc windows/pandoc.wxs: MSIINSTALLPERUSER=1, the per-user folder
+    // %LOCALAPPDATA%\Pandoc on a workstation). It is run as such (ALLUSERS=2 MSIINSTALLPERUSER=1, Windows Installer's
+    // Single Package Authoring): no administrator prompt, and an older copy under Program Files stays where it is while the
+    // newer per-user copy is used first.
+    msiPerUser: true,
     url: "https://pandoc.org/",
     source: "pandoc.org",
   }),
@@ -3592,6 +3647,42 @@ function probeCandidates(file, readdir = null) {
   return bases;
 }
 
+/**
+ * One scan probes every catalogue row: the winget roots (settings.json) and the package-root listings are read once per
+ * 5 s, not once per row. Only used when the caller injects nothing (the tests inject their own readers).
+ */
+let wingetScanMemo = { at: 0, roots: null, lists: new Map() };
+function wingetScanState() {
+  if (!wingetScanMemo.roots || Date.now() - wingetScanMemo.at > 5000)
+    wingetScanMemo = {
+      at: Date.now(),
+      roots: require("./managed-path.cjs").wingetRoots(),
+      lists: new Map(),
+    };
+  return wingetScanMemo;
+}
+function forgetWingetScan() {
+  wingetScanMemo = { at: 0, roots: null, lists: new Map() };
+}
+function memoReaddir(dir) {
+  const memo = wingetScanState();
+  if (!memo.lists.has(dir)) {
+    let names = null;
+    try {
+      names = fs
+        .readdirSync(dir, { withFileTypes: true })
+        .filter((d) => d.isDirectory())
+        .map((d) => d.name);
+    } catch {
+      names = null;
+    }
+    memo.lists.set(dir, names);
+  }
+  const names = memo.lists.get(dir);
+  if (!names) throw new Error(`not a folder: ${dir}`);
+  return names;
+}
+
 function locateInstalledProgram(tool, deps = {}) {
   const env = deps.env || process.env;
   const exists = deps.exists || fs.existsSync;
@@ -3602,20 +3693,90 @@ function locateInstalledProgram(tool, deps = {}) {
   for (const file of tool.fallbackBins || [])
     for (const candidate of probeCandidates(file, deps.readdir || null))
       if (exists(candidate)) return candidate;
-  const local =
-    env.LOCALAPPDATA || (env.USERPROFILE ? path.join(env.USERPROFILE, "AppData", "Local") : "");
-  const dirs = [];
-  if (local) dirs.push(path.join(local, "Microsoft", "WinGet", "Links"));
-  dirs.push(
-    ...require("./managed-path.cjs").wingetPackageFolders(tool.winget, local, deps.readdir || null),
-  );
+  const managedPath = require("./managed-path.cjs");
+  // winget's link folders and package roots: user and machine scope, or the roots the owner set in winget's settings.
+  const injected = Boolean(deps.env || deps.readWingetSettings || deps.readdir);
+  const winget = injected
+    ? managedPath.wingetRoots({ env, readJson: deps.readWingetSettings || null })
+    : wingetScanState().roots;
+  const dirs = [
+    ...winget.links,
+    ...managedPath.wingetPackageFoldersIn(
+      tool.winget,
+      winget.packages,
+      deps.readdir || (injected ? null : memoReaddir),
+    ),
+  ];
   for (const dir of dirs) {
     for (const name of names) {
       const file = path.join(dir, name);
       if (exists(file)) return file;
     }
   }
+  // App Paths: where Windows itself finds a program an installer registered without touching PATH (LibreOffice, VLC).
+  const appPaths =
+    deps.appPaths || (WIN ? require("./registry-read.cjs").peekAppPaths() : new Map());
+  for (const name of names) {
+    const file = appPaths.get(String(name).toLowerCase());
+    if (file && exists(file)) return file;
+  }
   return null;
+}
+
+/**
+ * The program setup recorded for `tool` (`tool:<id>` in the setup ledger, status ok), when it is still on disk. The
+ * ledger reader belongs to electron/install-inventory.cjs (`setupRecords(root)`); while that reader is absent this
+ * answers null. A recorded folder is searched for the row's program names (and its bin folder). Read once per root
+ * and scan (5 s), never throws.
+ */
+let setupRecordsMemo = { root: "", at: 0, records: null };
+function setupRecordedProgram(tool, root, deps = {}) {
+  try {
+    const exists = deps.exists || fs.existsSync;
+    let records = deps.records;
+    if (!records) {
+      const inventory = require("./install-inventory.cjs");
+      if (typeof inventory.setupRecords !== "function") return null;
+      if (setupRecordsMemo.root !== root || Date.now() - setupRecordsMemo.at > 5000)
+        setupRecordsMemo = { root, at: Date.now(), records: inventory.setupRecords(root) || {} };
+      records = setupRecordsMemo.records;
+    }
+    // install-inventory's reader answers `{ found, stale, records: Map }`; a stale ledger (another PC's) is not trusted.
+    // A plain `{ "<key>": record }` object is read as is.
+    if (records && records.stale) return null;
+    const key = `tool:${tool.id}`;
+    const record = !records
+      ? null
+      : records.records instanceof Map
+        ? records.records.get(key)
+        : records[key];
+    if (!record || record.status !== "ok" || typeof record.path !== "string" || !record.path)
+      return null;
+    if (!exists(record.path)) return null;
+    let isDir = false;
+    try {
+      isDir = (deps.isDir || ((p) => fs.statSync(p).isDirectory()))(record.path);
+    } catch {
+      isDir = false;
+    }
+    if (!isDir) return record.path;
+    const names =
+      Array.isArray(tool.probeNames) && tool.probeNames.length
+        ? tool.probeNames
+        : [
+            WIN && !/\.[A-Za-z]{2,4}$/.test(String(tool.cmd))
+              ? `${tool.cmd}.exe`
+              : String(tool.cmd),
+          ];
+    for (const dir of [record.path, path.join(record.path, "bin")])
+      for (const name of names) {
+        const file = path.join(dir, name);
+        if (exists(file)) return file;
+      }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 async function probeTool(tool, freeze, installedPackages = "", root = "") {
@@ -3747,11 +3908,21 @@ async function probeTool(tool, freeze, installedPackages = "", root = "") {
   }
   // A winget or MSI install puts the program where this process's PATH does not look yet (WinGet\\Links, a package
   // folder, Program Files\\LibreOffice\\program): it is looked for there, so the scan and the job agree.
-  if (!bin && tool.programRequired && tool.cmd) {
+  // App Paths and the machine winget roots are read the same way, for every row with a command.
+  if (!bin && tool.cmd) {
     const located = locateInstalledProgram(tool);
     if (located) {
       bin = located;
       command = located;
+    }
+  }
+  // Last, where setup recorded it put the program (the setup ledger, read through electron/install-inventory.cjs):
+  // a tool setup installed is found where it is and never offered for download again.
+  if (!bin && tool.cmd && root) {
+    const recorded = setupRecordedProgram(tool, root);
+    if (recorded) {
+      bin = recorded;
+      command = recorded;
     }
   }
   const packageHit = !bin && !tool.requireCommand ? wingetPackage(tool, installedPackages) : null;
@@ -4268,6 +4439,15 @@ function wingetUserScope(tool) {
   return true;
 }
 
+/** The `--custom <switches>` pairs of a row's wingetArgs (the switches added to the installer's own), in order. Pure. */
+function wingetCustomArgs(tool) {
+  const args = Array.isArray(tool?.wingetArgs) ? tool.wingetArgs : [];
+  const out = [];
+  for (let i = 0; i < args.length - 1; i += 1)
+    if (args[i] === "--custom") out.push("--custom", String(args[i + 1]));
+  return out;
+}
+
 /**
  * The one easier winget command to try after an answer that a stricter argv caused, or null. Pure.
  * - 0x8A150010 (no applicable installer) after `--scope user`: the same command with no scope.
@@ -4365,6 +4545,9 @@ async function commandFor(tool, action, opts = {}) {
           "--disable-interactivity",
           "--source",
           "winget",
+          // The installer's own extra switches (`--custom`, Tesseract's /LANGUAGES=hin) go with an upgrade too: an upgrade
+          // runs the same installer. An `--override` (VS Build Tools) replaces every switch and is not repeated here.
+          ...wingetCustomArgs(tool),
         ],
       ];
     if (action === "repair") return ["winget", [...base, "--force"]];
@@ -4599,6 +4782,14 @@ function exitCodeText(code) {
   }
   if (restartExitCode(code)) return `exit code ${code}: installed, restart Windows to finish`;
   return `exit code ${code}`;
+}
+
+/**
+ * winget answered "already installed / nothing newer" (it matched an Apps & features entry), yet no copy of the program
+ * answers on PATH or in the tool's probe folders: what both sides said, without claiming the program is absent. Pure.
+ */
+function wingetPhantomText(name, code) {
+  return `winget counts ${name} as installed (${exitCodeText(code)}), but no ${name} program answers on PATH or in the folders FRIDAY looks in`;
 }
 
 function jobSucceeded(code, action, probe) {
@@ -5223,9 +5414,11 @@ function recordResolvedInstall(tool, file, url, root) {
  * One record per tool per outcome in the setup ledger and the install inventory (scripts/setup-ledger.cjs): the action
  * (reuse, update, install), the newest the version check saw, when, and the run, so a later process on the same PC
  * reads it instead of asking again. Written for every road (winget, npm, pip, vendor, data file), not only archives.
- * Best effort; `FRIDAY_RUN_ID` names the run; `ledger` lets a test inject the writer. Returns the job's result unchanged.
+ * Where the program now is goes to the same install inventory (`recordInventory`, `tool:<id>`, with its home), so the
+ * root index and setup's later runs read one record. Best effort; `FRIDAY_RUN_ID` names the run; `ledger` lets a test
+ * inject the writer and `locate` the read of where the tool is. Returns the job's result unchanged.
  */
-function recordedOutcome(tool, action, root, job, ledger = null) {
+function recordedOutcome(tool, action, root, job, ledger = null, locate = null) {
   return job.then(async (result) => {
     try {
       if (!root || action === "uninstall" || action === "verify" || !result) return result;
@@ -5252,6 +5445,30 @@ function recordedOutcome(tool, action, root, job, ledger = null) {
         },
         { root },
       );
+      if (typeof book.recordInventory === "function") {
+        const found =
+          result.path || result.probe?.path
+            ? { path: result.path || result.probe.path, manager: result.probe?.manager }
+            : locate
+              ? await locate()
+              : await probeTool(
+                  tool,
+                  await loadPipFreeze(false),
+                  await loadWingetList(false),
+                  root,
+                );
+        const where = typeof found?.path === "string" ? found.path : "";
+        if (where) {
+          const manager =
+            found.manager ||
+            (tool.winget ? "winget" : tool.npm ? "npm" : tool.pip ? "pip" : "vendor");
+          const home = require("./install-inventory.cjs").homeOf(
+            { ...tool, manager, path: where },
+            root,
+          );
+          book.recordInventory(id, { kind: "tool", version, path: where, home }, { root });
+        }
+      }
     } catch {
       /* the record only saves a later check; the job is done */
     }
@@ -5856,11 +6073,20 @@ async function dataFileDownload(tool, deps = {}) {
   return plan;
 }
 
+/**
+ * The msiexec properties of a per-user install of a dual-purpose MSI: ALLUSERS=2 with MSIINSTALLPERUSER=1 installs for the
+ * current user only, with no permission prompt (Windows Installer, Single Package Authoring).
+ */
+const MSI_PER_USER_PROPERTIES = Object.freeze(["ALLUSERS=2", "MSIINSTALLPERUSER=1"]);
+
 /** Silent-run command for a downloaded installer. A zip is unpacked, not executed. */
 function installerCommand(file, tool, root) {
   const ext = path.extname(file).toLowerCase();
   if (ext === ".msi") {
-    return ["msiexec", ["/i", file, "/qn", "/norestart"]];
+    return [
+      "msiexec",
+      ["/i", file, "/qn", "/norestart", ...(tool?.msiPerUser ? MSI_PER_USER_PROPERTIES : [])],
+    ];
   }
   if (ext === ".zip") {
     const plan = archiveInstallCommand(file, root, tool);
@@ -6865,11 +7091,17 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
       let command = cmd;
       // Installers that write to Program Files need administrator rights. FRIDAY
       // stays a normal process and asks for elevation only for those jobs.
-      // A downloaded .msi installs for the whole PC (Go, Node, Pandoc), which msiexec refuses
+      // A downloaded .msi installs for the whole PC (Go, Node), which msiexec refuses
       // without administrator rights, so it asks once, the way winget does for the same package.
       // The same goes for an update of a copy that lives under Program Files: an installer run
       // without rights would put a second, per-user copy next to it.
-      const wantsAdmin = tool.elevate || machineWide || /^msiexec(\.exe)?$/i.test(String(cmd[0]));
+      // A per-user MSI (Pandoc) needs no rights at all: it installs into the user's own folder, beside an older machine copy.
+      const perUserMsi =
+        Boolean(tool.msiPerUser) &&
+        /^msiexec(\.exe)?$/i.test(String(cmd[0])) &&
+        MSI_PER_USER_PROPERTIES.every((property) => (cmd[1] || []).includes(property));
+      const wantsAdmin =
+        !perUserMsi && (tool.elevate || machineWide || /^msiexec(\.exe)?$/i.test(String(cmd[0])));
       if (WIN && wantsAdmin && !(await isElevated())) {
         emit({ id, action, phase: "Running", line: "requesting administrator rights (UAC)…" });
         command = elevatedCommand(command[0], command[1]);
@@ -7359,7 +7591,7 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
           pmCmd && !vendorFirst && !keptCurrent
             ? `${pmMethodLabel(tool)} did not install it (${
                 last && WINGET_BENIGN_CODES.has(last.code) && !last.probe?.installed
-                  ? `${exitCodeText(last.code)}, but ${tool.name || id} was not found on this PC`
+                  ? wingetPhantomText(tool.name || id, last.code)
                   : exitLabel(last)
               }) — falling back to the vendor installer at ${direct.url}`
             : `downloading the vendor installer${tool.releaseTag ? ` ${tool.releaseTag}` : ""} from ${new URL(sources[0]).hostname}${sources.length > 1 ? ` (${sources.length - 1} more official source${sources.length > 2 ? "s" : ""} ready if it fails)` : ""}: ${sources[0]}`,
@@ -8019,6 +8251,9 @@ function installerDir(root) {
 
 module.exports = {
   ensureStillInstalled,
+  wingetPhantomText,
+  wingetCustomArgs,
+  MSI_PER_USER_PROPERTIES,
   forgetLatest,
   programKeys,
   builtInTwinOf,
@@ -8047,9 +8282,11 @@ module.exports = {
   lastDetected: () => lastDetect,
   refreshPathFromRegistry,
   refreshProcessPath,
+  refreshProcessPathWithin,
   findToolkitProgram,
   toolkitLocations,
   locateInstalledProgram,
+  setupRecordedProgram,
   applyManagedPath: (root) => require("./managed-path.cjs").applyManagedPath(root, TOOLS),
   anyReachable,
   TOOLS,

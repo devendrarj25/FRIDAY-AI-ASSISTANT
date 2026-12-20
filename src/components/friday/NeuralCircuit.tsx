@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   Blocks,
   Bot,
@@ -33,17 +33,26 @@ import {
   resetVoiceRenderRate,
   voiceDebugOn,
 } from "@/lib/friday/voice-doctor";
-import { circuitFitScale, largeCircuitFitScale } from "@/lib/friday/chat-level";
+import {
+  circuitDesignSize,
+  circuitFitScale,
+  circuitLayoutFor,
+  largeCircuitDesignSize,
+  largeCircuitFitScale,
+  wireSegments,
+} from "@/lib/friday/chat-level";
+import { useKernelLive, useKernelStatus } from "@/lib/friday/use-kernel-status";
 import { cn } from "@/lib/utils";
 
 /**
  * FRIDAY's live execution surface.
  *
- * The large brand mark stays exactly as it was — same size, same breathing
- * animation. Around it sit compact status boxes for every core component,
- * wired to the core with thin neon circuits. Wires only carry current for the
- * components the CURRENT run actually uses; everything else stays a quiet,
- * connected idle trace. No simulated activity anywhere.
+ * The large brand mark breathes in the centre. Around it sit compact status
+ * boxes for every core component, wired to the core with thin neon circuits.
+ * Every wire carries a quiet standby current while the core is connected; the
+ * wires of the components the CURRENT run actually uses carry a bright, fast
+ * current. Offline, the traces stay still and grey. No simulated activity.
+ * The current moves with transforms only, so it never waits on the main thread.
  */
 
 const ICONS: Record<ComponentId, LucideIcon> = {
@@ -131,7 +140,7 @@ const ComponentBox = memo(function ComponentBox({
           : undefined
       }
       className={cn(
-        "gpu-layer pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 rounded-md border transition-[box-shadow,border-color] duration-300",
+        "gpu-layer pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 rounded-md border transition-[border-color] duration-300",
         large ? "w-[13.5rem] px-2.5 py-2" : "w-[8.6rem] px-2 py-1.5",
         onSelect && "cursor-pointer",
         active && "node-glow",
@@ -145,7 +154,8 @@ const ComponentBox = memo(function ComponentBox({
         background: active
           ? `color-mix(in oklab, ${tone} 14%, var(--color-surface))`
           : `color-mix(in oklab, ${tone} 5%, var(--color-surface))`,
-        boxShadow: active ? `0 0 20px -4px ${tone}` : "none",
+        // The glow breathes on the card's ::after layer (opacity only); the text stays at full strength.
+        ...(active ? ({ "--node-tone": tone } as CSSProperties) : {}),
       }}
     >
       <div className={cn("flex items-center gap-1.5", node.side === "right" && "flex-row-reverse")}>
@@ -250,6 +260,141 @@ const ComponentBox = memo(function ComponentBox({
   );
 });
 
+export type WireNode = Pick<LiveComponent, "id" | "side" | "x" | "y" | "active" | "tone">;
+
+/**
+ * The electric wires: static traces in one SVG, and the current on top as HTML pieces that move with transforms
+ * only. Every wire carries a quiet standby current while the core is connected; an active component's wire carries
+ * the bright one. The pieces are measured once per stage size, not per frame.
+ */
+const sameWires = (a: readonly WireNode[], b: readonly WireNode[]) =>
+  a.length === b.length &&
+  a.every((n, i) => {
+    const m = b[i];
+    return (
+      !!m &&
+      n.id === m.id &&
+      n.side === m.side &&
+      n.x === m.x &&
+      n.y === m.y &&
+      n.active === m.active &&
+      n.tone === m.tone
+    );
+  });
+
+export const CircuitWires = memo(
+  function CircuitWires({
+    nodes,
+    width,
+    height,
+    live,
+  }: {
+    nodes: readonly WireNode[];
+    width: number;
+    height: number;
+    live: boolean;
+  }) {
+    const wires = wireSegments(nodes, width, height);
+    return (
+      <>
+        <svg
+          viewBox="0 0 100 100"
+          preserveAspectRatio="none"
+          className="pointer-events-none absolute inset-0 size-full"
+          aria-hidden="true"
+        >
+          {nodes.map((c) => (
+            <path
+              key={c.id}
+              d={`M ${c.side === "left" ? c.x + 5 : c.x - 5} ${c.y} H ${c.side === "left" ? 34 : 66} L 50 50`}
+              fill="none"
+              stroke={live || c.active ? c.tone : "var(--color-muted-foreground)"}
+              strokeOpacity={c.active ? 0.45 : 0.18}
+              strokeWidth={1}
+              vectorEffect="non-scaling-stroke"
+            />
+          ))}
+        </svg>
+        <div className="circuit-current pointer-events-none absolute inset-0" aria-hidden="true">
+          {wires.map((wire, i) => {
+            const node = nodes[i] as WireNode;
+            return wire.segments.map((seg) => (
+              <span
+                key={seg.key}
+                className="wire-seg"
+                style={
+                  {
+                    left: seg.left,
+                    top: seg.top,
+                    width: seg.length,
+                    transform: `rotate(${seg.angle}deg)`,
+                    "--wire-tone": node.tone,
+                  } as CSSProperties
+                }
+              >
+                {live ? (
+                  <span
+                    className="wire-current circuit-flow"
+                    style={{ backgroundPosition: `${-seg.phase}px 50%` }}
+                  />
+                ) : null}
+                {node.active ? (
+                  <span
+                    className="wire-current wire-current-live circuit-live"
+                    style={{ backgroundPosition: `${-seg.phase}px 50%` }}
+                  />
+                ) : null}
+              </span>
+            ));
+          })}
+        </div>
+      </>
+    );
+  },
+  // Only a wire's own fields re-render the layer: a card's text or progress changing does not.
+  (a, b) =>
+    a.width === b.width &&
+    a.height === b.height &&
+    a.live === b.live &&
+    sameWires(a.nodes, b.nodes),
+);
+
+/** ACTION and EMOTION under the mark: their own small render, so a line change never touches the graph. */
+const CircuitCaption = memo(function CircuitCaption({
+  big,
+  action,
+  emotion,
+  step,
+}: {
+  big: boolean;
+  action: string;
+  emotion: string;
+  step: string;
+}) {
+  return (
+    <div className={cn("absolute w-64 text-center", big ? "-bottom-16" : "-bottom-14")}>
+      <p
+        className={cn(
+          "font-display font-bold tracking-[0.3em] text-primary glow-text",
+          big ? "text-lg" : "text-base",
+        )}
+      >
+        FRIDAY
+      </p>
+      <p className="mt-0.5 truncate font-mono text-[0.75rem] text-accent">
+        <span className="text-muted-foreground">ACTION:</span> {action}
+        {step}
+      </p>
+      <p className="truncate font-mono text-[0.75rem] text-magenta">
+        <span className="text-muted-foreground">EMOTION:</span> {emotion}
+      </p>
+    </div>
+  );
+});
+
+/** The HUD logo, a little larger and centred in its orb (same asset, colours and theme). */
+const HUD_LOGO_SCALE = 1.18;
+
 /**
  * `large` only changes presentation (bigger boxes, wider spread, bigger rings
  * and mark) for the Auto Mode stage. The data, wiring and animations stay
@@ -261,7 +406,9 @@ const ComponentBox = memo(function ComponentBox({
  *
  * The Auto Mode stage (`large`) fits itself: readout lines hide first, and
  * only when a box with no readout lines still cannot fit does the whole
- * graphic scale down as one piece. Same wires, same current, same mark.
+ * graphic scale down as one piece. When that scale would make the text
+ * unreadable (captions or diagnostics open on a short window), the stage uses
+ * the compact presentation instead, which fits larger (circuitLayoutFor).
  */
 type NeuralCircuitProps = {
   large?: boolean;
@@ -269,13 +416,22 @@ type NeuralCircuitProps = {
   onSelectNode?: (node: LiveComponent) => void;
 };
 
+type StageSize = { w: number; h: number; vh: number };
+
+/** Placed Auto cards by id: a card keeps its object while its source card and slot are unchanged. */
+const placedCards = new Map<ComponentId, { src: LiveComponent; node: LiveComponent }>();
+
 export const NeuralCircuit = memo(function NeuralCircuit({
   large = false,
   fit = false,
   onSelectNode,
 }: NeuralCircuitProps) {
-  const gid = useId();
   const liveRaw = useFridayLive();
+  // The mark, its rings and the standby current move only while the core answers; before the first answer it is not
+  // called down. Offline everything stands still, so the HUD never shows activity that is not there.
+  const kernel = useKernelStatus();
+  const kernelLive = useKernelLive();
+  const coreLive = kernel.connected || kernelLive.at === null;
   const [heldLines, setHeldLines] = useState(large ? 0 : 3);
   useEffect(() => {
     if (voiceDebugOn()) noteVoiceFrame();
@@ -287,170 +443,143 @@ export const NeuralCircuit = memo(function NeuralCircuit({
   }, []);
   // Auto Mode slots are height-bound: measure the stage once (and on resize)
   // and show only as many readout lines as fit without boxes ever touching.
+  // Whole pixels only, and an unchanged size is no update, so a panel that
+  // animates its height does not re-render the graph on every frame.
   const stageRef = useRef<HTMLDivElement>(null);
-  const [stageH, setStageH] = useState(0);
-  const [stageW, setStageW] = useState(0);
+  const [stage, setStage] = useState<StageSize>({ w: 0, h: 0, vh: 0 });
   useEffect(() => {
     const el = stageRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(([entry]) => {
-      setStageH(entry?.contentRect.height ?? 0);
-      setStageW(entry?.contentRect.width ?? 0);
+      const next: StageSize = {
+        w: Math.round(entry?.contentRect.width ?? 0),
+        h: Math.round(entry?.contentRect.height ?? 0),
+        vh: typeof window === "undefined" ? 0 : window.innerHeight,
+      };
+      setStage((prev) =>
+        prev.w === next.w && prev.h === next.h && prev.vh === next.vh ? prev : next,
+      );
     });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+  const { w: stageW, h: stageH, vh: viewportH } = stage;
   // Slot pitch = 82% of the canvas spread across 6 gaps; a box needs ~62px of
   // chrome plus ~13px per readout line, and 10px of breathing room.
   const maxDetails = circuitReadoutLines(stageH, large, heldLines);
   // Auto Mode hides readout lines first; only when a bare box still cannot
   // fit does the whole graphic scale down. Manual scales only when asked.
-  const viewportH = typeof window !== "undefined" ? window.innerHeight : 0;
-  const scale = large
+  const fitted = large
     ? maxDetails === 0
       ? largeCircuitFitScale(stageW, stageH, viewportH)
       : 1
     : fit
       ? circuitFitScale(stageW, stageH, viewportH)
       : 1;
+  const { large: big, scale } = circuitLayoutFor(large, fitted, stageW, stageH, viewportH);
   if (maxDetails !== heldLines) setHeldLines(maxDetails);
   // Auto Mode boxes are much taller (they carry real readouts), so they are
-  // laid out as two fixed-slot columns: evenly spaced, never overlapping.
-  const live = large
-    ? (() => {
-        const bySide = { left: [] as LiveComponent[], right: [] as LiveComponent[] };
-        for (const c of [...liveRaw.components].sort((a, b) => a.y - b.y)) bySide[c.side].push(c);
-        const place = (list: LiveComponent[], x: number): LiveComponent[] =>
-          list.map((c, i) => ({
-            ...c,
-            x,
-            y: list.length > 1 ? 7 + (i * 86) / (list.length - 1) : 50,
-          }));
-        const placed = [...place(bySide.left, 12), ...place(bySide.right, 88)];
-        const order = new Map(liveRaw.components.map((c, i) => [c.id, i]));
-        placed.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
-        return { ...liveRaw, components: placed };
-      })()
-    : liveRaw;
-  const anyActive = live.components.some((c) => c.active);
+  // laid out as two fixed-slot columns: evenly spaced, never overlapping. A
+  // placed card keeps its object while its source card and slot are unchanged.
+  const components = useMemo(() => {
+    if (!big) return liveRaw.components;
+    const bySide = { left: [] as LiveComponent[], right: [] as LiveComponent[] };
+    for (const c of [...liveRaw.components].sort((a, b) => a.y - b.y)) bySide[c.side].push(c);
+    const slot = new Map<ComponentId, { x: number; y: number }>();
+    const place = (list: LiveComponent[], x: number) =>
+      list.forEach((c, i) =>
+        slot.set(c.id, { x, y: list.length > 1 ? 7 + (i * 86) / (list.length - 1) : 50 }),
+      );
+    place(bySide.left, 12);
+    place(bySide.right, 88);
+    return liveRaw.components.map((c) => {
+      const at = slot.get(c.id) ?? { x: c.x, y: c.y };
+      const held = placedCards.get(c.id);
+      if (held && held.src === c && held.node.x === at.x && held.node.y === at.y) return held.node;
+      const node = { ...c, x: at.x, y: at.y };
+      placedCards.set(c.id, { src: c, node });
+      return node;
+    });
+  }, [big, liveRaw.components]);
+  const anyActive = components.some((c) => c.active);
 
+  // The unscaled graphic's size in px: the stage divided by the scale, or the
+  // design size before the first measurement.
+  const design = big ? largeCircuitDesignSize(viewportH) : circuitDesignSize(viewportH);
+  const frameW = stageW > 0 ? Math.round(stageW / scale) : design.width;
+  const frameH = stageH > 0 ? Math.round(stageH / scale) : design.height;
   const graphic = (
     <>
-      {/* Neon circuit wires: thin + connected when idle, energised only where
-          the current run is genuinely working. */}
-      <svg
-        viewBox="0 0 100 100"
-        preserveAspectRatio="none"
-        className="pointer-events-none absolute inset-0 size-full"
-        aria-hidden="true"
-      >
-        <defs>
-          <radialGradient id={`${gid}-core`}>
-            <stop offset="0%" stopColor="var(--color-primary)" stopOpacity="0.3" />
-            <stop offset="100%" stopColor="transparent" stopOpacity="0" />
-          </radialGradient>
-        </defs>
-        <circle cx="50" cy="50" r="34" fill={`url(#${gid}-core)`} />
-
-        {live.components.map((c) => {
-          const ax = c.side === "left" ? c.x + 5 : c.x - 5;
-          const bx = c.side === "left" ? 34 : 66;
-          const d = `M ${ax} ${c.y} H ${bx} L 50 50`;
-          return (
-            <g key={c.id}>
-              <path
-                d={d}
-                fill="none"
-                stroke={c.tone}
-                strokeOpacity={c.active ? 0.4 : 0.18}
-                strokeWidth={1}
-                vectorEffect="non-scaling-stroke"
-              />
-              {c.active ? (
-                <path
-                  className="circuit-flow"
-                  d={d}
-                  fill="none"
-                  stroke={c.tone}
-                  strokeWidth={1.6}
-                  strokeLinecap="round"
-                  vectorEffect="non-scaling-stroke"
-                  style={{ filter: `drop-shadow(0 0 4px ${c.tone})` }}
-                />
-              ) : null}
-            </g>
-          );
-        })}
-      </svg>
+      {/* Neon circuit wires: a quiet standby current on every wire while the
+          core is connected, the bright current only where the current run is
+          genuinely working. */}
+      <CircuitWires nodes={components} width={frameW} height={frameH} live={coreLive} />
 
       {/* Component boxes hugging both sides of the mark */}
       <div className="pointer-events-none absolute inset-0">
-        {live.components.map((c) => (
+        {components.map((c) => (
           <ComponentBox
             key={c.id}
             node={c}
-            large={large}
+            large={big}
             maxDetails={maxDetails}
             {...(onSelectNode ? { onSelect: onSelectNode } : {})}
           />
         ))}
       </div>
 
-      {/* The large FRIDAY mark — unchanged size, always breathing */}
+      {/* The FRIDAY mark: a square orb at any window height, the logo centred in it */}
       <div className="pointer-events-none relative grid size-full place-items-center">
         <div className="relative grid place-items-center">
+          {/* The core glow: round at any stage shape (a stretched SVG drew it as an ellipse). */}
           <span
             className={cn(
-              "absolute aspect-square rounded-full border border-primary/15 orb-spin-slow gpu-layer",
-              large ? "w-[600px] max-w-[52vh]" : "w-[420px] max-w-[38vh]",
+              "absolute aspect-square rounded-full",
+              big ? "w-[600px] max-w-[52vh]" : "w-[420px] max-w-[38vh]",
+            )}
+            style={{
+              background:
+                "radial-gradient(closest-side, color-mix(in oklab, var(--color-primary) 30%, transparent), transparent)",
+            }}
+          />
+          <span
+            className={cn(
+              "absolute aspect-square rounded-full border border-primary/15 gpu-layer",
+              coreLive && "orb-spin-slow",
+              big ? "w-[600px] max-w-[52vh]" : "w-[420px] max-w-[38vh]",
             )}
           />
           <span
             className={cn(
-              "absolute aspect-square rounded-full border border-accent/20 orb-spin-rev gpu-layer",
-              large ? "w-[470px] max-w-[41vh]" : "w-[330px] max-w-[30vh]",
+              "absolute aspect-square rounded-full border border-accent/20 gpu-layer",
+              coreLive && "orb-spin-rev",
+              big ? "w-[470px] max-w-[41vh]" : "w-[330px] max-w-[30vh]",
             )}
           />
           <span
             className={cn(
-              "absolute aspect-square rounded-full border border-magenta/20 orb-spin-slow gpu-layer",
-              large ? "w-[340px] max-w-[30vh]" : "w-[240px] max-w-[22vh]",
+              "absolute aspect-square rounded-full border border-magenta/20 gpu-layer",
+              coreLive && "orb-spin-slow",
+              big ? "w-[340px] max-w-[30vh]" : "w-[240px] max-w-[22vh]",
             )}
           />
           <FridayOrb
-            size={large ? 310 : 220}
-            live
-            className={large ? "max-w-[27vh]" : "max-w-[20vh]"}
+            size={big ? "min(310px, 27vh)" : "min(220px, 20vh)"}
+            live={coreLive}
+            logoScale={HUD_LOGO_SCALE}
           />
 
           {/* REAL action + emotion, directly under the logo */}
-          <div className={cn("absolute w-64 text-center", large ? "-bottom-16" : "-bottom-14")}>
-            <p
-              className={cn(
-                "font-display font-bold tracking-[0.3em] text-primary glow-text",
-                large ? "text-lg" : "text-base",
-              )}
-            >
-              FRIDAY
-            </p>
-            <p
-              className={cn(
-                "mt-0.5 truncate font-mono text-accent",
-                large ? "text-[0.75rem]" : "text-[0.75rem]",
-              )}
-            >
-              <span className="text-muted-foreground">ACTION:</span> {live.action}
-              {anyActive && live.stageCount ? ` · ${live.stageIndex + 1}/${live.stageCount}` : ""}
-            </p>
-            <p
-              className={cn(
-                "truncate font-mono text-magenta",
-                large ? "text-[0.75rem]" : "text-[0.75rem]",
-              )}
-            >
-              <span className="text-muted-foreground">EMOTION:</span> {live.emotion}
-            </p>
-          </div>
+          <CircuitCaption
+            big={big}
+            action={liveRaw.action}
+            emotion={liveRaw.emotion}
+            step={
+              anyActive && liveRaw.stageCount
+                ? ` · ${liveRaw.stageIndex + 1}/${liveRaw.stageCount}`
+                : ""
+            }
+          />
         </div>
       </div>
     </>
@@ -470,8 +599,8 @@ export const NeuralCircuit = memo(function NeuralCircuit({
         style={
           scale < 1
             ? {
-                width: stageW / scale,
-                height: stageH / scale,
+                width: frameW,
+                height: frameH,
                 transform: `scale(${scale})`,
               }
             : { width: "100%", height: "100%" }

@@ -2,13 +2,15 @@
  * Services FRIDAY starts for herself run while they are used and stop when they
  * are not, and a service she did not start is never stopped behind the owner's back.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createRequire } from "node:module";
 import path from "node:path";
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
-const { createServices, SERVICES } = require_(path.join(root, "electron/tool-services.cjs"));
+const { createServices, SERVICES, SWEEP_MS } = require_(
+  path.join(root, "electron/tool-services.cjs"),
+);
 
 function world(over: Record<string, unknown> = {}) {
   const up = new Set<string>(); // health targets that answer: "url:...", "port:N"
@@ -292,5 +294,44 @@ describe("use on demand", () => {
     expect(main).toMatch(
       /const LOCAL_SERVICE = \{\s*ollama: "Ollama",\s*lmstudio: "LM Studio",\s*transformers: "Hugging Face runner",\s*\};/,
     );
+  });
+});
+
+describe("tool services ride the governor's tick", () => {
+  it("arms no timer of its own: a start never calls setInterval", async () => {
+    const w = world();
+    const spy = vi.spyOn(globalThis, "setInterval");
+    const svc = createServices(w.deps);
+    await svc.start("Ollama");
+    expect(spy).not.toHaveBeenCalled();
+    spy.mockRestore();
+  });
+
+  it("a tick sweep is rate limited and never stops a server whose model is in use", async () => {
+    let busy = true;
+    const w = world({ isBusy: (id: string) => id === "Ollama" && busy });
+    const svc = createServices(w.deps);
+    await svc.start("Ollama");
+    w.advance(25 * 60_000);
+    expect(await svc.sweep({ everyMs: SWEEP_MS })).toEqual([]);
+    expect((await svc.status("Ollama")).running).toBe(true);
+    busy = false;
+    // Rate limited: a second tick right away does nothing.
+    expect(await svc.sweep({ everyMs: SWEEP_MS })).toEqual([]);
+    w.advance(SWEEP_MS);
+    // In use a moment ago counts as used: the idle time starts again from then.
+    expect(await svc.sweep({ everyMs: SWEEP_MS })).toEqual([]);
+    w.advance(21 * 60_000);
+    expect(await svc.sweep({ everyMs: SWEEP_MS })).toEqual(["Ollama"]);
+  });
+
+  it("each running server's row carries the memory its models hold", async () => {
+    const w = world({
+      usage: (id: string) => (id === "Ollama" ? { ramMb: 1024.4, vramMb: 3000, models: 1 } : null),
+    });
+    const svc = createServices(w.deps);
+    await svc.start("Ollama");
+    expect((await svc.status("Ollama")).usage).toEqual({ ramMb: 1024, vramMb: 3000, models: 1 });
+    expect((await svc.status("LM Studio")).usage).toBeNull();
   });
 });

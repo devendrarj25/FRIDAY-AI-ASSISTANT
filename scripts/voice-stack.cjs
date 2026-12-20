@@ -465,9 +465,26 @@ function languageRows({
         state: "skipped",
         text: "moonshine-en: no Python runtime yet (npm run setup:python fetches it)",
       };
+    // The tiny English ear is planned on a lite or low-end PC only (electron/voice-weights.cjs englishTinyEarPlanned).
+    if (view.planned.has("moonshine-en"))
+      return {
+        state: "missing",
+        text: "moonshine-en MISSING: planned for this lite or low-end PC, run node scripts/prefetch-models.cjs",
+      };
+    if (view.skipped.has("moonshine-en"))
+      return {
+        state: "skipped",
+        plan: true,
+        text: `moonshine-en: ${String(view.skipped.get("moonshine-en")).slice(0, 110)}`,
+      };
+    if (!view.source)
+      return {
+        state: "unknown",
+        text: "moonshine-en not on disk (this PC's plan could not be read; setup fetches it on lite or low-end PCs only)",
+      };
     return {
-      state: "missing",
-      text: "moonshine-en MISSING: setup fetches it on every PC, run node scripts/prefetch-models.cjs",
+      state: "unplanned",
+      text: "moonshine-en not on disk (setup fetches it on lite or low-end PCs only)",
     };
   };
   const packagePart = (mod) => {

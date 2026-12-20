@@ -64,6 +64,10 @@ describe("llamaCppBehind", () => {
 
   it("the engines phase runs again when it is behind, even inside the verified window", () => {
     const src = readFileSync(path.join(repo, "scripts/prefetch-models.cjs"), "utf8");
-    expect(src).toMatch(/name === "engines" \? llamaCppBehind\(root, pins, env\)/);
+    // the decision made before the plan printed (decideLlamaUpdate, which reads llamaCppBehind) runs the phase
+    expect(src).toMatch(
+      /name === "engines" && llamaUpdate\?\.state === "update" \? llamaUpdate\.words/,
+    );
+    expect(src).toMatch(/const words = llamaCppBehind\(root, pins, env\)/);
   });
 });
