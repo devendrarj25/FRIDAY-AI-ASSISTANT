@@ -34,7 +34,6 @@ export type ActionContext = {
   run: (id: string, fn: () => Promise<void>) => Promise<void>;
   note: (line: string) => void;
   persistSource: () => Promise<boolean>;
-  refreshSession: (verify?: boolean) => Promise<void>;
   reload: () => Promise<void>;
   setConnection: (next: GithubTest | null) => void;
   setTokenTest: (next: GithubTokenTest | null) => void;
@@ -63,7 +62,6 @@ export function useUpdateActions(ctx: ActionContext) {
     run,
     note,
     persistSource,
-    refreshSession,
     reload,
     setConnection,
     setTokenTest,
@@ -108,9 +106,10 @@ export function useUpdateActions(ctx: ActionContext) {
     run("test", async () => {
       if (!(await persistSource())) return;
       // persistSource already wrote the typed URL/token; test the stored config so a pasted github.com URL is not sent raw.
+      // One test: main sets the session (the CONNECTED chip) from this same answer and sends it to every window, so no
+      // second reconnect runs after it (each test costs several of the 60 anonymous GitHub requests an hour).
       const result = await githubTest();
       setConnection(result);
-      await refreshSession(true);
       note(`test connection: ${result.ok ? "ok" : result.error || "failed"}`);
       if (result.ok) {
         toast.success(

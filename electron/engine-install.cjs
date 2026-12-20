@@ -534,6 +534,98 @@ function pruneOld(root, spec, keep = 2, fsApi = nodeFs, protect = []) {
   return gone;
 }
 
+/** A runtime zip of a release-zip engine: carries no build tag, so the same file serves every build of its version. */
+const RUNTIME_ZIP = /^cudart-/i;
+
+/**
+ * The runtime zips kept under the installers folder that no installed build names any more (by its marker's `files`)
+ * are removed. Returns the names removed. Never throws.
+ */
+function pruneRuntimeZips(root, spec, fsApi = nodeFs) {
+  const gone = [];
+  try {
+    const dir = installersDir(root, spec);
+    if (!fsApi.existsSync(dir)) return gone;
+    const named = new Set();
+    for (const { marker } of llama.orderedFolders(engineBase(root, spec), fsApi))
+      for (const file of Array.isArray(marker?.files) ? marker.files : [])
+        if (file?.name) named.add(safeName(nodePath.basename(String(file.name))).toLowerCase());
+    for (const name of fsApi.readdirSync(dir)) {
+      if (!RUNTIME_ZIP.test(name) || !/\.zip$/i.test(name) || named.has(name.toLowerCase()))
+        continue;
+      rmrf(fsApi, nodePath.join(dir, name));
+      gone.push(name);
+    }
+  } catch {
+    /* a zip that stays only costs disk; the next install prunes it */
+  }
+  return gone;
+}
+
+/**
+ * The release `pin` holds for exactly `tag` (the release the caller decided on and named): the pin itself when it is that
+ * tag, else that release from its `older` list (with the releases below it as its own `older`), else null.
+ */
+function pinForTag(pin, tag) {
+  const want = String(tag || "").replace(/^b/i, "");
+  if (!pin || !want) return pin || null;
+  if (String(pin.tag || "").replace(/^b/i, "") === want) return pin;
+  const older = Array.isArray(pin.older) ? pin.older : [];
+  const at = older.findIndex((o) => String(o?.tag || "").replace(/^b/i, "") === want);
+  if (at < 0) return null;
+  const hit = older[at];
+  const rest = older.slice(at + 1);
+  return {
+    kind: pin.kind || "pinned",
+    version: String(hit.version || want),
+    tag: hit.tag,
+    assets: hit.assets,
+    ...(rest.length ? { older: rest } : {}),
+  };
+}
+
+/**
+ * What installing `backend` from `pin` downloads, before anything is fetched: `{ tag, zips: [{ name, bytes, kept }],
+ * bytes, keptBytes }`, where `kept` is a runtime zip (cudart) already under the installers folder by that name (its
+ * SHA-256 is checked again when the install reuses it), so it counts 0 bytes. Null when the release has no such build
+ * for this PC. Pure apart from reading the installers folder.
+ */
+async function llamaDownloadPlan(
+  root,
+  pin,
+  { facts, backend = "cpu", computeCap, fs: fsApi = nodeFs } = {},
+) {
+  try {
+    if (!pin?.assets?.length) return null;
+    const base = ENGINES["llama.cpp"];
+    const entry = llama
+      .backendChain(facts, { computeCap })
+      .chain.find((e) => e.backend === (backend || "cpu"));
+    if (!entry) return null;
+    const spec = { ...base, sources: [], pinned: pin };
+    const { release, planned } = await releaseForStep(spec, entry, releaseForInstall(spec, null));
+    if (!planned?.ok) return null;
+    const dir = root ? installersDir(root, base) : "";
+    const zips = planned.zips.map((z) => {
+      const name = nodePath.basename(String(z.name));
+      const kept =
+        Boolean(dir) &&
+        RUNTIME_ZIP.test(name) &&
+        fsApi.existsSync(nodePath.join(dir, safeName(name)));
+      return { name, bytes: Number(z.bytes) || 0, kept };
+    });
+    return {
+      tag: release.tag || release.version,
+      backend: entry.backend,
+      zips,
+      bytes: zips.filter((z) => !z.kept).reduce((n, z) => n + z.bytes, 0),
+      keptBytes: zips.filter((z) => z.kept).reduce((n, z) => n + z.bytes, 0),
+    };
+  } catch {
+    return null;
+  }
+}
+
 const NUMERIC_VERSION = /^\d[\d.]*$/;
 
 /**
@@ -808,13 +900,19 @@ async function installEngine(root, spec, input, deps = {}) {
       continue;
     }
     pruneOld(root, spec, 2, fsApi, [final]);
-    // Setup asks for the zips to be dropped once the build started: a CUDA pair is 700 MB nobody needs twice.
-    if (deps.dropArchives)
+    // Setup asks for the zips to be dropped once the build started. The build zip carries its b-tag and is never asked
+    // again; the runtime zip (`cudart-llama-bin-win-cuda-13.5-x64.zip`, 426 MB) carries none and is the same file in every
+    // build of that CUDA version, so it stays for the next update (reused when its SHA-256 still matches) and is removed
+    // only once no installed build names it (a move from CUDA 12.4 to 13.5 frees the old one).
+    if (deps.dropArchives) {
       for (const zip of planned.zips)
-        rmrf(
-          fsApi,
-          nodePath.join(installersDir(root, spec), safeName(nodePath.basename(zip.name))),
-        );
+        if (!RUNTIME_ZIP.test(nodePath.basename(zip.name)))
+          rmrf(
+            fsApi,
+            nodePath.join(installersDir(root, spec), safeName(nodePath.basename(zip.name))),
+          );
+      pruneRuntimeZips(root, spec, fsApi);
+    }
     const found = detectEngine(root, spec, fsApi);
     // `fellBack` keeps every non-ok attempt. Only a step that was TRIED and failed before the winner is a step-down; a
     // backend skipped before the chain started (no driver, no GPU) is "not applicable", and only when it ranks above
@@ -855,13 +953,23 @@ async function installEngine(root, spec, input, deps = {}) {
  * `input.only` keeps that one backend alone (an update of the build already in use never steps down, and tries no optional build);
  * `input.optional` (true, or a list of backend names) also tries the optional builds of this PC after the base build started
  * (`backendChain().optional`: ROCm, SYCL, OpenVINO, Adreno OpenCL, Vulkan on ARM64), reported in `result.optional`;
- * `input.facts` and `input.computeCap` are the measured PC; `input.pin` replaces the pinned release (tests). Never throws. `deps` as for `installEngine`, plus
+ * `input.facts` and `input.computeCap` are the measured PC; `input.pin` is the release read by the caller (no second read); `input.tag` installs exactly that release of it. Never throws. `deps` as for `installEngine`, plus
  * `stepStart(entry, planned)` and `stepEnd(entry, ok)` for a board, and `dropArchives`.
  */
 async function installPinnedLlama(root, input = {}, deps = {}) {
   const base = ENGINES["llama.cpp"];
-  const pin = input.pin || (await resolvedLlamaPin({ root, ...deps })) || llamaFullPin();
-  if (!pin) return { ok: false, error: "no llama.cpp release could be resolved", attempts: [] };
+  const read = input.pin || (await resolvedLlamaPin({ root, ...deps })) || llamaFullPin();
+  // `input.tag` is the release the caller decided on and named: exactly that one is installed, even when the release list
+  // read here (about ten llama.cpp builds a day) already starts with a newer one.
+  const pin = input.tag && read ? pinForTag(read, input.tag) : read;
+  if (!pin)
+    return {
+      ok: false,
+      error: read
+        ? `llama.cpp ${input.tag} is not in the release list read now (newest ${read.tag})`
+        : "no llama.cpp release could be resolved",
+      attempts: [],
+    };
   const built = llama.backendChain(input.facts, { computeCap: input.computeCap });
   let chain = built.chain;
   if (input.backend) {
@@ -2850,6 +2958,10 @@ module.exports = {
   parseBuildNumber,
   resolveRunner,
   resolvedLlamaPin,
+  pinForTag,
+  llamaDownloadPlan,
+  pruneRuntimeZips,
+  RUNTIME_ZIP,
   PIP_BUNDLES,
   installedDists,
   bundleInstalled,

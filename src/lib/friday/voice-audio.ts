@@ -676,8 +676,25 @@ export type VadMemory = {
 /** A capture worklet that has posted no frame by now is treated as silent. */
 export const WORKLET_LIVENESS_MS = 1000;
 
+/**
+ * The analyser is read at most this often (about 83 times a second). Its 2048-sample window is about 43 ms at 48 kHz,
+ * so reading it on every frame of a 144 or 240 Hz panel re-reads the same samples three to five times over. A 60 or
+ * 75 Hz display still reads on every frame, as before. A fixed floor for the ear only: voice never waits on the
+ * decorative frame caps or the unfocused ceiling.
+ */
+export const ANALYSER_MIN_GAP_MS = 12;
+
+/** Whether the analyser loop reads this frame: the first frame always, then once ANALYSER_MIN_GAP_MS has passed. */
+export function analyserReadDue(lastReadAt: number, now: number): boolean {
+  return !(lastReadAt > 0) || now - lastReadAt >= ANALYSER_MIN_GAP_MS || now < lastReadAt;
+}
+
 /** The floor does not climb while speech is on, or for this long after it. */
 export const VAD_FLOOR_HOLD_MS = 500;
+/** A room floor below this is quiet hardware (the level the capture reads in a silent room). */
+export const QUIET_FLOOR = 0.003;
+/** The absolute speech bar on quiet hardware (about -49 dBFS), in place of 0.006 (about -44 dBFS). */
+export const QUIET_MIN_ABS = 0.0035;
 /** Unbroken "speech" this long is a fan or a TV, not a person: the floor may learn it again. */
 export const VAD_SPEECH_CAP_MS = 15_000;
 
@@ -727,12 +744,16 @@ export function advanceVad(input: {
         : input.noiseFloor * 0.9 + input.level * 0.1;
   const floorMul = input.speakingGuard ? 4.2 * boost : 2.4;
   const extra = input.speakingGuard ? 0.018 * boost : floor < 0.01 ? 0 : 0.006;
-  const minAbs = input.speakingGuard ? 0.02 * boost : 0.006;
+  // A quiet microphone (a room floor under 0.003, as many laptop arrays read after the 48 to 16 kHz resample) gets a
+  // lower absolute bar, so a soft voice a little over its room is heard instead of cut at 0.006; the relative bar
+  // (2.4 times the floor, three frames in a row) still keeps its room out. While she speaks the echo guard is unchanged.
+  const quietRoom = input.noiseFloor > 0 && floor > 0 && floor < QUIET_FLOOR;
+  const minAbs = input.speakingGuard ? 0.02 * boost : quietRoom ? QUIET_MIN_ABS : 0.006;
   const threshold = Math.max(floor * floorMul, floor + extra, minAbs);
   const loud = !input.ducked && input.level > threshold;
   const voiceFrames = loud ? input.voiceFrames + 1 : Math.max(0, input.voiceFrames - 2);
   const needed = neededFrames;
-  const quietHardware = floor > 0 && floor < 0.003 && !loud;
+  const quietHardware = floor > 0 && floor < QUIET_FLOOR && !loud;
   const speech = voiceFrames >= needed;
   const stillAbsorbing = absorbing && !(input.noiseFloor !== 0 && input.level <= input.noiseFloor);
   const memory: VadMemory = speech
@@ -869,6 +890,7 @@ export class VoiceGate {
   private voiceFrames = 0;
   private vadMemory: VadMemory | undefined;
   private lastVadAt = 0;
+  private lastAnalyserAt = 0;
   private lastSpeechAt = 0;
   /** Hard mute — leftover API. Auto Mode uses speakingGuard during TTS instead. */
   private ducked = false;
@@ -1438,6 +1460,7 @@ export class VoiceGate {
     this.voiceFrames = 0;
     this.vadMemory = undefined;
     this.lastVadAt = 0;
+    this.lastAnalyserAt = 0;
     this.speakingGuard = false;
     this.ducked = false;
     this.wake.resetAudio();
@@ -1723,13 +1746,27 @@ export class VoiceGate {
       .catch(() => undefined);
   }
 
-  private loop = () => {
+  /** The analyser loop's one frame request (every path of the loop goes through here). */
+  private nextFrame = () => {
+    this.raf = requestAnimationFrame(this.loop);
+  };
+
+  private loop = (vsyncAt?: number) => {
     const analyser = this.analyser;
     if (!analyser) return;
     if (this.ctx?.state === "suspended" || (this.ctx?.state as string) === "interrupted")
       void this.resumeContext();
     this.watchRates();
     this.watchFrames();
+    // A high-refresh panel calls this 144 or 240 times a second: the analyser is read at most every
+    // ANALYSER_MIN_GAP_MS, and the watchdogs above still run on every frame. The frame's own (vsync) time is used, so the
+    // jitter of when the callback runs never skips a read on a 60 or 75 Hz display.
+    const readAt = typeof vsyncAt === "number" && vsyncAt > 0 ? vsyncAt : performance.now();
+    if (!analyserReadDue(this.lastAnalyserAt, readAt)) {
+      this.nextFrame();
+      return;
+    }
+    this.lastAnalyserAt = readAt;
     try {
       analyser.getFloatTimeDomainData(this.buffer as Float32Array<ArrayBuffer>);
     } catch {
@@ -1737,7 +1774,7 @@ export class VoiceGate {
       try {
         analyser.getFloatTimeDomainData(this.buffer as Float32Array<ArrayBuffer>);
       } catch {
-        this.raf = requestAnimationFrame(this.loop);
+        this.nextFrame();
         return;
       }
     }
@@ -1843,7 +1880,7 @@ export class VoiceGate {
       this.lastEmitAt = now;
       this.emit();
     }
-    this.raf = requestAnimationFrame(this.loop);
+    this.nextFrame();
   };
 
   private emit() {

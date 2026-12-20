@@ -123,7 +123,8 @@ describe("S2: the low-disk wording does not invent a total", () => {
     expect(ps).toMatch(/smallest setup[^"]*needs about \$\(\$line\.Stop\) GB/);
   });
   it("a PC with no room for any chat model carries one disk notice from the plan", () => {
-    const p = plan.buildSetupPlan(pc({ diskFreeGb: 9 }), deps());
+    // 6 GB free: the voice plan (one ear per job, about 3.5 GB) and the disk reserve leave no room for the smallest model.
+    const p = plan.buildSetupPlan(pc({ diskFreeGb: 6 }), deps());
     expect(p.chat.tag).toBeNull();
     expect(p.notices.map((n: { id: string }) => n.id)).toContain("disk:chat-model");
   });
@@ -131,7 +132,8 @@ describe("S2: the low-disk wording does not invent a total", () => {
 
 describe("S3: pairWhy names the true blocker", () => {
   it("disk, not memory, when the 9b model is dropped for free space", () => {
-    const tight = plan.buildSetupPlan(pc({ diskFreeGb: 10 }), deps());
+    // 7 GB free: the light pair's best model (2b) no longer fits beside the voice plan, its fast model (0.8b) does.
+    const tight = plan.buildSetupPlan(pc({ diskFreeGb: 7 }), deps());
     const roomy = plan.buildSetupPlan(pc({ diskFreeGb: 200 }), deps());
     expect(roomy.chat.tag).toBe("qwen3.5:9b");
     expect(tight.chat.tag).not.toBe("qwen3.5:9b");

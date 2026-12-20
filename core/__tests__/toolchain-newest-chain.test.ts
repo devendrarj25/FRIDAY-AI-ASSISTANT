@@ -141,6 +141,86 @@ describe("an update that is already the newest", () => {
   });
 });
 
+describe("every update road asks 'already the newest?' first", () => {
+  const src = fs.readFileSync(path.join(root, "electron/toolchain.cjs"), "utf8");
+  const steps = src.slice(
+    src.indexOf("function runJobSteps("),
+    src.indexOf("function installIdleMs("),
+  );
+
+  it("ends an update of a copy at the newest as done and reused, with nothing downloaded", async () => {
+    const events: Array<Record<string, unknown>> = [];
+    for (const id of toolchain.TOOLS.filter(
+      (t: { npm?: string; winget?: string; release?: unknown }) => t.npm || t.release,
+    )
+      .slice(0, 3)
+      .map((t: { id: string }) => t.id)) {
+      const out = await toolchain.alreadyNewestUpdate(
+        toolchain.toolById(id),
+        { action: "update", root: "", emit: (e: Record<string, unknown>) => events.push(e) },
+        { isNewest: async () => ({ installed: "11.6.2", newest: "11.6.2" }) },
+      );
+      expect(out, id).toEqual({ ok: true, reused: true, upToDate: true, version: "11.6.2" });
+    }
+    expect(events.length).toBe(3);
+    for (const e of events) {
+      expect(e).toMatchObject({ action: "update", ok: true, phase: "Done", version: "11.6.2" });
+      expect(String(e["line"])).toMatch(
+        /already the newest official version \(11\.6\.2\); nothing was downloaded/,
+      );
+      expect(e["phase"]).not.toBe("Downloading");
+    }
+  });
+
+  it("lets the road go on for an older copy, an unreadable version, a failed check and every other action", async () => {
+    const tool = { id: "x" };
+    const go = (action: string, isNewest: () => Promise<unknown>) =>
+      toolchain.alreadyNewestUpdate(tool, { action, emit: () => {} }, { isNewest });
+    expect(await go("update", async () => null)).toBeNull();
+    expect(await go("update", async () => ({ installed: "", newest: "1.0" }))).toBeNull();
+    expect(
+      await go("update", async () => {
+        throw new Error("no source");
+      }),
+    ).toBeNull();
+    let asked = 0;
+    const count = async () => {
+      asked += 1;
+      return { installed: "1.0", newest: "1.0" };
+    };
+    for (const action of ["install", "uninstall", "rollback", "verify", "repair"])
+      expect(await go(action, count), action).toBeNull();
+    expect(asked).toBe(0);
+  });
+
+  it("is asked before any road: before the release lookup, the resolver, the strategy and every install step", () => {
+    const at = steps.indexOf("await alreadyNewestUpdate(tool, { action, root, emit })");
+    expect(at).toBeGreaterThan(0);
+    for (const later of [
+      "tool.optionalFeature && action",
+      "await withLatestRelease(tool)",
+      "await withResolvedPin(tool, { root })",
+      "vendorFeedInstall(tool)",
+      "await tool.strategy()",
+      "await commandFor(tool, action, installOpts)",
+      "for (const step of [",
+    ])
+      expect(steps.indexOf(later), later).toBeGreaterThan(at);
+    // One check, not one per road: the package-manager step no longer probes on its own.
+    expect(steps.match(/installedIsNewest\(/g) ?? []).toEqual([]);
+    // Engines and wheel bundles keep their own reuse of the recorded build (nothing downloaded either).
+    expect(src).toMatch(/already the recorded build and healthy, nothing was downloaded/);
+  });
+
+  it("judges a winget-only row by the same upgrade table as its badge", () => {
+    const fn = src.slice(
+      src.indexOf("async function alreadyNewestUpdate("),
+      src.indexOf("function placeStoredFile("),
+    );
+    expect(fn).toMatch(/latestFor\(tool, \{ root, wingetTable: wingetUpgradeCache\.table \}\)/);
+  });
+});
+
 describe("the record of a job's outcome", () => {
   it("writes the action, the newest and the run for any road, and returns the result unchanged", async () => {
     const seen: Array<[string, Record<string, unknown>]> = [];
@@ -158,6 +238,48 @@ describe("the record of a job's outcome", () => {
     expect(out).toBe(result);
     expect(seen[0]?.[0]).toBe("tool:Gradle");
     expect(seen[0]?.[1]).toMatchObject({ state: "verified", version: "9.2.1", action: "reuse" });
+  });
+  it("records where the tool now is in the install inventory, with its home", async () => {
+    const places: Array<[string, Record<string, unknown>]> = [];
+    const ledger = {
+      setItem: () => undefined,
+      recordInventory: (id: string, entry: Record<string, unknown>) => places.push([id, entry]),
+    };
+    await toolchain.recordedOutcome(
+      { id: "Gradle", winget: "Gradle.Gradle" },
+      "install",
+      "C:\\FRIDAY",
+      Promise.resolve({ ok: true, version: "9.2.1" }),
+      ledger,
+      async () => ({ path: "D:\\Tools\\gradle\\bin\\gradle.bat", manager: "winget" }),
+    );
+    expect(places).toEqual([
+      [
+        "tool:Gradle",
+        {
+          kind: "tool",
+          version: "9.2.1",
+          path: "D:\\Tools\\gradle\\bin\\gradle.bat",
+          home: "machine",
+        },
+      ],
+    ]);
+  });
+  it("writes no inventory place when the tool cannot be located", async () => {
+    const places: unknown[] = [];
+    const ledger = {
+      setItem: () => undefined,
+      recordInventory: (...a: unknown[]) => places.push(a),
+    };
+    await toolchain.recordedOutcome(
+      { id: "G" },
+      "install",
+      "R",
+      Promise.resolve({ ok: true, version: "1" }),
+      ledger,
+      async () => ({ path: null }),
+    );
+    expect(places).toEqual([]);
   });
   it("records nothing for a failure or an uninstall", async () => {
     const seen: unknown[] = [];

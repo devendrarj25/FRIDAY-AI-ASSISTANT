@@ -8,8 +8,11 @@
  *
  * A job that only decorates (the character, a glow) may ask for a ceiling: `{ maxHz }` for its own, `decorative` to
  * follow the two shared ones, the hardware profile's cap (a 240 Hz panel is not drawn at 240) and the lower ceiling of
- * a window that is visible but not in use. A job with no option runs on every frame: the samplers that measure the
+ * a window that is visible but not in use. A job with no option runs on every frame: the sampler that measures the
  * page, and anything that carries voice, never wait on a ceiling.
+ *
+ * There is one frame sampler for the whole page: the quality governor's short window (perf-governor.ts, through
+ * `sampleFrameGaps` in frame-budget.ts). The FPS chip shows that window's reading and never holds a frame of its own.
  */
 
 type Tick = (now: number) => void;
@@ -178,49 +181,4 @@ export function resetFrameClock(): void {
   profileCapHz = 0;
   ceilingHz = 0;
   hiddenRead = () => typeof document !== "undefined" && Boolean(document.hidden);
-}
-
-/** The FPS chip measures one short window, then lets the frame clock go idle until the next one. */
-export const FPS_WINDOW_MS = 1000;
-export const FPS_PAUSE_MS = 4000;
-
-/**
- * Measures frames per second in short windows (1 s every 5 s) instead of holding a permanent animation frame
- * request open, so a page with nothing animating lets the compositor sleep. `setTimer` is injectable for tests.
- */
-export function startFpsSampler(
-  report: (fps: number) => void,
-  setTimer: (fn: () => void, ms: number) => unknown = (fn, ms) => setTimeout(fn, ms),
-  clearTimer: (handle: unknown) => void = (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
-): () => void {
-  let stopped = false;
-  let timer: unknown = null;
-  let off: (() => void) | null = null;
-
-  const measure = () => {
-    timer = null;
-    if (stopped) return;
-    let first = -1;
-    let frames = 0;
-    off = onVisibleFrame((t) => {
-      if (first < 0) {
-        first = t;
-        return;
-      }
-      frames += 1;
-      if (t - first >= FPS_WINDOW_MS) {
-        report(Math.round((frames * 1000) / (t - first)));
-        off?.();
-        off = null;
-        if (!stopped) timer = setTimer(measure, FPS_PAUSE_MS);
-      }
-    });
-  };
-  measure();
-  return () => {
-    stopped = true;
-    off?.();
-    off = null;
-    if (timer !== null) clearTimer(timer);
-  };
 }

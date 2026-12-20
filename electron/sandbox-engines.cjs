@@ -30,6 +30,26 @@ const WIN = process.platform === "win32";
 const MAC = process.platform === "darwin";
 const LINUX = !WIN && !MAC;
 
+/**
+ * One winget install of a known package id: `--exact` so an id that is the prefix of another package
+ * (Docker.DockerDesktop, Sandboxie.Plus) never matches a second package, and `--source winget` so the msstore source is
+ * never asked. Microsoft's documented way to select one package. Pure.
+ */
+function wingetInstallArgs(id) {
+  return [
+    "install",
+    "--id",
+    String(id),
+    "--exact",
+    "--silent",
+    "--accept-package-agreements",
+    "--accept-source-agreements",
+    "--disable-interactivity",
+    "--source",
+    "winget",
+  ];
+}
+
 /* ------------------------------------------------------------- primitives */
 
 function exec(file, args, { timeoutMs = 120 * 60 * 1000, onLine = () => {} } = {}) {
@@ -445,14 +465,7 @@ const ENGINES = [
             kind: "command",
             label: "winget",
             file: "winget",
-            args: [
-              "install",
-              "--id",
-              "DenoLand.Deno",
-              "--silent",
-              "--accept-package-agreements",
-              "--accept-source-agreements",
-            ],
+            args: wingetInstallArgs("DenoLand.Deno"),
           }
         : {
             kind: "command",
@@ -480,14 +493,7 @@ const ENGINES = [
             kind: "command",
             label: "winget",
             file: "winget",
-            args: [
-              "install",
-              "--id",
-              "Docker.DockerDesktop",
-              "--silent",
-              "--accept-package-agreements",
-              "--accept-source-agreements",
-            ],
+            args: wingetInstallArgs("Docker.DockerDesktop"),
           }
         : {
             kind: "command",
@@ -515,14 +521,7 @@ const ENGINES = [
             kind: "command",
             label: "winget",
             file: "winget",
-            args: [
-              "install",
-              "--id",
-              "RedHat.Podman",
-              "--silent",
-              "--accept-package-agreements",
-              "--accept-source-agreements",
-            ],
+            args: wingetInstallArgs("RedHat.Podman"),
           }
         : {
             kind: "command",
@@ -585,14 +584,7 @@ const ENGINES = [
         kind: "command",
         label: "winget",
         file: "winget",
-        args: [
-          "install",
-          "--id",
-          "Sandboxie.Plus",
-          "--silent",
-          "--accept-package-agreements",
-          "--accept-source-agreements",
-        ],
+        args: wingetInstallArgs("Sandboxie.Plus"),
       },
     ],
   },
@@ -675,14 +667,7 @@ const ENGINES = [
             kind: "command",
             label: "winget",
             file: "winget",
-            args: [
-              "install",
-              "--id",
-              "SoftwareFreedomConservancy.QEMU",
-              "--silent",
-              "--accept-package-agreements",
-              "--accept-source-agreements",
-            ],
+            args: wingetInstallArgs("SoftwareFreedomConservancy.QEMU"),
           }
         : {
             kind: "command",
@@ -1752,6 +1737,7 @@ async function launch(engineId, { dir } = {}) {
 
 module.exports = {
   ENGINES,
+  wingetInstallArgs,
   WIN_ENGINE_LOCATIONS,
   POSIX_ENGINE_LOCATIONS,
   engineLocations,

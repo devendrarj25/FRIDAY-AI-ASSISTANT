@@ -6,21 +6,29 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
+import * as frameClock from "../../src/lib/friday/frame-clock";
 import {
-  FPS_PAUSE_MS,
-  FPS_WINDOW_MS,
   frameClockJobCount,
   pumpFrameClock,
   resetFrameClock,
   setFrameClockHidden,
-  startFpsSampler,
 } from "../../src/lib/friday/frame-clock";
+import {
+  getFrameReading,
+  resetFrameReading,
+  sampleFrameGaps,
+  subscribeFrameReading,
+} from "../../src/lib/friday/frame-budget";
+import { installPerfGovernor } from "../../src/lib/friday/perf-governor";
 import { validateGraphText } from "../../src/lib/friday/flow-codec";
 
 const root = path.resolve(__dirname, "..", "..");
 const read = (file: string) => readFileSync(path.join(root, file), "utf8");
 
-afterEach(() => resetFrameClock());
+afterEach(() => {
+  resetFrameClock();
+  resetFrameReading();
+});
 
 describe("one stylesheet on desktop", () => {
   it("links the app stylesheet from the root route only for the web shell", () => {
@@ -36,32 +44,53 @@ describe("one stylesheet on desktop", () => {
 });
 
 describe("the FPS chip", () => {
-  it("measures in short windows and leaves the frame clock idle between them", () => {
+  it("reads the governor's one frame sample, and nothing holds a frame between samples", async () => {
     setFrameClockHidden(() => false);
-    const timers: Array<{ fn: () => void; ms: number }> = [];
-    const readings: number[] = [];
-    const stop = startFpsSampler(
-      (fps) => readings.push(fps),
-      (fn, ms) => timers.push({ fn, ms }),
-      () => undefined,
+    const timers: Array<() => void> = [];
+    let published = 0;
+    const off = subscribeFrameReading(() => (published += 1));
+    let t = 0;
+    const stop = installPerfGovernor(
+      {
+        root: { classList: { add: () => undefined, remove: () => undefined }, dataset: {} },
+        focused: () => true,
+        visible: () => true,
+        onFocusChange: () => () => undefined,
+        onLongTask: () => () => undefined,
+        // The real sampler on the shared frame clock, pumped at 60 Hz.
+        sampleFrames: (ms) => {
+          let release: (() => void) | null = null;
+          const gaps = sampleFrameGaps(ms, { setTimer: (fn) => (release = fn) });
+          expect(frameClockJobCount()).toBe(1);
+          for (let i = 0; i < 120; i++) pumpFrameClock((t += 1000 / 60));
+          (release as (() => void) | null)?.();
+          return gaps;
+        },
+        setTimer: (fn: () => void) => {
+          timers.push(fn);
+          return 1;
+        },
+        clearTimer: () => undefined,
+      },
+      0,
     );
-    expect(frameClockJobCount()).toBe(1);
-    for (let t = 0; t <= FPS_WINDOW_MS + 100; t += 1000 / 60) pumpFrameClock(t);
-    expect(readings).toHaveLength(1);
-    expect(readings[0]).toBeGreaterThanOrEqual(55);
-    expect(readings[0]).toBeLessThanOrEqual(61);
+    // Before and between rounds the page holds no frame open for the chip.
     expect(frameClockJobCount()).toBe(0);
-    expect(timers.at(-1)?.ms).toBe(FPS_PAUSE_MS);
-    timers.at(-1)?.fn();
-    expect(frameClockJobCount()).toBe(1);
+    timers.shift()?.();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(frameClockJobCount()).toBe(0);
+    expect(published).toBe(1);
+    expect(getFrameReading()).toMatchObject({ fps: 60, tone: "good" });
     stop();
-    expect(frameClockJobCount()).toBe(0);
+    off();
   });
 
-  it("no longer holds a permanent animation frame in the title strip", () => {
+  it("no longer holds a frame of its own in the title strip or the frame clock", () => {
     const strip = read("src/components/friday/TitleStrip.tsx");
-    expect(strip).toContain("startFpsSampler");
+    expect(strip).toContain("subscribeFrameReading");
+    expect(strip).not.toContain("startFpsSampler");
     expect(strip).not.toContain("onVisibleFrame");
+    expect("startFpsSampler" in frameClock).toBe(false);
   });
 });
 

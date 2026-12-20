@@ -124,24 +124,72 @@ const refreshPathFromRegistry = async (exec = run, platformIsWin = WIN) => {
  */
 let lastRegistryRead = 0;
 const refreshProcessPath = async (root = "", opts = {}) => {
-  const { force = true, exec = run, platformIsWin = WIN, tools = TOOLS } = opts;
+  const {
+    force = true,
+    exec = run,
+    platformIsWin = WIN,
+    tools = TOOLS,
+    env = process.env,
+    appPaths = null,
+  } = opts;
+  // A fresh read of the PC (after an install, before a scan) also re-lists the winget roots: a package folder an
+  // install made a moment ago is never hidden by the scan memo below.
+  forgetWingetScan();
   try {
     const winPath = require("./windows-path.cjs");
     let fresh = "";
+    let vars = null;
+    let programs;
     if (platformIsWin && (force || Date.now() - lastRegistryRead > 20_000)) {
-      fresh = winPath.decodePathOutput(await exec("powershell", winPath.READ_ARGS, 8000));
+      // PATH and the allow-listed variables (CUDA_PATH, TESSDATA_PREFIX, JAVA_HOME ...) in one PowerShell read, and
+      // the App Paths index beside it: what an installer registered while FRIDAY ran is seen now, by the kernel too.
+      const [out, index] = await Promise.all([
+        exec("powershell", winPath.READ_ENV_ARGS, 8000),
+        appPaths ? appPaths() : require("./registry-read.cjs").readAppPathsAsync({ force, env }),
+      ]);
+      ({ path: fresh, vars } = winPath.decodeEnvOutput(out));
+      if (index instanceof Map && index.size) programs = Object.fromEntries(index);
       lastRegistryRead = Date.now();
     }
     return winPath.refreshProcessPath({
       root,
       tools,
-      env: process.env,
+      env,
       platform: platformIsWin ? "win32" : process.platform,
       fresh,
+      vars,
+      programs,
     }).changed;
   } catch {
     return false;
   }
+};
+
+/**
+ * refreshProcessPath with a deadline, for the kernel start: the read keeps going after `ms` (and still updates this
+ * process and runtime\managed-path.json, which the running kernel re-reads), but the caller waits no longer; the
+ * managed folders are applied at once so the kernel never starts without them. Never rejects.
+ */
+const refreshProcessPathWithin = async (root = "", ms = 1500, opts = {}) => {
+  let timer = null;
+  const job = refreshProcessPath(root, { force: false, ...opts }).then(
+    () => "done",
+    () => "done",
+  );
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve("late"), Math.max(0, ms));
+    timer.unref?.();
+  });
+  const outcome = await Promise.race([job, late]);
+  clearTimeout(timer);
+  if (outcome === "late") {
+    try {
+      require("./managed-path.cjs").applyManagedPath(root, opts.tools || TOOLS);
+    } catch {
+      /* the kernel then starts with the PATH it already has */
+    }
+  }
+  return outcome;
 };
 
 const semver = (text) => {
@@ -543,10 +591,13 @@ async function ensureManagedPython(series = managedPythonSeries(), onLine = () =
         "install",
         "--id",
         `Python.Python.${series}`,
+        "--exact",
         "--silent",
         "--accept-package-agreements",
         "--accept-source-agreements",
         "--disable-interactivity",
+        "--source",
+        "winget",
       ],
       30 * 60 * 1000,
     );
@@ -1084,6 +1135,113 @@ async function vllmStrategy(deps = {}) {
 
 const T = (id, category, opts) => ({ id, category, ...opts });
 
+/** Microsoft keeps DirectML working but moved new feature work to Windows ML (Microsoft Learn, DirectML overview). */
+const DIRECTML_NOTICE =
+  "DirectML is maintained by Microsoft with no new features; new work goes into Windows ML";
+/** The Windows build from which Windows ML downloads the NPU and GPU vendor execution providers (Windows 11 24H2). */
+const WINDOWS_ML_EP_BUILD = 26100;
+
+/** A vendor page of config/gpu-driver-floors.json (the one place they are written), or the vendor's home. */
+function driverPage(key) {
+  try {
+    const page = require("./gpu-driver.cjs").loadFloors().vendorPages?.[key];
+    if (page) return page;
+  } catch {
+    /* the file is read again on the next call */
+  }
+  return (
+    { amd: "https://www.amd.com/", intel: "https://www.intel.com/" }[key] ||
+    "https://www.intel.com/"
+  );
+}
+
+/**
+ * The display and NPU drivers of this PC (one CIM query, kept 60 s so the three driver rows share it). The scan probes
+ * rows in parallel, so the query in flight is shared too: Win32_PnPSignedDriver takes seconds and runs once. A query
+ * that gave no answer is null and is not kept, so the next scan asks again.
+ */
+let pnpDrivers = { at: 0, list: null, pending: null };
+function pnpDriverList(deps = {}) {
+  if (deps.run) return readPnpDrivers(deps);
+  if (pnpDrivers.list && Date.now() - pnpDrivers.at < 60_000)
+    return Promise.resolve(pnpDrivers.list);
+  if (pnpDrivers.pending) return pnpDrivers.pending;
+  const pending = readPnpDrivers(deps).then(
+    (list) => {
+      pnpDrivers = list
+        ? { at: Date.now(), list, pending: null }
+        : { ...pnpDrivers, pending: null };
+      return list;
+    },
+    () => {
+      pnpDrivers = { ...pnpDrivers, pending: null };
+      return null;
+    },
+  );
+  pnpDrivers = { ...pnpDrivers, pending };
+  return pending;
+}
+/** The driver list, or null when the query failed (no output, a timeout, an error text). */
+async function readPnpDrivers(deps = {}) {
+  const gpuDriver = require("./gpu-driver.cjs");
+  const exec = deps.run || run;
+  const text = await exec(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-Command",
+      gpuDriver.PNP_DRIVER_SCRIPT,
+    ],
+    20_000,
+  );
+  return gpuDriver.pnpAnswered(text) ? gpuDriver.driversFromPnp(text) : null;
+}
+
+/**
+ * One driver row: installed when this PC has that vendor's device with a driver, with the driver version Windows
+ * reports. Off Windows, or with no such device, it is not installed. When the driver query itself failed the row is
+ * not called missing: it says the list could not be read (status Error), so a working driver never reads "Missing".
+ * deps: { run, platform } for tests.
+ */
+async function detectDriverRow(vendor, kind, deps = {}) {
+  if ((deps.platform || process.platform) !== "win32") return { installed: false };
+  const list = await pnpDriverList(deps);
+  if (!list)
+    return {
+      installed: false,
+      status: "Error",
+      note: "Windows did not answer the driver query; the driver could not be read. Refresh to ask again.",
+    };
+  const found = require("./gpu-driver.cjs").driverOf(list, vendor, kind);
+  if (!found) return { installed: false, status: "Missing" };
+  return { installed: true, version: found.version || null, path: found.name || "Windows driver" };
+}
+
+/**
+ * The AMD HIP SDK (ROCm on Windows): HIP_PATH, else the newest Program Files\AMD\ROCm\<version>, holding bin\hipInfo.exe.
+ * The version is the folder's (6.4, 7.1). deps: { env, exists, readdir } for tests.
+ */
+function detectHipSdk(deps = {}) {
+  const env = deps.env || process.env;
+  const exists = deps.exists || fs.existsSync;
+  const candidates = [];
+  if (env.HIP_PATH) candidates.push(String(env.HIP_PATH));
+  const programFiles = env.ProgramFiles || env.PROGRAMFILES || "C:\\Program Files";
+  candidates.push(
+    ...probeCandidates(path.win32.join(programFiles, "AMD", "ROCm", "*"), deps.readdir || null),
+  );
+  for (const dir of candidates) {
+    const bin = path.win32.join(dir.replace(/[\\/]+$/, ""), "bin", "hipInfo.exe");
+    if (!exists(bin)) continue;
+    const version = /(\d+\.\d+(?:\.\d+)?)[\\/]*$/.exec(dir.replace(/[\\/]+$/, ""))?.[1] || null;
+    return { installed: true, version, path: bin };
+  }
+  return { installed: false, status: "Missing" };
+}
+
 /**
  * The winget package id of the Python series FRIDAY takes (winget names each series on its own, Python.Python.3.14):
  * the answer of scripts/python-fit.cjs through the policy of config/toolchain-versions.json, never a typed series.
@@ -1095,6 +1253,36 @@ function pythonWingetId() {
   } catch {
     return undefined;
   }
+}
+
+/** The Python install manager in the Microsoft Store source of winget (python.org's documented winget road). */
+const PYTHON_MANAGER_STORE_ID = "9NQ7512CXL7T";
+
+/**
+ * The road for the catalog Python row when winget has no `Python.Python.<series>` package: python.org stops the
+ * traditional installer with 3.16 and ships a series through the Python install manager (PEP 773), which installs a
+ * per-user runtime with `py install <series>`. The manager itself comes from winget's msstore source; when it is already
+ * there winget answers "already installed" and the runtime step runs. Pure: returns `{ label, cmd }`, or null for a
+ * series that is not `3.N` or an action it has no step for. Unverified on Windows.
+ */
+function pythonManagerRoad(series, action = "install") {
+  const minor = String(series || "").trim();
+  if (!/^3\.\d{1,2}$/.test(minor)) return null;
+  const verb = { install: "", update: "--update ", repair: "--force " }[action];
+  if (verb === undefined) return null;
+  const script =
+    `winget install --id ${PYTHON_MANAGER_STORE_ID} --exact --source msstore --silent --accept-package-agreements --accept-source-agreements --disable-interactivity | Out-Host; ` +
+    `$env:Path = [Environment]::GetEnvironmentVariable('Path','User') + ';' + [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + (Join-Path $env:LOCALAPPDATA 'Microsoft\\WindowsApps'); ` +
+    `py install ${verb}${minor}; exit $LASTEXITCODE`;
+  return {
+    label: `Python install manager (py install ${minor})`,
+    cmd: ["powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script]],
+  };
+}
+
+/** The `3.N` series of a `Python.Python.3.N` winget id, or "". Pure. */
+function pythonSeriesOfWingetId(id) {
+  return /^Python\.Python\.(3\.\d{1,2})$/.exec(String(id || ""))?.[1] || "";
 }
 
 /**
@@ -1254,6 +1442,10 @@ const TOOLS = [
     source: "python.org",
     required: true,
     machineWide: true,
+    // winget has no package for this series (python.org's traditional installer ends with 3.16): the install manager.
+    wingetMissingRoad(action) {
+      return pythonManagerRoad(pythonSeriesOfWingetId(this.winget), action);
+    },
   }),
   T("FRIDAY Python", "Languages & Runtimes", {
     url: "https://github.com/astral-sh/python-build-standalone",
@@ -1670,7 +1862,38 @@ const TOOLS = [
     args: ["--query-gpu=driver_version", "--format=csv,noheader"],
     url: "https://www.nvidia.com/Download/index.aspx",
     source: "nvidia.com",
-    manual: "install via GeForce Experience or the NVIDIA driver package",
+    manual:
+      "update it with the NVIDIA app or the driver package from nvidia.com/Download (GeForce Experience is retired)",
+  }),
+  // AMD and Intel display drivers, and the Intel NPU driver OpenVINO's NPU device needs: notify-only rows that read the
+  // installed driver and point at the vendor page (config/gpu-driver-floors.json). winget carries no display driver, so
+  // FRIDAY never installs one; the fit marks a row unsupported on a PC without that vendor's hardware.
+  T("AMD Graphics Driver", "GPU Support", {
+    detect: () => detectDriverRow("amd", "display"),
+    requirements: { gpu: "amd", recommended: false },
+    url: driverPage("amd"),
+    source: "amd.com",
+    manual:
+      "update it with AMD Software: Adrenalin Edition from amd.com (a PC maker's laptop driver comes from the maker's support page)",
+    noUninstall: true,
+  }),
+  T("Intel Graphics Driver", "GPU Support", {
+    detect: () => detectDriverRow("intel", "display"),
+    requirements: { gpu: "intel", recommended: false },
+    url: driverPage("intel"),
+    source: "intel.com",
+    manual:
+      "update it with Intel Driver & Support Assistant from intel.com (a PC maker's laptop driver comes from the maker's support page)",
+    noUninstall: true,
+  }),
+  T("Intel NPU Driver", "GPU Support", {
+    detect: () => detectDriverRow("intel", "npu"),
+    requirements: { npu: "intel", recommended: false },
+    url: driverPage("intelNpu"),
+    source: "intel.com",
+    manual:
+      "install or update the Intel NPU driver from intel.com; OpenVINO uses the NPU only with this driver",
+    noUninstall: true,
   }),
   T("CUDA Toolkit", "GPU Support", {
     cmd: "nvcc",
@@ -1810,8 +2033,10 @@ const TOOLS = [
     url: "https://github.com/UB-Mannheim/tesseract/wiki",
     source: "github.com/UB-Mannheim",
     pinRow: "Tesseract OCR",
-    installerArgs: ["/S"],
-    // The installer carries English and OSD only: the Hindi data is added after the install (pinned, detect-first).
+    // /LANGUAGES=hin: the installer adds Hindi to its own tessdata (winget passes it on), so no TESSDATA_PREFIX is needed.
+    installerArgs: [...vendorSources.TESSERACT_INSTALLER_ARGS],
+    wingetArgs: ["--custom", vendorSources.TESSERACT_INSTALLER_ARGS.slice(1).join(" ")],
+    // An installer that ignores the switch: the Hindi data is still added after the install (pinned, detect-first).
     postInstall: "tesseract-hindi",
   }),
   T("Docker Desktop", "Developer Tools", {
@@ -2604,6 +2829,11 @@ const TOOLS = [
     cmd: "pandoc",
     args: ["--version"],
     winget: "JohnMacFarlane.Pandoc",
+    // Pandoc's official MSI is a per-user package (jgm/pandoc windows/pandoc.wxs: MSIINSTALLPERUSER=1, the per-user folder
+    // %LOCALAPPDATA%\Pandoc on a workstation). It is run as such (ALLUSERS=2 MSIINSTALLPERUSER=1, Windows Installer's
+    // Single Package Authoring): no administrator prompt, and an older copy under Program Files stays where it is while the
+    // newer per-user copy is used first.
+    msiPerUser: true,
     url: "https://pandoc.org/",
     source: "pandoc.org",
   }),
@@ -2789,7 +3019,6 @@ const TOOLS = [
     ["datasets", "datasets", "datasets"],
     ["PEFT", "peft", "peft"],
     ["BitsAndBytes", "bitsandbytes", "bitsandbytes"],
-    ["AutoGPTQ", "auto-gptq", "auto-gptq"],
     ["TensorFlow", "tensorflow", "tensorflow"],
     ["LlamaIndex", "llama-index", "llama-index"],
     ["Milvus", "pymilvus", "pymilvus"],
@@ -2809,6 +3038,18 @@ const TOOLS = [
       latest: { kind: "pypi", ref: dist },
     }),
   ),
+  // Archived upstream: an installed copy is read and can be removed, but it is never installed or updated again.
+  T("AutoGPTQ", "Python AI Libraries", {
+    pipDist: "auto-gptq",
+    pip: "auto-gptq",
+    url: "https://huggingface.co/docs/transformers/main/en/quantization/gptq",
+    source: "pypi.org",
+    deprecated: {
+      successor: "GPTQModel",
+      reason:
+        "AutoGPTQ is archived and no longer supported; Hugging Face Transformers uses GPTQModel (pip gptqmodel) for GPTQ models",
+    },
+  }),
   T("ONNX Runtime", "AI Runtimes", {
     pipDist: "onnxruntime",
     pip: "onnxruntime",
@@ -2831,6 +3072,19 @@ const TOOLS = [
     url: "https://learn.microsoft.com/windows/ai/directml/dml",
     source: "pypi.org",
     latest: { kind: "pypi", ref: "torch-directml" },
+    notice: DIRECTML_NOTICE,
+  }),
+  // Windows ML: ONNX Runtime with the execution providers Windows itself ships and updates (NPU and GPU vendor providers
+  // from Windows 11 24H2, build 26100). It is read here and never installed next to FRIDAY's own ONNX Runtime: both
+  // packages are the `onnxruntime` module, so installing one over the other would break the voice and vision stacks.
+  T("Windows ML (ONNX Runtime)", "GPU Support", {
+    pipDist: "onnxruntime-windowsml",
+    url: "https://learn.microsoft.com/windows/ai/new-windows-ml/overview",
+    source: "pypi.org",
+    latest: { kind: "pypi", ref: "onnxruntime-windowsml" },
+    requirements: { osBuildRecommended: WINDOWS_ML_EP_BUILD, recommended: false },
+    manual:
+      "Windows ML replaces the onnxruntime package FRIDAY's voice and vision use, so FRIDAY does not install it beside them; a project of your own can use pip install onnxruntime-windowsml in its own environment",
   }),
   T("YOLO (Ultralytics)", "Computer Vision", {
     pipDist: "ultralytics",
@@ -2921,10 +3175,14 @@ const TOOLS = [
     noUninstall: true,
   }),
   T("AMD ROCm", "GPU Support", {
-    cmd: "rocminfo",
+    // `rocminfo` exists only in Linux ROCm. On Windows AMD ships the HIP SDK: its installer sets HIP_PATH and puts
+    // hipInfo.exe in <HIP_PATH>\bin (Program Files\AMD\ROCm\<version>).
+    ...(WIN ? { detect: () => detectHipSdk() } : { cmd: "rocminfo" }),
+    requirements: { gpu: "amd", recommended: false },
     url: "https://www.amd.com/en/products/software/rocm.html",
     source: "amd.com",
-    manual: "ROCm ships as an AMD vendor installer for supported hardware only",
+    manual:
+      "On Windows ROCm is AMD's HIP SDK installer from amd.com, for supported Radeon and Ryzen AI hardware only; HIP SDK 7 does not run programs built for 6.x",
   }),
   T("OpenCL Runtime", "GPU Support", {
     file: WIN ? path.join(process.env.SystemRoot || "C:\\Windows", "System32", "OpenCL.dll") : null,
@@ -2973,6 +3231,9 @@ const CATALOG_ALIAS = new Map([
   ["PostgreSQL + pgvector", "PostgreSQL"],
   ["Android SDK + ADB", "Android Platform Tools (adb)"],
   ["Tesseract OCR engine", "Tesseract OCR"],
+  // The agent kit's names (config/agent-toolkit.json, Chocolatey and Scoop) for two built-in rows: one row each.
+  ["scrcpy", "scrcpy (phone screen mirroring)"],
+  ["delta", "git-delta (diff viewer)"],
 ]);
 
 /** Catalog names a real component answers for (one component, many rows). */
@@ -3028,6 +3289,40 @@ const installerExtraHosts = (url) => (PINNED_INSTALLER_URLS.has(String(url)) ? [
 const TOOL_BY_ID = new Map(TOOLS.map((t) => [t.id, t]));
 const BUILT_IN_COUNT = TOOLS.length;
 
+/**
+ * Programs two rows may share on purpose: CUDA runtime libraries and cuDNN install the same NVIDIA wheel set, Docker
+ * Compose comes with Docker Desktop, and a few rows read one program for two jobs. Every other pair of rows sharing a
+ * winget id, a command or a pip package is a duplicate.
+ */
+const SHARED_PROGRAMS = new Set(["docker", "nvidia-cudnn-cu12"]);
+
+/** The key a row's program is known by: `winget:<id>`, `cmd:<name>`, `pip:<dist>` (lower case). Pure. */
+function programKeys(tool) {
+  const keys = [];
+  if (tool?.winget) keys.push(`winget:${String(tool.winget).toLowerCase()}`);
+  if (typeof tool?.cmd === "string" && tool.cmd && !SHARED_PROGRAMS.has(tool.cmd.toLowerCase()))
+    keys.push(
+      `cmd:${path
+        .basename(tool.cmd)
+        .toLowerCase()
+        .replace(/\.exe$/, "")}`,
+    );
+  const dist = tool?.pipDist || tool?.pip;
+  if (typeof dist === "string" && dist && !SHARED_PROGRAMS.has(dist.toLowerCase()))
+    keys.push(`pip:${dist.toLowerCase().replace(/_/g, "-")}`);
+  return keys;
+}
+
+/** The id of the first row in `rows` that is the same program as `tool`, or null. Pure. */
+function builtInTwinOf(tool, rows) {
+  const mine = new Set(programKeys(tool));
+  if (!mine.size) return null;
+  const twin = rows.find(
+    (row) => row && row.id !== tool.id && programKeys(row).some((k) => mine.has(k)),
+  );
+  return twin ? twin.id : null;
+}
+
 /** The ids an extension may not reuse, and the categories it may choose from. */
 function extensionContext() {
   const builtIn = TOOLS.slice(0, BUILT_IN_COUNT);
@@ -3061,18 +3356,37 @@ function syncExtensions(root) {
     for (const id of [...TOOL_BY_ID.keys()]) {
       if (!TOOLS.slice(0, BUILT_IN_COUNT).some((t) => t.id === id)) TOOL_BY_ID.delete(id);
     }
+    // An entry that names the same program as a built-in row (its winget id, command or pip package) would be a
+    // second row for one program, counted twice: it is skipped with the row it repeats.
+    const problems = [...loaded.problems];
+    const accepted = [];
     for (const tool of loaded.tools) {
+      const twin = builtInTwinOf(tool, [...TOOLS.slice(0, BUILT_IN_COUNT), ...accepted]);
+      if (twin) {
+        problems.push({ id: tool.id, reason: `the same program as the row "${twin}"` });
+        continue;
+      }
+      accepted.push(tool);
+    }
+    for (const tool of accepted) {
       TOOLS.push(tool);
       TOOL_BY_ID.set(tool.id, tool);
     }
     overlayToolkitLocations(TOOLS);
-    extensionReport = { tools: loaded.tools.map((t) => t.id), problems: loaded.problems };
+    extensionReport = { tools: accepted.map((t) => t.id), problems };
     // The scan cache predates the new list: read the machine again.
     lastDetect = { at: 0, tools: [], root: null };
   } catch {
     /* a broken extension file never breaks the built-in catalog */
   }
   return extensionReport;
+}
+
+/** The id Chocolatey and Scoop know a tool by: its own id, else the first catalog name it answers for that they know. */
+function altManagerId(tool) {
+  const alt = require("./alt-package-managers.cjs");
+  if (!tool?.id || alt.managersFor(tool.id).length) return tool?.id;
+  return (DISPLAY_IDS.get(tool.id) || []).find((name) => alt.managersFor(name).length) || tool.id;
 }
 
 /** Resolve either the real component id or the catalog display name. */
@@ -3098,17 +3412,37 @@ async function loadWingetList(force = false) {
   return text;
 }
 
+/** Every winget id the catalog rows name (built-in and extension rows). */
+function knownWingetIds() {
+  return TOOLS.map((t) => t && t.winget).filter((id) => typeof id === "string" && id);
+}
+
 function wingetPackage(tool, text) {
   if (!tool.winget || !text) return null;
-  const line = text.split(/\r?\n/).find((candidate) => {
+  const lines = text.split(/\r?\n/);
+  const line = lines.find((candidate) => {
     const at = candidate.indexOf(tool.winget);
     if (at < 0) return false;
     const next = candidate[at + tool.winget.length];
     return !next || /\s/.test(next);
   });
-  if (!line) return null;
-  const tail = line.slice(line.indexOf(tool.winget) + tool.winget.length).trim();
-  return { version: semver(tail) || null, path: "installed Windows package" };
+  if (line) {
+    const tail = line.slice(line.indexOf(tool.winget) + tool.winget.length).trim();
+    return { version: semver(tail) || null, path: "installed Windows package" };
+  }
+  // A narrow console shortens a long Id with "…" (Microsoft.VisualStudio.2022.Build…): a cell that is the start of
+  // this id and already names the package past its publisher ("Publisher.P…") stands for it, unless it is also the
+  // start of another catalog row's id (then it could be either package, and it answers for neither).
+  const others = knownWingetIds().filter((other) => other !== tool.winget);
+  for (const candidate of lines) {
+    for (const match of candidate.matchAll(/(\S{6,})(…|\.\.\.)(?=\s|$)/g)) {
+      if (!/^[^.\s]+\.[^.\s]/.test(match[1]) || !tool.winget.startsWith(match[1])) continue;
+      if (others.some((other) => other.startsWith(match[1]))) continue;
+      const tail = candidate.slice((match.index || 0) + match[0].length).trim();
+      return { version: semver(tail) || null, path: "installed Windows package" };
+    }
+  }
+  return null;
 }
 
 async function loadPipFreeze(force = false) {
@@ -3270,6 +3604,85 @@ function extractZip(file, dest, limits = {}) {
  * Files\LibreOffice\program), winget's link folder and the winget package folders (`Packages\<id>_*`, with a `bin`
  * below). The first program that exists, or null. `deps`: { env, exists, readdir } for the tests.
  */
+/**
+ * The real paths a probe path with a `*` folder stands for (`C:\\Ruby*-x64\\bin\\ruby.exe`, `%ProgramFiles%\\ImageMagick*`),
+ * newest series first (Ruby40-x64 before Ruby34-x64), so a fresh install of a new series is found before an old copy.
+ * A path with no `*` is returned as it is. `readdir(dir) -> names` is injectable for tests. Never throws.
+ */
+function probeCandidates(file, readdir = null) {
+  const text = String(file || "");
+  if (!text.includes("*")) return text ? [text] : [];
+  const list =
+    readdir ||
+    ((dir) =>
+      fs
+        .readdirSync(dir, { withFileTypes: true })
+        .filter((d) => d.isDirectory())
+        .map((d) => d.name));
+  const parts = text.split(/[\\/]+/);
+  let bases = [/^[A-Za-z]:$/.test(parts[0]) ? `${parts[0]}\\` : parts[0] || "\\"];
+  for (const part of parts.slice(1)) {
+    if (!part.includes("*")) {
+      bases = bases.map((base) => path.win32.join(base, part));
+      continue;
+    }
+    const rx = new RegExp(
+      `^${part.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`,
+      "i",
+    );
+    const next = [];
+    for (const base of bases) {
+      let names = [];
+      try {
+        names = list(base).filter((name) => rx.test(name));
+      } catch {
+        names = [];
+      }
+      names.sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
+      for (const name of names) next.push(path.win32.join(base, name));
+    }
+    bases = next;
+    if (!bases.length) return [];
+  }
+  return bases;
+}
+
+/**
+ * One scan probes every catalogue row: the winget roots (settings.json) and the package-root listings are read once per
+ * 5 s, not once per row. Only used when the caller injects nothing (the tests inject their own readers).
+ */
+let wingetScanMemo = { at: 0, roots: null, lists: new Map() };
+function wingetScanState() {
+  if (!wingetScanMemo.roots || Date.now() - wingetScanMemo.at > 5000)
+    wingetScanMemo = {
+      at: Date.now(),
+      roots: require("./managed-path.cjs").wingetRoots(),
+      lists: new Map(),
+    };
+  return wingetScanMemo;
+}
+function forgetWingetScan() {
+  wingetScanMemo = { at: 0, roots: null, lists: new Map() };
+}
+function memoReaddir(dir) {
+  const memo = wingetScanState();
+  if (!memo.lists.has(dir)) {
+    let names = null;
+    try {
+      names = fs
+        .readdirSync(dir, { withFileTypes: true })
+        .filter((d) => d.isDirectory())
+        .map((d) => d.name);
+    } catch {
+      names = null;
+    }
+    memo.lists.set(dir, names);
+  }
+  const names = memo.lists.get(dir);
+  if (!names) throw new Error(`not a folder: ${dir}`);
+  return names;
+}
+
 function locateInstalledProgram(tool, deps = {}) {
   const env = deps.env || process.env;
   const exists = deps.exists || fs.existsSync;
@@ -3277,21 +3690,93 @@ function locateInstalledProgram(tool, deps = {}) {
     Array.isArray(tool.probeNames) && tool.probeNames.length
       ? tool.probeNames
       : [WIN && !/\.[A-Za-z]{2,4}$/.test(String(tool.cmd)) ? `${tool.cmd}.exe` : String(tool.cmd)];
-  for (const file of tool.fallbackBins || []) if (exists(file)) return file;
-  const local =
-    env.LOCALAPPDATA || (env.USERPROFILE ? path.join(env.USERPROFILE, "AppData", "Local") : "");
-  const dirs = [];
-  if (local) dirs.push(path.join(local, "Microsoft", "WinGet", "Links"));
-  dirs.push(
-    ...require("./managed-path.cjs").wingetPackageFolders(tool.winget, local, deps.readdir || null),
-  );
+  for (const file of tool.fallbackBins || [])
+    for (const candidate of probeCandidates(file, deps.readdir || null))
+      if (exists(candidate)) return candidate;
+  const managedPath = require("./managed-path.cjs");
+  // winget's link folders and package roots: user and machine scope, or the roots the owner set in winget's settings.
+  const injected = Boolean(deps.env || deps.readWingetSettings || deps.readdir);
+  const winget = injected
+    ? managedPath.wingetRoots({ env, readJson: deps.readWingetSettings || null })
+    : wingetScanState().roots;
+  const dirs = [
+    ...winget.links,
+    ...managedPath.wingetPackageFoldersIn(
+      tool.winget,
+      winget.packages,
+      deps.readdir || (injected ? null : memoReaddir),
+    ),
+  ];
   for (const dir of dirs) {
     for (const name of names) {
       const file = path.join(dir, name);
       if (exists(file)) return file;
     }
   }
+  // App Paths: where Windows itself finds a program an installer registered without touching PATH (LibreOffice, VLC).
+  const appPaths =
+    deps.appPaths || (WIN ? require("./registry-read.cjs").peekAppPaths() : new Map());
+  for (const name of names) {
+    const file = appPaths.get(String(name).toLowerCase());
+    if (file && exists(file)) return file;
+  }
   return null;
+}
+
+/**
+ * The program setup recorded for `tool` (`tool:<id>` in the setup ledger, status ok), when it is still on disk. The
+ * ledger reader belongs to electron/install-inventory.cjs (`setupRecords(root)`); while that reader is absent this
+ * answers null. A recorded folder is searched for the row's program names (and its bin folder). Read once per root
+ * and scan (5 s), never throws.
+ */
+let setupRecordsMemo = { root: "", at: 0, records: null };
+function setupRecordedProgram(tool, root, deps = {}) {
+  try {
+    const exists = deps.exists || fs.existsSync;
+    let records = deps.records;
+    if (!records) {
+      const inventory = require("./install-inventory.cjs");
+      if (typeof inventory.setupRecords !== "function") return null;
+      if (setupRecordsMemo.root !== root || Date.now() - setupRecordsMemo.at > 5000)
+        setupRecordsMemo = { root, at: Date.now(), records: inventory.setupRecords(root) || {} };
+      records = setupRecordsMemo.records;
+    }
+    // install-inventory's reader answers `{ found, stale, records: Map }`; a stale ledger (another PC's) is not trusted.
+    // A plain `{ "<key>": record }` object is read as is.
+    if (records && records.stale) return null;
+    const key = `tool:${tool.id}`;
+    const record = !records
+      ? null
+      : records.records instanceof Map
+        ? records.records.get(key)
+        : records[key];
+    if (!record || record.status !== "ok" || typeof record.path !== "string" || !record.path)
+      return null;
+    if (!exists(record.path)) return null;
+    let isDir = false;
+    try {
+      isDir = (deps.isDir || ((p) => fs.statSync(p).isDirectory()))(record.path);
+    } catch {
+      isDir = false;
+    }
+    if (!isDir) return record.path;
+    const names =
+      Array.isArray(tool.probeNames) && tool.probeNames.length
+        ? tool.probeNames
+        : [
+            WIN && !/\.[A-Za-z]{2,4}$/.test(String(tool.cmd))
+              ? `${tool.cmd}.exe`
+              : String(tool.cmd),
+          ];
+    for (const dir of [record.path, path.join(record.path, "bin")])
+      for (const name of names) {
+        const file = path.join(dir, name);
+        if (exists(file)) return file;
+      }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 async function probeTool(tool, freeze, installedPackages = "", root = "") {
@@ -3413,7 +3898,9 @@ async function probeTool(tool, freeze, installedPackages = "", root = "") {
   let bin = markerBin || (tool.cmd ? await which(tool.cmd) : null);
   let command = markerBin || tool.cmd;
   if (!bin && Array.isArray(tool.fallbackBins)) {
-    const found = tool.fallbackBins.find((file) => fs.existsSync(file));
+    const found = tool.fallbackBins
+      .flatMap((file) => probeCandidates(file))
+      .find((file) => fs.existsSync(file));
     if (found) {
       bin = found;
       command = found;
@@ -3421,11 +3908,21 @@ async function probeTool(tool, freeze, installedPackages = "", root = "") {
   }
   // A winget or MSI install puts the program where this process's PATH does not look yet (WinGet\\Links, a package
   // folder, Program Files\\LibreOffice\\program): it is looked for there, so the scan and the job agree.
-  if (!bin && tool.programRequired && tool.cmd) {
+  // App Paths and the machine winget roots are read the same way, for every row with a command.
+  if (!bin && tool.cmd) {
     const located = locateInstalledProgram(tool);
     if (located) {
       bin = located;
       command = located;
+    }
+  }
+  // Last, where setup recorded it put the program (the setup ledger, read through electron/install-inventory.cjs):
+  // a tool setup installed is found where it is and never offered for download again.
+  if (!bin && tool.cmd && root) {
+    const recorded = setupRecordedProgram(tool, root);
+    if (recorded) {
+      bin = recorded;
+      command = recorded;
     }
   }
   const packageHit = !bin && !tool.requireCommand ? wingetPackage(tool, installedPackages) : null;
@@ -3550,9 +4047,24 @@ let lastDetect = { at: 0, tools: [], root: null };
 const declaredHomeOf = (tool) => vendorSources.declaredHome(tool);
 
 /** A scan result with the home of its row, when the row declares one. */
-function withHome(tool, probe) {
+function withHome(tool, probe, root = "") {
   const home = declaredHomeOf(tool);
-  return home ? { ...probe, home } : probe;
+  const out = home ? { ...probe, home } : { ...probe };
+  // A row that stays but is no longer developed says so on the row (DirectML), and an archived one (AutoGPTQ) names
+  // its successor instead of offering updates.
+  if (tool.notice) out.notice = String(tool.notice);
+  if (tool.deprecated) {
+    out.deprecated = true;
+    out.notice = String(tool.deprecated.reason);
+    if (tool.deprecated.successor) out.successor = String(tool.deprecated.successor);
+  }
+  // The version a Rollback would put back (recorded before FRIDAY's last update of this copy); absent when there is
+  // none, so the page can disable Rollback with the reason instead of offering a job that cannot work.
+  if (out.installed && root) {
+    const target = rollbackTarget(tool, out.version, { root });
+    if (target.ok) out.rollbackTo = target.previous;
+  }
+  return out;
 }
 
 async function detectTools({ force = false, root: rootArg, only = null, lean = false } = {}) {
@@ -3581,7 +4093,7 @@ async function detectTools({ force = false, root: rootArg, only = null, lean = f
         const [again, listed] = await Promise.all([loadPipFreeze(force), loadWingetList(force)]);
         found = await probeTool(t, again, listed, root);
       }
-      return withHome(t, found);
+      return withHome(t, found, root);
     });
     try {
       require("./managed-path.cjs").applyManagedPath(root, TOOLS);
@@ -3610,7 +4122,7 @@ async function detectTools({ force = false, root: rootArg, only = null, lean = f
       loadWingetList(force),
     ]);
     const probed = await pool(TOOLS, 6, async (t) =>
-      withHome(t, await probeTool(t, freeze, installedPackages, root)),
+      withHome(t, await probeTool(t, freeze, installedPackages, root), root),
     );
     // A component that several catalog rows share is reported once per row, so
     // every row carries the same real machine state instead of "Unknown".
@@ -3800,7 +4312,9 @@ async function latestFor(tool, context = {}) {
     if (!version) version = await latestFromToolkitSource(tool, context);
     // The data file's chain is what the install side downloads from; winget (which lags upstream) answers last.
     if (!version) version = await latestFromRowChain(tool, context);
-    if (!version && tool.winget) version = (context.wingetTable || {})[tool.winget] || null;
+    if (!version && tool.winget)
+      version =
+        vendor.wingetTableValue(context.wingetTable || {}, tool.winget, knownWingetIds()) || null;
   } catch {
     version = null;
   }
@@ -3906,6 +4420,63 @@ async function repairedWingetSource(id, action, emit) {
 
 const jobs = new Map(); // key `${id}:${action}` -> child process
 
+/** winget's "no applicable installer" (0x8A150010): the manifest has no installer for the scope or architecture asked. */
+const WINGET_NO_APPLICABLE_INSTALLER = 2316632080;
+
+/**
+ * Does a winget install of this row ask for the per-user installer (`--scope user`)? Only a row that does not live
+ * machine-wide: not `machineWide` (Python, Node.js, Git), not `elevate`, not home `machine`, and not a toolkit record
+ * marked `uac` or home `machine`. A manifest with no per-user installer answers 0x8A150010 and the job asks once more
+ * without a scope (`relaxedWingetCommand`). An update never names a scope: winget upgrades the copy where it is.
+ */
+function wingetUserScope(tool) {
+  if (!tool?.winget || tool.machineWide || tool.elevate || tool.home === "machine") return false;
+  if (Array.isArray(tool.wingetArgs) && tool.wingetArgs.length) return false;
+  const entry = toolkitEntryOf(tool);
+  if (entry && (entry.uac === true || entry.home === "machine")) return false;
+  const record = entry?.install || null;
+  if (record && (record.home === "machine" || record.uac === true)) return false;
+  return true;
+}
+
+/** The `--custom <switches>` pairs of a row's wingetArgs (the switches added to the installer's own), in order. Pure. */
+function wingetCustomArgs(tool) {
+  const args = Array.isArray(tool?.wingetArgs) ? tool.wingetArgs : [];
+  const out = [];
+  for (let i = 0; i < args.length - 1; i += 1)
+    if (args[i] === "--custom") out.push("--custom", String(args[i + 1]));
+  return out;
+}
+
+/**
+ * The one easier winget command to try after an answer that a stricter argv caused, or null. Pure.
+ * - 0x8A150010 (no applicable installer) after `--scope user`: the same command with no scope.
+ * - 0x8A150014 (no package found) after `--exact`: an install or upgrade without `--exact` (an id whose letter case
+ *   differs from the manifest). An uninstall keeps `--exact` and drops only `--source winget` (a copy that winget
+ *   correlates only by its Programs and Features entry): an uninstall that matched by substring could remove another
+ *   package (Gyan.FFmpeg.Essentials for Gyan.FFmpeg).
+ */
+function relaxedWingetCommand(cmd, code) {
+  if (!Array.isArray(cmd) || cmd[0] !== "winget" || !Array.isArray(cmd[1])) return null;
+  const args = cmd[1];
+  const without = (list, flag, withValue) => {
+    const at = list.indexOf(flag);
+    if (at < 0) return list;
+    return [...list.slice(0, at), ...list.slice(at + (withValue ? 2 : 1))];
+  };
+  if (code === WINGET_NO_APPLICABLE_INSTALLER && args.includes("--scope")) {
+    return { cmd: ["winget", without(args, "--scope", true)], why: "no per-user installer" };
+  }
+  if (code === WINGET_NOT_MANAGED && args[0] === "uninstall") {
+    if (!args.includes("--source")) return null;
+    return { cmd: ["winget", without(args, "--source", true)], why: "any winget source" };
+  }
+  if (code === WINGET_NOT_MANAGED && args.includes("--exact")) {
+    return { cmd: ["winget", without(args, "--exact", false)], why: "id matched without --exact" };
+  }
+  return null;
+}
+
 async function commandFor(tool, action, opts = {}) {
   const winget = tool.winget;
   if (action === "uninstall" && tool.noUninstall) return null;
@@ -3913,8 +4484,23 @@ async function commandFor(tool, action, opts = {}) {
     return tool.customCommand(action, opts);
   }
   if (action === "uninstall") {
+    // `--exact`: an id that is the prefix of another package (Gyan.FFmpeg, Gyan.FFmpeg.Essentials) never removes the
+    // wrong one. Microsoft's documented form is `--id <id> -e --source winget`.
     if (winget)
-      return ["winget", ["uninstall", "--id", winget, "--silent", "--accept-source-agreements"]];
+      return [
+        "winget",
+        [
+          "uninstall",
+          "--id",
+          winget,
+          "--exact",
+          "--silent",
+          "--accept-source-agreements",
+          "--disable-interactivity",
+          "--source",
+          "winget",
+        ],
+      ];
     if (tool.npm) return [WIN ? "npm.cmd" : "npm", ["uninstall", "-g", tool.npm]];
     if (tool.dotnetTool) return ["dotnet", ["tool", "uninstall", "--global", tool.dotnetTool]];
     if (tool.pip) {
@@ -3930,6 +4516,7 @@ async function commandFor(tool, action, opts = {}) {
       "install",
       "--id",
       winget,
+      "--exact",
       "--silent",
       "--accept-package-agreements",
       "--accept-source-agreements",
@@ -3938,6 +4525,8 @@ async function commandFor(tool, action, opts = {}) {
       "winget",
     ];
     base.push(...(tool.wingetArgs || []));
+    // A fresh install of a row that does not live machine-wide asks for the per-user installer first (no UAC prompt).
+    if (action === "install" && wingetUserScope(tool)) base.push("--scope", "user");
     // A row that must never be replaced by winget's uninstall-then-install (Node.js) has no winget update: the job goes
     // on to the official installer of its vendor feed.
     if (action === "update" && tool.noWingetUpgrade) return null;
@@ -3948,6 +4537,7 @@ async function commandFor(tool, action, opts = {}) {
           "upgrade",
           "--id",
           winget,
+          "--exact",
           "--include-unknown",
           "--silent",
           "--accept-package-agreements",
@@ -3955,6 +4545,9 @@ async function commandFor(tool, action, opts = {}) {
           "--disable-interactivity",
           "--source",
           "winget",
+          // The installer's own extra switches (`--custom`, Tesseract's /LANGUAGES=hin) go with an upgrade too: an upgrade
+          // runs the same installer. An `--override` (VS Build Tools) replaces every switch and is not repeated here.
+          ...wingetCustomArgs(tool),
         ],
       ];
     if (action === "repair") return ["winget", [...base, "--force"]];
@@ -4189,6 +4782,14 @@ function exitCodeText(code) {
   }
   if (restartExitCode(code)) return `exit code ${code}: installed, restart Windows to finish`;
   return `exit code ${code}`;
+}
+
+/**
+ * winget answered "already installed / nothing newer" (it matched an Apps & features entry), yet no copy of the program
+ * answers on PATH or in the tool's probe folders: what both sides said, without claiming the program is absent. Pure.
+ */
+function wingetPhantomText(name, code) {
+  return `winget counts ${name} as installed (${exitCodeText(code)}), but no ${name} program answers on PATH or in the folders FRIDAY looks in`;
 }
 
 function jobSucceeded(code, action, probe) {
@@ -4813,9 +5414,11 @@ function recordResolvedInstall(tool, file, url, root) {
  * One record per tool per outcome in the setup ledger and the install inventory (scripts/setup-ledger.cjs): the action
  * (reuse, update, install), the newest the version check saw, when, and the run, so a later process on the same PC
  * reads it instead of asking again. Written for every road (winget, npm, pip, vendor, data file), not only archives.
- * Best effort; `FRIDAY_RUN_ID` names the run; `ledger` lets a test inject the writer. Returns the job's result unchanged.
+ * Where the program now is goes to the same install inventory (`recordInventory`, `tool:<id>`, with its home), so the
+ * root index and setup's later runs read one record. Best effort; `FRIDAY_RUN_ID` names the run; `ledger` lets a test
+ * inject the writer and `locate` the read of where the tool is. Returns the job's result unchanged.
  */
-function recordedOutcome(tool, action, root, job, ledger = null) {
+function recordedOutcome(tool, action, root, job, ledger = null, locate = null) {
   return job.then(async (result) => {
     try {
       if (!root || action === "uninstall" || action === "verify" || !result) return result;
@@ -4842,6 +5445,30 @@ function recordedOutcome(tool, action, root, job, ledger = null) {
         },
         { root },
       );
+      if (typeof book.recordInventory === "function") {
+        const found =
+          result.path || result.probe?.path
+            ? { path: result.path || result.probe.path, manager: result.probe?.manager }
+            : locate
+              ? await locate()
+              : await probeTool(
+                  tool,
+                  await loadPipFreeze(false),
+                  await loadWingetList(false),
+                  root,
+                );
+        const where = typeof found?.path === "string" ? found.path : "";
+        if (where) {
+          const manager =
+            found.manager ||
+            (tool.winget ? "winget" : tool.npm ? "npm" : tool.pip ? "pip" : "vendor");
+          const home = require("./install-inventory.cjs").homeOf(
+            { ...tool, manager, path: where },
+            root,
+          );
+          book.recordInventory(id, { kind: "tool", version, path: where, home }, { root });
+        }
+      }
     } catch {
       /* the record only saves a later check; the job is done */
     }
@@ -4908,6 +5535,38 @@ async function installedIsNewest(tool, root, deps = {}) {
   } catch {
     return null;
   }
+}
+
+/**
+ * The first question of every update road (`runJobSteps`): when the version detected on this PC already is the official
+ * newest (`installedIsNewest`, the same newest the Install Manager shows), the job ends here as done and reused, with
+ * nothing downloaded, run or reinstalled. Any other action, or a version that cannot be read on either side, returns
+ * null and the road goes on. The winget upgrade table already read is passed along, so a winget-only row is judged by
+ * the same answer as its "Update available" badge. Never throws.
+ * deps: { isNewest } (tests answer without a PC).
+ */
+async function alreadyNewestUpdate(tool, { action, root = "", emit = () => {} } = {}, deps = {}) {
+  if (action !== "update" || !tool?.id) return null;
+  let same = null;
+  try {
+    same = deps.isNewest
+      ? await deps.isNewest(tool, root)
+      : await installedIsNewest(tool, root, {
+          newest: () => latestFor(tool, { root, wingetTable: wingetUpgradeCache.table }),
+        });
+  } catch {
+    same = null;
+  }
+  if (!same || !/\d/.test(String(same.installed || ""))) return null;
+  emit({
+    id: tool.id,
+    action,
+    ok: true,
+    phase: "Done",
+    version: same.installed,
+    line: `already the newest official version (${same.installed}); nothing was downloaded`,
+  });
+  return { ok: true, reused: true, upToDate: true, version: same.installed };
 }
 
 /**
@@ -5414,11 +6073,20 @@ async function dataFileDownload(tool, deps = {}) {
   return plan;
 }
 
+/**
+ * The msiexec properties of a per-user install of a dual-purpose MSI: ALLUSERS=2 with MSIINSTALLPERUSER=1 installs for the
+ * current user only, with no permission prompt (Windows Installer, Single Package Authoring).
+ */
+const MSI_PER_USER_PROPERTIES = Object.freeze(["ALLUSERS=2", "MSIINSTALLPERUSER=1"]);
+
 /** Silent-run command for a downloaded installer. A zip is unpacked, not executed. */
 function installerCommand(file, tool, root) {
   const ext = path.extname(file).toLowerCase();
   if (ext === ".msi") {
-    return ["msiexec", ["/i", file, "/qn", "/norestart"]];
+    return [
+      "msiexec",
+      ["/i", file, "/qn", "/norestart", ...(tool?.msiPerUser ? MSI_PER_USER_PROPERTIES : [])],
+    ];
   }
   if (ext === ".zip") {
     const plan = archiveInstallCommand(file, root, tool);
@@ -5796,12 +6464,307 @@ async function runCoreJob({ tool, action, root }, emit, hooks = {}) {
 /** One install, update or uninstall job; its outcome is recorded once (see `recordedOutcome`). */
 function runJob(args, emit) {
   const tool = toolById(args.id);
+  // The version on this PC before an update (read before the job starts), so a later rollback has a recorded version
+  // to go back to.
+  if (tool && args.action === "update" && !args.versionBefore) {
+    return versionBeforeJob(tool, args.root).then((was) =>
+      runJob({ ...args, versionBefore: was || "unknown" }, emit),
+    );
+  }
+  const before = tool && /\d/.test(String(args.versionBefore || "")) ? args.versionBefore : null;
   let job = runJobSteps(args, emit);
   // An update of a machine-wide installer can remove the old copy and fail to put the new one: the tool is looked for
   // again afterwards and installed again when it is gone.
   if (tool && tool.machineWide && args.action === "update")
     job = Promise.resolve(job).then((outcome) => ensureStillInstalled(tool, args, emit, outcome));
-  return tool ? recordedOutcome(tool, args.action, args.root, Promise.resolve(job)) : job;
+  if (before)
+    job = Promise.resolve(job).then((outcome) => {
+      if (outcome?.ok && !outcome.reused && outcome.version)
+        noteVersionChange(args.root, tool, before, String(outcome.version));
+      return outcome;
+    });
+  const recorded = tool ? recordedOutcome(tool, args.action, args.root, Promise.resolve(job)) : job;
+  // Only this tool's newest is read again after its job (and winget's upgrade row is dropped once the job worked), so
+  // the row stops saying "Update available" without a full re-read of every source after each queued job.
+  return Promise.resolve(recorded).then(
+    (outcome) => {
+      forgetLatest(tool, Boolean(outcome?.ok));
+      if (tool?.installVia) forgetLatest(toolById(tool.installVia), Boolean(outcome?.ok));
+      return outcome;
+    },
+    (error) => {
+      forgetLatest(tool, false);
+      throw error;
+    },
+  );
+}
+
+/**
+ * Drop one tool's remembered newest version (and the names its catalog rows show), so the next quiet
+ * `latestVersions()` asks its sources again for this tool alone. After a job that worked, winget's `upgrade` row for
+ * the package is dropped too: the copy was just installed or updated, so the old "available" answer is spent.
+ */
+function forgetLatest(tool, succeeded = false) {
+  if (!tool?.id) return;
+  latestCache.delete(tool.id);
+  for (const shown of DISPLAY_IDS.get(tool.id) || []) latestCache.delete(shown);
+  if (succeeded && tool.winget && wingetUpgradeCache.table) {
+    const vendor = require("./vendor-sources.cjs");
+    const table = { ...wingetUpgradeCache.table };
+    // The exact Id, and a cell winget shortened with "…" that stands for it.
+    for (const key of Object.keys(table)) {
+      if (
+        key === tool.winget ||
+        vendor.wingetTableValue({ [key]: 1 }, tool.winget, knownWingetIds()) === 1
+      )
+        delete table[key];
+    }
+    wingetUpgradeCache = { ...wingetUpgradeCache, table };
+  }
+}
+
+/** The cached `winget upgrade` table, `{ at, table }`; `next` replaces it (tests and a caller that read it itself). */
+function wingetUpgradeSnapshot(next) {
+  if (next && typeof next === "object")
+    wingetUpgradeCache = { at: Number(next.at) || 0, table: { ...(next.table || {}) } };
+  return wingetUpgradeCache;
+}
+
+/* ---------------------------------------------------------- rollback record */
+
+/**
+ * The installer's own record of version changes it made (`<root>\temporary\downloads\tool-versions.json`):
+ * per tool `{ previous, current, at }`, written after an update or a rollback that changed the version. A rollback
+ * goes back only to a version recorded here, never to a version the renderer names.
+ */
+const VERSION_HISTORY_FILE = "tool-versions.json";
+
+function versionHistoryFile(root) {
+  return root ? path.join(root, "temporary", "downloads", VERSION_HISTORY_FILE) : "";
+}
+
+/**
+ * The recorded version changes, `{ [toolId]: { previous, current, at } }`. A scan asks once per installed row, so the
+ * parsed file is kept while its size and time stamp are unchanged (a write by `noteVersionChange` changes them); a copy
+ * is returned, so a caller cannot change the kept one.
+ */
+let versionHistoryMemo = { file: "", stamp: "", tools: {} };
+function readVersionHistory(root) {
+  try {
+    const file = versionHistoryFile(root);
+    if (!file) return {};
+    const stat = fs.statSync(file);
+    const stamp = `${stat.size}:${stat.mtimeMs}`;
+    if (versionHistoryMemo.file !== file || versionHistoryMemo.stamp !== stamp) {
+      const all = JSON.parse(fs.readFileSync(file, "utf8"));
+      const tools =
+        all && all.schema === 1 && all.tools && typeof all.tools === "object" ? all.tools : {};
+      versionHistoryMemo = { file, stamp, tools };
+    }
+    return { ...versionHistoryMemo.tools };
+  } catch {
+    return {};
+  }
+}
+
+/** Record that `tool` went from `before` to `after` on this PC. False when nothing changed or nothing could be written. */
+function noteVersionChange(root, tool, before, after) {
+  const was = String(before || "").trim();
+  const now = String(after || "").trim();
+  if (!root || !tool?.id || !/\d/.test(was) || !/\d/.test(now) || sameVersion(was, now))
+    return false;
+  try {
+    const file = versionHistoryFile(root);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tools = readVersionHistory(root);
+    tools[tool.id] = {
+      previous: was.slice(0, 80),
+      current: now.slice(0, 80),
+      at: new Date().toISOString(),
+    };
+    fs.writeFileSync(file, `${JSON.stringify({ schema: 1, tools }, null, 2)}\n`);
+    versionHistoryMemo = { file: "", stamp: "", tools: {} };
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Two version strings name the same release (2.45.1 and 2.45.1.windows.1 are not; 1.2 and 1.2.0 are). Pure. */
+function sameVersion(a, b) {
+  const x = String(a || "").trim();
+  const y = String(b || "").trim();
+  if (!x || !y) return false;
+  if (x === y) return true;
+  return !vendorSources.isNewerVersion(x, y) && !vendorSources.isNewerVersion(y, x);
+}
+
+/** The version shown for a tool by the last scan, else a fresh probe of it. Never throws; null when unknown. */
+async function versionBeforeJob(tool, root) {
+  try {
+    const seen = (lastDetect.tools || []).find((row) => row && row.id === tool.id);
+    if (seen?.installed && seen.version) return String(seen.version);
+    const probe = await probeTool(
+      tool,
+      await loadPipFreeze(false),
+      await loadWingetList(false),
+      root,
+    );
+    return probe?.installed && probe.version ? String(probe.version) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Can this row go back, and to what? `{ ok: true, previous }` when the record holds the version before FRIDAY's last
+ * update of it, the copy on this PC is still the version that update put there, and a package manager can install an
+ * older version (winget `--version`, npm `pkg@x`, pip `pkg==x`). Otherwise `{ ok: false, reason }`. Pure apart from
+ * reading the record (`history` injectable).
+ */
+function rollbackTarget(tool, installedVersion, { root = "", history = null } = {}) {
+  const name = tool?.name || tool?.id || "this tool";
+  if (!tool) return { ok: false, reason: "unknown tool" };
+  // A row whose package manager is not its update road: bundled with FRIDAY, an MSI that winget would remove and put
+  // back in two steps (Node.js), its own install logic, a wheel from a vendor index (CUDA PyTorch: plain pip would put
+  // the CPU build back), a pip package FRIDAY never installs, or an archived package.
+  const ownRoad =
+    isNotifyOnly(tool) ||
+    tool.noWingetUpgrade ||
+    typeof tool.customCommand === "function" ||
+    tool.pipIndex ||
+    tool.deprecated ||
+    (tool.pip && voiceInstall.blockedPip(tool.manual));
+  if (ownRoad) {
+    return {
+      ok: false,
+      reason: `${name} is not put back by a package manager here; install the release you want from ${tool.url || "its official site"}`,
+    };
+  }
+  if (!tool.winget && !tool.npm && !(tool.pip && !/[<>=!~\s;@]/.test(String(tool.pip)))) {
+    return {
+      ok: false,
+      reason: `${name} has no package manager that can put an older version back; install the release you want from ${tool.url || "its official site"}`,
+    };
+  }
+  const record = (history || readVersionHistory(root))[tool.id];
+  if (!record || !/\d/.test(String(record.previous || ""))) {
+    return {
+      ok: false,
+      reason: `no earlier version of ${name} is recorded on this PC: rollback is offered after FRIDAY updates it`,
+    };
+  }
+  const installed = String(installedVersion || "");
+  if (installed && record.current && !sameVersion(installed, record.current)) {
+    return {
+      ok: false,
+      reason: `${name} changed outside FRIDAY since its last update (recorded ${record.current}, found ${installed}), so the recorded ${record.previous} is not put back`,
+    };
+  }
+  return { ok: true, previous: String(record.previous), current: String(record.current || "") };
+}
+
+/** The package-manager command that installs `version` of a row, or null. Pure apart from finding Python. */
+async function rollbackCommand(tool, version, opts = {}) {
+  const v = String(version || "").trim();
+  if (!/^[0-9A-Za-z][0-9A-Za-z.+_-]*$/.test(v)) return null;
+  if (tool.winget) {
+    return [
+      "winget",
+      [
+        "install",
+        "--id",
+        tool.winget,
+        "--exact",
+        "--version",
+        v,
+        "--force",
+        "--silent",
+        "--accept-package-agreements",
+        "--accept-source-agreements",
+        "--disable-interactivity",
+        "--source",
+        "winget",
+      ],
+    ];
+  }
+  if (tool.npm) return [WIN ? "npm.cmd" : "npm", ["install", "-g", `${tool.npm}@${v}`]];
+  if (tool.pip && !/[<>=!~\s;@]/.test(String(tool.pip))) {
+    const python = opts.python || (await resolvePython(path.join(__dirname, "..")));
+    if (!python) return null;
+    return [
+      python.exe,
+      [...python.prefix, "-m", "pip", "install", "--prefer-binary", `${tool.pip}==${v}`],
+    ];
+  }
+  return null;
+}
+
+/**
+ * A rollback: the version recorded before FRIDAY's last update of the row is installed again through its package
+ * manager, then the tool is probed. It succeeds only when the probe reads that version; otherwise it says what is on
+ * the PC. With no recorded version it is a manual answer and nothing runs.
+ * deps (tests): { probe(tool) -> probe, launch(cmd) -> exit code, history, python }
+ */
+async function runRollback({ tool, id, root }, emit, deps = {}) {
+  const action = "rollback";
+  const name = tool.name || id;
+  const probeNow = async () =>
+    deps.probe
+      ? deps.probe(tool)
+      : probeTool(tool, await loadPipFreeze(true), await loadWingetList(true), root);
+  const manual = (line) => {
+    emit({ id, action, ok: false, manual: true, phase: "Manual", line });
+    return { ok: false, manual: true, error: line };
+  };
+  const before = await probeNow();
+  if (!before?.installed)
+    return manual(`${name} is not installed, so there is nothing to roll back`);
+  const target = rollbackTarget(tool, before.version, { root, history: deps.history || null });
+  if (!target.ok) return manual(target.reason);
+  const cmd = await rollbackCommand(tool, target.previous, { python: deps.python });
+  if (!cmd) return manual(`${name} cannot be put back to ${target.previous} automatically`);
+  emit({
+    id,
+    action,
+    phase: "Running",
+    line: `[rollback] putting ${name} ${target.previous} back (now ${before.version || "unknown"}): ${cmd[0]} ${cmd[1].join(" ")}`,
+  });
+  const code = deps.launch ? await deps.launch(cmd) : await launchRollback(`${id}:${action}`, cmd);
+  if (!deps.probe) await refreshProcessPath(root);
+  const after = await probeNow();
+  const back = Boolean(after?.installed) && sameVersion(after.version, target.previous);
+  if (back) {
+    if (root) noteVersionChange(root, tool, before.version, after.version);
+    const line = `${name} rolled back to ${after.version}`;
+    emit({ id, action, ok: true, phase: "Done", version: after.version, line });
+    return { ok: true, version: after.version };
+  }
+  const error = `${name} is still at ${after?.version || (after?.installed ? "an unknown version" : "nothing (not found)")}: the installer did not put ${target.previous} back (exit ${code})`;
+  emit({ id, action, ok: false, phase: "Failed", error });
+  return { ok: false, error, version: after?.version || null };
+}
+
+/** Run one rollback command, tracked as a job (so Cancel can stop it); resolves with its exit code. */
+function launchRollback(key, cmd) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawnCommand(cmd[0], cmd[1]);
+    } catch {
+      resolve(-1);
+      return;
+    }
+    jobs.set(key, child);
+    child.on("error", () => {
+      jobs.delete(key);
+      resolve(-1);
+    });
+    child.on("close", (code) => {
+      jobs.delete(key);
+      resolve(code);
+    });
+  });
 }
 
 /**
@@ -5850,6 +6813,16 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
   if (jobs.has(key)) {
     emit({ id, action, phase: "Running", line: "job already running — reusing it" });
     return Promise.resolve({ ok: true, reused: true });
+  }
+
+  // A rollback never falls through to an install: it puts back only the version recorded before FRIDAY's last update.
+  if (action === "rollback") return runRollback({ tool, id, root }, emit);
+
+  // An archived package (AutoGPTQ) is never installed or updated again; an installed copy can still be removed.
+  if (tool.deprecated && action !== "uninstall" && action !== "verify") {
+    const line = `${tool.deprecated.reason}. Nothing was installed.`;
+    emit({ id, action, ok: false, manual: true, phase: "Manual", line });
+    return Promise.resolve({ ok: false, manual: true, deprecated: true, error: line });
   }
 
   // A bundled runtime (Electron, FRIDAY Node, the pip bootstrap) only reports a newer version; it is never swapped here.
@@ -5919,6 +6892,11 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
   if (tool.engine || tool.pipBundle) return runEngineJob({ tool, action, root }, emit);
 
   return (async () => {
+    // Every road below (the package manager, the official installer first, the resolver's archive, the data file,
+    // Chocolatey and Scoop, rustup) starts only when the copy on this PC is older than the official newest: an update of
+    // a copy that already is the newest downloads, runs and reinstalls nothing (an npm-global row is not reinstalled).
+    const current = await alreadyNewestUpdate(tool, { action, root, emit });
+    if (current) return current;
     // Optional Windows features have no unattended installer: state the real
     // machine state instead of running a doomed package install.
     if (tool.optionalFeature && action !== "uninstall") {
@@ -6077,8 +7055,10 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
 
     const vendorFeeds = require("./vendor-sources.cjs");
     const inventory = require("./install-inventory.cjs");
+    // Chocolatey and Scoop know a tool by its id or by a catalog name it answers for (scrcpy, delta).
+    const altId = altManagerId(tool);
     const altManagers =
-      action === "uninstall" ? [] : require("./alt-package-managers.cjs").managersFor(tool.id);
+      action === "uninstall" ? [] : require("./alt-package-managers.cjs").managersFor(altId);
     if (!pmCmd && !fallback && !vendorFeeds.hasFeed(tool.id) && !altManagers.length) {
       const vendorOnly = Boolean(tool.manual) && !tool.pip;
       const outcome = voiceInstall.installOutcome({
@@ -6111,11 +7091,17 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
       let command = cmd;
       // Installers that write to Program Files need administrator rights. FRIDAY
       // stays a normal process and asks for elevation only for those jobs.
-      // A downloaded .msi installs for the whole PC (Go, Node, Pandoc), which msiexec refuses
+      // A downloaded .msi installs for the whole PC (Go, Node), which msiexec refuses
       // without administrator rights, so it asks once, the way winget does for the same package.
       // The same goes for an update of a copy that lives under Program Files: an installer run
       // without rights would put a second, per-user copy next to it.
-      const wantsAdmin = tool.elevate || machineWide || /^msiexec(\.exe)?$/i.test(String(cmd[0]));
+      // A per-user MSI (Pandoc) needs no rights at all: it installs into the user's own folder, beside an older machine copy.
+      const perUserMsi =
+        Boolean(tool.msiPerUser) &&
+        /^msiexec(\.exe)?$/i.test(String(cmd[0])) &&
+        MSI_PER_USER_PROPERTIES.every((property) => (cmd[1] || []).includes(property));
+      const wantsAdmin =
+        !perUserMsi && (tool.elevate || machineWide || /^msiexec(\.exe)?$/i.test(String(cmd[0])));
       if (WIN && wantsAdmin && !(await isElevated())) {
         emit({ id, action, phase: "Running", line: "requesting administrator rights (UAC)…" });
         command = elevatedCommand(command[0], command[1]);
@@ -6144,6 +7130,7 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
             return;
           }
           jobs.set(key, child);
+          if (viaUac) elevatedJobs.add(key);
           const idleMs = installIdleMs(command !== cmd);
           const dog = idleWatchdog(idleMs, () => {
             emit({
@@ -6218,6 +7205,7 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
             quiet?.stop();
             ticker.stop();
             jobs.delete(key);
+            elevatedJobs.delete(key);
             emit({ id, action, phase: "Running", line: `[${label}] ${String(err.message)}` });
             resolve({ code: -1, fault: err });
           });
@@ -6226,6 +7214,7 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
             quiet?.stop();
             ticker.stop();
             jobs.delete(key);
+            elevatedJobs.delete(key);
             resolve({ code, fault: null });
           });
         });
@@ -6381,23 +7370,8 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
 
     const tryPackageManager = async () => {
       if (!pmCmd) return null;
-      // An update the official newest says is not needed asks the package manager nothing: the detected version is
-      // compared with the newest here, so winget's catalog (which lags upstream) is not the judge of "already current".
-      if (action === "update") {
-        const same = await installedIsNewest(tool, root);
-        if (same) {
-          tried.push("already the newest");
-          emit({
-            id,
-            action,
-            ok: true,
-            phase: "Done",
-            version: same.installed,
-            line: `already the newest official version (${same.installed}); nothing was downloaded`,
-          });
-          return { ok: true, reused: true, version: same.installed };
-        }
-      }
+      // An update the official newest says is not needed never reaches this step: `alreadyNewestUpdate` answered it
+      // before any road was asked (the top of this job), so winget's catalog is not the judge of "already current".
       // A package that moved to a new winget id asks the new id first; the old id is the second road.
       if (tool.wingetFirst) {
         const firstCmd = await commandFor(
@@ -6413,6 +7387,38 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
       if (!last?.ok || !tool.wingetFirst) {
         last = await attempt(pmMethodLabel(tool), pmCmd);
         tried.push(`${pmMethodLabel(tool)} (${exitLabel(last)})`);
+        // `--scope user` found no per-user installer, or `--exact` found no package (an id whose letter case differs
+        // from the manifest): the same command once more without that flag.
+        const relaxed =
+          !last.ok || last.outsideWinget ? relaxedWingetCommand(pmCmd, last.code) : null;
+        if (relaxed) {
+          const label = `${pmMethodLabel(tool)} (${relaxed.why})`;
+          const strict = last;
+          last = await attempt(label, relaxed.cmd);
+          tried.push(`${label} (${exitLabel(last)})`);
+          // The easier command never makes an answer worse: an update winget does not manage ("not managed", ok) keeps
+          // that answer, so the job still goes on to the row's own official download with the installed copy kept.
+          if (!last.ok && strict.ok) last = strict;
+        }
+        // winget has no package by this id at all (a Python series past the traditional installer): the row's own road.
+        if (
+          !last.ok &&
+          last.code === WINGET_NOT_MANAGED &&
+          action !== "uninstall" &&
+          typeof tool.wingetMissingRoad === "function"
+        ) {
+          const road = tool.wingetMissingRoad(action);
+          if (road) {
+            emit({
+              id,
+              action,
+              phase: "Running",
+              line: `winget has no ${tool.winget} package — using ${road.label}`,
+            });
+            last = await attempt(road.label, road.cmd);
+            tried.push(`${road.label} (${exitLabel(last)})`);
+          }
+        }
       }
       // A refused/stale WinGet source is a package-manager problem FRIDAY can
       // repair herself: reset + update the source once, then retry the same
@@ -6585,7 +7591,7 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
           pmCmd && !vendorFirst && !keptCurrent
             ? `${pmMethodLabel(tool)} did not install it (${
                 last && WINGET_BENIGN_CODES.has(last.code) && !last.probe?.installed
-                  ? `${exitCodeText(last.code)}, but ${tool.name || id} was not found on this PC`
+                  ? wingetPhantomText(tool.name || id, last.code)
                   : exitLabel(last)
               }) — falling back to the vendor installer at ${direct.url}`
             : `downloading the vendor installer${tool.releaseTag ? ` ${tool.releaseTag}` : ""} from ${new URL(sources[0]).hostname}${sources.length > 1 ? ` (${sources.length - 1} more official source${sources.length > 2 ? "s" : ""} ready if it fails)` : ""}: ${sources[0]}`,
@@ -6974,7 +7980,7 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
       if (keptCurrent) return null;
       const alt = require("./alt-package-managers.cjs");
       for (const manager of altManagers) {
-        const cmd = alt.commandFor(manager, tool.id, action);
+        const cmd = alt.commandFor(manager, altId, action);
         if (!cmd || !(await which(manager))) continue;
         // Chocolatey writes to C:\ProgramData and prompts "Do you want to continue?" when it
         // is not elevated; with no keyboard attached that can only fail, so it is skipped.
@@ -7187,22 +8193,45 @@ function quietInstallerNotice(emit, timers) {
 
 const downloadAborts = new Map();
 
-function cancelJob({ id, action }) {
-  const abort = downloadAborts.get(`${id}:${action}`);
+/** Jobs whose installer runs through the administrator prompt (UAC): FRIDAY cannot end those. */
+const elevatedJobs = new Set();
+
+/**
+ * Cancel one job and say what really happened: `{ cancelled, stillRunning, reason? }`. A download is aborted and a
+ * plain installer process tree is ended. An installer started through the administrator prompt runs with rights
+ * FRIDAY does not have, so it cannot be ended from here: it is left alone, the job stays registered until it exits
+ * (the same job cannot start twice), and `stillRunning` tells the queue to keep its slot until the job returns.
+ */
+function cancelJobDetailed({ id, action }) {
+  const key = `${id}:${action}`;
+  const abort = downloadAborts.get(key);
   if (abort) {
     abort.abort();
-    downloadAborts.delete(`${id}:${action}`);
+    downloadAborts.delete(key);
   }
-  const child = jobs.get(`${id}:${action}`);
-  if (!child) return Boolean(abort);
+  const child = jobs.get(key);
+  if (!child) return { cancelled: Boolean(abort), stillRunning: false };
+  if (elevatedJobs.has(key)) {
+    return {
+      cancelled: false,
+      stillRunning: true,
+      reason:
+        "the installer runs with administrator rights, so FRIDAY cannot stop it; the queue waits until it finishes",
+    };
+  }
   try {
     if (WIN) killProcessTree(child.pid);
     else child.kill("SIGTERM");
   } catch {
     /* already gone */
   }
-  jobs.delete(`${id}:${action}`);
-  return true;
+  jobs.delete(key);
+  return { cancelled: true, stillRunning: false };
+}
+
+/** The yes/no form of `cancelJobDetailed` (the `tools:cancel` answer): true only when the job was really stopped. */
+function cancelJob(job) {
+  return cancelJobDetailed(job || {}).cancelled;
 }
 
 function activeJobs() {
@@ -7222,6 +8251,29 @@ function installerDir(root) {
 
 module.exports = {
   ensureStillInstalled,
+  wingetPhantomText,
+  wingetCustomArgs,
+  MSI_PER_USER_PROPERTIES,
+  forgetLatest,
+  programKeys,
+  builtInTwinOf,
+  pythonManagerRoad,
+  pythonSeriesOfWingetId,
+  detectDriverRow,
+  detectHipSdk,
+  altManagerId,
+  probeCandidates,
+  wingetPackage,
+  wingetUpgradeSnapshot,
+  cancelJobDetailed,
+  rollbackTarget,
+  rollbackCommand,
+  runRollback,
+  noteVersionChange,
+  readVersionHistory,
+  relaxedWingetCommand,
+  wingetUserScope,
+  WINGET_NO_APPLICABLE_INSTALLER,
   runElevated,
   childEnv,
   DOTNET_QUIET,
@@ -7230,9 +8282,11 @@ module.exports = {
   lastDetected: () => lastDetect,
   refreshPathFromRegistry,
   refreshProcessPath,
+  refreshProcessPathWithin,
   findToolkitProgram,
   toolkitLocations,
   locateInstalledProgram,
+  setupRecordedProgram,
   applyManagedPath: (root) => require("./managed-path.cjs").applyManagedPath(root, TOOLS),
   anyReachable,
   TOOLS,
@@ -7244,6 +8298,7 @@ module.exports = {
   placeStoredFile,
   versionFromTag,
   installedIsNewest,
+  alreadyNewestUpdate,
   recordedOutcome,
   latestFromRowChain,
   syncExtensions,
@@ -7270,7 +8325,18 @@ module.exports = {
   addExtension(root, entry) {
     const ext = require("./install-extensions.cjs");
     syncExtensions(root);
-    const result = ext.addUserTool(root, entry, extensionContext());
+    const context = extensionContext();
+    // A valid entry for the same program as a row FRIDAY already has would be skipped by the next read: say so now
+    // and write nothing (the file's own checks answer first for any other entry).
+    if (root) {
+      const checked = ext.validate(entry, {
+        categories: context.categories,
+        taken: new Set([...context.taken].map((id) => String(id).toLowerCase())),
+      });
+      const twin = checked.tool ? builtInTwinOf(checked.tool, TOOLS) : null;
+      if (twin) return { ok: false, error: `the same program as the row "${twin}"` };
+    }
+    const result = ext.addUserTool(root, entry, context);
     if (result.ok) syncExtensions(root);
     return result;
   },

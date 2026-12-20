@@ -9,7 +9,6 @@ stdout/stderr. Nothing runs outside the folder it was detected in.
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import tempfile
 from collections.abc import Callable
@@ -17,6 +16,7 @@ from pathlib import Path
 
 import win_console
 from env_guard import child_env
+from env_guard import which as env_which
 
 # A program name that Windows installs under another name: MinGW's GNU make is mingw32-make.exe.
 WINDOWS_ALIASES = {"make": ("make", "mingw32-make")}
@@ -31,9 +31,10 @@ def find_program(
 
     Windows cannot start `npm`, `npx`, `mvn`, `gradle`, `composer` or `bundle` by their bare name from
     subprocess: they are .cmd or .bat files, which CreateProcess does not look for. `shutil.which` follows
-    PATHEXT, so the path it returns can be started.
+    PATHEXT, so the path it returns can be started. The default lookup searches the PATH a spawned command gets
+    (env_guard.which: the registry and managed folders too), so what is found is what runs.
     """
-    lookup = which or shutil.which
+    lookup = which or env_which
     on_windows = os.name == "nt" if windows is None else windows
     names = WINDOWS_ALIASES.get(name, (name,)) if on_windows else (name,)
     for candidate in names:

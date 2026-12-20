@@ -156,20 +156,33 @@ async function until(
   }
 }
 
-/** Install one Install Manager package and report what really happened. */
+/**
+ * Install one Install Manager package and report what really happened. `consent` only when the owner confirmed this
+ * install (the setup screen names the voice engines before "Set FRIDAY up"): the autonomy gate takes it as the OK.
+ * Without it, Balanced and Ask every time stop the job at "Needs OK" and the step says so.
+ */
 export async function installVoicePackage(
   pkg: string,
   timeoutMs = 15 * 60_000,
+  options: { consent?: boolean } = {},
 ): Promise<{ ok: boolean; detail: string }> {
   const before = installer.getSnapshot().installed[pkg];
   if (before) return { ok: true, detail: `already installed (${before})` };
-  const job = installer.enqueue(pkg, "install");
+  const job = options.consent
+    ? installer.enqueue(pkg, "install", { consent: true })
+    : installer.enqueue(pkg, "install");
   if (!job) return { ok: false, detail: `"${pkg}" is not in the Install Manager catalog` };
   return until(() => {
     const state = installer.getSnapshot();
     const live = state.jobs.find((j) => j.id === job.id) ?? job;
     if (isJobActive(live.phase)) return { done: false, ok: false, detail: live.phase };
     if (live.phase === "Done") return { done: true, ok: true, detail: live.detail || "installed" };
+    if (live.phase === "Needs OK")
+      return {
+        done: true,
+        ok: false,
+        detail: `waiting for your OK — approve it in the Install Manager${live.reason ? ` (${live.reason})` : ""}`,
+      };
     return { done: true, ok: false, detail: live.error || live.detail || live.phase };
   }, timeoutMs);
 }
@@ -221,6 +234,8 @@ export async function connectFreeProvider(
 export async function runFirstRunBootstrap(options: {
   keys?: Array<{ id: ProviderId; apiKey: string }>;
   onStep?: (steps: BootstrapStep[]) => void;
+  /** The owner confirmed the setup screen that names the voice engines: their installs carry the OK. */
+  consent?: boolean;
 }): Promise<BootstrapResult> {
   const keys = (options.keys ?? []).filter((k) => k.apiKey.trim());
   const steps: BootstrapStep[] = [
@@ -272,7 +287,11 @@ export async function runFirstRunBootstrap(options: {
 
   for (const pkg of BOOTSTRAP_VOICE_PACKAGES) {
     mark(`voice:${pkg}`, "running", "installing");
-    const result = await installVoicePackage(pkg);
+    const result = await installVoicePackage(
+      pkg,
+      undefined,
+      options.consent ? { consent: true } : {},
+    );
     mark(`voice:${pkg}`, result.ok ? "done" : "failed", result.detail);
   }
 

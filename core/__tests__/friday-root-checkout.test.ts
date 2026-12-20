@@ -457,26 +457,182 @@ describe("the CMD folder against a saved FRIDAY folder pointer", () => {
       else process.env[k] = saved[k] as string;
     }
   });
-  const pick = (project: string, pointer: string | null, recorded: string[], persist = true) =>
+  const pick = (
+    project: string,
+    pointer: string | null,
+    recorded: string[],
+    persist = true,
+    extra: Record<string, unknown> = {},
+  ) =>
     api.workspaceRootOrDev({
       platform: "win32",
       project,
       record: true,
       persist,
-      deps: { readRegistry: () => pointer, recordRoot: (r: string) => recorded.push(r) },
+      deps: { readRegistry: () => pointer, recordRoot: (r: string) => recorded.push(r), ...extra },
     });
+  const settingsWith = (workspaceRoot: string) => {
+    const dir = path.join(process.env["APPDATA"] as string, "FRIDAY");
+    mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, "friday-settings.json");
+    writeFileSync(file, JSON.stringify({ workspaceRoot, theme: "glass" }));
+    return file;
+  };
 
-  it("a missing pointer folder is used for this run only and never overwritten", () => {
+  it("a missing pointer folder on a drive that is not connected is used for this run only and never overwritten", () => {
     const cmd = folder();
     const gone = path.join(folder(), "gone");
+    const settings = settingsWith(gone);
+    const before = readFileSync(settings, "utf8");
     const recorded: string[] = [];
-    const got = pick(cmd, gone, recorded);
+    const got = pick(cmd, gone, recorded, true, { driveReady: () => false });
     expect(got.root).toBe(cmd);
     expect(got.source).toBe("cmd-override");
     expect(got.note).toContain(`the saved folder ${gone} is missing (unplugged drive?)`);
+    expect(got.note).toContain("is not connected");
+    expect(got.note).toContain("the saved pointer is kept");
     expect(got.note).toContain("FRIDAY_WORKSPACE_ROOT");
     expect(got.note).not.toContain("FRIDAY_USE_CMD_FOLDER");
     expect(recorded).toEqual([]);
+    expect(readFileSync(settings, "utf8")).toBe(before);
+  });
+
+  it("a missing pointer folder on a drive that is present is stale: both pointers name the CMD folder, once", () => {
+    const cmd = folder();
+    const gone = path.join(folder(), "gone");
+    const settings = settingsWith(gone);
+    const recorded: string[] = [];
+    const got = pick(cmd, gone, recorded, true, { driveReady: () => true });
+    expect(got.root).toBe(cmd);
+    expect(got.development).toBe(false);
+    expect(got.source).toBe("cmd-override");
+    expect(got.note).toContain(`the saved folder ${gone} no longer exists`);
+    expect(got.note).toContain(`so the saved pointer now names the CMD folder ${cmd}`);
+    expect(got.note).toContain("nothing was deleted or moved");
+    expect(got.note).not.toContain("unplugged");
+    expect(recorded).toEqual([cmd]);
+    const rewritten = JSON.parse(readFileSync(settings, "utf8"));
+    expect(rewritten.workspaceRoot).toBe(cmd);
+    expect(rewritten.theme).toBe("glass");
+    // The same process never rewrites the pointer a second time.
+    pick(cmd, gone, recorded, true, { driveReady: () => true });
+    expect(recorded).toEqual([cmd]);
+  });
+
+  it("a stale pointer on a present drive is kept with FRIDAY_USE_CMD_FOLDER=0 and on a hosted runner", () => {
+    for (const env of [
+      { FRIDAY_USE_CMD_FOLDER: "0" },
+      { CI: "true" },
+      { GITHUB_ACTIONS: "true" },
+    ]) {
+      Object.assign(process.env, env);
+      try {
+        const cmd = folder();
+        const gone = path.join(folder(), "gone");
+        const settings = settingsWith(gone);
+        const before = readFileSync(settings, "utf8");
+        const recorded: string[] = [];
+        const got = pick(cmd, gone, recorded, true, { driveReady: () => true });
+        expect(got.root).toBe(cmd);
+        expect(recorded).toEqual([]);
+        expect(readFileSync(settings, "utf8")).toBe(before);
+        if (env.FRIDAY_USE_CMD_FOLDER) expect(got.note).toContain("the saved pointer is kept");
+        else expect(got.note).toContain("so this run uses the CMD folder");
+      } finally {
+        for (const k of Object.keys(env)) delete process.env[k];
+      }
+    }
+  });
+
+  it("names the drive or share of a folder with Windows rules on any machine, and a drive that throws is not ready", () => {
+    const api2 = root as unknown as {
+      driveRootOf: (value: string, platform?: string) => string;
+      driveReady: (
+        value: string,
+        deps?: { statSync?: (p: string) => { isDirectory(): boolean } },
+      ) => boolean;
+    };
+    expect(api2.driveRootOf("D:\\FRIDAY", "win32")).toBe("D:\\");
+    expect(api2.driveRootOf("e:\\deep\\FRIDAY-AI-ASSISTANT", "win32")).toBe("e:\\");
+    expect(api2.driveRootOf("\\\\server\\share\\FRIDAY", "win32")).toBe("\\\\server\\share\\");
+    expect(api2.driveRootOf("/srv/friday", "linux")).toBe("/");
+    const seen: string[] = [];
+    const ok = (p: string) => {
+      seen.push(p);
+      return { isDirectory: () => true };
+    };
+    expect(api2.driveReady(os.tmpdir(), { statSync: ok })).toBe(true);
+    for (const code of ["ENOENT", "EBUSY", "EACCES", "UNKNOWN"])
+      expect(
+        api2.driveReady("Z:\\FRIDAY", {
+          statSync: () => {
+            throw Object.assign(new Error(code), { code });
+          },
+        }),
+      ).toBe(false);
+    expect(api2.driveReady(os.tmpdir())).toBe(true);
+  });
+
+  it("a pointer folder that is there but unreadable, or opted out, keeps the pointer and says why plainly", () => {
+    const cmd = folder();
+    const gone = path.join(folder(), "gone");
+    const settings = settingsWith(gone);
+    const before = readFileSync(settings, "utf8");
+    const recorded: string[] = [];
+    const locked = pick(cmd, gone, recorded, true, {
+      driveReady: () => true,
+      folderGone: () => false,
+    });
+    expect(locked.root).toBe(cmd);
+    expect(locked.note).toContain("cannot be read now");
+    expect(locked.note).toContain("the saved pointer is kept");
+    expect(locked.note).not.toContain("unplugged");
+    expect(locked.note).not.toContain("no longer exists");
+    expect(recorded).toEqual([]);
+    expect(readFileSync(settings, "utf8")).toBe(before);
+    process.env["FRIDAY_USE_CMD_FOLDER"] = "0";
+    try {
+      const kept = pick(cmd, gone, recorded, true, { driveReady: () => true });
+      expect(kept.note).toContain("no longer exists");
+      expect(kept.note).toContain("FRIDAY_USE_CMD_FOLDER=0 keeps the saved pointer");
+      expect(kept.note).not.toContain("unplugged");
+      expect(recorded).toEqual([]);
+      expect(readFileSync(settings, "utf8")).toBe(before);
+    } finally {
+      delete process.env["FRIDAY_USE_CMD_FOLDER"];
+    }
+  });
+
+  it("a folder is gone only when the drive answers ENOENT or ENOTDIR, never on access denied or busy", () => {
+    const api3 = root as unknown as {
+      folderGone: (
+        value: string,
+        deps?: { statSync?: (p: string) => { isDirectory(): boolean } },
+      ) => boolean;
+      driveReady: (
+        value: string,
+        deps?: { platform?: string; statSync?: (p: string) => { isDirectory(): boolean } },
+      ) => boolean;
+    };
+    const throwing = (code: string) => () => {
+      throw Object.assign(new Error(code), { code });
+    };
+    expect(api3.folderGone("D:\\FRIDAY", { statSync: throwing("ENOENT") })).toBe(true);
+    expect(api3.folderGone("D:\\FRIDAY", { statSync: throwing("ENOTDIR") })).toBe(true);
+    for (const code of ["EACCES", "EPERM", "EBUSY", "UNKNOWN"])
+      expect(api3.folderGone("D:\\FRIDAY", { statSync: throwing(code) })).toBe(false);
+    expect(api3.folderGone(os.tmpdir())).toBe(false);
+    expect(api3.folderGone(path.join(folder(), "never-made"))).toBe(true);
+    // The drive is named by the caller's platform: a Windows path is checked at its drive letter on any machine.
+    const seen: string[] = [];
+    api3.driveReady("D:\\FRIDAY", {
+      platform: "win32",
+      statSync: (p: string) => {
+        seen.push(p);
+        return { isDirectory: () => true };
+      },
+    });
+    expect(seen).toEqual(["D:\\"]);
   });
 
   it("an empty folder the installer owns (OwnedRoot, AdoptedRoot, program folder parent) is kept", () => {

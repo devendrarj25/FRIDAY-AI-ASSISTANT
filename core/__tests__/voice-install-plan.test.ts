@@ -91,14 +91,16 @@ describe("the voice install plan on a 16 GB CPU-only PC", () => {
     expect(plan.items.every((item) => item.state === "download")).toBe(true);
     expect(stateOf(plan, "hindi-ear")?.bytes).toBe(137680132);
     expect(plan.downloadBytes).toBe(plan.items.reduce((sum, item) => sum + item.bytes, 0));
-    // what setup fetches is never listed as "left for later": the voice extras are planned rows of the same plan
-    expect(plan.optional).toEqual([]);
     const extras = (plan as unknown as { optionalItems: { id: string }[] }).optionalItems.map(
       (item) => item.id,
     );
-    expect(extras).toEqual(
-      expect.arrayContaining(["hinglish-ear", "hindi-fallback-ear", "hindi-light-tts"]),
-    );
+    // what setup fetches is never listed as "left for later": the voice extras are planned rows of the same plan, and
+    // "left for later" holds only the on-demand models of a job another planned model already does (the Hindi Whisper
+    // backup beside the Hindi ear, the light Hindi voice beside Supertonic 3, which speaks Hindi).
+    for (const id of extras) expect(plan.optional).not.toContain(id);
+    expect([...plan.optional].sort()).toEqual(["hindi-fallback-ear", "hindi-light-tts"]);
+    // One Roman Hinglish ear: Hinglish Pro has no pinned conversion here, so Swift stands in for it.
+    expect(extras).toEqual(expect.arrayContaining(["hinglish-ear", "parakeet-ear"]));
     expect(extras).not.toContain("faster-whisper-large-v3-turbo");
     const total = plan as unknown as {
       totalBytes: number;

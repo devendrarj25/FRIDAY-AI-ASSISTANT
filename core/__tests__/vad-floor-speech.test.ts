@@ -94,3 +94,39 @@ describe("the noise floor does not climb into speech", () => {
     expect(run.speechAtEnd).toBe(true);
   });
 });
+
+describe("a quiet microphone hears a soft voice (owner's Realtek array: floor 0.002, soft speech 0.005)", () => {
+  it("a soft voice a little over a quiet room starts speech, and the quiet room alone never does", () => {
+    // 1.5 s of a 0.002 room, then soft speech at 0.005: under the old 0.006 bar it was cut.
+    const room = new Array(90).fill(0.002);
+    const soft = drive([...room, ...new Array(60).fill(0.005)], 0);
+    expect(soft.started).toBe(true);
+    // The quiet room with its own small swings stays silent (the relative bar of 2.4 times the floor holds).
+    const swings = drive(
+      Array.from({ length: 300 }, (_, at) => (at % 2 ? 0.0024 : 0.0018)),
+      0,
+    );
+    expect(swings.started).toBe(false);
+  });
+
+  it("the echo guard while she speaks keeps its bar on quiet hardware", () => {
+    const out = advanceVad({
+      level: 0.005,
+      noiseFloor: 0.002,
+      voiceFrames: 7,
+      speakingGuard: true,
+      ducked: false,
+    });
+    expect(out.threshold).toBeGreaterThanOrEqual(0.02);
+    expect(out.speech).toBe(false);
+    // On a normal room the bar is the relative one, as before (2.4 times the learnt floor).
+    const normal = advanceVad({
+      level: 0.005,
+      noiseFloor: 0.004,
+      voiceFrames: 0,
+      speakingGuard: false,
+      ducked: false,
+    });
+    expect(normal.threshold).toBeCloseTo(normal.noiseFloor * 2.4, 6);
+  });
+});

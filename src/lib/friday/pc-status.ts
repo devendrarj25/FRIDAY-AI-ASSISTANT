@@ -6,6 +6,7 @@
  * number is never invented, and a video-memory figure that only came from the capped 32-bit reading is marked so.
  */
 import type { GovernorStatus, HardwareFacts } from "./desktop";
+import type { GpuAdapterSample, GpuProcessSample, SystemSample } from "./use-live-metrics";
 import { loadedNowLine, routeLineOf } from "./capability-runtime";
 import { cudaReasonLine, resourceRows } from "./voice-diagnostics-rows";
 
@@ -463,4 +464,84 @@ export function pcSummaryLine(
   }
   if (governor && governor.level !== "ok") parts.push(`pressure ${governor.level}`);
   return parts.join(" · ");
+}
+
+/* ------------------------------------------------------------ live graphics --
+ * The live readings of every graphics adapter and of FRIDAY's own processes on the card, from the one shared sampler
+ * (electron/system-monitor.cjs). A value the reader could not take says why; a number is never invented.
+ */
+
+/** One adapter as a bar: load in percent, then engines, video memory, temperature, power and where it came from. */
+export type GpuAdapterRow = { key: string; label: string; value: number; detail: string };
+
+const SOURCE_TEXT: Record<string, string> = {
+  "nvidia-smi": "nvidia-smi",
+  "nvidia-smi+counters": "nvidia-smi + Windows counters",
+  "windows-wmi": "Windows GPU counters",
+  "windows-counters": "Windows GPU counters",
+};
+
+const gbText = (mb: number) => `${Math.round((mb / 1024) * 10) / 10} GB`;
+
+/** The bars for every adapter the readers see. Pure. */
+export function gpuAdapterRows(gpu: SystemSample["gpu"] | null | undefined): GpuAdapterRow[] {
+  const list: GpuAdapterSample[] = gpu?.available ? (gpu.adapters ?? []) : [];
+  return list.map((a, i) => {
+    const engines = Object.entries(a.engines ?? {})
+      .filter(([, v]) => v > 0)
+      .sort((x, y) => y[1] - x[1])
+      .slice(0, 3)
+      .map(([k, v]) => `${k} ${v}%`);
+    const memory =
+      a.dedicatedUsedMb !== null && a.dedicatedTotalMb
+        ? `${gbText(a.dedicatedUsedMb)} / ${gbText(a.dedicatedTotalMb)} VRAM`
+        : a.dedicatedUsedMb !== null
+          ? `${gbText(a.dedicatedUsedMb)} VRAM in use`
+          : "VRAM not reported";
+    const parts = [
+      ...engines,
+      memory,
+      a.temperatureC !== null
+        ? `${a.temperatureC}°C`
+        : (a.temperatureReason ?? "temperature not reported"),
+      a.powerW !== null ? `${Math.round(a.powerW)} W` : "",
+      SOURCE_TEXT[a.source] ?? a.source,
+    ].filter(Boolean);
+    return {
+      key: a.luid || `${a.name}-${i}`,
+      label: a.name,
+      value: a.percent ?? 0,
+      detail: a.percent === null ? `load not reported · ${parts.join(" · ")}` : parts.join(" · "),
+    };
+  });
+}
+
+const ROLE_TEXT: Record<string, string> = {
+  main: "FRIDAY main process",
+  renderer: "FRIDAY window",
+  gpu: "Window graphics",
+  audio: "Audio",
+  kernel: "Kernel (speech and tools)",
+  stt: "Speech worker",
+  wake: "Wake word",
+  tts: "Voice output",
+  core: "FRIDAY Core (llama-server)",
+  ollama: "Ollama",
+  runner: "Model runner",
+  engine: "Model engine",
+};
+
+/** FRIDAY's processes on the card as short lines ("Ollama · 4.1 GB · 37%"), largest first. Pure. */
+export function fridayGpuUse(processes: GpuProcessSample[] | null | undefined): string[] {
+  return (processes ?? [])
+    .filter((p) => p.dedicatedMb > 0 || p.percent > 0)
+    .map((p) =>
+      [
+        ROLE_TEXT[p.role] ?? p.role,
+        p.dedicatedMb > 0 ? gbText(p.dedicatedMb) : "",
+        p.percent > 0 ? `${p.percent}%` : "",
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    );
 }

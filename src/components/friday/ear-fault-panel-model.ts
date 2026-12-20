@@ -17,6 +17,11 @@ export type EarPanelInput = {
   active: boolean;
   /** A voice repair is running right now (its download can be cancelled). */
   repairRunning: boolean;
+  /**
+   * The Auto bar's download chip (VoiceDownloadBar) is on screen with its own progress and Cancel. The chip then owns
+   * the download: this panel shows no second Cancel and no second progress row for the same fact.
+   */
+  downloadShown?: boolean;
   /** The desktop app answers repair calls. In a plain browser there is nothing to retry. */
   canRepair: boolean;
   online: boolean;
@@ -63,12 +68,28 @@ export function sizeButtonLabel(size: string): string {
   return `${EAR_USE_SIZE_LABEL} (${size})`;
 }
 
+/**
+ * The size FRIDAY wants to open: the owner's chosen size, else this PC's planned size from the one speech plan
+ * (`voice:budget` sttSize, electron/stt.cjs), else "base" while the plan has not been read.
+ */
+export function plannedEarSize(
+  chosenSize: string | null | undefined,
+  budgetSize?: string | null,
+): string {
+  const chosen = String(chosenSize || "auto").trim() || "auto";
+  if (chosen !== "auto") return chosen;
+  return String(budgetSize || "").trim() || "base";
+}
+
 export function earPanelModel(input: EarPanelInput): EarPanelModel {
   const lang = input.language ?? "en";
   const { ear } = input;
   if (!input.active) return { page: "none" };
   if (ear.state === "ready") return { page: "none" };
   if (input.loading) return { page: "loading", line: earLine("getting-ready", lang) };
+  const chip = input.downloadShown === true;
+  // Cancel lives in one place: the download chip when it is shown, else here while a repair runs.
+  const cancel = input.repairRunning && !chip;
   const useSize = nearestInstalled({
     chosenSize: input.chosenSize,
     plannedSize: input.plannedSize,
@@ -79,6 +100,11 @@ export function earPanelModel(input: EarPanelInput): EarPanelModel {
   const wait = ear.nextTryS !== null ? earLine("next-try", lang, { n: ear.nextTryS }) : "";
   const step = announceStep(ear.percent);
   const liveLine = step > 0 ? earLine("getting-ready-pct", lang, { pct: step }) : "";
+  // While the chip already shows the fetch or the preparation, the panel adds nothing unless it can offer an
+  // installed size to use now (one status row per fact).
+  const inProgress =
+    ear.state === "downloading" || ear.state === "verifying" || ear.state === "preparing";
+  if (inProgress && chip && !useSize) return { page: "none" };
   if (ear.state === "downloading") {
     if (!input.online && !input.repairRunning)
       return { page: "offline", line: earLine("offline", lang) };
@@ -91,10 +117,10 @@ export function earPanelModel(input: EarPanelInput): EarPanelModel {
           : earLine("getting-ready-pct", lang, { pct: ear.percent }),
       percent: ear.percent,
       retry: false,
-      cancel: input.repairRunning,
+      cancel,
       useSize,
       wait: "",
-      live: liveLine,
+      live: chip ? "" : liveLine,
     };
   }
   if (ear.state === "verifying" || ear.state === "preparing") {
@@ -104,7 +130,7 @@ export function earPanelModel(input: EarPanelInput): EarPanelModel {
       message: earLine(ear.state === "verifying" ? "checking-model" : "getting-ready", lang),
       percent: null,
       retry: false,
-      cancel: input.repairRunning,
+      cancel,
       useSize,
       wait: "",
       live: "",
@@ -138,7 +164,7 @@ export function earPanelModel(input: EarPanelInput): EarPanelModel {
     percent: null,
     // A crash hold and an incompatible engine are not cured by pressing again; the owner presses once the hold ends.
     retry: input.canRepair && ear.cause !== "ear-engine-incompatible",
-    cancel: input.repairRunning,
+    cancel,
     useSize,
     wait,
     live: earProblemLine(ear, lang),

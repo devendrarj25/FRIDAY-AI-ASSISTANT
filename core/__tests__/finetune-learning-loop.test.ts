@@ -361,8 +361,11 @@ describe("the night schedule in the main process", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it("the page's answer is a governance proposal built from the same rails, with nothing proposed without a base", async () => {
-    const propose = vi.fn(async () => ({ started: false, reason: "waits" }));
+  it("the page's answer is a governance proposal built from the same rails; with no stored base the PC's plan base applies", async () => {
+    const propose = vi.fn(async (_o: Record<string, unknown>) => ({
+      started: false,
+      reason: "waits",
+    }));
     const none = await proposeScheduledFinetune({
       base: undefined,
       adaptersEnabled: true,
@@ -372,8 +375,16 @@ describe("the night schedule in the main process", () => {
       classify: async () => ({ level: "public" }),
       propose,
     });
-    expect(none.started).toBe(false);
-    expect(propose).not.toHaveBeenCalled();
+    // Still a proposal through the same rails, never a silent start; the base is left to proposeFinetune's plan.
+    expect(none).toEqual({ started: false, reason: "waits" });
+    expect(propose).toHaveBeenCalledTimes(1);
+    const first = propose.mock.calls[0]![0];
+    expect(first).not.toHaveProperty("base");
+    expect(first).toEqual(
+      expect.objectContaining({ adaptersEnabled: true, classesAccepted: [], rows: [] }),
+    );
+    expect(first["gate"]).toBeTruthy();
+    propose.mockClear();
     await proposeScheduledFinetune({
       base: "org/base",
       adaptersEnabled: true,

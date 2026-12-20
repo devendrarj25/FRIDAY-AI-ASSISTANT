@@ -137,8 +137,12 @@ describe("GitHub is asked sparingly and answers honestly", () => {
       ),
     );
     const state = await sync.connect(root);
-    expect(state.state).toBe("offline");
+    // A used-up limit is its own state, never "offline" (the PC is online; the limit ends at a known time).
+    expect(state.state).toBe("rate-limited");
+    expect(state.state).not.toBe("offline");
     expect(state.message).toContain("rate limit");
+    expect(state.test).toMatchObject({ ok: false });
+    expect(JSON.stringify(state)).not.toContain('"ro"');
     // The stored credential is still there.
     expect(sync.readConfig(root).updateToken).toBe("ro");
   });
@@ -475,6 +479,54 @@ describe("an installed FRIDAY notices its own folder in the background", () => {
     expect(await sync.checkFolder(root, { resourcesDir: resources })).toBeNull();
   });
 
+  it("a folder without .git updated by update:root is compared from its recorded commit, not a shared release tag", async () => {
+    sourceFolder();
+    built(B);
+    folderAt(B);
+    // appliedRef is shared with the release channel: after an installer update it holds a tag, which must not win.
+    await sync.writeConfig(root, {
+      repo: "o/r-behind",
+      branch: "main",
+      appliedRef: "v1.3.5.7",
+      updateToken: "t",
+    });
+    const compared: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        const text = String(url);
+        if (text.includes("/compare/")) {
+          compared.push(text);
+          return new Response(
+            JSON.stringify({
+              status: "ahead",
+              files: [{ filename: "src/x.ts", status: "modified", changes: 1 }],
+            }),
+            { status: 200 },
+          );
+        }
+        if (text.includes("/commits/"))
+          return new Response(
+            JSON.stringify({
+              sha: C,
+              commit: {
+                message: "new commit on main",
+                committer: { date: "2030-01-01T00:00:00Z" },
+              },
+            }),
+            { status: 200 },
+          );
+        return new Response("{}", { status: 404 });
+      }),
+    );
+    const branch = await sync.checkUpdate(root, { channel: "branch" });
+    expect(branch).toMatchObject({ ok: true, ref: C, appliedRef: B, updateAvailable: true });
+    expect(compared.length).toBe(1);
+    expect(compared[0]).toContain(`/compare/${B}...${C}`);
+    const folder = await sync.checkFolder(root, { resourcesDir: resources });
+    expect(folder).toMatchObject({ behind: true, folderCommit: B, remoteCommit: C });
+  });
+
   it("main asks only from an installed app, after the release check, and leaves a running folder update alone", () => {
     const main = src("electron/main.cjs");
     const check = main.slice(main.indexOf("async function runGithubCheck()"));
@@ -486,11 +538,34 @@ describe("an installed FRIDAY notices its own folder in the background", () => {
       body.indexOf("await stageInBackground(root, result);"),
     );
     const note = main.slice(main.indexOf("async function noteFolderState(root)"));
-    // A failed release check (lastCheckError) is not followed by a second request; a running folder update is left alone.
-    expect(note.slice(0, 500)).toContain(
-      "if (!root || rootUpdater.running() || githubSync.readConfig(root).lastCheckError) return;",
+    // A failed release check is not followed by a second request unless it was a used-up API limit (the folder check
+    // then reads the github.com feed); a running folder update is left alone.
+    expect(note.slice(0, 600)).toMatch(
+      /if \(\s*!root \|\|\s*rootUpdater\.running\(\) \|\|\s*!githubSync\.folderCheckAllowed\(githubSync\.readConfig\(root\)\)\s*\)\s*return;/,
     );
-    expect(note.slice(0, 500)).toContain('send("root-update:stale", state)');
+    expect(sync.folderCheckAllowed({ lastCheckError: "" })).toBe(true);
+    expect(sync.folderCheckAllowed({ lastCheckError: "GitHub is unreachable." })).toBe(false);
+    expect(
+      sync.folderCheckAllowed({
+        lastCheckError: "Repository not found",
+        lastCheckRateLimited: false,
+      }),
+    ).toBe(false);
+    expect(
+      sync.folderCheckAllowed({
+        lastCheckError: "GitHub's API limit is used up until 03:59.",
+        lastCheckRateLimited: true,
+      }),
+    ).toBe(true);
+    // The failure record says whether it was a limit, and a check that worked clears that too.
+    const failure = main.slice(main.indexOf("function noteGithubCheckFailure(root, result)"));
+    expect(failure.slice(0, 700)).toContain(
+      "lastCheckRateLimited: Boolean(result?.rateLimited || result?.rateLimitedUntil)",
+    );
+    expect(src("electron/github-sync.cjs")).toMatch(
+      /function markCheckOk\(root\)[\s\S]*?lastCheckRateLimited: false/,
+    );
+    expect(note.slice(0, 700)).toContain('send("root-update:stale", state)');
     expect(src("electron/preload.cjs")).toContain('onRootUpdateStale: on("root-update:stale")');
   });
 
@@ -512,7 +587,8 @@ describe("an installed FRIDAY notices its own folder in the background", () => {
     ]);
     expect(both[0]!.title).toBe("Folder update available — commit ccccccc");
     for (const notice of both) {
-      expect(notice.route).toBe("/settings");
+      // Settings > Updates on the folder tab, where "Update the folder" is.
+      expect(notice.route).toBe("/settings?section=updates&tab=root");
       expect(notice.source).toBe("Updates");
       expect(notice.detail).toMatch(/without your go-ahead/);
     }
@@ -530,6 +606,35 @@ describe("an installed FRIDAY notices its own folder in the background", () => {
     expect(folderUpdateNotices({ behind: true, remoteCommit: "  " })).toEqual([]);
     expect(src("src/lib/friday/notification-wiring.ts")).toContain(
       "onRootUpdateStale?.((state) =>",
+    );
+  });
+
+  it("the folder notice opens Settings > Updates on the root tab: the route is a real deep link", async () => {
+    const { routeTarget } = await import("../../src/lib/friday/notifications");
+    expect(routeTarget("/settings?section=updates&tab=root")).toEqual({
+      to: "/settings",
+      search: { section: "updates", tab: "root" },
+    });
+    expect(routeTarget("/doctor")).toEqual({ to: "/doctor" });
+    expect(routeTarget("/settings?")).toEqual({ to: "/settings" });
+    // The notification centre navigates with the parsed search, and shows only the page name.
+    const centre = src("src/components/friday/NotificationCenter.tsx");
+    expect(centre).toContain("const target = routeTarget(item.route);");
+    expect(centre).toContain("search: target.search as never");
+    expect(centre).toContain("routeTarget(route).to.replace");
+    // The settings page reads ?tab= and passes it to the Updates section, which starts on that tab.
+    const page = src("src/routes/settings.tsx");
+    expect(page).toContain('const tabParam = useSearchParam("tab");');
+    expect(page).toContain("initialTab: updatesTab");
+    const tabsType = /export type UpdatesTab = ([^;]+);/.exec(
+      src("src/components/friday/settings/updates/UpdatesContext.ts"),
+    )![1]!;
+    const known = [...tabsType.matchAll(/"([a-z]+)"/g)].map((m) => m[1]).sort();
+    const listed = /const UPDATES_TABS: readonly UpdatesTab\[\] = \[([^\]]+)\]/.exec(page)![1]!;
+    expect([...listed.matchAll(/"([a-z]+)"/g)].map((m) => m[1]).sort()).toEqual(known);
+    expect(known).toContain("root");
+    expect(src("src/components/friday/settings/updates/UpdatesSection.tsx")).toContain(
+      "useState<UpdatesTab>(initialTab ?? rememberedTab)",
     );
   });
 });

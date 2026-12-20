@@ -228,6 +228,8 @@ describe("dependency policy", () => {
       "xformers-below-0-0-36":
         "a uv lock under config/training-envs, outside the Dependabot folders",
       "training-python-friday-train-memory": "a uv lock under config/training-envs",
+      "training-python-friday-train-brain": "a uv lock under config/training-envs",
+      "training-python-friday-train-voice": "a uv lock under config/training-envs",
       "moonshine-english-model-set":
         "a model folder pinned in electron/voice-weights.cjs; the package floor stays open",
       "electron-builder-latest-tag-lag":

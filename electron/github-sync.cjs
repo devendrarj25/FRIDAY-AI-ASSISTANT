@@ -145,6 +145,7 @@ const DEFAULTS = {
   testAppliedAt: 0,
   lastCheck: 0,
   lastCheckError: "", // why the last background check failed (non-secret)
+  lastCheckRateLimited: false, // that failure was a used-up API limit (the github.com pages still answer)
   lastFailedAt: 0,
   nextRetryAt: 0, // when the background check tries again after a failure
   sourceZipBytes: 0, // size of the last source archive, the estimate for the next progress bar
@@ -942,6 +943,7 @@ async function testUpdateSource(root, override = {}) {
  *   auth-failed      — GitHub rejected the stored token (401/403)
  *   reauth-required  — the repo is private or blocked and no usable token is stored
  *   offline          — GitHub could not be reached; the credential is kept
+ *   rate-limited     — the API limit is used up and the github.com pages did not answer; ends at rateLimitedUntil
  *   not-configured   — no repository yet
  */
 let session = {
@@ -973,6 +975,99 @@ function setSession(next) {
 }
 
 /**
+ * The non-secret facts of an update-source test (testUpdateSource) the session keeps, so the page shows the same
+ * truth beside the CONNECTED chip ("Public repository - no token needed, tested at ...") after a reopen or a restart,
+ * with no second test. No token, no warning text beyond the notes the test already wrote for the owner.
+ */
+function sessionTestFacts(test = {}) {
+  const pick = {};
+  for (const key of [
+    "ok",
+    "repo",
+    "private",
+    "authenticated",
+    "defaultBranch",
+    "tokenKind",
+    "tokenScope",
+    "tokenExpiresAt",
+    "viaWeb",
+    "rateLimitedUntil",
+    "latestOfficial",
+    "latestTest",
+    "releasesChecked",
+    "status",
+    "error",
+  ]) {
+    if (test[key] !== undefined && test[key] !== null && test[key] !== "") pick[key] = test[key];
+  }
+  if (Array.isArray(test.notes)) pick.notes = test.notes.slice(0, 8);
+  return { ...pick, ok: test.ok === true, testedAt: Date.now() };
+}
+
+/**
+ * The one place a test answer becomes the session: startup connect, a saved change and the page's own
+ * Test connection all end here, so the chip and the access pill never disagree.
+ *   rate-limited  the API limit is used up AND the github.com pages did not answer either: not offline, it ends at
+ *                 rateLimitedUntil (a test the pages answered is simply connected, with viaWeb set)
+ */
+async function sessionFromTest(root, test, override = {}) {
+  const cfg = loadConfig(root, override);
+  const hasToken = Boolean(cfg.token) || Boolean(cfg.updateToken);
+  const facts = sessionTestFacts(test || {});
+  if (test && test.ok) {
+    const release = cfg.token ? await testConnection(root, override) : null;
+    return setSession({
+      state: "connected",
+      repo: test.repo,
+      private: test.private,
+      message: test.warning || "",
+      canRelease: Boolean(release?.canRelease),
+      hasToken,
+      test: facts,
+    });
+  }
+  const failed = test || { ok: false, error: "No answer." };
+  if (failed.rateLimited) {
+    const until = Number(failed.rateLimitedUntil || failed.resetAt) || 0;
+    return setSession({
+      state: "rate-limited",
+      repo: cfg.repo,
+      message: failed.error || "GitHub's API limit is used up.",
+      canRelease: false,
+      hasToken,
+      ...(until ? { rateLimitedUntil: until } : {}),
+      test: facts,
+    });
+  }
+  if (failed.offline || failed.status === 0)
+    return setSession({
+      state: "offline",
+      repo: cfg.repo,
+      message: failed.error || "GitHub is unreachable.",
+      canRelease: false,
+      hasToken,
+      test: facts,
+    });
+  if (!hasToken)
+    return setSession({
+      state: "reauth-required",
+      repo: cfg.repo,
+      message: failed.error || "A GitHub token is required for this private repository.",
+      canRelease: false,
+      hasToken: false,
+      test: facts,
+    });
+  return setSession({
+    state: failed.status === 401 || failed.status === 403 ? "auth-failed" : "reauth-required",
+    repo: cfg.repo,
+    message: failed.error || "GitHub refused the stored credential.",
+    canRelease: false,
+    hasToken: true,
+    test: facts,
+  });
+}
+
+/**
  * Load the stored credential and verify the configured repository. Called at
  * startup and after any change; it never clears the token, not even on a
  * failure — only the owner may replace or remove it.
@@ -993,50 +1088,20 @@ async function connect(root, override = {}) {
   // Test connection never persisted as CONNECTED across refresh or restart.
   // Reachability is the update path's: its own read-only token, or none for a
   // public repository. Whether the Hub token can release is a separate question.
-  const test = await testUpdateSource(root, override);
-  const hasToken = Boolean(cfg.token) || Boolean(cfg.updateToken);
-  if (test.ok) {
-    const release = cfg.token ? await testConnection(root, override) : null;
-    return setSession({
-      state: "connected",
-      repo: test.repo,
-      private: test.private,
-      message: test.warning || "",
-      canRelease: Boolean(release?.canRelease),
-      hasToken,
-    });
-  }
-  if (test.rateLimited)
-    return setSession({
-      state: "offline",
-      repo: cfg.repo,
-      message: test.error,
-      canRelease: false,
-      hasToken,
-    });
-  if (test.offline || test.status === 0)
-    return setSession({
-      state: "offline",
-      repo: cfg.repo,
-      message: test.error || "GitHub is unreachable.",
-      canRelease: false,
-      hasToken,
-    });
-  if (!hasToken)
-    return setSession({
-      state: "reauth-required",
-      repo: cfg.repo,
-      message: test.error || "A GitHub token is required for this private repository.",
-      canRelease: false,
-      hasToken: false,
-    });
-  return setSession({
-    state: test.status === 401 || test.status === 403 ? "auth-failed" : "reauth-required",
-    repo: cfg.repo,
-    message: test.error || "GitHub refused the stored credential.",
-    canRelease: false,
-    hasToken: true,
-  });
+  return sessionFromTest(root, await testUpdateSource(root, override), override);
+}
+
+/**
+ * Whether a saved settings change touches what the session tested: the repository the update reads follow, the branch,
+ * or a token. A blur that saved the same values, or a switch of a toggle, needs no new test (each one costs several
+ * of the 60 anonymous GitHub requests an hour).
+ */
+function sourceChanged(before = {}, after = {}, patch = {}) {
+  if (patch && (patch.token !== undefined || patch.updateToken !== undefined)) return true;
+  if (updateRepo(before).toLowerCase() !== updateRepo(after).toLowerCase()) return true;
+  if (normalizeRepo(before.repo).toLowerCase() !== normalizeRepo(after.repo).toLowerCase())
+    return true;
+  return String(before.branch || "main") !== String(after.branch || "main");
 }
 
 /** Current session without touching the network (used by the settings UI). */
@@ -1483,7 +1548,17 @@ function markCheckOk(root) {
     lastCheckError: "",
     lastFailedAt: 0,
     nextRetryAt: 0,
+    lastCheckRateLimited: false,
   });
+}
+
+/**
+ * Whether the background look at the owner's folder may ask GitHub now: always after a check that worked, and after a
+ * failure only when it was a used-up API limit (the folder check needs one read and takes it from the github.com feed).
+ * An offline PC, a refused token or a missing repository is not asked again until the next release check.
+ */
+function folderCheckAllowed(cfg = {}) {
+  return !cfg.lastCheckError || cfg.lastCheckRateLimited === true;
 }
 
 async function checkUpdate(root, override = {}) {
@@ -1707,9 +1782,9 @@ async function checkUpdate(root, override = {}) {
   // the commit it took in the shared update record (system/update-record.json), not in appliedRef: either one equal to
   // the remote head means this folder already has it.
   const recordCommit = gitHead ? "" : recordedSourceCommit(root);
-  const installedRef =
-    gitHead ||
-    (recordCommit && recordCommit === ref ? recordCommit : cfg.appliedRef || recordCommit);
+  // The record is the folder's own truth; appliedRef is shared with the release channel (it holds a tag after an
+  // installer update, or an older source-zip commit) and is read only when no folder update was ever recorded.
+  const installedRef = gitHead || recordCommit || cfg.appliedRef;
   let changedFiles = [];
   let compareStatus = "";
   if (installedRef && installedRef !== ref) {
@@ -2551,9 +2626,13 @@ module.exports = {
   updateRepo,
   officialRepo,
   checkFolder,
+  folderCheckAllowed,
   UPDATE_TOKEN_ID,
   connect,
   connection,
+  sessionFromTest,
+  sessionTestFacts,
+  sourceChanged,
   TOKEN_ID,
   SELF_CONNECTION_ID,
   connectionTokenId,

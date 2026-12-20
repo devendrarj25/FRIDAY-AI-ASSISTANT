@@ -104,7 +104,8 @@
       "approxBytes": 60000000,
       "probe": {
         "cmd": ["git", "git.exe"],
-        "args": ["--version"]
+        "args": ["--version"],
+        "dirs": ["%ProgramFiles%\\Git\\cmd", "%LOCALAPPDATA%\\Programs\\Git\\cmd"]
       }
     },
     {
@@ -161,7 +162,6 @@
     },
     {
       "id": "Pandoc",
-      "uac": true,
       "group": "developer",
       "category": "Docs",
       "verdict": "DEFAULT",
@@ -198,7 +198,7 @@
       "probe": {
         "cmd": ["tesseract", "tesseract.exe"],
         "args": ["--version"],
-        "dirs": ["%ProgramFiles%\\Tesseract-OCR"]
+        "dirs": ["%ProgramFiles%\\Tesseract-OCR", "%LOCALAPPDATA%\\Programs\\Tesseract-OCR"]
       }
     },
     {
@@ -316,7 +316,7 @@
       "probe": {
         "cmd": ["ruby", "ruby.exe"],
         "args": ["--version"],
-        "dirs": ["%SystemDrive%\\Ruby34-x64\\bin"]
+        "dirs": ["%SystemDrive%\\Ruby*-x64\\bin"]
       },
       "minDiskGb": 20,
       "home": "machine"
@@ -743,7 +743,7 @@
         "fallbacks": [
           {
             "kind": "winget",
-            "ref": "OliverBetz.ExifTool (id unverified)"
+            "ref": "OliverBetz.ExifTool"
           },
           {
             "kind": "release-copy",
@@ -836,6 +836,7 @@
     },
     {
       "id": "scrcpy",
+      "catalog": "scrcpy (phone screen mirroring)",
       "group": "device",
       "category": "Devices",
       "verdict": "DEFAULT",
@@ -1057,7 +1058,8 @@
       "approxBytes": 20000000,
       "probe": {
         "cmd": ["qpdf", "qpdf.exe"],
-        "args": ["--version"]
+        "args": ["--version"],
+        "dirs": ["%ProgramFiles%\\qpdf*\\bin"]
       },
       "install": {
         "winget": "QPDF.QPDF",
@@ -1151,6 +1153,7 @@
     },
     {
       "id": "delta",
+      "catalog": "git-delta (diff viewer)",
       "group": "developer",
       "category": "Git",
       "verdict": "DEFAULT",

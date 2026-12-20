@@ -17,7 +17,9 @@
   "vendorPages": {
     "nvidia": "https://www.nvidia.com/Download/index.aspx",
     "amd": "https://www.amd.com/en/support/download/drivers.html",
-    "intel": "https://www.intel.com/content/www/us/en/support/detect.html"
+    "intel": "https://www.intel.com/content/www/us/en/support/detect.html",
+    "intelNpu": "https://www.intel.com/content/www/us/en/download/794734/intel-npu-driver-windows.html",
+    "amdHip": "https://www.amd.com/en/developer/resources/rocm-hub/hip-sdk.html"
   },
   "pciVendors": { "10de": "nvidia", "1002": "amd", "1022": "amd", "8086": "intel" },
   "oemBrands": [

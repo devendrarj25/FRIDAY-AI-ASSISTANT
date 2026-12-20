@@ -35,6 +35,14 @@ const MAX_ITEMS = 120;
 
 export type NotifyLevel = "info" | "success" | "warn" | "error" | "action";
 
+/** A notice route as a navigation: its path, and the search of a deep link (`/settings?section=updates&tab=root`). */
+export function routeTarget(route: string): { to: string; search?: Record<string, string> } {
+  const at = route.indexOf("?");
+  if (at < 0) return { to: route };
+  const search = Object.fromEntries(new URLSearchParams(route.slice(at + 1)).entries());
+  return { to: route.slice(0, at) || "/", ...(Object.keys(search).length ? { search } : {}) };
+}
+
 /** Something FRIDAY wants to *show* on the main screen with this alert. */
 export type NotificationPresentation = Omit<StageItem, "id" | "at">;
 

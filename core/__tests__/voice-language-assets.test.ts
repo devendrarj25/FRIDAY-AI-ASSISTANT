@@ -10,6 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { budgetFor as tsBudgetFor } from "../../src/lib/friday/voice-engine/hardware-profile";
+import { classifyPc } from "../../src/lib/friday/voice-engine/audio-plan";
 
 const req = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
@@ -113,60 +114,88 @@ describe("the optional planned set follows the PC", () => {
   const optional = (total: number, free: number) =>
     weights.budgetFor(total, free, 0, {}, { cpuThreads: 8 }).optionalInstall as string[];
 
-  it("every profile, the lite one too, plans the Roman Hinglish ear", () => {
+  it("every profile, the lite one too, plans exactly one Roman Hinglish ear", () => {
     expect(weights.budgetFor(4, 3, 0).profile).toBe("balanced");
-    expect(optional(4, 3)).toEqual([
-      "hinglish-ear",
-      "denoise-gtcrn",
-      "denoise-dpdfnet",
-      "speaker-wespeaker",
-    ]);
+    expect(optional(4, 3)).toEqual(["hinglish-ear", "denoise-gtcrn", "speaker-wespeaker"]);
     expect(optional(3, 2)).toContain("hinglish-ear");
-    expect(optional(16, 10)).toContain("hinglish-ear");
+    // 16 GB: the tier plans Hinglish Pro, which carries the job alone (Swift is its stand-in only when Pro cannot be fetched).
+    expect(optional(16, 10)).toContain("hinglish-ear-pro");
+    expect(optional(16, 10)).not.toContain("hinglish-ear");
+    for (const total of [3, 4, 6, 8, 16, 32, 0]) {
+      const ids = optional(total, 5);
+      expect(ids.filter((id) => id === "hinglish-ear" || id === "hinglish-ear-pro")).toHaveLength(
+        1,
+      );
+    }
   });
 
-  it("the Hindi Whisper backup needs the speech budget, the light Hindi voice needs 8 GB, FRIDAY Denoise Lite and FRIDAY Speaker go on every PC, FRIDAY Denoise on the balanced and quality profiles", () => {
-    // 16 GB CPU-only: the language models and the best ears of its tier. Both denoisers and FRIDAY Speaker (the helpers
-    // the listening plan and the voice check read), and no turbo (a 16 GB CPU PC never benches it).
+  it("one item per job: one cleaner, the speaker model, the tier's English ear; no duplicate or default-off model", () => {
+    // 16 GB CPU-only: the cleaner of its PC class, FRIDAY Speaker, and the best ears of its tier. No turbo (a 16 GB CPU PC
+    // never benches it), no Hindi Whisper backup (the Hindi ear is essential), no light Hindi voice (Supertonic 3 speaks
+    // Hindi; voice.hindiLightVoice is off by default) and no mixed-script Trelis ear (voice.hinglishEar is off by default).
     expect(optional(16, 10)).toEqual([
-      "hinglish-ear",
-      "hindi-fallback-ear",
-      "hindi-light-tts",
       "denoise-gtcrn",
-      "denoise-dpdfnet",
       "speaker-wespeaker",
       // the best ears of the T16 speech plan (electron/voice-weights.cjs speechTierPlan), each carried by the speech budget
       "parakeet-ear",
-      // the derived Roman Hinglish best ear: a prefetch job now exists for it (the Install Manager route)
       "hinglish-ear-pro",
-      "hinglish-ear-trelis",
     ]);
     for (const total of [4, 8, 16, 32]) {
-      expect(optional(total, 5)).toContain("denoise-gtcrn");
-      expect(optional(total, 5)).toContain("denoise-dpdfnet");
-      expect(optional(total, 5)).toContain("speaker-wespeaker");
+      const ids = optional(total, 5);
+      expect(ids.filter((id) => id.startsWith("denoise-"))).toHaveLength(1);
+      expect(ids).toContain("speaker-wespeaker");
+      for (const off of ["hindi-fallback-ear", "hindi-light-tts", "hinglish-ear-trelis"])
+        expect(ids).not.toContain(off);
     }
-    // 6 GB: base on the lite profile, a 1 GB speech budget carries the 0.8 GB backup, no light voice, the two helpers.
-    expect(optional(6, 4)).toEqual([
-      "hinglish-ear",
-      "hindi-fallback-ear",
-      "denoise-gtcrn",
-      "denoise-dpdfnet",
-      "speaker-wespeaker",
-    ]);
-    // 8 GB: the TOTAL decides, so little free memory plans exactly what plenty plans (backup and light voice both).
+    // 6 GB: a 1 GB speech budget carries only the light Roman Hinglish ear and the two helpers.
+    expect(optional(6, 4)).toEqual(["hinglish-ear", "denoise-gtcrn", "speaker-wespeaker"]);
+    // 8 GB: the TOTAL decides, so little free memory plans exactly what plenty plans.
     expect(weights.budgetFor(8, 1.5, 0).speechBudgetGb).toBe(
       weights.budgetFor(8, 5, 0).speechBudgetGb,
     );
     expect(optional(8, 1.5)).toEqual(optional(8, 5));
-    expect(optional(8, 1.5)).toContain("hindi-fallback-ear");
-    expect(optional(8, 1.5)).toContain("hindi-light-tts");
     expect(optional(8, 5)).not.toContain("faster-whisper-large-v3-turbo");
+  });
+
+  it("the cleaner is the one the listening plan picks first for the PC class (audio-plan.ts classifyPc)", () => {
+    // A strong PC (a high-class processor or a GPU, 8 threads, 16 GB nominal) gets DPDFNet2; any other gets GTCRN.
+    const strong = weights.budgetFor(16, 10, 0, {}, { cpuThreads: 16, cpuClass: "high" });
+    expect(strong.optionalInstall).toContain("denoise-dpdfnet");
+    expect(strong.optionalInstall).not.toContain("denoise-gtcrn");
+    const owner = weights.budgetFor(
+      15.8,
+      8,
+      6,
+      {
+        name: "NVIDIA GeForce RTX 2060",
+        cudaRuntimeReady: true,
+        cudaDriverReady: true,
+        computeCap: 7.5,
+      },
+      { cpuThreads: 16, cpuClass: "high" },
+    );
+    expect(owner.sttSize).toBe("large-v3-turbo");
+    expect(owner.optionalInstall).toEqual([
+      "denoise-dpdfnet",
+      "speaker-wespeaker",
+      "hinglish-ear-pro",
+    ]);
+    const weak = weights.budgetFor(8, 4, 0, {}, { cpuThreads: 4, cpuClass: "low" });
+    expect(weak.optionalInstall).toContain("denoise-gtcrn");
+    expect(weak.optionalInstall).not.toContain("denoise-dpdfnet");
+    for (const view of [
+      { cpuClass: "high", threads: 16, ramGb: 15.8, gpu: true },
+      { cpuClass: "mid", threads: 8, ramGb: 16, gpu: null },
+      { cpuClass: "low", threads: 4, ramGb: 8, gpu: false },
+      { cpuClass: null, threads: null, ramGb: null, gpu: null },
+    ] as const) {
+      expect(weights.listeningPcClass(view)).toBe(classifyPc(view).pcClass);
+    }
   });
 
   it("an unknown amount of memory is an 8 GB PC and still gets the Hinglish ear", () => {
     expect(optional(0, 0)).toContain("hinglish-ear");
-    expect(optional(0, 0)).toContain("hindi-light-tts");
+    expect(optional(0, 0)).not.toContain("hindi-light-tts");
   });
 
   it("the Models page table (TypeScript) plans the same ids on every shape of PC", () => {
@@ -203,9 +232,12 @@ describe("the optional planned set follows the PC", () => {
 describe("the voice plan carries them as optional items with a fallback", () => {
   it("lists them apart from items, with their bytes apart from downloadBytes", () => {
     const plan = weights.voiceInstallPlan(temp(), pc(16, 10), plenty);
-    expect(plan.optionalItems.map((item: { id: string }) => item.id)).toEqual(
-      plan.budget.optionalInstall,
-    );
+    // Hinglish Pro has no pinned conversion here, so the lighter ear of the same job (Swift) stands in for it: the job
+    // keeps exactly one ear that can be fetched.
+    expect(plan.optionalItems.map((item: { id: string }) => item.id)).toEqual([
+      ...plan.budget.optionalInstall,
+      "hinglish-ear",
+    ]);
     for (const item of plan.optionalItems) {
       expect(item.optional).toBe(true);
       // a derived ear with no pinned conversion is never planned as a download that fails on every PC: it is a skipped
@@ -231,12 +263,11 @@ describe("the voice plan carries them as optional items with a fallback", () => 
     expect(plan.lines.join("\n")).not.toMatch(/optional/i);
   });
 
-  it("the lite PC keeps the 78 MB Hinglish ear and the two small helpers, the backup does not fit a full disk and says why", () => {
+  it("the lite PC keeps the 78 MB Hinglish ear and the two small helpers, a model that does not fit a full disk says why", () => {
     const lite = weights.voiceInstallPlan(temp(), pc(4, 3), plenty);
     expect(lite.optionalItems.map((item: { id: string }) => item.id)).toEqual([
       "hinglish-ear",
       "denoise-gtcrn",
-      "denoise-dpdfnet",
       "speaker-wespeaker",
     ]);
     expect(lite.optionalItems[0].bytes).toBe(81398368);
@@ -244,11 +275,9 @@ describe("the voice plan carries them as optional items with a fallback", () => 
       ...plenty,
       statfs: () => ({ bavail: 700 * 1024 ** 2, bsize: 1 }),
     });
-    const backup = tight.optionalItems.find(
-      (item: { id: string }) => item.id === "hindi-fallback-ear",
-    );
-    expect(backup.state).toBe("skipped");
-    expect(backup.reason).not.toBe("");
+    const english = tight.optionalItems.find((item: { id: string }) => item.id === "parakeet-ear");
+    expect(english.state).toBe("skipped");
+    expect(english.reason).not.toBe("");
     // A skipped optional model is no failure: the plan still has every essential item.
     expect(tight.items.length).toBeGreaterThan(0);
   });
@@ -531,17 +560,44 @@ describe("the speech weights fall back to the mirror only after every Hugging Fa
 });
 
 describe("the plan reads English streaming speech from the file set", () => {
-  it("plans it with its real bytes and the per-file jobs, and marks it on disk when every file is there", () => {
-    const plan = weights.voiceInstallPlan(temp(), pc(16, 10), plenty);
+  it("plans it with its real bytes and the per-file jobs on a lite PC, and marks it on disk when every file is there", () => {
+    // The tiny English ear is the English final of a lite or low-end PC only (no parakeet planned there).
+    const lowEnd = { ...pc(8, 4), cpuThreads: 4, cpuClass: "low" };
+    const plan = weights.voiceInstallPlan(temp(), lowEnd, plenty);
+    expect(plan.budget.profile).toBe("lite");
+    expect(plan.budget.optionalInstall).not.toContain("parakeet-ear");
     const row = plan.extras.find((item: { id: string }) => item.id === "moonshine-en");
     expect(row.bytes).toBe(78075147);
     expect(row.state).toBe("download");
     expect(row.optional).toBe(true);
     expect(row.jobs).toHaveLength(9);
-    const here = weights.voiceInstallPlan(temp(), pc(16, 10), { ...plenty, exists: () => true });
+    const here = weights.voiceInstallPlan(temp(), lowEnd, { ...plenty, exists: () => true });
     const done = here.extras.find((item: { id: string }) => item.id === "moonshine-en");
     expect(done.state).toBe("on-disk");
     expect(done.jobs).toBeUndefined();
+  });
+
+  it("is not fetched where a better English ear is planned, and a copy already on disk is kept", () => {
+    // 16 GB CPU: parakeet is the English final. The card PC: the live large-v3-turbo is.
+    const cpu = weights.voiceInstallPlan(temp(), pc(16, 10), plenty);
+    expect(cpu.budget.optionalInstall).toContain("parakeet-ear");
+    expect(cpu.extras.some((item: { id: string }) => item.id === "moonshine-en")).toBe(false);
+    const card = weights.voiceInstallPlan(
+      temp(),
+      {
+        ...pc(15.8, 8),
+        cpuThreads: 16,
+        cpuClass: "high",
+        gpu: { name: "RTX", vramGb: 6, source: "facts", cudaRuntimeReady: true, computeCap: 7.5 },
+      },
+      plenty,
+    );
+    expect(card.budget.sttDevice).toBe("cuda");
+    expect(card.extras.some((item: { id: string }) => item.id === "moonshine-en")).toBe(false);
+    const kept = weights.voiceInstallPlan(temp(), pc(16, 10), { ...plenty, exists: () => true });
+    expect(kept.extras.find((item: { id: string }) => item.id === "moonshine-en")?.state).toBe(
+      "on-disk",
+    );
   });
 });
 

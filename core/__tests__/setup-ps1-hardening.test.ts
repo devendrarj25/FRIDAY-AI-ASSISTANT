@@ -193,7 +193,8 @@ describe("the Tesseract Hindi notices count", () => {
     expect(body).toContain("$row = 'Tesseract data fast hin'");
     expect(body).toContain("$bestRow = Get-TessdataBestRow 'hin'");
     expect(body).not.toContain("tessdataHin");
-    expect(body.match(/Install-TesseractBestData \$exe/g)).toHaveLength(2);
+    // present, freshly downloaded, and found in FRIDAY's own folder: each of the three roads refreshes the best data
+    expect(body.match(/Install-TesseractBestData \$exe/g)).toHaveLength(3);
     const best = fn("Install-TesseractBestData");
     expect(best).toContain("-ge [long]$found.size");
     expect(best).toContain("FRIDAY_OFFLINE");

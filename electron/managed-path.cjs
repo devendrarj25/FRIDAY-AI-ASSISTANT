@@ -78,6 +78,7 @@ function machineToolDirs({
   platform = process.platform,
   toolkit = null,
   readdir = null,
+  readJson = null,
 } = {}) {
   if (platform !== "win32") return [];
   // config/ sits beside the asar in the packed app, so it is read through the app's config loader.
@@ -85,14 +86,19 @@ function machineToolDirs({
     toolkit ||
     require("./resource-paths.cjs").readConfigJson("agent-toolkit.json", { prefetch: [] }).value;
   const home = env.USERPROFILE || "";
-  const local = env.LOCALAPPDATA || (home ? path.join(home, "AppData", "Local") : "");
+  const winget = wingetRoots({ env, readJson });
   const wanted = [
-    ...(entries.prefetch || []).flatMap((entry) => toolkitProbeDirs(entry, env)),
-    local ? path.join(local, "Microsoft", "WinGet", "Links") : "",
-    path.join(env.CARGO_HOME || (home ? path.join(home, ".cargo") : ""), "bin"),
-    // The folder a winget package unpacked into (a zip package is not linked into Links, its own folder is the program).
+    // A `*` folder (Ruby*-x64, ImageMagick*) is matched against the folders that exist: PATH never gets a pattern.
     ...(entries.prefetch || []).flatMap((entry) =>
-      wingetPackageFolders(entry?.install?.winget, local, readdir),
+      toolkitProbeDirs(entry, env, { expand: true, readdir }),
+    ),
+    // winget's link folders: the user's, and the machine-scope ones (`--scope machine`) where they exist.
+    ...winget.links,
+    path.join(env.CARGO_HOME || (home ? path.join(home, ".cargo") : ""), "bin"),
+    // The folder a winget package unpacked into (a zip package is not linked into Links, its own folder is the program),
+    // under the user and the machine package roots, or the roots the owner set in winget's settings.
+    ...(entries.prefetch || []).flatMap((entry) =>
+      wingetPackageFoldersIn(entry?.install?.winget, winget.packages, readdir),
     ),
   ];
   const out = [];
@@ -110,20 +116,167 @@ function expandEnv(text, env = process.env) {
   return String(text || "").replace(/%([^%]+)%/g, (_m, name) => env[name] ?? "\0");
 }
 
-/** The folders a toolkit entry's program can be in on this PC: its `probe.dirs`, expanded, unresolved variables dropped. */
-function toolkitProbeDirs(entry, env = process.env) {
-  return (entry?.probe?.dirs || [])
+/**
+ * The folders a toolkit entry's program can be in on this PC: its `probe.dirs`, expanded, unresolved variables dropped.
+ * A `*` in a folder name (`%SystemDrive%\Ruby*-x64\bin`, `%ProgramFiles%\ImageMagick*`) is kept as a pattern for the
+ * scan, which matches it when it probes (toolchain `probeCandidates`). With `expand`, it is matched now against the
+ * folders that exist (`readdir` is injected by the tests), newest name first, and a pattern nothing matches is dropped,
+ * so a folder that goes on PATH or is searched for a program is always a real one.
+ */
+function toolkitProbeDirs(entry, env = process.env, { expand = false, readdir = null } = {}) {
+  const dirs = (entry?.probe?.dirs || [])
     .map((dir) => expandEnv(dir, env))
     .filter((dir) => dir && !dir.includes("\0"));
+  return expand ? dirs.flatMap((dir) => expandProbeDir(dir, readdir)) : dirs;
+}
+
+/** The sub-folder names of `dir` (what `readdir` stands in for in the tests). */
+function listDirs(dir) {
+  return fs
+    .readdirSync(dir, { withFileTypes: true })
+    .filter((d) => d.isDirectory())
+    .map((d) => d.name);
 }
 
 /**
- * The folders of the winget package `id` under %LOCALAPPDATA%\Microsoft\WinGet\Packages (`<id>_<source>`), each with its
+ * Every existing folder a Windows probe folder with `*` segments names, the newest name first in each segment (Ruby40-x64
+ * before Ruby34-x64; numbers compared as numbers). A folder without `*` is returned as it is. Never throws.
+ */
+function expandProbeDir(dir, readdir = null) {
+  const text = String(dir || "");
+  if (!text.includes("*")) return text ? [text] : [];
+  const list = readdir || listDirs;
+  const parts = text.split(/[\\/]+/).filter((part, i) => part || i === 0);
+  let bases = [/^[A-Za-z]:$/.test(parts[0]) ? `${parts[0]}\\` : parts[0] || "\\"];
+  for (const part of parts.slice(1)) {
+    if (!part.includes("*")) {
+      bases = bases.map((base) => path.win32.join(base, part));
+      continue;
+    }
+    const rx = new RegExp(
+      `^${part.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`,
+      "i",
+    );
+    const next = [];
+    for (const base of bases) {
+      let names = [];
+      try {
+        names = list(base).filter((name) => rx.test(name));
+      } catch {
+        names = [];
+      }
+      names.sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
+      for (const name of names) next.push(path.win32.join(base, name));
+    }
+    bases = next;
+    if (!bases.length) return [];
+  }
+  return bases;
+}
+
+/** Remove line and block comments outside strings (winget's settings.json is JSON with comments). */
+function stripJsonComments(text) {
+  let out = "";
+  let inString = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      out += ch;
+      if (ch === "\\") {
+        out += text[i + 1] || "";
+        i += 1;
+      } else if (ch === '"') inString = false;
+    } else if (ch === '"') {
+      inString = true;
+      out += ch;
+    } else if (ch === "/" && text[i + 1] === "/") {
+      while (i < text.length && text[i] !== "\n") i += 1;
+      out += "\n";
+    } else if (ch === "/" && text[i + 1] === "*") {
+      i += 2;
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i += 1;
+      i += 1;
+    } else out += ch;
+  }
+  return out;
+}
+
+/** winget's settings.json (the owner may move the portable package roots there), or null. Never throws. */
+function readWingetSettings(env = process.env, readText = null) {
+  const local =
+    env.LOCALAPPDATA || (env.USERPROFILE ? path.join(env.USERPROFILE, "AppData", "Local") : "");
+  if (!local) return null;
+  const file = path.join(
+    local,
+    "Packages",
+    "Microsoft.DesktopAppInstaller_8wekyb3d8bbwe",
+    "LocalState",
+    "settings.json",
+  );
+  try {
+    const text = (readText || ((f) => fs.readFileSync(f, "utf8")))(file);
+    const data = JSON.parse(stripJsonComments(String(text || "").replace(/^\uFEFF/, "")));
+    return data && typeof data === "object" ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Where winget keeps portable and zip packages and its command links on this PC (Microsoft Learn, winget settings:
+ * portablePackageUserRoot defaults to %LOCALAPPDATA%\Microsoft\WinGet\Packages, portablePackageMachineRoot to
+ * %PROGRAMFILES%\WinGet\Packages; both can be moved in settings.json). The machine Links folders are probed only
+ * where they exist (unverified on Windows). No drive letter is assumed: every root comes from a variable or the
+ * owner's setting. `readJson` returns the parsed settings (the tests inject it).
+ */
+function wingetRoots({ env = process.env, readJson = null } = {}) {
+  const home = env.USERPROFILE || "";
+  const local = env.LOCALAPPDATA || (home ? path.join(home, "AppData", "Local") : "");
+  const programFiles = env.ProgramFiles || env.ProgramW6432 || "";
+  const programFilesX86 = env["ProgramFiles(x86)"] || "";
+  let settings = null;
+  try {
+    settings = readJson ? readJson() : readWingetSettings(env);
+  } catch {
+    settings = null;
+  }
+  const behaviour = (settings && settings.installBehavior) || {};
+  const own = (value) => {
+    if (typeof value !== "string" || !value.trim()) return "";
+    const dir = expandEnv(value.trim(), env).replace(/[\\/]+$/, "");
+    // A Windows folder written with forward slashes (`D:/Pkgs`) is the same folder.
+    return /^[A-Za-z]:/.test(dir) ? dir.replace(/\//g, "\\") : dir;
+  };
+  const userRoot = own(behaviour.portablePackageUserRoot);
+  const machineRoot = own(behaviour.portablePackageMachineRoot);
+  const packages = [
+    userRoot && !userRoot.includes("\0") ? userRoot : "",
+    local ? path.join(local, "Microsoft", "WinGet", "Packages") : "",
+    machineRoot && !machineRoot.includes("\0") ? machineRoot : "",
+    programFiles ? path.join(programFiles, "WinGet", "Packages") : "",
+    programFilesX86 ? path.join(programFilesX86, "WinGet", "Packages") : "",
+  ];
+  const links = [
+    local ? path.join(local, "Microsoft", "WinGet", "Links") : "",
+    programFiles ? path.join(programFiles, "WinGet", "Links") : "",
+    programFilesX86 ? path.join(programFilesX86, "WinGet", "Links") : "",
+  ];
+  const unique = (list) => {
+    const out = [];
+    for (const dir of list)
+      if (dir && !out.some((d) => d.toLowerCase() === dir.toLowerCase())) out.push(dir);
+    return out;
+  };
+  return { packages: unique(packages), links: unique(links) };
+}
+
+/**
+ * The folders of the winget package `id` (`<id>_<source>`) under each of `roots` (winget package roots), each with its
  * first-level subfolders (a bin folder). Only folders that exist; `readdir` is injected by the tests.
  */
-function wingetPackageFolders(id, local, readdir = null) {
+function wingetPackageFoldersIn(id, roots, readdir = null) {
   const wanted = String(id || "").toLowerCase();
-  if (!wanted || !local) return [];
+  if (!wanted) return [];
   const list =
     readdir ||
     ((dir) =>
@@ -132,22 +285,30 @@ function wingetPackageFolders(id, local, readdir = null) {
         .filter((d) => d.isDirectory())
         .map((d) => d.name));
   const out = [];
-  try {
-    const packages = path.join(local, "Microsoft", "WinGet", "Packages");
-    for (const name of list(packages)) {
-      if (!name.toLowerCase().startsWith(`${wanted}_`)) continue;
-      const top = path.join(packages, name);
-      out.push(top);
-      try {
-        for (const sub of list(top)) out.push(path.join(top, sub), path.join(top, sub, "bin"));
-      } catch {
-        /* a package folder with nothing below it */
+  for (const packages of roots || []) {
+    if (!packages) continue;
+    try {
+      for (const name of list(packages)) {
+        if (!name.toLowerCase().startsWith(`${wanted}_`)) continue;
+        const top = path.join(packages, name);
+        out.push(top);
+        try {
+          for (const sub of list(top)) out.push(path.join(top, sub), path.join(top, sub, "bin"));
+        } catch {
+          /* a package folder with nothing below it */
+        }
       }
+    } catch {
+      /* this winget root does not exist on this PC */
     }
-  } catch {
-    /* no winget packages folder on this PC */
   }
   return out;
+}
+
+/** The folders of the winget package `id` under %LOCALAPPDATA%\Microsoft\WinGet\Packages (the user root). */
+function wingetPackageFolders(id, local, readdir = null) {
+  if (!local) return [];
+  return wingetPackageFoldersIn(id, [path.join(local, "Microsoft", "WinGet", "Packages")], readdir);
 }
 
 /**
@@ -210,33 +371,77 @@ function withManagedPath(currentPath, dirs, delimiter = path.delimiter) {
   return parts.join(delimiter);
 }
 
+/** The whole runtime\\managed-path.json record, or {} when there is none yet. Never throws. */
+function readRecord(root) {
+  if (!root) return {};
+  try {
+    const data = JSON.parse(fs.readFileSync(path.join(root, "runtime", FILE), "utf8"));
+    return data && typeof data === "object" && !Array.isArray(data) ? data : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Absolute folders that exist, each once (case ignored). */
+function existingDirs(list, exists) {
+  const out = [];
+  for (const dir of Array.isArray(list) ? list : []) {
+    if (typeof dir !== "string" || !dir || dir.includes("\0")) continue;
+    if (!(path.isAbsolute(dir) || path.win32.isAbsolute(dir))) continue;
+    if (out.some((d) => d.toLowerCase() === dir.toLowerCase()) || !exists(dir)) continue;
+    out.push(dir);
+  }
+  return out;
+}
+
+/** `{ "<exe name, lower case>": "<full path>" }` for program files that exist (App Paths, located programs). */
+function existingPrograms(map, exists) {
+  const out = {};
+  for (const [name, file] of Object.entries(map && typeof map === "object" ? map : {})) {
+    const key = String(name || "").toLowerCase();
+    if (!key || typeof file !== "string" || !file || file.includes("\0")) continue;
+    if (exists(file)) out[key] = file;
+  }
+  return out;
+}
+
 /**
  * Apply the managed folders to this process (so every child inherits them) and
  * record them for the kernel. Returns what is now managed.
+ *
+ * The record also carries what the desktop read from Windows, so a kernel that is already running sees an install
+ * made after it started: `registry` (the Machine and User PATH folders), `vars` (the allow-listed variables such as
+ * CUDA_PATH or JAVA_HOME, electron/windows-path.cjs ENV_NAMES), `unset` (variables Windows no longer holds) and
+ * `programs` (programs registered under App Paths, which are never put on PATH). A call that does not pass one of
+ * them keeps the recorded value; the file is rewritten only when something in it changed.
  */
 function applyManagedPath(root, tools, env = process.env, io = {}) {
   if (!root) return { dirs: [], changed: false };
+  const exists = io.exists || fs.existsSync;
   const dirs = [
     ...managedBinDirs(root, tools, io.exists),
     ...machineToolDirs({ env, exists: io.exists, platform: io.platform }),
   ];
-  const first = readFirst(root).filter((dir) => (io.exists || fs.existsSync)(dir));
+  const first = readFirst(root).filter((dir) => exists(dir));
   const next = withFirstPath(withManagedPath(env.PATH, dirs), first);
   const changed = next !== env.PATH;
   env.PATH = next;
   try {
     const file = path.join(root, "runtime", FILE);
-    const body = JSON.stringify({ dirs, first: readFirst(root), at: Date.now() });
-    const previous = (() => {
-      try {
-        return JSON.parse(fs.readFileSync(file, "utf8")).dirs;
-      } catch {
-        return null;
-      }
-    })();
-    if (JSON.stringify(previous) !== JSON.stringify(dirs)) {
+    const previous = readRecord(root);
+    const record = { dirs, first: readFirst(root) };
+    const registry = io.registryDirs ? existingDirs(io.registryDirs, exists) : previous.registry;
+    if (Array.isArray(registry)) record.registry = registry;
+    const vars = io.vars && typeof io.vars === "object" ? io.vars : previous.vars;
+    if (vars && typeof vars === "object") record.vars = vars;
+    const unset = Array.isArray(io.unset) ? io.unset : previous.unset;
+    if (Array.isArray(unset) && unset.length) record.unset = unset;
+    const programs = io.programs ? existingPrograms(io.programs, exists) : previous.programs;
+    if (programs && typeof programs === "object") record.programs = programs;
+    const { at: _at, ...before } = previous;
+    if (JSON.stringify(before) !== JSON.stringify(record)) {
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, body);
+      fs.writeFileSync(file, JSON.stringify({ ...record, at: Date.now() }));
     }
   } catch {
     /* the list is a convenience; a read-only root must not break a scan */
@@ -251,8 +456,14 @@ module.exports = {
   liveManagedDirs,
   machineToolDirs,
   expandEnv,
+  expandProbeDir,
   toolkitProbeDirs,
   wingetPackageFolders,
+  wingetPackageFoldersIn,
+  wingetRoots,
+  readWingetSettings,
+  stripJsonComments,
+  readRecord,
   withManagedPath,
   withFirstPath,
   readFirst,

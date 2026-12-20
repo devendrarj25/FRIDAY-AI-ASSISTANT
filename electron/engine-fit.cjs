@@ -18,7 +18,10 @@
  *   vramGb                    video memory in GB (with `gpu`, the card must have it; without, it is the GPU path)
  *   diskBytes / diskGb        what the install writes (the model drive needs 1.3 times that, like the downloader)
  *   downloadBytes             what crosses the network (defaults to diskBytes)
- *   gpu                       "nvidia" (a CUDA card) | "any" (any GPU, DirectML) | null
+ *   gpu                       "nvidia" (a CUDA card) | "amd" | "intel" (that maker's GPU) | "any" (any GPU, DirectML) | null
+ *   npu                       "intel" | "amd" | "any": a neural processor (of that maker) must be present
+ *   osBuildMin                Windows build below which it cannot work (blocks)
+ *   osBuildRecommended        Windows build from which it works fully (below it: limited, with the reason)
  *   cudaMin                   lowest CUDA the NVIDIA driver must support, as "12", "12.4" or "13"
  *   cudaLibs                  cuBLAS and cuDNN 9 must be installed: the CUDA 13 set on a driver from 580, the CUDA 12
  *                             set below (their own rows install them)
@@ -134,6 +137,9 @@ function requirementsOf(row) {
     diskBytes: diskBytes || null,
     downloadBytes: downloadBytes || null,
     gpu: text("gpu"),
+    npu: text("npu"),
+    osBuildMin: positive(own.osBuildMin ?? facts.osBuildMin),
+    osBuildRecommended: positive(own.osBuildRecommended ?? facts.osBuildRecommended),
     cudaMin: text("cudaMin"),
     cudaLibs: flag("cudaLibs") === true,
     computeCapMin: positive(own.computeCapMin ?? facts.computeCapMin),
@@ -335,6 +341,11 @@ function check(req, f, installed, add) {
     else if (!gpu.nvidia)
       add("block", "no-nvidia-gpu", "Needs an NVIDIA graphics card; none was found.");
     else nvidiaChecks(req, f, gpu, cuda, add);
+  } else if (req.gpu === "amd" || req.gpu === "intel") {
+    const maker = req.gpu === "amd" ? "AMD" : "Intel";
+    if (!gpu.known) add("limit", "gpu-unknown", "The graphics card has not been detected yet.");
+    else if (!gpu.list.some((g) => g.vendor === req.gpu))
+      add("block", `no-${req.gpu}-gpu`, `Needs ${maker} graphics; none was found on this PC.`);
   } else if (req.gpu === "any") {
     if (!gpu.known) add("limit", "gpu-unknown", "The graphics card has not been detected yet.");
     else if (!gpu.any)
@@ -359,6 +370,43 @@ function check(req, f, installed, add) {
           `Too heavy for a CPU; needs a graphics card with ${req.vramGb} GB of video memory.`,
         );
     }
+  }
+
+  // ---- neural processor
+  if (req.npu) {
+    const npu = isRecord(f.npuDevice) ? f.npuDevice : null;
+    const maker = { intel: "Intel", amd: "AMD" }[req.npu] || null;
+    const names = { intel: /intel|ai boost/i, amd: /\bamd\b|\bipu\b|ryzen ai/i }[req.npu] || null;
+    const present = npu?.present === true || f.npu === true;
+    // `npu` is false before any probe answered; only the probe's own record (`npuDevice`) says "none".
+    if (typeof npu?.present !== "boolean" && f.npu !== true)
+      add(
+        "limit",
+        "npu-unknown",
+        "Whether this PC has a neural processor (NPU) has not been measured yet.",
+      );
+    else if (!present) add("block", "no-npu", "Needs a neural processor (NPU); none was found.");
+    else if (names && npu?.name && !names.test(String(npu.name)))
+      add("block", `no-${req.npu}-npu`, `Needs an ${maker} NPU; this PC has ${npu.name}.`);
+  }
+
+  // ---- Windows build
+  if (req.osBuildMin !== null || req.osBuildRecommended !== null) {
+    const build = positive(os.build);
+    if (build === null)
+      add("limit", "os-build-unknown", "The Windows build has not been measured yet.");
+    else if (req.osBuildMin !== null && build < req.osBuildMin)
+      add(
+        "block",
+        "os-too-old",
+        `Needs Windows build ${req.osBuildMin} or newer; this PC has ${build}.`,
+      );
+    else if (req.osBuildRecommended !== null && build < req.osBuildRecommended)
+      add(
+        "limit",
+        "os-build-limited",
+        `Works fully from Windows build ${req.osBuildRecommended} (Windows 11 24H2); this PC has ${build}, so only the basic paths run.`,
+      );
   }
 
   // ---- CPU features and Vulkan

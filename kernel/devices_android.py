@@ -8,17 +8,17 @@ reported as locked instead of being unlocked by FRIDAY.
 
 from __future__ import annotations
 
-import shutil
 import subprocess
 from pathlib import Path
 
 import win_console
+from env_guard import which
 
 TIMEOUT = 30
 
 
 def _adb_path() -> str | None:
-    return shutil.which("adb")
+    return which("adb")
 
 
 def _run(args: list[str], timeout: int = TIMEOUT) -> dict:
@@ -178,7 +178,7 @@ def pull(remote: str, local: str, serial: str | None = None) -> dict:
 
 def mirror(serial: str | None = None) -> dict:
     """Show the phone's screen on the PC with scrcpy (separate window)."""
-    exe = shutil.which("scrcpy")
+    exe = which("scrcpy")
     if not exe:
         return {"ok": False, "error": "scrcpy is not installed. Install it from the Install Manager."}
     try:

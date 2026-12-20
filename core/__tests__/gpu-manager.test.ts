@@ -141,8 +141,13 @@ describe("the merged GPU state", () => {
       mode: {},
     });
     expect(integrated.fallback.code).toBe("integrated-only");
+    // Unread video memory is a note, never a fallback: the card stays FRIDAY's and the engines place the layers.
     const unread = gm.buildState({ ...base, vram: null, mode: {} });
-    expect(unread.fallback.code).toBe("vram-unread");
+    expect(unread.compute.onGpu).toBe(true);
+    expect(unread.fallback).toMatchObject({ active: false, code: "none", text: "" });
+    expect(unread.reasons).toContain("vram-unread");
+    expect(gm.REASON_TEXT["vram-unread"]).toMatch(/engines place models on the card themselves/);
+    expect(gm.FALLBACK_CODES).not.toContain("vram-unread");
     const saving = gm.buildState({ ...base, preference: { state: "set", value: "1" }, mode: {} });
     expect(saving.reasons).toContain("power-saving");
     expect(saving.needsOwner).toBe(true);
@@ -384,6 +389,71 @@ describe("placement and hysteresis", () => {
       FRIDAY_MAX_VRAM_GB: "4",
       FRIDAY_GPU_STATE: file,
     });
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  it("leaves the plan's fallback code alone until the first state exists", () => {
+    const none = gm.kernelEnv({ state: null, mode: {} });
+    expect(Object.keys(none)).not.toContain("FRIDAY_GPU_FALLBACK");
+    const state = gm.buildState({ facts: { gpus: [] }, compute: compute(null), mode: {} });
+    expect(gm.kernelEnv({ state, mode: {} }).FRIDAY_GPU_FALLBACK).toBe("no-adapter");
+  });
+  it("rewrites the state file only when the answer changed, or once a minute", () => {
+    const dir = tmp();
+    const file = path.join(dir, "gpu-state.json");
+    let clock = 1000;
+    const writer = gm.createStateFileWriter({ file, now: () => clock });
+    const at = (usedMb: number) =>
+      gm.buildState({
+        facts: { gpus: [DISCRETE] },
+        compute: compute(DISCRETE),
+        vram: { totalMb: 8192, usedMb },
+        mode: {},
+      });
+    expect(writer.write(at(1024))).toBe("written");
+    clock += 5000;
+    expect(writer.write(at(1024))).toBe("unchanged");
+    clock += 1000;
+    expect(writer.write(at(2048))).toBe("written");
+    expect(JSON.parse(fs.readFileSync(file, "utf8")).vramFreeMb).toBe(6144);
+    clock += 60_000;
+    expect(writer.write(at(2048))).toBe("written");
+    expect(JSON.parse(fs.readFileSync(file, "utf8")).at).toBe(clock);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  it("names the window drawn on the integrated chip and records it for the next start", () => {
+    const dir = tmp();
+    const file = path.join(dir, "gpu-state.json");
+    const base = {
+      facts: { gpus: [INTEGRATED, DISCRETE] },
+      compute: compute(DISCRETE),
+      vram: { totalMb: 8192, usedMb: 1024 },
+      mode: {},
+      window: { integratedActive: true, discrete: "NVIDIA Fixture" },
+    };
+    const state = gm.buildState({ ...base, preference: { state: "not-set" } });
+    expect(state.reasons).toContain("window-on-integrated");
+    expect(state.compute.onGpu).toBe(true);
+    expect(state.fallback.active).toBe(false);
+    expect(state.needsOwner).toBe(true);
+    // High performance already set, software drawing, or the portable EXE: nothing to say.
+    expect(
+      gm.buildState({ ...base, preference: { state: "set", value: "2" } }).reasons,
+    ).not.toContain("window-on-integrated");
+    expect(gm.buildState({ ...base, marker: { software: true } }).reasons).not.toContain(
+      "window-on-integrated",
+    );
+    expect(gm.buildState({ ...base, portable: true }).reasons).not.toContain(
+      "window-on-integrated",
+    );
+    expect(gm.writeStateFile({ file, state })).toBe(true);
+    expect(gm.readWindowRecord({ file })).toEqual({
+      integratedActive: true,
+      discrete: "NVIDIA Fixture",
+      forced: false,
+    });
+    fs.writeFileSync(file, "{broken");
+    expect(gm.readWindowRecord({ file })).toBeNull();
+    expect(gm.readWindowRecord({ file: path.join(dir, "missing.json") })).toBeNull();
     fs.rmSync(dir, { recursive: true, force: true });
   });
 });

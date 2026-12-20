@@ -290,7 +290,11 @@ describe("setup-windows.ps1 second sources: every mirror goes through the same h
     expect(body).not.toContain("installerPins");
     expect(body).toContain("Resolve-DataRow 'Tesseract OCR'");
     expect(body).toContain("Receive-DataRow 'Tesseract OCR' $name");
-    expect(body).toContain("Install-Package $file @('/S') @($script:PublisherMannheim)");
+    // the official installer adds the Hindi data to its own tessdata folder (/LANGUAGES=hin, nsis/tesseract.nsi)
+    expect(body).toContain(
+      "Install-Package $file @('/S', $script:TesseractLanguagesArg) @($script:PublisherMannheim)",
+    );
+    expect(ps1).toContain("$script:TesseractLanguagesArg = '/LANGUAGES=hin'");
     expect(body).toContain("Save-DataRow 'Tesseract OCR'");
     expect(body.indexOf("Install-Package")).toBeLessThan(body.indexOf("Save-DataRow"));
     const resolver = fnText(ps1, "Invoke-PinResolver");

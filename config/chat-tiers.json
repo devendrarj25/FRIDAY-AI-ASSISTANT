@@ -77,10 +77,14 @@
       ],
       "gpuHeadroom": {
         "minGb": 1,
-        "share": 0.1
+        "share": 0.1,
+        "speechVramGb": {
+          "large": 1.6,
+          "small": 0.4
+        }
       },
       "projectorOnCpuWhenTight": true,
-      "note": "What a model needs in memory is derived, not a flat margin: the weights x weightsOverhead (loader and dequantisation slack), the key-value cache of the fit window (`kvKbPerToken` x fitCtx, plus the row's fixed `kvFixedGb`), a compute buffer per device and, when the model sees images, the vision projector (on the card when it fits there, else in RAM: llama.cpp --no-mmproj-offload). RAM keeps what Windows and Electron take (osBaseGb, linear between the points by the PC's total RAM) plus the speech budget the voice plan really reserves (electron/voice-weights.cjs budgetFor speechBudgetGb). A card keeps max(minGb, share x its video memory) for the desktop and the speech models. Every term only grows with the model and only shrinks with the PC's memory, so more RAM or video memory never yields a worse pick."
+      "note": "What a model needs in memory is derived, not a flat margin: the weights x weightsOverhead (loader and dequantisation slack), the key-value cache of the fit window (`kvKbPerToken` x fitCtx, plus the row's fixed `kvFixedGb`), a compute buffer per device and, when the model sees images, the vision projector (on the card when it fits there, else in RAM: llama.cpp --no-mmproj-offload). RAM keeps what Windows and Electron take (osBaseGb, linear between the points by the PC's total RAM) plus the speech budget the voice plan really reserves (electron/voice-weights.cjs budgetFor speechBudgetGb). A card keeps max(minGb, share x its video memory) for the desktop; when the voice plan puts the speech ear on the card it keeps at least the display reserve (electron/resource-governor.cjs displayReserveMb) plus that ear (`gpuHeadroom.speechVramGb` by size class, the int8 figures of kernel/stt.py EAR_VRAM_GB), as the run-time margin (Core's --fit-target, Ollama's OLLAMA_GPU_OVERHEAD), so chat and speech fit on the card together; the pick itself is made with the first margin, so the ear never makes the chat model smaller. Every term only grows with the model and only shrinks with the PC's memory, so more RAM or video memory never yields a worse pick."
     },
     "speed": {
       "floorTokPerS": {

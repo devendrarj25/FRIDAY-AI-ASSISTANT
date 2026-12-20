@@ -6,11 +6,12 @@ import { isUiVisible, onUiVisibility, visibleInterval } from "./visibility-store
  *
  * In the desktop app every number here is measured by the main process
  * (`electron/system-monitor.cjs`): CPU from tick deltas, RAM from the OS, GPU
- * and VRAM from nvidia-smi. There is one shared sampler for the whole app, so
+ * and VRAM from nvidia-smi (NVIDIA) or the Windows GPU counters (AMD, Intel and
+ * the integrated chip). There is one shared sampler for the whole app, so
  * opening ten screens costs exactly one interval and zero extra process spawns.
  *
- * A reading this machine cannot take (no NVIDIA GPU, for example) reports 0
- * with a "not available" detail — never an invented value. Outside Electron
+ * A reading this machine cannot take (no graphics counters, for example) reports
+ * 0 with a "not available" detail — never an invented value. Outside Electron
  * the hook keeps a clearly-marked simulated signal (`live: false`) so the
  * browser preview still renders.
  */
@@ -28,6 +29,33 @@ export type LiveMetrics = {
   at: number;
 };
 
+/** One graphics adapter as the shared GPU reader sees it (electron/system-monitor.cjs mergeAdapters). */
+export type GpuAdapterSample = {
+  name: string;
+  vendor: string;
+  luid: string;
+  percent: number | null;
+  /** Busiest engine of each type, in percent: 3D, Compute, Cuda, VideoDecode… */
+  engines: Record<string, number>;
+  dedicatedUsedMb: number | null;
+  dedicatedTotalMb: number | null;
+  sharedUsedMb: number | null;
+  temperatureC: number | null;
+  temperatureReason?: string | null;
+  powerW: number | null;
+  integrated?: boolean | null;
+  source: string;
+};
+
+/** A FRIDAY process on the card: main, renderer, gpu, kernel, stt, core (llama-server), ollama, runner… */
+export type GpuProcessSample = {
+  role: string;
+  pid: number;
+  percent: number;
+  dedicatedMb: number;
+  luid: string;
+};
+
 /** Raw sample pushed by the main process. */
 export type SystemSample = {
   at: number;
@@ -42,6 +70,15 @@ export type SystemSample = {
     vramPercent: number | null;
     temperatureC: number | null;
     reason: string | null;
+    /** Why the temperature is null (AMD and Intel cards through the Windows counters report none). */
+    temperatureReason?: string | null;
+    powerW?: number | null;
+    /** "nvidia-smi", "nvidia-smi+counters", "windows-wmi" or "windows-counters". */
+    source?: string | null;
+    /** Every graphics adapter the readers see, the compute card first when it is NVIDIA. */
+    adapters?: GpuAdapterSample[];
+    /** FRIDAY's own processes that hold the card now (Windows counters), largest video memory first. */
+    processes?: GpuProcessSample[];
   };
   disks: { id: string; totalGb: number; freeGb: number; percent: number }[];
   network?: {
@@ -220,39 +257,112 @@ function publishSample(sample: SystemSample) {
   for (const fn of sampleListeners) fn();
 }
 
+/**
+ * Rides the shared sampler: `bump` runs after every raw sample. Asks once immediately so a panel is filled the moment the
+ * page opens, then rides the shared subscription. Returns the cleanup.
+ */
+function followSamples(bump: () => void): () => void {
+  const api = bridge();
+  let active = true;
+  const listener = () => {
+    if (active) bump();
+  };
+  sampleListeners.add(listener);
+  api
+    ?.systemMetrics?.()
+    .then((value) => {
+      if (value) publishSample(value);
+    })
+    .catch(() => undefined);
+  const off = api?.onSystemMetrics?.((value) => publishSample(value));
+  api
+    ?.subscribeSystemMetrics?.()
+    .then((value) => value && publishSample(value))
+    .catch(() => undefined);
+  return () => {
+    active = false;
+    sampleListeners.delete(listener);
+    off?.();
+    api?.unsubscribeSystemMetrics?.().catch(() => undefined);
+  };
+}
+
 /** Last raw measurement from the main process (null in the browser preview). */
 export function useSystemSample(): SystemSample | null {
   const [sample, setSample] = useState<SystemSample | null>(lastSample);
-
-  useEffect(() => {
-    const api = bridge();
-    let active = true;
-    const bump = () => {
-      if (active) setSample(lastSample);
-    };
-    sampleListeners.add(bump);
-
-    // Ask once immediately so the panel is filled the moment the page opens,
-    // then ride the shared subscription owned by useLiveMetrics.
-    api
-      ?.systemMetrics?.()
-      .then((value) => {
-        if (value) publishSample(value);
-      })
-      .catch(() => undefined);
-    const off = api?.onSystemMetrics?.((value) => publishSample(value));
-    api
-      ?.subscribeSystemMetrics?.()
-      .then((value) => value && publishSample(value))
-      .catch(() => undefined);
-
-    return () => {
-      active = false;
-      sampleListeners.delete(bump);
-      off?.();
-      api?.unsubscribeSystemMetrics?.().catch(() => undefined);
-    };
-  }, []);
-
+  useEffect(() => followSamples(() => setSample(lastSample)), []);
   return sample;
+}
+
+/* --------------------------------------------------------------- GPU live --
+ * The small, stable GPU shape for a chip or a row: from the same shared sampler (useSystemSample), so it costs no new
+ * interval and no new process. Every field is null when this PC gives no reading; `active` is true only while FRIDAY's
+ * own compute work (the kernel, the speech worker, FRIDAY Core, Ollama or another runner) holds video memory or load on
+ * the card, as the Windows GPU counters measure it.
+ */
+export type GpuLive = {
+  name: string | null;
+  /** Load of the compute card, percent. */
+  util: number | null;
+  /** Video memory in use on the compute card, MB. */
+  vramUsed: number | null;
+  /** Video memory of the compute card, MB. */
+  vramTotal: number | null;
+  /** Celsius; null where the card reports none. */
+  temp: number | null;
+  active: boolean;
+};
+
+/** Roles whose video memory means FRIDAY computes on the card (the window's own drawing does not count). */
+export const GPU_COMPUTE_ROLES: ReadonlySet<string> = new Set([
+  "kernel",
+  "stt",
+  "core",
+  "ollama",
+  "runner",
+  "engine",
+]);
+
+/** The GpuLive view of one raw sample. Pure. */
+export function gpuLiveOf(sample: SystemSample | null): GpuLive {
+  const gpu = sample?.gpu;
+  if (!gpu || !gpu.available) {
+    return { name: null, util: null, vramUsed: null, vramTotal: null, temp: null, active: false };
+  }
+  const active = (gpu.processes ?? []).some(
+    (p) => GPU_COMPUTE_ROLES.has(p.role) && (p.dedicatedMb > 0 || p.percent > 0),
+  );
+  return {
+    name: gpu.name,
+    util: gpu.percent,
+    vramUsed: gpu.vramUsedMb,
+    vramTotal: gpu.vramTotalMb,
+    temp: gpu.temperatureC,
+    active,
+  };
+}
+
+const sameGpuLive = (a: GpuLive, b: GpuLive) =>
+  a.name === b.name &&
+  a.util === b.util &&
+  a.vramUsed === b.vramUsed &&
+  a.vramTotal === b.vramTotal &&
+  a.temp === b.temp &&
+  a.active === b.active;
+
+/**
+ * Live GPU status for a chip: { name, util, vramUsed, vramTotal, temp, active }, from the one shared sampler. The same
+ * object comes back while nothing changed, so the chip does not re-render on every sample.
+ */
+export function useGpuLive(): GpuLive {
+  const [live, setLive] = useState<GpuLive>(() => gpuLiveOf(lastSample));
+  useEffect(
+    () =>
+      followSamples(() => {
+        const next = gpuLiveOf(lastSample);
+        setLive((prev) => (sameGpuLive(prev, next) ? prev : next));
+      }),
+    [],
+  );
+  return live;
 }

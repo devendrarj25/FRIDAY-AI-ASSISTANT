@@ -31,12 +31,12 @@ const ENGINE_WORDS: Record<EnginePrefer, string> = {
 };
 
 /**
- * The two chat engines on this PC: FRIDAY Runtime LLM (her own llama.cpp build) and the official llama.cpp.
- * `controls` adds the choice (stored as `brain.engine.prefer`) and the benchmark, which only the owner starts and
- * never runs during a voice turn; without it the panel only reads (the Install Manager). The state is read on the
- * shared poller while the panel is open, and again after every change.
+ * The two chat engines on this PC: FRIDAY Runtime LLM (her own llama.cpp build) and the official llama.cpp, with the
+ * choice (stored as `brain.engine.prefer`) and the benchmark, which only the owner starts and never runs during a
+ * voice turn. It lives in Brain settings only. The state is read on the shared poller while the panel is open, and
+ * again after every change.
  */
-export function LlmEnginePanel({ controls = true }: { controls?: boolean }) {
+export function LlmEnginePanel() {
   const prefs = usePreferences();
   const prefer = enginePreferOf(prefs.fields["brainEnginePrefer"]);
   const desktop = desktopApi() !== null && llmEngineAvailable();
@@ -110,51 +110,44 @@ export function LlmEnginePanel({ controls = true }: { controls?: boolean }) {
               </li>
             ))}
           </ul>
-          {controls ? (
-            <>
-              <PickRow
-                label="Chat engine"
-                hint="Automatic uses the engine the benchmark found faster on this PC, and the official one until it has run."
-                value={prefer}
-                picks={ENGINE_PREFER_CHOICES}
-                words={ENGINE_WORDS}
-                onPick={pick}
-              />
-              <div className="flex flex-wrap items-center gap-2">
-                <Button size="sm" variant="outline" disabled={running} onClick={() => bench()}>
-                  <Gauge className="size-4" /> {running ? "Benchmarking…" : "Benchmark engines"}
-                </Button>
-                {running ? (
-                  <Button size="sm" variant="ghost" onClick={() => stopBench()}>
-                    <Square className="size-4" /> Stop benchmark
-                  </Button>
-                ) : null}
-                {!running && result && !result.ok ? (
-                  <Button size="sm" variant="outline" onClick={() => bench()}>
-                    Retry
-                  </Button>
-                ) : null}
-              </div>
-              {running ? (
-                <p role="status" className="text-meta-sm text-muted-foreground">
-                  Measuring the own engine, then the official one, one after the other. This can
-                  take a few minutes and stops at once if you press Stop.
-                </p>
-              ) : result ? (
-                <p
-                  role={result.ok ? "status" : "alert"}
-                  className="text-meta-sm text-muted-foreground"
-                >
-                  {benchMessage(result)}
-                </p>
-              ) : null}
-              {state.thresholdsUnverified ? (
-                <p className="text-meta-sm text-muted-foreground">
-                  The own build must match the official output for 16 tokens and be 5 percent faster
-                  to win. Those limits are a first estimate and have not been measured on a PC yet.
-                </p>
-              ) : null}
-            </>
+          <PickRow
+            label="Chat engine"
+            hint="Automatic uses the engine the benchmark found faster on this PC, and the official one until it has run."
+            value={prefer}
+            picks={ENGINE_PREFER_CHOICES}
+            words={ENGINE_WORDS}
+            onPick={pick}
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" variant="outline" disabled={running} onClick={() => bench()}>
+              <Gauge className="size-4" /> {running ? "Benchmarking…" : "Benchmark engines"}
+            </Button>
+            {running ? (
+              <Button size="sm" variant="ghost" onClick={() => stopBench()}>
+                <Square className="size-4" /> Stop benchmark
+              </Button>
+            ) : null}
+            {!running && result && !result.ok ? (
+              <Button size="sm" variant="outline" onClick={() => bench()}>
+                Retry
+              </Button>
+            ) : null}
+          </div>
+          {running ? (
+            <p role="status" className="text-meta-sm text-muted-foreground">
+              Measuring the own engine, then the official one, one after the other. This can take a
+              few minutes and stops at once if you press Stop.
+            </p>
+          ) : result ? (
+            <p role={result.ok ? "status" : "alert"} className="text-meta-sm text-muted-foreground">
+              {benchMessage(result)}
+            </p>
+          ) : null}
+          {state.thresholdsUnverified ? (
+            <p className="text-meta-sm text-muted-foreground">
+              The own build must match the official output for 16 tokens and be 5 percent faster to
+              win. Those limits are a first estimate and have not been measured on a PC yet.
+            </p>
           ) : null}
         </div>
       )}

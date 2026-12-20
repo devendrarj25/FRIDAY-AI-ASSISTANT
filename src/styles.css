@@ -506,10 +506,21 @@
   }
 }
 
-/* Live circuit: electricity travelling along the neon traces */
-@keyframes friday-dash {
+/* Live circuit: a current running along the neon traces toward the core (NeuralCircuit.tsx, CircuitWires). Each
+   straight piece of a wire is a .wire-seg; its .wire-current slides one dash period (36px, WIRE_PERIOD_PX in
+   chat-level.ts) per loop with a transform only, so it runs on the compositor while the main thread works, and never
+   restarts: the speed of a layer never changes in place. */
+@keyframes friday-current {
+  from {
+    transform: translateX(-36px);
+  }
   to {
-    stroke-dashoffset: -240;
+    transform: translateX(0);
+  }
+}
+@keyframes friday-current-in {
+  from {
+    opacity: 0;
   }
 }
 @keyframes friday-flicker {
@@ -534,17 +545,73 @@
   }
 }
 
+.wire-seg {
+  position: absolute;
+  height: 6px;
+  margin-top: -3px;
+  overflow: hidden;
+  transform-origin: 0 50%;
+  pointer-events: none;
+}
+.wire-current {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: calc(100% + 36px);
+  background-repeat: repeat-x;
+  background-position: 0 50%;
+  background-size: 36px 2px;
+  background-image: repeating-linear-gradient(
+    90deg,
+    transparent 0 26px,
+    color-mix(in oklab, var(--wire-tone) 70%, transparent) 26px 34px,
+    transparent 34px 36px
+  );
+  opacity: 0.6;
+}
+/* The bright current of a component the run is using: a sharp dash on a soft halo (static paint, moved as a layer). */
+.wire-current-live {
+  background-size:
+    36px 2px,
+    36px 6px;
+  background-image:
+    repeating-linear-gradient(
+      90deg,
+      transparent 0 16px,
+      color-mix(in oklab, var(--wire-tone) 85%, white) 16px 30px,
+      transparent 30px 36px
+    ),
+    repeating-linear-gradient(
+      90deg,
+      transparent 0 12px,
+      color-mix(in oklab, var(--wire-tone) 35%, transparent) 12px 34px,
+      transparent 34px 36px
+    );
+  opacity: 1;
+}
+/* Standby current: decoration (keeps running in the balanced tier, stops in lean, hidden on battery). */
 @utility circuit-flow {
-  stroke-dasharray: 10 26;
-  animation: friday-dash 2.4s linear infinite;
-  will-change: stroke-dashoffset;
+  animation: friday-current 1.6s linear infinite;
+}
+/* Live current: status, like the pulse dots, so it keeps running in the balanced and lite tiers. */
+@utility circuit-live {
+  animation:
+    friday-current 0.45s linear infinite,
+    friday-current-in 300ms ease-out;
 }
 @utility circuit-flicker {
   animation: friday-flicker 3.6s ease-in-out infinite;
 }
-@utility node-glow {
+/* An active card's glow breathes on its own layer (opacity only), so the card's text never fades with it. The layer
+   inherits the card's play state, so every pause rule that names .node-glow holds it too. */
+.node-glow::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  box-shadow: 0 0 20px -4px var(--node-tone);
+  pointer-events: none;
   animation: friday-node-glow 2.8s ease-in-out infinite;
-  will-change: opacity;
+  animation-play-state: inherit;
 }
 @utility gpu-layer {
   transform: translateZ(0);
@@ -647,8 +714,10 @@ a,
 
 @media (prefers-reduced-motion: reduce) {
   .circuit-flow,
+  .circuit-live,
   .circuit-flicker,
-  .node-glow {
+  .node-glow,
+  .node-glow::after {
     animation: none;
   }
 }
@@ -700,6 +769,7 @@ html[data-density="Normal"] { --friday-density-scale: 1; }
 html[data-density="Comfortable"] { --friday-density-scale: 1.12; }
 html.no-blur [class*="backdrop-blur"] { backdrop-filter: none !important; }
 html.friday-hidden .circuit-flow,
+html.friday-hidden .circuit-live,
 html.friday-hidden .circuit-flicker,
 html.friday-hidden .node-glow,
 html.friday-hidden .pulse-dot,
@@ -729,6 +799,7 @@ html.friday-lite body::before {
   contain: layout paint;
 }
 html.no-circuit .circuit-flow { display: none !important; }
+html.no-circuit .neural-circuit .circuit-current { display: none; }
 html.no-circuit .neural-circuit svg { visibility: hidden; }
 html.no-circuit .neural-circuit .panel-grid { display: none; }
 html.no-gpu * {
@@ -1039,6 +1110,11 @@ html.no-motion .flow-stage .react-flow__edge.animated .react-flow__edge-path {
 /* Cursor: a pointer on every control and the size switch, not-allowed on a
    disabled control, a text cursor over selectable captions, and never a
    caret or move cursor over the graphic. */
+/* The height the Auto stage keeps when captions or a side pane open (AutoMode.tsx, CaptionBox): the captions give
+   way to it and scroll, so the graph never shrinks to an unreadable size. */
+.friday-voice {
+  --friday-voice-stage-min: clamp(17rem, 55vh, 30rem);
+}
 .friday-voice button:disabled {
   pointer-events: auto;
   cursor: not-allowed;
@@ -1665,6 +1741,38 @@ html[data-ui-style="glass"][data-ambient-motion="On"]:not(.no-motion):not(.no-gp
   will-change: transform;
   animation: friday-ambient-drift 48s ease-in-out infinite alternate;
 }
+/* High-refresh panels (frame-budget.ts sets data-friday-frame-cap while the hardware profile caps the decoration): the
+   same drift, the same path, amplitude, 48 s and ease-in-out (sampled every 5% of the curve), but stepped about 30
+   times a second (72 steps per 2.4 s segment) instead of moving every vsync, so the glass panels above it re-blur 30
+   times a second instead of 144 or 240. Each step is a small fraction of a pixel. A PC with no cap keeps the rule above. */
+@keyframes friday-ambient-drift-stepped {
+  0% { transform: translate3d(-1.500%, -1.000%, 0) scale(1.0000); }
+  5% { transform: translate3d(-1.486%, -0.990%, 0) scale(1.0002); }
+  10% { transform: translate3d(-1.441%, -0.961%, 0) scale(1.0008); }
+  15% { transform: translate3d(-1.364%, -0.910%, 0) scale(1.0018); }
+  20% { transform: translate3d(-1.255%, -0.837%, 0) scale(1.0033); }
+  25% { transform: translate3d(-1.113%, -0.742%, 0) scale(1.0052); }
+  30% { transform: translate3d(-0.938%, -0.625%, 0) scale(1.0075); }
+  35% { transform: translate3d(-0.734%, -0.489%, 0) scale(1.0102); }
+  40% { transform: translate3d(-0.504%, -0.336%, 0) scale(1.0133); }
+  45% { transform: translate3d(-0.257%, -0.171%, 0) scale(1.0166); }
+  50% { transform: translate3d(0.000%, 0.000%, 0) scale(1.0200); }
+  55% { transform: translate3d(0.257%, 0.171%, 0) scale(1.0234); }
+  60% { transform: translate3d(0.504%, 0.336%, 0) scale(1.0267); }
+  65% { transform: translate3d(0.734%, 0.489%, 0) scale(1.0298); }
+  70% { transform: translate3d(0.938%, 0.625%, 0) scale(1.0325); }
+  75% { transform: translate3d(1.113%, 0.742%, 0) scale(1.0348); }
+  80% { transform: translate3d(1.255%, 0.837%, 0) scale(1.0367); }
+  85% { transform: translate3d(1.364%, 0.910%, 0) scale(1.0382); }
+  90% { transform: translate3d(1.441%, 0.961%, 0) scale(1.0392); }
+  95% { transform: translate3d(1.486%, 0.990%, 0) scale(1.0398); }
+  100% { transform: translate3d(1.500%, 1.000%, 0) scale(1.0400); }
+}
+html[data-ui-style="glass"][data-ambient-motion="On"][data-friday-frame-cap]:not(.no-motion):not(.no-gpu)
+  body::before {
+  animation-name: friday-ambient-drift-stepped;
+  animation-timing-function: steps(72);
+}
 html.friday-hidden body::before {
   animation-play-state: paused;
 }
@@ -1682,6 +1790,7 @@ html.friday-busy .orb-sweep,
 html.friday-busy .pulse-dot,
 html.friday-busy .friday-boot-indeterminate,
 html.friday-busy .circuit-flow,
+html.friday-busy .circuit-live,
 html.friday-busy .circuit-flicker,
 html.friday-busy .node-glow,
 html.friday-busy .typing-dot,
@@ -1703,6 +1812,7 @@ html.friday-unfocused .orb-sweep,
 html.friday-unfocused .pulse-dot,
 html.friday-unfocused .friday-boot-indeterminate,
 html.friday-unfocused .circuit-flow,
+html.friday-unfocused .circuit-live,
 html.friday-unfocused .circuit-flicker,
 html.friday-unfocused .node-glow,
 html.friday-unfocused .typing-dot,
@@ -1725,6 +1835,7 @@ html.friday-booting :is(
     .orb-sweep,
     .pulse-dot,
     .circuit-flow,
+    .circuit-live,
     .circuit-flicker,
     .node-glow,
     .typing-dot
@@ -1732,17 +1843,18 @@ html.friday-booting :is(
   animation-play-state: paused;
 }
 /* Adaptive quality (perf-governor.ts): only after the page measured itself missing frames, and only until it has been
-   smooth for a while. The owner's settings are not changed; the decoration is held back for the moment. */
+   smooth for a while. The owner's settings are not changed; the costly decoration (the blurred halo, the sweep, the
+   ambient light, the card glow) is held where it is, never removed, so it resumes from the same frame instead of
+   jumping. The breathing mark, the turning rings and both currents (standby and live) are transform-only layers and
+   keep moving: the HUD current runs continuously here. It still stops for reduced motion, on battery (friday-lite),
+   while hidden, busy or unfocused, and in the lean tier. */
 html.friday-perf-balanced body::before,
 html.friday-perf-balanced .orb-halo,
 html.friday-perf-balanced .orb-sweep,
-html.friday-perf-balanced .orb-spin-slow,
-html.friday-perf-balanced .orb-spin-rev,
-html.friday-perf-balanced .circuit-flow,
 html.friday-perf-balanced .circuit-flicker,
 html.friday-perf-balanced .node-glow,
 html.friday-perf-balanced .flow-stage .react-flow__edge.animated .react-flow__edge-path {
-  animation: none !important;
+  animation-play-state: paused !important;
   will-change: auto !important;
 }
 html.friday-perf-lean *:not(.animate-spin),

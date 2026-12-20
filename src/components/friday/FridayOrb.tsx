@@ -6,10 +6,23 @@ import { cn } from "@/lib/utils";
  * The FRIDAY brand mark, rendered "alive": a breathing logo, a slow orbital
  * ring and a radar sweep that only animate while the kernel is connected.
  */
+/**
+ * The logo's main ring is not centred in its image: it sits at 49.3% / 45.9% and spans about 56% of it. A fitted mark
+ * moves the ring to the centre of the orb and scales it about its own centre. The wrapper carries this static
+ * transform because the breathing loop animates the image's own transform.
+ */
+const LOGO_RING_ORIGIN = "49.3% 45.9%";
+const LOGO_RING_SHIFT = "translate(0.7%, 4.1%)";
+
+function logoFitStyle(logoScale: number): { transformOrigin: string; transform: string } {
+  return { transformOrigin: LOGO_RING_ORIGIN, transform: `${LOGO_RING_SHIFT} scale(${logoScale})` };
+}
+
 export function FridayOrb({
   size = 64,
   live = true,
   still = false,
+  logoScale,
   className,
 }: {
   /** Pixels, or any CSS length (the boot screen sizes the mark from the window height). */
@@ -18,6 +31,8 @@ export function FridayOrb({
   /** Full colour but no looping animation. For a small mark that sits under a blurred panel, where a
    *  looping animation repaints the blur behind it every frame. */
   still?: boolean;
+  /** Centre the logo's ring in the orb and scale it about its centre (the HUD mark). Unset: the image as drawn. */
+  logoScale?: number;
   className?: string;
 }) {
   const moving = live && !still;
@@ -56,15 +71,21 @@ export function FridayOrb({
           }}
         />
       ) : null}
-      <img
-        src={logoUrl}
-        alt=""
-        className={cn(
-          "relative size-full object-contain",
-          moving ? "orb-breathe" : live ? "" : "opacity-50 grayscale",
-        )}
-        draggable={false}
-      />
+      <span
+        className="relative block size-full"
+        style={logoScale === undefined ? undefined : logoFitStyle(logoScale)}
+      >
+        <img
+          src={logoUrl}
+          alt=""
+          decoding="async"
+          className={cn(
+            "block size-full object-contain",
+            moving ? "orb-breathe" : live ? "" : "opacity-50 grayscale",
+          )}
+          draggable={false}
+        />
+      </span>
     </span>
   );
 }

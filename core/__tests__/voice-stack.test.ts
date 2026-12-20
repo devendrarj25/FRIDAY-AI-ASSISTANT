@@ -754,9 +754,18 @@ describe("one row per language and role, by this PC's plan", () => {
     expect(stack.VOICE_MODULES).toContain("numpy");
   });
 
-  it("Moonshine is planned on every PC: missing is a MISSING WARN, switched off or no Python is skipped on this PC", () => {
-    expect(get(rowsOf({}), "english ears (STT)")?.state).toBe("WARN");
-    expect(get(rowsOf({}), "english ears (STT)")?.detail).toContain("moonshine-en MISSING");
+  it("Moonshine is planned on a lite or low-end PC only: missing there is a MISSING WARN, elsewhere INFO; switched off or no Python is skipped on this PC", () => {
+    const lite = { view: stack.planView(plan(["moonshine-en"]), null) };
+    expect(get(rowsOf(lite), "english ears (STT)")?.state).toBe("WARN");
+    expect(get(rowsOf(lite), "english ears (STT)")?.detail).toContain("moonshine-en MISSING");
+    expect(get(rowsOf(lite), "english ears (STT)")?.detail).toContain("lite or low-end");
+    const strong = get(rowsOf({}), "english ears (STT)");
+    expect(strong?.state).toBe("INFO");
+    expect(strong?.detail).toContain("setup fetches it on lite or low-end PCs only");
+    expect(strong?.detail).not.toContain("every PC");
+    const noPlan = get(rowsOf({ view: stack.planView(null, null) }), "english ears (STT)");
+    expect(noPlan?.state).toBe("INFO");
+    expect(noPlan?.detail).toContain("plan could not be read");
     const off = get(rowsOf({ env: { FRIDAY_PREFETCH_MOONSHINE: "0" } }), "english ears (STT)");
     expect(off?.state).toBe("INFO");
     expect(off?.detail).toContain("moonshine-en: its prefetch is switched off");

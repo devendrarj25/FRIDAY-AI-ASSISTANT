@@ -210,12 +210,6 @@ const ALLOW: Record<string, number> = {
   // one animated layer per loop, dropped to auto by the balanced and lean tiers
   "src/styles.css|will-change in @utility orb-sweep": 1,
   // SVG dash travel has no compositor form; the loop pauses when unfocused and in balanced/lean
-  "src/styles.css|keyframe friday-dash animates stroke-dashoffset": 1,
-  // one animated layer per loop, dropped to auto by the balanced and lean tiers
-  "src/styles.css|will-change in @utility circuit-flow": 1,
-  // one animated layer per loop, dropped to auto by the balanced and lean tiers
-  "src/styles.css|will-change in @utility node-glow": 1,
-  // SVG dash travel has no compositor form; the loop pauses when unfocused and in balanced/lean
   "src/styles.css|keyframe flow-particle animates stroke-dashoffset": 1,
   // one-shot hover label reveal on one small control
   "src/styles.css|transition of max-width in .chat-hover-label": 1,
@@ -280,10 +274,6 @@ const ALLOW_TSX: Record<string, number> = {
   "src/components/friday/FlowStudioLazy.tsx|class backdrop-blur-sm": 1,
   // static halo blur, removed by the lean tier
   "src/components/friday/FridayOrb.tsx|class blur-xl": 1,
-  // one-shot layout transition on one panel (user action), never a loop
-  "src/components/friday/NeuralCircuit.tsx|class transition-[box-shadow,border-color]": 1,
-  // static drop-shadow on one small graphic
-  "src/components/friday/NeuralCircuit.tsx|style filter": 1,
   // Glass overlay surface; removed by the lean tier
   "src/components/friday/TurnTrace.tsx|class backdrop-blur-sm": 1,
   // Glass overlay surface; removed by the lean tier
@@ -373,6 +363,39 @@ describe("animation guardrails", () => {
       .filter(([k]) => k.includes("|will-change in "))
       .reduce((sum, [, n]) => sum + n, 0);
     expect(total).toBeLessThanOrEqual(MAX_WILL_CHANGE_RULES);
+  });
+});
+
+describe("the HUD circuit moves on the compositor", () => {
+  const css = fs.readFileSync(path.join(src, "styles.css"), "utf8");
+  const circuit = fs.readFileSync(path.join(src, "components/friday/NeuralCircuit.tsx"), "utf8");
+  const blocks = readCss(css);
+
+  it("draws the wire current with transforms, never with a dash offset or a per-path filter", () => {
+    const current = blocks.filter((b) => b.stack.some((s) => s === "@keyframes friday-current"));
+    expect(current.length).toBeGreaterThan(0);
+    for (const b of current) for (const [prop] of b.decls) expect(prop).toBe("transform");
+    expect(css).not.toContain("@keyframes friday-dash");
+    expect(css).not.toMatch(/will-change:\s*stroke-dashoffset/);
+    expect(circuit).not.toContain("stroke-dashoffset");
+    expect(circuit).not.toMatch(/filter\s*:/);
+    for (const util of ["circuit-flow", "circuit-live"]) {
+      const rule = blocks.find((b) => b.selector === `@utility ${util}`);
+      expect(rule?.decls.find(([p]) => p === "animation")?.[1]).toContain("friday-current");
+    }
+  });
+
+  it("breathes an active card's glow on its own layer, so the card text never fades", () => {
+    const glow = blocks.find((b) => b.selector === ".node-glow::after");
+    const decls = Object.fromEntries(glow?.decls ?? []);
+    expect(decls["animation"]).toContain("friday-node-glow");
+    // The layer follows every pause rule that names the card.
+    expect(decls["animation-play-state"]).toBe("inherit");
+    expect(blocks.some((b) => b.selector === "@utility node-glow")).toBe(false);
+    for (const b of blocks.filter((x) => x.stack.some((s) => s === "@keyframes friday-node-glow")))
+      for (const [prop] of b.decls) expect(prop).toBe("opacity");
+    expect(circuit).not.toContain("boxShadow");
+    expect(circuit).toContain("transition-[border-color]");
   });
 });
 

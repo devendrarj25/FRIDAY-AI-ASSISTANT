@@ -116,7 +116,25 @@ describe("update-root pending refresh", () => {
     expect(source).toMatch(
       /const LOCK_POLICY_LATEST =\s+"lockfile brought to newest stable inside the ranges \(scripts\/npm-newest\.cjs\), then installed with npm ci"/,
     );
-    expect(source).toContain("then run the update again. Nothing was stopped.");
+    // A running FRIDAY gets one consistent answer: never "run again" or "nothing was stopped" while the run goes on.
+    expect(source).not.toContain("Nothing was stopped");
+    expect(source).not.toContain(
+      "before the build so no file is held open, then run the update again",
+    );
+    expect(source).toContain("Close FRIDAY now? [Y/n]");
+    expect(source).toContain("start it again after the build.");
+    expect(source).toContain(
+      "The update and the build go on; files it holds (the kernel's Python packages, the llama.cpp engine) may stay at their current version until the next setup or build; installing the new EXE needs FRIDAY closed.",
+    );
+    expect(source).toContain(
+      'detail: "running (installed copy), kept open; close it before installing"',
+    );
+    const archive = readFileSync(
+      path.resolve(__dirname, "..", "..", "scripts", "update-root-archive.cjs"),
+      "utf8",
+    );
+    expect(archive).not.toContain("Nothing was stopped");
+    expect(archive).toContain("E.runningFridayGate(");
   });
 
   it("says the inputs differ from this PC's last verdict, not that the update changed the binary", () => {

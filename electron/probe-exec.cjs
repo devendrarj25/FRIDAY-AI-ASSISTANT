@@ -11,7 +11,7 @@
  *     (or a machine-policy PATH that never got refreshed), and the spawn dies
  *     with ENOENT. We now resolve the interpreter by absolute path first.
  *  2. `nvidia-smi` / `nvcc` are frequently NOT on PATH. Older NVIDIA drivers
- *     install nvidia-smi into `C:\Program Files\NVIDIA Corporation\NVSMI`, and
+ *     install nvidia-smi into `%ProgramFiles%\NVIDIA Corporation\NVSMI`, and
  *     the CUDA toolkit adds `nvcc` to the *user* PATH, which an already-running
  *     elevated process never sees. We search the real install locations.
  *  3. PowerShell scripts were blocked by execution policy on locked-down
@@ -132,53 +132,77 @@ function powershellPath() {
     path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
     path.join(systemRoot, "Sysnative", "WindowsPowerShell", "v1.0", "powershell.exe"),
     path.join(systemRoot, "SysWOW64", "WindowsPowerShell", "v1.0", "powershell.exe"),
-    "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+    ...programFilesDirs().map((dir) => path.join(dir, "PowerShell", "7", "pwsh.exe")),
   ];
   cachedShell = candidates.find(exists) || "powershell.exe";
   return cachedShell;
 }
 
-/** Search PATH plus explicit install directories for a Windows executable. */
-function resolveBinary(name, extraDirs = []) {
-  if (!isWindows) return name;
+/**
+ * Search explicit install directories, then PATH, for a Windows executable. `opts` (env, platform, exists) is for the
+ * tests; the app passes nothing and reads this process.
+ */
+function resolveBinary(name, extraDirs = [], opts = {}) {
+  const env = opts.env || process.env;
+  const has = opts.exists || exists;
+  if ((opts.platform || process.platform) !== "win32") return name;
   const exe = name.toLowerCase().endsWith(".exe") ? name : `${name}.exe`;
   for (const dir of extraDirs) {
     if (!dir) continue;
-    const direct = path.join(dir, exe);
-    if (exists(direct)) return direct;
+    const direct = path.win32.join(dir, exe);
+    if (has(direct)) return direct;
   }
-  const pathDirs = String(process.env["PATH"] || process.env["Path"] || "").split(path.delimiter);
+  const pathDirs = String(env["PATH"] || env["Path"] || "").split(";");
   for (const dir of pathDirs) {
     if (!dir) continue;
-    const candidate = path.join(dir.replace(/^"|"$/g, ""), exe);
-    if (exists(candidate)) return candidate;
+    const candidate = path.win32.join(dir.replace(/^"|"$/g, ""), exe);
+    if (has(candidate)) return candidate;
   }
   return null;
 }
 
-/** Every place a working `nvidia-smi` realistically lives on Windows. */
-function nvidiaSmiPath() {
-  if (!isWindows) return "nvidia-smi";
-  return resolveBinary("nvidia-smi", [
-    path.join(systemRoot, "System32"),
-    "C:\\Program Files\\NVIDIA Corporation\\NVSMI",
-    "C:\\Program Files (x86)\\NVIDIA Corporation\\NVSMI",
-  ]);
+/** The Program Files folders of this PC, from its variables (never an assumed drive letter). */
+function programFilesDirs(env = process.env) {
+  const out = [];
+  for (const dir of [env["ProgramFiles"], env["ProgramW6432"], env["ProgramFiles(x86)"]])
+    if (dir && !out.some((d) => d.toLowerCase() === dir.toLowerCase())) out.push(dir);
+  return out;
 }
 
-/** CUDA toolkit `nvcc`, including versioned toolkit roots the PATH may miss. */
-function nvccPath() {
-  if (!isWindows) return "nvcc";
+/** Every place a working `nvidia-smi` realistically lives on Windows. */
+function nvidiaSmiPath(opts = {}) {
+  if ((opts.platform || process.platform) !== "win32") return "nvidia-smi";
+  const env = opts.env || process.env;
+  const root = env["SystemRoot"] || env["windir"] || systemRoot;
+  return resolveBinary(
+    "nvidia-smi",
+    [
+      path.win32.join(root, "System32"),
+      ...programFilesDirs(env).map((dir) => path.win32.join(dir, "NVIDIA Corporation", "NVSMI")),
+    ],
+    opts,
+  );
+}
+
+/** CUDA toolkit `nvcc`, including versioned toolkit roots the PATH may miss (newest version folder first). */
+function nvccPath(opts = {}) {
+  if ((opts.platform || process.platform) !== "win32") return "nvcc";
+  const env = opts.env || process.env;
+  const readdir = opts.readdir || ((dir) => fs.readdirSync(dir));
   const dirs = [];
-  if (process.env["CUDA_PATH"]) dirs.push(path.join(process.env["CUDA_PATH"], "bin"));
-  const toolkitRoot = "C:\\Program Files\\NVIDIA GPU Computing Toolkit\\CUDA";
-  try {
-    for (const entry of fs.readdirSync(toolkitRoot))
-      dirs.push(path.join(toolkitRoot, entry, "bin"));
-  } catch {
-    /* toolkit not installed */
+  if (env["CUDA_PATH"]) dirs.push(path.win32.join(env["CUDA_PATH"], "bin"));
+  for (const base of programFilesDirs(env)) {
+    const toolkitRoot = path.win32.join(base, "NVIDIA GPU Computing Toolkit", "CUDA");
+    try {
+      const versions = [...readdir(toolkitRoot)].sort((a, b) =>
+        String(b).localeCompare(String(a), "en", { numeric: true }),
+      );
+      for (const entry of versions) dirs.push(path.win32.join(toolkitRoot, entry, "bin"));
+    } catch {
+      /* toolkit not installed under this Program Files */
+    }
   }
-  return resolveBinary("nvcc", dirs);
+  return resolveBinary("nvcc", dirs, opts);
 }
 
 /**
@@ -207,6 +231,7 @@ module.exports = {
   powershellPath,
   nvidiaSmiPath,
   nvccPath,
+  programFilesDirs,
   resolveBinary,
   probeCwd,
   describeFailure,

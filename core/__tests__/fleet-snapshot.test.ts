@@ -2,7 +2,7 @@
  * The model fleet view the brain reads: states, fit, class, runners, the last route, and what never appears in it.
  * Pure data in, pure data out: no engine, no network, no clock of the day.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   FLEET_FACTS_HEADER,
   answerFleetQuestion,
@@ -215,6 +215,59 @@ describe("the fleet snapshot", () => {
     expect(describeWhyChosen(empty)).toMatch(/not routed a request yet/);
   });
 
+  it("says where each loaded model sits (GPU, CPU or split) and why compute is not on the GPU", () => {
+    const withPlacement = (resident: Record<string, unknown>) => {
+      const copy = JSON.parse(JSON.stringify(runners));
+      copy.runners.runners[0].resident = [
+        { id: "qwen-7b", state: "ready", sizeMb: 4700, lastUsedAt: null, ...resident },
+      ];
+      return copy;
+    };
+    const full = buildFleetSnapshot(input({ runners: withPlacement({ gpuMb: 4700 }) }));
+    expect(describeLoaded(full)).toMatch(/qwen-7b on the GPU/);
+    const split = buildFleetSnapshot(input({ runners: withPlacement({ gpuMb: 3174 }) }));
+    expect(describeLoaded(split)).toMatch(/3\.1 of 4\.6 GB on the GPU, the rest on the CPU/);
+    const layers = buildFleetSnapshot(
+      input({ runners: withPlacement({ placement: "hybrid", gpuLayers: 28, totalLayers: 33 }) }),
+    );
+    expect(describeLoaded(layers)).toMatch(/28 of 33 layers on the GPU/);
+    const cpu = buildFleetSnapshot(input({ runners: withPlacement({ gpuMb: 0 }) }));
+    expect(describeLoaded(cpu)).toMatch(/on the CPU \(nothing on the GPU\)/);
+    // No placement reported: nothing is guessed.
+    expect(describeLoaded(snap)).not.toMatch(/on the GPU|on the CPU/);
+
+    const fallback = buildFleetSnapshot(
+      input({
+        gpu: {
+          headline: "Computing on the CPU",
+          compute: {
+            adapter: "NVIDIA GeForce RTX 2060",
+            vendor: "nvidia",
+            discrete: true,
+            onGpu: false,
+            mode: "auto",
+          },
+          fallback: { active: true, code: "vram-unread", text: "video memory could not be read" },
+        },
+      }),
+    );
+    expect(describeLoaded(fallback)).toMatch(/Computing on the CPU\./);
+    expect(describeLoaded(fallback)).toMatch(
+      /Why not on the GPU: video memory could not be read\./,
+    );
+    const onGpu = buildFleetSnapshot(
+      input({
+        gpu: {
+          headline: "Computing on NVIDIA GeForce RTX 2060",
+          compute: { adapter: "RTX", vendor: "nvidia", discrete: true, onGpu: true, mode: "auto" },
+          fallback: { active: false, code: "", text: "" },
+        },
+      }),
+    );
+    expect(describeLoaded(onGpu)).toMatch(/Computing on NVIDIA GeForce RTX 2060\.$/);
+    expect(describeLoaded(onGpu)).not.toMatch(/Why not/);
+  });
+
   it("carries no key, token, endpoint or home folder", () => {
     const dirty = buildFleetSnapshot(
       input({
@@ -292,5 +345,37 @@ describe("the digest for a model", () => {
     const local = fleetFactsBlock(snap, { cloudBound: false });
     expect(local.startsWith(FLEET_FACTS_HEADER)).toBe(true);
     expect(local).toMatch(/Loaded: Qwen 7B/);
+  });
+});
+
+describe("the self-status answer reads the same GPU state", () => {
+  it("app-guide hands the last gpu:state read to its fleet snapshot", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const src = fs.readFileSync(
+      path.resolve(__dirname, "../../src/lib/friday/brain/app-guide.ts"),
+      "utf8",
+    );
+    const call = src.slice(src.indexOf("function describeFleetLoaded"));
+    const body = call.slice(0, call.indexOf("\n}\n"));
+    expect(body).toMatch(/buildFleetSnapshot\(\{[\s\S]*gpu: cachedGpuState\(\)/);
+    expect(src).toMatch(/import \{ cachedGpuState \} from "\.\/pc-awareness";/);
+  });
+
+  it("keeps the last gpu:state the bridge returned, and the test reset clears it", async () => {
+    const { cachedGpuState, readGpuState, resetGpuStateForTests } =
+      await import("../../src/lib/friday/brain/pc-awareness");
+    resetGpuStateForTests();
+    expect(cachedGpuState()).toBeNull();
+    const state = { compute: { adapter: "RTX", onGpu: true, mode: "auto" } };
+    vi.stubGlobal("window", { friday: { gpuState: async () => ({ state }) } });
+    try {
+      expect(await readGpuState(true)).toBe(state);
+      expect(cachedGpuState()).toBe(state);
+      resetGpuStateForTests();
+      expect(cachedGpuState()).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

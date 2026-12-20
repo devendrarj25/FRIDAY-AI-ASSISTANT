@@ -528,10 +528,15 @@ def free_vram_gb(nvml: Any = None) -> float | None:
         return None
 
 
-def cuda_load_plan(model_name: str, compute_type: str, free_gb: float | None) -> dict:
+def cuda_load_plan(
+    model_name: str, compute_type: str, free_gb: float | None, small_on_disk: bool | None = None
+) -> dict:
     """Before a CUDA ear load: it needs free video memory >= the ear's size + 0.5 GB, else step down, in this order:
     the same ear at int8_float16, the smaller ear on the card, the CPU at int8. `action` is keep, compute, small or
-    cpu. An unknown free reading keeps the plan (no guess)."""
+    cpu. An unknown free reading keeps the plan (no guess).
+
+    `small` is only planned when the small ear is on this PC (`small_on_disk`; None reads the disk through
+    `small_ear_target`): the plan never names a size that is not installed, so with no small ear it goes to the CPU."""
     if free_gb is None:
         return {"action": "keep", "compute_type": compute_type, "free_gb": None, "need_gb": None}
 
@@ -545,8 +550,36 @@ def cuda_load_plan(model_name: str, compute_type: str, free_gb: float | None) ->
     if compute_type == "float16" and fits(model_name, "int8_float16"):
         return {"action": "compute", "compute_type": "int8_float16", **base}
     if ear_size_class(model_name) == "large" and fits("small", "int8_float16"):
-        return {"action": "small", "compute_type": "int8_float16", **base}
+        have_small = bool(small_ear_target(model_name)) if small_on_disk is None else bool(small_on_disk)
+        if have_small:
+            return {"action": "small", "compute_type": "int8_float16", **base}
     return {"action": "cpu", "compute_type": "int8", **base}
+
+
+def _stt_base() -> Path:
+    """The speech weights folder (cache_dir without creating it)."""
+    root = os.environ.get("FRIDAY_ROOT")
+    return Path(root) / "cache" / "stt" if root else Path.home() / ".friday" / "cache" / "stt"
+
+
+def small_ear_target(wanted: str) -> str:
+    """What to open in place of a big ear when only the small one fits, or "" when no small ear is on this PC.
+
+    A folder: the `small` folder beside it (`step_down_target`). A bare size: FRIDAY's own `cache/stt/small` folder,
+    else the name `small` when faster-whisper's own cache under the speech folder holds it (the worker opens with
+    local_files_only, so a name with no files would fail)."""
+    if re.search(r"[\\/]", wanted or ""):
+        return step_down_target(wanted)
+    own = fast_size_dir("small")
+    if own is not None:
+        return str(own)
+    try:
+        snapshots = _stt_base() / "models--Systran--faster-whisper-small" / "snapshots"
+        if any((snap / "model.bin").is_file() for snap in snapshots.iterdir()):
+            return "small"
+    except OSError:
+        return ""
+    return ""
 
 
 def select_model(
@@ -651,6 +684,24 @@ def expose_cuda_dirs(folders: list[Path]) -> None:
             os.environ["PATH"] = text + os.pathsep + os.environ.get("PATH", "")
 
 
+# The cuDNN 9 sub-libraries CTranslate2 loads on Windows beside cudnn64_9.dll (the NVIDIA cuDNN 9 split layout).
+CUDNN9_WINDOWS_PARTS = ("cudnn_ops64_9.dll", "cudnn_cnn64_9.dll", "cudnn_graph64_9.dll")
+
+
+def cudnn_parts_missing(folder: Path, windows: bool) -> list[str]:
+    """The cuDNN 9 sub-libraries missing from ``folder`` (Windows only; the Linux wheels ship them together)."""
+    if not windows:
+        return []
+    missing = []
+    for name in CUDNN9_WINDOWS_PARTS:
+        try:
+            if not (folder / name).is_file():
+                missing.append(name)
+        except OSError:
+            missing.append(name)
+    return missing
+
+
 def cuda_runtime_ready() -> bool:
     """CUDA only when the GPU flag is set (the app sets it on a usable NVIDIA card) and both CUDA 12
     libraries are visible.
@@ -666,29 +717,94 @@ def cuda_runtime_ready() -> bool:
     if not gpu_budget.gpu_allowed():
         return False
     names = ("cublas64_12.dll", "cudnn64_9.dll") if os.name == "nt" else ("libcublas.so.12", "libcudnn.so.9")
+    # The environment as Windows holds it now (env_guard.child_env: the registry PATH folders and CUDA_PATH /
+    # CUDA_PATH_V* the desktop re-read), so a CUDA install made after the kernel started is seen without a restart.
+    env = _cuda_env()
     roots: list[Path] = []
     for key in ("PATH", "LD_LIBRARY_PATH"):
-        for part in os.environ.get(key, "").split(os.pathsep):
+        for part in _env_get(env, key).split(os.pathsep):
             if part:
                 roots.append(Path(part))
-    cuda = os.environ.get("CUDA_PATH", "").strip()
-    if cuda:
+    for cuda in cuda_toolkit_dirs(env):
         roots.append(Path(cuda) / "bin")
         roots.append(Path(cuda) / "lib64")
     pip_dirs = nvidia_pip_dirs()
     roots.extend(pip_dirs)
     found: set[str] = set()
+    cudnn_dirs: list[Path] = []
     for root in roots:
         for name in names:
             try:
                 if (root / name).is_file():
                     found.add(name)
+                    if name.startswith("cudnn") or name.startswith("libcudnn"):
+                        cudnn_dirs.append(root)
             except OSError:
                 continue
+    # cuDNN 9 is split into sub-libraries that CTranslate2 opens from native code: a folder with cudnn64_9.dll but
+    # without them ends the worker (no Python error to catch), so a partial install is "not ready", never a crash.
+    if found and cudnn_dirs and not any(not cudnn_parts_missing(folder, os.name == "nt") for folder in cudnn_dirs):
+        found.discard(names[1])
     ready = len(found) == len(names)
-    if ready and pip_dirs:
-        expose_cuda_dirs(pip_dirs)
+    if ready:
+        # Folders the loader of this process cannot see yet (pip's wheels, a toolkit installed after start).
+        own = {p.lower() for p in os.environ.get("PATH", "").split(os.pathsep) if p}
+        unseen = [d for d in _found_dirs(roots, names) if str(d).lower() not in own and d not in pip_dirs]
+        if pip_dirs or unseen:
+            expose_cuda_dirs(pip_dirs + unseen if pip_dirs else unseen)
     return ready
+
+
+def _env_get(env: dict, key: str) -> str:
+    """A variable of ``env`` by name, any letter case (Windows spells PATH as Path)."""
+    if key in env:
+        return str(env[key] or "")
+    lower = key.lower()
+    return next((str(v or "") for k, v in env.items() if k.lower() == lower), "")
+
+
+def _cuda_env() -> dict:
+    """The refreshed environment (env_guard.child_env), or this process's own when it cannot be read."""
+    try:
+        import env_guard
+
+        return env_guard.child_env()
+    except Exception:  # noqa: BLE001 - the process environment is the old, safe answer
+        return dict(os.environ)
+
+
+def cuda_toolkit_dirs(env: dict | None = None) -> list[str]:
+    """CUDA_PATH and each versioned CUDA_PATH_V<major>_<minor> (newest first), as the refreshed environment holds them.
+
+    A CUDA 12 toolkit installed beside a CUDA 13 one sets only CUDA_PATH_V12_x, while CUDA_PATH names the newest.
+    """
+    env = _cuda_env() if env is None else env
+    out: list[str] = []
+    main = _env_get(env, "CUDA_PATH").strip()
+    if main:
+        out.append(main)
+    versioned = []
+    for key, value in env.items():
+        match = re.fullmatch(r"CUDA_PATH_V(\d+)_(\d+)", str(key), re.IGNORECASE)
+        text = str(value or "").strip()
+        if match and text:
+            versioned.append(((int(match.group(1)), int(match.group(2))), text))
+    for _, text in sorted(versioned, reverse=True):
+        if text.lower() not in {o.lower() for o in out}:
+            out.append(text)
+    return out
+
+
+def _found_dirs(roots: list[Path], names: Sequence[str]) -> list[Path]:
+    """The folders among ``roots`` that hold one of the CUDA libraries ``names``, once each, in order."""
+    out: list[Path] = []
+    for root in roots:
+        try:
+            if any((root / name).is_file() for name in names) and root not in out:
+                out.append(root)
+        except OSError:
+            continue
+    return out
 
 
 def choose_stt_device(cuda_ready: bool, compute_type: str = "float16") -> dict:
@@ -749,11 +865,14 @@ def needs_step_down(wanted: str) -> bool:
 
 
 def step_down_target(wanted: str) -> str:
-    """The small ear to open in place of a big one: the `small` folder beside it when that is on disk, else the name."""
+    """The small ear to open in place of a big one: the `small` folder beside it when that is on disk, the name for a
+    bare size, and "" for a folder with no small beside it (nothing to step down to offline: the big size opens and no
+    step-down is recorded, so the worker never tries a size that is not on this PC)."""
     if re.search(r"[\\/]", wanted or ""):
         sibling = Path(wanted).parent / "small"
         if (sibling / "model.bin").is_file():
             return str(sibling)
+        return ""
     return "small"
 
 
@@ -769,10 +888,11 @@ def _open_cpu_int8(cls, wanted: str, spec: dict, step_down: bool, reason: str):
         "local_files_only": spec["local_files_only"],
         "cpu_threads": spec.get("cpu_threads", 0),
     }
-    if step_down and needs_step_down(wanted):
+    target = step_down_target(wanted) if step_down and needs_step_down(wanted) else ""
+    if target:
         model = None
         try:
-            model = cls(step_down_target(wanted), **common)
+            model = cls(target, **common)
         except Exception:  # noqa: BLE001,S110 — the big size opens below, as before
             model = None
         if model is not None:
@@ -804,16 +924,19 @@ def open_whisper(cls, wanted: str, spec: dict):
         if plan["action"] == "compute":
             spec["compute_type"] = plan["compute_type"]
         elif plan["action"] == "small":
-            leaf = re.split(r"[\\/]", wanted.strip())[-1]
-            _step_down = {
-                "from": leaf,
-                "to": "small",
-                "device": "cuda",
-                "compute": plan["compute_type"],
-                "reason": "vram-low",
-            }
-            note_fallback("large-to-small-vram")
-            wanted = step_down_target(wanted)
+            target = small_ear_target(wanted)
+            if target:
+                leaf = re.split(r"[\\/]", wanted.strip())[-1]
+                _step_down = {
+                    "from": leaf,
+                    "to": "small",
+                    "device": "cuda",
+                    "compute": plan["compute_type"],
+                    "reason": "vram-low",
+                }
+                note_fallback("large-to-small-vram")
+                wanted = target
+            # No small on disk: the planned size tries the card at the lighter compute (a failed load retries on CPU).
             spec["compute_type"] = plan["compute_type"]
         elif plan["action"] == "cpu":
             spec["device"], spec["compute_type"], cpu_reason = "cpu", "int8", "vram-low"
@@ -844,6 +967,10 @@ def open_whisper(cls, wanted: str, spec: dict):
 
 
 def resolve_model_name(requested: str) -> str:
+    """The size an automatic pick opens. The app's plan of this PC (``FRIDAY_STT_PLAN_SIZE``, electron/stt.cjs
+    speechGpuEnv, from electron/voice-weights.cjs budgetFor) is the one answer when it is set: the kernel never
+    derives a second size of its own. On battery a big planned size still steps down to small. Without a plan the
+    tier table below stands (a worker started by an older app, a one-shot probe)."""
     auto = os.environ.get("FRIDAY_STT_TIER", "").strip().lower() == "auto"
     try:
         ram = float(os.environ.get("FRIDAY_RAM_GB", "") or 0)
@@ -851,6 +978,9 @@ def resolve_model_name(requested: str) -> str:
         ram = 0.0
     gpu = os.environ.get("FRIDAY_GPU", "").strip().lower() in {"1", "true", "yes", "on"}
     battery = os.environ.get("FRIDAY_ON_BATTERY", "").strip().lower() in {"1", "true", "yes", "on"}
+    planned = os.environ.get("FRIDAY_STT_PLAN_SIZE", "").strip().lower()
+    if auto and planned in OWNER_SIZES:
+        return "small" if battery and planned in {"medium", "large-v3-turbo", "large-v3"} else planned
     bench = cpu_bench_record(ram) if auto and not gpu and ram >= CPU_PROMOTION_MIN_RAM_GB else None
     return select_model(
         ram,
@@ -2353,6 +2483,15 @@ def _read_own(ear, samples, language: str | None = None) -> str | None:
     return text
 
 
+def live_ear_outranks_english_ears() -> bool:
+    """True when the open Whisper ear is a large size running on the card (the G6 tier: large-v3-turbo on CUDA). The
+    English-only own ears (Parakeet, Moonshine tiny) are the CPU tiers' English final; on this tier the live ear is both
+    faster and more accurate, so an Auto turn goes straight to it. The owner's manual English pick still reads first."""
+    rank = model_rank(re.split(r"[\\/]", (opened_model_name() or "").strip())[-1])
+    big = model_rank("large-v3-turbo")
+    return _model is not None and _device_name == "cuda" and rank is not None and big is not None and rank >= big
+
+
 def english_final(samples, on_partial, first: str = "") -> tuple[str | None, str, str]:
     """``(text, engine, model)`` of an English final read: Ear English, then Ear Quick, then the moonshine package.
     ``first`` is the owner's manual pick (a registry id of those three): that ear reads first, the others keep their
@@ -3315,6 +3454,7 @@ def _transcribe_prepared(
         trelis is None
         and pick.action != ear_pick.GENERIC
         and english_final_allowed(language, speech_pref, route)
+        and (pick.action == ear_pick.ENGLISH_FIRST or not live_ear_outranks_english_ears())
         and samples is not None
     ):
         moon_text, engine, own_model = english_final(
@@ -4112,13 +4252,14 @@ def synth_speech_clip(phrase: str = HEARING_PHRASE):
 
     Order: espeak-ng, espeak, Windows SAPI, edge-tts. Nothing is downloaded here.
     """
-    import shutil
     import subprocess
+
+    from env_guard import which as env_which
 
     folder = tempfile.mkdtemp(prefix="friday-hear-")
     raw = str(Path(folder) / "synth.wav")
     for exe in ("espeak-ng", "espeak"):
-        found = shutil.which(exe)
+        found = env_which(exe)
         if not found:
             continue
         try:
@@ -4605,6 +4746,30 @@ def serve() -> int:
             return 0
 
 
+def serve_guarded() -> int:
+    """``serve`` with its cause on stderr when it fails: a native fault prints its stack (faulthandler), and a Python
+    error that escapes the loop prints one line ``FRIDAY stt worker failed: <Type>: <message>`` (paths scrubbed), which
+    electron/voice-worker.cjs exitCause reads as the reason the worker ended. The exit code stays 1."""
+    try:
+        import faulthandler
+
+        faulthandler.enable(all_threads=False)
+    except Exception:  # noqa: BLE001,S110 — a stderr that cannot take it still runs the worker
+        pass
+    try:
+        return serve()
+    except BaseException as exc:  # noqa: BLE001 — the one place the worker says why it ends
+        if isinstance(exc, (SystemExit, KeyboardInterrupt)):
+            raise
+        try:
+            text = voice_runtime.scrub_text(f"{type(exc).__name__}: {exc}", 300)
+            sys.stderr.write(f"FRIDAY stt worker failed: {text}\n")
+            sys.stderr.flush()
+        except Exception:  # noqa: BLE001,S110
+            pass
+        return 1
+
+
 def _read_requests(inbox: queue.Queue) -> None:
     try:
         for raw in sys.stdin:
@@ -4636,6 +4801,7 @@ def main() -> int:
     ap.add_argument("--model", default=DEFAULT_MODEL)
     ap.add_argument("--initial-prompt", default="", dest="initial_prompt")
     ap.add_argument("--probe", action="store_true")
+    ap.add_argument("--cuda-probe", dest="cuda_probe", action="store_true")
     ap.add_argument("--load-probe", dest="load_probe", action="store_true")
     ap.add_argument("--serve", action="store_true")
     ap.add_argument("--self-test", dest="self_test", action="store_true")
@@ -4643,8 +4809,13 @@ def main() -> int:
     ap.add_argument("--ears-self-test", dest="ears_self_test", action="store_true")
     args = ap.parse_args()
 
+    if args.cuda_probe:
+        # The CUDA question alone (electron/stt.cjs cudaStatus): no faster-whisper import, so it answers in a moment.
+        emit({"ok": True, "cudaRuntimeReady": cuda_runtime_ready()})
+        return 0
+
     if args.serve:
-        code = serve()
+        code = serve_guarded()
         # The reader thread may still be blocked on stdin. Leaving through interpreter shutdown with it there can end
         # in "could not acquire lock for <stdin> at interpreter shutdown", so the worker leaves at once, flushed.
         try:

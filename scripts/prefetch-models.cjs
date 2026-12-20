@@ -4316,6 +4316,8 @@ async function prefetch(
   } = {},
 ) {
   const rows = [];
+  // A new call (not a retry round of the same call) starts without the plan of an earlier call in this process.
+  if (!onlyIds) thisCall.plan = null;
   // The phases of this run, in the owner's order (PHASES); a caller names some of them (`--phase`), none means the default set (every phase).
   const wanted =
     phases instanceof Set ? phases : new Set(Array.isArray(phases) ? phases : DEFAULT_PHASES);
@@ -4405,12 +4407,20 @@ async function prefetch(
   // digest, through the resolver (`resolveRunner`). A caller that injects its own downloader (the tests) stays offline
   // unless it hands over `resolveRunner` itself. A release that cannot be read keeps the copy on this PC and is a notice.
   const pins = {};
+  // The day stamps of scripts/update-policy.cjs: one llama.cpp cadence (topic "llamacpp") for setup, Doctor and the build.
+  const policy = { env, ...(policyRoot ? { root: policyRoot } : {}) };
+  // A llama.cpp build that is here and starts is compared with the newest release once a day, not on every run (upstream
+  // publishes about ten builds a day, so a later run almost always finds a newer one); Doctor's models step leaves it to
+  // Doctor's runner step. A missing build and a broken one are repairs and always read the release.
+  let llamaUpdate = null;
   if (root && wanted.has("engines") && !onlyIds && (resolveRunner || !download)) {
     const ask = resolveRunner || engineInstall.resolveRunner;
+    const llamaHere = llamaCppPresentChecked(env, platform, plan?.llama, null);
+    const llamaWait = llamaHere ? llamaCheckWaits(root, env, policy) : "";
+    if (llamaWait) log(`[FRIDAY] INFO     ${llamaWait}`);
     const ids = [
       // A present build is compared with the newest release too, so an older one is updated (never left behind silently).
-      ...(llamaCppWanted(env, platform, plan?.llama) ||
-      llamaCppPresentChecked(env, platform, plan?.llama, null)
+      ...(llamaCppWanted(env, platform, plan?.llama) || (llamaHere && !llamaWait)
         ? ["llamacpp"]
         : []),
       ...(wantOllama && !existing.installed ? ["ollama"] : []),
@@ -4427,7 +4437,41 @@ async function prefetch(
         );
       }
     }
+    // Decided here, before the plan prints: a pending update is a row of the plan with its bytes, never a surprise later.
+    // A release read only for a planned install (a backend upgrade) while the check waits decides no version update.
+    if (llamaHere && !llamaWait && pins.llamacpp) {
+      llamaUpdate = await decideLlamaUpdate(root, {
+        pins,
+        env,
+        facts: made?.facts,
+        llama,
+      });
+      if (llamaUpdate && llamaUpdate.state !== "update")
+        log(`[FRIDAY] INFO     ${llamaUpdate.line}`);
+      if (llamaUpdate?.state === "update" && plan) {
+        plan = setupPlan.withLlamaUpdate(plan, llamaUpdate);
+        env.FRIDAY_PLAN_BYTES = String(planTotalBytes(plan));
+      }
+    }
+    // A real answer is the day's check, whatever it decided (current, update, a release rolled back here); an update that
+    // waits for mains power or an unmetered line is asked again next run.
+    if (
+      llamaHere &&
+      !llamaWait &&
+      pins.llamacpp &&
+      !pins.llamacpp.offline &&
+      llamaUpdate?.state !== "waits" &&
+      updatePolicy.mode(env) !== "off"
+    ) {
+      updatePolicy.markChecked("llamacpp", policy);
+      updatePolicy.recordNewest(
+        "llamacpp",
+        llamaUpdate?.to ? { "llama.cpp": llamaUpdate.to } : {},
+        policy,
+      );
+    }
   }
+  if (plan && !onlyIds) thisCall.plan = plan;
   // ONE resolution of the Ollama release per run: the answer the pins read above (when Ollama is not installed) or the
   // first `latest` call, whichever comes first, is what the installer job and the update decision both use.
   const newestMemo = new Map();
@@ -5143,18 +5187,9 @@ async function prefetch(
           Boolean(have.backend) &&
           llamaRuntime.backendRank(planned) > llamaRuntime.backendRank(have.backend);
         const broken = Boolean(have) && have.marked && !have.trusted;
-        // The installed build is older than the newest release the resolver read: it is replaced (the build number is
-        // compared as a number; a build with no readable number, or no answer from the resolver, is kept as before).
-        const installedBuildNumber = Number(
-          String(llamaRuntime.readBackend(root)?.version || "").split(".")[0],
-        );
-        const newestBuildNumber = Number(String(pins.llamacpp?.version || "").split(".")[0]);
-        const behind =
-          Boolean(have?.trusted) &&
-          installedBuildNumber > 0 &&
-          newestBuildNumber > installedBuildNumber &&
-          pins.llamacpp?.ok === true &&
-          updatePolicy.mode(env) !== "off";
+        // The installed build is older than the newest release the resolver read, and the decision made before the plan
+        // printed (`decideLlamaUpdate`: the day's check, a release rolled back here, mains power) says to update it.
+        const behind = Boolean(have?.trusted) && llamaUpdate?.state === "update";
         if (have && !upgrade && !broken && !behind) {
           const haveVersion = String(llamaRuntime.readBackend(root)?.version || "");
           const about = [haveVersion && `b${haveVersion.replace(/^b/i, "")}`, have.backend]
@@ -5178,11 +5213,17 @@ async function prefetch(
         } else if (fetched && !fetched.ok && !upgrade && (!planned || planned === "cpu")) {
           /* the CPU zip failed and nothing better was planned: the download failure is already in the rows */
         } else {
+          if (behind && !upgrade)
+            log(
+              `[FRIDAY] INFO     llama.cpp ${setupPlan.llamaUpdateWords(llamaUpdate)}; updating the ${llamaUpdate.backend} build`,
+            );
           const put = await installLlamaEngine(root, {
             facts: made?.facts,
             backend: planned,
             fetchModel,
-            llama,
+            // The release the decision read is the one installed: no second read of the list, exactly the tag it named.
+            llama: behind && llamaUpdate.pin ? { ...llama, pin: llamaUpdate.pin } : llama,
+            ...(behind && !upgrade ? { tag: llamaUpdate.to } : {}),
             log,
             env,
             board: board === undefined && !download,
@@ -5194,12 +5235,17 @@ async function prefetch(
           const at = llamaJob ? rows.findIndex((row) => row.id === llamaJob.id) : -1;
           if (put.ok && at >= 0 && !rows[at].ok) rows[at] = { id: llamaJob.id, ok: true };
           // The GPU zips (and a CPU zip the pool did not bring) are fetched by the installer itself: they count too.
+          // A fresh install and a decided update are in this call's plan; a backend upgrade or the repair of a broken build
+          // is not, and the closing line names it.
           if (put.ok && put.bytes > 0)
             rows.push({
               id: `${llamaId}-engine`,
               ok: true,
               downloaded: true,
               bytes: put.bytes,
+              ...(llamaJob || (behind && !upgrade)
+                ? {}
+                : { unplanned: broken ? "llama.cpp repair" : "llama.cpp update" }),
             });
           // A GPU build that did not start leaves the working CPU build in use: that is a notice, not a failure.
           if (put.ok) {
@@ -5534,12 +5580,13 @@ async function prefetch(
       const hit = await stampers.fresh(name);
       // The stamp says this PC was verified minutes ago, not that the release feed has stood still: a newer official
       // llama.cpp build than the one here runs the phase (its own update path keeps the old build until the new one starts).
-      const behind = hit && name === "engines" ? llamaCppBehind(root, pins, env) : "";
+      // The engines phase then names the update itself (an INFO line with the size), once.
+      const behind =
+        hit && name === "engines" && llamaUpdate?.state === "update" ? llamaUpdate.words : "";
       if (hit && !behind) {
         log(hit);
         continue;
       }
-      if (behind) log(`[FRIDAY] ok       engines  ${behind}, updating`);
     }
     const before = rows.length;
     await runPhase[name]();
@@ -5616,22 +5663,146 @@ async function prefetch(
   return rows;
 }
 
+/** "b13524" for a llama.cpp build number or tag written either way ("13524", "b13524", "13524.0"). */
+const llamaTag = (value) => {
+  const plain = String(value ?? "")
+    .trim()
+    .replace(/^b(?=\d)/i, "")
+    .split(".")[0];
+  return /^\d+$/.test(plain) ? `b${plain}` : String(value ?? "").trim();
+};
+
 /**
  * The words naming a newer official llama.cpp build than the one installed, or "" when it is current, the release was not
- * read (offline, resolver down) or updates are switched off. The build number is compared as a number.
+ * read (offline, resolver down, or no check was due today) or updates are switched off. The build number is compared as a
+ * number; both builds are named as b-tags.
  */
 function llamaCppBehind(root, pins, env = process.env) {
   try {
     if (updatePolicy.mode(env) === "off" || pins?.llamacpp?.ok !== true) return "";
     const installed = llamaRuntime.readBackend(root)?.version;
-    const have = Number(String(installed || "").split(".")[0]);
-    const newest = Number(String(pins.llamacpp.version || "").split(".")[0]);
+    const have = Number(
+      String(installed || "")
+        .replace(/^b/i, "")
+        .split(".")[0],
+    );
+    const newest = Number(
+      String(pins.llamacpp.version || "")
+        .replace(/^b/i, "")
+        .split(".")[0],
+    );
     if (!(have > 0) || !(newest > have)) return "";
-    return `llama.cpp ${String(installed)} is older than the newest release ${String(pins.llamacpp.tag || pins.llamacpp.version)}`;
+    return `llama.cpp ${llamaTag(installed)} is older than the newest official release ${llamaTag(pins.llamacpp.tag || pins.llamacpp.version)}`;
   } catch {
     return "";
   }
 }
+
+/** "45 min" / "3 h" for an age in milliseconds. */
+const ageText = (ms) =>
+  ms >= 3_600_000
+    ? `${Math.round(ms / 3_600_000)} h`
+    : `${Math.max(1, Math.round(ms / 60_000))} min`;
+
+/**
+ * Why a llama.cpp build that is here and starts is NOT compared with the newest release in this call, or "" when it is:
+ *   - Doctor's models step (FRIDAY_RUNNER_UPDATE=doctor-step): Doctor's runner step owns the update of a working runner;
+ *   - the day's check already ran (scripts/update-policy.cjs topic "llamacpp", shared by setup, Doctor and the build;
+ *     FRIDAY_SETUP_UPDATE=1 checks now).
+ * A build that does not start (no trusted marker) is always checked: that is a repair. Never throws.
+ */
+function llamaCheckWaits(root, env = process.env, policy = { env }, now = Date.now()) {
+  try {
+    const have = llamaRuntime.installedBuild(root);
+    if (!have?.trusted) return "";
+    const tag = llamaTag(llamaRuntime.readBackend(root)?.version) || "the installed build";
+    if (String(env.FRIDAY_RUNNER_UPDATE ?? "").trim() === "doctor-step")
+      return `llama.cpp ${tag} is here and starts; Doctor's runner step compares it with the newest release`;
+    if (updatePolicy.mode(env) !== "daily" || updatePolicy.due("llamacpp", { ...policy, now }))
+      return "";
+    let at = NaN;
+    try {
+      at = Date.parse(
+        JSON.parse(fs.readFileSync(updatePolicy.stampFile(policy.root), "utf8")).llamacpp,
+      );
+    } catch {
+      /* the age is a courtesy */
+    }
+    const seen = updatePolicy.readNewest("llamacpp", policy)["llama.cpp"];
+    return `llama.cpp ${tag} kept; the newest release was checked ${Number.isFinite(at) ? `${ageText(Math.max(0, now - at))} ago` : "today"}${seen ? ` (it was ${llamaTag(seen)})` : ""}, once a day (FRIDAY_SETUP_UPDATE=1 checks now)`;
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * What to do with a llama.cpp build that is here, starts, and is older than the newest release the resolver read (`pins`):
+ *   null                       current (or nothing comparable)
+ *   { state: "kept", line }    that very release was rolled back on this PC (runtime/runner-update-failed.json, written by
+ *                              Doctor's runner step); it waits for a newer one (FRIDAY_FORCE=1 or FRIDAY_DOCTOR_FULL=1 tries it)
+ *   { state: "waits", line }   on battery or a metered line (the one rule of Doctor's runner step)
+ *   { state: "update", words, from, to, backend, pin, bytes, keptBytes }
+ * For an update the full release (every Windows zip with its digest) is read once, here, and handed to the installer, so
+ * exactly the release named is installed (`pin`, `to`); `bytes` is what the build of the backend in use downloads, a
+ * cudart zip already on this PC counted as 0 (`keptBytes`). `llama.pin` and `llama.resolveLatest` stand in for the read
+ * (tests). Never throws.
+ */
+async function decideLlamaUpdate(root, { pins, env = process.env, facts = null, llama = {} } = {}) {
+  try {
+    const words = llamaCppBehind(root, pins, env);
+    const have = llamaRuntime.installedBuild(root);
+    if (!words || !have?.trusted) return null;
+    const backend = have.backend || "cpu";
+    const from = llamaTag(llamaRuntime.readBackend(root)?.version);
+    const newest = llamaTag(pins.llamacpp.tag || pins.llamacpp.version);
+    const retry =
+      String(env.FRIDAY_FORCE || "").trim() === "1" ||
+      String(env.FRIDAY_DOCTOR_FULL || "").trim() === "1";
+    const tried = require("./runners-status.cjs").readFailed(root).llamacpp;
+    if (
+      !retry &&
+      tried &&
+      llamaTag(tried.tag) === newest &&
+      (!tried.backend || tried.backend === backend)
+    )
+      return {
+        state: "kept",
+        line: `llama.cpp ${from} stays: ${newest} did not update here on ${String(tried.at || "").slice(0, 10) || "an earlier run"} (${tried.reason || "rolled back"}); it waits for a newer release (FRIDAY_FORCE=1 tries it again)`,
+      };
+    const allowed = require("./doctor-probes.cjs").runnerUpdateAllowed(root);
+    if (!allowed.ok)
+      return {
+        state: "waits",
+        line: `llama.cpp ${from} stays: ${newest} is out, the update waits (${allowed.why})`,
+      };
+    const read =
+      llama.pin ||
+      (await engineInstall.resolvedLlamaPin({
+        root,
+        ...(llama.resolveLatest ? { resolveLatest: llama.resolveLatest } : {}),
+      })) ||
+      engineInstall.llamaFullPin();
+    // Exactly the release the resolver named; a list read a minute later that already starts with a newer build is
+    // walked back to it. A list that does not hold it (older than the answer) leaves the installer to say so.
+    const pin = read ? engineInstall.pinForTag(read, newest) : null;
+    const sized = pin ? await engineInstall.llamaDownloadPlan(root, pin, { facts, backend }) : null;
+    return {
+      state: "update",
+      words,
+      from,
+      to: newest,
+      backend,
+      pin,
+      bytes: sized ? sized.bytes : 0,
+      keptBytes: sized ? sized.keptBytes : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** The plan THIS call made (with a pending llama.cpp update counted): the closing line compares against it. */
+const thisCall = { plan: null };
 
 /** Does a model that cannot be fetched fail the step? Off by default: it is a notice (opt in with FRIDAY_SETUP_STRICT=1). */
 function strict(env = process.env) {
@@ -6502,7 +6673,14 @@ function planItems(plan, opts = {}) {
     add("Floor", "stop", floorStopOf(p).text);
     return items;
   }
-  if (p.llama) {
+  if (p.llama?.update) {
+    // A pending update of the build in use: the row says so, with what it downloads (never "present" beside a download).
+    add(
+      "llama.cpp",
+      `update ${p.llama.update.backend || p.llama.install?.backend || "cpu"}`,
+      setupPlan.llamaUpdateWords(p.llama.update),
+    );
+  } else if (p.llama) {
     add(
       "llama.cpp",
       `${p.llama.action} ${p.llama.install?.backend || "cpu"}`,
@@ -7079,15 +7257,22 @@ function runFetchedBytes(root, env = process.env) {
 async function finishRun(
   root,
   rows,
-  { env = process.env, log = console.log, fetchedAtStart = 0, phases } = {},
+  { env = process.env, log = console.log, fetchedAtStart = 0, phases, plan: ownPlan = null } = {},
 ) {
   try {
-    const plan = recordedPlanState(root, env, {})?.record;
+    // The plan THIS call made and printed (a pending llama.cpp update counted in it), else the record of the run.
+    const plan = ownPlan || thisCall.plan || recordedPlanState(root, env, {})?.record;
     const update = (rows || []).find((row) => row?.id === "ollama-update" && row.downloaded);
+    const extras = [
+      ...(update ? [{ label: "Ollama update", bytes: update.bytes }] : []),
+      ...(rows || [])
+        .filter((row) => row?.unplanned && row.downloaded)
+        .map((row) => ({ label: String(row.unplanned), bytes: row.bytes })),
+    ];
     const said = downloadedLine({
       fetched: Math.max(0, runFetchedBytes(root, env) - (Number(fetchedAtStart) || 0)),
       plan: planTotalBytes(plan, phases ? { phases } : {}),
-      extras: update ? [{ label: "Ollama update", bytes: update.bytes }] : [],
+      extras,
     });
     if (said) log(said);
   } catch {
@@ -7302,6 +7487,7 @@ async function installLlamaEngine(root, ctx) {
       ...(ctx.keepCurrent && !ctx.only ? { keepCurrent: true } : {}),
       ...(ctx.only ? { only: ctx.only } : {}),
       ...(llama.pin ? { pin: llama.pin } : {}),
+      ...(ctx.tag ? { tag: ctx.tag } : {}),
       // ROCm, SYCL, OpenVINO and the Adreno builds are optional: only FRIDAY_SETUP_OPTIONAL_LLAMA=1 tries them.
       optional:
         String(env.FRIDAY_SETUP_OPTIONAL_LLAMA ?? process.env.FRIDAY_SETUP_OPTIONAL_LLAMA ?? "") ===
@@ -8326,6 +8512,8 @@ module.exports = {
   isCheckRow,
   fetchLine,
   llamaCppBehind,
+  llamaCheckWaits,
+  decideLlamaUpdate,
   formatItems,
   thisPcRows,
   runnerRelease,

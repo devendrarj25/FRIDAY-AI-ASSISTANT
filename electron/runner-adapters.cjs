@@ -22,6 +22,65 @@ const OLLAMA_ROLE_OF = {
 const failure = (error) => ({ ok: false, error: String(error?.message || error).slice(0, 300) });
 
 /**
+ * llama-server's own `/props` (the base URL without `/v1`), read with a short timeout. Answers the parsed body or null.
+ * `/props` does not wake a sleeping server (llama.cpp server README, read 2026-12-20).
+ */
+async function fetchProps(baseUrl, apiKey = "") {
+  const root = String(baseUrl || "")
+    .replace(/\/+$/, "")
+    .replace(/\/v1$/i, "");
+  if (!/^https?:\/\//i.test(root) || typeof fetch !== "function") return null;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 2000);
+  timer.unref?.();
+  try {
+    const res = await fetch(`${root}/props`, {
+      signal: ctrl.signal,
+      headers: apiKey ? { authorization: `Bearer ${apiKey}` } : {},
+    });
+    return res.ok ? await res.json() : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Where a resident model sits, from what its runner reported: `{ gpuMb, placement }` from video memory against the
+ * model's size (Ollama `/api/ps` size_vram and size), or `{ gpuLayers, totalLayers, placement }` from llama-server's
+ * "offloaded N/M layers to GPU" line. Fields the runner did not report are left out, so nothing is guessed.
+ */
+function placementOf({ sizeMb = null, gpuMb = null, gpuLayers = null, totalLayers = null } = {}) {
+  const out = {};
+  const layers = Number(gpuLayers);
+  const total = Number(totalLayers);
+  if (gpuLayers !== null && gpuLayers !== undefined && total > 0 && layers >= 0) {
+    out.gpuLayers = layers;
+    out.totalLayers = total;
+    out.placement = layers >= total ? "gpu" : layers <= 0 ? "cpu" : "hybrid";
+  }
+  const vram = Number(gpuMb);
+  if (gpuMb !== null && gpuMb !== undefined && Number.isFinite(vram) && vram >= 0) {
+    out.gpuMb = Math.round(vram);
+    const size = Number(sizeMb);
+    if (!out.placement)
+      out.placement = vram <= 0 ? "cpu" : size > 0 && vram < size * 0.98 ? "hybrid" : "gpu";
+  }
+  return out;
+}
+
+/**
+ * True when a `/props` body says the server sleeps (`--sleep-idle-seconds`: model and cache unloaded). The field name
+ * is read at run time and not pinned: `is_sleeping`, `sleeping` or a `state`/`status` of "sleeping".
+ */
+function propsSleeping(body) {
+  if (!body || typeof body !== "object") return false;
+  if (body.is_sleeping === true || body.sleeping === true) return true;
+  return /^sleep/i.test(String(body.state || body.status || ""));
+}
+
+/**
  * @param {object} deps
  * @param {object} deps.models          electron/models.cjs (ENGINE_CONTROL, engineStatus, ensureEngine, stopEngine, ollamaWarm,
  *                                      ollamaUnload, ollamaRunning, startCore, stopCore, coreEndpoint)
@@ -40,6 +99,7 @@ function createRunnerAdapters({
   whisperCpp = null,
   userData = () => null,
   installed = () => true,
+  readProps = fetchProps,
 } = {}) {
   const control = models?.ENGINE_CONTROL || {};
   const adapters = {};
@@ -90,9 +150,13 @@ function createRunnerAdapters({
             },
             loaded: async () => {
               const r = await models.ollamaRunning?.();
-              return r?.ok
-                ? r.models.map((m) => ({ id: m.id, sizeMb: Math.round((m.sizeGb || 0) * 1024) }))
-                : [];
+              if (!r?.ok) return [];
+              return r.models.map((m) => {
+                const sizeMb = Math.round((m.sizeGb || 0) * 1024);
+                // /api/ps size_vram: how much of the model is in video memory (0 = all on the CPU).
+                const gpuMb = Number.isFinite(m.vramGb) ? m.vramGb * 1024 : null;
+                return { id: m.id, sizeMb, ...placementOf({ sizeMb, gpuMb }) };
+              });
             },
           }
         : {
@@ -101,6 +165,12 @@ function createRunnerAdapters({
             loaded: async () => {
               const row = await models.localEngine?.(id, userData());
               if (!row?.online) return [];
+              // A llama-server that sleeps (idle sleep) holds no model in memory: it is not counted as resident.
+              if (
+                id === "llamacpp" &&
+                propsSleeping(await readProps(row.endpoint).catch(() => null))
+              )
+                return [];
               return (row.models || [])
                 .filter((m) => m && m.loaded !== false && !m.notice)
                 .map((m) => ({
@@ -121,6 +191,15 @@ function createRunnerAdapters({
       return result?.ok ? { ok: true } : failure(result?.error || "FRIDAY Core did not start");
     },
     stop: async () => ({ ok: Boolean(await models.stopCore?.()) }),
+    // Core holds its one model while it runs, unless it sleeps (idle sleep, `--sleep-idle-seconds`).
+    loaded: async () => {
+      const endpoint = models?.coreEndpoint?.();
+      if (!endpoint) return [];
+      const props = await readProps(endpoint.baseUrl, endpoint.apiKey).catch(() => null);
+      if (propsSleeping(props)) return [];
+      // Core's own log line says how many layers went to the graphics card (llama-runtime watchOffload).
+      return [{ id: "friday-core", sizeMb: null, ...placementOf(models?.coreOffload?.() || {}) }];
+    },
   };
 
   // Kernel libraries: no process of their own, so "start" is "the kernel answers" and the kernel's own idle timers unload.
@@ -162,4 +241,4 @@ function createRunnerAdapters({
   return adapters;
 }
 
-module.exports = { createRunnerAdapters, OLLAMA_ROLE_OF };
+module.exports = { createRunnerAdapters, OLLAMA_ROLE_OF, propsSleeping, fetchProps, placementOf };

@@ -21,6 +21,7 @@ import {
   catalogPhase,
   consentWording,
   dialOf,
+  doctorRowsFor,
   doctorView,
   groupRows,
   INSTALLER_SCOPES,
@@ -64,7 +65,14 @@ type Pending = {
   lines: string[];
   confirmLabel: string;
   run: () => void;
+  /** Runs when the owner closes the dialog without saying yes (Cancel, Escape, a click outside). */
+  dismiss?: () => void;
+  /** The no button's word ("Decline" when closing says no to a waiting job). */
+  cancelLabel?: string;
 };
+
+/** A yes given in a row's confirm dialog: the owner's OK for that one job, so the autonomy gate does not ask again. */
+export type InstallConsent = { consent?: boolean };
 
 export type InstallerFitViewProps = {
   scope: InstallerScope;
@@ -79,7 +87,15 @@ export type InstallerFitViewProps = {
   lookups: TargetLookups;
   /** Is a download or an update of this row already running. */
   isBusy: (row: InstallerCatalogRow, target: InstallTarget | null) => boolean;
-  onInstall: (row: InstallerCatalogRow, target: InstallTarget) => void;
+  /**
+   * `consent` only after the owner said yes in this panel's confirm dialog; a plain click carries none. When the job then
+   * waits for the owner's OK anyway, the answer is the dialog to show (its dismissal declines that job).
+   */
+  onInstall: (
+    row: InstallerCatalogRow,
+    target: InstallTarget,
+    opts?: InstallConsent,
+  ) => void | null | Promise<Pending | null>;
   onUpdate: (row: InstallerCatalogRow) => Promise<Pending | null>;
   onRepair: (id: string, action: "install" | "repair") => void;
   onRefresh: () => Promise<void> | void;
@@ -128,6 +144,25 @@ function RefreshListButton({
   );
 }
 
+/** Said in a row's confirm dialog: the yes there is the OK for that one install. */
+const CONFIRM_OK_LINE =
+  "Your yes here is the OK for this install, so the autonomy dial does not ask again.";
+
+/** Start an install; when the job then waits for the owner's OK, show its consent dialog. */
+function installThen(
+  props: InstallerFitViewProps,
+  row: InstallerCatalogRow,
+  target: InstallTarget,
+  askConfirm: (pending: Pending) => void,
+  opts?: InstallConsent,
+) {
+  const answer = opts ? props.onInstall(row, target, opts) : props.onInstall(row, target);
+  if (answer && typeof answer.then === "function")
+    void answer.then((pending) => {
+      if (pending) askConfirm(pending);
+    });
+}
+
 function RowCard({
   view,
   props,
@@ -141,6 +176,9 @@ function RowCard({
   const target = installTargetOf(row, props.lookups);
   const busy = props.isBusy(row, target);
   const actions = rowActions(row, { target, busy });
+  // On the Install Manager every Update button wears the download icon its lists use.
+  const installManager = props.scope === "installManager";
+  const UpdateIcon = installManager ? Download : RefreshCw;
   return (
     <article
       aria-label={view.name}
@@ -167,7 +205,7 @@ function RowCard({
               if (pending) askConfirm(pending);
             }}
           >
-            <RefreshCw className="size-3.5" /> {actions.update.label}
+            <UpdateIcon className="size-3.5" /> {actions.update.label}
           </Button>
         ) : null}
         {actions.install && target ? (
@@ -176,16 +214,15 @@ function RowCard({
             disabled={actions.install.disabled}
             title={actions.install.title}
             onClick={() => {
-              const run = () => props.onInstall(row, target);
               const confirm = actions.install?.confirm;
               if (confirm)
                 askConfirm({
                   title: confirm.title,
-                  lines: confirm.lines,
+                  lines: [...confirm.lines, CONFIRM_OK_LINE],
                   confirmLabel: actions.install?.label ?? "Install",
-                  run,
+                  run: () => installThen(props, row, target, askConfirm, { consent: true }),
                 });
-              else run();
+              else installThen(props, row, target, askConfirm);
             }}
           >
             <Download className="size-3.5" /> {actions.install.label}
@@ -193,14 +230,16 @@ function RowCard({
         ) : null}
       </div>
       <p className="font-mono text-meta text-muted-foreground">
-        {view.installedText} · {view.latestText} · via {view.sourceText} · {view.checkedText}
+        {view.installedText} · {view.latestText} · via {view.sourceText}
+        {installManager && view.viaText ? ` (${view.viaText})` : ""} · {view.checkedText}
         {view.upstreamVersion ? ` · host newest ${view.upstreamVersion}` : ""}
       </p>
       <p className="label-xs text-muted-foreground/80">
         {view.category}
         {view.homeText ? ` · ${view.homeText}` : ""}
       </p>
-      {view.latestFromText ? (
+      {/* The Install Manager names the source once, in the line above; the Models page keeps its own line. */}
+      {!installManager && view.latestFromText ? (
         <p className="text-meta text-muted-foreground">{view.latestFromText}</p>
       ) : null}
       {view.notifyText ? <p className="text-meta text-warning">{view.notifyText}</p> : null}
@@ -269,15 +308,14 @@ function NoticeCard({
             disabled={install.disabled}
             title={install.title}
             onClick={() => {
-              const run = () => props.onInstall(row, target);
               if (install.confirm)
                 askConfirm({
                   title: install.confirm.title,
-                  lines: install.confirm.lines,
+                  lines: [...install.confirm.lines, CONFIRM_OK_LINE],
                   confirmLabel: install.label,
-                  run,
+                  run: () => installThen(props, row, target, askConfirm, { consent: true }),
                 });
-              else run();
+              else installThen(props, row, target, askConfirm);
             }}
           >
             <Download className="size-3.5" /> {install.label}
@@ -369,13 +407,26 @@ export function InstallerFitView(props: InstallerFitViewProps) {
   });
   const groups = catalog ? groupRows(catalog, { kinds, query: props.query ?? "", now }) : [];
   const [open, setOpen] = useState<Record<string, boolean>>({});
-  const [pending, setPending] = useState<Pending | null>(null);
+  const [pending, setPendingState] = useState<Pending | null>(null);
+  // Set when the owner pressed the yes, so the close that follows is not read as a dismissal.
+  const answered = useRef(false);
+  const setPending = (next: Pending | null) => {
+    answered.current = false;
+    setPendingState(next);
+  };
+  const closeDialog = () => {
+    const dismiss = answered.current ? undefined : pending?.dismiss;
+    answered.current = false;
+    setPendingState(null);
+    dismiss?.();
+  };
   const isOpen = (group: FitGroup) =>
     open[group.state] ??
     (!group.collapsedByDefault || Boolean(props.initiallyOpen?.includes(group.state)));
   const notices = catalog ? catalogNotices(catalog) : [];
   const finishing = catalog ? setupNoticeViews(catalog, scope) : [];
-  const doctor = scope === "installManager" && catalog ? catalog.doctor.map(doctorView) : [];
+  // The Install Manager's Doctor rows, without the model runners' (the Models page owns those).
+  const doctor = doctorRowsFor(catalog, scope).map(doctorView);
 
   return (
     <HudPanel
@@ -488,7 +539,7 @@ export function InstallerFitView(props: InstallerFitViewProps) {
           </>
         )}
       </div>
-      <AlertDialog open={pending !== null} onOpenChange={(next) => !next && setPending(null)}>
+      <AlertDialog open={pending !== null} onOpenChange={(next) => !next && closeDialog()}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{pending?.title}</AlertDialogTitle>
@@ -501,11 +552,12 @@ export function InstallerFitView(props: InstallerFitViewProps) {
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel>{pending?.cancelLabel ?? "Cancel"}</AlertDialogCancel>
             <AlertDialogAction
               onClick={() => {
                 const run = pending?.run;
-                setPending(null);
+                answered.current = true;
+                setPendingState(null);
                 run?.();
               }}
             >
@@ -549,6 +601,27 @@ export function InstallerFitPanel({
   const installerState = useInstaller();
   const modelsState = useModels();
 
+  /**
+   * A job that stopped at "Needs OK": the dial's own words. Approve runs it with the OK; closing the dialog any other
+   * way declines it, so nothing waits on a question nobody sees.
+   */
+  const waitingConsent = (id: string, name: string): Pending | null => {
+    const settings = autonomy.getSnapshot();
+    const words = installer.consentRequest(id, dialOf(settings.approvalLevel, settings.halted));
+    if (!words) return null;
+    return {
+      ...words,
+      confirmLabel: "Approve install",
+      cancelLabel: "Decline",
+      run: () => {
+        if (installer.approve(id)) toast(`${name} · install approved`);
+      },
+      dismiss: () => {
+        if (installer.decline(id)) toast(`${name} · install not approved`);
+      },
+    };
+  };
+
   const onUpdate = async (row: InstallerCatalogRow): Promise<Pending | null> => {
     const settings = autonomy.getSnapshot();
     const dial: AutonomyDial = dialOf(settings.approvalLevel, settings.halted);
@@ -588,15 +661,23 @@ export function InstallerFitPanel({
             ? modelsState.jobs.some((j) => j.modelId === target.id && isModelJobActive(j.phase))
             : false
       }
-      onInstall={(row, target) => {
+      onInstall={(row, target, opts) => {
         if (target.via === "installer") {
-          const job = installer.enqueue(target.id, "install");
-          if (job) toast(`${row.name} · install queued`);
-          else toast.error(`${row.name} is not in the installer list yet`);
-        } else {
-          models.install(target.id);
-          toast(`${row.name} · download started`);
+          const job = opts?.consent
+            ? installer.enqueue(target.id, "install", { consent: true })
+            : installer.enqueue(target.id, "install");
+          if (!job) {
+            toast.error(`${row.name} is not in the installer list yet`);
+            return null;
+          }
+          toast(`${row.name} · install queued`);
+          return installer
+            .whenSettled(job.id)
+            .then((settled) => (settled ? waitingConsent(settled.id, row.name) : null));
         }
+        models.install(target.id);
+        toast(`${row.name} · download started`);
+        return null;
       }}
       onUpdate={onUpdate}
       onRepair={(id, action) => {

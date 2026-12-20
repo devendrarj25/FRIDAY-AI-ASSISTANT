@@ -31,10 +31,10 @@
     {
       "name": "friday-train-brain",
       "purpose": "QLoRA fine-tuning of the chat brain (Unsloth, TRL, PEFT, bitsandbytes) on an NVIDIA card",
-      "python": "3.14",
+      "python": "3.13",
       "lock": "config/training-envs/friday-train-brain.lock.txt",
-      "lockSha256": "88891db2b21411169a91a735107718850ac6c692777016db3c85a85fb64dd01a",
-      "lockCompiled": "2026-12-04",
+      "lockSha256": "4362af0861284fcfe554ecb7ea90c1bbcf3a58e434ab9ea7dfdca5d26aa54aea",
+      "lockCompiled": "2026-12-19",
       "torch": "2.14.1+cu126",
       "sizeBytes": 8000000000,
       "sizeEstimated": true,
@@ -104,10 +104,10 @@
         },
         {
           "name": "bitsandbytes",
-          "version": "0.50.2",
+          "version": "0.51.0",
           "licence": "MIT",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-08-27"
+          "uploadedAt": "2026-12-11"
         },
         {
           "name": "certifi",
@@ -181,10 +181,10 @@
         },
         {
           "name": "filelock",
-          "version": "4.3.3",
+          "version": "4.7.0",
           "licence": "MIT",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-12-04"
+          "uploadedAt": "2026-12-18"
         },
         {
           "name": "frozenlist",
@@ -216,10 +216,10 @@
         },
         {
           "name": "hf-xet",
-          "version": "1.8.0",
+          "version": "1.8.2",
           "licence": "Apache-2.0",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-10-30"
+          "uploadedAt": "2026-12-08"
         },
         {
           "name": "httpcore",
@@ -244,10 +244,10 @@
         },
         {
           "name": "idna",
-          "version": "3.21",
+          "version": "3.22",
           "licence": "BSD-3-Clause",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-12-04"
+          "uploadedAt": "2026-12-10"
         },
         {
           "name": "importlib-metadata",
@@ -279,10 +279,10 @@
         },
         {
           "name": "markdown-it-py",
-          "version": "4.3.0",
+          "version": "4.4.0",
           "licence": "MIT License",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-11-10"
+          "uploadedAt": "2026-12-16"
         },
         {
           "name": "markupsafe",
@@ -314,10 +314,10 @@
         },
         {
           "name": "multidict",
-          "version": "7.2.1",
+          "version": "7.3.0",
           "licence": "Apache-2.0",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-10-24"
+          "uploadedAt": "2026-12-15"
         },
         {
           "name": "multiprocess",
@@ -384,10 +384,10 @@
         },
         {
           "name": "protobuf",
-          "version": "7.36.2",
+          "version": "7.37.1",
           "licence": "3-Clause BSD License",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-09-17"
+          "uploadedAt": "2026-12-18"
         },
         {
           "name": "psutil",
@@ -433,17 +433,17 @@
         },
         {
           "name": "pyyaml",
-          "version": "6.0.4",
+          "version": "6.0.5",
           "licence": "MIT License",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-11-20"
+          "uploadedAt": "2026-12-15"
         },
         {
           "name": "regex",
-          "version": "2026.12.2",
+          "version": "2026.12.19",
           "licence": "Apache-2.0 AND CNRI-Python",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-12-02"
+          "uploadedAt": "2026-12-19"
         },
         {
           "name": "requests",
@@ -531,17 +531,17 @@
         },
         {
           "name": "tqdm",
-          "version": "4.70.1",
+          "version": "4.70.2",
           "licence": "MPL-2.0 AND MIT",
           "licenceClass": "weak-copyleft",
-          "uploadedAt": "2026-09-11"
+          "uploadedAt": "2026-12-15"
         },
         {
           "name": "transformers",
-          "version": "5.17.0",
+          "version": "5.18.0",
           "licence": "Apache 2.0 License",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-09-09"
+          "uploadedAt": "2026-09-30"
         },
         {
           "name": "triton-windows",
@@ -552,17 +552,17 @@
         },
         {
           "name": "trl",
-          "version": "1.15.0",
+          "version": "1.20.0",
           "licence": "Apache-2.0",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-10-08"
+          "uploadedAt": "2026-12-09"
         },
         {
           "name": "typeguard",
-          "version": "4.6.1",
+          "version": "4.7.0",
           "licence": "MIT",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-11-20"
+          "uploadedAt": "2026-12-06"
         },
         {
           "name": "typer",
@@ -601,24 +601,24 @@
         },
         {
           "name": "unsloth",
-          "version": "2026.12.3",
+          "version": "2026.12.13",
           "licence": "Apache-2.0",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-12-04"
+          "uploadedAt": "2026-12-19"
         },
         {
           "name": "unsloth-zoo",
-          "version": "2026.12.2",
+          "version": "2026.12.10",
           "licence": "LGPL-3.0-or-later",
           "licenceClass": "lgpl",
-          "uploadedAt": "2026-12-04"
+          "uploadedAt": "2026-12-19"
         },
         {
           "name": "urllib3",
-          "version": "2.8.0",
+          "version": "2.8.1",
           "licence": "MIT",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-09-15"
+          "uploadedAt": "2026-12-15"
         },
         {
           "name": "wheel",
@@ -659,16 +659,17 @@
       "capReasons": {
         "xformers": "<0.0.36: 0.0.36 is a pure-Python wheel without Windows kernels and needs the empty placeholder package mslk; 0.0.35 is the newest with a win_amd64 build",
         "torchvision": "<0.29.2: the CUDA 12.6 index of PyTorch ends at 0.29.1; PyPI's 0.29.2 on Windows is a CPU build that would not match the CUDA torch"
-      }
+      },
+      "pythonReason": "Unsloth lists Python 3.11 to 3.13 for training (docs.unsloth.ai, Unsloth Requirements, checked 2026-12-19), and the memory kit is held on 3.13 (config/version-caps.json): every kit that takes a CUDA torch shares one Python minor, so the one CUDA torch wheel of this PC is downloaded once"
     },
     {
       "name": "friday-train-voice",
-      "purpose": "Speech model evaluation and conversion (jiwer, CTranslate2, sherpa-onnx, onnxruntime) on the CPU",
-      "python": "3.14",
+      "purpose": "Speech evaluation, conversion and the owner-voice Whisper LoRA (jiwer, CTranslate2, sherpa-onnx, onnxruntime, PEFT): the CPU torch of its lock, the PC's one CUDA torch on an NVIDIA card",
+      "python": "3.13",
       "lock": "config/training-envs/friday-train-voice.lock.txt",
-      "lockSha256": "150173d95d3413b40608885ec5311542e582f89aec7ec9e18099a4d9a40bbd93",
-      "lockCompiled": "2026-12-04",
-      "torch": "2.15.0+cpu",
+      "lockSha256": "bf13902e8e884f968453be67a5f1fea002f474ff6fa9d4a97ae90c75c818fd6c",
+      "lockCompiled": "2026-12-19",
+      "torch": "2.16.0+cpu",
       "requires": {
         "minRamGb": 16,
         "minFreeDiskGb": 25
@@ -723,10 +724,10 @@
         },
         {
           "name": "ctranslate2",
-          "version": "4.9.2",
+          "version": "4.9.4",
           "licence": "MIT",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-12-04"
+          "uploadedAt": "2026-12-18"
         },
         {
           "name": "datasets",
@@ -744,17 +745,17 @@
         },
         {
           "name": "filelock",
-          "version": "4.3.3",
+          "version": "4.7.0",
           "licence": "MIT",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-12-04"
+          "uploadedAt": "2026-12-18"
         },
         {
           "name": "flatbuffers",
-          "version": "25.12.19",
+          "version": "26.12.11",
           "licence": "Apache Software License",
           "licenceClass": "permissive",
-          "uploadedAt": "2025-12-19"
+          "uploadedAt": "2026-12-12"
         },
         {
           "name": "fsspec",
@@ -772,38 +773,38 @@
         },
         {
           "name": "hf-xet",
-          "version": "1.8.0",
+          "version": "1.8.2",
           "licence": "Apache-2.0",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-10-30"
+          "uploadedAt": "2026-12-08"
         },
         {
           "name": "httpcore2",
-          "version": "2.18.0",
+          "version": "2.18.1",
           "licence": "BSD-3-Clause",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-12-04"
+          "uploadedAt": "2026-12-07"
         },
         {
           "name": "httpx2",
-          "version": "2.18.0",
+          "version": "2.18.1",
           "licence": "BSD-3-Clause",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-12-04"
+          "uploadedAt": "2026-12-07"
         },
         {
           "name": "huggingface-hub",
-          "version": "2.6.0",
+          "version": "2.8.0",
           "licence": "Apache Software License",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-12-04"
+          "uploadedAt": "2026-12-17"
         },
         {
           "name": "idna",
-          "version": "3.21",
+          "version": "3.22",
           "licence": "BSD-3-Clause",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-12-04"
+          "uploadedAt": "2026-12-10"
         },
         {
           "name": "jinja2",
@@ -821,17 +822,17 @@
         },
         {
           "name": "kernels",
-          "version": "0.19.1",
+          "version": "0.19.3",
           "licence": "Apache-2.0",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-11-27"
+          "uploadedAt": "2026-12-16"
         },
         {
           "name": "markdown-it-py",
-          "version": "4.3.0",
+          "version": "4.4.0",
           "licence": "MIT License",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-11-10"
+          "uploadedAt": "2026-12-16"
         },
         {
           "name": "markupsafe",
@@ -905,10 +906,10 @@
         },
         {
           "name": "protobuf",
-          "version": "7.36.2",
+          "version": "7.37.1",
           "licence": "3-Clause BSD License",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-09-17"
+          "uploadedAt": "2026-12-18"
         },
         {
           "name": "psutil",
@@ -954,24 +955,24 @@
         },
         {
           "name": "pyyaml",
-          "version": "6.0.4",
+          "version": "6.0.5",
           "licence": "MIT License",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-11-20"
+          "uploadedAt": "2026-12-15"
         },
         {
           "name": "rapidfuzz",
-          "version": "3.14.7",
+          "version": "4.0.1",
           "licence": "MIT",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-12-01"
+          "uploadedAt": "2026-12-18"
         },
         {
           "name": "regex",
-          "version": "2026.12.2",
+          "version": "2026.12.19",
           "licence": "Apache-2.0 AND CNRI-Python",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-12-02"
+          "uploadedAt": "2026-12-19"
         },
         {
           "name": "rich",
@@ -1003,17 +1004,17 @@
         },
         {
           "name": "sherpa-onnx",
-          "version": "2.0.3",
+          "version": "2.0.4",
           "licence": "Apache licensed, as found in the LICENSE file",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-11-22"
+          "uploadedAt": "2026-12-09"
         },
         {
           "name": "sherpa-onnx-core",
-          "version": "2.0.3",
+          "version": "2.0.4",
           "licence": "Apache-2.0",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-11-22"
+          "uploadedAt": "2026-12-09"
         },
         {
           "name": "sympy",
@@ -1038,24 +1039,24 @@
         },
         {
           "name": "torch",
-          "version": "2.15.0+cpu",
+          "version": "2.16.0+cpu",
           "licence": "Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND MIT",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-10-28"
+          "uploadedAt": "2026-12-17"
         },
         {
           "name": "tqdm",
-          "version": "4.70.1",
+          "version": "4.70.2",
           "licence": "MPL-2.0 AND MIT",
           "licenceClass": "weak-copyleft",
-          "uploadedAt": "2026-09-11"
+          "uploadedAt": "2026-12-15"
         },
         {
           "name": "transformers",
-          "version": "5.26.0",
+          "version": "5.27.1",
           "licence": "Apache 2.0 License",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-12-04"
+          "uploadedAt": "2026-12-11"
         },
         {
           "name": "truststore",
@@ -1066,10 +1067,10 @@
         },
         {
           "name": "typer",
-          "version": "0.29.3",
+          "version": "0.29.5",
           "licence": "MIT",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-11-26"
+          "uploadedAt": "2026-12-18"
         },
         {
           "name": "typing-extensions",
@@ -1103,7 +1104,7 @@
     },
     {
       "name": "friday-train-memory",
-      "purpose": "Embedding, reranking and document-parsing experiments for memory (sentence-transformers, docling, ragas, mlflow) on the CPU",
+      "purpose": "Embedding, reranking and document-parsing experiments for memory (sentence-transformers, docling, ragas, mlflow): the CPU torch of its lock, the PC's one CUDA torch on an NVIDIA card",
       "python": "3.13",
       "lock": "config/training-envs/friday-train-memory.lock.txt",
       "lockSha256": "b1b811c20c1dd6c013332b17c4c2a7a52f0a5e4a4be3fa6ba323eed4351a6555",
@@ -2950,7 +2951,7 @@
         "optional": true,
         "downloadOnDemand": false,
         "install": {
-          "python": "3.14",
+          "python": "3.13",
           "requirement": "llamafactory",
           "requires": {
             "gpu": "nvidia",
@@ -3050,7 +3051,118 @@
           "platforms": ["win32", "linux"]
         }
       }
-    ]
+    ],
+    "pcFit": {
+      "note": "The per-PC ceiling and defaults of a fine-tune (electron/finetune.cjs finetunePlan): measured on this PC at run time (video memory, memory, the card), never a fixed size. A CUDA backend fits a base whose 4-bit QLoRA (or 16-bit LoRA) need, read from the table by linear interpolation, is within vramShare of the card; the CPU trainer fits a base whose fp16 weights times cpuRamFactor plus overheadGb are within ramShare of the memory (the same rule as the run's headroom gate). The default base is the PC's own chat model (best, else fast, from runtime/setup-plan.json) at the largest size that fits; rank, batch and sequence length come from the first level whose minRatio (the ceiling over the base size) the PC reaches. maxParamsB of a backend applies only when the PC is not measured.",
+      "source": "https://docs.unsloth.ai/get-started/beginner-start-here/unsloth-requirements",
+      "checked": "2026-12-19",
+      "vramShare": 0.9,
+      "ramShare": 0.75,
+      "cpuRamFactor": 2.5,
+      "cudaRamFactor": 1.2,
+      "overheadGb": 1,
+      "bytesPerParam": 2,
+      "effectiveBatch": 8,
+      "qloraVramGb": [
+        [3, 3.5],
+        [7, 5],
+        [8, 6],
+        [9, 6.5],
+        [11, 7.5],
+        [14, 8.5],
+        [27, 22],
+        [32, 26],
+        [40, 30],
+        [70, 41],
+        [81, 48],
+        [90, 53],
+        [405, 237]
+      ],
+      "loraVramGb": [
+        [3, 8],
+        [7, 19],
+        [8, 22],
+        [9, 24],
+        [11, 29],
+        [14, 33],
+        [27, 64],
+        [32, 76],
+        [40, 96],
+        [70, 164],
+        [81, 192],
+        [90, 212],
+        [405, 950]
+      ],
+      "cudaLevels": [
+        {
+          "minRatio": 4,
+          "rank": 64,
+          "batch": 4,
+          "maxLength": 2048
+        },
+        {
+          "minRatio": 2,
+          "rank": 32,
+          "batch": 2,
+          "maxLength": 2048
+        },
+        {
+          "minRatio": 0,
+          "rank": 16,
+          "batch": 1,
+          "maxLength": 1024
+        }
+      ],
+      "cpuLevels": [
+        {
+          "minRatio": 2,
+          "rank": 16,
+          "batch": 1,
+          "maxLength": 1024
+        },
+        {
+          "minRatio": 0,
+          "rank": 8,
+          "batch": 1,
+          "maxLength": 1024
+        }
+      ],
+      "embedBatch": [
+        {
+          "minVramMb": 12000,
+          "batch": 64
+        },
+        {
+          "minVramMb": 6000,
+          "batch": 32
+        },
+        {
+          "minRamMb": 32000,
+          "batch": 32
+        },
+        {
+          "minRamMb": 0,
+          "batch": 16
+        }
+      ],
+      "voiceLevels": [
+        {
+          "minVramMb": 12000,
+          "batch": 16,
+          "rank": 32
+        },
+        {
+          "minVramMb": 6000,
+          "batch": 8,
+          "rank": 16
+        },
+        {
+          "minRamMb": 0,
+          "batch": 4,
+          "rank": 8
+        }
+      ]
+    }
   },
   "kitPolicy": {
     "fullKit": ["friday-train-brain", "friday-train-voice", "friday-train-memory"],
@@ -3060,11 +3172,12 @@
     "cpuEnvMinFreeDiskGb": 25,
     "trainerMinVramMb": 12000,
     "trainerMinFreeDiskGb": 80,
-    "note": "Capability-driven (R10): friday-train-voice and friday-train-memory use the CPU torch and need no card, only minRamGb of memory and cpuEnvMinFreeDiskGb of free disk; friday-train-brain needs an NVIDIA card (minVramMb, the compute capability and driver of its requires) and minFreeDiskGb; LLaMA-Factory needs trainerMinVramMb and trainerMinFreeDiskGb. A PC that does not qualify has the environment absent from its plan (a quiet decision). FRIDAY_SETUP_TRAINING=0 and FRIDAY_SETUP_LLAMAFACTORY=0 are the owner turn-off switches.",
-    "switch": "FRIDAY_SETUP_TRAINING"
+    "note": "Capability-driven (R10): friday-train-voice and friday-train-memory install the CPU torch of their locks and need no card (on an NVIDIA card they take the PC's one CUDA torch), only minRamGb of memory and cpuEnvMinFreeDiskGb of free disk; friday-train-brain needs an NVIDIA card (minVramMb, the compute capability and driver of its requires) and minFreeDiskGb; LLaMA-Factory needs trainerMinVramMb and trainerMinFreeDiskGb. A PC that does not qualify has the environment absent from its plan (a quiet decision). FRIDAY_SETUP_TRAINING=0 and FRIDAY_SETUP_LLAMAFACTORY=0 are the owner turn-off switches.",
+    "switch": "FRIDAY_SETUP_TRAINING",
+    "cudaPythonNote": "Every kit that takes a CUDA torch (brain, voice, memory, LLaMA-Factory) is on ONE Python minor, so the PC's CUDA torch wheel (one ABI, one CUDA tag, one version) is downloaded once into <root>/cache/wheels/_shared and installed into each kit from there. core/__tests__/training-envs.test.ts pins the shared minor."
   },
   "gpuTorch": {
-    "note": "The CPU torch of a hash lock is swapped for the CUDA build on a PC with an NVIDIA card (envs marked gpuTorch: runtime, and LLaMA-Factory before its own install): scripts/setup-training.cjs takes the newest PyTorch wheel index tag (cuNNN) that the driver's CUDA covers (the CUDA Version nvidia-smi prints, else driverCuda below) and that holds a torch wheel for the env's Python (uv pip compile), with the newest torch of that index. No version is pinned. friday-train-brain follows the same PC tag (its committed cu126 lock is the fallback). cu128 or newer for Blackwell (capability 10+); a card below capability 7.5 stops at cu128.",
+    "note": "The CPU torch of a hash lock is swapped for the CUDA build on a PC with an NVIDIA card (envs marked gpuTorch: runtime, and LLaMA-Factory before its own install): scripts/setup-training.cjs takes the newest PyTorch wheel index tag (cuNNN) that the driver's CUDA covers (the CUDA Version nvidia-smi prints, else driverCuda below) and that holds a torch wheel for the env's Python (uv pip compile), with the newest torch of that index. No version is pinned. friday-train-brain follows the same PC tag (its committed cu126 lock is the fallback), and the voice and memory overlays take the torch version the brain closure of this run holds for that tag when it resolves, so every kit installs the same CUDA torch wheel. cu128 or newer for Blackwell (capability 10+); a card below capability 7.5 stops at cu128.",
     "indexBase": "https://download.pytorch.org/whl",
     "defaultIndex": "https://pypi.org/simple",
     "fallbackTags": ["cu134", "cu132", "cu130", "cu129", "cu128", "cu126"],

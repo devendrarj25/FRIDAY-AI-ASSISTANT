@@ -198,6 +198,44 @@ def _planned_chat() -> dict | None:
     return _read_json_object(Path(root) / "runtime" / "chat-ctx.json") if root else None
 
 
+_PLANNED_TAG_CACHE: dict = {"key": None, "tag": ""}
+
+
+def planned_chat_tag() -> str:
+    """The chat model tag setup planned for this PC (runtime/chat-ctx.json ``tag``), or "". Re-read only when the
+    record changes, so ranking a list reads the file at most once."""
+    root = os.environ.get("FRIDAY_ROOT", "").strip()
+    if not root:
+        return ""
+    path = Path(root) / "runtime" / "chat-ctx.json"
+    try:
+        stat = path.stat()
+        key = (str(path), stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        return ""
+    if _PLANNED_TAG_CACHE["key"] != key:
+        record = _read_json_object(path) or {}
+        tag = record.get("tag")
+        _PLANNED_TAG_CACHE.update(key=key, tag=tag.strip() if isinstance(tag, str) else "")
+    return str(_PLANNED_TAG_CACHE["tag"] or "")
+
+
+def is_planned_chat_model(model, tag: str | None = None) -> bool:
+    """True for the local model setup planned as this PC's chat model. A hint only: it ranks a ready, installed
+    local model first among equals; it never adds, unblocks or overrides the owner's own pick."""
+    want = planned_chat_tag() if tag is None else tag
+    if not want or not is_local_model(model):
+        return False
+    options = getattr(model, "options", None)
+    names = [
+        getattr(model, "wire_model", None) if hasattr(type(model), "wire_model") else None,
+        options.get("model") if isinstance(options, dict) else None,
+        str(getattr(model, "id", "") or "").split(":", 1)[-1],
+        getattr(model, "id", None),
+    ]
+    return any(_same_ctx_tag(name, want) for name in names if name)
+
+
 def _dict_at(source: dict, key: str) -> dict:
     value = source.get(key)
     return value if isinstance(value, dict) else {}
@@ -1721,10 +1759,12 @@ class ModelRouter:
             first_words = float(options.get("ttft_ms") or 0)
             voice_score = (1.0 / first_words) if first_words > 0 else latency_score
             return (base[0], base[1], voice_score, reliability, base[4], base[5])
+        # The chat model setup planned for this PC (and installed) comes first among the local ones it ties with.
+        planned = 1 if is_planned_chat_model(model) else 0
         if surface == "chat":
             quality = float(options.get("quality") or 0.0)
-            return (base[0], base[1], quality, reliability, latency_score, base[4], base[5])
-        return base
+            return (base[0], base[1], planned, quality, reliability, latency_score, base[4], base[5])
+        return (base[0], base[1], planned, *base[2:])
 
     # How long a dead local engine (nothing listening) or a missing model stays last in line.
     _ENGINE_DEAD_SECONDS = 20.0

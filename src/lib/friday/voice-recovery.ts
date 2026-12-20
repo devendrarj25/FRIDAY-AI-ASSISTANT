@@ -1,4 +1,6 @@
 import { persistentRetryDelayMs } from "./bounded-retry";
+import { EAR_LINES } from "./ear-lines";
+import { isEarFault } from "./voice-heal";
 
 /** A failure is spoken once per cause for this session. The screen keeps the detail. */
 export function mayAnnounce(cause: string, spoken: ReadonlySet<string>): boolean {
@@ -32,6 +34,8 @@ export function failureCause(message: string): string {
   ) {
     return "device";
   }
+  // The ear is down: never "voice failed", which reads as her speaking voice.
+  if (isEarFault(message)) return "ear";
   return "voice";
 }
 
@@ -115,6 +119,11 @@ const LINES: Record<string, Record<VoiceLang, readonly string[]>> = {
     ],
     hi: ["Speech model load nahi hua. Chhota model try karungi.", "Model fail ho gaya."],
     hinglish: ["Model load nahi hua. Smaller one try karungi.", "Voice model fail ho gaya."],
+  },
+  ear: {
+    en: [`${EAR_LINES["not-ready"].en}.`],
+    hi: [`${EAR_LINES["not-ready"].hi}\u0964`],
+    hinglish: [`${EAR_LINES["not-ready"].hinglish}.`],
   },
   voice: {
     en: [

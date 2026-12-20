@@ -9,7 +9,7 @@
  * Pure: no timers, no IPC, no state of its own besides the recent-wording memory in anti-repeat.
  */
 import { chooseFresh, type Chance, type LineRegister } from "./brain/anti-repeat";
-import type { HealClass } from "./voice-heal";
+import { isEarIdleReason, type EarStatusCodes, type HealClass } from "./voice-heal";
 import {
   isOptionalProbe,
   liveDefects,
@@ -35,6 +35,8 @@ export type SelfCheckInput = {
   sttReady: boolean;
   sttModel: string | null;
   sttError: string | null;
+  /** The speech status codes: they decide before the words of sttError. */
+  sttCodes?: EarStatusCodes | null;
   /** null before the first thing she said: unknown, not a fault. */
   ttsEngine: string | null;
   ttsError: string | null;
@@ -85,6 +87,7 @@ export function diagnoseVoice(input: SelfCheckInput): SelfCheckResult {
     micError: input.micError,
     sttReady: input.sttReady,
     sttError: input.sttError,
+    sttCodes: input.sttCodes ?? null,
     ttsEngine: input.ttsEngine,
     ttsError: input.ttsError,
   });
@@ -189,14 +192,19 @@ function joinNames(names: string[], register: LineRegister): string {
   return `${names.slice(0, -1).join(", ")} ${and} ${names[names.length - 1]}`;
 }
 
-/** A raw detail made safe to say: no paths, no URLs, no long tails. */
+/**
+ * A raw detail made safe to say: no paths, no URLs, no long tails, and no closing full stop of its own (every caller
+ * ends the sentence once, so a detail that already ended in "." no longer reads "..").
+ */
 function plainDetail(text: string): string {
   return String(text || "")
     .replace(/[A-Za-z]:\\[^\s"']+|\/(?:[\w.-]+\/){2,}[\w.-]*/g, "")
     .replace(/https?:\/\/\S+/g, "")
     .replace(/\s+/g, " ")
     .trim()
-    .slice(0, 90);
+    .slice(0, 90)
+    .trim()
+    .replace(/[\s.!?;,:\u0964]+$/, "");
 }
 
 export type LineFacts = {
@@ -220,10 +228,8 @@ function factsLine(result: SelfCheckResult, register: LineRegister, facts: LineF
   const label = FACT_LABEL[register];
   const out: string[] = [];
   const first = broken.find((part) => plainDetail(part.detail));
-  if (first)
-    out.push(
-      `${label.why}: ${broken.length > 1 ? `${first.label}, ` : ""}${plainDetail(first.detail)}.`,
-    );
+  const said = first ? plainDetail(first.detail) : "";
+  if (first) out.push(`${label.why}: ${broken.length > 1 ? `${first.label}, ` : ""}${said}.`);
   if (facts.step) {
     const pct =
       typeof facts.progress === "number" && Number.isFinite(facts.progress)
@@ -231,7 +237,10 @@ function factsLine(result: SelfCheckResult, register: LineRegister, facts: LineF
         : "";
     out.push(`${label.now}: ${facts.step}${pct}.`);
   }
-  if (facts.measured) out.push(`${plainDetail(facts.measured)}.`);
+  // A measurement that only repeats the detail already said is left out: one fact, one sentence.
+  const measured = facts.measured ? plainDetail(facts.measured) : "";
+  if (measured && !(said && (said.includes(measured) || measured.includes(said))))
+    out.push(`${measured}.`);
   return out.join(" ");
 }
 
@@ -359,4 +368,40 @@ export function cleanLine(
   if (register === "hi") return `आवाज़ ठीक है${said ? `: ${said}` : ""}।${tail}`;
   if (register === "hinglish") return `Voice theek hai${said ? `: ${said}` : ""}.${tail}`;
   return `Voice is fine${said ? `: ${said}` : ""}.${tail}`;
+}
+
+/**
+ * The Voice diagnostics "stt" value: engine, model, and one state word. A worker that is not started yet, unloaded
+ * while idle or still loading reads "idle" (it loads when listening starts), not "not verified" as if it were broken.
+ */
+export function sttDiagnosticsValue(stt: {
+  engine: string;
+  model?: string | null;
+  ready: boolean;
+  lastError?: string | null;
+  lastLatencyMs?: number | null;
+}): string {
+  const state = stt.ready
+    ? "verified"
+    : isEarIdleReason(stt.lastError)
+      ? "idle, loads when listening starts"
+      : "not verified";
+  return `${stt.engine}${stt.model ? ` · ${stt.model}` : ""} · ${state}${
+    stt.lastLatencyMs ? ` · ${stt.lastLatencyMs}ms` : ""
+  }`;
+}
+
+/**
+ * The Voice diagnostics "tts" value: the engine that spoke last, and when no engine could speak, why (the speaking
+ * failure is kept apart from the hearing fault, so it is shown here in its own row and not lost under it).
+ */
+export function ttsDiagnosticsValue(tts: {
+  engine: string | null;
+  voice?: string;
+  lastError?: string | null;
+}): string {
+  if (!tts.engine) return "not used yet";
+  const base = `${tts.engine.toUpperCase()}${tts.voice ? ` · ${tts.voice}` : ""}`;
+  const why = tts.engine === "none" ? plainDetail(tts.lastError || "") : "";
+  return why ? `${base} · ${why}` : base;
 }

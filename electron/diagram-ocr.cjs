@@ -110,7 +110,11 @@ const defaultLister = async (bin, env) => {
   return parseLangList(`${run.stdout}\n${run.stderr}`);
 };
 
-/** `hin+eng` when both are installed, `hin` alone, else `eng`; `env` is set when the per-user data folder is used. */
+/**
+ * `hin+eng` when both are installed, `hin` alone, else `eng`; `env` is set when the per-user data folder is used. The
+ * engine's own tessdata folder is read first (setup puts hin there, so no TESSDATA_PREFIX is needed); FRIDAY's per-user
+ * folder is used only when it gives Hindi AND English, so a folder with hin alone never costs English.
+ */
 async function chooseLanguages(
   bin,
   {
@@ -128,7 +132,7 @@ async function chooseLanguages(
   if (folder && exists(flavour(platform).join(folder, HINDI_FILE))) {
     const withFolder = { ...env, TESSDATA_PREFIX: folder };
     const there = pick(await listLangs(bin, withFolder));
-    if (there) return { lang: there, env: withFolder };
+    if (there === "hin+eng") return { lang: there, env: withFolder };
   }
   return { lang: "eng", env: null };
 }

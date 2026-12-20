@@ -24,6 +24,9 @@ import {
 import { neuralVoiceStatus } from "./voice-library";
 import { preferences } from "./preferences";
 import { installer } from "./installer-engine";
+import { canonicalCommand } from "./installer-answers";
+import { autonomy } from "./self/autonomy";
+import { actionMode } from "./brain/action-risk";
 import { audioPlan } from "./voice-engine/audio-plan-live";
 import type { PlanRowView } from "./voice-engine/audio-plan-rows";
 import { echoDiagnostics } from "./voice-engine/echo-live";
@@ -927,7 +930,8 @@ export const doctor = new DoctorStore();
  * “what's wrong” / “diagnose yourself” — those stay inspectSelf.
  */
 export function handleDoctorCommand(text: string): string | null {
-  const message = text.trim().toLowerCase();
+  // "doctor chalao", "डॉक्टर चलाओ", "sab theek karo", "system scan karo": the English command they mean.
+  const message = canonicalCommand(text.trim()).toLowerCase();
   if (
     /^(run (a )?(quick )?doctor( scan)?|quick doctor|scan now|scan the (system|machine))\b/.test(
       message,
@@ -941,6 +945,12 @@ export function handleDoctorCommand(text: string): string | null {
     return "Deep Doctor scan started, including the startup flow.";
   }
   if (/^(auto diagnose|fix all safe( issues)?|safe auto fix)\b/.test(message)) {
+    // Safe repairs still change the PC: Stop everything refuses them, Ask every time (or Manual) asks on the page.
+    const dial = autonomy.getSnapshot();
+    if (dial.halted)
+      return "Stop everything is on, so I am not repairing anything. Resume FRIDAY first.";
+    if (dial.approvalLevel === "strict" || actionMode() === "manual")
+      return "Auto Diagnose repairs things, so it needs your OK first: press Auto Diagnose in Setup & Doctor. Say “quick doctor” for a scan that changes nothing.";
     void doctor.autoDiagnose();
     return "Auto Diagnose started — deep scan, then every safe repair.";
   }

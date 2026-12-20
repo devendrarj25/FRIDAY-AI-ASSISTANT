@@ -43,7 +43,7 @@ def test_the_command_that_runs_is_resolved_and_the_command_shown_is_the_one_aske
         seen["command"] = command
         return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
 
-    monkeypatch.setattr(runner.shutil, "which", lambda name: f"/opt/bin/{name}.cmd")
+    monkeypatch.setattr(runner, "env_which", lambda name: f"/opt/bin/{name}.cmd")
     monkeypatch.setattr(runner.subprocess, "run", fake_run)
     result = runner.ProjectRunner([tmp_path])._spawn(["mvn", "-q", "package"], str(tmp_path), 5)
     assert seen["command"] == ["/opt/bin/mvn.cmd", "-q", "package"]
@@ -55,7 +55,7 @@ def test_detection_counts_a_runtime_that_is_only_a_cmd_shim(monkeypatch, tmp_pat
     project = tmp_path / "app"
     project.mkdir()
     (project / "pom.xml").write_text("<project/>", encoding="utf-8")
-    monkeypatch.setattr(runner.shutil, "which", lambda name: "C:/jdk/bin/java.exe" if name == "java" else None)
+    monkeypatch.setattr(runner, "env_which", lambda name: "C:/jdk/bin/java.exe" if name == "java" else None)
     found = runner.ProjectRunner([tmp_path]).detect()
     assert found[0]["runtime"] == "java"
     assert found[0]["runtimeInstalled"] is True

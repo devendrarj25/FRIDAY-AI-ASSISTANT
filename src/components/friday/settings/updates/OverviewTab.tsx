@@ -10,7 +10,15 @@ import { ErrorState } from "@/components/friday/PageStates";
 import { UpdateGuide } from "@/components/friday/settings/UpdateGuide";
 import { connectionLabel, releaseInstaller } from "@/lib/friday/github-updates";
 import { APP_VERSION_LABEL } from "@/lib/friday/version";
-import { ACCESS_TEXT, foundBy, pipelineLabel, pipelineTone, relativeTime, when } from "./shared";
+import {
+  ACCESS_TEXT,
+  foundBy,
+  installedSourceRef,
+  pipelineLabel,
+  pipelineTone,
+  relativeTime,
+  when,
+} from "./shared";
 import { useUpdates } from "./UpdatesContext";
 
 function Fact({ label, children }: { label: string; children: React.ReactNode }) {
@@ -35,19 +43,29 @@ export function OverviewTab() {
       : check?.packaged
         ? "Installed (Setup)"
         : "known after the first check";
+  // The owner's FRIDAY folder seen beside the release check: new commits without a release, or an EXE built from an
+  // older folder, are an update too (the Update the folder tab acts on them).
+  const folder = check?.folder;
+  const folderNews = Boolean(folder && (folder.behind || folder.stale));
   const headline = c.offline
     ? "Offline"
     : c.busy === "check" || pipeline === "checking"
       ? "Checking GitHub…"
-      : check && !check.ok
-        ? "The last check failed"
-        : check?.ok && check.updateAvailable
-          ? `Update available: ${check.version ? `v${check.version}` : (check.shortRef ?? "")}`
-          : check?.ok
-            ? "Up to date"
-            : config.lastCheck
-              ? `Last checked ${relativeTime(config.lastCheck)}`
-              : "Not checked yet";
+      : c.rateLimited && !check?.ok
+        ? `GitHub's API limit is used up${c.rateLimitedUntil ? ` until ${when(c.rateLimitedUntil)}` : ""}`
+        : check && !check.ok
+          ? "The last check failed"
+          : check?.ok && check.updateAvailable
+            ? `Update available: ${check.version ? `v${check.version}` : (check.shortRef ?? "")}`
+            : folder?.behind
+              ? `Folder behind GitHub: ${String(folder.remoteCommit ?? "").slice(0, 7) || "newer commits"}`
+              : folder?.stale
+                ? "This FRIDAY is older than its folder"
+                : check?.ok
+                  ? "Up to date"
+                  : config.lastCheck
+                    ? `Last checked ${relativeTime(config.lastCheck)}`
+                    : "Not checked yet";
   const nextCheck =
     config.autoCheck && config.lastCheck
       ? relativeTime(config.lastCheck + Math.max(1, config.intervalHours) * 3600_000)
@@ -73,8 +91,14 @@ export function OverviewTab() {
           <PackageCheck className="size-4" /> Go to install
         </Button>
       );
+    if (folderNews)
+      return (
+        <Button disabled={!desktop} onClick={() => c.goTab("root")}>
+          <FolderGit2 className="size-4" /> Update the folder
+        </Button>
+      );
     return (
-      <Button disabled={!desktop || c.blocked} onClick={() => c.checkNow()}>
+      <Button disabled={!desktop || c.locked} onClick={() => c.checkNow()}>
         <RefreshCw className={c.busy === "check" ? "size-4 animate-spin" : "size-4"} /> Check for
         updates
       </Button>
@@ -104,7 +128,10 @@ export function OverviewTab() {
         <dl className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
           <Fact label="Installed">
             {APP_VERSION_LABEL} · {kind}
-            {config.appliedRef ? ` · ref ${config.appliedRef.slice(0, 12)}` : ""}
+            {(() => {
+              const ref = installedSourceRef({ config, check, rootStatus: root.status });
+              return ref ? ` · ref ${ref}` : "";
+            })()}
           </Fact>
           <Fact label="Newest found">
             {check?.ok && check.version
@@ -128,8 +155,8 @@ export function OverviewTab() {
         </dl>
         <div className="mt-3 flex flex-wrap items-center gap-2">
           {primary}
-          {pipeline !== "ready-to-restart" && canInstall ? (
-            <Button variant="outline" disabled={!desktop || c.blocked} onClick={() => c.checkNow()}>
+          {pipeline !== "ready-to-restart" && (canInstall || folderNews) ? (
+            <Button variant="outline" disabled={!desktop || c.locked} onClick={() => c.checkNow()}>
               <RefreshCw className="size-4" /> Check for updates
             </Button>
           ) : null}
@@ -153,6 +180,14 @@ export function OverviewTab() {
         {!latestBackup ? (
           <p className="mt-2 text-note text-muted-foreground">
             Roll back my data is available after the first update has saved a backup.
+          </p>
+        ) : null}
+        {folderNews && folder ? (
+          <p className="mt-2 flex items-center gap-1 text-xs text-muted-foreground">
+            <FolderGit2 className="size-3.5" aria-hidden="true" />
+            {folder.behind
+              ? `${folder.remoteTitle || "GitHub has newer commits"}${folder.folderCommit ? ` (this folder: ${folder.folderCommit.slice(0, 7)})` : ""}. Update the folder, then build.`
+              : `The folder has changes this FRIDAY was not built from${folder.reason ? `: ${folder.reason}` : ""}. Build it from Update the folder.`}
           </p>
         ) : null}
         {canInstall && check ? (

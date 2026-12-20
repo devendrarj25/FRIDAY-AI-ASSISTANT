@@ -44,7 +44,7 @@ class DocumentOcrLanguageTests(unittest.TestCase):
         used: list[str] = []
         with (
             mock.patch.dict(sys.modules, _modules(used)),
-            mock.patch.object(document_ocr.shutil, "which", return_value="/opt/tesseract"),
+            mock.patch.object(document_ocr, "which", return_value="/opt/tesseract"),
             mock.patch.object(control, "_tesseract_languages", return_value=installed),
             mock.patch.object(control, "_user_tessdata", return_value=None),
             mock.patch.dict(control._OCR_LANG_CACHE, clear=True),
@@ -67,7 +67,7 @@ class DocumentOcrLanguageTests(unittest.TestCase):
         used: list[str] = []
         with (
             mock.patch.dict(sys.modules, _modules(used)),
-            mock.patch.object(document_ocr.shutil, "which", return_value="/opt/tesseract"),
+            mock.patch.object(document_ocr, "which", return_value="/opt/tesseract"),
             mock.patch.object(control, "ocr_language", side_effect=RuntimeError("probe failed")),
         ):
             document_ocr._ocr_page(FakePage())
@@ -78,7 +78,7 @@ class DocumentOcrLanguageTests(unittest.TestCase):
         broken = {"pytesseract": None}
         with (
             mock.patch.dict(sys.modules, broken),
-            mock.patch.object(document_ocr.shutil, "which", return_value="/opt/tesseract"),
+            mock.patch.object(document_ocr, "which", return_value="/opt/tesseract"),
             mock.patch.object(control, "_tesseract_languages", return_value=["eng", "hin"]),
             mock.patch.object(control, "_user_tessdata", return_value=None),
             mock.patch.dict(control._OCR_LANG_CACHE, clear=True),
@@ -92,7 +92,7 @@ class DocumentOcrLanguageTests(unittest.TestCase):
         installed = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
         with (
             mock.patch.dict(sys.modules, modules),
-            mock.patch.object(document_ocr.shutil, "which", return_value=None),
+            mock.patch.object(document_ocr, "which", return_value=None),
             mock.patch.object(control, "_tesseract_binary", return_value=installed),
             mock.patch.object(control, "_tesseract_languages", return_value=["eng", "hin", "osd"]),
             mock.patch.object(control, "_user_tessdata", return_value=None),
@@ -109,7 +109,7 @@ class DocumentOcrLanguageTests(unittest.TestCase):
         modules = _modules(used, cmd="/custom/tesseract")
         with (
             mock.patch.dict(sys.modules, modules),
-            mock.patch.object(document_ocr.shutil, "which", return_value="/usr/bin/tesseract"),
+            mock.patch.object(document_ocr, "which", return_value="/usr/bin/tesseract"),
             mock.patch.object(control, "_tesseract_languages", return_value=["eng"]) as probed,
             mock.patch.object(control, "_user_tessdata", return_value=None),
             mock.patch.dict(control._OCR_LANG_CACHE, clear=True),
@@ -125,7 +125,7 @@ class DocumentOcrLanguageTests(unittest.TestCase):
         used: list[str] = []
         with (
             mock.patch.dict(sys.modules, _modules(used, cmd="tesseract")),
-            mock.patch.object(document_ocr.shutil, "which", return_value=None),
+            mock.patch.object(document_ocr, "which", return_value=None),
             mock.patch.object(control, "_tesseract_binary", return_value=None),
         ):
             text, error = document_ocr._ocr_page(FakePage())
@@ -144,7 +144,7 @@ class DocumentOcrLanguageTests(unittest.TestCase):
 
         with (
             mock.patch.dict(sys.modules, {"pytesseract": None}),
-            mock.patch.object(document_ocr.shutil, "which", return_value=None),
+            mock.patch.object(document_ocr, "which", return_value=None),
             mock.patch.object(control, "_tesseract_binary", return_value=installed),
             mock.patch.object(control, "_tesseract_languages", side_effect=languages),
             mock.patch.object(control, "_user_tessdata", return_value=None),
@@ -157,7 +157,7 @@ class DocumentOcrLanguageTests(unittest.TestCase):
     def test_probe_reports_the_engine_in_its_install_folder(self):
         installed = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
         with (
-            mock.patch.object(document_ocr.shutil, "which", return_value=None),
+            mock.patch.object(document_ocr, "which", return_value=None),
             mock.patch.object(control, "_tesseract_binary", return_value=installed),
         ):
             report = document_ocr.probe()

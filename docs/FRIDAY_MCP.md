@@ -47,9 +47,10 @@ A paired client with the `read` scope can read what FRIDAY knows about herself a
 | `friday://pc` | OS, CPU class, GPU names and memory, RAM and disk figures, and counts of installed and running programs (never their names) | `read` and `files` |
 | `friday://models` | Models the router may use: local or cloud, free or paid class, vision, tools, context, ready. Paid and unknown-cost models stay hidden until paid access is on | `read` |
 | `friday://catalog` | Names of agents, skills, tools, modules and workflows (folder names, two levels, capped) | `read` |
+| `friday://inventory` | The root index (`<root>/inventory.json`, schema 2): what is installed in the FRIDAY folder, on this PC and in Ollama's store, each item's home, state, version and update, and setup's record; paths root-relative or scrubbed. Served from the index as it is, without a rebuild (2026-12-20) | `read` and `files` |
 | `friday://doctor` | The Doctor rows when the desktop is connected, scrubbed; otherwise it says it was not checked | `read` |
 
-The tool `friday.awareness` with `topic` set to `self`, `capabilities`, `pc`, `models` or `catalog` answers the same bodies (`friday://doctor` is a resource only, not a topic). A part that is not wired or fails answers `not read` and never a guess.
+The tool `friday.awareness` with `topic` set to `self`, `capabilities`, `pc`, `models`, `catalog` or `inventory` answers the same bodies (`friday://doctor` is a resource only, not a topic). A part that is not wired or fails answers `not read` and never a guess.
 
 The desk server is built from the desktop's own owners: the kernel gate (`authorizeToolCall` then `tool.exec`), Doctor diagnostics, the browser search and page reader, the isolated sandbox, and the model board. It stays off until the owner turns it on. Turning it on opens one listener on `127.0.0.1` with an OS-chosen port and puts the port and install secret into the launcher environment (`FRIDAY_MCP_PORT`, `FRIDAY_MCP_INSTALL`); turning it off, panic and quitting FRIDAY close it. The model-asking tool `friday.ask` is not connected, because the chat brain runs in the page and not in the main process.
 
@@ -125,7 +126,7 @@ Tool, resource, and prompt names below are generated. Edit the catalog, then run
 
 <!-- docs-engine: generated mcp surface. Edit scripts/docs-engine.cjs, not this. -->
 
-Protocol `2026-07-28`. Kernel tools in the risk table: 79.
+Protocol `2026-07-28`. Kernel tools in the risk table: 80.
 
 | Tool | Risk | Scopes |
 | --- | --- | --- |
@@ -167,6 +168,7 @@ Protocol `2026-07-28`. Kernel tools in the risk table: 79.
 | `kernel.docker.pull` | write | write |
 | `kernel.docker.run` | exec | exec, sandbox |
 | `kernel.docker.status` | safe | read |
+| `kernel.friday.inventory` | safe | read |
 | `kernel.fs.copy` | write | write, files |
 | `kernel.fs.delete` | write | write, files |
 | `kernel.fs.extract` | safe | read, files |
@@ -218,6 +220,7 @@ Resources:
 - `friday://pc`
 - `friday://models`
 - `friday://catalog`
+- `friday://inventory`
 - `friday://memory/{id}`
 - `friday://workspace/{path}`
 - `friday://docs/{name}`

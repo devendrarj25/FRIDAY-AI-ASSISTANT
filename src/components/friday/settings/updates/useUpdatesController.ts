@@ -47,7 +47,8 @@ import {
 } from "@/lib/friday/desktop";
 import { APP_VERSION_LABEL } from "@/lib/friday/version";
 import {
-  classifyAccess,
+  connectionView,
+  unchangedPatch,
   type ConfigPatch,
   type ListLoad,
   type PipelineState,
@@ -65,6 +66,9 @@ export function useUpdatesController() {
   const shadow = useRef<GithubConfig>(DEFAULT_GITHUB_CONFIG);
   // Text typed in a field and not saved yet: a reload from main must not wipe it.
   const draft = useRef<Partial<GithubConfig>>({});
+  // The settings as main last confirmed them: a save of the same values (a blur, a second press) is not sent again,
+  // because each real change of the source asks GitHub (the anonymous budget is 60 requests an hour).
+  const confirmed = useRef<GithubConfig>(DEFAULT_GITHUB_CONFIG);
   const [configReady, setConfigReady] = useState(false);
   const [writer] = useState(() =>
     createConfigWriter({
@@ -91,8 +95,6 @@ export function useUpdatesController() {
   const [bundleError, setBundleError] = useState<string | null>(null);
   const [connection, setConnection] = useState<GithubTest | null>(null);
   const [session, setSession] = useState<GithubConnection>({ state: "unknown" });
-  const offline =
-    session.state === "offline" || (typeof navigator !== "undefined" && navigator.onLine === false);
   const [busy, setBusy] = useState<string | null>(null);
   const [contentReport, setContentReport] = useState<{
     alreadyInRelease: AlreadyInRelease[];
@@ -137,6 +139,7 @@ export function useUpdatesController() {
   const reload = useCallback(async () => {
     setContentReport(null);
     const fresh = await githubConfig();
+    confirmed.current = fresh;
     // A write still queued will read the settings back itself when it ends; an older answer must not overwrite it.
     if (writer.pending() === 0) commit({ ...fresh, ...draft.current });
     setConfigReady(true);
@@ -229,7 +232,11 @@ export function useUpdatesController() {
   );
 
   useEffect(() => onGithubUpdate((next) => setCheck(next)), []);
-  useEffect(() => onGithubConnection((next) => setSession(next)), []);
+  // A session set from a newer test (a save, startup, another window) replaces this page's older answer: one truth.
+  useEffect(() => onGithubConnection((next) => {
+    setSession(next);
+    if (next.test) setConnection(null);
+  }), []);
   // Progress arrives once, through the shared store (github:download-progress only; Import & Build progress is no
   // longer mistaken for an update). The pill follows the store, also after this page was closed and opened again.
   useEffect(() => {
@@ -326,6 +333,10 @@ export function useUpdatesController() {
   const patch = async (next: ConfigPatch) => {
     const { token: _hub, updateToken: _read, ...plain } = next;
     const keys = Object.keys(plain) as (keyof GithubConfig)[];
+    if (unchangedPatch(next, confirmed.current) && writer.pending() === 0) {
+      for (const key of keys) delete draft.current[key];
+      return true;
+    }
     const before: Record<string, unknown> = {};
     for (const key of keys) before[key] = shadow.current[key];
     for (const key of keys) delete draft.current[key];
@@ -339,7 +350,10 @@ export function useUpdatesController() {
         }
         commit({ ...shadow.current, ...undo });
       },
-      settle: (fresh) => commit({ ...fresh, ...draft.current }),
+      settle: (fresh) => {
+        confirmed.current = fresh;
+        commit({ ...fresh, ...draft.current });
+      },
     });
     if (!result.ok) {
       toast.error(result.error || "Could not save the update source.");
@@ -426,16 +440,13 @@ export function useUpdatesController() {
     }
   };
 
-  const access = classifyAccess({
+  // One truth for the chip, the access pill and the alerts (see connectionView).
+  const { offline, tested, rateLimitedUntil, rateLimited, access, sessionTone } = connectionView({
+    connection,
+    session,
+    check,
     hasUpdateToken: Boolean(config.hasUpdateToken),
-    testOk: connection?.ok,
-    testStatus: connection?.status,
-    isPrivate: connection?.private,
-    authenticated: connection?.authenticated,
-    tokenExpiresAt: connection?.tokenExpiresAt,
-    checkStatus: check && !check.ok ? check.status : undefined,
-    rateLimitedUntil: check?.rateLimitedUntil ?? connection?.rateLimitedUntil,
-    sessionState: session.state,
+    online: typeof navigator === "undefined" ? true : navigator.onLine !== false,
   });
   const reauth = session.state === "reauth-required";
   const showTokenField =
@@ -447,15 +458,6 @@ export function useUpdatesController() {
         access === "token-scope-insufficient" ||
         access === "token-expired"));
 
-  const sessionTone: "muted" | "accent" | "primary" | "warning" =
-    session.state === "connected"
-      ? "primary"
-      : session.state === "auth-failed" || session.state === "reauth-required"
-        ? "warning"
-        : session.state === "offline"
-          ? "accent"
-          : "muted";
-
   const actions = useUpdateActions({
     config,
     check,
@@ -466,7 +468,6 @@ export function useUpdatesController() {
     run,
     note,
     persistSource,
-    refreshSession,
     reload,
     setConnection,
     setTokenTest,
@@ -497,12 +498,15 @@ export function useUpdatesController() {
     root.status?.lock && root.status.lock.held && !root.running && !stored.applying && busy === null
       ? root.status.lock.who
       : null;
+  // `blocked` is for what changes files or starts a job that would clash with a folder update (install, restore, the
+  // folder's own buttons). Reading GitHub (Test connection, Check for updates) and saving the encrypted settings only
+  // wait for this page's own job (`locked`), never for a folder update.
   const blocked = locked || lockHolder !== null || root.running;
 
   return {
     desktop, config, configReady, token, setToken, changingToken, setChangingToken, stored, check, setCheck,
     checkError, offerBackup, setOfferBackup, unified, unifiedAt, unifiedLoad, unifiedError, bundles, bundleLoad,
-    bundleError, connection, session, offline, busy, contentReport, setContentReport, portable, pipeline,
+    bundleError, connection: tested, session, offline, rateLimitedUntil, rateLimited, busy, contentReport, setContentReport, portable, pipeline,
     setPipeline, packRollback, setPackRollback, unverified, installAnyway, progress, installError, setInstallError, lastAction, lastBuild,
     shadow, access, showTokenField, sessionTone, locked, blocked, lockHolder, root, savedInstaller,
     reload, refreshSession, loadUnified, loadBundles, restoreBackup, runPreviousInstaller, edit, patch, flip,

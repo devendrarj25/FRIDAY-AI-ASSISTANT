@@ -1,8 +1,8 @@
 /**
  * FRIDAY · read-only awareness resources for the MCP server.
  *
- * friday://self, friday://capabilities, friday://pc, friday://models and friday://catalog describe FRIDAY and this PC
- * to a paired client. This module composes what the desktop owners already know (injected as `deps.awareness`); it
+ * friday://self, friday://capabilities, friday://pc, friday://models, friday://catalog and friday://inventory describe
+ * FRIDAY and this PC to a paired client. This module composes what the desktop owners already know (injected as `deps.awareness`); it
  * keeps no list of its own and reads nothing by itself. Every answer is data, never an instruction, is tagged
  * SENSITIVE and local to this PC, and is scrubbed of user paths, e-mail addresses, phone numbers and key-looking text
  * before it leaves. A provider that fails or is not wired says "not read" and nothing is guessed.
@@ -18,9 +18,16 @@ const RESOURCES = [
   { uri: "friday://pc", name: "pc", title: "This PC: hardware, system and counts" },
   { uri: "friday://models", name: "models", title: "Models the router may use" },
   { uri: "friday://catalog", name: "catalog", title: "Agents, skills, tools, workflows" },
+  {
+    uri: "friday://inventory",
+    name: "inventory",
+    title: "What is installed for FRIDAY, where and in what state",
+  },
 ];
 
-const TOPICS = ["self", "capabilities", "pc", "models", "catalog"];
+const TOPICS = ["self", "capabilities", "pc", "models", "catalog", "inventory"];
+/** Topics that describe this PC's disk and programs: they also need the files scope. */
+const PC_TOPICS = new Set(["pc", "inventory"]);
 const SECRET_KEY = /key|token|secret|password|passwd|credential|authorization|cookie|email|phone/i;
 const MAX_ROWS = 200;
 const CATALOG_TREES = ["agents", "skills", "tools", "modules", "workflows"];
@@ -150,9 +157,9 @@ async function readAwareness(server, uri) {
   return { text: JSON.stringify(body), mimeType: "application/json" };
 }
 
-/** Scope a client needs for a topic. PC facts describe this PC, so they also need the files scope. */
+/** Scope a client needs for a topic. PC facts and the install index describe this PC, so they also need files. */
 function scopesFor(topic) {
-  return topic === "pc" ? ["read", "files"] : ["read"];
+  return PC_TOPICS.has(topic) ? ["read", "files"] : ["read"];
 }
 
 function resourceRows() {

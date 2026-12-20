@@ -71,6 +71,9 @@ const noticeCommit = (commit: string | undefined) =>
  * The notices for the folder: one per commit (a new commit is news again, the same one never stacks), routed to
  * Settings → Updates → Update the folder. They only inform: nothing is updated or built without the owner.
  */
+/** Settings > Updates, opened on the folder ("root") tab: where "Update the folder" lives. */
+export const FOLDER_UPDATE_ROUTE = "/settings?section=updates&tab=root";
+
 export function folderUpdateNotices(state: FolderUpdateState | null | undefined): Notice[] {
   if (!state) return [];
   const notices: Notice[] = [];
@@ -83,7 +86,7 @@ export function folderUpdateNotices(state: FolderUpdateState | null | undefined)
       title: `Folder update available — commit ${remote.slice(0, 7)}`,
       detail: `${title ? `${title}\n` : ""}GitHub has a newer FRIDAY than this FRIDAY folder. Open Settings → Updates → Update the folder to check and update it. Nothing changes without your go-ahead.`,
       source: "Updates",
-      route: "/settings",
+      route: FOLDER_UPDATE_ROUTE,
     });
   }
   const folder = noticeCommit(state.folderCommit) || noticeCommit(state.builtCommit);
@@ -95,7 +98,7 @@ export function folderUpdateNotices(state: FolderUpdateState | null | undefined)
       detail:
         "The folder has changes this FRIDAY was not built from. Open Settings → Updates → Update the folder to build it, or run npm run build:win, then the Setup EXE. Nothing runs without your go-ahead.",
       source: "Updates",
-      route: "/settings",
+      route: FOLDER_UPDATE_ROUTE,
     });
   }
   return notices;

@@ -20,6 +20,9 @@ import type {
   PcPeripheralsReport,
   PcSoftwareReport,
 } from "../desktop";
+import type { GpuView, GpuState } from "../gpu-state";
+import type { GovernorStatusWithRunners } from "../runner-status";
+import { placementText, visibleRunners } from "../runner-status";
 import { networkMeter } from "../network";
 import { readSystemContext } from "../system-context";
 
@@ -29,6 +32,8 @@ type Bridge = {
   pcSoftware?: (force?: boolean) => Promise<PcSoftwareReport>;
   pcApps?: (force?: boolean) => Promise<PcAppsReport>;
   pcPeripherals?: (force?: boolean) => Promise<PcPeripheralsReport>;
+  gpuState?: (options?: { fresh?: boolean }) => Promise<GpuView>;
+  governorStatus?: () => Promise<GovernorStatusWithRunners>;
 };
 
 const bridge = (): Bridge | null =>
@@ -449,5 +454,96 @@ export async function describePeripherals(): Promise<string> {
         .join("; ")}.`,
     );
   if (report.unread?.length) lines.push(`Not read: ${report.unread.join(", ")}.`);
+  return lines.join("\n");
+}
+
+/* ------------------------------------------------------------ GPU use */
+
+/** The last GPU state read (gpu:state), so a synchronous answer (the fleet) can quote it. Null before the first read. */
+let lastGpu: { state: GpuState; at: number } | null = null;
+
+export function cachedGpuState(): GpuState | null {
+  return lastGpu?.state ?? null;
+}
+
+/** Read gpu:state through the bridge (electron/gpu-manager.cjs) and keep it for the fleet. Null without the desktop. */
+export async function readGpuState(fresh = true): Promise<GpuState | null> {
+  try {
+    const view = await bridge()?.gpuState?.({ fresh });
+    if (view?.state) lastGpu = { state: view.state, at: Date.now() };
+    return view?.state ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function resetGpuStateForTests(): void {
+  lastGpu = null;
+}
+
+const mbToGb = (mb: number) => `${(mb / 1024).toFixed(1)} GB`;
+
+/**
+ * "Kya tum GPU use kar rahi ho", "GPU kyu use nahi ho raha", "which model is on the GPU", "VRAM kisne li": the GPU
+ * manager's own verdict (which adapter she computes on, hardware or software drawing, video memory, the one reason
+ * for a fallback) and, per loaded model, where its weights sit. Read live; nothing is changed, and a fix is named,
+ * never applied unasked.
+ */
+export async function describeGpuUse(): Promise<string> {
+  const api = bridge();
+  if (!api?.gpuState && !api?.governorStatus) return OFFLINE_DESKTOP;
+  const [state, governor, live] = await Promise.all([
+    readGpuState(true),
+    api.governorStatus?.().catch(() => null) ?? Promise.resolve(null),
+    sample(),
+  ]);
+  const lines: string[] = [];
+  if (state) {
+    const c = state.compute;
+    lines.push(
+      c.onGpu
+        ? `Yes: I compute on ${c.adapter || "the GPU"}${c.discrete ? " (the dedicated card)" : ""}.`
+        : `No: I am computing on the CPU right now${c.adapter ? `, not on ${c.adapter}` : ""}.`,
+    );
+    if (!c.onGpu && state.fallback.active && state.fallback.text)
+      lines.push(`Why: ${state.fallback.text.replace(/[.\s]+$/, "")}.`);
+    else if (!c.onGpu && state.reasons.length)
+      lines.push(
+        `Why: ${state.reasons
+          .slice(0, 2)
+          .join("; ")
+          .replace(/[.\s]+$/, "")}.`,
+      );
+    if (c.mode !== "auto") lines.push(`Compute is set to ${c.mode.toUpperCase()} in Settings.`);
+    lines.push(
+      state.rendering.software
+        ? `The window draws in software${state.rendering.reason ? ` (${state.rendering.reason.replace(/[.\s]+$/, "")})` : ""}.`
+        : "The window draws on the GPU (hardware).",
+    );
+    if (state.vram)
+      lines.push(
+        `Video memory: ${mbToGb(state.vram.usedMb)} used of ${mbToGb(state.vram.totalMb)}${state.vram.freeMb !== null ? `, ${mbToGb(state.vram.freeMb)} free` : ""}.`,
+      );
+    if (state.needsOwner || (!c.onGpu && state.fallback.active))
+      lines.push(
+        'To fix it: Settings > GPU, press Retry or set Compute to GPU, or tell me "GPU use karo" and I will switch it with your OK.',
+      );
+  } else {
+    lines.push("The GPU manager has not answered, so I cannot say where I compute. Not measured.");
+  }
+  if (live?.gpu?.available && live.gpu.percent !== null && live.gpu.percent !== undefined)
+    lines.push(`GPU load now: ${Math.round(live.gpu.percent)}%.`);
+  const runners = visibleRunners(governor ?? null);
+  const placed = runners.flatMap((runner) =>
+    runner.resident
+      .filter((m) => m.state === "ready")
+      .map((m) => {
+        const where = placementText(m);
+        return `${m.id} (${runner.name}) ${where || "loaded, placement not reported"}`;
+      }),
+  );
+  if (placed.length) lines.push(`Loaded models: ${placed.join("; ")}.`);
+  else if (governor)
+    lines.push("No model is loaded right now, so nothing holds video memory for me.");
   return lines.join("\n");
 }

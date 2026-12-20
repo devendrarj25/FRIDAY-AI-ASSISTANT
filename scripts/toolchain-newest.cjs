@@ -132,15 +132,32 @@ const newestOf = (versions) =>
     .filter((row) => row.p && !row.p.pre)
     .sort((a, b) => compareVersions(b.p, a.p))[0]?.v || "";
 
-/** The error of a refused answer: the status and the limit headers a GitHub gate needs (no token is ever sent). */
-function refusal(res) {
+/**
+ * The error of a refused answer: the status and the limit signals a GitHub gate needs (no token is ever sent), read by
+ * the one rule of electron/vendor-sources.cjs `githubRateLimited` (remaining 0, retry-after, a rate-limit message).
+ */
+async function refusal(res) {
   const header = (name) => (res.headers && res.headers.get ? res.headers.get(name) : null);
+  const status = Number(res.status) || 0;
   const reset = Number(header("x-ratelimit-reset"));
   const after = Number(header("retry-after"));
+  const remaining = header("x-ratelimit-remaining");
+  let rateLimitMessage = false;
+  if (status === 403 && remaining !== "0" && !(after > 0)) {
+    try {
+      rateLimitMessage = /rate limit/i.test(String(await res.text()).slice(0, 2000));
+    } catch {
+      /* no body: an ordinary refusal */
+    }
+  }
   return Object.assign(new Error(`HTTP ${res.status}`), {
-    status: Number(res.status) || 0,
+    status,
+    ...(remaining !== null && Number.isFinite(Number(remaining))
+      ? { rateRemaining: Number(remaining) }
+      : {}),
     ...(Number.isFinite(reset) && reset > 0 ? { rateResetMs: reset * 1000 } : {}),
     ...(Number.isFinite(after) && after > 0 ? { retryAfterRawMs: after * 1000 } : {}),
+    ...(rateLimitMessage ? { rateLimitMessage: true } : {}),
   });
 }
 
@@ -160,7 +177,7 @@ function defaultFetch(url, { headers = {}, text = false } = {}) {
           headers: extra,
           signal: AbortSignal.timeout(TIMEOUT_MS),
         });
-        if (!res.ok) throw refusal(res);
+        if (!res.ok) throw await refusal(res);
         return text ? await res.text() : await res.json();
       } catch (error) {
         last = error;
@@ -206,7 +223,17 @@ function readerFetch(ctx, vendor, seen) {
         headers.set("x-ratelimit-reset", String(Math.round(error.rateResetMs / 1000)));
       if (error && error.retryAfterRawMs)
         headers.set("retry-after", String(Math.ceil(error.retryAfterRawMs / 1000)));
-      return { ok: false, status: Number(error && error.status) || 503, url, headers };
+      if (error && Number.isFinite(error.rateRemaining))
+        headers.set("x-ratelimit-remaining", String(error.rateRemaining));
+      // A limit named only in the body (GitHub's secondary limit) reaches the resolver's rule the same way.
+      const said = error && error.rateLimitMessage ? "rate limit" : "";
+      return {
+        ok: false,
+        status: Number(error && error.status) || 503,
+        url,
+        headers,
+        text: async () => said,
+      };
     }
   };
 }
@@ -440,7 +467,8 @@ async function resolveNewest(item, input = {}, deps = {}) {
             timeout: TIMEOUT_MS,
             fetchImpl: vendorSources().gatedFetch(undefined, vendorSources().defaultGithubGate()),
           });
-  // A read of api.github.com that the one limit gate knows: skipped at once while limited, a 403/429 recorded for every source.
+  // A read of api.github.com that the one limit gate knows: skipped at once while limited, a real limit answer (a 429, or
+  // a 403 with GitHub's own limit signal) recorded for every source; any other 403 is a refusal of this read only.
   ctx.githubApi = async (url, o) => {
     const gate = vendorSources().defaultGithubGate();
     const until = gate.limitedUntil();
@@ -448,7 +476,7 @@ async function resolveNewest(item, input = {}, deps = {}) {
     try {
       return await ctx.json(url, o);
     } catch (error) {
-      if (error && (error.status === 403 || error.status === 429))
+      if (vendorSources().githubRateLimited(error))
         gate.note({
           resetMs: error.rateResetMs,
           retryAfterMs: error.retryAfterRawMs,

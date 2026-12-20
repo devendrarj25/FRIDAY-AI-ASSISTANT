@@ -1311,6 +1311,14 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "governor:evict",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "governor:relieve",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "governor:status",
       file: "electron/main.cjs",
     },
@@ -1432,6 +1440,10 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "installer:update",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "inventory:read",
       file: "electron/main.cjs",
     },
     {
@@ -1700,6 +1712,10 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "models:set-idle-minutes",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "models:set-idle-policy",
       file: "electron/main.cjs",
     },
     {
@@ -2412,6 +2428,10 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "tools:latest",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "tools:reveal",
       file: "electron/main.cjs",
     },
     {
@@ -10170,8 +10190,8 @@ export const FLOW_REGISTRY = {
       total: 1130,
     },
     ipc: {
-      mapped: 591,
-      total: 591,
+      mapped: 596,
+      total: 596,
     },
     kernel: {
       mapped: 14,

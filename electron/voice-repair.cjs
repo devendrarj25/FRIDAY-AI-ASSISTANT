@@ -62,11 +62,67 @@ function relay(deps, event) {
   }
 }
 
-async function runStep(id, request, deps, signal) {
-  if (id === "engine") {
-    const result = await deps.stt.install({ upgrade: Boolean(request.upgrade) });
-    return { ok: Boolean(result?.ok), error: result?.ok ? "" : plain(result?.error) };
+/**
+ * Why speech is off the card, from the speech module's own codes (never its sentences): the CUDA block it set after a
+ * CUDA load ended the worker (`stt.cudaBlocked`), or a worker that crashed with the cuda-libs cause (`stt.lastExitCause`,
+ * electron/voice-worker.cjs exitCause). Empty when the card is not the problem.
+ */
+function cudaCauseOf(deps) {
+  let blocked = "";
+  let cause = "";
+  try {
+    blocked = String(deps.stt.cudaBlocked?.() || "");
+    cause = String(deps.stt.lastExitCause?.() || "");
+  } catch {
+    /* no codes: the engine step runs as before */
   }
+  return blocked || (cause === "cuda-libs" ? "cuda-libs" : "");
+}
+
+/**
+ * The speech engine step. When a CUDA load ended the worker, the CUDA runtime libraries (cuBLAS 12, cuDNN 9) are
+ * repaired first through the Install Manager row (`deps.cudaLibs`), and only a repair that worked clears the CUDA block,
+ * so the card is asked again; a failed one keeps speech on the CPU (it hears there) and says why. The engine install
+ * itself still runs (it also mends a missing module).
+ */
+async function runEngine(request, deps, signal) {
+  const cuda = cudaCauseOf(deps);
+  let cudaNote = "";
+  let keepCudaBlock = false;
+  if (cuda && typeof deps.cudaLibs === "function" && !signal.aborted) {
+    try {
+      deps.progress?.({
+        stage: "install",
+        model: "",
+        status: "Fixing voice: the CUDA runtime libraries",
+        progress: null,
+      });
+    } catch {
+      /* progress is a view */
+    }
+    let libs;
+    try {
+      libs = await deps.cudaLibs();
+    } catch (error) {
+      libs = { ok: false, error: plain(error) };
+    }
+    if (libs?.ok) {
+      deps.stt.clearCudaBlock?.();
+    } else {
+      keepCudaBlock = true;
+      cudaNote = `the CUDA runtime libraries did not repair (${plain(libs?.error)}); speech stays on the CPU`;
+    }
+  }
+  const result = await deps.stt.install({
+    upgrade: Boolean(request.upgrade),
+    ...(keepCudaBlock ? { keepCudaBlock: true } : {}),
+  });
+  if (!result?.ok) return { ok: false, error: plain(result?.error) };
+  return { ok: true, error: "", ...(cudaNote ? { note: cudaNote } : {}) };
+}
+
+async function runStep(id, request, deps, signal) {
+  if (id === "engine") return runEngine(request, deps, signal);
   if (id === "tts-engine") {
     const first = await deps.neuralVoice.status(true);
     if (first?.available) return { ok: true, error: "" };
@@ -86,12 +142,13 @@ async function runStep(id, request, deps, signal) {
 /**
  * @param {{ steps?: string[], size?: string, upgrade?: boolean }} request
  * @param {{
- *   stt: { install: Function, repairWeights: Function },
+ *   stt: { install: Function, repairWeights: Function, cudaBlocked?: Function, lastExitCause?: Function, clearCudaBlock?: Function },
  *   neuralVoice: { status: Function, install: Function },
+ *   cudaLibs?: () => Promise<{ ok: boolean, error?: string }>,
  *   progress?: (payload: object) => void,
  *   verify: () => Promise<{ ok: boolean }>,
  * }} deps
- * @returns {Promise<{ ok: boolean, steps: Array<{ id: string, ok: boolean, skipped: boolean, error: string }>, check: object | null }>}
+ * @returns {Promise<{ ok: boolean, steps: Array<{ id: string, ok: boolean, skipped: boolean, error: string, note?: string }>, check: object | null }>}
  */
 function repairVoice(request, deps) {
   // One repair at a time: a second press while one runs joins it instead of starting the installers twice.
@@ -131,7 +188,13 @@ function repairVoice(request, deps) {
         result = { ok: false, error: plain(error) };
       }
       if (!result.ok) failed.add(id);
-      steps.push({ id, ok: result.ok, skipped: false, error: result.error });
+      steps.push({
+        id,
+        ok: result.ok,
+        skipped: false,
+        error: result.error,
+        ...(result.note ? { note: result.note } : {}),
+      });
     }
     // The state after a repair is the read-only check that follows it.
     let check = null;

@@ -31,11 +31,24 @@ def test_owner_cpu_blocks_and_owner_gpu_forces():
 def test_environment_fallback_and_state_file_override(tmp_path):
     assert gb.gpu_allowed({"FRIDAY_GPU_FALLBACK": "integrated-only"}) is False
     # The live file wins over the start-time environment: the card became usable again.
-    env = {"FRIDAY_GPU_FALLBACK": "vram-unread", **_state(tmp_path, fallback="none")}
+    env = {"FRIDAY_GPU_FALLBACK": "integrated-only", **_state(tmp_path, fallback="none")}
     assert gb.gpu_allowed(env) is True
-    env = _state(tmp_path, fallback="vram-unread")
+    env = _state(tmp_path, fallback="integrated-only")
     assert gb.gpu_allowed(env) is False
-    assert gb.fallback_reason(env) == "vram-unread"
+    assert gb.fallback_reason(env) == "integrated-only"
+
+
+def test_unread_video_memory_never_takes_the_card(tmp_path):
+    # A failed nvidia-smi read (an Optimus card still waking) is not a reason to run chat and speech on the CPU.
+    assert gb.gpu_allowed({"FRIDAY_GPU_FALLBACK": "vram-unread"}) is True
+    assert gb.fallback_reason({"FRIDAY_GPU_FALLBACK": "vram-unread"}) == ""
+    env = _state(tmp_path, fallback="vram-unread")
+    assert gb.gpu_allowed(env) is True
+    assert gb.fallback_reason(env) == ""
+    # The real reasons still keep models off the card, from the file and from the environment.
+    for code in ("integrated-only", "no-adapter", "owner-cpu"):
+        assert gb.gpu_allowed(_state(tmp_path, fallback=code)) is False
+        assert gb.gpu_allowed({"FRIDAY_GPU_FALLBACK": code}) is False
 
 
 def test_missing_damaged_or_stale_state_is_no_news(tmp_path):
@@ -43,7 +56,7 @@ def test_missing_damaged_or_stale_state_is_no_news(tmp_path):
     bad = tmp_path / "bad.json"
     bad.write_text("{not json", encoding="utf-8")
     assert gb.read_state({"FRIDAY_GPU_STATE": str(bad)}) == {}
-    env = _state(tmp_path, fallback="vram-unread")
+    env = _state(tmp_path, fallback="integrated-only")
     assert gb.read_state(env, now=time.time() + gb.STALE_SECONDS + 5) == {}
     assert gb.gpu_allowed(env, now=time.time() + gb.STALE_SECONDS + 5) is True
 
@@ -67,3 +80,18 @@ def test_speech_follows_the_budget():
     assert op.speech_prefers_gpu({"FRIDAY_STT_CUDA": "1", "FRIDAY_GPU_COMPUTE": "cpu"}) is False
     assert op.speech_prefers_gpu({"FRIDAY_STT_CUDA": "0"}) is False
     assert op.speech_prefers_gpu({"FRIDAY_STT_CUDA": "1", "FRIDAY_GPU_FALLBACK": "no-adapter"}) is False
+
+
+def test_chat_keeps_the_card_when_video_memory_was_not_read(monkeypatch, tmp_path):
+    import router
+
+    for key in ("FRIDAY_GPU_COMPUTE", "FRIDAY_GPU_STATE", "FRIDAY_GPU_FALLBACK"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("FRIDAY_GPU_FALLBACK", "vram-unread")
+    assert router.gpu_options_for(None) == {}
+    state = _state(tmp_path, fallback="vram-unread")
+    monkeypatch.setenv("FRIDAY_GPU_STATE", state["FRIDAY_GPU_STATE"])
+    assert router.gpu_options_for(None) == {}
+    monkeypatch.setenv("FRIDAY_GPU_FALLBACK", "no-adapter")
+    monkeypatch.delenv("FRIDAY_GPU_STATE")
+    assert router.gpu_options_for(None) == {"num_gpu": 0}

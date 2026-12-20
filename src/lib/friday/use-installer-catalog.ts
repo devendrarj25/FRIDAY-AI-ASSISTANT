@@ -5,7 +5,7 @@ import {
   type InstallerRefreshResult,
   type InstallerUpdateResult,
 } from "./desktop";
-import { isJobActive } from "./installer-engine";
+import { installer, isJobActive, type Job } from "./installer-engine";
 import type { AutonomyDial } from "./installer-fit";
 import { useInstaller } from "./use-installer";
 import { isJobActive as isModelJobActive } from "./models-engine";
@@ -88,9 +88,11 @@ export class InstallerCatalogStore {
     if (this.inflight) return this.inflight;
     this.inflight = (async () => {
       const read = await readInstallerCatalog();
-      if (read.phase === "ready")
+      if (read.phase === "ready") {
         this.set({ catalog: read.catalog, error: null, offline: false, loaded: true });
-      else if (read.phase === "offline") this.set({ offline: true, loaded: true });
+        // The catalogue's update verdict is the one truth: the Software Catalog reads it too.
+        installer.applyCatalog(read.catalog.rows);
+      } else if (read.phase === "offline") this.set({ offline: true, loaded: true });
       else this.set({ error: read.message, loaded: true });
     })().finally(() => {
       this.inflight = null;
@@ -122,12 +124,32 @@ export class InstallerCatalogStore {
     }
   }
 
-  /** Ask the main process to update one row. Without a consent it answers `needsConsent` unless the dial is Full. */
+  /**
+   * Update one row. A row the installer store knows goes through its one queue (one Windows installer at a time, a
+   * progress row, a re-scan after it, so the row stops saying "Update available" once the new version reads): the
+   * answer comes when the job settles. Without a consent the main process answers `needsConsent` unless the dial is
+   * Full (the job then waits at "Needs OK"). A row the store does not know asks the main process directly.
+   */
   async update(
     id: string,
     autonomy: AutonomyDial,
     consent?: { granted: boolean },
   ): Promise<InstallerUpdateResult | null> {
+    // The queue runs real jobs only in the desktop app; the browser preview's simulated pipeline is not an update.
+    if (
+      installer.state.bridge === "desktop" &&
+      installer.entries().some((entry) => entry.pkg === id)
+    ) {
+      const job = installer.enqueue(
+        id,
+        "update",
+        consent?.granted === true ? { consent: true } : {},
+      );
+      if (!job) return { ok: false, error: `${id} is not in the installer list` };
+      const settled = await installer.whenSettled(job.id);
+      void this.load();
+      return updateResultOf(settled);
+    }
     const api = desktopApi();
     if (!api?.updateInstallerRow) return null;
     try {
@@ -137,6 +159,28 @@ export class InstallerCatalogStore {
     } finally {
       void this.load();
     }
+  }
+}
+
+/** What a settled update job means, in the words of an `installer:update` answer. Pure. */
+export function updateResultOf(job: Job | null): InstallerUpdateResult {
+  if (!job) return { ok: false, error: "the update job is gone" };
+  switch (job.phase) {
+    case "Done":
+      return { ok: true, allowed: true, ...(job.consent ? { via: "consent" as const } : {}) };
+    case "Needs OK":
+      return {
+        ok: false,
+        allowed: false,
+        needsConsent: true,
+        reason: job.reason || "Your OK is needed",
+      };
+    case "Manual":
+      return { ok: false, allowed: false, reason: job.reason || job.detail };
+    case "Cancelled":
+      return { ok: false, error: "the update was cancelled" };
+    default:
+      return { ok: false, error: job.error || job.reason || "the update did not finish" };
   }
 }
 

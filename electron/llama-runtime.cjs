@@ -1096,6 +1096,9 @@ const isGpuBackend = (backend) =>
  *   --no-mmproj-offload  the vision projector stays in RAM when the plan placed it there (a tight card).
  *   no slot saving   no `--slot-save-path`: a saved slot holds prompt text, which can be owner data.
  *   --no-webui       the server's bundled page is not wanted.
+ *   --sleep-idle-seconds  only when the build lists it (`sleepIdleFlag`): the server drops the model and its cache after
+ *                    the chat class idle time and reloads it on the next task, so an idle Core gives memory back without a
+ *                    process restart. The governor's process stop stays for halt and pressure.
  */
 function coreArgs({
   model,
@@ -1108,6 +1111,7 @@ function coreArgs({
   mmprojOffload = true,
   adapters = [],
   loraMode = "hot",
+  sleepIdleSeconds = 0,
 }) {
   if (!model) throw new Error("FRIDAY Core needs a model file");
   if (!Number.isInteger(port) || port <= 0 || port === STOCK_PORT)
@@ -1133,6 +1137,8 @@ function coreArgs({
     "256",
     "--no-webui",
   );
+  if (Number.isInteger(sleepIdleSeconds) && sleepIdleSeconds > 0)
+    args.push("--sleep-idle-seconds", String(sleepIdleSeconds));
   if (tuning?.kvCache) args.push("-ctk", tuning.kvCache, "-ctv", tuning.kvCache);
   if (Number.isInteger(tuning?.threadsBatch) && tuning.threadsBatch > 0)
     args.push("-tb", String(tuning.threadsBatch));
@@ -1533,6 +1539,116 @@ function readChatPlan(root, deps = {}) {
   }
 }
 
+/* ------------------------------------------------- idle sleep (--sleep-idle-seconds) */
+
+const SLEEP_FLAG = "--sleep-idle-seconds";
+const HELP_TIMEOUT_MS = 5000;
+const HELP_CAP = 256 * 1024;
+/** `<binary path>|<mtime>|<size>` -> true/false: does this build list the idle sleep flag. A new build is asked again. */
+const sleepFlagCache = new Map();
+
+/** True when a `llama-server --help` text lists the idle sleep flag. Pure. */
+const helpListsSleep = (text) =>
+  new RegExp(`(^|\\s)${SLEEP_FLAG}(\\s|=|,|$)`, "m").test(String(text || ""));
+
+/**
+ * Does this llama-server build support `--sleep-idle-seconds`? Asked once per binary (`--help`, async, short timeout,
+ * output capped, no key in its environment); `deps.helpText` answers without a probe, `deps.probeHelp === false` or a
+ * binary that is not on disk answers false. Never throws, never blocks the main process.
+ */
+async function sleepIdleFlag(bin, deps = {}) {
+  if (typeof deps.helpText === "string") return helpListsSleep(deps.helpText);
+  if (deps.probeHelp === false || typeof bin !== "string" || !path.isAbsolute(bin)) return false;
+  let key;
+  try {
+    const st = (deps.probeStat || fs.statSync)(bin);
+    key = `${path.resolve(bin)}|${Math.round(Number(st.mtimeMs))}|${st.size}`;
+  } catch {
+    return false;
+  }
+  if (sleepFlagCache.has(key)) return sleepFlagCache.get(key);
+  // Its own injectable spawn (`helpSpawn`): `probeSpawn` belongs to the device probe.
+  const spawnFn = deps.helpSpawn || require("node:child_process").spawn;
+  const listed = await new Promise((resolve) => {
+    let out = "";
+    let done = false;
+    let child = null;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(v);
+    };
+    const timer = setTimeout(() => {
+      try {
+        child?.kill();
+      } catch {
+        /* already gone */
+      }
+      finish(helpListsSleep(out));
+    }, HELP_TIMEOUT_MS);
+    timer.unref?.();
+    try {
+      const env = { ...(deps.env || process.env) };
+      delete env.LLAMA_API_KEY;
+      child = spawnFn(bin, ["--help"], {
+        cwd: path.dirname(bin),
+        env,
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch {
+      finish(false);
+      return;
+    }
+    const take = (chunk) => {
+      if (out.length < HELP_CAP) out += String(chunk).slice(0, HELP_CAP - out.length);
+    };
+    child.stdout?.on("data", take);
+    child.stderr?.on("data", take);
+    child.once("error", () => finish(false));
+    child.once("close", () => finish(helpListsSleep(out)));
+  });
+  if (sleepFlagCache.size >= 8) sleepFlagCache.delete(sleepFlagCache.keys().next().value);
+  sleepFlagCache.set(key, listed);
+  return listed;
+}
+
+/** main.cjs hands in the live residency (this PC's tier, the owner's idle switches and pins): `() => seconds`. */
+let sleepIdleSource = null;
+function setSleepIdleSource(fn) {
+  sleepIdleSource = typeof fn === "function" ? fn : null;
+}
+
+/**
+ * The idle seconds Core sleeps after: the caller's `deps.sleepIdleSeconds`, else the source main set
+ * (`setSleepIdleSource`: the chat class idle time of this PC's tier with the owner's switches), else the chat class time
+ * of the residency table. 0 = no sleep (never, a pinned model, or no table).
+ */
+function sleepIdleSecondsOf(deps = {}) {
+  const whole = (value) => {
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 ? Math.max(1, Math.round(n)) : 0;
+  };
+  if (deps.sleepIdleSeconds !== undefined) return whole(deps.sleepIdleSeconds);
+  if (sleepIdleSource) {
+    try {
+      return whole(sleepIdleSource());
+    } catch {
+      return 0;
+    }
+  }
+  try {
+    const residency = require("./model-residency.cjs").createResidency({
+      getFacts: () => deps.facts ?? null,
+    });
+    const ms = Number(residency.ttlMsFor({ role: "chat", id: "friday-core", engine: "llamacpp" }));
+    return Number.isFinite(ms) && ms > 0 ? Math.max(1, Math.round(ms / 1000)) : 0;
+  } catch {
+    return 0;
+  }
+}
+
 /**
  * Everything needed to start FRIDAY Core, from the manifest: `{ ok, bin, args, env, port, key, baseUrl, variant }`.
  * Nothing is spawned and nothing is written. The key exists only in the returned object.
@@ -1616,6 +1732,8 @@ async function coreLaunch(root, deps = {}) {
     deps.adapters === false
       ? { adapters: [], skipped: [], reason: null }
       : resolveAdapters(root, deps);
+  // Idle sleep only where the build lists the flag (asked once per binary) and the class has a finite idle time.
+  const sleepSeconds = (await sleepIdleFlag(bin, deps)) ? sleepIdleSecondsOf(deps) : 0;
   const argsFor = (loraMode, adapters) =>
     coreArgs({
       model: plan.model,
@@ -1628,6 +1746,7 @@ async function coreLaunch(root, deps = {}) {
       ...(deps.mmprojOffload === false ? { mmprojOffload: false } : {}),
       adapters,
       loraMode,
+      ...(sleepSeconds > 0 ? { sleepIdleSeconds: sleepSeconds } : {}),
     });
   const args = argsFor("hot", adapterSet.adapters);
   return {
@@ -1866,14 +1985,64 @@ const stopOf = (deps) => (child) => {
 };
 
 /** Spawn an engine as a child the one lifecycle owner tracks (quit and crash stop it). */
+/**
+ * llama-server's own count of the layers it put on the graphics card: `{ gpuLayers, totalLayers }` from its load line
+ * ("load_tensors: offloaded 28/33 layers to GPU"; older builds "llm_load_tensors: offloaded ..."), else null.
+ */
+function parseOffload(text) {
+  const m = /offloaded\s+(\d+)\s*\/\s*(\d+)\s+layers\s+to\s+GPU/i.exec(String(text || ""));
+  if (!m) return null;
+  const gpuLayers = Number(m[1]);
+  const totalLayers = Number(m[2]);
+  return totalLayers > 0 && gpuLayers <= totalLayers ? { gpuLayers, totalLayers } : null;
+}
+
+/** What each engine child said about its layers (`parseOffload`), while the child lives. */
+const offloads = new WeakMap();
+const OFFLOAD_SCAN_CAP = 256 * 1024;
+
+/**
+ * Read the engine's stderr for its offload line. The stream is always drained (a full pipe would stall the server);
+ * only the first 256 KB are looked at, a bounded tail at a time, and nothing is kept once the line is found.
+ */
+function watchOffload(child) {
+  const stream = child?.stderr;
+  if (!stream || typeof stream.on !== "function") return;
+  let seen = 0;
+  let tail = "";
+  let done = false;
+  stream.on("data", (chunk) => {
+    if (done) return;
+    const text = String(chunk);
+    seen += text.length;
+    tail = (tail + text).slice(-4096);
+    const found = parseOffload(tail);
+    if (found) offloads.set(child, found);
+    if (found || seen > OFFLOAD_SCAN_CAP) {
+      done = true;
+      tail = "";
+    }
+  });
+  stream.on("error", () => {
+    done = true;
+  });
+}
+
+/** The layers a running engine child reported on the graphics card, or null when it said nothing (yet). */
+function offloadOf(child) {
+  return (child && offloads.get(child)) || null;
+}
+
 function spawnEngine(bin, args, env, deps = {}) {
   const spawn = deps.spawn || require("node:child_process").spawn;
   const child = spawn(bin, args, {
-    stdio: "ignore",
+    // stderr is read only for the offload line (watchOffload) and always drained.
+    stdio: ["ignore", "ignore", "pipe"],
     windowsHide: true,
     cwd: (deps.os || require("node:os")).tmpdir(),
     env,
   });
+  watchOffload(child);
   (deps.track || require("./app-lifecycle.cjs").trackOwned)("runner", child, bin);
   // The model server steps aside for the window (below-normal, Windows only, best effort; never the window).
   try {
@@ -2397,6 +2566,13 @@ function runnerSpec(id) {
 }
 
 module.exports = {
+  parseOffload,
+  watchOffload,
+  offloadOf,
+  sleepIdleFlag,
+  sleepIdleSecondsOf,
+  setSleepIdleSource,
+  helpListsSleep,
   archOf,
   DRIVER_FLOORS,
   nvidiaDriverNumber,

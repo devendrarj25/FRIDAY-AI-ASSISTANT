@@ -124,9 +124,12 @@ async function inspect({ exe, execFile, ...rest } = {}) {
 }
 
 /**
- * The Doctor row. `gpu` is what electron/gpu-manager.cjs knows: `{ adapters, discrete }` (how many graphics chips and
- * whether the compute card is a discrete one). Not set and "Let Windows decide" are fine: Windows picks the card. The row
- * warns only for Power saving on a PC whose compute card is discrete, and offers the owner's own button for it.
+ * The Doctor row. `gpu` is what electron/gpu-manager.cjs knows: `{ adapters, discrete, integratedActive, names }` (how
+ * many graphics chips, whether the compute card is a discrete one, whether Chromium reports the window on the integrated
+ * chip, and the adapters' names). Not set and "Let Windows decide" are fine while Windows really gives FRIDAY the card. The
+ * row warns for Power saving on a PC whose compute card is discrete, and for Not set while the window is measured on the
+ * integrated chip beside a discrete card (an unlisted program runs on the integrated chip on a hybrid laptop). Both offer
+ * the owner's own button; nothing is written without it.
  */
 function doctorRow(found, gpu = {}) {
   const adapters = typeof gpu === "number" ? gpu : Number(gpu?.adapters) || 0;
@@ -154,6 +157,20 @@ function doctorRow(found, gpu = {}) {
       ...base,
       status: "Ready",
       detail: `Windows has a graphics preference for FRIDAY: ${text}.`,
+    };
+  }
+  if (adapters >= 2 && discrete && gpu?.integratedActive === true) {
+    const names = Array.isArray(gpu?.names) ? gpu.names.filter(Boolean) : [];
+    return {
+      ...base,
+      status: "Warning",
+      detail: `Windows draws the FRIDAY window on the integrated graphics chip while the fast card idles${
+        names.length >= 2 ? ` (${names.join(" and ")})` : ""
+      }. That costs frames and smoothness.`,
+      cause:
+        "Windows has no graphics preference for FRIDAY, and FRIDAY never changes a Windows setting by itself.",
+      fix: "Use the fast graphics card for FRIDAY: sets High performance for this program (Settings, System, Display, Graphics). It applies from the next start and you can undo it there.",
+      fixable: true,
     };
   }
   return {
@@ -205,7 +222,20 @@ async function ensureHighPerformance({
   return { changed: true, reason: "set to High performance" };
 }
 
+/**
+ * The note the graphics report carries about Windows' preference: what Windows really has for FRIDAY, never what this
+ * start would like. `found` is `inspect()`'s answer. Pure.
+ */
+function preferenceNote(found) {
+  if (!found || found.state !== "set") return "";
+  if (found.value === "2") return "High performance set for FRIDAY";
+  if (found.value === "1") return "Power saving set for FRIDAY";
+  if (found.value === "0") return "Let Windows decide";
+  return "";
+}
+
 module.exports = {
+  preferenceNote,
   KEY,
   HIGH_PERFORMANCE,
   PREFERENCE_TEXT,

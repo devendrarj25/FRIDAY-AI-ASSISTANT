@@ -213,9 +213,12 @@ describe("the speech plan per language and tier", () => {
 
   it("the setup install list carries the tier's best ears that are pinned and fit the speech budget", () => {
     const t16 = weights.budgetForProbe(gpuProbe(15.8, 0)).optionalInstall;
-    expect(t16).toEqual(expect.arrayContaining(["parakeet-ear", "hinglish-ear-trelis"]));
+    expect(t16).toEqual(expect.arrayContaining(["parakeet-ear", "hinglish-ear-pro"]));
     const g6 = weights.budgetForProbe(gpuProbe(15.8, 6)).optionalInstall;
-    expect(g6).toEqual(expect.arrayContaining(["hinglish-ear-trelis"]));
+    // The mixed-script Trelis cell stays plan data and is never fetched by setup: it installs with voice.hinglishEar.
+    for (const plan of [t16, g6]) expect(plan).not.toContain("hinglish-ear-trelis");
+    // G6: the live large-v3-turbo is the English final, so no CPU English ear is fetched beside it.
+    expect(g6).not.toContain("parakeet-ear");
     // the Roman Hinglish best ear (a derived ear) is in the plan cell and now in the install list too: the prefetch job
     // builder (scripts/prefetch-models.cjs voiceModelJob) has a job for it, the Install Manager route of the downloader
     expect(g6).toContain("hinglish-ear-pro");
@@ -319,26 +322,34 @@ describe("a PC without a usable GPU skips every GPU item with the plan's text", 
       }
       const planned = [...budget.install, ...budget.optionalInstall].join(" ");
       expect(planned).not.toMatch(/kokoro|espeak-ng/);
-      // The 0.5 MB cleaner goes on every profile, the 10 MB one on the balanced and quality profiles, and the speaker
-      // model on all: the listening plan and the voice check read them. Neither denoiser is a "not planned" row now.
-      expect(budget.optionalInstall).toEqual(
-        expect.arrayContaining(["denoise-gtcrn", "denoise-dpdfnet", "speaker-wespeaker"]),
-      );
+      // Exactly one cleaner (the one the listening plan picks first for this PC class) and the speaker model on every
+      // PC: the listening plan and the voice check read them. Neither denoiser is a "not planned" row.
+      expect(budget.optionalInstall).toContain("speaker-wespeaker");
+      expect(
+        budget.optionalInstall.filter((id: string) => id.startsWith("denoise-")),
+        `${ram}/${vram}`,
+      ).toHaveLength(1);
       expect(byId.get("denoise-gtcrn")).toBeUndefined();
       expect(byId.get("denoise-dpdfnet")).toBeUndefined();
     }
   });
 
-  it("the lite profile plans the 0.5 MB cleaner and leaves the 10 MB one on demand, in both copies of the table", () => {
+  it("plans one cleaner by PC class (DPDFNet2 only on a strong PC) and no parakeet on lite, in both copies of the table", () => {
     const total = 8;
     for (const profile of ["lite", "balanced", "quality"] as const) {
-      const js = weights.optionalPlanFor(total, 5, false, [], profile) as string[];
-      const ts = tsOptionalPlanFor(total, 5, false, [], profile);
-      expect(ts, profile).toEqual(js);
-      expect(js, profile).toContain("denoise-gtcrn");
-      expect(js, profile).toContain("speaker-wespeaker");
-      expect(js.includes("denoise-dpdfnet"), profile).toBe(profile !== "lite");
-      expect(js.join(" "), profile).not.toMatch(/rnnoise/);
+      for (const pcClass of ["weak", "standard", "strong", "unknown"] as const) {
+        const tier = ["parakeet-ear", "hindi-ear", "hinglish-ear-pro"];
+        const js = weights.optionalPlanFor(total, 5, false, tier, profile, pcClass) as string[];
+        const ts = tsOptionalPlanFor(total, 5, false, tier, profile, pcClass);
+        expect(ts, `${profile} ${pcClass}`).toEqual(js);
+        expect(js, profile).toContain("speaker-wespeaker");
+        expect(js.includes("denoise-dpdfnet"), pcClass).toBe(pcClass === "strong");
+        expect(js.includes("denoise-gtcrn"), pcClass).toBe(pcClass !== "strong");
+        expect(js.includes("parakeet-ear"), profile).toBe(profile !== "lite");
+        // one Roman Hinglish ear: Pro is planned (it fits 5 GB), so Swift is not
+        expect(js.includes("hinglish-ear")).toBe(!js.includes("hinglish-ear-pro"));
+        expect(js.join(" "), profile).not.toMatch(/rnnoise/);
+      }
     }
   });
 

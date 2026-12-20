@@ -71,8 +71,8 @@ def test_step_down_order_is_compute_then_small_ear_then_cpu():
     assert stt.cuda_load_plan("large-v3-turbo", "float16", float16)["action"] == "keep"
     assert stt.cuda_load_plan("large-v3-turbo", "float16", int8)["action"] == "compute"
     assert stt.cuda_load_plan("large-v3-turbo", "float16", int8)["compute_type"] == "int8_float16"
-    assert stt.cuda_load_plan("large-v3-turbo", "int8_float16", small)["action"] == "small"
-    assert stt.cuda_load_plan("large-v3-turbo", "int8_float16", small - 0.01)["action"] == "cpu"
+    assert stt.cuda_load_plan("large-v3-turbo", "int8_float16", small, small_on_disk=True)["action"] == "small"
+    assert stt.cuda_load_plan("large-v3-turbo", "int8_float16", small - 0.01, small_on_disk=True)["action"] == "cpu"
     assert stt.cuda_load_plan("large-v3-turbo", "int8_float16", 0.0)["compute_type"] == "int8"
 
 
@@ -80,8 +80,56 @@ def test_a_small_ear_has_no_smaller_ear_so_it_goes_to_the_cpu():
     assert stt.cuda_load_plan("small", "int8_float16", 0.2)["action"] == "cpu"
 
 
-def test_the_chat_model_holding_the_card_sends_the_big_ear_to_the_small_one(monkeypatch):
+def _small_in_whisper_cache(tmp_path: Path, monkeypatch) -> None:
+    """faster-whisper's own cache under <root>/cache/stt holds the small ear (the bare name `small` opens offline)."""
+    snap = tmp_path / "cache" / "stt" / "models--Systran--faster-whisper-small" / "snapshots" / "abc"
+    snap.mkdir(parents=True)
+    (snap / "model.bin").write_bytes(b"x")
+    monkeypatch.setenv("FRIDAY_ROOT", str(tmp_path))
+
+
+def test_the_plan_never_names_a_small_ear_that_is_not_installed(tmp_path, monkeypatch):
+    monkeypatch.setenv("FRIDAY_ROOT", str(tmp_path))
+    small = stt.ear_vram_gb("small", "int8_float16") + 0.5
+    # Nothing on disk: the small ear would fit on the card, but it is not on this PC, so the plan goes to the CPU.
+    assert stt.small_ear_target("large-v3-turbo") == ""
+    assert stt.cuda_load_plan("large-v3-turbo", "int8_float16", small) == {
+        "action": "cpu",
+        "compute_type": "int8",
+        "free_gb": round(small, 2),
+        "need_gb": round(stt.ear_vram_gb("large-v3-turbo", "int8_float16") + 0.5, 2),
+    }
+    assert stt.cuda_load_plan("large-v3-turbo", "int8_float16", small, small_on_disk=False)["action"] == "cpu"
+    # FRIDAY's own small folder: planned, and the folder itself is what opens.
+    own = tmp_path / "cache" / "stt" / "small"
+    own.mkdir(parents=True)
+    (own / "config.json").write_text("{}", encoding="utf-8")
+    (own / "model.bin").write_bytes(b"x")
+    assert stt.cuda_load_plan("large-v3-turbo", "int8_float16", small)["action"] == "small"
+    assert stt.small_ear_target("large-v3-turbo") == str(own)
+    # A big ear opened from a folder steps down only to the small folder beside it.
+    big = tmp_path / "elsewhere" / "large-v3-turbo"
+    big.mkdir(parents=True)
+    assert stt.cuda_load_plan(str(big), "int8_float16", small)["action"] == "cpu"
+
+
+def test_no_small_ear_on_disk_sends_the_big_ear_to_the_cpu_not_a_missing_size(tmp_path, monkeypatch):
+    monkeypatch.setenv("FRIDAY_ROOT", str(tmp_path))
+    opened: list[dict] = []
+
+    class Whisper:
+        def __init__(self, target, **kwargs):
+            opened.append({"target": target, **kwargs})
+
+    monkeypatch.setattr(stt, "free_vram_gb", lambda nvml=None: 1.2)
+    spec = {"device": "cuda", "compute_type": "int8_float16", "download_root": "x", "local_files_only": True}
+    stt.open_whisper(Whisper, "large-v3-turbo", spec)
+    assert opened and all(row["device"] == "cpu" for row in opened)
+
+
+def test_the_chat_model_holding_the_card_sends_the_big_ear_to_the_small_one(tmp_path, monkeypatch):
     # Owner's card: 6 GB total, the chat model holds most of it: 1.2 GB is free.
+    _small_in_whisper_cache(tmp_path, monkeypatch)
     opened: list[tuple[str, dict]] = []
 
     class Whisper:

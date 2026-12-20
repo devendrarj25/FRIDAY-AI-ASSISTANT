@@ -79,7 +79,9 @@ function addDeferredFlush(store, { fsApi, snapshot, isDirty, setDirty }) {
 /**
  * The persisted conditional-request cache of the small release answers (GitHub releases, vendor feed pages): per URL the
  * ETag and the body that came with it, kept in `<root>/cache/vendor-etags.json`. A repeat asks with If-None-Match, a
- * 304 costs no body and no GitHub quota, and the answer is served from here. Bodies are capped, the oldest entries drop.
+ * 304 costs no body and the answer is served from here. An anonymous 304 from api.github.com still counts against the
+ * hourly limit (only a signed-in 304 is free), so the run memo, not the ETag, is what saves GitHub quota. Bodies are
+ * capped, the oldest entries drop.
  */
 const ETAG_SCHEMA = 1;
 const ETAG_MAX_ENTRIES = 96;
@@ -166,16 +168,55 @@ async function request(url, { timeout = 8000, fetchImpl = fetchCompat, headers =
   }
 }
 
-/** The error of a refused request, with the status and the limit headers a gate needs. */
-function statusError(url, res) {
+/** The error of a refused request, with the status and the limit signals a gate needs (`githubRateLimited`). */
+async function statusError(url, res) {
   const header = (name) =>
     (typeof res.headers?.get === "function" ? res.headers.get(name) : null) || null;
+  const status = Number(res.status) || 0;
   const reset = Number(header("x-ratelimit-reset"));
+  const remaining = header("x-ratelimit-remaining");
+  const retryAfterRawMs = retryAfterMs(header("retry-after"), Infinity);
   return Object.assign(new Error(`${new URL(url).hostname} answered ${res.status}`), {
-    status: Number(res.status) || 0,
+    status,
+    ...(remaining !== null && Number.isFinite(Number(remaining))
+      ? { rateRemaining: Number(remaining) }
+      : {}),
     ...(Number.isFinite(reset) && reset > 0 ? { rateResetMs: reset * 1000 } : {}),
-    retryAfterRawMs: retryAfterMs(header("retry-after"), Infinity),
+    retryAfterRawMs,
+    ...(await rateLimitMessageOf(res, status, remaining, retryAfterRawMs)),
   });
+}
+
+/**
+ * Whether a refused answer's body names a rate limit (GitHub's secondary limit can come as a bare 403 with only that
+ * message). Read only for a 403 that carries no other limit signal, and only its first 2000 characters.
+ */
+async function rateLimitMessageOf(res, status, remaining, retryAfterRawMs) {
+  if (status !== 403 || String(remaining) === "0" || retryAfterRawMs > 0) return {};
+  try {
+    return /rate limit/i.test(String(await res.text()).slice(0, 2000))
+      ? { rateLimitMessage: true }
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Whether a refused request is GitHub's rate limit, by GitHub's own signals (docs.github.com, rate limits for the REST
+ * API), the same rule as scripts/update-root-archive.cjs `rateLimitOf`: a 429; or a 403 with x-ratelimit-remaining 0
+ * (the hourly limit), a retry-after header, or a body that names a rate limit (the secondary limit). Any other 403 is a
+ * refusal of this read (a private repository, SSO, a blocked address), never a limit, so it never closes the gate.
+ */
+function githubRateLimited(error) {
+  const status = Number(error?.status);
+  if (status === 429) return true;
+  if (status !== 403) return false;
+  return (
+    error.rateRemaining === 0 ||
+    Number(error.retryAfterRawMs) > 0 ||
+    error.rateLimitMessage === true
+  );
 }
 
 /** The body text of a GET, asked with the stored ETag; a 304 (or a fresh 200 that sent an ETag) goes through the cache. */
@@ -187,7 +228,7 @@ async function bodyText(url, options = {}) {
     headers: prior?.etag ? { "if-none-match": prior.etag } : {},
   });
   if (res.status === 304 && prior) return prior.body;
-  if (!res.ok) throw statusError(url, res);
+  if (!res.ok) throw await statusError(url, res);
   const text = await res.text();
   const etag = typeof res.headers?.get === "function" ? res.headers.get("etag") : null;
   if (cache && etag) {
@@ -200,14 +241,14 @@ async function bodyText(url, options = {}) {
 async function getJson(url, options) {
   if (options?.etagCache || defaultEtags) return JSON.parse(await bodyText(url, options));
   const res = await request(url, options);
-  if (!res.ok) throw statusError(url, res);
+  if (!res.ok) throw await statusError(url, res);
   return res.json();
 }
 
 async function getText(url, options) {
   if (options?.etagCache || defaultEtags) return bodyText(url, options);
   const res = await request(url, options);
-  if (!res.ok) throw statusError(url, res);
+  if (!res.ok) throw await statusError(url, res);
   return res.text();
 }
 
@@ -250,7 +291,7 @@ async function githubRelease(repo, options = {}) {
     try {
       json = await getJson(`https://api.github.com/repos/${repo}/releases/latest`, options);
     } catch (error) {
-      if (error?.status === 403 || error?.status === 429)
+      if (githubRateLimited(error))
         gate.note({
           resetMs: error.rateResetMs,
           retryAfterMs: error.retryAfterRawMs,
@@ -710,6 +751,18 @@ function juliaFeed() {
 
 const gitVersion = (tag) => tag.replace(/^v/, "");
 
+/**
+ * The official Tesseract installer (tesseract-ocr/tesseract nsis/tesseract.nsi) downloads extra tessdata_fast languages into
+ * its OWN tessdata folder with `/LANGUAGES=<list>`, with and without `/S`. Hindi goes there whenever the installer runs, so
+ * every program on the PC (the console, pytesseract, PyMuPDF, FRIDAY's OCR) lists hin without TESSDATA_PREFIX. The same
+ * switch is passed by setup (scripts/setup-windows.ps1, $script:TesseractLanguagesArg) and by the Install Manager.
+ */
+const TESSERACT_LANGUAGES = Object.freeze(["hin"]);
+const TESSERACT_INSTALLER_ARGS = Object.freeze([
+  "/S",
+  `/LANGUAGES=${TESSERACT_LANGUAGES.join(",")}`,
+]);
+
 /** Feeds by Install Manager tool id. */
 const FEEDS = {
   "Node.js LTS": nodeFeed({ kind: "msi" }),
@@ -753,7 +806,7 @@ const FEEDS = {
     asset: /^tesseract-ocr-w64-setup-[\d.]+\.exe$/,
     versionFromAsset: /^tesseract-ocr-w64-setup-(\d+(?:\.\d+)+)\.exe$/,
     kind: "exe",
-    installerArgs: ["/S"],
+    installerArgs: TESSERACT_INSTALLER_ARGS,
   }),
   Graphviz: gitlabVersionFeed({
     project: "4207231",
@@ -928,28 +981,131 @@ const clearFeedCache = () => cache.clear();
  * their start positions come from the header line. Returns Id -> available.
  */
 function parseWingetUpgrade(text) {
-  const lines = String(text || "").split(/\r?\n/);
-  const headerAt = lines.findIndex((l) => /\bId\b/.test(l) && /\bAvailable\b/.test(l));
-  if (headerAt < 0) return {};
-  const head = lines[headerAt];
-  const col = {
-    id: head.indexOf("Id"),
-    version: head.indexOf("Version"),
-    available: head.indexOf("Available"),
-    source: head.indexOf("Source"),
-  };
-  if (col.id < 0 || col.available < 0) return {};
+  // A progress spinner is drawn with carriage returns: only the text after the last one is the line.
+  const lines = String(text || "")
+    .split(/\n/)
+    .map((l) => l.replace(/\r+$/, ""))
+    .map((l) => l.slice(l.lastIndexOf("\r") + 1));
   const out = {};
-  for (const line of lines.slice(headerAt + 1)) {
-    if (!line.trim() || /^-+$/.test(line.trim())) continue;
-    if (/upgrades? available|^\d+ package/i.test(line)) break;
-    const id = line.slice(col.id, col.version > col.id ? col.version : undefined).trim();
-    const available = line
-      .slice(col.available, col.source > col.available ? col.source : undefined)
-      .trim();
-    if (id && available && /^\S+$/.test(id) && /\d/.test(available)) out[id] = available;
+  // Every table winget prints (the upgrades, then "require explicit targeting") is found by its dashed separator,
+  // which no display language changes; its columns come from the header line's word positions, not from its words.
+  for (let at = 0; at < lines.length; at++) {
+    if (!/^-{10,}\s*$/.test(lines[at] || "")) continue;
+    let headerAt = at - 1;
+    while (headerAt >= 0 && !String(lines[headerAt]).trim()) headerAt -= 1;
+    if (headerAt < 0) continue;
+    const col = wingetColumns(lines[headerAt]);
+    if (!col) continue;
+    for (const line of lines.slice(at + 1)) {
+      if (!line.trim() || /^-{10,}\s*$/.test(line.trim())) break;
+      if (/upgrades? available|^\d+ package/i.test(line)) break;
+      const cells = cellsOf(line);
+      const id = sliceCells(cells, col.id, col.version);
+      const available = sliceCells(cells, col.available, col.source);
+      if (id && available && /^\S+$/.test(id) && /^\S+$/.test(available) && /\d/.test(available))
+        out[id] = available;
+    }
   }
   return out;
+}
+
+/** Terminal cells of one character: an East Asian wide character takes two (winget pads its columns by cells). Pure. */
+function cellWidthOf(ch) {
+  const c = ch.codePointAt(0) || 0;
+  return c >= 0x1100 &&
+    (c <= 0x115f ||
+      (c >= 0x2e80 && c <= 0xa4cf && c !== 0x303f) ||
+      (c >= 0xac00 && c <= 0xd7a3) ||
+      (c >= 0xf900 && c <= 0xfaff) ||
+      (c >= 0xfe30 && c <= 0xfe4f) ||
+      (c >= 0xff00 && c <= 0xff60) ||
+      (c >= 0xffe0 && c <= 0xffe6) ||
+      (c >= 0x20000 && c <= 0x3fffd))
+    ? 2
+    : 1;
+}
+
+/** A line as terminal cells: the second cell of a wide character is `null`. Pure. */
+function cellsOf(line) {
+  const cells = [];
+  for (const ch of Array.from(String(line || ""))) {
+    cells.push(ch);
+    if (cellWidthOf(ch) === 2) cells.push(null);
+  }
+  return cells;
+}
+
+function sliceCells(cells, from, to) {
+  return cells
+    .slice(from, to === undefined || to <= from ? undefined : to)
+    .filter((c) => c !== null)
+    .join("")
+    .trim();
+}
+
+/**
+ * The cell where each column of a winget table starts, from its header: `{ id, version, available, source }`.
+ * The upgrade table is Name, Id, Version, Available[, Source] in every display language (German "Name ID Version
+ * Verfügbar Quelle"), so the 2nd to 5th words are the columns. A header of another shape is read by the English names
+ * as before; anything else is not a table this reader knows (null). Pure.
+ */
+function wingetColumns(header) {
+  const cells = cellsOf(header);
+  const starts = [];
+  const words = [];
+  for (let i = 0; i < cells.length; i++) {
+    const here = cells[i];
+    if (here === null || !String(here).trim()) continue;
+    const before = i === 0 ? " " : cells[i - 1];
+    if (before !== null && !String(before).trim()) {
+      starts.push(i);
+      words.push("");
+    }
+    words[words.length - 1] += here;
+  }
+  if (starts.length === 4 || starts.length === 5) {
+    return {
+      id: starts[1],
+      version: starts[2],
+      available: starts[3],
+      source: starts[4],
+    };
+  }
+  const named = (word) => {
+    const at = words.findIndex((w) => w === word);
+    return at < 0 ? undefined : starts[at];
+  };
+  const id = named("Id");
+  const available = named("Available");
+  if (id === undefined || available === undefined) return null;
+  return { id, version: named("Version"), available, source: named("Source") };
+}
+
+/**
+ * The value winget's table holds for a package id. A narrow console shortens a long Id with "…"
+ * (Microsoft.VisualStudio.2022.Build…): such a cell answers for the id it is the start of (the longest such cell).
+ * `known` lists the other package ids the caller knows: a shortened cell that is also the start of one of them
+ * (Microsoft.DotNet.DesktopRu… for runtime 8 and 9) could be either package, so it answers for neither. Pure.
+ */
+function wingetTableValue(table, id, known = []) {
+  const want = String(id || "");
+  if (!want || !table || typeof table !== "object") return undefined;
+  if (Object.prototype.hasOwnProperty.call(table, want)) return table[want];
+  let best = null;
+  for (const key of Object.keys(table)) {
+    if (!/(…|\.\.\.)$/.test(key)) continue;
+    const stem = key.replace(/(…|\.\.\.)$/, "");
+    if (
+      /^[^.\s]+\.[^.\s]/.test(stem) &&
+      want.startsWith(stem) &&
+      !(Array.isArray(known) ? known : []).some(
+        (other) => other && other !== want && String(other).startsWith(stem),
+      ) &&
+      (!best || stem.length > best.stem.length)
+    )
+      best = { stem, key };
+  }
+  return best ? table[best.key] : undefined;
 }
 
 /* ------------------------------------------------- ordered source chains */
@@ -972,7 +1128,7 @@ function parseWingetUpgrade(text) {
  *   pinned        the catalogue's own pin; used last, after the cached answer
  *
  * A source that sent an ETag or Last-Modified is asked again with If-None-Match / If-Modified-Since, so a 304 costs
- * no body (and no GitHub quota). Answers live in a small JSON file in the data root; with every source down the last
+ * no body (an anonymous 304 from api.github.com still counts against its hourly limit). Answers live in a small JSON file in the data root; with every source down the last
  * answer is served marked `stale`, never an empty row. Nothing here owns a timer: the daily pass is planned by
  * `planFeedRefresh` and started by the refresh scheduler that already runs.
  */
@@ -1149,13 +1305,16 @@ async function httpGet(
           ...rate,
         };
         if (status === 304) return { ...meta, notModified: true, text: "" };
-        if (!res.ok)
+        if (!res.ok) {
+          const retryAfterRawMs = retryAfterMs(header("retry-after"), Infinity);
           throw Object.assign(new Error(`${host} answered ${status}`), {
             status,
             retryAfterMs: retryAfterMs(header("retry-after")),
-            retryAfterRawMs: retryAfterMs(header("retry-after"), Infinity),
+            retryAfterRawMs,
             ...rate,
+            ...(await rateLimitMessageOf(res, status, remaining, retryAfterRawMs)),
           });
+        }
         if (bodyless) {
           try {
             await res.body?.cancel?.();
@@ -2776,11 +2935,14 @@ async function githubWebCommit(s, ctx = {}) {
 
 /**
  * api.github.com answers an anonymous caller 60 requests an hour. FRIDAY reads no token and no login, so the limit is
- * handled instead of fought: the first 403/429 (or `x-ratelimit-remaining: 0`) is recorded as "limited until <reset>"
+ * handled instead of fought: the first real limit answer (`githubRateLimited`: a 429, or a 403 with
+ * `x-ratelimit-remaining: 0`, a retry-after header or a rate-limit message; any other 403 is a refusal, not a limit),
+ * or a 200 with `x-ratelimit-remaining: 0`, is recorded as "limited until <reset>"
  * in `<root>/cache/github-limit.json` (every process of the run reads it), and until then no GitHub source asks the API:
  * the github.com pages (Atom feed, redirect, expanded assets) and the item's other official sources answer at once,
  * with no pause and no retry. One line says so, once per run. A 200 answer is remembered per URL for a few minutes so
- * the same repository is never asked twice in a run, and a 304 (the stored ETag still matches) costs no quota at all.
+ * the same repository is never asked twice in a run. A 304 (the stored ETag still matches) saves the body only: an
+ * anonymous conditional request still counts against the 60 an hour, so the memo is what spares the quota.
  */
 const GITHUB_LIMIT_SCHEMA = 1;
 const GITHUB_LIMIT_FALLBACK_MS = 15 * 60 * 1000;
@@ -2815,6 +2977,7 @@ const GITHUB_HOSTS = new Set([
 const newGithubState = () => ({
   until: 0,
   cause: 0,
+  shortTerm: false,
   announced: false,
   fileRun: "",
   noAnswerUntil: 0,
@@ -2840,9 +3003,36 @@ const clockText = (ms) => {
   const d = new Date(ms);
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 };
-/** The one line that says the API is limited (printed once per run). */
-const githubLimitLine = (until) =>
-  `GitHub API limit reached until ${clockText(until)}; using github.com pages`;
+/** "GMT+5:30", "UTC", "GMT-5": the zone this PC's clock shows, named so a reset time is never read in the wrong zone. */
+function zoneName(ms) {
+  try {
+    const part = new Intl.DateTimeFormat("en-US", { timeZoneName: "short" })
+      .formatToParts(new Date(ms))
+      .find((p) => p.type === "timeZoneName");
+    return part?.value || "local time";
+  } catch {
+    return "local time";
+  }
+}
+/** "09:29 GMT+5:30", with the date when it is not today: the reset time on this PC's clock, its zone named. */
+function resetClockText(ms, now = Date.now()) {
+  const d = new Date(ms);
+  const day = (x) =>
+    `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
+  const date = day(d) === day(new Date(now)) ? "" : `${day(d)} `;
+  return `${date}${clockText(ms)} ${zoneName(ms)}`;
+}
+/**
+ * The one line that says the API is limited (printed once per run), in the words of scripts/update-root-archive.cjs
+ * `limitText`: which limit is used up and until when, with the zone named. FRIDAY's source lookups read no token, so the
+ * hourly limit is always the anonymous one; a Retry-After with no reset time is GitHub's short-term limit.
+ */
+const githubLimitLine = (until, { shortTerm = false, now = Date.now() } = {}) =>
+  `GitHub API limit reached until ${resetClockText(until, now)} (${
+    shortTerm
+      ? "GitHub's short-term limit: it asked to wait"
+      : "the hourly limit for anonymous API reads, 60 an hour per network address"
+  }); using github.com pages`;
 /** The one line that says GitHub does not answer at all (printed once per run). */
 const githubNoAnswerLine = (until) =>
   `GitHub is not answering right now: GitHub sources are skipped until ${clockText(until)}; other sources still answer`;
@@ -2920,7 +3110,9 @@ function githubGateFor(file, { now = Date.now, announce, scope } = {}) {
     }
     let shown;
     try {
-      shown = (announce || githubAnnouncer || defaultGithubAnnounce)(githubLimitLine(st.until));
+      shown = (announce || githubAnnouncer || defaultGithubAnnounce)(
+        githubLimitLine(st.until, { shortTerm: st.shortTerm === true, now: now() }),
+      );
     } catch {
       /* a console that cannot print must not stop a lookup */
     }
@@ -3044,6 +3236,8 @@ function githubGateFor(file, { now = Date.now, announce, scope } = {}) {
     /** Record a limit answered by the API: until the reset header, else Retry-After, else a quarter of an hour. */
     note({ resetMs = 0, retryAfterMs: after = 0, status = 403 } = {}) {
       st.cause = Number(status) || 403;
+      // GitHub's short-term (secondary) limit names a wait and no reset time; the hourly one names its reset.
+      st.shortTerm = !(Number(resetMs) > 0) && Number(after) > 0;
       const t = now();
       let until = Math.max(Number(resetMs) || 0, after > 0 ? t + after : 0);
       if (!(until > t)) until = t + GITHUB_LIMIT_FALLBACK_MS;
@@ -3172,7 +3366,7 @@ async function githubApiGet(url, ctx = {}, extra = {}) {
   try {
     got = await httpGet(url, { ...ctx, ...extra });
   } catch (error) {
-    if (error?.status === 403 || error?.status === 429) {
+    if (githubRateLimited(error)) {
       gate.note({
         resetMs: error.rateResetMs,
         retryAfterMs: error.retryAfterRawMs,
@@ -4807,6 +5001,8 @@ function agreeOnDigest(pinned, official) {
 
 module.exports = {
   FEEDS,
+  TESSERACT_INSTALLER_ARGS,
+  TESSERACT_LANGUAGES,
   knownGoodProblem,
   expandTemplate,
   hasFeed,
@@ -4820,6 +5016,7 @@ module.exports = {
   feedFailure,
   hashFromSums,
   parseWingetUpgrade,
+  wingetTableValue,
   newestAppcastVersion,
   compareDotted,
   // ordered source chains
@@ -4882,6 +5079,7 @@ module.exports = {
   resetGithubGates,
   setGithubLimitAnnouncer,
   githubLimitLine,
+  githubRateLimited,
   parseGithubList,
   parseHfModel,
   // resolver building blocks (electron/pin-resolver.cjs)

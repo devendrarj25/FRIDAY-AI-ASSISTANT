@@ -10,13 +10,14 @@ import { Input } from "@/components/ui/input";
 import { HudPanel, StatusPill } from "@/components/friday/ui";
 import { connectionLabel } from "@/lib/friday/github-updates";
 import { PROJECT_IDENTITY } from "@/lib/friday/brain/project-identity";
-import { ACCESS_TEXT, when } from "./shared";
+import { ACCESS_TEXT, installedSourceRef, isOfficialRepo, when } from "./shared";
 import { useUpdates } from "./UpdatesContext";
 
 export function RepositoryTab() {
   const c = useUpdates();
   const { desktop, config, connection, session, access } = c;
-  const locked = c.blocked;
+  // Reading GitHub and saving the encrypted settings wait only for this page's own job, never for a folder update.
+  const locked = c.locked;
   const text = ACCESS_TEXT[access];
   return (
     <div className="space-y-4">
@@ -42,7 +43,7 @@ export function RepositoryTab() {
             <button
               type="button"
               className="text-note text-accent underline-offset-2 hover:underline"
-              disabled={locked || config.repo === PROJECT_IDENTITY.repository}
+              disabled={locked || isOfficialRepo(config.repo, PROJECT_IDENTITY.repository)}
               onClick={() => c.patch({ repo: PROJECT_IDENTITY.repository })}
             >
               Use the official FRIDAY repository
@@ -64,7 +65,15 @@ export function RepositoryTab() {
           </Button>
           <StatusPill label={text.title} tone={text.tone} />
         </div>
-        <p className="mt-2 text-xs text-muted-foreground">{text.hint}</p>
+        <p className="mt-2 text-xs text-muted-foreground">
+          {text.hint}
+          {access === "rate-limited" && c.rateLimitedUntil
+            ? ` GitHub's API limit comes back at ${when(c.rateLimitedUntil)}.`
+            : ""}
+          {connection && "testedAt" in connection && connection.testedAt
+            ? ` Tested ${when(connection.testedAt)}.`
+            : ""}
+        </p>
 
       </HudPanel>
 
@@ -244,7 +253,7 @@ export function RepositoryTab() {
               Session: {connectionLabel(session.state)} — {session.message}
             </p>
           ) : null}
-          <p>Installed ref: {config.appliedRef ? config.appliedRef.slice(0, 12) : "unknown"}</p>
+          <p>Installed ref: {installedSourceRef({ config, check: c.check, rootStatus: c.root.status }) || "unknown"}</p>
         </div>
       </HudPanel>
     </div>

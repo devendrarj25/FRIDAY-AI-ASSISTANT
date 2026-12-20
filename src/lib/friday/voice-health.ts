@@ -9,6 +9,7 @@
 
 import type { SelfProblem } from "./brain/self-diagnosis";
 import { earLine, type EarLang } from "./ear-lines";
+import { isEarIdleReason } from "./voice-heal";
 import { earCanHear, earIsComing, type EarView } from "./voice-state";
 
 /** Live facts from the Auto voice session. Registered by assistant-mode. */
@@ -318,6 +319,13 @@ export function earProblemLine(ear: EarView, lang: EarLang = "en"): string {
   }
 }
 
+/** The Intent card's ear line: never the worker's raw words; an idle worker is warming up. */
+export function earIntentLine(sttReason?: string | null): string {
+  return isEarIdleReason(sttReason)
+    ? "speech recognition warming up"
+    : "speech recognition not ready";
+}
+
 /**
  * The ONE answer to "is she listening, and if not, why". The centre card's ACTION line, the Intent line, the Auto bar,
  * the phase chip, the transcript's empty line and the tray tooltip all read this, so no surface can say "Microphone
@@ -420,15 +428,28 @@ export function listeningStatus(input: ListeningInput): ListeningStatus {
   }
   if (ear.state === "unavailable") {
     const automatic = ear.nextTryS !== null || ear.cause === "ear-offline";
-    const reason = String(input.sttReason || "not verified")
-      .replace(/\s+/g, " ")
-      .slice(0, 80);
+    // An idle worker with no fault named is warming up.
+    if (isEarIdleReason(input.sttReason) && (ear.cause === "ear-missing" || ear.cause === "none")) {
+      const bar = earLine("getting-ready", lang);
+      return {
+        ...base,
+        key: "ear-preparing",
+        action: bar,
+        intent: earIntentLine(input.sttReason),
+        bar,
+        chip: { key: "preparing", label: "Getting ready", tone: "idle" },
+        tray: "FRIDAY — speech recognition warming up",
+        empty: bar,
+        coming: true,
+        announce: bar,
+      };
+    }
     const line = earProblemLine(ear, lang);
     return {
       ...base,
       key: "ear-unavailable",
       action: earLine("not-ready", lang),
-      intent: `speech recognition not ready (${reason})`,
+      intent: earIntentLine(""),
       bar: line,
       tray: "FRIDAY — speech recognition not ready",
       empty: line,

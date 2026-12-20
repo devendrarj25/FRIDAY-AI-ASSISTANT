@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { HudPanel, StatusPill, ToggleRow } from "@/components/friday/ui";
 import { CheckResults } from "./CheckResults";
-import { foundBy, relativeTime, when, type Tone } from "./shared";
+import { foundBy, rateLimitActive, relativeTime, when, type Tone } from "./shared";
 import { useUpdates } from "./UpdatesContext";
 
 const clock = (ms?: number) =>
@@ -71,10 +71,11 @@ export function CheckTab() {
         }
       >
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" disabled={!desktop || c.blocked} onClick={() => c.testConnection()}>
+          {/* Reading GitHub waits only for this page's own job, never for a folder update. */}
+          <Button variant="outline" disabled={!desktop || c.locked} onClick={() => c.testConnection()}>
             <PlugZap className="size-4" /> Test connection
           </Button>
-          <Button variant="outline" disabled={!desktop || c.blocked} onClick={() => c.checkNow()}>
+          <Button variant="outline" disabled={!desktop || c.locked} onClick={() => c.checkNow()}>
             <RefreshCw className={c.busy === "check" ? "size-4 animate-spin" : "size-4"} /> Check for
             updates
           </Button>
@@ -98,9 +99,9 @@ export function CheckTab() {
         </ul>
         <div className="mt-3 rounded-surface border border-border/60 bg-background/40 p-3 text-xs">
           <p className="text-note uppercase tracking-wide text-accent">GitHub request limit</p>
-          {check?.rateLimitedUntil && check.rateLimitedUntil > (check.at ?? 0) ? (
+          {c.rateLimitedUntil && rateLimitActive(c.rateLimitedUntil) ? (
             <p className="mt-1 text-foreground">
-              The API limit is used up until {clock(check.rateLimitedUntil)}. The web road answers
+              The API limit is used up until {clock(c.rateLimitedUntil)}. The web road answers
               instead, so checks and downloads keep working.
             </p>
           ) : rate && typeof rate.remaining === "number" ? (

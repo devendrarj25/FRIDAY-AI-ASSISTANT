@@ -520,6 +520,10 @@ function memoryFor(f, cfg, view, options = {}) {
     const total = card.vramGb;
     const free = sameCard(card) ? positive(f.vramFreeGb) : null;
     const headroom = gpuHeadroomFor(total, rules);
+    // The speech ear the voice plan places on this card shares it with the chat model at run time
+    // (options.speechVramGb): the pick is not made smaller for it, the engines keep it free (--fit-target and
+    // OLLAMA_GPU_OVERHEAD), so llama.cpp and Ollama put a few more layers in RAM instead of filling the card.
+    const runtimeHeadroom = gpuHeadroomFor(total, rules, null, num(options.speechVramGb) ?? 0);
     cuda = {
       backend: "cuda",
       estimated: false,
@@ -527,6 +531,7 @@ function memoryFor(f, cfg, view, options = {}) {
       freeGb: free,
       usableGb: total - headroom,
       headroomGb: headroom,
+      runtimeHeadroomGb: runtimeHeadroom,
       freeUsableGb: free === null ? null : round1(free - headroom),
     };
   }
@@ -674,11 +679,34 @@ function reserveFor(ramTotal, rules, speechGb = 0) {
   return osBaseFor(ramTotal, rules) + Math.max(0, speechGb);
 }
 
-/** The video memory a card keeps for the desktop and the speech models: the larger of a floor and a share of the card. */
-const gpuHeadroomFor = (totalGb, rules, floorGb = null) => {
+/**
+ * The video memory a card keeps for the desktop and the speech models: the larger of a floor and a share of the card,
+ * and, when the voice plan puts the speech ear on this card (`speechVramGb`), the display's own reserve (the resource
+ * governor's rule) plus that ear, so the chat model and the ear fit on the card together. The pick uses the first form;
+ * the run-time margin (--fit-target, OLLAMA_GPU_OVERHEAD) uses the second. With the speech figure fixed, a bigger card
+ * never keeps less for the chat model.
+ */
+const gpuHeadroomFor = (totalGb, rules, floorGb = null, speechVramGb = 0) => {
   const b = budgetOf(rules);
-  return Math.max(floorGb ?? b.headroomMin, b.headroomShare * totalGb);
+  const base = Math.max(floorGb ?? b.headroomMin, b.headroomShare * totalGb);
+  const speech = num(speechVramGb) ?? 0;
+  if (!(speech > 0) || !(num(totalGb) > 0)) return base;
+  const displayGb = require("./resource-governor.cjs").displayReserveMb(totalGb * 1024) / 1024;
+  return Math.round(Math.max(base, displayGb + speech) * 100) / 100;
 };
+
+/**
+ * The video memory the voice plan's speech ear takes on the card (config/chat-tiers.json `budget.gpuHeadroom.speechVramGb`
+ * by size class, the int8 figure of kernel/stt.py EAR_VRAM_GB): 0 when the ear runs on the CPU or no voice is planned.
+ */
+function speechVramOf(voicePlan, rules) {
+  if (!isRecord(voicePlan) || !voicePlan.planned || voicePlan.sttDevice !== "cuda") return 0;
+  const head = isRecord(rules?.budget?.gpuHeadroom) ? rules.budget.gpuHeadroom : {};
+  const table = isRecord(head.speechVramGb) ? head.speechVramGb : {};
+  const size = String(voicePlan.sttSize || "").toLowerCase();
+  const cls = size.includes("large") ? "large" : "small";
+  return num(table[cls]) ?? (cls === "large" ? 1.6 : 0.4);
+}
 
 /** The memory of a model row in GB: weights (with the loader overhead), the key-value cache of `ctx` tokens, the fixed cache. */
 const kvGbOf = (row, ctx, rules) => {
@@ -1561,7 +1589,10 @@ function chatModelFor(facts, options = {}) {
     numCtx,
     flashAttn: flashOn ? "on" : "auto",
     kvCache: flashOn && (numCtx > (num(n.q8CacheAboveCtx) ?? 16384) || tightCard) ? "q8_0" : "f16",
-    fitTargetMb: kind === "cpu" ? null : Math.round((mem.gpu.headroomGb ?? 1) * 1024),
+    fitTargetMb:
+      kind === "cpu"
+        ? null
+        : Math.round((mem.gpu.runtimeHeadroomGb ?? mem.gpu.headroomGb ?? 1) * 1024),
     nGpuLayers: kind === "cpu" ? 0 : "auto",
     nCpuMoe:
       kind === "hybrid" && (main.moe === true || activeFractionOf(main) !== null) ? "all" : null,
@@ -1789,6 +1820,7 @@ function planChat(f, deps, ctx) {
     ...(deps.llamaPin !== undefined ? { llamaPin: deps.llamaPin } : {}),
     ...(isRecord(deps.measured) ? { measured: deps.measured } : {}),
     ...(num(deps.speechBudgetGb) !== null ? { speechBudgetGb: deps.speechBudgetGb } : {}),
+    ...(num(ctx.speechVramGb) > 0 ? { speechVramGb: ctx.speechVramGb } : {}),
     diskReserveGb: ctx.diskReserveGb,
   });
   const base = {
@@ -3230,7 +3262,12 @@ function buildSetupPlan(facts, deps = {}) {
         : 0;
     let voicePlan = planVoice(f, deps, first, pk);
     const bytesOf = (v) => (v.planned ? v.downloadBytes : 0);
-    let chatPlan = planChat(f, deps, { diskReserveGb: ((fixed + bytesOf(voicePlan)) * 1.3) / GIB });
+    // The ear the voice plan puts on the card is kept free beside the chat model (and so in Core's --fit-target).
+    const speechVramGb = speechVramOf(voicePlan, loadTiers(deps)?.rules);
+    let chatPlan = planChat(f, deps, {
+      diskReserveGb: ((fixed + bytesOf(voicePlan)) * 1.3) / GIB,
+      speechVramGb,
+    });
     // When the voice plan took the room the first chat pick needed (no model, or a smaller one), plan the voice again
     // with that room held back: its optional models yield, then the chat again.
     // The pick counts with the fast model pulled beside it: a squeeze that keeps room for the best model alone leaves the
@@ -3244,6 +3281,7 @@ function buildSetupPlan(facts, deps = {}) {
         voicePlan = squeezed;
         chatPlan = planChat(f, deps, {
           diskReserveGb: ((fixed + bytesOf(voicePlan)) * 1.3) / GIB,
+          speechVramGb: speechVramOf(voicePlan, loadTiers(deps)?.rules),
         });
       }
     }
@@ -3645,6 +3683,59 @@ const ORT_LIBS_LABEL = Object.freeze({
   "cuda13-libs": "CUDA 13 libraries for ONNX Runtime",
 });
 
+/** "b13524" for a build number or tag written either way ("13524", "b13524"), "" for none. */
+const bTagOf = (value) => {
+  const plainTag = String(value ?? "")
+    .trim()
+    .replace(/^b(?=\d)/i, "");
+  return plainTag ? (/^\d/.test(plainTag) ? `b${plainTag}` : plainTag) : "";
+};
+
+/** "b13524 is older than the newest official release b13525; 239 MB to download, cudart reused (426 MB already here)". */
+function llamaUpdateWords(update) {
+  const u = isRecord(update) ? update : {};
+  const mb = (bytes) => `${Math.max(1, Math.round((Number(bytes) || 0) / 1e6))} MB`;
+  const size =
+    Number(u.bytes) > 0 ? `${mb(u.bytes)} to download` : "the size is read at install time";
+  const kept = Number(u.keptBytes) > 0 ? `, cudart reused (${mb(u.keptBytes)} already here)` : "";
+  return `${bTagOf(u.from)} is older than the newest official release ${bTagOf(u.to)}; ${size}${kept}`;
+}
+
+/**
+ * The plan with a pending update of the llama.cpp build this PC already has: the setup step that read the newest release
+ * found the installed build older (`update` = `{ from, to, backend, bytes, keptBytes }`). The row stays `present` (the
+ * build in use stays the fallback until the new one started) and carries `update`, and the bytes the update downloads are
+ * counted in the llama stage and the totals, so the plan printed before the download says what the step fetches. Pure.
+ */
+function withLlamaUpdate(plan, update) {
+  if (!isRecord(plan) || !isRecord(plan.llama) || !isRecord(update)) return plan;
+  const bytes = Math.max(0, Math.round(Number(update.bytes) || 0));
+  const row = {
+    from: bTagOf(update.from),
+    to: bTagOf(update.to),
+    backend: text(update.backend) || plan.llama.install?.backend || "cpu",
+    bytes,
+    keptBytes: Math.max(0, Math.round(Number(update.keptBytes) || 0)),
+  };
+  const out = { ...plan, llama: { ...plan.llama, update: row } };
+  if (isRecord(plan.download) && Array.isArray(plan.download.byStage)) {
+    const had = plan.download.byStage.some((x) => x?.stage === "llama");
+    const byStage = had
+      ? plan.download.byStage.map((x) =>
+          x?.stage === "llama" ? { ...x, bytes: (Number(x.bytes) || 0) + bytes } : x,
+        )
+      : [{ stage: "llama", bytes }, ...plan.download.byStage];
+    out.download = {
+      ...plan.download,
+      byStage,
+      totalBytes: (Number(plan.download.totalBytes) || 0) + bytes,
+    };
+  }
+  if (Number.isFinite(Number(plan.downloadBytes)))
+    out.downloadBytes = Number(plan.downloadBytes) + bytes;
+  return out;
+}
+
 /** The lines setup prints in its "this PC" block. */
 function describePlan(plan) {
   const p = isRecord(plan) ? plan : {};
@@ -3688,7 +3779,11 @@ function describePlan(plan) {
     return lines;
   }
   const l = p.llama;
-  if (l && !GOT_NOTHING.has(l.action))
+  if (l && isRecord(l.update))
+    add(
+      `llama.cpp: update ${l.update.backend || l.install?.backend || "cpu"} (${llamaUpdateWords(l.update)})`,
+    );
+  else if (l && !GOT_NOTHING.has(l.action))
     add(
       `llama.cpp: ${l.action} ${l.install?.backend || "cpu"} (${l.reason})${l.fallbacks ? `; fallbacks ${l.fallbacks.join(" > ")}` : ""}${l.deferReason ? `; waits: ${l.deferReason}` : ""}`,
     );
@@ -3872,6 +3967,8 @@ module.exports = {
   CANDIDATES_SWITCH,
   CUDA_LIBS_BYTES,
   buildSetupPlan,
+  withLlamaUpdate,
+  llamaUpdateWords,
   specsFromPlan,
   chatModelFor,
   describePlan,
@@ -3883,6 +3980,7 @@ module.exports = {
   speechBudgetFor,
   budgetOf,
   gpuHeadroomFor,
+  speechVramOf,
   voiceModelTags,
   planFingerprint,
   changedFacts,

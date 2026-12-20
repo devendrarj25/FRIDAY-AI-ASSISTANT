@@ -12,8 +12,9 @@ import type { LocalModelStatus } from "../desktop";
 import type { ModelLiveState } from "../model-live";
 import { modelLiveState } from "../model-live";
 import type { RegistryModel, RegistryState } from "../model-registry";
+import type { GpuState } from "../gpu-state";
 import type { GovernorStatusWithRunners } from "../runner-status";
-import { runnerLine, runnerRouteLine, visibleRunners } from "../runner-status";
+import { placementText, runnerLine, runnerRouteLine, visibleRunners } from "../runner-status";
 import { scrubSelfText } from "./self-model";
 
 /** Fleet facts describe this PC and what runs on it: they are private, like the other PC facts. */
@@ -51,7 +52,17 @@ export type FleetRunner = {
   name: string;
   line: string;
   loaded: string[];
+  /** Where each loaded model sits (GPU, CPU or split), only for the models the runner reported a placement for. */
+  placement: Array<{ model: string; where: string }>;
   queued: number;
+};
+
+/** What the GPU manager says about compute: which adapter, whether FRIDAY computes on it, and why not. */
+export type FleetGpu = {
+  headline: string;
+  onGpu: boolean;
+  adapter: string;
+  fallback: string | null;
 };
 
 export type FleetSnapshot = {
@@ -63,6 +74,8 @@ export type FleetSnapshot = {
   runners: FleetRunner[];
   lastRoute: { model: string; outcome: string; why: string } | null;
   runnerRoute: string;
+  /** Null when gpu:state was not read for this snapshot. */
+  gpu: FleetGpu | null;
 };
 
 export type FleetInput = {
@@ -71,6 +84,8 @@ export type FleetInput = {
   live?: Pick<ModelLiveState, "byId" | "decisions"> | null;
   runners?: GovernorStatusWithRunners | null;
   local?: Pick<LocalModelStatus, "models" | "runners"> | null;
+  /** The GPU manager's state (gpu:state), when the caller read it. */
+  gpu?: Pick<GpuState, "headline" | "compute" | "fallback"> | null;
   now: number;
 };
 
@@ -138,6 +153,10 @@ export function buildFleetSnapshot(input: FleetInput): FleetSnapshot {
     name: r.name,
     line: scrubSelfText(runnerLine(r)),
     loaded: r.resident.filter((m) => m.state === "ready").map((m) => scrubSelfText(m.id)),
+    placement: r.resident
+      .filter((m) => m.state === "ready")
+      .map((m) => ({ model: scrubSelfText(m.id), where: placementText(m) }))
+      .filter((p) => p.where),
     queued: input.runners?.runners?.queue?.[r.id]?.waiting ?? 0,
   }));
   const decisions = input.live?.decisions ?? [];
@@ -154,6 +173,17 @@ export function buildFleetSnapshot(input: FleetInput): FleetSnapshot {
       ? { model: labelOf(last.modelId), outcome: last.outcome, why: scrubSelfText(last.why || "") }
       : null,
     runnerRoute: scrubSelfText(runnerRouteLine(input.runners ?? null)),
+    gpu: input.gpu
+      ? {
+          headline: scrubSelfText(String(input.gpu.headline || "")),
+          onGpu: Boolean(input.gpu.compute?.onGpu),
+          adapter: scrubSelfText(String(input.gpu.compute?.adapter || "")),
+          fallback:
+            input.gpu.fallback?.active && input.gpu.fallback.text
+              ? scrubSelfText(String(input.gpu.fallback.text))
+              : null,
+        }
+      : null,
   };
 }
 
@@ -175,15 +205,26 @@ export function describeLoaded(snap: FleetSnapshot): string {
   if (!snap.runners.length && !snap.models.some((m) => m.loaded)) {
     return "No model runner has reported to me yet, so I cannot say what is loaded. Not measured.";
   }
-  const parts = snap.runners.map(
-    (r) =>
-      `${r.name}: ${r.loaded.length ? `loaded ${list(r.loaded)}` : "nothing loaded"} (${r.line})${r.queued ? `, ${r.queued} waiting` : ""}`,
-  );
+  const parts = snap.runners.map((r) => {
+    const where = r.placement.map((p) => `${p.model} ${p.where}`);
+    return `${r.name}: ${r.loaded.length ? `loaded ${list(r.loaded)}` : "nothing loaded"} (${r.line})${where.length ? `; ${where.join("; ")}` : ""}${r.queued ? `, ${r.queued} waiting` : ""}`;
+  });
   const loose = snap.models.filter(
     (m) => m.loaded && !snap.runners.some((r) => r.loaded.includes(m.id)),
   );
   if (loose.length) parts.push(`Also resident: ${list(loose.map((m) => m.label))}`);
-  return `${parts.join(". ")}.`;
+  const gpu = describeGpuCompute(snap);
+  return `${parts.join(". ")}.${gpu ? ` ${gpu}` : ""}`;
+}
+
+/** One or two sentences from the GPU manager: what FRIDAY computes on and, when not on the GPU, why. "" when unread. */
+export function describeGpuCompute(snap: Pick<FleetSnapshot, "gpu">): string {
+  const gpu = snap.gpu;
+  if (!gpu) return "";
+  const head = gpu.headline ? `${gpu.headline.replace(/[.\s]+$/, "")}.` : "";
+  if (gpu.onGpu) return head || `Computing on ${gpu.adapter || "the GPU"}.`;
+  const why = gpu.fallback ? ` Why not on the GPU: ${gpu.fallback.replace(/[.\s]+$/, "")}.` : "";
+  return `${head || "Not computing on the GPU."}${why}`.trim();
 }
 
 /** Why the last request went where it did, from the router's and the runner manager's own notes. */

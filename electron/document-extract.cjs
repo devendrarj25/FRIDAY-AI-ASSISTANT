@@ -8,8 +8,8 @@
  * honestly instead of inventing clauses.
  *
  * `extract` is synchronous and a scanned PDF waits for Python OCR for up to a minute, so the main process never calls it
- * for a PDF: `extractAsync` runs it in a worker thread (this same file, started with `workerData`), and the message loop
- * keeps pumping while the OCR runs.
+ * for a PDF, an archive or a large office file: `extractAsync` runs those in a worker thread (this same file, started
+ * with `workerData`), and the message loop keeps pumping while the OCR runs.
  */
 const fs = require("node:fs");
 const os = require("node:os");
@@ -713,13 +713,30 @@ function extract({ filename = "", text = "", bytes = null } = {}) {
 /** The longest a worker may run: the OCR script itself times out at 60 s. */
 const WORKER_LIMIT_MS = 90_000;
 
+/** An office or e-book file at least this big is unzipped and parsed in the worker too (a large sheet takes seconds). */
+const WORKER_BYTES = 512 * 1024;
+
 /**
- * The same answer as `extract`, without blocking the caller: a PDF (the only kind that can wait on OCR) is extracted in
- * a worker thread, everything else is cheap and runs in place. Never rejects: a failed worker is an error result.
+ * Whether a document is read in a worker thread instead of in place: a PDF (it may wait on OCR for a minute), an archive
+ * (its PDFs reach the same OCR), and a large zipped office or e-book file. Small text, CSV and office files stay in
+ * place, where a worker would cost more than the read.
+ */
+function needsWorker(payload = {}) {
+  const name = String((payload && payload.filename) || "").toLowerCase();
+  if (!payload || !payload.bytes) return false;
+  if (name.endsWith(".pdf") || /\.(zip|tar\.gz|tgz)$/.test(name)) return true;
+  const size = Number(payload.bytes.length ?? payload.bytes.byteLength ?? 0);
+  return /\.(docx|xlsx|xlsm|pptx|odt|ods|odp|epub)$/.test(name) && size >= WORKER_BYTES;
+}
+
+/**
+ * The same answer as `extract`, without blocking the caller: a PDF, an archive or a large office file (`needsWorker`)
+ * is extracted in a worker thread, everything else is cheap and runs in place. Never rejects: a failed worker is an
+ * error result.
  */
 function extractAsync(payload = {}, { WorkerClass = Worker, limitMs = WORKER_LIMIT_MS } = {}) {
   const name = String((payload && payload.filename) || "").toLowerCase();
-  if (!name.endsWith(".pdf") || !payload.bytes) {
+  if (!needsWorker(payload || {})) {
     try {
       return Promise.resolve(extract(payload || {}));
     } catch (error) {
@@ -747,10 +764,19 @@ function extractAsync(payload = {}, { WorkerClass = Worker, limitMs = WORKER_LIM
       resolve(result);
     };
     const failed = (detail) =>
-      finish({
-        kind: "pdf",
-        ...refusePdf(`This PDF has no extractable text and OCR failed (${detail})`),
-      });
+      finish(
+        name.endsWith(".pdf")
+          ? {
+              kind: "pdf",
+              ...refusePdf(`This PDF has no extractable text and OCR failed (${detail})`),
+            }
+          : {
+              kind: "unknown",
+              text: "",
+              rows: [],
+              error: `The document was not read (${detail}).`,
+            },
+      );
     try {
       worker = new WorkerClass(__filename, {
         workerData: { fridayDocumentExtract: true, payload },
@@ -781,6 +807,8 @@ if (!isMainThread && workerData && workerData.fridayDocumentExtract) {
 
 module.exports = {
   extractAsync,
+  needsWorker,
+  WORKER_BYTES,
   unzip,
   packZip,
   parseTar,

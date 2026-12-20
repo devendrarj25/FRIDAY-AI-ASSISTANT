@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import subprocess
 import sys
 import threading
@@ -22,6 +21,7 @@ from collections.abc import Callable
 from typing import Any
 
 from env_guard import child_env
+from env_guard import which as env_which
 
 WINDOWS = sys.platform.startswith("win")
 
@@ -233,7 +233,7 @@ def launch_app(app: str, args: list[str] | None = None, cwd: str | None = None) 
     app = str(app).strip()
     original = app
     args = [str(a) for a in (args or [])]
-    target = app if os.path.isabs(app) and os.path.exists(app) else (shutil.which(app) or app)
+    target = app if os.path.isabs(app) and os.path.exists(app) else (env_which(app) or app)
     if WINDOWS and not os.path.exists(target) and not os.path.isabs(app):
         entries = _start_menu_entries()
         found = resolve_app(app, list(entries))
@@ -854,7 +854,7 @@ def _tesseract_binary() -> str | None:
     otherwise report the engine as missing while it sits in Program Files.
     """
     env = child_env()
-    found = shutil.which("tesseract", path=env.get("PATH") or env.get("Path"))
+    found = env_which("tesseract")
     if found or not WINDOWS:
         return found
     for base in (env.get("ProgramFiles"), env.get("ProgramFiles(x86)")):
@@ -906,8 +906,10 @@ _OCR_LANG_CACHE: dict[str, tuple[float, str]] = {}
 def ocr_language(binary: str) -> str:
     """`hin+eng` when the Hindi data is installed (Hindi, English and Hinglish screens), else `eng`.
 
-    Detects with `tesseract --list-langs`; when only the per-user data folder has it, TESSDATA_PREFIX is pointed
-    there for this process (eng and osd are copied beside it by setup). Cached for a minute.
+    Detects with `tesseract --list-langs`. The engine's own tessdata folder is read first (setup puts hin there,
+    so every program finds it); only when it lacks Hindi is FRIDAY's per-user folder used, and only when that
+    folder gives Hindi AND English (a folder with hin alone would lose English): TESSDATA_PREFIX is then pointed
+    there for this process, so pytesseract and PyMuPDF read the same folder. Cached for a minute.
     """
     now = time.monotonic()
     hit = _OCR_LANG_CACHE.get(binary)
@@ -923,8 +925,10 @@ def ocr_language(binary: str) -> str:
     if not lang:
         folder = _user_tessdata()
         if folder and os.path.isfile(os.path.join(folder, "hin.traineddata")):
-            lang = pick(_tesseract_languages(binary, child_env(extra={"TESSDATA_PREFIX": folder})))
-            if lang:
+            there = pick(_tesseract_languages(binary, child_env(extra={"TESSDATA_PREFIX": folder})))
+            # Hindi without English is no gain: the engine's own English stays.
+            if there == "hin+eng":
+                lang = there
                 os.environ["TESSDATA_PREFIX"] = folder
     lang = lang or "eng"
     _OCR_LANG_CACHE[binary] = (now, lang)

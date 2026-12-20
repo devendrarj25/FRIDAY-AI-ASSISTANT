@@ -414,12 +414,22 @@ describe("a folder without .git updated by update:root is not offered the same c
     expect(out.gitCheckout).toBeUndefined();
   });
 
-  it("still offers a newer head, against the in-app applied ref first and the record when that is all there is", async () => {
+  it("still offers a newer head, against the folder's record first and the shared applied ref only without one", async () => {
     const recorded = "c".repeat(40);
     const remote = "d".repeat(40);
+    // No record yet: the applied ref (an earlier in-app source update) is the only base there is.
+    vi.stubGlobal("fetch", head(remote));
+    const appliedOnly = await sync.checkUpdate(root, {
+      repo: "o/r-archive1",
+      updateToken: "t",
+      channel: "branch",
+      branch: "main",
+      appliedRef: "b".repeat(40),
+    });
+    expect(appliedOnly).toMatchObject({ updateAvailable: true, appliedRef: "b".repeat(40) });
     fs.mkdirSync(path.join(root, "system"), { recursive: true });
     record.recordUpdate(root, { updatedBy: "cmd", sourceCommit: recorded });
-    vi.stubGlobal("fetch", head(remote));
+    // appliedRef is shared with the release channel (a tag after an installer update): the folder's record wins.
     const withApplied = await sync.checkUpdate(root, {
       repo: "o/r-archive2",
       updateToken: "t",
@@ -427,7 +437,7 @@ describe("a folder without .git updated by update:root is not offered the same c
       branch: "main",
       appliedRef: "b".repeat(40),
     });
-    expect(withApplied).toMatchObject({ updateAvailable: true, appliedRef: "b".repeat(40) });
+    expect(withApplied).toMatchObject({ updateAvailable: true, appliedRef: recorded });
     const recordOnly = await sync.checkUpdate(root, {
       repo: "o/r-archive3",
       updateToken: "t",

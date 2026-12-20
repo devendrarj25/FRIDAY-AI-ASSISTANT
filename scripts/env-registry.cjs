@@ -297,6 +297,8 @@ function probeToolchain() {
   })();
   const tesseractOut = capture(tesseractExe, ["--list-langs"]);
   const langs = probes && tesseractOut ? probes.tesseractLanguages(tesseractOut) : null;
+  const hindiFolder =
+    langs && langs.listed && !langs.hin ? fridayTessdataLangs(tesseractExe, capture) : null;
   entries.push(
     row("tesseract", "Tesseract OCR", firstVersion(capture(tesseractExe, ["--version"])), null, {
       path:
@@ -306,7 +308,13 @@ function probeToolchain() {
       health: tesseractOut ? "ready" : "missing",
       detail:
         langs && langs.listed
-          ? `languages: ${langs.langs.join(", ")}${langs.hin ? "" : " (Hindi data not added yet)"}`
+          ? `languages: ${langs.langs.join(", ")}${
+              langs.hin
+                ? ""
+                : hindiFolder
+                  ? `; Hindi: FRIDAY's folder (${hindiFolder.langs.join(", ")}), used by FRIDAY's OCR`
+                  : " (Hindi data not added yet)"
+            }`
           : null,
     }),
   );
@@ -651,6 +659,148 @@ function probeInstalledApp() {
   });
 }
 
+/**
+ * The languages of FRIDAY's own tessdata folder (diagram-ocr.userTessdataDir, where setup puts hin when Tesseract's
+ * folder is not writable), read with the same rule FRIDAY's OCR uses (diagram-ocr.chooseLanguages): the engine is asked
+ * with TESSDATA_PREFIX set to that folder. `{ folder, langs }` when the folder holds hin, else null. Never throws.
+ */
+function fridayTessdataLangs(
+  exe,
+  run = capture,
+  { env = process.env, platform = process.platform, folder: given } = {},
+) {
+  try {
+    const ocr = require("./electron-module.cjs").load("diagram-ocr.cjs");
+    const folder = given === undefined ? ocr.userTessdataDir(env, platform) : given;
+    if (!folder || !fs.existsSync(path.join(folder, "hin.traineddata"))) return null;
+    const out = run(exe, ["--list-langs"], { env: { ...env, TESSDATA_PREFIX: folder } });
+    const langs = out ? ocr.parseLangList(out) : [];
+    return langs.includes("hin") ? { folder, langs } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The llama.cpp engine setup's engines phase installs (runtime/engines/llama.cpp/<tag>), read from its folder marker
+ * (electron/llama-runtime.cjs installedBuild): version is the build tag, `backend` cuda / vulkan / cpu, health ready,
+ * broken (an unverified build) or missing. Repaired by the same engines phase as Ollama.
+ */
+function probeLlamaCpp(dataRoot = pickedRoot(), { needed = false, llama } = {}) {
+  let build = null;
+  let marker = null;
+  try {
+    const runtime = llama || require("./electron-module.cjs").load("llama-runtime.cjs");
+    build = runtime.installedBuild(dataRoot);
+    const folders = runtime.orderedFolders(runtime.engineDir(dataRoot));
+    marker = folders[0]?.marker || null;
+  } catch {
+    build = null;
+  }
+  const tag = marker && typeof marker.tag === "string" ? marker.tag : null;
+  return record("llama.cpp", {
+    label: "llama.cpp (local GGUF engine)",
+    kind: "model-runtime",
+    version: tag,
+    path: build?.server || null,
+    source: "github.com/ggml-org/llama.cpp",
+    capability: ["local-chat", "friday-core"],
+    backend:
+      build?.backend || (marker && typeof marker.backend === "string" ? marker.backend : null),
+    health: !build ? "missing" : build.trusted ? "ready" : "broken",
+    detail: !build
+      ? "not in runtime/engines/llama.cpp - npm run doctor runs the engines phase that installs it"
+      : build.trusted
+        ? `${build.backend || "cpu"} build${tag ? ` ${tag}` : ""}`
+        : "the build in use is not verified - npm run doctor installs it again",
+    optional: !needed,
+    repairable: true,
+  });
+}
+
+/**
+ * Summary rows read from the root index (electron/install-inventory.cjs, <root>/inventory.json; the folders themselves
+ * when no index is written yet), so the registry knows what setup installed without a probe of its own: the speech
+ * weights, the training kits and the CUDA libraries in the venv (setup's `package:cuda-libs` record). All optional.
+ */
+function probeIndexed(dataRoot = pickedRoot(), { inventory: injected } = {}) {
+  let items = [];
+  try {
+    const index = require("./electron-module.cjs").load("install-inventory.cjs");
+    const saved = injected === undefined ? index.readInventory(dataRoot) : injected;
+    if (saved && Array.isArray(saved.items) && saved.schemaVersion >= 2) items = saved.items;
+    else {
+      items = [
+        ...index.diskRows(dataRoot).filter((row) => row.category === "Speech"),
+        ...index.trainingRows(dataRoot),
+      ];
+      const cuda = index.setupRecords(dataRoot).records.get("package:cuda-libs");
+      if (cuda)
+        items.push({
+          id: cuda.id,
+          installed: cuda.status === "ok",
+          version: cuda.version,
+          path: cuda.path,
+        });
+    }
+  } catch {
+    items = [];
+  }
+  const ready = (rows) => rows.filter((row) => row.installed === true);
+  const names = (rows) =>
+    rows.map((row) => String(row.fridayName || row.id).replace(/^(stt-|training:)/, ""));
+  const speech = items.filter((row) => row.category === "Speech");
+  const kits = items.filter((row) => row.category === "Training kit");
+  const cuda = items.find((row) => row.id === "package:cuda-libs");
+  const summary = (id, label, rows, capability, none) => {
+    const good = ready(rows);
+    return record(id, {
+      label,
+      kind: "indexed",
+      version: good.length ? `${good.length} ready` : null,
+      source: "FRIDAY root index (inventory.json)",
+      capability,
+      health: good.length ? "ready" : "missing",
+      detail: good.length
+        ? `${names(good).join(", ")}${rows.length > good.length ? `; not whole: ${names(rows.filter((row) => row.installed !== true)).join(", ")}` : ""}`
+        : rows.length
+          ? `not whole yet: ${names(rows).join(", ")} - npm run doctor`
+          : none,
+      optional: true,
+    });
+  };
+  return [
+    summary(
+      "speech-runtime",
+      "Speech weights (cache/stt)",
+      speech,
+      ["voice", "stt"],
+      "none on disk yet - the voice setup fetches the size this PC plans",
+    ),
+    summary(
+      "training-kit",
+      "Training kits (training/envs)",
+      kits,
+      ["fine-tune"],
+      "none installed - setup adds them where the PC can train",
+    ),
+    record("cuda-libs", {
+      label: "CUDA libraries for speech (venv)",
+      kind: "indexed",
+      version: cuda?.version || null,
+      source: "FRIDAY root index (setup's package:cuda-libs record)",
+      capability: ["voice", "gpu"],
+      health: cuda
+        ? cuda.installed === true || cuda.status === "Ready"
+          ? "ready"
+          : "missing"
+        : "missing",
+      detail: cuda ? null : "not installed - setup adds them on a PC with an NVIDIA GPU",
+      optional: true,
+    }),
+  ];
+}
+
 function probeModelRuntimes() {
   const installedOllama = require("./electron-module.cjs")
     .load("local-library.cjs")
@@ -676,6 +826,8 @@ function probeModelRuntimes() {
           : "not installed on this run; cloud models still work, and npm run setup installs it on your PC",
       optional: !needed,
     }),
+    probeLlamaCpp(pickedRoot(), { needed }),
+    ...probeIndexed(pickedRoot()),
   ];
   return entries;
 }
@@ -764,6 +916,9 @@ const REPAIRS = {
   ],
   // The engines phase installs Ollama and llama.cpp (prefetch-models.cjs), no chat models.
   ollama: [
+    [process.execPath, [path.join(root, "scripts", "setup-python.cjs"), "--phase", "engines"]],
+  ],
+  "llama.cpp": [
     [process.execPath, [path.join(root, "scripts", "setup-python.cjs"), "--phase", "engines"]],
   ],
   electron: [[process.execPath, [path.join(root, "scripts", "ensure-electron.cjs")]]],
@@ -879,6 +1034,8 @@ module.exports = {
   installedApp,
   writeLog,
   REPAIRS,
+  /** The rows read from the llama.cpp engine folder and the root index (setup's installs). */
+  indexProbes: { probeLlamaCpp, probeIndexed, fridayTessdataLangs },
   registryLines,
 };
 

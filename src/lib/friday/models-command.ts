@@ -9,6 +9,7 @@
  * goes on to the normal brain.
  */
 import {
+  apiIdFor,
   modelCatalog,
   modelById,
   providerById,
@@ -22,6 +23,11 @@ import type { GovernorStatusWithRunners } from "./runner-status";
 import { formatTokens, modelLive, modelLiveState, type ModelLiveState } from "./model-live";
 import { modelRegistry, type RegistryState } from "./model-registry";
 import { models as modelsStore, formatGb, isJobActive, type ModelsState } from "./models-engine";
+import { canonicalCommand } from "./installer-answers";
+import { cachedGpuState, readGpuState } from "./brain/pc-awareness";
+import type { GpuState } from "./gpu-state";
+import { actionMode, autonomyAllows } from "./brain/action-risk";
+import type { EngineResult, GovernorEvictResult, GovernorRelieveResult } from "./desktop";
 
 export type ModelsView = {
   models: ModelsState;
@@ -30,6 +36,8 @@ export type ModelsView = {
   now: number;
   /** Runner status from the shared capability store, when the desktop reported one. */
   runners?: GovernorStatusWithRunners | null;
+  /** The GPU manager's last state (gpu:state), so the fleet can say whether she computes on the GPU and why not. */
+  gpu?: Pick<GpuState, "headline" | "compute" | "fallback"> | null;
 };
 
 const list = (items: string[], max = 8) =>
@@ -142,6 +150,7 @@ export function answerModelsQuestion(text: string, view: ModelsView): string | n
       system: view.models.system,
       live: view.live,
       runners: view.runners ?? null,
+      gpu: view.gpu ?? null,
       now: view.now,
     }),
   );
@@ -212,6 +221,7 @@ function currentView(): ModelsView {
     live: modelLive.getSnapshot(),
     now: Date.now(),
     runners: runtimeSnapshot().status as GovernorStatusWithRunners | null,
+    gpu: cachedGpuState(),
   };
 }
 
@@ -274,7 +284,8 @@ function setRolePreference(parsed: NonNullable<ReturnType<typeof parseRolePrefer
 
 /** Brain entry point. Questions are answered; "download/install <model>" starts the same job the button does. */
 export function handleModelsCommand(text: string): string | null {
-  const message = text.trim();
+  // "models scan karo", "qwen 2b download karo": the Hinglish and Devanagari forms read as their English twins.
+  const message = canonicalCommand(text.trim());
   const lower = message.toLowerCase();
   if (/^(refresh|rescan|scan)\s+(the\s+)?(models?|providers?)\b/.test(lower)) {
     void modelsStore.scan();
@@ -300,4 +311,324 @@ export function handleModelsCommand(text: string): string | null {
     void refreshRuntime();
   }
   return answer;
+}
+
+/* ------------------------------------------------------------ runtime control */
+
+/**
+ * "Unload qwen", "qwen unload karo", "GPU free karo", "VRAM खाली करो", "llama.cpp band karo", "start llama server",
+ * "load qwen3:8b", "GPU use karo": the lifecycle commands the Models page has as buttons, from chat and voice in
+ * English, Hinglish and Devanagari. Parsing only; `runRuntimeRequest` acts, behind `runtimeDecision`.
+ */
+export type RuntimeRequest =
+  | { kind: "unload"; model: string }
+  | { kind: "relieve"; gpuOnly: boolean }
+  | { kind: "load"; model: string }
+  | { kind: "engine"; op: "start" | "stop" | "restart"; engine: string; name: string }
+  | { kind: "compute"; compute: "gpu" | "cpu" | "auto" };
+
+/** The local engines FRIDAY can start and stop (electron/models.cjs ENGINE_CONTROL ids), by the names people use. */
+const ENGINE_ALIASES: Array<[RegExp, string, string]> = [
+  [/^(?:the\s+)?ollama(?:\s+(?:server|engine|service))?$/i, "ollama", "Ollama"],
+  [/^(?:the\s+)?lm\s*studio(?:\s+(?:server|engine))?$/i, "lmstudio", "LM Studio"],
+  [
+    /^(?:the\s+)?(?:llama[\s.-]*cpp|llama[\s-]*server|llama\s+engine)(?:\s+(?:server|engine))?$/i,
+    "llamacpp",
+    "llama.cpp",
+  ],
+  [/^(?:the\s+)?vllm(?:\s+(?:server|engine))?$/i, "vllm", "vLLM"],
+  [/^(?:the\s+)?local\s*ai(?:\s+(?:server|engine))?$/i, "localai", "LocalAI"],
+  [/^(?:the\s+)?jan(?:\s+(?:server|engine|app))?$/i, "jan", "Jan"],
+  [/^(?:the\s+)?kobold(?:\s*cpp)?(?:\s+(?:server|engine))?$/i, "koboldcpp", "KoboldCpp"],
+  [
+    /^(?:the\s+)?(?:transformers|hugging\s*face\s+runner|hf\s+runner)(?:\s+(?:server|engine))?$/i,
+    "transformers",
+    "Hugging Face runner",
+  ],
+];
+
+/** The engine a name means, or null ("docker" is a tool service, not a model engine). */
+export function engineNamed(text: string): { id: string; name: string } | null {
+  const t = String(text ?? "").trim();
+  for (const [re, id, name] of ENGINE_ALIASES) if (re.test(t)) return { id, name };
+  return null;
+}
+
+const MEMORY_NOUN = String.raw`(?:the\s+|my\s+)?(?:gpu|vram|video\s+memory|graphics\s+memory|memory|ram|जीपीयू|वीरैम|मेमोरी|रैम)`;
+const RELIEVE: RegExp[] = [
+  new RegExp(
+    String.raw`^(?:free|clear|release|empty)\s+(?:up\s+)?${MEMORY_NOUN}(?:\s+(?:memory|now))?$`,
+    "iu",
+  ),
+  new RegExp(
+    String.raw`^${MEMORY_NOUN}\s+(?:free|khali|khaali|clear|saaf|खाली|फ्री|साफ)(?:\s+(?:kar|karo|kar\s*do|kardo|kijiye|करो|कर\s*दो|कीजिए))?$`,
+    "iu",
+  ),
+  /^unload\s+(?:all|every(?:thing)?|sab|sabhi|saare|सब|सभी)(?:\s+(?:the\s+)?models?|\s+मॉडल)?(?:\s+(?:from\s+)?(?:the\s+)?(?:gpu|vram|memory))?$/iu,
+  /^unload\s+(?:all|sab|sabhi)\s+(?:models?\s+)?(?:idle|unused)(?:\s+models?)?$/iu,
+];
+const GPU_ONLY = /gpu|vram|video|graphics|जीपीयू|वीरैम/iu;
+
+/** The runtime command this line is, or null. Questions ("are you using the GPU?") are never commands. */
+export function parseRuntimeRequest(text: string): RuntimeRequest | null {
+  const raw = String(text ?? "").trim();
+  if (!raw || raw.length > 160 || /\?\s*$/.test(raw)) return null;
+  const t = canonicalCommand(raw)
+    .replace(/[.!।]+$/u, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  for (const re of RELIEVE) if (re.test(t)) return { kind: "relieve", gpuOnly: GPU_ONLY.test(t) };
+  // "use the GPU", "GPU use karo", "switch to GPU", "जीपीयू इस्तेमाल करो": the compute setting, never a question.
+  const compute =
+    /^(?:use|switch\s+to|run\s+on|compute\s+on)\s+(?:the\s+)?(gpu|cpu)$/i.exec(t) ??
+    /^(gpu|cpu)\s+(?:use|istemal|istemaal|par\s+chalao|pe\s+chalao|pr\s+chalao)\s+(?:karo|kar\s*do|kardo|kijiye)$/i.exec(
+      t,
+    ) ??
+    /^(जीपीयू|सीपीयू)\s+(?:इस्तेमाल|यूज़|यूज|उपयोग)\s+(?:करो|कर\s*दो|कीजिए)$/u.exec(t);
+  if (compute) {
+    const word = compute[1]!.toLowerCase();
+    return { kind: "compute", compute: word === "cpu" || word === "सीपीयू" ? "cpu" : "gpu" };
+  }
+  // "qwen ko GPU se hatao", "unload qwen from the gpu".
+  const fromGpu =
+    /^(.+?)\s+(?:ko\s+)?(?:gpu|vram|memory|ram)\s+se\s+(?:hatao|hata\s*do|nikalo|nikaal\s*do|unload\s+karo|utaro)$/i.exec(
+      t,
+    ) ??
+    /^(?:unload|offload|remove|evict)\s+(.+?)\s+from\s+(?:the\s+)?(?:gpu|vram|memory|ram)$/i.exec(
+      t,
+    );
+  if (fromGpu) {
+    // "sab models ko GPU se hatao": every idle model, not one named "sab models".
+    if (ALL_WORD.test(fromGpu[1]!)) return { kind: "relieve", gpuOnly: true };
+    const model = cleanModel(fromGpu[1]!);
+    return looksLikeModel(model) ? { kind: "unload", model } : null;
+  }
+  // "offload this to the cloud", "unload karo", "unload it" are not a model: only a name that reads as one counts.
+  const unload = /^(?:unload|offload|evict)\s+(?:the\s+)?(.+?)(\s+(?:model|मॉडल))?$/iu.exec(t);
+  if (unload) {
+    const model = cleanModel(unload[1]!);
+    return model && (unload[2] || looksLikeModel(model)) ? { kind: "unload", model } : null;
+  }
+  // "load X" is a model only when it reads as one (a tag, a catalog model, or "... model"): "load my last chat" is not.
+  const load =
+    /^(?:load|warm\s*up|preload|pre-?warm)\s+(?:the\s+)?(.+?)(\s+(?:model|मॉडल))?$/iu.exec(t);
+  if (load) {
+    const model = cleanModel(load[1]!);
+    if (model && (load[2] || /^[\w.-]+:[\w.-]+$/.test(model) || modelNamed(model)))
+      return { kind: "load", model };
+  }
+  const engine = /^(start|stop|restart)\s+(?:the\s+)?(.+)$/i.exec(t);
+  if (engine) {
+    const named = engineNamed(engine[2]!);
+    if (named)
+      return {
+        kind: "engine",
+        op: engine[1]!.toLowerCase() as "start" | "stop" | "restart",
+        engine: named.id,
+        name: named.name,
+      };
+  }
+  return null;
+}
+
+const ALL_WORD = /^(?:all|every(?:thing)?|sab|sabhi|saare|सब|सभी)(?:\s|$)/iu;
+/** Words that are never a model's name ("unload it", "unload karo", "offload this"). */
+const NOT_A_MODEL =
+  /^(?:it|this|that|these|those|them|me|karo|kar|do|please|now|abhi|ise|isko|use|usko|ye|yeh|wo|woh|इसे|उसे)$/iu;
+
+/**
+ * Whether a name reads as a model: an engine tag ("qwen3:8b"), a catalog model, a model loaded now, or one short name
+ * of letters and digits ("qwen", "llama3.2"). A phrase ("this to the cloud") never does.
+ */
+function looksLikeModel(name: string): boolean {
+  if (!name || NOT_A_MODEL.test(name)) return false;
+  if (/^[\w./-]+:[\w.-]+$/.test(name) || modelNamed(name)) return true;
+  if (residentNamed(runtimeSnapshot().status as GovernorStatusWithRunners | null, name))
+    return true;
+  return /^(?=.*\p{L})[\p{L}\p{N}._-]{2,60}$/u.test(name);
+}
+
+function cleanModel(text: string): string {
+  return String(text ?? "")
+    .replace(/^(?:the|my|ye|yeh|wo|woh)\s+/i, "")
+    .replace(/\s+(?:model|मॉडल)$/iu, "")
+    .trim()
+    .slice(0, 120);
+}
+
+/** What the autonomy dial says about a runtime command: run now, ask first, or refuse (Stop everything). */
+export function runtimeDecision(_req: RuntimeRequest): "run" | "approve" | "block" {
+  // Every runtime action is reversible (a model loads again, an engine starts again); none is destructive.
+  return autonomyAllows("reversible", actionMode());
+}
+
+/** The approval-card label for a runtime command. */
+export function runtimeLabel(req: RuntimeRequest): string {
+  switch (req.kind) {
+    case "unload":
+      return `unload ${req.model} from memory`;
+    case "relieve":
+      return req.gpuOnly ? "free video memory (idle models)" : "free memory (idle models)";
+    case "load":
+      return `load ${req.model}`;
+    case "engine":
+      return `${req.op} ${req.name}`;
+    case "compute":
+      return `set Compute to ${req.compute.toUpperCase()}`;
+  }
+}
+
+/**
+ * True for a command that only frees the PC (unload one model, stop an engine): Stop everything halts starts and
+ * loads, never a release, so these still run (behind the dial) while halted. Free memory goes through the governor,
+ * which refuses while halted on its own.
+ */
+export function runtimeFreesOnly(req: RuntimeRequest): boolean {
+  return req.kind === "unload" || (req.kind === "engine" && req.op === "stop");
+}
+
+export const RUNTIME_HALTED =
+  "Stop everything is on, so I am not starting, loading or changing anything. Resume FRIDAY first.";
+
+type RuntimeBridge = {
+  governorStatus?: () => Promise<unknown>;
+  governorEvict?: (id: string, runner?: string) => Promise<GovernorEvictResult>;
+  governorRelieve?: (options?: { gpuOnly?: boolean }) => Promise<GovernorRelieveResult>;
+  prewarmModel?: (payload: {
+    trigger?: string;
+    ids?: string[];
+  }) => Promise<{ status: string; reason?: string }>;
+  startModelEngine?: (id: string, selectedModel?: string) => Promise<EngineResult>;
+  stopModelEngine?: (id: string) => Promise<EngineResult>;
+  gpuSetMode?: (change: {
+    compute?: string;
+  }) => Promise<{ ok: boolean; mode?: { compute?: string } }>;
+};
+
+let bridgeOverride: RuntimeBridge | null = null;
+/** Tests inject a fake desktop bridge; null restores window.friday. */
+export function setRuntimeBridgeForTests(bridge: RuntimeBridge | null): void {
+  bridgeOverride = bridge;
+}
+const runtimeBridge = (): RuntimeBridge | null =>
+  bridgeOverride ??
+  (typeof window === "undefined"
+    ? null
+    : ((window as unknown as { friday?: RuntimeBridge }).friday ?? null));
+
+/** The prewarm's skip reasons (electron/model-prewarm.cjs), in plain words. */
+const LOAD_SKIP: Record<string, string> = {
+  "no-local-model": "it is not a local Ollama model I can warm ahead",
+  tier: "this PC's performance tier does not warm models ahead",
+  disabled: "warming ahead is switched off",
+  busy: "the PC is busy right now",
+  recent: "it was warmed a moment ago",
+  error: "the warm-up hit an error",
+};
+
+const NO_DESKTOP = "I can only manage models and engines from the desktop app.";
+const gb = (mb: number) => (mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`);
+
+/** The loaded model a name means: exact id first, then the first id that contains every word of the name. */
+function residentNamed(
+  status: GovernorStatusWithRunners | null,
+  name: string,
+): { id: string; runner: string } | null {
+  const rows = (status?.runners?.runners ?? []).flatMap((r) =>
+    (r.resident ?? []).filter((m) => m.state === "ready").map((m) => ({ id: m.id, runner: r.id })),
+  );
+  const want = name.toLowerCase().replace(/\s+/g, " ").trim();
+  const exact = rows.find((r) => r.id.toLowerCase() === want);
+  if (exact) return exact;
+  const words = want.split(/[\s:]+/).filter(Boolean);
+  return (
+    rows.find((r) => {
+      const id = r.id.toLowerCase().replace(/[-_]/g, " ");
+      return words.every((w) => id.includes(w));
+    }) ?? null
+  );
+}
+
+/**
+ * Act on a runtime command the dial already allowed (or the owner approved), and say what really happened, read
+ * back from the runner manager and the governor afterwards. Never throws.
+ */
+export async function runRuntimeRequest(req: RuntimeRequest): Promise<string> {
+  const api = runtimeBridge();
+  if (!api) return NO_DESKTOP;
+  try {
+    switch (req.kind) {
+      case "relieve": {
+        if (!api.governorRelieve) return NO_DESKTOP;
+        const out = await api.governorRelieve({ gpuOnly: req.gpuOnly });
+        void refreshRuntime();
+        if (out.reason === "halted") return RUNTIME_HALTED;
+        if (!out.ok)
+          return "Nothing to free: every loaded model is in use, pinned (voice, or kept loaded by you), or nothing is loaded.";
+        return `Freed ${out.freed.map((f) => f.id).join(", ")}${out.freedMb ? ` (about ${gb(out.freedMb)})` : ""}. Models in use and pinned ones stay.`;
+      }
+      case "unload": {
+        if (!api.governorEvict) return NO_DESKTOP;
+        const status = ((await api.governorStatus?.().catch(() => null)) ??
+          runtimeSnapshot().status) as GovernorStatusWithRunners | null;
+        const hit = residentNamed(status, req.model);
+        const out = await api.governorEvict(hit?.id ?? req.model, hit?.runner);
+        void refreshRuntime();
+        if (out.ok)
+          return `Unloaded ${out.id}${out.freedMb ? `, about ${gb(out.freedMb)} freed` : ""}. It loads again when a task needs it.`;
+        if (out.reason === "in-use")
+          return `${out.id} is answering right now; I will not pull it out mid-task.`;
+        if (out.reason === "unsupported")
+          return `${out.runner ?? "That runner"} cannot unload one model on its own. Say "stop ${out.runner ?? "the engine"}" to free it.`;
+        if (out.reason === "not-resident")
+          return `${req.model} is not loaded right now, so there is nothing to unload.`;
+        return `${out.id || req.model} did not unload: ${out.error || out.reason || "the engine refused"}.`;
+      }
+      case "load": {
+        if (!api.prewarmModel) return NO_DESKTOP;
+        const spec = modelNamed(req.model);
+        const id = req.model.includes(":") ? req.model : spec ? apiIdFor(spec) : req.model;
+        const out = await api.prewarmModel({ trigger: "model-switch", ids: [id] });
+        void refreshRuntime();
+        if (out.status === "skipped" && out.reason === "resident")
+          return `${req.model} is already loaded.`;
+        if (out.status === "skipped" && out.reason === "halted") return RUNTIME_HALTED;
+        if (out.status === "skipped" || out.status === "failed")
+          return `I did not load ${req.model}: ${LOAD_SKIP[out.reason ?? ""] ?? out.reason ?? "the load failed"}. It still loads on its own when a chat needs it.`;
+        return `Loading ${req.model} now; it stays while in use and leaves after its idle time.`;
+      }
+      case "engine": {
+        if (!api.startModelEngine || !api.stopModelEngine) return NO_DESKTOP;
+        let out: EngineResult;
+        if (req.op === "stop") out = await api.stopModelEngine(req.engine);
+        else if (req.op === "start") out = await api.startModelEngine(req.engine);
+        else {
+          await api.stopModelEngine(req.engine);
+          out = await api.startModelEngine(req.engine);
+        }
+        void refreshRuntime();
+        const did = { start: "started", stop: "stopped", restart: "restarted" }[req.op];
+        return out.ok
+          ? `${req.name} ${did}.${out.detail ? ` ${out.detail}` : ""}`
+          : `${req.name} was not ${did}: ${out.error || out.detail || "the engine did not answer"}.`;
+      }
+      case "compute": {
+        if (!api.gpuSetMode) return NO_DESKTOP;
+        const out = await api.gpuSetMode({ compute: req.compute });
+        const state = await readGpuState(true);
+        if (!out.ok) return "The GPU setting was not saved.";
+        const now = state
+          ? state.compute.onGpu
+            ? ` I compute on ${state.compute.adapter || "the GPU"} now.`
+            : state.fallback.active && state.fallback.text
+              ? ` I am still on the CPU: ${state.fallback.text.replace(/[.\s]+$/, "")}.`
+              : ""
+          : "";
+        return `Compute is set to ${req.compute.toUpperCase()}; speech uses it at once, the kernel from its next start.${now}`;
+      }
+    }
+  } catch (error) {
+    return `That did not work: ${String((error as Error)?.message || error)}.`;
+  }
+  return NO_DESKTOP;
 }

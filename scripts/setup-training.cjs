@@ -43,7 +43,9 @@
  * is CPU only. On a PC with an NVIDIA card the torch packages of those envs are reinstalled from the newest PyTorch wheel
  * index tag the driver supports (`manifest.gpuTorch`, resolved at run time with `uv pip compile`, no version pinned), and
  * LLaMA-Factory gets the same build before its own install. No card or no matching wheel: the CPU build stays (a notice).
- * friday-train-brain keeps its hash-locked cu126 build.
+ * friday-train-brain follows the PC's one tag through its closure compiled at run time (its committed cu126 lock is the
+ * fallback). Every kit that takes a CUDA torch is on ONE Python minor (config/training-envs.json), and an overlay is held to
+ * the torch the brain kit takes for that tag (closureTorch, heldTorchSpecs), so the PC downloads one CUDA torch wheel.
  *
  * Quiet, local, on the FRIDAY drive. Every uv run is `--quiet` with `UV_NO_PROGRESS=1`: the FRIDAY row of each env is the
  * progress, and a failure prints uv's own error lines. `UV_CACHE_DIR` is `<root>/cache/uv` (unless the owner set one) so
@@ -1686,8 +1688,9 @@ function uvCommands(
  * Nothing is pinned: the CUDA generation is the newest PyTorch wheel index (`https://download.pytorch.org/whl/cuNNN`)
  * that the driver supports (the `CUDA Version` nvidia-smi prints, else a driver table) and that really holds a torch
  * wheel for the env's Python and platform (`uv pip compile` resolves it without installing anything); the torch version is
- * the newest on that index. friday-train-brain keeps its hash-locked cu126 build. When no CUDA build resolves, the CPU build
- * stays (a notice, never a failure of the kit).
+ * the newest on that index, or the one the brain kit takes for that tag when it resolves (one wheel for every kit of the
+ * shared Python minor). friday-train-brain follows the same tag through its closure compiled at run time. When no CUDA
+ * build resolves, the CPU build stays (a notice, never a failure of the kit).
  */
 const GPU_TORCH_NOTICE = (env) => `tool:training-gpu-torch-${env}`;
 
@@ -1927,9 +1930,18 @@ function lockWithout(lockText, names = []) {
 /**
  * The uv command that swaps a locked CPU torch for the CUDA build of `tag`: reinstalls just the torch packages of the
  * lock from the tag's index (uv resolves a matching torch and torchvision pair) and leaves every other package alone.
- * `fresh` (an empty environment) leaves the reinstall flags out.
+ * `fresh` (an empty environment) leaves the reinstall flags out. `specs` (heldTorchSpecs) are the requirement lines
+ * when the torch is held to the version the other kits of this PC take; the names are always the reinstall list.
  */
-function torchOverlayArgs(uv, python, tag, packages, policy = GPU_TORCH_DEFAULTS, fresh = false) {
+function torchOverlayArgs(
+  uv,
+  python,
+  tag,
+  packages,
+  policy = GPU_TORCH_DEFAULTS,
+  fresh = false,
+  specs = null,
+) {
   return [
     uv,
     "pip",
@@ -1942,8 +1954,24 @@ function torchOverlayArgs(uv, python, tag, packages, policy = GPU_TORCH_DEFAULTS
     ":all:",
     ...(fresh ? [] : packages.flatMap((p) => ["--reinstall-package", p])),
     ...torchIndexArgs(tag, policy),
-    ...packages,
+    ...(Array.isArray(specs) && specs.length ? specs : packages),
   ];
+}
+
+/**
+ * The CUDA torch a compiled closure holds for `tag` (`2.14.1+cu130` out of a `torch==2.14.1+cu130` line), or "": the
+ * torch the brain kit installs, which the other kits of the same Python and tag are held to (one wheel, one download).
+ */
+function closureTorch(lockText, tag) {
+  if (!/^cu\d+$/.test(String(tag || ""))) return "";
+  const m = new RegExp(`^torch==([^\\s]+\\+${tag})\\s`, "m").exec(String(lockText || ""));
+  return m ? m[1] : "";
+}
+
+/** The requirement lines of an overlay held to one torch version: `torch==2.14.1`, the other packages as they are. */
+function heldTorchSpecs(names, version) {
+  const pub = String(version || "").split("+")[0];
+  return (names || []).map((n) => (n === "torch" && pub ? `torch==${pub}` : n));
 }
 
 /** The default probe runner: `uv` with the packages on stdin, output captured, never shown. */
@@ -2095,6 +2123,7 @@ function ensureLlamaFactory(spec, root, deps = {}) {
                 ["torch"],
                 deps.gpuTorch.policy,
                 true,
+                deps.gpuTorch.specs || null,
               ),
             },
           ]
@@ -2491,6 +2520,7 @@ function preloadOverlayWheels(ctx) {
     tag,
     policy,
   } = ctx;
+  const specs = Array.isArray(ctx.specs) && ctx.specs.length ? ctx.specs : packages;
   const uvPlatform = uvPlatformOf(ctx.platform);
   const minor = minorOf(env.python);
   const tags = interpreterTags(python, { env, platform: ctx.platform, probe: ctx.probeTags });
@@ -2500,7 +2530,7 @@ function preloadOverlayWheels(ctx) {
     minor,
     platform: ctx.platform,
     tag,
-    packages,
+    packages: specs,
     policy,
     run,
   });
@@ -2967,7 +2997,9 @@ function main(argv = process.argv.slice(2), deps = {}) {
     // A new environment is built on the CUDA torch straight away (no CPU torch is installed and thrown away); one that is
     // in place keeps what it has and is only upgraded when the newest stable LLaMA-Factory is newer.
     const interpreter = inPlace ? null : interpreterFor(minor);
-    const pick = inPlace ? { none: true } : torchTagFor(minor, ["torch"]);
+    const pick = inPlace
+      ? { none: true }
+      : alignPick(minor, ["torch"], torchTagFor(minor, ["torch"]));
     if (pick.reason) gpuNotice(env, pick.reason, "PyPI's torch is used");
     const lf = ensureLlamaFactory(spec, root, {
       ...deps,
@@ -2978,7 +3010,7 @@ function main(argv = process.argv.slice(2), deps = {}) {
       newest: deps.newest?.[LLAMAFACTORY_ID] || "",
       interpreter: interpreter ? interpreter.path : "",
       gpuTorch: pick.tag
-        ? { tag: pick.tag, version: pick.version, driver: card?.driver, policy }
+        ? { tag: pick.tag, version: pick.version, driver: card?.driver, policy, specs: pick.specs }
         : null,
     });
     if (lf.status === "failed") {
@@ -3079,7 +3111,11 @@ function main(argv = process.argv.slice(2), deps = {}) {
       clear(GPU_TORCH_NOTICE(env.name));
       return;
     }
-    const pick = torchTagFor(minorOf(env.python), packages);
+    const pick = alignPick(
+      minorOf(env.python),
+      packages,
+      torchTagFor(minorOf(env.python), packages),
+    );
     if (pick.none) return;
     if (!pick.tag) return gpuNotice(env, pick.reason);
     const checkedAt = new Date(now()).toISOString();
@@ -3122,13 +3158,14 @@ function main(argv = process.argv.slice(2), deps = {}) {
             run: probe,
             probeTags: deps.probeTags,
             packages,
+            specs: pick.specs,
             tag: pick.tag,
             policy,
           })
         : 0;
     const r = runUv(
       `${env.name} torch ${pick.tag}`,
-      torchOverlayArgs(uv, python, pick.tag, packages, policy, ahead > 0),
+      torchOverlayArgs(uv, python, pick.tag, packages, policy, ahead > 0, pick.specs),
       dir,
     );
     if (!r || r.error || r.status !== 0) {
@@ -3167,10 +3204,67 @@ function main(argv = process.argv.slice(2), deps = {}) {
     return made;
   };
   // The CUDA torch a kit gets instead of its lock's CPU torch (the same rule the install below follows), or null.
+  // The torch every CUDA kit of one Python minor and tag is held to: the CUDA torch the brain kit takes this run (its
+  // closure compiled for the PC's tag, or the build it keeps), so voice, memory and brain install ONE wheel, downloaded
+  // once. "" when no brain kit of that minor and tag is in this run (each overlay then takes the newest of the tag).
+  const keptTorch = new Map();
+  const kitTorchFor = (minor, tag) => {
+    const key = `${minor}|${tag}`;
+    if (keptTorch.has(key)) return keptTorch.get(key);
+    let version = "";
+    for (const e of envs) {
+      if (version) break;
+      if (e.kit === "trainer" || !indexTagOf((e.indexUrl || [])[0]) || minorOf(e.python) !== minor)
+        continue;
+      const row = rows.find((r) => r.env === e.name);
+      if (!row || row.status === "skipped") continue;
+      if (row.status === "installed" && checkedBefore(`training:${e.name}`)) {
+        const have = packageVersionOf(pythonOf(envDirOf(root, e), platform), "torch", deps);
+        if (closureTorch(`torch==${have} `, tag)) version = have;
+        continue;
+      }
+      let committed = "";
+      try {
+        committed = String(readFile(path.join(repoRoot, e.lock), "utf8"));
+      } catch {
+        committed = "";
+      }
+      if (!committed || !probe || !uv) continue;
+      const made = freshClosureOf(e, committed);
+      if (made.fresh && made.fresh.ok) version = closureTorch(made.fresh.text, tag);
+    }
+    keptTorch.set(key, version);
+    return version;
+  };
+  // A pick held to that torch when it is another version than the newest of the tag and still resolves with the kit's
+  // torch packages (uv pip compile on the tag's index); otherwise the newest stays and the line says why.
+  const alignPick = (minor, names, pick) => {
+    if (!pick || !pick.tag || !names.includes("torch")) return pick;
+    const version = kitTorchFor(minor, pick.tag);
+    if (!version || version === pick.version) return pick;
+    const specs = heldTorchSpecs(names, version);
+    const held = probeTorchTag({
+      uv,
+      minor,
+      platform,
+      tag: pick.tag,
+      packages: specs,
+      policy,
+      run: probe,
+    });
+    if (!held.ok) {
+      log(
+        `NOTE the brain kit's torch ${version} does not resolve with ${names.join(", ")} for Python ${minor}; the newest ${pick.version} is used`,
+      );
+      return pick;
+    }
+    return { ...pick, version: held.version, specs };
+  };
   const gpuOf = (env, lockText) => {
     if (env.gpuTorch !== "runtime" || !card || !uv) return null;
     const names = torchPackagesOf(lockText, policy.packages);
-    const pick = names.length ? torchTagFor(minorOf(env.python), names) : { none: true };
+    const minor = minorOf(env.python);
+    const pick = names.length ? alignPick(minor, names, torchTagFor(minor, names)) : { none: true };
     return pick.tag ? { ...pick, names } : null;
   };
   // One download plan for the whole run, before the first kit: every distinct large wheel of every kit that will be
@@ -3213,7 +3307,7 @@ function main(argv = process.argv.slice(2), deps = {}) {
             minor: minorOf(env.python),
             platform,
             tag: gpu.tag,
-            packages: gpu.names,
+            packages: gpu.specs || gpu.names,
             policy,
             run: probe,
           });
@@ -3512,12 +3606,21 @@ function main(argv = process.argv.slice(2), deps = {}) {
             run: probe,
             probeTags: deps.probeTags,
             packages: gpu.names,
+            specs: gpu.specs,
             tag: gpu.tag,
             policy,
           });
         const r = runUv(
           `${env.name} torch ${gpu.tag}`,
-          torchOverlayArgs(uv, pythonOf(dir, platform), gpu.tag, gpu.names, policy, true),
+          torchOverlayArgs(
+            uv,
+            pythonOf(dir, platform),
+            gpu.tag,
+            gpu.names,
+            policy,
+            true,
+            gpu.specs,
+          ),
           dir,
         );
         gpuDone = Boolean(r) && !r.error && r.status === 0;
@@ -3884,6 +3987,8 @@ module.exports = {
   compileFreshLock,
   compiledLockFile,
   torchOverlayArgs,
+  closureTorch,
+  heldTorchSpecs,
   fetchCudaTags,
   trainerPlan,
   llamaFactoryEnv,

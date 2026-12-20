@@ -1,5 +1,15 @@
 /** Small shared pieces of the Updates section: types, time and the plain names of the pipeline states. */
-import type { GithubConfig, UpdateDownloadProgress } from "@/lib/friday/github-updates";
+import {
+  effectiveConnectionTest,
+  repoSlug,
+  sessionOffline,
+  type GithubCheck,
+  type GithubConfig,
+  type GithubConnection,
+  type GithubTest,
+  type UpdateDownloadProgress,
+} from "@/lib/friday/github-updates";
+import type { RootStatus } from "@/lib/friday/root-update";
 import type { UpdatePhase } from "@/lib/friday/update-store";
 
 export type PipelineState =
@@ -14,6 +24,54 @@ export type ConfigPatch = Partial<GithubConfig> & {
 };
 
 export type Tone = "muted" | "accent" | "primary" | "warning";
+
+/**
+ * A save that changes nothing main has not already confirmed: no token in it, and every field equal to the saved one
+ * (the repository compared as owner/name, so a pasted URL of the same repository is the same). Such a save is not
+ * sent: each real change of the source re-tests the connection against GitHub's anonymous budget.
+ */
+export function unchangedPatch(patch: ConfigPatch, saved: GithubConfig): boolean {
+  if (patch.token !== undefined || patch.updateToken !== undefined) return false;
+  const keys = Object.keys(patch) as (keyof GithubConfig)[];
+  if (!keys.length) return true;
+  return keys.every((key) => {
+    const next = patch[key];
+    const was = saved[key];
+    if (key === "repo") return repoSlug(next as string) === repoSlug(was as string);
+    if (key === "branch") return String(next ?? "").trim() === String(was ?? "").trim();
+    return next === was;
+  });
+}
+
+/**
+ * The commit this FRIDAY folder is really on: Git HEAD of a checkout, else the commit `npm run update:root` or the
+ * in-app folder update recorded (with the build id the EXE was built as), else the installed release ref. appliedRef
+ * alone is shared with the release channel (a tag after an installer update), so it is the last resort.
+ */
+export function installedSourceRef(input: {
+  config: Pick<GithubConfig, "appliedRef">;
+  check?: Pick<GithubCheck, "folder"> | null;
+  rootStatus?: Pick<RootStatus, "head" | "record"> | null;
+}): string {
+  const record = input.rootStatus?.record;
+  const commit =
+    input.rootStatus?.head ||
+    record?.sourceCommit ||
+    input.check?.folder?.folderCommit ||
+    input.config.appliedRef ||
+    "";
+  if (!commit) return "";
+  const build = record?.buildId && record.builtCommit === commit ? ` · build ${record.buildId}` : "";
+  return `${commit.slice(0, 12)}${build}`;
+}
+
+/** GitHub's API limit is still used up (the github.com pages answer meanwhile). */
+export const rateLimitActive = (until: number | null | undefined, now = Date.now()): boolean =>
+  Boolean(until && until > now);
+
+/** The official repository is the one set: the saved owner/name equals it (an empty field follows it by default). */
+export const isOfficialRepo = (repo: string | null | undefined, official: string): boolean =>
+  repoSlug(repo) === repoSlug(official);
 
 export const when = (ms?: number | null) =>
   ms
@@ -92,6 +150,55 @@ export function classifyAccess(input: AccessInput): AccessKind {
   if (status === 429) return "rate-limited";
   if (status === 403) return input.hasUpdateToken ? "token-scope-insufficient" : "rate-limited";
   return "unknown";
+}
+
+/**
+ * What the page shows about the connection, from one source: this page's newest test, else the test the session was
+ * set from (startup, a save, another window), so the CONNECTED chip and the access pill never disagree. Offline is the
+ * network only; a used-up API limit is "rate-limited" with the time it comes back.
+ */
+export function connectionView(input: {
+  connection: GithubTest | null;
+  session: GithubConnection;
+  check: GithubCheck | null;
+  hasUpdateToken: boolean;
+  online: boolean;
+}) {
+  const { session, check } = input;
+  const tested = effectiveConnectionTest(input.connection, session);
+  const rateLimitedUntil =
+    check?.rateLimitedUntil ?? tested?.rateLimitedUntil ?? session.rateLimitedUntil;
+  const access = classifyAccess({
+    hasUpdateToken: input.hasUpdateToken,
+    testOk: tested?.ok,
+    testStatus: tested?.status,
+    isPrivate: tested?.private,
+    authenticated: tested?.authenticated,
+    tokenExpiresAt: tested?.tokenExpiresAt,
+    checkStatus: check && !check.ok ? check.status : undefined,
+    rateLimitedUntil,
+    sessionState: session.state,
+  });
+  const sessionTone: Tone =
+    session.state === "connected"
+      ? "primary"
+      : session.state === "auth-failed" || session.state === "reauth-required"
+        ? "warning"
+        : session.state === "offline" || session.state === "rate-limited"
+          ? "accent"
+          : "muted";
+  return {
+    offline: sessionOffline(session, input.online),
+    tested,
+    rateLimitedUntil,
+    // The session's limit state ends at its reset time (no reconnect is needed to stop saying so).
+    rateLimited:
+      (session.state === "rate-limited" &&
+        (!session.rateLimitedUntil || rateLimitActive(session.rateLimitedUntil))) ||
+      access === "rate-limited",
+    access,
+    sessionTone,
+  };
 }
 
 export const ACCESS_TEXT: Record<AccessKind, { title: string; hint: string; tone: Tone }> = {

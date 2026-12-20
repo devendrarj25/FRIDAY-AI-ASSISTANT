@@ -10,11 +10,11 @@ text when the PDF actually has it, then OCR, then an honest failure.
 from __future__ import annotations
 
 import json
-import shutil
 import sys
 from io import BytesIO
 
 import pdf_text
+from env_guard import which
 
 MAX_PAGES = 15
 MIN_CHARS = 8
@@ -58,7 +58,7 @@ def _tesseract_binary() -> str | None:
     the engine (Program Files, which that installer does not add to PATH), so a scanned PDF finds the same
     engine the screen reader does.
     """
-    found = shutil.which("tesseract")
+    found = which("tesseract")
     if found:
         return found
     try:

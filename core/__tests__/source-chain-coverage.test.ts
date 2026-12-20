@@ -116,8 +116,13 @@ const NOT_A_CHAIN_ROW: Record<string, string> = {
 
 const TOOLS = (toolchain.TOOLS as Tool[]).filter((t) => !t["aliasOf"]);
 
-/** A row downloads or installs something from outside when it names one of these routes (a pin row, source or runner is the resolver's road that replaced a written installer address). */
+/**
+ * A row downloads or installs something from outside when it names one of these routes (a pin row, source or runner is
+ * the resolver's road that replaced a written installer address). An archived row (`deprecated`: AutoGPTQ) is never
+ * installed or updated again, so it downloads nothing.
+ */
 const downloads = (t: Tool) =>
+  !t["deprecated"] &&
   Boolean(
     t["winget"] ||
     t["npm"] ||

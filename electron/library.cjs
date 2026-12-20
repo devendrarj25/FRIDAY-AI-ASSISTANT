@@ -316,8 +316,25 @@ function scan() {
   return { ok: true, items: kept };
 }
 
+/**
+ * `ingest` without blocking the main process: a PDF (it may wait on OCR for a minute), an archive (its PDFs reach the
+ * same OCR) or a large office file (`documents.needsWorker`) is read in a worker thread first, and `ingest` keeps the
+ * text it is given. Everything else is cheap and is read in place, as before. `extractAsync` is injectable for tests.
+ */
+async function ingestAsync(payload = {}, { extractAsync = documents.extractAsync } = {}) {
+  const input = { ...(payload || {}) };
+  const name = String(input.name || input.filename || "");
+  // The same bytes `ingest` keeps (IPC may send a Uint8Array, an array or a string), so the worker reads what is stored.
+  const bytes = input.bytes ? asBuffer(input.bytes) : null;
+  if (!input.extract && bytes && documents.needsWorker({ filename: name, bytes })) {
+    input.extract = await extractAsync({ filename: name, bytes });
+  }
+  return ingest(input);
+}
+
 module.exports = {
   ingest,
+  ingestAsync,
   list,
   get,
   remove,

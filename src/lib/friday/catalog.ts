@@ -18,24 +18,33 @@ const FLOOR = {
 export type InstallMethod =
   "winget" | "vendor" | "pip" | "npm" | "cargo" | "conda" | "api-key" | "bundled";
 
-export type CatalogCategory =
-  | "Languages & Runtimes"
-  | "AI Runtimes"
-  | "GPU Support"
-  | "Python AI Libraries"
-  | "Vector Databases"
-  | "Cloud AI Providers"
-  | "Developer Tools"
-  | "Automation"
-  | "Device Control"
-  | "Voice"
-  | "Computer Vision"
-  | "Media Tools"
-  | "Databases"
-  | "Web Automation"
-  | "File Support"
-  | "Build & Packaging"
-  | "Windows Integration";
+/**
+ * The one section list of the Install Manager, in the order the page shows it. Electron's tool rows and the owner's
+ * own tools may still carry an older name: `sectionOf` reads those through `LEGACY_CATEGORY`, so a stored filter or an
+ * extension written with an old name still lands in its section.
+ */
+export const CATALOG_SECTIONS = [
+  "Languages & Runtimes",
+  "Developer Tools",
+  "Build & Packaging",
+  "Containers & Sandboxes",
+  "Documents & OCR",
+  "Media",
+  "Voice & Audio",
+  "Computer Vision",
+  "GPU & Acceleration",
+  "Python Libraries",
+  "Databases",
+  "Browser & Web Automation",
+  "Devices",
+  "Windows Integration",
+  "Automation & MCP",
+  // The two sections below belong to the Models page: the Install Manager does not list them (see `isModelOwned`).
+  "AI Runtimes",
+  "Cloud AI Providers",
+] as const;
+
+export type CatalogCategory = (typeof CATALOG_SECTIONS)[number];
 
 export type Requirement = "required" | "recommended" | "optional";
 
@@ -171,7 +180,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "whisper.cpp",
-    "Voice",
+    "Voice & Audio",
     "github.com/ggml-org",
     "https://github.com/ggml-org/whisper.cpp/releases/download/v1.9.2/whisper-bin-x64.zip",
     "vendor",
@@ -183,7 +192,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "ggml-base",
-    "Voice",
+    "Voice & Audio",
     "huggingface.co",
     "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin",
     "vendor",
@@ -195,7 +204,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "ggml-tiny",
-    "Voice",
+    "Voice & Audio",
     "huggingface.co",
     "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.bin",
     "vendor",
@@ -219,7 +228,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Noto Sans Devanagari",
-    "File Support",
+    "Documents & OCR",
     "github.com/notofonts/devanagari",
     "https://github.com/notofonts/devanagari/releases/download/NotoSansDevanagari-v2.006/NotoSansDevanagari-v2.006.zip",
     "vendor",
@@ -255,7 +264,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "w64devkit",
-    "Developer Tools",
+    "Build & Packaging",
     "github.com/skeeto/w64devkit",
     "https://github.com/skeeto/w64devkit/releases/download/v2.10.0/w64devkit-x64-2.10.0.7z.exe",
     "vendor",
@@ -321,7 +330,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Gradle",
-    "Languages & Runtimes",
+    "Build & Packaging",
     "gradle.org",
     "https://gradle.org/install/",
     "winget",
@@ -343,7 +352,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "VS Build Tools",
-    "Languages & Runtimes",
+    "Build & Packaging",
     "visualstudio.microsoft.com",
     "https://visualstudio.microsoft.com/downloads/",
     "winget",
@@ -366,7 +375,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "CMake",
-    "Languages & Runtimes",
+    "Build & Packaging",
     "cmake.org",
     "https://cmake.org/download/",
     "winget",
@@ -376,7 +385,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Ninja",
-    "Languages & Runtimes",
+    "Build & Packaging",
     "ninja-build.org",
     "https://ninja-build.org/",
     "winget",
@@ -387,7 +396,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "LLVM / Clang",
-    "Languages & Runtimes",
+    "Build & Packaging",
     "llvm.org",
     "https://llvm.org/",
     "winget",
@@ -398,7 +407,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "MSYS2",
-    "Languages & Runtimes",
+    "Build & Packaging",
     "msys2.org",
     "https://www.msys2.org/",
     "winget",
@@ -481,7 +490,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Maven",
-    "Developer Tools",
+    "Build & Packaging",
     "maven.apache.org",
     "https://maven.apache.org/",
     "winget",
@@ -565,7 +574,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "soundfile",
-    "Voice",
+    "Voice & Audio",
     "pypi.org",
     "https://pypi.org/project/soundfile/",
     "pip",
@@ -624,7 +633,7 @@ export const catalog: CatalogEntry[] = [
     "Bundled with FRIDAY — install globally only for development",
   ),
 
-  // 2. AI runtimes
+  // 2. AI runtimes (shown on the Models page, see modelsHomeOf)
   E(
     "Ollama",
     "AI Runtimes",
@@ -730,7 +739,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "ONNX Runtime",
-    "AI Runtimes",
+    "GPU & Acceleration",
     "onnxruntime.ai",
     "https://onnxruntime.ai/",
     "pip",
@@ -740,7 +749,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "ONNX Runtime (GPU)",
-    "GPU Support",
+    "GPU & Acceleration",
     "pypi.org",
     "https://onnxruntime.ai/",
     "pip",
@@ -752,7 +761,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Transformers",
-    "AI Runtimes",
+    "Python Libraries",
     "huggingface.co",
     "https://github.com/huggingface/transformers",
     "pip",
@@ -762,7 +771,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "PyTorch (CUDA)",
-    "AI Runtimes",
+    "Python Libraries",
     "pytorch.org",
     "https://pytorch.org/",
     "pip",
@@ -773,7 +782,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "TensorFlow",
-    "AI Runtimes",
+    "Python Libraries",
     "tensorflow.org",
     "https://tensorflow.org/",
     "pip",
@@ -786,7 +795,7 @@ export const catalog: CatalogEntry[] = [
   // 3. GPU support
   E(
     "NVIDIA Driver",
-    "GPU Support",
+    "GPU & Acceleration",
     "nvidia.com",
     "https://www.nvidia.com/download/index.aspx",
     "vendor",
@@ -797,7 +806,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "CUDA Toolkit",
-    "GPU Support",
+    "GPU & Acceleration",
     "developer.nvidia.com",
     "https://developer.nvidia.com/cuda-downloads",
     "winget",
@@ -808,7 +817,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "cuDNN",
-    "GPU Support",
+    "GPU & Acceleration",
     "developer.nvidia.com",
     "https://developer.nvidia.com/cudnn",
     "vendor",
@@ -818,7 +827,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "TensorRT",
-    "GPU Support",
+    "GPU & Acceleration",
     "developer.nvidia.com",
     "https://developer.nvidia.com/tensorrt",
     "vendor",
@@ -829,7 +838,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "AMD ROCm",
-    "GPU Support",
+    "GPU & Acceleration",
     "amd.com",
     "https://www.amd.com/en/products/software/rocm.html",
     "vendor",
@@ -841,7 +850,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Intel OpenVINO",
-    "GPU Support",
+    "GPU & Acceleration",
     "intel.com",
     "https://docs.openvino.ai/",
     "pip",
@@ -852,7 +861,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "DirectML",
-    "GPU Support",
+    "GPU & Acceleration",
     "learn.microsoft.com",
     "https://learn.microsoft.com/windows/ai/directml/dml",
     "pip",
@@ -863,7 +872,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "OpenCL Runtime",
-    "GPU Support",
+    "GPU & Acceleration",
     "khronos.org",
     "https://www.khronos.org/opencl/",
     "bundled",
@@ -876,7 +885,7 @@ export const catalog: CatalogEntry[] = [
   // 4. Python AI libraries
   E(
     "pip",
-    "Python AI Libraries",
+    "Languages & Runtimes",
     "pypi.org",
     "https://pip.pypa.io/",
     "bundled",
@@ -887,7 +896,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "uv",
-    "Python AI Libraries",
+    "Languages & Runtimes",
     "astral.sh",
     "https://docs.astral.sh/uv/",
     "pip",
@@ -897,7 +906,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "virtualenv",
-    "Python AI Libraries",
+    "Languages & Runtimes",
     "pypi.org",
     "https://virtualenv.pypa.io/",
     "pip",
@@ -907,7 +916,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "FastAPI",
-    "Python AI Libraries",
+    "Python Libraries",
     "pypi.org",
     "https://fastapi.tiangolo.com/",
     "pip",
@@ -918,7 +927,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Uvicorn",
-    "Python AI Libraries",
+    "Python Libraries",
     "pypi.org",
     "https://www.uvicorn.org/",
     "pip",
@@ -929,7 +938,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Pydantic",
-    "Python AI Libraries",
+    "Python Libraries",
     "pypi.org",
     "https://docs.pydantic.dev/",
     "pip",
@@ -940,7 +949,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "NumPy",
-    "Python AI Libraries",
+    "Python Libraries",
     "numpy.org",
     "https://numpy.org/",
     "pip",
@@ -951,7 +960,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "SciPy",
-    "Python AI Libraries",
+    "Python Libraries",
     "scipy.org",
     "https://scipy.org/",
     "pip",
@@ -961,7 +970,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Pandas",
-    "Python AI Libraries",
+    "Python Libraries",
     "pandas.pydata.org",
     "https://pandas.pydata.org/",
     "pip",
@@ -971,7 +980,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "LangChain",
-    "Python AI Libraries",
+    "Python Libraries",
     "pypi.org",
     "https://python.langchain.com/",
     "pip",
@@ -981,7 +990,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "LlamaIndex",
-    "Python AI Libraries",
+    "Python Libraries",
     "pypi.org",
     "https://docs.llamaindex.ai/",
     "pip",
@@ -992,7 +1001,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "SentenceTransformers",
-    "Python AI Libraries",
+    "Python Libraries",
     "pypi.org",
     "https://sbert.net/",
     "pip",
@@ -1003,7 +1012,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Diffusers",
-    "Python AI Libraries",
+    "Python Libraries",
     "huggingface.co",
     "https://huggingface.co/docs/diffusers",
     "pip",
@@ -1014,7 +1023,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Accelerate",
-    "Python AI Libraries",
+    "Python Libraries",
     "huggingface.co",
     "https://huggingface.co/docs/accelerate",
     "pip",
@@ -1024,7 +1033,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "openai (SDK)",
-    "Python AI Libraries",
+    "Python Libraries",
     "pypi.org",
     "https://github.com/openai/openai-python",
     "pip",
@@ -1036,7 +1045,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "anthropic (SDK)",
-    "Python AI Libraries",
+    "Python Libraries",
     "pypi.org",
     "https://github.com/anthropics/anthropic-sdk-python",
     "pip",
@@ -1048,7 +1057,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "BitsAndBytes",
-    "Python AI Libraries",
+    "Python Libraries",
     "pypi.org",
     "https://github.com/bitsandbytes-foundation/bitsandbytes",
     "pip",
@@ -1059,7 +1068,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "PEFT",
-    "Python AI Libraries",
+    "Python Libraries",
     "huggingface.co",
     "https://huggingface.co/docs/peft",
     "pip",
@@ -1070,7 +1079,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "AutoGPTQ",
-    "Python AI Libraries",
+    "Python Libraries",
     "pypi.org",
     "https://github.com/AutoGPTQ/AutoGPTQ",
     "pip",
@@ -1081,7 +1090,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "datasets",
-    "Python AI Libraries",
+    "Python Libraries",
     "huggingface.co",
     "https://huggingface.co/docs/datasets",
     "pip",
@@ -1093,7 +1102,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "GGUF",
-    "Python AI Libraries",
+    "Python Libraries",
     "pypi.org",
     "https://pypi.org/project/gguf/",
     "pip",
@@ -1103,7 +1112,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "OpenCV (Python)",
-    "Python AI Libraries",
+    "Computer Vision",
     "opencv.org",
     "https://opencv.org/",
     "pip",
@@ -1113,7 +1122,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Whisper",
-    "Python AI Libraries",
+    "Voice & Audio",
     "github.com/openai",
     "https://github.com/openai/whisper",
     "pip",
@@ -1123,7 +1132,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Tesseract OCR",
-    "Python AI Libraries",
+    "Documents & OCR",
     "github.com/tesseract-ocr",
     "https://github.com/tesseract-ocr/tesseract",
     "winget",
@@ -1132,20 +1141,10 @@ export const catalog: CatalogEntry[] = [
     "62 MB",
     "optional",
   ),
-  E(
-    "PyAV",
-    "Python AI Libraries",
-    "pypi.org",
-    "https://pyav.org/",
-    "pip",
-    null,
-    "13.0.0",
-    "38 MB",
-    "optional",
-  ),
+  E("PyAV", "Media", "pypi.org", "https://pyav.org/", "pip", null, "13.0.0", "38 MB", "optional"),
   E(
     "Pillow",
-    "Python AI Libraries",
+    "Media",
     "python-pillow.org",
     "https://python-pillow.org/",
     "pip",
@@ -1155,7 +1154,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "ffmpeg-python",
-    "Python AI Libraries",
+    "Media",
     "pypi.org",
     "https://pypi.org/project/ffmpeg-python/",
     "pip",
@@ -1167,7 +1166,7 @@ export const catalog: CatalogEntry[] = [
   // 5. Vector databases
   E(
     "SQLite",
-    "Vector Databases",
+    "Databases",
     "sqlite.org",
     "https://sqlite.org/",
     "bundled",
@@ -1178,7 +1177,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "ChromaDB",
-    "Vector Databases",
+    "Databases",
     "trychroma.com",
     "https://www.trychroma.com/",
     "pip",
@@ -1189,7 +1188,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "FAISS",
-    "Vector Databases",
+    "Databases",
     "github.com/facebookresearch",
     "https://github.com/facebookresearch/faiss",
     "pip",
@@ -1200,7 +1199,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Qdrant",
-    "Vector Databases",
+    "Databases",
     "qdrant.tech",
     "https://qdrant.tech/",
     "vendor",
@@ -1211,7 +1210,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Milvus",
-    "Vector Databases",
+    "Databases",
     "milvus.io",
     "https://milvus.io/",
     "vendor",
@@ -1222,7 +1221,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "PostgreSQL + pgvector",
-    "Vector Databases",
+    "Databases",
     "postgresql.org",
     "https://www.postgresql.org/download/",
     "winget",
@@ -1233,7 +1232,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Redis",
-    "Vector Databases",
+    "Databases",
     "redis.io",
     "https://redis.io/downloads/",
     "vendor",
@@ -1244,7 +1243,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "LanceDB",
-    "Vector Databases",
+    "Databases",
     "pypi.org",
     "https://lancedb.com/",
     "pip",
@@ -1254,7 +1253,7 @@ export const catalog: CatalogEntry[] = [
     "optional",
   ),
 
-  // 6. Cloud AI providers
+  // 6. Cloud AI providers (shown on the Models page, see modelsHomeOf)
   E(
     "OpenAI-compatible API",
     "Cloud AI Providers",
@@ -1548,7 +1547,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Docker Desktop",
-    "Developer Tools",
+    "Containers & Sandboxes",
     "docker.com",
     "https://www.docker.com/products/docker-desktop/",
     "winget",
@@ -1558,7 +1557,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Podman",
-    "Developer Tools",
+    "Containers & Sandboxes",
     "podman.io",
     "https://podman.io/",
     "winget",
@@ -1580,7 +1579,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Android SDK + ADB",
-    "Developer Tools",
+    "Devices",
     "developer.android.com",
     "https://developer.android.com/tools/releases/platform-tools",
     "vendor",
@@ -1603,7 +1602,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "WSL 2",
-    "Developer Tools",
+    "Containers & Sandboxes",
     "learn.microsoft.com",
     "https://learn.microsoft.com/windows/wsl/install",
     "winget",
@@ -1614,7 +1613,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Docker Compose",
-    "Developer Tools",
+    "Containers & Sandboxes",
     "docker.com",
     "https://docs.docker.com/compose/",
     "vendor",
@@ -1626,7 +1625,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Sandboxie-Plus",
-    "Developer Tools",
+    "Containers & Sandboxes",
     "sandboxie-plus.com",
     "https://sandboxie-plus.com/",
     "winget",
@@ -1637,7 +1636,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "QEMU",
-    "Developer Tools",
+    "Containers & Sandboxes",
     "qemu.org",
     "https://www.qemu.org/",
     "winget",
@@ -1648,7 +1647,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Sandbox runner (Windows Sandbox)",
-    "Developer Tools",
+    "Containers & Sandboxes",
     "microsoft.com",
     "https://learn.microsoft.com/windows/security/application-security/application-isolation/windows-sandbox/",
     "vendor",
@@ -1660,7 +1659,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Windows SDK",
-    "Developer Tools",
+    "Build & Packaging",
     "microsoft.com",
     "https://developer.microsoft.com/windows/downloads/windows-sdk/",
     "winget",
@@ -1718,7 +1717,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Pandoc",
-    "Developer Tools",
+    "Documents & OCR",
     "pandoc.org",
     "https://pandoc.org/",
     "winget",
@@ -1730,7 +1729,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Graphviz",
-    "Developer Tools",
+    "Documents & OCR",
     "graphviz.org",
     "https://graphviz.org/",
     "winget",
@@ -1742,7 +1741,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "D2",
-    "Developer Tools",
+    "Documents & OCR",
     "github.com",
     "https://github.com/terrastruct/d2",
     "vendor",
@@ -1884,7 +1883,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "pytesseract",
-    "Windows Integration",
+    "Documents & OCR",
     "pypi.org",
     "https://github.com/madmaze/pytesseract",
     "pip",
@@ -1896,10 +1895,20 @@ export const catalog: CatalogEntry[] = [
   ),
 
   // 8. Automation
-  E("n8n", "Automation", "n8n.io", "https://n8n.io/", "npm", null, "1.55.0", "410 MB", "optional"),
+  E(
+    "n8n",
+    "Automation & MCP",
+    "n8n.io",
+    "https://n8n.io/",
+    "npm",
+    null,
+    "1.55.0",
+    "410 MB",
+    "optional",
+  ),
   E(
     "Node-RED",
-    "Automation",
+    "Automation & MCP",
     "nodered.org",
     "https://nodered.org/",
     "npm",
@@ -1910,7 +1919,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Cron scheduler",
-    "Automation",
+    "Automation & MCP",
     "Windows Task Scheduler",
     "https://learn.microsoft.com/windows-server/administration/windows-commands/schtasks",
     "bundled",
@@ -1921,7 +1930,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "JSON workflow engine",
-    "Automation",
+    "Automation & MCP",
     "FRIDAY kernel",
     "https://docs.python.org/3/library/json.html",
     "bundled",
@@ -1932,7 +1941,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "YAML workflow engine",
-    "Automation",
+    "Automation & MCP",
     "FRIDAY kernel",
     "https://pyyaml.org/",
     "bundled",
@@ -1943,7 +1952,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "MCP server/client",
-    "Automation",
+    "Automation & MCP",
     "modelcontextprotocol.io",
     "https://modelcontextprotocol.io/",
     "npm",
@@ -1955,7 +1964,7 @@ export const catalog: CatalogEntry[] = [
   // 9. Voice
   E(
     "Whisper.cpp",
-    "Voice",
+    "Voice & Audio",
     "github.com/ggml-org",
     "https://github.com/ggml-org/whisper.cpp",
     "vendor",
@@ -1965,7 +1974,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Piper TTS",
-    "Voice",
+    "Voice & Audio",
     "github.com/rhasspy",
     "https://github.com/rhasspy/piper",
     "vendor",
@@ -1977,7 +1986,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Coqui TTS",
-    "Voice",
+    "Voice & Audio",
     "pypi.org",
     "https://github.com/coqui-ai/TTS",
     "pip",
@@ -1988,7 +1997,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Vosk",
-    "Voice",
+    "Voice & Audio",
     "alphacephei.com",
     "https://alphacephei.com/vosk/",
     "pip",
@@ -1999,7 +2008,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "SpeechRecognition",
-    "Voice",
+    "Voice & Audio",
     "pypi.org",
     "https://pypi.org/project/SpeechRecognition/",
     "pip",
@@ -2012,7 +2021,7 @@ export const catalog: CatalogEntry[] = [
   // failing with `unknown package`.
   E(
     "edge-tts",
-    "Voice",
+    "Voice & Audio",
     "pypi.org",
     "https://github.com/rany2/edge-tts",
     "pip",
@@ -2024,7 +2033,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "faster-whisper",
-    "Voice",
+    "Voice & Audio",
     "pypi.org",
     "https://github.com/SYSTRAN/faster-whisper",
     "pip",
@@ -2036,7 +2045,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "supertonic",
-    "Voice",
+    "Voice & Audio",
     "pypi.org",
     "https://pypi.org/project/supertonic/",
     "pip",
@@ -2048,7 +2057,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "moonshine-voice",
-    "Voice",
+    "Voice & Audio",
     "pypi.org",
     "https://pypi.org/project/moonshine-voice/",
     "pip",
@@ -2060,7 +2069,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "onnx-asr",
-    "Voice",
+    "Voice & Audio",
     "pypi.org",
     "https://pypi.org/project/onnx-asr/",
     "pip",
@@ -2072,7 +2081,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "sentencepiece",
-    "Voice",
+    "Voice & Audio",
     "pypi.org",
     "https://pypi.org/project/sentencepiece/",
     "pip",
@@ -2084,7 +2093,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "pyrnnoise",
-    "Voice",
+    "Voice & Audio",
     "pypi.org",
     "https://pypi.org/project/pyrnnoise/",
     "pip",
@@ -2096,7 +2105,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "pyaec",
-    "Voice",
+    "Voice & Audio",
     "pypi.org",
     "https://pypi.org/project/pyaec/",
     "pip",
@@ -2108,7 +2117,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "ONNX DirectML",
-    "Voice",
+    "Voice & Audio",
     "pypi.org",
     "https://pypi.org/project/onnxruntime-directml/",
     "vendor",
@@ -2120,7 +2129,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Azure Speech SDK",
-    "Voice",
+    "Voice & Audio",
     "pypi.org",
     "https://learn.microsoft.com/azure/ai-services/speech-service/",
     "pip",
@@ -2132,7 +2141,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "sounddevice",
-    "Voice",
+    "Voice & Audio",
     "pypi.org",
     "https://python-sounddevice.readthedocs.io/",
     "pip",
@@ -2143,7 +2152,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "openWakeWord",
-    "Voice",
+    "Voice & Audio",
     "pypi.org",
     "https://github.com/dscripka/openWakeWord",
     "pip",
@@ -2156,7 +2165,7 @@ export const catalog: CatalogEntry[] = [
   // 9b. Device control — Bluetooth / same-WiFi discovery used by kernel device tools
   E(
     "bleak (Bluetooth LE)",
-    "Device Control",
+    "Devices",
     "pypi.org",
     "https://github.com/hbldh/bleak",
     "pip",
@@ -2168,7 +2177,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "zeroconf (mDNS discovery)",
-    "Device Control",
+    "Devices",
     "pypi.org",
     "https://github.com/python-zeroconf/python-zeroconf",
     "pip",
@@ -2180,7 +2189,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Tailscale",
-    "Device Control",
+    "Devices",
     "tailscale.com",
     "https://tailscale.com/download/windows",
     "winget",
@@ -2192,7 +2201,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "scrcpy (phone screen mirroring)",
-    "Device Control",
+    "Devices",
     "github.com/Genymobile",
     "https://github.com/Genymobile/scrcpy",
     "winget",
@@ -2238,7 +2247,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Tesseract OCR engine",
-    "Computer Vision",
+    "Documents & OCR",
     "github.com/tesseract-ocr",
     "https://github.com/tesseract-ocr/tesseract",
     "winget",
@@ -2273,7 +2282,7 @@ export const catalog: CatalogEntry[] = [
   // 11. Media tools
   E(
     "FFmpeg",
-    "Media Tools",
+    "Media",
     "ffmpeg.org",
     "https://ffmpeg.org/download.html",
     "winget",
@@ -2284,7 +2293,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "7-Zip",
-    "Media Tools",
+    "Media",
     "7-zip.org",
     "https://www.7-zip.org/",
     "winget",
@@ -2296,34 +2305,13 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "ImageMagick",
-    "Media Tools",
+    "Media",
     "imagemagick.org",
     "https://imagemagick.org/script/download.php",
     "winget",
     null,
     "7.1.1",
     "44 MB",
-    "optional",
-  ),
-  E(
-    "Pillow",
-    "Media Tools",
-    "python-pillow.org",
-    "https://python-pillow.org/",
-    "pip",
-    "10.4.0",
-    "10.4.0",
-    "4 MB",
-  ),
-  E(
-    "PyAV",
-    "Media Tools",
-    "pyav.org",
-    "https://pyav.org/",
-    "pip",
-    null,
-    "13.0.0",
-    "38 MB",
     "optional",
   ),
 
@@ -2409,7 +2397,7 @@ export const catalog: CatalogEntry[] = [
   // 13. Web automation
   E(
     "Playwright",
-    "Web Automation",
+    "Browser & Web Automation",
     "playwright.dev",
     "https://playwright.dev/",
     "pip",
@@ -2419,7 +2407,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Playwright browsers",
-    "Web Automation",
+    "Browser & Web Automation",
     "playwright.dev",
     "https://playwright.dev/python/",
     "pip",
@@ -2431,7 +2419,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Selenium",
-    "Web Automation",
+    "Browser & Web Automation",
     "selenium.dev",
     "https://www.selenium.dev/",
     "pip",
@@ -2442,7 +2430,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Requests",
-    "Web Automation",
+    "Browser & Web Automation",
     "pypi.org",
     "https://requests.readthedocs.io/",
     "pip",
@@ -2452,7 +2440,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "HTTPX",
-    "Web Automation",
+    "Browser & Web Automation",
     "python-httpx.org",
     "https://www.python-httpx.org/",
     "pip",
@@ -2463,7 +2451,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "BeautifulSoup",
-    "Web Automation",
+    "Browser & Web Automation",
     "pypi.org",
     "https://www.crummy.com/software/BeautifulSoup/",
     "pip",
@@ -2473,7 +2461,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "Scrapy",
-    "Web Automation",
+    "Browser & Web Automation",
     "scrapy.org",
     "https://scrapy.org/",
     "pip",
@@ -2486,7 +2474,7 @@ export const catalog: CatalogEntry[] = [
   // 14. File support
   E(
     "PyMuPDF (PDF)",
-    "File Support",
+    "Documents & OCR",
     "pymupdf.io",
     "https://pymupdf.readthedocs.io/",
     "pip",
@@ -2497,7 +2485,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "python-docx (DOCX)",
-    "File Support",
+    "Documents & OCR",
     "pypi.org",
     "https://python-docx.readthedocs.io/",
     "pip",
@@ -2507,7 +2495,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "openpyxl (XLSX)",
-    "File Support",
+    "Documents & OCR",
     "pypi.org",
     "https://openpyxl.readthedocs.io/",
     "pip",
@@ -2517,7 +2505,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "python-pptx (PPTX)",
-    "File Support",
+    "Documents & OCR",
     "pypi.org",
     "https://python-pptx.readthedocs.io/",
     "pip",
@@ -2528,7 +2516,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "markitdown (MD/HTML)",
-    "File Support",
+    "Documents & OCR",
     "github.com/microsoft",
     "https://github.com/microsoft/markitdown",
     "pip",
@@ -2538,7 +2526,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "lxml (XML/HTML)",
-    "File Support",
+    "Documents & OCR",
     "lxml.de",
     "https://lxml.de/",
     "pip",
@@ -2548,7 +2536,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "PyYAML (YAML)",
-    "File Support",
+    "Documents & OCR",
     "pyyaml.org",
     "https://pyyaml.org/",
     "pip",
@@ -2559,7 +2547,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "py7zr (7Z)",
-    "File Support",
+    "Documents & OCR",
     "pypi.org",
     "https://pypi.org/project/py7zr/",
     "pip",
@@ -2570,7 +2558,7 @@ export const catalog: CatalogEntry[] = [
   ),
   E(
     "rarfile (RAR)",
-    "File Support",
+    "Documents & OCR",
     "pypi.org",
     "https://pypi.org/project/rarfile/",
     "pip",
@@ -2581,33 +2569,158 @@ export const catalog: CatalogEntry[] = [
   ),
 ];
 
-export const categories: CatalogCategory[] = [
-  "Languages & Runtimes",
-  "AI Runtimes",
-  "GPU Support",
-  "Python AI Libraries",
-  "Vector Databases",
-  "Cloud AI Providers",
-  "Developer Tools",
-  "Automation",
-  "Device Control",
-  "Voice",
-  "Computer Vision",
-  "Media Tools",
-  "Databases",
-  "Web Automation",
-  "File Support",
-  "Build & Packaging",
-  "Windows Integration",
-];
+export const categories: CatalogCategory[] = [...CATALOG_SECTIONS];
 
-/** Live update-manager scopes — derived from the installer store, never sample numbers. */
+/** Older section names (electron/toolchain.cjs rows, config/install-extensions*.json, a saved filter) -> today's. */
+export const LEGACY_CATEGORY: Readonly<Record<string, CatalogCategory>> = {
+  "Python AI Libraries": "Python Libraries",
+  "Vector Databases": "Databases",
+  "Databases & Memory": "Databases",
+  "GPU Support": "GPU & Acceleration",
+  Voice: "Voice & Audio",
+  "Media Tools": "Media",
+  "Web Automation": "Browser & Web Automation",
+  "File Support": "Documents & OCR",
+  "Device Control": "Devices",
+  Automation: "Automation & MCP",
+};
+
+/** A tool whose section the old name gets wrong (the shipped extensions file a document tool under Developer Tools). */
+const SECTION_OF_TOOL: Readonly<Record<string, CatalogCategory>> = {
+  LibreOffice: "Documents & OCR",
+  Tectonic: "Documents & OCR",
+  qpdf: "Documents & OCR",
+};
+
+/** The section a tool belongs in, from its id and whatever category name it came with; unknown names are null. */
+export function sectionOf(id: string, category: string | null | undefined): CatalogCategory | null {
+  const own = SECTION_OF_TOOL[id];
+  if (own) return own;
+  const name = String(category ?? "");
+  if ((CATALOG_SECTIONS as readonly string[]).includes(name)) return name as CatalogCategory;
+  return LEGACY_CATEGORY[name] ?? null;
+}
+
+/**
+ * A category filter as it was saved or linked (a stored page filter, a deep link, an assistant's "show Voice tools"),
+ * read for today's lists: "all" stays, a name among `choices` stays, an old name maps through `sectionOf`, and with
+ * `choices` given a name that is not among them falls back to "all", so a stale filter never empties the list.
+ */
+export function categoryFilterOf(saved: unknown, choices?: readonly string[]): string {
+  const name = typeof saved === "string" ? saved.trim() : "";
+  if (!name || name === "all") return "all";
+  if (choices?.includes(name)) return name;
+  const section = sectionOf("", name);
+  if (!section) return choices ? "all" : name;
+  return !choices || choices.includes(section) ? section : "all";
+}
+
+/** Where the Models page offers a row the Install Manager leaves out. */
+export type ModelsHome = {
+  /** The Models page section (`/models?section=`). */
+  section: "local" | "cloud";
+  label: string;
+};
+
+/**
+ * Models, their runners and the cloud model providers live on the Models page, not in the Install Manager. This is a
+ * view rule only: the rows stay in `catalog` and in the installer store, because the Models page installs a runner
+ * through `installer.enqueue`, the assistant's "install ollama" goes the same way, and setup and Doctor read them.
+ */
+export function modelsHomeOf(entry: Pick<CatalogEntry, "category" | "method">): ModelsHome | null {
+  if (entry.category === "Cloud AI Providers" || entry.method === "api-key")
+    return { section: "cloud", label: "Models › Cloud" };
+  if (entry.category === "AI Runtimes") return { section: "local", label: "Models › Local" };
+  return null;
+}
+
+export const isModelOwned = (entry: Pick<CatalogEntry, "category" | "method">): boolean =>
+  modelsHomeOf(entry) !== null;
+
+/** The file types of model weights: a row that downloads one of these is a model file, not a tool. */
+const MODEL_FILE_EXT = /\.(?:bin|gguf|ggml|onnx|safetensors|pt|pth|ckpt)$/i;
+
+/**
+ * A row that is a model file (pretrained weights, such as whisper.cpp's ggml-base and ggml-tiny), whatever section it
+ * sits in: its official download is a weights file. Models live on the Models page, so the Install Manager's lists
+ * leave these rows out. A view rule only: the rows stay in `catalog` and in the installer store, because setup, Doctor
+ * and the speech engine that needs them still read and install them. Pure.
+ */
+export function isModelFile(entry: Pick<CatalogEntry, "url">): boolean {
+  let file = entry.url;
+  try {
+    file = new URL(entry.url).pathname;
+  } catch {
+    // Not an absolute URL: test the text as it is.
+  }
+  return MODEL_FILE_EXT.test(file);
+}
+
+/** The same rule for a row the main process names by its real id: true when the catalog's own row is a model file. */
+export const isModelFileTool = (id: string): boolean => {
+  const own = catalogByPkg().get(id);
+  return own ? isModelFile(own) : false;
+};
+
+/**
+ * The same rule for a tool the main process names by its real id (an installer-catalogue row): the catalog's own row
+ * decides when it has one (ONNX Runtime is a library here), else the section of the category it came with
+ * (friday-runtime-llm, stable-diffusion.cpp and MLX-LM are AI runtimes).
+ */
+export function isModelOwnedTool(id: string, category: string | null | undefined): boolean {
+  const own = catalogByPkg().get(id);
+  if (own) return isModelOwned(own);
+  const section = sectionOf(id, category);
+  return section === "AI Runtimes" || section === "Cloud AI Providers";
+}
+
+let byPkg: Map<string, CatalogEntry> | null = null;
+const catalogByPkg = (): Map<string, CatalogEntry> =>
+  (byPkg ??= new Map(catalog.map((entry) => [entry.pkg, entry] as const)));
+
+/** The sections the Install Manager lists (every section but the Models page's). */
+export const installManagerSections: CatalogCategory[] = CATALOG_SECTIONS.filter(
+  (section) => section !== "AI Runtimes" && section !== "Cloud AI Providers",
+);
+
+/**
+ * Live update-manager scopes — derived from the installer store, never sample numbers. A row says "Up to date" only
+ * when something really checked it: the application from the app update channel's last check, the dependencies and
+ * the required runtimes from a machine scan. A row nothing checked says "Not checked"; a required runtime that is not
+ * on this PC is "Missing" (an install need, not an update); the packs, themes and catalog ship inside FRIDAY and
+ * change with a FRIDAY update, so they say "With FRIDAY" instead of claiming a check that never ran.
+ */
+export type UpdateScopeState =
+  | "Up to date"
+  | "Update available"
+  | "Not checked"
+  | "Check failed"
+  | "Missing"
+  | "Installed"
+  | "With FRIDAY"
+  | "Ready"
+  | "Not set up";
+
 export type UpdateScope = {
   scope: string;
   current: string;
   latest: string;
-  state: "Up to date" | "Update available";
+  state: UpdateScopeState;
   detail: string;
+};
+
+/** What the app update channel knows (`useUpdateStore()`): its last check, or its last failed check. */
+export type AppUpdateCheck = {
+  /** The last check that answered; null when none ran yet. */
+  check: {
+    ok: boolean;
+    updateAvailable?: boolean;
+    version?: string;
+    at?: number;
+    error?: string;
+  } | null;
+  /** The last check failed, with its reason and when; null after a check that worked. */
+  failure?: { error: string; at?: number | null } | null;
 };
 
 export type LiveScopeInput = {
@@ -2623,83 +2736,130 @@ export type LiveScopeInput = {
   skills: number;
   agents: number;
   themes: number;
+  /** The app update channel's state; absent or null means nothing checked the application on this page. */
+  app?: AppUpdateCheck | null;
+  /** When the machine was last scanned; null means never, so the dependency and runtime rows are not checked. */
+  lastScanAt?: number | null;
 };
 
+function applicationScope(version: string, app: AppUpdateCheck | null | undefined): UpdateScope {
+  const base = { scope: "Application", current: version };
+  const check = app?.check ?? null;
+  // A failure newer than the last answer (or with no answer to compare) wins: an old "nothing newer" is not today's.
+  const failure = app?.failure?.error ? app.failure : null;
+  const failedLater =
+    failure !== null &&
+    (!check?.ok ||
+      typeof check.at !== "number" ||
+      typeof failure.at !== "number" ||
+      failure.at >= check.at);
+  const failedText = failure?.error || (check && !check.ok ? check.error || "no answer" : "");
+  if ((failedLater || (check && !check.ok)) && failedText) {
+    return {
+      ...base,
+      latest: "—",
+      state: "Check failed",
+      detail: `The last app update check failed: ${failedText}`,
+    };
+  }
+  if (check?.ok && check.updateAvailable === true) {
+    return {
+      ...base,
+      latest: check.version || "newer",
+      state: "Update available",
+      detail: "The app update channel found a newer FRIDAY — install it from Settings › Updates",
+    };
+  }
+  if (check?.ok && check.updateAvailable === false) {
+    return {
+      ...base,
+      latest: check.version || version,
+      state: "Up to date",
+      detail: "The app update channel's last check found nothing newer",
+    };
+  }
+  return {
+    ...base,
+    latest: "—",
+    state: "Not checked",
+    detail: "No app update check has run yet — check in Settings › Updates",
+  };
+}
+
 export function liveUpdateScopes(input: LiveScopeInput): UpdateScope[] {
-  const depState = input.updates > 0 ? "Update available" : "Up to date";
-  const requiredState = input.requiredMissing > 0 ? "Update available" : "Up to date";
+  // Only an explicit null says the scan never ran; a caller that does not pass it keeps the store's own counts.
+  const scanned = input.lastScanAt !== null;
+  const withFriday = (scope: string, current: string, detail: string): UpdateScope => ({
+    scope,
+    current,
+    latest: current,
+    state: "With FRIDAY",
+    detail,
+  });
   return [
-    {
-      scope: "Application",
-      current: input.version,
-      latest: input.version,
-      state: "Up to date",
-      detail: "Public FRIDAY identity from config/friday-version.json — not a guessed newer build",
-    },
-    {
-      scope: "Catalog",
-      current: `${input.catalog} entries`,
-      latest: `${input.catalog} entries`,
-      state: "Up to date",
-      detail: "Install Manager catalog plus anything this machine probe added",
-    },
+    applicationScope(input.version, input.app),
+    withFriday(
+      "Catalog",
+      `${input.catalog} entries`,
+      "Install Manager catalog plus anything this machine probe added — it changes with a FRIDAY update",
+    ),
     {
       scope: "Dependencies",
       current: `${input.installed} installed`,
-      latest: input.updates ? `${input.updates} newer` : `${input.installed} current`,
-      state: depState,
-      detail: "Official toolchain rows from this page",
+      latest: !scanned
+        ? "—"
+        : input.updates
+          ? `${input.updates} newer`
+          : `${input.installed} current`,
+      state: !scanned ? "Not checked" : input.updates > 0 ? "Update available" : "Up to date",
+      detail: scanned
+        ? "Official toolchain rows from this page"
+        : "This PC has not been scanned yet — run Scan all",
     },
     {
       scope: "Required runtimes",
       current: input.requiredMissing ? `${input.requiredMissing} missing` : "all present",
       latest: "required set",
-      state: requiredState,
-      detail: "Catalog rows marked required",
+      state: !scanned ? "Not checked" : input.requiredMissing > 0 ? "Missing" : "Installed",
+      detail: scanned
+        ? input.requiredMissing > 0
+          ? "Catalog rows marked required that are not on this PC — Install Required queues them"
+          : "Catalog rows marked required"
+        : "This PC has not been scanned yet — run Scan all",
     },
     {
       scope: "AI Providers",
       current: `${input.providersConfigured} configured`,
       latest: `${input.providersTotal} in catalog`,
-      state: "Up to date",
+      state: input.providersConfigured > 0 ? "Ready" : "Not set up",
       detail:
         "API keys live on Models › Providers — this page only reports Ready when a key is stored",
     },
-    {
-      scope: "Plugins",
-      current: `${input.plugins} in catalog`,
-      latest: `${input.plugins} in catalog`,
-      state: "Up to date",
-      detail: "Marketplace plugin packs — enable/update them on the Plugins page",
-    },
-    {
-      scope: "Modules",
-      current: `${input.modules} in catalog`,
-      latest: `${input.modules} in catalog`,
-      state: "Up to date",
-      detail: "Marketplace module packs — enable/update them on the Modules page",
-    },
-    {
-      scope: "Agents",
-      current: `${input.agents} in catalog`,
-      latest: `${input.agents} in catalog`,
-      state: "Up to date",
-      detail: "Marketplace agent packs — enable/update them on the Agents page",
-    },
-    {
-      scope: "Skills",
-      current: `${input.skills} in catalog`,
-      latest: `${input.skills} in catalog`,
-      state: "Up to date",
-      detail: "Marketplace skill packs — enable/update them on the Skills page",
-    },
-    {
-      scope: "Themes",
-      current: `${input.themes} accents`,
-      latest: `${input.themes} accents`,
-      state: "Up to date",
-      detail: "Settings → Appearance accents already in this tree",
-    },
+    withFriday(
+      "Plugins",
+      `${input.plugins} in catalog`,
+      "Marketplace plugin packs ship with FRIDAY — enable them on the Plugins page",
+    ),
+    withFriday(
+      "Modules",
+      `${input.modules} in catalog`,
+      "Marketplace module packs ship with FRIDAY — enable them on the Modules page",
+    ),
+    withFriday(
+      "Agents",
+      `${input.agents} in catalog`,
+      "Marketplace agent packs ship with FRIDAY — enable them on the Agents page",
+    ),
+    withFriday(
+      "Skills",
+      `${input.skills} in catalog`,
+      "Marketplace skill packs ship with FRIDAY — enable them on the Skills page",
+    ),
+    withFriday(
+      "Themes",
+      `${input.themes} accents`,
+      "Settings → Appearance accents already in this tree — they change with a FRIDAY update",
+    ),
   ];
 }
 
@@ -2752,3 +2912,17 @@ export const installerFunctions: { label: string; state: "Ready" | "Active" | "M
   { label: "Environment variable setup", state: "Ready" },
   { label: "Restart prompt when required", state: "Manual" },
 ];
+
+/**
+ * The capability list as it is true for this bridge. On the desktop a rollback needs a copy FRIDAY recorded before
+ * (the main process refuses it otherwise and the row says why), and jobs run one at a time, because Windows installers
+ * and winget cannot safely run side by side. The browser preview runs its own simulated pipeline, so the static list holds.
+ */
+export function installerFunctionsFor(
+  bridge: "desktop" | "simulated",
+): { label: string; state: "Ready" | "Active" | "Manual" }[] {
+  if (bridge !== "desktop") return installerFunctions;
+  return installerFunctions.map((row) =>
+    row.label === "Rollback" ? { ...row, state: "Manual" as const } : row,
+  );
+}

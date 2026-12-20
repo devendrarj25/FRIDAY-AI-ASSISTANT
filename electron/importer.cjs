@@ -1198,6 +1198,9 @@ async function applyImport({
   const placed = new Map();
   let applied = 0;
   let current = "";
+  // Documents are read after every file is in place, off the main thread (a scanned PDF waits on OCR): the copy loop
+  // never stops on one.
+  const extractJobs = [];
   // The helper of safe-write, with the longer waits a file of the program itself deserves (a test may inject fs and wait).
   const copyFileWithRetry = (from, to) =>
     require("./safe-write.cjs").copyFileWithRetry(from, to, {
@@ -1215,7 +1218,7 @@ async function applyImport({
       fs.mkdirSync(path.dirname(target), { recursive: true });
       copyFileWithRetry(extendedPath(file.full), target);
       if (/\.json$/i.test(target)) scrubForgedMark(target);
-      if (file.extract) extractDocumentBeside(target, file.full);
+      if (file.extract) extractJobs.push({ target, source: file.full });
       touched.add(file.area);
       const home = file.dest.split("/").slice(0, 2).join("/");
       placed.set(home, (placed.get(home) || 0) + 1);
@@ -1271,6 +1274,12 @@ async function applyImport({
     };
   }
 
+  if (extractJobs.length) {
+    await extractDocumentsBeside(extractJobs, {
+      ...(fileIo.extractAsync ? { extractAsync: fileIo.extractAsync } : {}),
+    });
+  }
+
   const restartRequired = [...touched].some((area) => !HOT_AREAS.has(area));
   if (!keepBackup) {
     try {
@@ -1303,17 +1312,42 @@ function rollbackImport({ root, backup }) {
   return transaction.restoreBackup({ root, backup });
 }
 
-function extractDocumentBeside(target, source) {
+/** How many documents are read at once after an import: each one may hold a worker thread and an OCR process. */
+const EXTRACT_CONCURRENCY = 2;
+
+/**
+ * Writes `<target>.extracted.txt` beside an imported document. The bytes are read without blocking and the document
+ * is read through `extractAsync`, which runs a PDF, an archive or a large office file in a worker thread, so the main
+ * process (every window, IPC, voice and the tray) keeps working while a scanned PDF waits on OCR. Best-effort: the
+ * original file is already copied.
+ */
+async function extractDocumentBeside(
+  target,
+  source,
+  { extractAsync = documents.extractAsync } = {},
+) {
   try {
-    const bytes = fs.readFileSync(source);
-    const extracted = documents.extract({ filename: path.basename(source), bytes });
+    const bytes = await fs.promises.readFile(source);
+    const extracted = await extractAsync({ filename: path.basename(source), bytes });
     const text = String(extracted?.text || "").trim();
     if (!text) return;
-    const beside = `${target}.extracted.txt`;
-    fs.writeFileSync(beside, text, "utf8");
+    await fs.promises.writeFile(`${target}.extracted.txt`, text, "utf8");
   } catch {
     /* extract is best-effort; the original file is already copied */
   }
+}
+
+/** Reads every imported document, EXTRACT_CONCURRENCY at a time. */
+async function extractDocumentsBeside(jobs, options = {}) {
+  let next = 0;
+  const lane = async () => {
+    while (next < jobs.length) {
+      const job = jobs[next];
+      next += 1;
+      await extractDocumentBeside(job.target, job.source, options);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(EXTRACT_CONCURRENCY, jobs.length) }, lane));
 }
 
 const KIND_TREE = {
@@ -1396,6 +1430,9 @@ module.exports = {
   ensureLayout,
   scanImport,
   applyImport,
+  extractDocumentBeside,
+  extractDocumentsBeside,
+  EXTRACT_CONCURRENCY,
   readBuiltinsManifest,
   versionNewer,
   rollbackImport,

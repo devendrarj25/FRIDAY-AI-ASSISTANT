@@ -290,6 +290,28 @@ describe("the Needs finishing section", () => {
     expect(html(withDoctor, "installManager")).toContain('data-setup-notice="g"');
   });
 
+  it("a model runner's Doctor notice (FRIDAY Core) shows on the Models page, not the Install Manager", () => {
+    const list = [entry({ id: "core", installManagerId: "friday-core", doctorId: "friday-core" })];
+    const withCore = {
+      ...withNotices(catalog, list),
+      doctor: [
+        {
+          id: "friday-core",
+          label: "FRIDAY Core",
+          status: "warn",
+          detail: "not installed",
+          repair: { id: "friday-core", action: "install" },
+        },
+      ],
+    } as InstallerCatalog;
+    expect(setupNoticeViews(withCore, "installManager")).toEqual([]);
+    const views = setupNoticeViews(withCore, "models");
+    expect(views.map((view) => view.id)).toEqual(["core"]);
+    expect(views[0]?.repair).toMatchObject({ id: "friday-core", action: "install" });
+    expect(html(withCore, "installManager")).not.toContain('data-setup-notice="core"');
+    expect(html(withCore, "models")).toContain('data-setup-notice="core"');
+  });
+
   it("the notice file helper exists only as the reader (no write from the app)", () => {
     expect(existsSync(path.join(root, "scripts/setup-notices.cjs"))).toBe(true);
     expect(read("electron/installer-catalog.cjs")).not.toMatch(/recordNotice/);

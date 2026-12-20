@@ -121,12 +121,20 @@ describe("voice:budget and voice:verify forward the kernel verdict", () => {
   it("both handlers ask stt.cudaRuntimeVerdict and pass it on, never a driver reading", () => {
     const main = read("electron/main.cjs");
     const budget = /async function readVoiceBudget\(\)[\s\S]*?\n\}\n/.exec(main)?.[0] ?? "";
-    expect(budget).toMatch(/const cudaRuntimeReady = await stt\.cudaRuntimeVerdict\(\)/);
+    // The budget asks for the tri-state verdict (null when the kernel could not answer in time: setup's fresh proof then
+    // decides) and hands over a CUDA load that ended the app's own worker.
+    expect(budget).toMatch(
+      /const cudaRuntimeReady = await stt\.cudaRuntimeVerdict\(\{ unknown: null \}\)/,
+    );
     expect(budget).toMatch(/await weights\.refreshNvidiaSmi\(\)/);
     expect(budget).toMatch(
-      /probeHardware\(\{\s*gpuInfo,\s*hardwareFacts: \(\) => facts,\s*nvidiaSmi: weights\.cachedNvidiaSmi,\s*cudaRuntimeReady,\s*\}\)/,
+      /probeHardware\(\{\s*gpuInfo,\s*hardwareFacts: \(\) => facts,\s*nvidiaSmi: weights\.cachedNvidiaSmi,\s*cudaRuntimeReady,\s*cudaBlocked: stt\.cudaBlocked\(\),\s*\}\)/,
     );
-    const verify = /ipcMain\.handle\("voice:verify"[\s\S]*?\n\}\);/.exec(main)?.[0] ?? "";
+    // The handler is one line that calls runVoiceVerify: the verdict is read there (never through another handler).
+    expect(main).toContain(
+      'ipcMain.handle("voice:verify", (_e, payload) => runVoiceVerify(payload));',
+    );
+    const verify = /async function runVoiceVerify\(payload\)[\s\S]*?\n\}\n/.exec(main)?.[0] ?? "";
     expect(verify).toMatch(/const cudaRuntimeReady = await stt\.cudaRuntimeVerdict\(\)/);
     expect(verify).toMatch(
       /hardwareFacts: \(\) => facts,\s*nvidiaSmi: weights\.cachedNvidiaSmi,\s*cudaRuntimeReady,/,

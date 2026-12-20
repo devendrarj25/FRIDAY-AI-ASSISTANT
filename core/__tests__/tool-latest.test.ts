@@ -94,7 +94,11 @@ describe("latest version sources", () => {
       (t: { id: string; latest?: unknown; winget?: string }) =>
         !t.latest && !t.winget && !vendor.hasFeed(t.id),
     )
-      .filter((t: { installerUrl?: string; pip?: string; npm?: string }) => t.pip || t.npm)
+      // An archived row (AutoGPTQ) is never updated again, so it has no newest version to learn.
+      .filter(
+        (t: { installerUrl?: string; pip?: string; npm?: string; deprecated?: unknown }) =>
+          (t.pip || t.npm) && !t.deprecated,
+      )
       .map((t: { id: string }) => t.id);
     expect(withoutAny).toEqual([]);
   });

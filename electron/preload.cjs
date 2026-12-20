@@ -238,6 +238,9 @@ contextBridge.exposeInMainWorld("friday", {
   hardwareFacts: (force) => ipcRenderer.invoke("hardware:facts", force === true),
   // The resource governor (electron/resource-governor.cjs): a read-only status and its one-line notices.
   governorStatus: () => ipcRenderer.invoke("governor:status"),
+  // Chat and voice runtime control: unload one model, or free memory now (gated in the renderer, halt-checked in main).
+  governorEvict: (id, runner) => ipcRenderer.invoke("governor:evict", id, runner),
+  governorRelieve: (options) => ipcRenderer.invoke("governor:relieve", options),
   onGovernorNotice: on("governor:notice"),
   detectSensors: () => ipcRenderer.invoke("system:sensors"),
   detectSecurity: () => ipcRenderer.invoke("system:security"),
@@ -327,6 +330,7 @@ contextBridge.exposeInMainWorld("friday", {
   setKeepLoadedModels: (ids) => ipcRenderer.invoke("models:set-keep-loaded", ids),
   modelIdleMinutes: () => ipcRenderer.invoke("models:idle-minutes"),
   setModelIdleMinutes: (minutes) => ipcRenderer.invoke("models:set-idle-minutes", minutes),
+  setModelIdlePolicy: (policy) => ipcRenderer.invoke("models:set-idle-policy", policy),
   startCapability: (id) => ipcRenderer.invoke("capabilities:start", id),
   stopCapability: (id) => ipcRenderer.invoke("capabilities:stop", id),
   prewarmModel: (payload) => ipcRenderer.invoke("models:prewarm", payload),
@@ -707,14 +711,20 @@ contextBridge.exposeInMainWorld("friday", {
   setToolServiceIdle: (minutes) => ipcRenderer.invoke("tools:service-idle", minutes),
   onToolServicesChanged: on("tools:services-changed"),
   latestToolVersions: (force) => ipcRenderer.invoke("tools:latest", Boolean(force)),
+  // The root index (inventory.json): every item setup and the app installed, with setup's record of each.
+  inventoryRead: (force) => ipcRenderer.invoke("inventory:read", Boolean(force)),
   // The Install Manager catalogue: fit, installed and latest version, update status per row.
   installerCatalog: () => ipcRenderer.invoke("installer:catalog"),
   refreshInstallerCatalog: () => ipcRenderer.invoke("installer:refresh"),
+  // Main says the catalogue's inputs changed (a forced scan, a forced newest read, an update): ask installerCatalog again.
+  onInstallerCatalogChanged: on("installer:catalog-changed"),
   updateInstallerRow: (request) => ipcRenderer.invoke("installer:update", request),
   // "Use local builds": copy verified models a build on this PC already made into the FRIDAY folder.
   adoptLocalBuilds: () => ipcRenderer.invoke("installer:adopt-local"),
   runToolJob: (job) => ipcRenderer.invoke("tools:run", job),
   cancelToolJob: (job) => ipcRenderer.invoke("tools:cancel", job),
+  // "Open folder": main opens the folder its own last scan found for the row, inside a known home only.
+  toolsReveal: (pkg) => ipcRenderer.invoke("tools:reveal", String(pkg || "")),
   listToolExtensions: () => ipcRenderer.invoke("tools:extensions"),
   addToolExtension: (entry) => ipcRenderer.invoke("tools:extension-add", entry),
   removeToolExtension: (id) => ipcRenderer.invoke("tools:extension-remove", id),

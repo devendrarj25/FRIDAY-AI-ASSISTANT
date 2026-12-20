@@ -12,6 +12,7 @@ import type {
   InstallerRefreshResult,
   InstallerUpdateResult,
 } from "./desktop";
+import { isModelFileTool, isModelOwnedTool } from "./catalog";
 import { ageLabel } from "./page-state";
 
 export type FitState = EngineFit["state"];
@@ -59,6 +60,27 @@ export const INSTALLER_SCOPES = {
 
 export type InstallerScope = keyof typeof INSTALLER_SCOPES;
 
+const MODEL_KINDS: readonly RowKind[] = ["model", "voice-model"];
+
+/**
+ * Whether a catalogue row belongs to a list of kinds. A model runner, an engine, a cloud model provider (the
+ * Models page's sections, `isModelOwnedTool`) and a model file (`isModelFileTool`) count only for a list that holds models, whatever their own kind: the
+ * Install Manager's list leaves them out, and the Models page's list offers their Install and Update buttons.
+ * Everything else goes by its kind. Pure.
+ */
+export function rowInKinds(
+  row: Pick<InstallerCatalogRow, "id" | "kind" | "category">,
+  kinds: readonly RowKind[],
+): boolean {
+  // A model file (whisper.cpp's ggml weights, `isModelFileTool`) counts the same way: it is a model, not a tool.
+  if (
+    (row.kind === "tool" || row.kind === "engine") &&
+    (isModelOwnedTool(row.id, row.category) || isModelFileTool(row.id))
+  )
+    return kinds.some((kind) => MODEL_KINDS.includes(kind));
+  return kinds.includes(row.kind);
+}
+
 const SOURCE_LABEL: Record<string, string> = {
   "github-api": "GitHub releases",
   "github-atom": "GitHub releases feed",
@@ -85,12 +107,16 @@ const HOME_LABEL: Record<string, string> = {
 export const homeLine = (row: Pick<InstallerCatalogRow, "home">): string | null =>
   row.home ? (HOME_LABEL[row.home] ?? null) : null;
 
+/** How the newest version was read: the row's own road, else pinned or cache from its flags; null when it says none. */
+const viaOf = (row: Pick<InstallerCatalogRow, "stale" | "pinnedAnswer" | "via">): string | null =>
+  row.via ?? (row.pinnedAnswer ? "pinned" : row.stale ? "cache" : null);
+
 /** "Latest checked from <source kind> (via primary|fallback|cache|pinned)"; null when no source answered. */
 export function latestFromLine(
   row: Pick<InstallerCatalogRow, "source" | "stale" | "pinnedAnswer" | "via">,
 ): string | null {
   if (!row.source) return null;
-  const via = row.via ?? (row.pinnedAnswer ? "pinned" : row.stale ? "cache" : null);
+  const via = viaOf(row);
   return `Latest checked from ${sourceLabel(row.source)}${via ? ` (via ${via})` : ""}`;
 }
 
@@ -113,6 +139,19 @@ export const checksumLine = (
 /** The update badge, and a second "Saved answer" badge when the version is the last cached one. */
 export function updateBadges(row: InstallerCatalogRow): Badge[] {
   const out: Badge[] = [];
+  // A row that is not on this PC has nothing to compare: it says so, never "Unknown" (that word is for an installed
+  // tool whose version could not be compared).
+  if (row.installed === false && row.updateStatus !== "update" && row.updateStatus !== "current") {
+    out.push({
+      id: "not-installed",
+      label: "Not installed",
+      tone: "muted",
+      title: row.latestVersion
+        ? `Not on this PC; the newest is ${row.latestVersion}`
+        : "Not on this PC",
+    });
+    return out;
+  }
   switch (row.updateStatus) {
     case "update":
       out.push({
@@ -313,11 +352,24 @@ export function dialOf(level: string | null | undefined, halted = false): Autono
   return "ask";
 }
 
-/** The consent dialog's words: what the dial says and what would change. */
+/** The consent dialog's words: what the dial says and what would change (an update, or a machine-wide install). */
 export function consentWording(
   row: Pick<InstallerCatalogRow, "name" | "installedVersion" | "latestVersion" | "source">,
   dial: AutonomyDial,
+  action: "update" | "install" = "update",
 ): { title: string; lines: string[] } {
+  if (action === "install") {
+    return {
+      title: `Install ${row.name}?`,
+      lines: [
+        dial === "balanced"
+          ? "Balanced asks before installing a tool for the whole PC."
+          : "Ask every time is on, so this install needs your OK.",
+        `Newest ${row.latestVersion ?? "unknown"} (${sourceLabel(row.source)}), from its official source.`,
+        "It installs for the whole PC, in Windows' own folders. Nothing changes until you agree.",
+      ],
+    };
+  }
   const lead =
     dial === "balanced"
       ? "Balanced asks before updating a tool."
@@ -396,6 +448,33 @@ export function doctorView(row: InstallerDoctorRow): {
   };
 }
 
+/**
+ * Whether a Doctor row is about a model runner (the llama.cpp engine, FRIDAY Core, FRIDAY's own LLM runtime,
+ * stable-diffusion.cpp): its repair id, or its id without the `engine:` prefix, is a row of the Models page
+ * (`isModelOwnedTool`). Those rows are the Models page's; FFmpeg, the CUDA libraries and the rest stay. Pure.
+ */
+export function isModelDoctorRow(
+  row: Pick<InstallerDoctorRow, "id" | "repair">,
+  catalog: Pick<InstallerCatalog, "rows"> | null,
+): boolean {
+  const ids = new Set([row.id, row.id.replace(/^engine:/, ""), row.repair?.id ?? ""]);
+  ids.delete("");
+  for (const id of ids) {
+    const own = catalog?.rows.find((item) => item.id === id);
+    if (isModelOwnedTool(id, own?.category)) return true;
+  }
+  return false;
+}
+
+/** The Doctor rows a page shows: the Install Manager's leave out the model runners (Models owns them); Models shows none. */
+export function doctorRowsFor(
+  catalog: InstallerCatalog | null,
+  scope: InstallerScope,
+): InstallerDoctorRow[] {
+  if (scope !== "installManager" || !catalog) return [];
+  return catalog.doctor.filter((row) => !isModelDoctorRow(row, catalog));
+}
+
 export type SetupNoticeView = {
   id: string;
   label: string;
@@ -411,13 +490,14 @@ export type SetupNoticeView = {
 /**
  * "Needs finishing": the setup notices of the catalogue for one page. A notice whose catalogue row is in this page's
  * kinds shows here with that row's own button; a Doctor-matched notice and one with no route show on the Install Manager
- * (the page that owns Doctor and the repair commands). Order is the record's.
+ * (the page that owns Doctor and the repair commands), except a model runner's Doctor notice, which shows on the Models
+ * page with its repair button. Order is the record's.
  */
 export function setupNoticeViews(
   catalog: InstallerCatalog,
   scope: InstallerScope,
 ): SetupNoticeView[] {
-  const kinds: readonly string[] = INSTALLER_SCOPES[scope];
+  const kinds: readonly RowKind[] = INSTALLER_SCOPES[scope];
   const out: SetupNoticeView[] = [];
   for (const notice of catalog.setupNotices ?? []) {
     const row = notice.rowId
@@ -426,7 +506,13 @@ export function setupNoticeViews(
     const doctor = notice.doctorId
       ? (catalog.doctor.find((item) => item.id === notice.doctorId) ?? null)
       : null;
-    const here = row ? kinds.includes(row.kind) : scope === "installManager";
+    // A notice tied to a model runner's Doctor row (FRIDAY Core, the llama.cpp engine) shows on the Models page, which
+    // owns the runners; every other notice with no catalogue row stays on the Install Manager.
+    const here = row
+      ? rowInKinds(row, kinds)
+      : doctor && isModelDoctorRow(doctor, catalog)
+        ? scope === "models"
+        : scope === "installManager";
     if (!here) continue;
     out.push({
       id: notice.id,
@@ -466,6 +552,8 @@ export type RowView = {
   installedText: string;
   latestText: string;
   sourceText: string;
+  /** How the newest version was read (primary, fallback, cache or pinned), or null; shown beside the source once. */
+  viaText: string | null;
   checkedText: string;
   badges: Badge[];
   reasons: { level: "block" | "limit" | "info"; text: string }[];
@@ -515,6 +603,7 @@ export function rowView(
           : "Not scanned yet",
     latestText: row.latestVersion ? `Latest ${row.latestVersion}` : "Latest unknown",
     sourceText: sourceLabel(row.source),
+    viaText: row.source ? viaOf(row) : null,
     checkedText: checkedText(row.checkedAt, now),
     badges: updateBadges(row),
     reasons: reasonLines(row.fit),
@@ -563,7 +652,7 @@ export function groupRows(
   const q = (opts.query ?? "").trim().toLowerCase();
   const inScope = catalog.rows.filter(
     (row) =>
-      (!opts.kinds || opts.kinds.includes(row.kind)) &&
+      (!opts.kinds || rowInKinds(row, opts.kinds)) &&
       (!q || `${row.name} ${row.id} ${row.category}`.toLowerCase().includes(q)),
   );
   return FIT_GROUPS.map((spec) => ({
@@ -594,9 +683,7 @@ export function windowRows<T>(
 
 /** Rows in scope, for the "empty" state. */
 export function rowsInScope(catalog: InstallerCatalog, kinds?: readonly RowKind[]): number {
-  return kinds
-    ? catalog.rows.filter((row) => kinds.includes(row.kind)).length
-    : catalog.rows.length;
+  return kinds ? catalog.rows.filter((row) => rowInKinds(row, kinds)).length : catalog.rows.length;
 }
 
 export type Notice = { id: string; tone: "info" | "warning"; text: string };

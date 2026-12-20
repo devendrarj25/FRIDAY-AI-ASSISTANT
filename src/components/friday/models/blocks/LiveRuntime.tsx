@@ -7,6 +7,8 @@ import { useKeepLoaded, useRuntimeStatus } from "@/lib/friday/capability-runtime
 import { modelById, modelByTag, registryTag } from "@/lib/friday/model-catalog";
 import { models as engine } from "@/lib/friday/models-engine";
 import { loadedRows, memoryBars, type ResidentRow } from "@/lib/friday/models-local";
+import { fridayGpuUse } from "@/lib/friday/pc-status";
+import { GPU_COMPUTE_ROLES, useSystemSample } from "@/lib/friday/use-live-metrics";
 import { EngineChips } from "../local/EngineChips";
 import { refreshLoaded } from "../local/local-actions";
 import { ModelPanel } from "../ModelPanel";
@@ -41,6 +43,13 @@ export function LiveRuntime() {
   const { state, counts, vramUsed } = useModelsPage();
   const runtime = useRuntimeStatus();
   const keep = useKeepLoaded();
+  // What of FRIDAY's really sits on the graphics card now (chat runner, speech, kernel), measured by the Windows GPU
+  // counters through the one shared sampler: the honest answer to "is chat on the GPU".
+  const sample = useSystemSample();
+  const counted = Boolean(sample?.gpu.available && sample.gpu.source?.includes("counters"));
+  const onCard = fridayGpuUse(
+    (sample?.gpu.processes ?? []).filter((p) => GPU_COMPUTE_ROLES.has(p.role)),
+  );
   const resident = (runtime.status?.resident ?? []) as readonly ResidentRow[];
   const rows = loadedRows({
     runtimes: Object.values(state.runtimes),
@@ -126,6 +135,19 @@ export function LiveRuntime() {
             ))}
           </ul>
         )}
+        {onCard.length || counted ? (
+          <div
+            className="flex flex-wrap items-center gap-1.5 text-meta text-muted-foreground"
+            aria-label="FRIDAY on the graphics card now"
+          >
+            <span>On the graphics card now:</span>
+            {onCard.length ? (
+              onCard.map((line) => <StatusPill key={line} label={line} tone="primary" />)
+            ) : (
+              <span>no model or speech (measured)</span>
+            )}
+          </div>
+        ) : null}
         <div className="grid gap-4 md:grid-cols-2">
           {bars.vram ? (
             <MetricBar

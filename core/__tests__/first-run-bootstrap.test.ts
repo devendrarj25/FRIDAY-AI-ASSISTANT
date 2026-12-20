@@ -12,6 +12,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const installerCalls: Array<{ pkg: string; action: string }> = [];
+const installerOptions: Array<{ consent?: boolean } | undefined> = [];
+let jobPhase = "Done";
 const modelCalls: string[] = [];
 const providerCalls: Array<{ id: string; key: string }> = [];
 
@@ -19,19 +21,22 @@ let installedPackages: Record<string, string | null> = {};
 let installedModels: Record<string, string | null> = {};
 
 vi.mock("../../src/lib/friday/installer-engine", () => ({
-  isJobActive: (phase: string) => !["Done", "Failed", "Manual", "Cancelled"].includes(phase),
+  isJobActive: (phase: string) =>
+    !["Done", "Failed", "Manual", "Cancelled", "Needs OK"].includes(phase),
   installer: {
     getSnapshot: () => ({
       installed: installedPackages,
       jobs: installerCalls.map((c, i) => ({
         id: `job-${i}`,
         pkg: c.pkg,
-        phase: "Done",
-        detail: "installed",
+        phase: jobPhase,
+        detail: jobPhase === "Done" ? "installed" : "waiting for your OK",
+        reason: jobPhase === "Needs OK" ? "Balanced asks first" : undefined,
       })),
     }),
-    enqueue: (pkg: string, action: string) => {
+    enqueue: (pkg: string, action: string, opts?: { consent?: boolean }) => {
       installerCalls.push({ pkg, action });
+      installerOptions.push(opts);
       return { id: `job-${installerCalls.length - 1}`, pkg, action, phase: "Queued", detail: "" };
     },
   },
@@ -61,6 +66,8 @@ let record = {
 
 beforeEach(() => {
   installerCalls.length = 0;
+  installerOptions.length = 0;
+  jobPhase = "Done";
   modelCalls.length = 0;
   providerCalls.length = 0;
   completed.length = 0;
@@ -147,5 +154,25 @@ describe("first-run bootstrap performs real installs", () => {
     for (const pkg of mod.BOOTSTRAP_VOICE_PACKAGES) expect(catalog).toContain(`"${pkg}"`);
     const modelCatalog = readFileSync("src/lib/friday/model-catalog.ts", "utf8");
     expect(modelCatalog).toContain(`"${mod.BOOTSTRAP_MODEL_ID}"`);
+  });
+
+  it("an owner-confirmed setup passes the OK with each voice install; an unconfirmed run never claims it", async () => {
+    const mod = await load();
+    await mod.runFirstRunBootstrap({ consent: true });
+    expect(installerOptions).toEqual(mod.BOOTSTRAP_VOICE_PACKAGES.map(() => ({ consent: true })));
+    installerOptions.length = 0;
+    installerCalls.length = 0;
+    await mod.runFirstRunBootstrap({});
+    expect(installerOptions).toEqual(mod.BOOTSTRAP_VOICE_PACKAGES.map(() => undefined));
+  });
+
+  it("a voice install that stops for the OK says so instead of a bare failure", async () => {
+    const mod = await load();
+    jobPhase = "Needs OK";
+    const result = await mod.installVoicePackage("edge-tts");
+    expect(result).toEqual({
+      ok: false,
+      detail: "waiting for your OK — approve it in the Install Manager (Balanced asks first)",
+    });
   });
 });

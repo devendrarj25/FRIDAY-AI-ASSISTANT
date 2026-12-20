@@ -15,6 +15,7 @@ import {
   consentWording,
   cudaHint,
   dialOf,
+  doctorRowsFor,
   doctorView,
   FIT_GROUPS,
   fitTitle,
@@ -22,6 +23,7 @@ import {
   groupRows,
   INSTALLER_SCOPES,
   installTargetOf,
+  isModelDoctorRow,
   lastCheckedLine,
   needLines,
   reasonLines,
@@ -29,12 +31,14 @@ import {
   refreshOutcomeText,
   refreshWaitMs,
   rowActions,
+  rowView,
   rowsInScope,
   sourceLabel,
   updateBadges,
   updateOutcome,
   windowRows,
 } from "../../src/lib/friday/installer-fit";
+import { isModelFileTool, isModelOwnedTool } from "../../src/lib/friday/catalog";
 import {
   FIXED_NOW,
   NO_GPU_PC,
@@ -104,9 +108,46 @@ describe("three groups on a PC with no graphics card", () => {
     ]);
     expect(medium.reasons[0]?.text).toMatch(/needs a graphics card/);
     expect(ids(group(models, "supported"))).toContain("voice:hindi-ear");
+    // The Models scope holds models (model files too), and the runners and engines that run them (their Install and
+    // Update live there).
     expect(
-      models.flatMap((g) => g.rows).every((r) => ["voice-model", "model"].includes(r.kind)),
+      models
+        .flatMap((g) => g.rows)
+        .every(
+          (r) =>
+            ["voice-model", "model"].includes(r.kind) ||
+            (["tool", "engine"].includes(r.kind) &&
+              (isModelOwnedTool(r.id, r.category) || isModelFileTool(r.id))),
+        ),
     ).toBe(true);
+  });
+
+  it("lists model runners, engines and cloud providers on the Models page only, never in the Install Manager", () => {
+    const rowsOf = (kinds: readonly InstallerCatalogRow["kind"][]) =>
+      groupRows(catalog, { kinds, now: FIXED_NOW }).flatMap((g) => g.rows.map((r) => r.id));
+    const tools = rowsOf(INSTALLER_SCOPES.installManager);
+    const models = rowsOf(INSTALLER_SCOPES.models);
+    for (const runner of [
+      "llama.cpp",
+      "friday-runtime-llm",
+      "Ollama",
+      "LM Studio",
+      "Jan",
+      "vLLM",
+    ]) {
+      expect(catalog.rows.some((r) => r.id === runner)).toBe(true);
+      expect(tools).not.toContain(runner);
+      expect(models).toContain(runner);
+    }
+    // Libraries other features share stay in the Install Manager.
+    for (const library of ["ONNX Runtime", "CUDA runtime libraries", "ripgrep"]) {
+      expect(tools).toContain(library);
+      expect(models).not.toContain(library);
+    }
+    // Nothing is lost between the two pages: every tool, engine and pack row is on exactly one of them.
+    const both = catalog.rows.filter((r) => r.kind !== "voice-model" && r.kind !== "model");
+    for (const row of both) expect(tools.includes(row.id) !== models.includes(row.id)).toBe(true);
+    expect(rowsInScope(catalog, INSTALLER_SCOPES.installManager)).toBe(tools.length);
   });
 
   it("scope and search narrow the list; an empty scope reads as empty", () => {
@@ -127,17 +168,45 @@ describe("an NVIDIA 16 GB PC", () => {
   });
   const groups = groupRows(catalog, { now: FIXED_NOW });
 
+  // The AMD and Intel driver rows and AMD ROCm (HIP SDK) need that maker's hardware, so an NVIDIA-only PC cannot run
+  // them either; each says so in plain words. They are not CUDA rows, so the CUDA story below is unchanged.
+  const OTHER_VENDOR_ROWS = ["AMD Graphics Driver", "AMD ROCm", "Intel Graphics Driver"];
+
   it("cannot run only the CUDA 13 rows (driver 576.80 is CUDA 12.9) and names the one row that works with a limit", () => {
-    expect(
-      group(groups, "unsupported")
-        .rows.map((r) => r.id)
-        .sort(),
-    ).toEqual(["CUDA 13 runtime libraries", "ONNX Runtime (GPU)"]);
+    const unsupported = group(groups, "unsupported").rows;
+    expect(unsupported.map((r) => r.id).sort()).toEqual(
+      ["CUDA 13 runtime libraries", "ONNX Runtime (GPU)", ...OTHER_VENDOR_ROWS].sort(),
+    );
+    // Of the NVIDIA and CUDA rows, only the CUDA 13 ones are blocked, by the driver's CUDA 12.9.
+    for (const id of ["CUDA 13 runtime libraries", "ONNX Runtime (GPU)"])
+      expect(unsupported.find((r) => r.id === id)?.reasons[0]?.text).toMatch(
+        /supports CUDA 12\.9; this needs CUDA 13/,
+      );
+    expect(unsupported.find((r) => r.id === "AMD Graphics Driver")?.reasons).toEqual([
+      { level: "block", text: "Needs AMD graphics; none was found on this PC." },
+    ]);
+    expect(unsupported.find((r) => r.id === "AMD ROCm")?.reasons).toEqual([
+      { level: "block", text: "Needs AMD graphics; none was found on this PC." },
+    ]);
+    expect(unsupported.find((r) => r.id === "Intel Graphics Driver")?.reasons).toEqual([
+      { level: "block", text: "Needs Intel graphics; none was found on this PC." },
+    ]);
     const limited = group(groups, "limited").rows;
-    expect(limited.map((r) => r.id)).toEqual(["ONNX Runtime (GPU, CUDA 12)"]);
-    expect(limited[0]?.reasons[0]?.text).toMatch(
+    const cuda12 = limited.filter((r) => /CUDA|NVIDIA/i.test(r.id));
+    expect(cuda12.map((r) => r.id)).toEqual(["ONNX Runtime (GPU, CUDA 12)"]);
+    expect(cuda12[0]?.reasons[0]?.text).toMatch(
       /not installed; install the CUDA runtime libraries/,
     );
+    // The other limited rows wait only for a fact this fixture does not carry (the NPU and the Windows build).
+    expect(
+      limited.filter((r) => !cuda12.includes(r)).map((r) => [r.id, r.reasons.map((x) => x.text)]),
+    ).toEqual([
+      [
+        "Intel NPU Driver",
+        ["Whether this PC has a neural processor (NPU) has not been measured yet."],
+      ],
+      ["Windows ML (ONNX Runtime)", ["The Windows build has not been measured yet."]],
+    ]);
   });
 
   it("gives the CUDA runtime row its hint", () => {
@@ -157,10 +226,9 @@ describe("an NVIDIA 16 GB PC", () => {
 
   it("is a different list from the no-GPU PC for the same rows", () => {
     const noGpu = realCatalog(NO_GPU_PC);
-    expect([...catalog.split.unsupported].sort()).toEqual([
-      "CUDA 13 runtime libraries",
-      "ONNX Runtime (GPU)",
-    ]);
+    expect([...catalog.split.unsupported].sort()).toEqual(
+      ["CUDA 13 runtime libraries", "ONNX Runtime (GPU)", ...OTHER_VENDOR_ROWS].sort(),
+    );
     expect(noGpu.split.unsupported.length).toBeGreaterThan(catalog.split.unsupported.length);
     expect(catalog.rows.length).toBe(noGpu.rows.length);
   });
@@ -173,8 +241,10 @@ describe("update badges (table)", () => {
       ["Update available"],
     ],
     [{ updateStatus: "current" }, ["Up to date"]],
-    [{ updateStatus: "unknown" }, ["Unknown"]],
-    [{ updateStatus: "error", error: "no source answered" }, ["Check failed"]],
+    [{ updateStatus: "unknown", installed: true }, ["Unknown"]],
+    [{ updateStatus: "unknown", installed: false }, ["Not installed"]],
+    [{ updateStatus: "error", installed: false }, ["Not installed"]],
+    [{ updateStatus: "error", installed: true, error: "no source answered" }, ["Check failed"]],
     [{ updateStatus: "current", stale: true }, ["Up to date", "Stale"]],
     [{ updateStatus: "update", stale: true }, ["Update available", "Stale"]],
   ];
@@ -187,14 +257,33 @@ describe("update badges (table)", () => {
       fakeRow({ updateStatus: "update", installedVersion: "1.0", latestVersion: "1.1" }),
     );
     expect(update?.title).toBe("1.0 -> 1.1");
-    const [failed] = updateBadges(fakeRow({ updateStatus: "error", error: "timeout" }));
+    const [failed] = updateBadges(
+      fakeRow({ updateStatus: "error", installed: true, error: "timeout" }),
+    );
     expect(failed?.title).toBe("timeout");
     expect(failed?.tone).toBe("destructive");
   });
 
   it("says a pinned answer cannot prove an update status", () => {
-    const [unknown] = updateBadges(fakeRow({ updateStatus: "unknown", pinnedAnswer: true }));
+    const [unknown] = updateBadges(
+      fakeRow({ updateStatus: "unknown", installed: true, pinnedAnswer: true }),
+    );
     expect(unknown?.title).toMatch(/only knows the version it ships/);
+  });
+
+  it("a row that is not on this PC says Not installed, never Unknown, with the newest version as its title", () => {
+    const badges = updateBadges(fakeRow({ updateStatus: "unknown", latestVersion: "14.2.0" }));
+    expect(badges).toEqual([
+      {
+        id: "not-installed",
+        label: "Not installed",
+        tone: "muted",
+        title: "Not on this PC; the newest is 14.2.0",
+      },
+    ]);
+    expect(badges.map((b) => b.label)).not.toContain("Unknown");
+    const [bare] = updateBadges(fakeRow({ updateStatus: "unknown", latestVersion: null }));
+    expect(bare?.title).toBe("Not on this PC");
   });
 });
 
@@ -631,5 +720,69 @@ describe("Doctor rows and bundles", () => {
     const mixed = bundleFit(noGpu, ["voice:hindi-ear", "voice:faster-whisper-medium"]);
     expect(mixed?.state).toBe("unsupported");
     expect(mixed?.lines[0]).toMatch(/^FRIDAY Ear medium: Too heavy for a CPU/);
+  });
+});
+
+describe("models and their runners live only on the Models page (Doctor rows and model files)", () => {
+  const catalog = realCatalog(NO_GPU_PC);
+
+  it("the Install Manager's Doctor leaves out the model runners and keeps every other row", () => {
+    const all = catalog.doctor.map((row) => row.id);
+    for (const id of ["engine:llama.cpp", "friday-core", "engine:friday-runtime-llm"])
+      expect(all).toContain(id);
+    const shown = doctorRowsFor(catalog, "installManager").map((row) => row.id);
+    for (const id of [
+      "engine:llama.cpp",
+      "engine:stable-diffusion.cpp",
+      "friday-core",
+      "engine:friday-runtime-llm",
+    ])
+      expect(shown).not.toContain(id);
+    for (const id of ["cuda-libs", "cuda13-libs", "engine:FFmpeg (LGPL, portable)"])
+      expect(shown).toContain(id);
+    expect(doctorRowsFor(catalog, "models")).toEqual([]);
+    expect(doctorRowsFor(null, "installManager")).toEqual([]);
+  });
+
+  it("names a Doctor row a model runner's by its id, its engine: id or its repair id", () => {
+    const row = (id: string, repair: string | null = null) => ({
+      id,
+      repair: repair ? { id: repair, action: "install" as const } : null,
+    });
+    expect(isModelDoctorRow(row("engine:llama.cpp"), catalog)).toBe(true);
+    expect(isModelDoctorRow(row("core-check", "friday-core"), catalog)).toBe(true);
+    expect(isModelDoctorRow(row("friday-core"), null)).toBe(true);
+    expect(isModelDoctorRow(row("cuda-libs", "CUDA runtime libraries"), catalog)).toBe(false);
+    expect(isModelDoctorRow(row("data-move-note"), catalog)).toBe(false);
+    expect(isModelDoctorRow(row("bundled:Python"), catalog)).toBe(false);
+  });
+
+  it("lists whisper.cpp's model files (ggml-base, ggml-tiny) with the models, never with the tools", () => {
+    const tools = groupRows(catalog, { kinds: INSTALLER_SCOPES.installManager, now: FIXED_NOW })
+      .flatMap((g) => g.rows)
+      .map((r) => r.id);
+    const models = groupRows(catalog, { kinds: INSTALLER_SCOPES.models, now: FIXED_NOW })
+      .flatMap((g) => g.rows)
+      .map((r) => r.id);
+    for (const id of ["ggml-base", "ggml-tiny"]) {
+      expect(catalog.rows.some((r) => r.id === id)).toBe(true);
+      expect(isModelFileTool(id)).toBe(true);
+      expect(tools).not.toContain(id);
+      expect(models).toContain(id);
+    }
+    // The engine itself is a tool: the Models page offers no whisper.cpp, so the Install Manager keeps it.
+    expect(isModelFileTool("whisper.cpp")).toBe(false);
+    expect(tools).toContain("whisper.cpp");
+    expect(models).not.toContain("whisper.cpp");
+  });
+
+  it("carries the road the newest version came by, once, beside the source", () => {
+    const base = fakeRow({ id: "rg", source: "github-api", via: "primary" });
+    expect(rowView(base, new Map(), FIXED_NOW).viaText).toBe("primary");
+    expect(
+      rowView(fakeRow({ id: "rg", source: "pypi-json", stale: true }), new Map(), FIXED_NOW)
+        .viaText,
+    ).toBe("cache");
+    expect(rowView(fakeRow({ id: "rg", source: null }), new Map(), FIXED_NOW).viaText).toBe(null);
   });
 });

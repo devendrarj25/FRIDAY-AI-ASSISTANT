@@ -242,13 +242,10 @@ describe("the start plan uses the PC, not only the graphics card", () => {
       css.indexOf("html.friday-perf-balanced body::before"),
       css.indexOf("html.friday-perf-lean"),
     );
-    for (const name of [
-      ".circuit-flow",
-      ".circuit-flicker",
-      ".node-glow",
-      ".react-flow__edge.animated",
-    ])
+    for (const name of [".circuit-flicker", ".node-glow", ".react-flow__edge.animated"])
       expect(block).toContain(name);
+    // The owner keeps the HUD current running in balanced (a transform-only layer); lean still stops it.
+    expect(block.slice(0, block.indexOf("{"))).not.toContain(".circuit-flow");
   });
 });
 

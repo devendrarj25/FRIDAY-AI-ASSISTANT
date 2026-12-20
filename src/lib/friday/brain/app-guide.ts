@@ -31,6 +31,7 @@ import { memory } from "../self/memory-engine";
 import { brainKnowledge } from "./knowledge-base";
 import { experiences } from "../self/task-ledger";
 import { readWorldState } from "./world-model";
+import { cachedGpuState } from "./pc-awareness";
 
 export type FeaturePanel = { title: string; hint?: string };
 
@@ -290,6 +291,8 @@ function describeFleetLoaded(): string {
       registry: usageRegistry.getSnapshot(),
       system: modelsStore.getSnapshot().system,
       runners: runtimeSnapshot().status,
+      // The last gpu:state read, so "what is loaded" also says what FRIDAY computes on (null before the first read).
+      gpu: cachedGpuState(),
       now: Date.now(),
     });
     return fleet.runners.length ? `Loaded now: ${describeLoaded(fleet)}` : "";

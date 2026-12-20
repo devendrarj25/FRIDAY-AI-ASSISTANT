@@ -18,6 +18,7 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 import socket
 from urllib.parse import urlsplit
 
@@ -33,15 +34,28 @@ SECRET_ENV_NAMES = {
 }
 
 
-def _managed_list(key: str, root: str | None) -> list[str]:
+#: The environment this kernel was started with. A refreshed variable from the desktop's record replaces a value only
+#: while it is still the inherited one: a value the kernel set for itself (TESSDATA_PREFIX for OCR) is never undone.
+_START_ENV = {key.upper(): value for key, value in os.environ.items()}
+
+_VAR_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _record(root: str | None) -> dict:
+    """runtime/managed-path.json (written by electron/managed-path.cjs), or {}."""
     base = root if root is not None else os.environ.get("FRIDAY_ROOT", "")
     if not base:
-        return []
+        return {}
     try:
         with open(os.path.join(base, "runtime", "managed-path.json"), encoding="utf-8") as handle:
-            dirs = json.load(handle).get(key, [])
-    except (OSError, ValueError, AttributeError):
-        return []
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _managed_list(key: str, root: str | None) -> list[str]:
+    dirs = _record(root).get(key, [])
     if not isinstance(dirs, list):
         return []
     # An absolute folder only: "." or a relative name would resolve against whatever folder the kernel runs in.
@@ -62,6 +76,76 @@ def managed_first_dirs(root: str | None = None) -> list[str]:
     return _managed_list("first", root)
 
 
+def managed_registry_dirs(root: str | None = None) -> list[str]:
+    """The Machine and User PATH folders of the Windows registry, as the desktop last read them ("registry").
+
+    A program whose installer only added a PATH entry after the kernel started (Pandoc, Ollama, a winget portable)
+    is found and run without a kernel restart.
+    """
+    return _managed_list("registry", root)
+
+
+def _safe_name(name: object) -> bool:
+    text = str(name or "")
+    return bool(
+        _VAR_NAME.match(text)
+        and text.upper() != "PATH"
+        and not text.upper().startswith("FRIDAY_")
+        and text not in SECRET_ENV_NAMES
+        and not SECRET_ENV_PATTERN.search(text)
+    )
+
+
+def managed_vars(root: str | None = None) -> dict[str, str]:
+    """The allow-listed variables Windows holds now ("vars": CUDA_PATH, JAVA_HOME, TESSDATA_PREFIX ...).
+
+    The desktop reads them from the registry (electron/windows-path.cjs ENV_NAMES); nothing secret-looking passes.
+    """
+    raw = _record(root).get("vars", {})
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        str(name): value
+        for name, value in raw.items()
+        if _safe_name(name) and isinstance(value, str) and value and "\0" not in value
+    }
+
+
+def managed_unset(root: str | None = None) -> list[str]:
+    """Variables Windows no longer holds ("unset"): an inherited copy of one is dropped from a child's environment."""
+    raw = _record(root).get("unset", [])
+    return [str(n) for n in raw if _safe_name(n)] if isinstance(raw, list) else []
+
+
+def managed_programs(root: str | None = None) -> dict[str, str]:
+    """Programs registered under App Paths ("programs": exe name -> full path), only files that exist."""
+    raw = _record(root).get("programs", {})
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        str(name).lower(): file
+        for name, file in raw.items()
+        if isinstance(file, str) and file and os.path.isabs(file) and os.path.isfile(file)
+    }
+
+
+def _key(env: dict, name: str) -> str | None:
+    lower = name.lower()
+    return next((key for key in env if key.lower() == lower), None)
+
+
+def _apply_vars(clean: dict, root: str | None) -> None:
+    """Fresh registry values replace inherited ones; a value this kernel changed for itself is left alone."""
+    for name, value in managed_vars(root).items():
+        key = _key(clean, name)
+        if key is None or clean[key] == _START_ENV.get(name.upper()):
+            clean[key or name] = value
+    for name in managed_unset(root):
+        key = _key(clean, name)
+        if key is not None and clean[key] == _START_ENV.get(name.upper()):
+            del clean[key]
+
+
 def child_env(base: dict | None = None, extra: dict | None = None) -> dict:
     """The environment a spawned tool/command/app is allowed to see."""
     source = dict(os.environ if base is None else base)
@@ -70,14 +154,19 @@ def child_env(base: dict | None = None, extra: dict | None = None) -> dict:
         for key, value in source.items()
         if key not in SECRET_ENV_NAMES and not SECRET_ENV_PATTERN.search(key)
     }
+    root = clean.get("FRIDAY_ROOT") or (extra or {}).get("FRIDAY_ROOT")
+    # What Windows holds now (CUDA_PATH after a CUDA install, a TESSDATA_PREFIX setup cleared), before `extra`, which
+    # always wins for this one spawn.
+    _apply_vars(clean, root)
     if extra:
         clean.update(extra)
-    # Managed tools come after the system's own entries, so an installed Git or
-    # Node still wins and FRIDAY's copy only fills a gap.
-    root = clean.get("FRIDAY_ROOT")
+    # The process's own entries first, then the registry PATH folders the desktop read (Machine;User, as Windows
+    # orders them), then FRIDAY's managed tools, so an installed Git or Node still wins and FRIDAY's copy only fills
+    # a gap.
     managed = managed_dirs(root)
     first = managed_first_dirs(root)
-    if managed or first:
+    registry = managed_registry_dirs(root)
+    if managed or first or registry:
         key = "Path" if "Path" in clean and "PATH" not in clean else "PATH"
         front: list[str] = []
         for d in first:
@@ -86,9 +175,34 @@ def child_env(base: dict | None = None, extra: dict | None = None) -> dict:
         front_seen = {f.lower() for f in front}
         parts = [p for p in clean.get(key, "").split(os.pathsep) if p and p.lower() not in front_seen]
         seen = {p.lower() for p in parts} | front_seen
-        parts += [d for d in managed if d.lower() not in seen]
+        for d in registry + managed:
+            if d.lower() not in seen:
+                parts.append(d)
+                seen.add(d.lower())
         clean[key] = os.pathsep.join(front + parts)
     return clean
+
+
+def which(name: str, env: dict | None = None) -> str | None:
+    """Find a program the way a spawned child will run it: on child_env()'s PATH, then under App Paths.
+
+    The one kernel-side locator: plain shutil.which reads only the PATH the kernel started with, so a tool installed
+    afterwards (winget, setup, the Install Manager) read as missing while the desktop showed it Ready. PATHEXT
+    stays Windows' own rule.
+    """
+    if not name:
+        return None
+    current = child_env(env)
+    search = current.get("PATH") or current.get("Path") or None
+    found = shutil.which(name, path=search)
+    if found:
+        return found
+    programs = managed_programs(current.get("FRIDAY_ROOT"))
+    base = os.path.basename(str(name)).lower()
+    for candidate in (base, base if base.endswith(".exe") else f"{base}.exe"):
+        if candidate in programs:
+            return programs[candidate]
+    return None
 
 
 def _blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:

@@ -2708,9 +2708,12 @@ async function startKernelNow(root) {
   publishRuntimeBudget();
   // The router keeps its model list in memory only: a new kernel starts empty, so the next sync must really send.
   lastKernelSyncHash = "";
-  // Program Files tools (Tesseract, FFmpeg, Git) join PATH before the first kernel start, as after an install.
+  // What is installed on this PC joins PATH before the kernel starts, as after an install: the registry's Machine and
+  // User PATH and the allow-listed variables (CUDA_PATH, JAVA_HOME ...), App Paths, and the Program Files and winget
+  // folders (electron/windows-path.cjs). The start waits 1.5 s at most; a slower read still lands in
+  // runtime\managed-path.json, which the running kernel re-reads on its next spawn.
   try {
-    toolchain.applyManagedPath(root);
+    await toolchain.refreshProcessPathWithin(root, 1500);
   } catch {
     /* the kernel then starts with the PATH it already has */
   }
@@ -4727,7 +4730,9 @@ async function leaseLocalModel({ model, request, hardwareOffload, requestId }) {
         rows: plannedSpecRows(),
         engine: ollamaTag ? "ollama" : model.meta?.providerId,
       }),
-      resident: Boolean(ollamaTag),
+      // Every local engine keeps its model after the turn (Ollama by keep_alive, Core and LM Studio until they stop or
+      // sleep), so the governor books it and can evict it for a higher priority.
+      resident: true,
       options: [option],
     });
     if (taken.state === "refused") return { lease: null, refused: taken.line };
@@ -6657,6 +6662,16 @@ function createWindow() {
     scheduler.milestone("ready-to-show");
     reveal();
   });
+  // Windows announces a changed environment (WM_SETTINGCHANGE) after an installer, setup or the owner's own winget
+  // changed PATH or CUDA_PATH: one debounced re-read (no polling) makes this process and the kernel's next spawn
+  // (runtime\managed-path.json) see it at once, and only a real change re-reads the Install Manager catalogue and the
+  // inventory (a wallpaper or locale change costs one PowerShell read). Windows only.
+  require("./windows-path.cjs").watchEnvironmentChanges(win, async () => {
+    const root = getWorkspaceRoot();
+    if (!root) return;
+    if (await toolchain.refreshProcessPath(root, { force: true }))
+      await resyncToolCatalogue("environment");
+  });
   // Fail-safe: some GPU/driver combinations never emit ready-to-show. With a boot window up, a page that has loaded is
   // shown after a short wait (its first frame follows), and a page that has not loaded yet is not shown as an empty
   // window: the boot window stays and says so, until the page loads or the interface recovery takes over.
@@ -7783,6 +7798,33 @@ function bootWarmNow() {
     whenReady: fridayReady,
     halted: () => Boolean(governor?.status().halted),
     log: (line) => log(line),
+    // What setup installed reaches the index the pages and the brain read: one background scan when the index is
+    // missing or older than setup's ledger (runtime/setup-ledger.json), never forced, never while busy.
+    inventory: {
+      read: () => {
+        const root = getWorkspaceRoot();
+        return root ? installInventory.readInventory(root) : null;
+      },
+      setupAt: () => {
+        const root = getWorkspaceRoot();
+        try {
+          return root ? fs.statSync(path.join(root, "runtime", "setup-ledger.json")).mtimeMs : null;
+        } catch {
+          return null;
+        }
+      },
+      adoptedAt: () => Number(readSettings().inventoryAdoptedAt) || 0,
+      markAdopted: (at) => writeSettings({ ...readSettings(), inventoryAdoptedAt: at }),
+      allowed: () =>
+        readinessTrace.backgroundWorkAllowed() && (!governor || governor.allowsPrefetch()),
+      detect: async () => {
+        const scan = await toolchain.detectTools({ force: false });
+        await discoverLocalBuildsAsync().catch(() => []);
+        recordInventory(scan);
+      },
+      // A scan like the page's: the Install Manager, the Models page and the brain read the index again.
+      announce: () => send("installer:catalog-changed", { reason: "scan", at: Date.now() }),
+    },
     speech: {
       mode: () => voiceModeApi.mode(),
       // A warm never downloads a model: it runs only when a speech size is on disk (setup or the voice repair put it there).
@@ -7940,6 +7982,17 @@ ipcMain.handle("voice:repair", (_e, request) =>
     {
       stt,
       neuralVoice,
+      // A CUDA load that ended the speech worker: the Install Manager row of the CUDA runtime libraries is repaired
+      // first, through the same gate as the Install Manager's own button.
+      cudaLibs: async () => {
+        const id = "CUDA runtime libraries";
+        const gated = await gatedToolJob({ id, action: "repair" });
+        if (!gated.gate) return { ok: false, error: gated.error || "the install was not allowed" };
+        return toolchain.runJob(
+          { id, action: "repair", root: paths.root() || getWorkspaceRoot() },
+          (event) => send("tools:progress", event),
+        );
+      },
       progress: (payload) => stt.reportProgress(payload),
       verify: () => runVoiceVerify({ loadModel: true }),
     },
@@ -7960,13 +8013,16 @@ async function readVoiceBudget() {
     /* no GPU answer: the budget is the CPU one */
   }
   const facts = await currentHardwareFacts();
-  const cudaRuntimeReady = await stt.cudaRuntimeVerdict();
+  // The kernel's verdict when it answers (true or false); null when it could not answer in time, and then setup's fresh
+  // GPU proof of this PC decides (voice-weights probeHardware). A CUDA load that ended the worker keeps it on the CPU.
+  const cudaRuntimeReady = await stt.cudaRuntimeVerdict({ unknown: null });
   await weights.refreshNvidiaSmi();
   const probe = weights.probeHardware({
     gpuInfo,
     hardwareFacts: () => facts,
     nvidiaSmi: weights.cachedNvidiaSmi,
     cudaRuntimeReady,
+    cudaBlocked: stt.cudaBlocked(),
   });
   const budget = weights.budgetForProbe(probe);
   // The profile's idle unload reaches both workers (the speech ear and the speaker).
@@ -9345,8 +9401,75 @@ ipcMain.handle("models:remove", async (_e, model, opts) => {
   if (result?.ok) announceModelInstalled("ollama");
   return result;
 });
-ipcMain.handle("models:unload", (_e, model) => modelsApi.ollamaUnload(model));
-ipcMain.handle("models:run-probe", (_e, model, prompt) => modelsApi.ollamaProbeRun(model, prompt));
+/**
+ * Models page Unload: through the governor (`governor.evict`, the same evictor as the planner and the idle sweep), so
+ * any engine unloads its own way and the booked residents update at once. A model a turn is using is refused; one the
+ * governor never booked is asked of Ollama directly. Resolves `{ ok, id, freedMb, error? }`.
+ */
+async function unloadModelGoverned(model) {
+  const id = String(model || "").trim();
+  if (!id) return { ok: false, id, freedMb: 0, error: "no model named" };
+  if (governor) {
+    const r = await governor.evict(id, { why: "owner" });
+    if (r.ok) return { ok: true, id: r.id, freedMb: r.freedMb };
+    if (r.reason === "in-use")
+      return { ok: false, id: r.id, freedMb: 0, error: "a turn is using it right now" };
+    if (r.reason !== "not-resident")
+      return { ok: false, id: r.id, freedMb: 0, error: r.error || "the engine did not unload it" };
+  }
+  const direct = await modelsApi.ollamaUnload(id).catch((error) => ({
+    ok: false,
+    error: String(error?.message || error),
+  }));
+  void reconcileResidents({ force: true });
+  return direct?.ok
+    ? { ok: true, id, freedMb: 0 }
+    : { ok: false, id, freedMb: 0, error: direct?.error || "the engine did not unload it" };
+}
+
+/**
+ * Models page Load (one short generation through Ollama): it asks the governor first like a chat turn (a lease with the
+ * planned spec, so a lower priority model is evicted to make room and nothing lands on a full card), then runs in the
+ * one-at-a-time model-load slot. The model stays booked as a resident after the probe.
+ */
+async function probeModelGoverned(model, prompt) {
+  const tag = String(model || "").trim();
+  if (!tag) return { ok: false, error: "no model named" };
+  if (governor?.status?.().halted)
+    return { ok: false, error: "Stop everything is on: nothing loads until you resume." };
+  const spec = residency.specForChat({
+    tag,
+    role: "chat",
+    rows: plannedSpecRows(),
+    engine: "ollama",
+  });
+  const foot = require("./model-load-manager.cjs").footprintOf(spec);
+  const GB = 1024 ** 3;
+  const taken = await loadLeases.acquire({
+    owner: `chat:${tag}`,
+    kind: "llm",
+    priority: "chat",
+    label: tag,
+    ttlMs: 5 * 60 * 1000,
+    fixed: true,
+    spec,
+    resident: true,
+    options: [{ vramGb: foot.gpu / GB, ramGb: foot.cpu / GB }],
+  });
+  if (taken.state === "refused") return { ok: false, error: taken.line };
+  try {
+    const slot = await loadLeases.runLoad("chat", () => modelsApi.ollamaProbeRun(tag, prompt));
+    if (!slot.ran)
+      return { ok: false, error: `${tag} was not loaded: other models are still loading.` };
+    if (slot.value?.ok) taken.lease?.loaded?.();
+    return slot.value || { ok: false, error: "the load did not answer" };
+  } finally {
+    taken.lease?.release();
+    void reconcileResidents({ force: true });
+  }
+}
+ipcMain.handle("models:unload", (_e, model) => unloadModelGoverned(model));
+ipcMain.handle("models:run-probe", (_e, model, prompt) => probeModelGoverned(model, prompt));
 
 // Routable catalogue, kernel registration, auto selection and engine control.
 ipcMain.handle("models:routable", async (_e, force) => refreshRoutable(Boolean(force)));
@@ -9454,6 +9577,32 @@ ipcMain.handle("models:keep-loaded", () => ({ ids: ownerKeepLoaded() }));
 ipcMain.handle("models:set-keep-loaded", (_e, ids) => setKeepLoaded(ids));
 ipcMain.handle("models:idle-minutes", () => ({ minutes: ownerIdleMinutes() }));
 ipcMain.handle("models:set-idle-minutes", (_e, minutes) => setOwnerIdleMinutes(minutes));
+// The owner's model switches (Settings, System) and the conversation model reach the one idle owner, the governor's
+// residency policy: "Unload idle models" off never idle-unloads a chat model, "Keep local models loaded" off lets it go
+// after its turn, and the conversation model stays while the window is on screen. Memory pressure still frees any.
+ipcMain.handle("models:set-idle-policy", (_e, payload) => {
+  const p = payload && typeof payload === "object" ? payload : {};
+  return residency.setIdlePolicy({
+    ...(typeof p.unloadIdle === "boolean" ? { unloadIdle: p.unloadIdle } : {}),
+    ...(typeof p.keepWarm === "boolean" ? { keepWarm: p.keepWarm } : {}),
+    ...(Number.isFinite(Number(p.idleMs)) ? { idleMs: Number(p.idleMs) } : {}),
+    ...(p.activeChat !== undefined
+      ? {
+          activeChat: (Array.isArray(p.activeChat) ? p.activeChat : [p.activeChat])
+            .map((id) => String(id || "").slice(0, 200))
+            .filter(Boolean),
+        }
+      : {}),
+  });
+});
+residency.setForeground(() => visibility.isActive());
+// FRIDAY Core sleeps (its model and cache leave memory) after the chat class idle time of this PC with the owner's
+// switches; a pinned or never-idle model gets no sleep flag. Read at each Core start.
+require("./llama-runtime.cjs").setSleepIdleSource(() => {
+  const spec = residency.specForChat({ tag: "friday-core", role: "chat", engine: "llamacpp" });
+  const ms = Number(residency.ttlMsFor(spec));
+  return Number.isFinite(ms) && ms > 0 ? ms / 1000 : 0;
+});
 ipcMain.handle("models:prewarm", (_e, payload) => {
   const trigger = payload?.trigger === "chat-focus" ? "chat-focus" : "model-switch";
   const ids = Array.isArray(payload?.ids) && payload.ids.length ? payload.ids : modelSelection();
@@ -9630,6 +9779,13 @@ ipcMain.handle("providers:mode-readiness", async (_e, mode) =>
 ipcMain.handle("models:engines", () => modelsApi.engineStatus());
 const ENGINE_SERVICE = { transformers: "Hugging Face runner" };
 ipcMain.handle("models:engine-start", async (_e, id, selectedModel = null) => {
+  // Stop everything holds every start, from the page and from chat alike.
+  if (governor?.status?.().halted)
+    return {
+      ok: false,
+      id: String(id || ""),
+      error: "Stop everything is on: nothing starts until you resume.",
+    };
   const selected =
     selectedModel ||
     modelSelection().find((modelId) => {
@@ -10181,6 +10337,10 @@ function detectHardwareCached(force = false) {
 }
 ipcMain.handle("hardware:detect", (_e, force = false) => detectHardwareCached(force));
 
+/** The last graphics report (gpuReport): the window's adapter for the GPU state, without asking Chromium again. */
+let lastGpuReport = null;
+/** Windows' graphics preference for FRIDAY as inspect() last read it, kept a minute (it changes only on a button). */
+let gpuPreferenceMemo = { at: 0, value: null };
 /** What Chromium does with the graphics card: the adapter, the ANGLE backend, what is on the card and what is not. */
 async function gpuReport() {
   try {
@@ -10194,6 +10354,7 @@ async function gpuReport() {
     // when the answer changed, and a read-only folder is a quiet no-op.
     gpuStatus.writeStatus(paths.root(), report);
     gpuAccelerated = typeof report.accelerated === "boolean" ? report.accelerated : null;
+    lastGpuReport = report;
     return report;
   } catch (error) {
     return {
@@ -10202,11 +10363,17 @@ async function gpuReport() {
     };
   }
 }
-/** Whether this start asked Windows for the fast card (electron/gpu-preference.cjs): a note for the report. */
+/** Windows' graphics preference for FRIDAY (inspect), from the minute-long memo unless `fresh`. Never throws. */
+async function gpuPreferenceFound({ fresh = false } = {}) {
+  if (!fresh && gpuPreferenceMemo.value && Date.now() - gpuPreferenceMemo.at < 60_000)
+    return gpuPreferenceMemo.value;
+  const value = await require("./gpu-preference.cjs").inspect(gpuPreferenceArgs());
+  gpuPreferenceMemo = { at: Date.now(), value };
+  return value;
+}
+/** What Windows really has for FRIDAY (electron/gpu-preference.cjs preferenceNote): a note for the report, never a wish. */
 function gpuPreferenceNote() {
-  return require("./gpu-preference.cjs").wanted({ portable: PORTABLE_RUN })
-    ? "High performance requested for FRIDAY"
-    : "";
+  return require("./gpu-preference.cjs").preferenceNote(gpuPreferenceMemo.value);
 }
 // ---- The hardware profile (electron/perf-profile.cjs): how much decoration this PC may carry right now. ----
 // The page starts from it instead of painting the full glass look for a minute on a PC that cannot carry it, and takes
@@ -10332,21 +10499,36 @@ ipcMain.handle("gpu:retry", () => retryGpuNow());
 // ---- GPU manager: one state for the permission row, the Doctor rows, the voice page and the status bar. ----
 const gpuModePath = () => gpuManagerApi().modeFile(app.getPath("userData"));
 const gpuStateFile = () => path.join(app.getPath("userData"), "gpu-state.json");
+/** The kernel's GPU state file, rewritten when the answer changes and at least once a minute (gpu-manager). */
+let gpuStateWriter = null;
+/** The window record the last start left (gpu-state.json), kept until this start's first graphics report replaces it. */
+let gpuPriorWindow;
 /** The merged GPU state (electron/gpu-manager.cjs). Memoised 5 s; `fresh` re-reads the card's video memory. Never throws. */
 async function gpuStateNow({ fresh = false } = {}) {
   if (!fresh && gpuStateMemo.value && Date.now() - gpuStateMemo.at < 5000)
     return gpuStateMemo.value;
   const gm = gpuManagerApi();
   try {
-    const hardware = require("./hardware.cjs");
     const facts = routingHardwareFacts();
     const compute = require("./engine-fit.cjs").selectComputeGpu(facts);
-    const smi =
-      compute.gpu?.vendor === "nvidia" ? require("./probe-exec.cjs").nvidiaSmiPath() : null;
-    const vram = smi
-      ? await gm.readVram({ probe: async () => (await hardware.readNvidiaGpus(smi)).gpus })
+    // Video memory from the one shared GPU reader (electron/system-monitor.cjs): its cache when it is recent, else one
+    // read through it. There is no second nvidia-smi in the app, and AMD and Intel cards get their figure too.
+    const vram = compute.gpu
+      ? await gm.readVram({
+          retries: 0,
+          probe: async () => {
+            const cached = systemMonitor.cachedVram();
+            const reading =
+              cached && Date.now() - cached.at < 120_000
+                ? cached
+                : await systemMonitor.refreshVram();
+            return reading
+              ? [{ vramTotalMb: reading.totalMb, vramUsedMb: reading.totalMb - reading.freeMb }]
+              : [];
+          },
+        })
       : null;
-    const preference = await require("./gpu-preference.cjs").inspect(gpuPreferenceArgs());
+    const preference = await gpuPreferenceFound();
     const value = gm.buildState({
       facts,
       compute,
@@ -10358,8 +10540,24 @@ async function gpuStateNow({ fresh = false } = {}) {
       rendering: preReadyState.rendering,
       portable: PORTABLE_RUN,
       maxVramGb: Number(process.env.FRIDAY_MAX_VRAM_GB) || 0,
+      // How the window draws on a hybrid PC (electron/gpu-status.cjs hybridVerdict), and whether this start already asked
+      // Chromium for the fast card (pre-ready): recorded in the state file for the next start's switch.
+      // Before this start's first graphics report the last start's record stays, so an early write never erases it.
+      window: lastGpuReport
+        ? {
+            integratedActive: lastGpuReport.integratedActive === true,
+            discrete: lastGpuReport.discreteAvailable || "",
+            forced: preReadyState.highPerformance === true,
+          }
+        : {
+            ...(gpuPriorWindow === undefined
+              ? (gpuPriorWindow = gm.readWindowRecord({ file: gpuStateFile() }))
+              : gpuPriorWindow),
+            forced: preReadyState.highPerformance === true,
+          },
     });
-    gm.writeStateFile({ file: gpuStateFile(), state: value });
+    gpuStateWriter ||= gm.createStateFileWriter({ file: gpuStateFile() });
+    gpuStateWriter.write(value);
     gpuStateMemo = { at: Date.now(), value };
     return value;
   } catch (error) {
@@ -10406,6 +10604,7 @@ ipcMain.handle("gpu:set-mode", (_e, change) => {
 // Windows' per-program graphics choice is written only here, when the owner presses the button.
 ipcMain.handle("gpu:use-fast-card", async () => {
   gpuStateMemo = { at: 0, value: null };
+  gpuPreferenceMemo = { at: 0, value: null };
   return applyGpuPreference();
 });
 
@@ -10544,6 +10743,19 @@ const governor = (() => {
           ollamaUnload: (id) => modelsApi.ollamaUnload(id),
           releaseSpeech: () => stt.releaseIdle(0),
           stopCore: () => modelsApi.stopCore?.(),
+          // LM Studio, llama.cpp and the other runners: the runner manager's unload, else a stop of an engine FRIDAY
+          // started (an engine the owner started is left alone).
+          unloadEngineModel: modelResidency.createEngineUnload({
+            unloadModel: (engine, id) => runnersNow().unloadModel(engine, id),
+            isManaged: (engine) => modelsApi.engineLifecycle?.has?.(engine) === true,
+            stopEngine: (engine) => modelsApi.stopEngine(engine),
+          }),
+          // The recall embedder is an Ollama model when the plan placed one; the kernel's tuned embedder drops itself
+          // after its own idle time.
+          unloadEmbed: async (spec) =>
+            String(spec?.engine || "ollama") === "ollama" && spec?.id
+              ? Boolean((await modelsApi.ollamaUnload(String(spec.id)))?.ok)
+              : false,
         }),
         // Models Ollama holds that no lease booked leave after their class's idle time, whatever the pressure.
         unloadIdleByClass: modelResidency.createClassUnload({
@@ -10569,6 +10781,39 @@ const governor = (() => {
     return null;
   }
 })();
+
+// ---- The one live GPU reader (electron/system-monitor.cjs) gets what it needs to name and attribute, and feeds the
+// kernel: every fresh reading rebuilds the merged GPU state and the state file the kernel reads before each model load
+// (rewritten when the answer changes, at least once a minute), so the kernel's view is live while FRIDAY runs.
+const COMPUTE_GPU_ROLES = new Set(["kernel", "stt", "core", "ollama", "runner", "engine"]);
+let gpuFactsMemo = { at: 0, value: [] };
+systemMonitor.setGpuContext({
+  roles: () => qosRows(),
+  facts: () => {
+    if (Date.now() - gpuFactsMemo.at < 60_000) return gpuFactsMemo.value;
+    const listed = routingHardwareFacts()?.gpus;
+    const gpus = Array.isArray(listed) ? listed : [];
+    gpuFactsMemo = {
+      at: Date.now(),
+      value: gpus.map((g) => ({
+        name: g.name,
+        vramMb: Number(g.vramGb) > 0 ? Math.round(Number(g.vramGb) * 1024) : null,
+        integrated: g.integrated === true,
+      })),
+    };
+    return gpuFactsMemo.value;
+  },
+  // On battery on a hybrid laptop with no FRIDAY work on the card, nvidia-smi would wake the sleeping card: skipped.
+  nvidiaAllowed: () => {
+    if (pressureMonitor?.snapshot()?.onBattery !== true) return true;
+    const adapters = (lastGpuReport?.adapters || []).filter((a) => a.vendor !== "Microsoft");
+    if (!(lastGpuReport?.hybrid === true || adapters.length >= 2)) return true;
+    const processes = systemMonitor.cachedGpu()?.processes || [];
+    return processes.some((p) => COMPUTE_GPU_ROLES.has(p.role) && p.dedicatedMb > 0);
+  },
+  resident: () => (governor?.status().resident.length || 0) > 0,
+});
+systemMonitor.onGpuSample(() => void gpuStateNow({ fresh: true }));
 
 // Every heavy model load asks the governor first (electron/load-lease.cjs): the local chat model here, the speech
 // worker in electron/stt.cjs. With no governor the loads run exactly as before.
@@ -10724,6 +10969,39 @@ require("./download-safety.cjs").setBulkPacer((bytes) => (governor ? governor.ne
 // The line speed those downloads taught the governor decides how many connections the next segmented download opens.
 require("./download-safety.cjs").setLineSpeedReader(() => (governor ? governor.lineBps() : 0));
 
+/**
+ * Book what the engines measured (Ollama's /api/ps, the runner manager's loaded models, a running FRIDAY Core) with the
+ * governor: rate limited, one at a time, never while everything is stopped, and the runner manager is only read when
+ * something already built it. An engine that does not answer only means its old booking stays.
+ */
+const RECONCILE_EVERY_MS = 20_000;
+let reconcileAt = 0;
+let reconciling = false;
+async function reconcileResidents({ force = false } = {}) {
+  if (!governor || reconciling) return null;
+  if (!force && Date.now() - reconcileAt < RECONCILE_EVERY_MS) return null;
+  if (governor.status().halted) return null;
+  reconciling = true;
+  reconcileAt = Date.now();
+  try {
+    // Ollama's /api/ps read has its own short timeout; an Ollama that is not running answers at once.
+    const ollama = await Promise.resolve(modelsApi.ollamaRunning()).catch(() => null);
+    const runners = runnerManager ? runnerManager.status() : null;
+    const measured = modelResidency.measuredResidents({
+      ollama,
+      runners,
+      plannedRows: plannedSpecRows(),
+      residency,
+    });
+    return governor.reconcile(measured.rows, { engines: measured.engines });
+  } catch (error) {
+    log(`resident reconcile failed: ${String(error?.message || error)}`);
+    return null;
+  } finally {
+    reconciling = false;
+  }
+}
+
 /** One window of the main event loop (electron/loop-lag.cjs): feed the lag rule, then take a pressure reading. */
 function governorWindow(window) {
   if (!governor) return;
@@ -10747,6 +11025,10 @@ function governorWindow(window) {
         frameDrop: Boolean(state.frames?.held),
       });
     })
+    // What the engines really hold is booked (a model loaded outside a lease), so the plan matches the PC.
+    .then(() => reconcileResidents())
+    // The Install Manager services (databases, Docker) FRIDAY started stop after their idle time, on this same tick.
+    .then(() => toolServices.sweep({ everyMs: require("./tool-services.cjs").SWEEP_MS }))
     .then(() => learnScheduleTick())
     .catch((error) => log(`resource governor tick failed: ${String(error?.message || error)}`));
 }
@@ -10801,6 +11083,80 @@ function governorStatusNow() {
   };
 }
 ipcMain.handle("governor:status", () => governorStatusNow());
+
+/**
+ * Chat and voice runtime control ("qwen unload karo", "GPU free karo"; the renderer gates both behind the autonomy dial
+ * first). Unload goes through the governor's evict, so every engine leaves memory its own way; a model only a runner
+ * reports (LM Studio, llama.cpp, ...) goes to that runner's unload, and an Ollama tag nothing booked to Ollama's own.
+ * Free memory is the governor's relieve, repeated until nothing idle is left: a pinned, leased or in-use model is never
+ * touched, and nothing runs while Stop everything is on. Unloading only frees memory, so it is allowed while halted.
+ */
+ipcMain.handle("governor:evict", async (_e, id, runner) => {
+  const want = String(id || "")
+    .trim()
+    .slice(0, 300);
+  if (!want) return { ok: false, id: want, freedMb: 0, reason: "no-id" };
+  try {
+    if (governor) {
+      const out = await governor.evict(want, { why: "owner-chat" });
+      if (out.ok || out.reason !== "not-resident") return out;
+    }
+    const row = (runnerManager ? runnerManager.status().resident : []).find(
+      (r) => r.id === want && r.state === "ready" && (!runner || r.runner === runner),
+    );
+    if (row) {
+      const out = await runnersNow().unloadModel(row.runner, row.id);
+      return out.ok
+        ? { ok: true, id: row.id, freedMb: Number(row.sizeMb) || 0, runner: row.runner }
+        : {
+            ok: false,
+            id: row.id,
+            freedMb: 0,
+            reason: out.unsupported ? "unsupported" : "engine-refused",
+            runner: row.runner,
+            error: out.error ? String(out.error) : undefined,
+          };
+    }
+    if (want.includes(":") && !want.includes("/")) {
+      const out = await modelsApi.ollamaUnload(want);
+      if (out?.ok) return { ok: true, id: want, freedMb: 0, runner: "ollama" };
+    }
+    return { ok: false, id: want, freedMb: 0, reason: "not-resident" };
+  } catch (error) {
+    return {
+      ok: false,
+      id: want,
+      freedMb: 0,
+      reason: "error",
+      error: String(error?.message || error),
+    };
+  }
+});
+ipcMain.handle("governor:relieve", async (_e, options) => {
+  if (!governor) return { ok: false, freed: [], freedMb: 0, reason: "no-governor" };
+  if (governor.status().halted) return { ok: false, freed: [], freedMb: 0, reason: "halted" };
+  const freed = [];
+  let last = null;
+  try {
+    for (let i = 0; i < 16; i += 1) {
+      last = await governor.relieve({ gpuOnly: Boolean(options?.gpuOnly), why: "owner-chat" });
+      if (!last?.ok) break;
+      freed.push({ id: last.id, freedMb: Number(last.freedMb) || 0 });
+    }
+  } catch (error) {
+    last = { ok: false, reason: "error", error: String(error?.message || error) };
+  }
+  if (freed.length) {
+    const names = freed.map((f) => f.id).join(", ");
+    send("governor:notice", { line: `Freed ${names}.` });
+  }
+  return {
+    ok: freed.length > 0,
+    freed,
+    freedMb: freed.reduce((sum, f) => sum + f.freedMb, 0),
+    reason: freed.length ? null : String(last?.reason || "nothing-to-free"),
+  };
+});
 
 /**
  * Owner Start and Stop on a plugin or MCP server row. Start loads it through the capability host (the same lane,
@@ -10923,7 +11279,8 @@ ipcMain.handle("self:atlas", async () => {
       services: async () => ((await serviceHealth.snapshot()) || {}).services || [],
       shippedConfig: (name) => resourcePaths.resolveConfigFile(name),
       databaseFile: root ? paths.databaseFile() : "",
-      inventory: () => (root ? require("./install-inventory.cjs").readInventory(root) : null),
+      // The root index, written from the disk and setup's record when none exists for this folder yet.
+      inventory: () => (root ? installInventory.readIndex(root).inventory : null),
     });
     atlasCache = { at: Date.now(), value };
     return value;
@@ -11012,9 +11369,11 @@ ipcMain.handle("updates:check", async () => {
   if (root) {
     try {
       if (found.checkError) {
+        const reason = String(found.checkError.message).slice(0, 300);
         githubSync.writeStoredConfig(root, {
-          lastCheckError: String(found.checkError.message).slice(0, 300),
+          lastCheckError: reason,
           lastFailedAt: Date.now(),
+          lastCheckRateLimited: /(api|rate) limit/i.test(reason),
         });
       } else if (githubSync.readConfig(root).lastCheckError) {
         githubSync.writeStoredConfig(root, { lastCheckError: "", lastFailedAt: 0, nextRetryAt: 0 });
@@ -11309,11 +11668,17 @@ function gpuPreferenceArgs() {
 async function gpuPreferenceDoctorRow() {
   if (!app.isPackaged) return null;
   const preference = require("./gpu-preference.cjs");
-  const found = await preference.inspect(gpuPreferenceArgs());
+  const found = await gpuPreferenceFound({ fresh: true });
+  const report = await gpuReport();
   const state = await gpuStateNow();
   return preference.doctorRow(found, {
     adapters: state?.adapters?.length || (await graphicsAdapterCount()),
     discrete: state?.compute?.discrete === true,
+    // A hybrid laptop whose window Chromium reports on the integrated chip: the row warns and offers the owner's button.
+    integratedActive: report?.integratedActive === true,
+    names: (report?.adapters || [])
+      .filter((a) => a.vendor !== "Microsoft")
+      .map((a) => `${a.vendor} ${a.device}`.trim()),
   });
 }
 async function applyGpuPreference() {
@@ -11359,6 +11724,21 @@ ipcMain.handle("doctor:export", async (_e, payload) => {
 // Background services of installed tools (Ollama, LM Studio, Docker, databases):
 // started when work needs them, stopped when idle or when FRIDAY quits, and
 // only the ones FRIDAY started herself.
+/** The engine of an Install Manager model-server row, and the governor's booked residents of it. */
+const SERVICE_ENGINE = {
+  Ollama: "ollama",
+  "LM Studio": "lmstudio",
+  "Hugging Face runner": "transformers",
+};
+function serviceModels(id) {
+  const engine = SERVICE_ENGINE[id];
+  if (!engine || !governor) return [];
+  try {
+    return (governor.status().resident || []).filter((row) => row.engine === engine);
+  } catch {
+    return [];
+  }
+}
 const toolServices = require("./tool-services.cjs").createServices({
   run: (cmd, args, timeout) => toolchain.run(cmd, args, timeout),
   ping: (url) => toolchain.ping(url, 1500),
@@ -11409,6 +11789,18 @@ const toolServices = require("./tool-services.cjs").createServices({
     const text = await toolchain.run("sc", ["query", "state=", "all"], 15000);
     return [...String(text || "").matchAll(/SERVICE_NAME:\s*(\S+)/g)].map((m) => m[1]);
   },
+  // A model server whose model a lease holds now is in use: the idle sweep leaves it running.
+  isBusy: (id) => serviceModels(id).some((row) => row.inUse),
+  // The memory the server's loaded models hold, from the governor's booked residents of that engine.
+  usage: (id) => {
+    const rows = serviceModels(id);
+    if (!rows.length) return null;
+    return {
+      models: rows.length,
+      ramMb: rows.reduce((sum, row) => sum + (Number(row.ramMb) || 0), 0),
+      vramMb: rows.reduce((sum, row) => sum + (Number(row.vramMb) || 0), 0),
+    };
+  },
   // A local model that answered recently keeps its server alive.
   lastUsed: (id) => {
     const provider =
@@ -11444,6 +11836,14 @@ ipcMain.handle("tools:services", () => serviceSnapshot());
 ipcMain.handle("tools:service", async (_e, id, op) => {
   const name = String(id || "");
   if (!toolServices.has(name)) return { ok: false, id: name, error: `no service called "${name}"` };
+  // Stop everything holds every start; stopping a service is always allowed (it only frees the PC).
+  if (op !== "stop" && governor?.status?.().halted)
+    return {
+      ok: false,
+      id: name,
+      halted: true,
+      error: "Stop everything is on: nothing starts until you resume.",
+    };
   const run =
     op === "start" ? toolServices.start : op === "stop" ? toolServices.stop : toolServices.restart;
   const result = await run(name);
@@ -11462,7 +11862,9 @@ ipcMain.handle("tools:service-idle", (_e, minutes) => {
 let latestSeen = null;
 function recordInventory(scan) {
   const root = getWorkspaceRoot();
-  if (!root || !scan?.tools?.length) return;
+  if (!root || !scan) return;
+  // A scan with no tool rows still rewrites the folders, engines, kits and setup's records; the tool rows of the last
+  // index are kept (install-inventory writeInventory).
   installInventory.writeInventory(root, scan, {
     latest: latestSeen,
     version: productVersion(),
@@ -11471,17 +11873,98 @@ function recordInventory(scan) {
   });
   if (readinessTrace.backgroundWorkAllowed()) void runPostUpdateModelCheck();
 }
+// The one live read of the root index (inventory.json, schema 2): every tool, model, engine, kit, the venv, Ollama's
+// models and the OCR data, with setup's record of each. An index of another folder or an older schema is rebuilt from
+// this root first. Paths leave the main process relative to the root (or scrubbed), never as this PC's absolute path.
+// The disk is read again at most every 30 s, so chat and the pages can ask freely without a scan per question.
+let inventoryReadMemo = null;
+ipcMain.handle("inventory:read", (_e, force) => {
+  const root = getWorkspaceRoot();
+  if (!root) return { ok: false, error: "no FRIDAY folder is set", inventory: null, notice: "" };
+  const now = Date.now();
+  if (!force && inventoryReadMemo?.root === root && now - inventoryReadMemo.at < 30_000)
+    return inventoryReadMemo.value;
+  try {
+    const read = installInventory.readIndex(root, {
+      scan: null,
+      rebuild: true,
+      latest: latestSeen,
+      version: productVersion(),
+      localSources: () => discoverLocalBuilds(root),
+    });
+    const value = {
+      ok: Boolean(read.inventory),
+      inventory: installInventory.scrubbedIndex(read.inventory, root),
+      notice: read.notice,
+      fresh: read.fresh,
+    };
+    inventoryReadMemo = { root, at: now, value };
+    return value;
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error), inventory: null, notice: "" };
+  }
+});
 ipcMain.handle("tools:detect", async (_e, force) => {
   const scan = await toolchain.detectTools({ force: Boolean(force) });
   await discoverLocalBuildsAsync().catch(() => []);
   recordInventory(scan);
+  // A forced scan (Scan All, the re-scan after a job) changed what the catalogue reads: its list asks again.
+  if (force) send("installer:catalog-changed", { reason: "scan", at: Date.now() });
   return scan;
 });
+// When the scan's newest answers were read: the Install Manager catalogue takes them as its own newest (one truth).
+let latestSeenAt = null;
 ipcMain.handle("tools:latest", async (_e, force) => {
   latestSeen = await toolchain.latestVersions({ force: Boolean(force) });
+  latestSeenAt = Date.now();
   recordInventory(toolchain.lastDetected());
+  // Scan All also asks the catalogue's own source chains again (engines, packs), rate limited and in the background.
+  if (force) {
+    try {
+      getInstallerCatalog().requestRefresh("manual");
+    } catch (error) {
+      log(`installer catalogue refresh after scan: ${String(error?.message || error)}`);
+    }
+    // The catalogue snapshot reads these newest answers at once: the Software list and "Downloads for this PC" ask
+    // again, so both name the same newest version.
+    send("installer:catalog-changed", { reason: "latest", at: Date.now() });
+  }
   return latestSeen;
 });
+// After an update the catalogue's two inputs are read again: the machine (a forced scan) and the newest answers (the
+// quiet read, where only the tool the job dropped asks its sources again), then the page's lists are told. One read
+// runs at a time and calls that arrive meanwhile share one more read after it, so a queue of updates costs at most two
+// reads and no timer is started.
+let catalogueResync = null;
+let catalogueResyncAgain = false;
+function resyncToolCatalogue(reason) {
+  if (catalogueResync) {
+    catalogueResyncAgain = true;
+    return catalogueResync;
+  }
+  catalogueResyncAgain = false;
+  catalogueResync = (async () => {
+    // Yield once first, so even a read that fails at once ends after this slot was taken, never before.
+    await null;
+    for (;;) {
+      try {
+        const scan = await toolchain.detectTools({ force: true });
+        latestSeen = await toolchain.latestVersions({ force: false });
+        latestSeenAt = Date.now();
+        recordInventory(scan);
+      } catch (error) {
+        log(`installer catalogue re-read after ${reason}: ${String(error?.message || error)}`);
+      }
+      if (!catalogueResyncAgain) break;
+      catalogueResyncAgain = false;
+    }
+    // The slot frees in the same step as the last check, so a call that arrives later starts its own read and is
+    // never folded into a read that has already ended.
+    catalogueResync = null;
+    send("installer:catalog-changed", { reason, at: Date.now() });
+  })();
+  return catalogueResync;
+}
 
 // ---- Install Manager catalogue (electron/installer-catalog.cjs) -----------------------------------------------
 // Every row with its fit for this PC, installed and latest version, update status and the official source that
@@ -11497,6 +11980,8 @@ function getInstallerCatalog() {
     enginePrefer: () => ownerPrefField("brainEnginePrefer", "auto"),
     tools: () => toolchain.TOOLS,
     detected: () => toolchain.lastDetected(),
+    // The scan's newest answers (tools:latest): the gate, both lists and this catalogue name one newest version.
+    toolLatest: () => (latestSeen ? { at: latestSeenAt, versions: latestSeen } : null),
     packs: () => require("./toolchain-pack.cjs").readManifest().packs || [],
     runners: () =>
       require("./resource-paths.cjs").readConfigJson("local-runners.json", {}).value?.runners || [],
@@ -11584,27 +12069,68 @@ function ownerAutonomyDial() {
   const { dial, halted } = ownerAutonomyState();
   return halted ? "ask" : dial;
 }
+/**
+ * The owner's OK as the page sends it: `{ granted: true }`, or `true` from a click the owner confirmed (the Models
+ * page's second Install click, a confirmed "Update all"). Anything else is no OK. Pure.
+ */
+function ownerConsentOf(consent) {
+  if (consent === true) return { granted: true };
+  if (consent && typeof consent === "object" && consent.granted === true) return { granted: true };
+  return undefined;
+}
+/**
+ * The catalogue row of a tool id. A catalogue name ("Transformers", "Redis (server)", "Tesseract OCR engine") answers
+ * for its real tool through toolchain's alias map, so the gate finds the real row; the job keeps the page's id, which
+ * its progress events are keyed by.
+ */
+function gateRowOf(catalogApi, id) {
+  const realId = toolchain.toolById(id)?.id || id;
+  const rows = catalogApi.snapshot().rows || [];
+  return rows.find((item) => item.id === realId) || rows.find((item) => item.id === id) || null;
+}
+/** A refusal the page can show as it is: the reason is also the error text, never a generic failure. */
+function gateRefusal(decision) {
+  return {
+    ok: false,
+    allowed: false,
+    ...decision,
+    ...(decision.reason ? { error: decision.reason } : {}),
+  };
+}
 async function gatedToolJob({ id, action, consent }) {
   const catalogApi = getInstallerCatalog();
-  const row = catalogApi.snapshot().rows.find((item) => item.id === id);
+  const row = gateRowOf(catalogApi, id);
   const dial = ownerAutonomyDial();
+  const granted = ownerConsentOf(consent);
   if (action === "update") {
-    const decision = catalogApi.planUpdate({ row, autonomy: dial, consent });
-    if (!decision.allowed) return { ok: false, ...decision };
+    // The installer decides whether anything is newer (an installed newest downloads nothing); the gate decides
+    // whether this update may run: notify-only, unsupported, then consent or Full autonomy.
+    const decision = catalogApi.planUpdate({
+      row,
+      autonomy: dial,
+      consent: granted,
+      installerDecides: true,
+    });
+    if (!decision.allowed) return gateRefusal(decision);
     log(`tool update ${id} allowed (${decision.via})`);
+    return { gate: decision };
+  }
+  // A rollback swaps the installed copy for an older one: the same consent as an update (Full autonomy runs).
+  if (action === "rollback") {
+    const decision = catalogApi.planRollback({ row, autonomy: dial, consent: granted });
+    if (!decision.allowed) return gateRefusal(decision);
+    log(`tool rollback ${id} allowed (${decision.via})`);
     return { gate: decision };
   }
   // A fresh install of a machine-wide tool writes into Windows' folders: it needs the owner's yes or Full autonomy.
   if (action === "install" && row?.home === "machine" && row.installed !== true) {
-    if (consent?.granted !== true && dial !== "full") {
-      return {
-        ok: false,
-        allowed: false,
+    if (granted?.granted !== true && dial !== "full") {
+      return gateRefusal({
         needsConsent: true,
         home: "machine",
         dial,
         reason: "this install changes the whole PC: it needs your OK",
-      };
+      });
     }
   }
   return { gate: { allowed: true } };
@@ -11612,21 +12138,25 @@ async function gatedToolJob({ id, action, consent }) {
 ipcMain.handle("installer:update", async (_e, request) => {
   const id = String(request?.id || "");
   if (!toolchain.toolById(id)) {
-    return { ok: false, allowed: false, reason: "this row updates through its own installer" };
+    return gateRefusal({ reason: "this row updates through its own installer" });
   }
   const catalogApi = getInstallerCatalog();
-  const row = catalogApi.snapshot().rows.find((item) => item.id === id);
+  const row = gateRowOf(catalogApi, id);
   const decision = catalogApi.planUpdate({
     row,
     autonomy: ownerAutonomyDial(),
-    consent: request?.consent,
+    consent: ownerConsentOf(request?.consent),
+    installerDecides: true,
   });
-  if (!decision.allowed) return { ok: false, ...decision };
+  if (!decision.allowed) return gateRefusal(decision);
   log(`installer update ${id} allowed (${decision.via})`);
   const result = await toolchain.runJob(
     { id, action: "update", root: paths.root() || getWorkspaceRoot() },
     (event) => send("tools:progress", event),
   );
+  // The answer goes back once the scan and the newest answers were read again, so the row it updated no longer says
+  // "update" in either list.
+  await resyncToolCatalogue("update").catch(() => {});
   return { ...result, allowed: true, via: decision.via };
 });
 // Tools the owner adds by data (config/install-extensions.user.json). Nothing here runs a command: an entry is
@@ -11639,7 +12169,40 @@ ipcMain.handle("tools:extension-remove", (_e, id) =>
   toolchain.removeExtension(getWorkspaceRoot(), String(id || "")),
 );
 ipcMain.handle("tools:active-jobs", () => toolchain.activeJobs());
-ipcMain.handle("tools:cancel", (_e, job) => toolchain.cancelJob(job || {}));
+// `{ cancelled, stillRunning, reason? }`: an installer that runs with administrator rights cannot be stopped from here,
+// and the queue keeps its place until it exits, so two Windows installers never overlap.
+ipcMain.handle("tools:cancel", (_e, job) => toolchain.cancelJobDetailed(job || {}));
+// "Open folder" on a catalog row: the folder the last scan found for it, never a path the page sends, and only inside
+// a known home (the FRIDAY folder, the user's own folders, Program Files).
+ipcMain.handle("tools:reveal", async (_e, pkg) => {
+  const id = String(pkg || "");
+  const scan = toolchain.lastDetected();
+  const rows = Array.isArray(scan?.tools) ? scan.tools : [];
+  if (!rows.length) return { ok: false, error: "scan this PC first" };
+  const realId = toolchain.toolById(id)?.id || id;
+  const probe = rows.find((row) => row?.id === id) || rows.find((row) => row?.id === realId);
+  if (!probe) return { ok: false, error: "the last scan did not list it" };
+  const env = process.env;
+  const homes = [
+    paths.root(),
+    getWorkspaceRoot(),
+    require("node:os").homedir(),
+    env.LOCALAPPDATA,
+    env.APPDATA,
+    env.ProgramFiles,
+    env["ProgramFiles(x86)"],
+    env.ProgramW6432,
+  ];
+  const answer = require("./installer-catalog.cjs").revealTargetOf(probe, { homes });
+  if (!answer.ok) return answer;
+  if (answer.kind === "file") {
+    shell.showItemInFolder(answer.target);
+  } else {
+    const failed = await shell.openPath(answer.target);
+    if (failed) return { ok: false, error: failed };
+  }
+  return { ok: true, path: answer.target };
+});
 ipcMain.handle("tools:run", async (_e, job) => {
   const id = String(job?.id || "");
   const action = String(job?.action || "install");
@@ -11821,18 +12384,39 @@ ipcMain.handle("github:set-config", async (_e, patch) => {
     if (next[key] === "" || next[key] === undefined) delete next[key];
     else if (next[key] === null) next[key] = "";
   }
-  const result = await githubSync.writeConfig(getWorkspaceRoot(), next);
+  const root = getWorkspaceRoot();
+  const before = root ? githubSync.readConfig(root) : {};
+  const result = await githubSync.writeConfig(root, next);
   scheduleGithubChecks();
   // Await the live session so the renderer reads CONNECTED (or the real error)
-  // after save, not a stale snapshot from before reconnectGithub finished.
-  if (result.ok) await reconnectGithub();
-  return result;
+  // after save, not a stale snapshot from before reconnectGithub finished. Only a change of what the session tested
+  // (repository, branch, a token) asks GitHub again: a blur or a toggle costs none of the anonymous request budget.
+  const changed = result.ok && githubSync.sourceChanged(before, githubSync.readConfig(root), next);
+  // A used-up limit is not asked again before it comes back; once its reset time passed, a save tests again.
+  const now = githubSync.connection();
+  const stale = !(
+    now.state === "connected" ||
+    (now.state === "rate-limited" && (!now.rateLimitedUntil || now.rateLimitedUntil > Date.now()))
+  );
+  if (result.ok && (changed || stale)) await reconnectGithub();
+  return { ...result, ...(result.ok ? { reconnected: Boolean(changed || stale) } : {}) };
 });
 
-ipcMain.handle("github:test", (_e, override) =>
-  // Read-only: what can FRIDAY see, and with which kind of token.
-  githubSync.testUpdateSource(getWorkspaceRoot(), override || {}),
-);
+ipcMain.handle("github:test", async (_e, override) => {
+  // Read-only: what can FRIDAY see, and with which kind of token. A test of the saved settings is also the session's
+  // truth (the chip and the access pill read the same answer), so no second test runs after it.
+  const root = getWorkspaceRoot();
+  const test = await githubSync.testUpdateSource(root, override || {});
+  const typed = override && Object.keys(override).some((key) => override[key] !== undefined);
+  if (root && !typed) {
+    try {
+      send("github:connection", await githubSync.sessionFromTest(root, test));
+    } catch {
+      /* the test answer below still reaches the page */
+    }
+  }
+  return test;
+});
 
 ipcMain.handle("github:check", async (_e, override) => {
   // A TEST build may look for updates too — that is the only way it can leave
@@ -11855,8 +12439,17 @@ ipcMain.handle("github:check", async (_e, override) => {
     githubRetryStep = 0;
     clearTimeout(githubRetryTimer);
   }
+  // An installed app reads only releases, so new commits on GitHub without a release are seen through the owner's
+  // FRIDAY source folder: a folder without .git updated by `npm run update:root` is compared by its recorded commit
+  // and the running build's id (githubSync.checkFolder; it reads the github.com feed when the API limit is used up).
+  const folder =
+    result && result.channel !== "branch" && !rootUpdater.running()
+      ? await githubSync.checkFolder(getWorkspaceRoot(), {
+          resourcesDir: process.resourcesPath || "",
+        })
+      : null;
   // The renderer hides the source "Download & apply" action for a packaged app.
-  return { ...(result || {}), packaged: app.isPackaged };
+  return { ...(result || {}), packaged: app.isPackaged, ...(folder ? { folder } : {}) };
 });
 
 ipcMain.handle("github:pull", async (_e, ref, options = {}) => {
@@ -12956,11 +13549,14 @@ rootQuitGuard = require("./root-update.cjs").createQuitGuard({
 });
 
 ipcMain.handle("root-update:status", async () => {
-  const status = await rootUpdater.status();
+  // The read-only route: it answers while a job runs (running then says which), and overlapping reads share one answer.
+  const status = await rootUpdater.readStatus();
   const cfg = getWorkspaceRoot() ? githubSync.readConfig(getWorkspaceRoot()) : {};
+  const job = rootUpdater.running();
   return {
     ...status,
-    running: rootUpdater.running(),
+    running: Boolean(job),
+    runningOp: job ? job.op : "",
     packaged: app.isPackaged,
     connected: { repo: String(cfg.repo || ""), branch: String(cfg.branch || "main") },
   };
@@ -13312,7 +13908,11 @@ let githubRetryTimer = null;
 function noteGithubCheckFailure(root, result) {
   const reason = String(result?.error || "GitHub could not be reached.").slice(0, 300);
   try {
-    githubSync.writeStoredConfig(root, { lastCheckError: reason, lastFailedAt: Date.now() });
+    githubSync.writeStoredConfig(root, {
+      lastCheckError: reason,
+      lastFailedAt: Date.now(),
+      lastCheckRateLimited: Boolean(result?.rateLimited || result?.rateLimitedUntil),
+    });
   } catch {
     /* the retry below still runs */
   }
@@ -13431,7 +14031,13 @@ async function runGithubCheck() {
 async function noteFolderState(root) {
   try {
     // No root, a folder update running, or GitHub just failed to answer (the retry comes back here): nothing to ask.
-    if (!root || rootUpdater.running() || githubSync.readConfig(root).lastCheckError) return;
+    // A used-up API limit is no reason to stay silent: the folder check reads the github.com feed instead.
+    if (
+      !root ||
+      rootUpdater.running() ||
+      !githubSync.folderCheckAllowed(githubSync.readConfig(root))
+    )
+      return;
     const state = await githubSync.checkFolder(root, { resourcesDir: process.resourcesPath || "" });
     if (state) send("root-update:stale", state);
   } catch {
@@ -14437,17 +15043,9 @@ ipcMain.handle("documents:extract", (_e, payload) => {
   return documents.extractAsync(payload || {});
 });
 ipcMain.handle("library:list", () => fridayLibrary.list());
-ipcMain.handle("library:ingest", async (_e, payload) => {
-  const input = payload || {};
-  // A PDF may wait on OCR for up to a minute: it is read in a worker first, and the library keeps the text it is given.
-  if (!input.extract && input.bytes && /\.pdf$/i.test(String(input.name || input.filename || ""))) {
-    input.extract = await require("./document-extract.cjs").extractAsync({
-      filename: String(input.name || input.filename),
-      bytes: input.bytes,
-    });
-  }
-  return fridayLibrary.ingest(input);
-});
+// A PDF may wait on OCR for up to a minute, an archive may hold PDFs and a large sheet takes seconds: ingestAsync reads
+// those in a worker thread first, so the main process never waits on them.
+ipcMain.handle("library:ingest", (_e, payload) => fridayLibrary.ingestAsync(payload || {}));
 ipcMain.handle("library:get", (_e, id) => fridayLibrary.get(id));
 ipcMain.handle("library:delete", (_e, id) => fridayLibrary.remove(id));
 ipcMain.handle("library:reveal", (_e, id) => fridayLibrary.reveal(id));
@@ -15343,6 +15941,18 @@ function mcpDeskDeps() {
       },
       models: async ({ paidAccess } = {}) => mcpDeskDeps().models({ paidAccess }),
       catalog: async () => require("./mcp-awareness.cjs").listCatalog(mcpAppRoot()),
+      // The root index (what setup and the app installed, where, and its state), paths relative to the root. The
+      // stored index is read as is; it is rebuilt only when missing or written for another folder.
+      inventory: async () => {
+        const root = getWorkspaceRoot();
+        if (!root) return null;
+        const read = installInventory.readIndex(root, {
+          latest: latestSeen,
+          version: productVersion(),
+        });
+        const inventory = installInventory.scrubbedIndex(read.inventory, root);
+        return inventory ? { inventory, notice: read.notice } : null;
+      },
     },
   };
 }
@@ -16688,6 +17298,15 @@ function startAfterKernel(root, bootStartedAt) {
       cost: "cpu",
       run: () => {
         void bootWarmNow().warmModel();
+      },
+    });
+    // What setup installed outside the app joins the install index once (electron/boot-warm.cjs adoptInventory).
+    scheduler.define({
+      id: "inventory-adopt",
+      label: "Reading what setup installed",
+      cost: "disk",
+      run: () => {
+        void bootWarmNow().adoptInventory();
       },
     });
   }

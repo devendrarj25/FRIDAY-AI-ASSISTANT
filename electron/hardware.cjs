@@ -1186,6 +1186,25 @@ function dirDrive(dir) {
   return letter ? `${letter.toUpperCase()}:` : null;
 }
 
+/** The CUDA toolkit folders the environment names: CUDA_PATH first, then each CUDA_PATH_V*, newest name first. */
+function cudaRootsOf(env) {
+  const out = [];
+  const seen = new Set();
+  const add = (value) => {
+    const dir = String(value ?? "").trim();
+    if (dir && !seen.has(dir.toLowerCase())) {
+      seen.add(dir.toLowerCase());
+      out.push(dir);
+    }
+  };
+  add(env?.["CUDA_PATH"]);
+  const versioned = Object.keys(env || {})
+    .filter((key) => /^CUDA_PATH_V\d+(_\d+)?$/i.test(key))
+    .sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
+  for (const key of versioned) add(env[key]);
+  return out;
+}
+
 /**
  * Every folder FRIDAY's speech engine looks in (kernel/stt.py cuda_runtime_ready: PATH, LD_LIBRARY_PATH, CUDA_PATH
  * bin and lib64, the pip packages nvidia-cublas-cu12 and nvidia-cudnn-cu12 inside the FRIDAY Python environment) plus
@@ -1215,8 +1234,11 @@ async function cudaSearchDirs({
     }
   }
   const fixedDirs = [];
-  const cuda = String(env?.["CUDA_PATH"] ?? "").trim();
-  if (cuda) fixedDirs.push(pathApi.join(cuda, "bin"), pathApi.join(cuda, "lib64"));
+  // CUDA_PATH and the versioned CUDA_PATH_V<major>_<minor> the toolkit installer writes beside it. In the main
+  // process `env` is process.env, which the environment refresh (windows-path.cjs ENV_NAMES) keeps current, so a
+  // toolkit installed while FRIDAY runs is searched without a restart.
+  for (const cuda of cudaRootsOf(env))
+    fixedDirs.push(pathApi.join(cuda, "bin"), pathApi.join(cuda, "lib64"));
   for (const venv of venvRoots) {
     if (!venv) continue;
     const sites = [];
@@ -1529,7 +1551,7 @@ async function cachedCudaFiles(d, venvs) {
     d.platform,
     d.env?.["PATH"] ?? d.env?.["Path"] ?? "",
     d.env?.["LD_LIBRARY_PATH"] ?? "",
-    d.env?.["CUDA_PATH"] ?? "",
+    cudaRootsOf(d.env),
     venvs,
     localDrives,
   ]);
@@ -2956,6 +2978,7 @@ function openWindowsSecurity() {
 }
 
 module.exports = {
+  cudaRootsOf,
   detectHardware,
   detectWindowsGpus,
   detectNvidia,

@@ -44,16 +44,59 @@ export const TRANSCRIPT_ONLY: WakeEngineStatus = {
 
 let cached: { at: number; word: string; value: WakeEngineStatus } | null = null;
 
-/** Doctor row for the wake engine: what runs, or why the transcript matcher answers (embedding model named). */
+/** The wake model folder named in a reason is a local path: the row says "the wake model folder" instead. */
+function withoutPaths(text: string): string {
+  return (
+    String(text || "")
+      // A Windows path may hold spaces (a user folder): it runs to the closing quote, a full stop that ends the
+      // sentence, a semicolon or the end of the text.
+      .replace(
+        /[A-Za-z]:\\[^"'\u201d;\r\n]*?(?=\.(?:\s|$)|[;"'\u201d]|$)|\/(?:[\w.-]+\/)+[\w.-]*/g,
+        "the wake model folder",
+      )
+      .replace(/\s+/g, " ")
+      .trim()
+      .replace(/[\s.]+$/, "")
+  );
+}
+
+/**
+ * Doctor row for the wake engine: what runs, or why the transcript matcher answers (embedding model named). `bad`
+ * means broken, not missing: FRIDAY ships no trained wake model, so the transcript fallback with no model on this PC
+ * (or one that is not a production model yet) is the normal state and is not red. Only a part that is installed and
+ * does not work (a missing embedding model, a model that failed or is damaged) is a defect.
+ */
 export function wakeEngineDoctorRow(status: WakeEngineStatus): { value: string; bad: boolean } {
-  if (status.ready) return { value: `${status.engine} · ${status.model ?? "model"}`, bad: false };
-  const reason = status.reason ?? "native wake model not ready";
+  // The model is named by its file, never by its full local path.
+  if (status.ready)
+    return {
+      value: `${status.engine} · ${status.model ? status.model.split(/[\\/]/).pop() || status.model : "model"}`,
+      bad: false,
+    };
+  const reason = withoutPaths(status.reason ?? "native wake model not ready");
   const embedMissing = /embedding model/i.test(reason) && /not installed/i.test(reason);
+  if (embedMissing)
+    return {
+      value: `transcript fallback — embedding model not installed (${reason})`,
+      bad: true,
+    };
+  // A trained model that is only a candidate (not production yet) is a model in progress, not a broken part, even
+  // when its evaluation notes use words such as "error".
+  const candidate = /not met its held-out targets|synthetic|test fixture|train one on real/i.test(
+    reason,
+  );
+  const broken =
+    !candidate &&
+    /corrupt|damaged|failed|could not|unreadable|error|not found|not the one|timed? ?out/i.test(
+      reason,
+    );
+  if (broken) return { value: `transcript fallback — ${reason}`, bad: true };
+  const noModel = !status.reason || /no wake model|not ready/i.test(reason);
   return {
-    value: embedMissing
-      ? `transcript fallback — embedding model not installed (${reason})`
+    value: noModel
+      ? "transcript fallback (normal: no trained wake model yet)"
       : `transcript fallback — ${reason}`,
-    bad: true,
+    bad: false,
   };
 }
 

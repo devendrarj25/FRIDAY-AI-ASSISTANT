@@ -25,6 +25,11 @@ from typing import Any
 STALE_SECONDS = 120.0
 RESERVE_FLOOR_MB = 1024
 RESERVE_FRACTION = 0.15
+# Codes that describe the card without taking it away. "vram-unread" was a fallback in earlier versions
+# (a single failed nvidia-smi read right after an Optimus card woke turned chat and speech onto the CPU);
+# an old state file or environment that still carries it must not keep that trap.
+# The engines place models on the card themselves when memory is unknown.
+NON_BLOCKING = frozenset({"", "none", "vram-unread", "vram-low", "window-on-integrated"})
 
 
 def _env(env: Mapping[str, str] | None) -> Mapping[str, str]:
@@ -73,8 +78,9 @@ def fallback_reason(env: Mapping[str, str] | None = None, now: float | None = No
     state = read_state(env, now)
     if state:
         code = str(state.get("fallback", "") or "")
-        return "" if code in {"", "none"} else code
-    return str(_env(env).get("FRIDAY_GPU_FALLBACK", "") or "")
+        return "" if code in NON_BLOCKING else code
+    code = str(_env(env).get("FRIDAY_GPU_FALLBACK", "") or "")
+    return "" if code in NON_BLOCKING else code
 
 
 def gpu_allowed(env: Mapping[str, str] | None = None, now: float | None = None) -> bool:

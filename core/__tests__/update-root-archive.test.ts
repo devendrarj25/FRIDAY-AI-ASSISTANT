@@ -394,6 +394,70 @@ describe("update:root on a folder with no .git, from GitHub", () => {
     expect(JSON.parse(read(root, "system/update-record.json")).sourceCommit).toBe(SHA1);
   });
 
+  it("only GitHub's own limit signals count as the limit; any other 403 is a refusal that still reaches the token question", async () => {
+    const reply = (status: number, headers: Record<string, string> = {}, body = "") =>
+      new Response(body, { status, headers });
+    const ask = (api: Response, web: Response = reply(404)) =>
+      arc.resolveHead({
+        repo: REPO,
+        branch: "main",
+        hosts: { api: "http://api.test", web: "http://web.test" },
+        fetchImpl: async (url: string) => (url.startsWith("http://api.test") ? api : web),
+      });
+    // A refusal (SSO, a private repository, a token without access): remaining reads left, no retry-after.
+    const refused = await ask(
+      reply(
+        403,
+        { "x-ratelimit-remaining": "57" },
+        '{"message":"Resource protected by organization SAML enforcement"}',
+      ),
+    );
+    expect(refused).toMatchObject({ limited: false, status: 403, sha: "" });
+    // The hourly limit: remaining 0 and the reset time.
+    const hourly = await ask(
+      reply(403, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1798689540" }),
+    );
+    expect(hourly).toMatchObject({ limited: true, resetMs: 1798689540000, waitSeconds: 0 });
+    // The secondary limit: retry-after, or a body that names it; and every 429.
+    expect(await ask(reply(403, { "retry-after": "60" }))).toMatchObject({
+      limited: true,
+      waitSeconds: 60,
+    });
+    expect(
+      await ask(reply(403, {}, '{"message":"You have exceeded a secondary rate limit."}')),
+    ).toMatchObject({
+      limited: true,
+    });
+    expect(await ask(reply(429))).toMatchObject({ limited: true });
+    expect((await arc.rateLimitOf(reply(404))).limited).toBe(false);
+    // The limit still falls back to the web twin for the commit.
+    const web = await ask(
+      reply(403, { "x-ratelimit-remaining": "0" }),
+      reply(200, {}, `<id>tag:github.com,2008:Grit::Commit/${SHA2}</id>`),
+    );
+    expect(web).toMatchObject({ sha: SHA2, via: "web", limited: true });
+  });
+
+  it("names the limit honestly: which limit, until when in UTC (with the date when it is not today), or how long to wait", () => {
+    const now = Date.UTC(2026, 11, 20, 2, 10);
+    expect(arc.limitText({ resetMs: Date.UTC(2026, 11, 20, 3, 59) }, now)).toBe(
+      "GitHub's hourly limit for anonymous API reads (60 an hour per network address) is used up until 03:59 UTC",
+    );
+    expect(arc.limitText({ resetMs: Date.UTC(2026, 11, 21, 0, 5) }, now)).toMatch(
+      /until 2026-12-21 00:05 UTC$/,
+    );
+    expect(arc.limitText({}, now)).toMatch(/is used up for now$/);
+    // A read with the owner's token has its own limit: never called anonymous.
+    const signed = arc.limitText({ signedIn: true, resetMs: Date.UTC(2026, 11, 20, 3, 59) }, now);
+    expect(signed).toBe(
+      "GitHub's hourly limit for API reads with this token is used up until 03:59 UTC",
+    );
+    expect(signed).not.toContain("anonymous");
+    expect(arc.limitText({ waitSeconds: 60 }, now)).toBe(
+      "GitHub asks to wait 60 seconds before the next API read (its short-term limit)",
+    );
+  });
+
   it("a private repository without a console is refused with the instruction and nothing changed", async () => {
     gh.set({ private: true });
     const root = newRoot();
@@ -2245,11 +2309,219 @@ describe("--check on the archive route shows the same npm packages row as the gi
 });
 
 describe("a running FRIDAY on the archive route", () => {
-  it("tells the owner to close it, then run the update again", () => {
-    const text = fs.readFileSync(
-      path.join(process.cwd(), "scripts", "update-root-archive.cjs"),
-      "utf8",
+  type Proc = { pid: number; name: string; where?: string };
+  type Row = { state: string; what: string; detail: string };
+  const installed: Proc[] = [
+    { pid: 41, name: "FRIDAY.exe", where: "App" },
+    { pid: 42, name: "python.exe", where: "runtime" },
+  ];
+  const built: Proc[] = [{ pid: 51, name: "FRIDAY.exe", where: "release" }];
+  const fridayRows = (r: { rows?: unknown }) =>
+    ((r.rows as Row[]) || []).filter((row) => row.what === "FRIDAY.exe");
+  // Console lines wrap to the table width: compare with every run of spaces and line breaks as one space.
+  const flat = (text: string) => text.replace(/\s+/g, " ");
+  const never = (text: string) => {
+    expect(flat(text)).not.toMatch(/run the update again/);
+    expect(flat(text)).not.toMatch(/Nothing was stopped/);
+  };
+
+  it("a build with the installed copy open and no console goes on, and says so once, honestly", async () => {
+    const root = newRoot();
+    write(root, "src/app.txt", "old app\n");
+    const r = await run(root, { build: true }, { isRunning: () => ({ build: [], installed }) });
+    expect(r.code, r.text).toBe(0);
+    expect(read(root, "src/app.txt")).toBe("app 1.0.0\n");
+    expect(fridayRows(r)).toEqual([
+      {
+        state: "NOTICE",
+        what: "FRIDAY.exe",
+        detail: "running (installed copy), kept open; close it before installing",
+      },
+    ]);
+    expect(flat(r.text)).toMatch(
+      /FRIDAY keeps running \(FRIDAY\.exe \(pid 41, App\), python\.exe \(pid 42, runtime\)\)/,
     );
-    expect(text).toMatch(/Close FRIDAY \(tray, Quit\)[^`]*then run the update again/);
+    expect(flat(r.text)).toMatch(/installing the new EXE needs FRIDAY closed/);
+    never(r.text);
+  });
+
+  it("a build with FRIDAY running from release\\ and no console refuses before anything changes", async () => {
+    const root = newRoot();
+    seedOwned(root);
+    write(root, "src/app.txt", "old app\n");
+    const before = snapshotOwned(root);
+    const r = await run(
+      root,
+      { build: true },
+      { isRunning: () => ({ build: built, installed: [] }) },
+    );
+    expect(r.code, r.text).toBe(2);
+    expect(flat(r.text)).toMatch(
+      /FRIDAY is running from release\\ \(FRIDAY\.exe \(pid 51, release\)\)/,
+    );
+    expect(flat(r.text)).toMatch(/Nothing was changed\./);
+    expect(read(root, "src/app.txt")).toBe("old app\n");
+    expect(snapshotOwned(root)).toEqual(before);
+    expect(r.calls).toEqual([]);
+    expect(upd.updateRecord.lockStatus(root).held).toBeFalsy();
+  });
+
+  it("from a console, yes closes exactly the FRIDAY processes of this folder and the build goes on", async () => {
+    const root = newRoot();
+    const stopped: number[][] = [];
+    let alive = true;
+    const questions: string[] = [];
+    const r = await run(
+      root,
+      { build: true },
+      {
+        canAsk: () => true,
+        ask: async (q: string) => {
+          questions.push(q);
+          return "";
+        },
+        isRunning: () => (alive ? { build: built, installed } : { build: [], installed: [] }),
+        stopPids: (pids: number[]) => {
+          stopped.push(pids);
+          alive = false;
+        },
+        stopPollMs: 1,
+      },
+    );
+    expect(r.code, r.text).toBe(0);
+    expect(questions).toHaveLength(1);
+    expect(questions[0]).toMatch(/Close FRIDAY now\? \[Y\/n\]/);
+    expect(questions[0]).toMatch(/replaces release\\ and refreshes files it uses/);
+    expect(stopped).toEqual([[51, 41, 42]]);
+    expect(fridayRows(r)).toEqual([
+      {
+        state: "DONE",
+        what: "FRIDAY.exe",
+        detail: "closed for the build; start it again after the build",
+      },
+    ]);
+    expect(flat(r.text)).toMatch(/start it again after the build/);
+    never(r.text);
+  });
+
+  it("from a console, no keeps the installed copy open and goes on; no with a release\\ copy refuses", async () => {
+    const keep = newRoot();
+    const stopped: number[][] = [];
+    const deps = {
+      canAsk: () => true,
+      ask: async () => "n",
+      stopPids: (pids: number[]) => stopped.push(pids),
+    };
+    const r = await run(
+      keep,
+      { build: true },
+      { ...deps, isRunning: () => ({ build: [], installed }) },
+    );
+    expect(r.code, r.text).toBe(0);
+    expect(fridayRows(r).map((row) => row.state)).toEqual(["NOTICE"]);
+    const refuse = newRoot();
+    write(refuse, "src/app.txt", "old app\n");
+    const no = await run(
+      refuse,
+      { build: true },
+      { ...deps, isRunning: () => ({ build: built, installed }) },
+    );
+    expect(no.code, no.text).toBe(2);
+    expect(read(refuse, "src/app.txt")).toBe("old app\n");
+    expect(stopped).toEqual([]);
+  });
+
+  it("a FRIDAY that does not close after yes is not reported as closed", async () => {
+    const root = newRoot();
+    const r = await run(
+      root,
+      { build: true },
+      {
+        canAsk: () => true,
+        ask: async () => "y",
+        isRunning: () => ({ build: [], installed }),
+        stopPids: () => {},
+        stopWaitMs: 0,
+      },
+    );
+    expect(r.code, r.text).toBe(0);
+    expect(flat(r.text)).toMatch(/FRIDAY did not close \(pid 41, 42 still runs\)/);
+    expect(fridayRows(r).map((row) => row.state)).toEqual(["NOTICE"]);
+  });
+
+  it("an update without a build says nothing about the installed copy and one line about a release\\ copy", async () => {
+    const quiet = await run(
+      newRoot(),
+      { build: false },
+      { isRunning: () => ({ build: [], installed }) },
+    );
+    expect(quiet.code, quiet.text).toBe(0);
+    expect(fridayRows(quiet)).toEqual([]);
+    expect(quiet.text).not.toMatch(/FRIDAY keeps running|FRIDAY\.exe/);
+    const loud = await run(newRoot(), { build: false }, { isRunning: () => true });
+    expect(loud.code, loud.text).toBe(0);
+    expect(fridayRows(loud)).toEqual([
+      {
+        state: "NOTICE",
+        what: "FRIDAY.exe",
+        detail: "running from release\\; a build needs it closed",
+      },
+    ]);
+    never(loud.text);
+  });
+});
+
+describe("which FRIDAY runs from this folder (full executable path, Windows rules)", () => {
+  const root = path.join(sandbox, "classify", "FRIDAY");
+  const table: Record<string, { pid: number; name: string }[]> = {
+    [root]: [
+      { pid: 7, name: "FRIDAY.exe" },
+      { pid: 8, name: "FRIDAY.exe" },
+      { pid: 9, name: "python.exe" },
+      { pid: 10, name: "node.exe" },
+      { pid: 11, name: "cmd.exe" },
+    ],
+    [path.join(root, "App")]: [{ pid: 7, name: "FRIDAY.exe" }],
+    [path.join(root, "release")]: [{ pid: 8, name: "FRIDAY.exe" }],
+    [path.join(root, "runtime")]: [
+      { pid: 9, name: "python.exe" },
+      { pid: 10, name: "node.exe" },
+    ],
+  };
+  const under = (dir: string) => table[dir] || [];
+
+  it("sorts build-output and installed copies, and never lists the console's own node or shell", () => {
+    expect(upd.runningFriday(root, { platform: "win32", processesUnder: under })).toEqual({
+      build: [{ pid: 8, name: "FRIDAY.exe", where: "release" }],
+      installed: [
+        { pid: 7, name: "FRIDAY.exe", where: "App" },
+        { pid: 9, name: "python.exe", where: "runtime" },
+      ],
+    });
+  });
+
+  it("a FRIDAY.exe outside this folder is not listed, and nothing is read off Windows", () => {
+    const outside = path.join(sandbox, "classify", "other");
+    let reads = 0;
+    const counted = (dir: string) => {
+      reads += 1;
+      return under(dir);
+    };
+    expect(upd.runningFriday(outside, { platform: "win32", processesUnder: counted })).toEqual({
+      build: [],
+      installed: [],
+    });
+    expect(reads).toBe(1);
+    expect(upd.runningFriday(root, { platform: "linux", processesUnder: counted })).toEqual({
+      build: [],
+      installed: [],
+    });
+    expect(reads).toBe(1);
+  });
+
+  it("an older true/false probe still reads: true is the app's own build-output copy", () => {
+    expect(upd.runningShape(false)).toEqual({ build: [], installed: [] });
+    expect(upd.runningShape(true).build).toHaveLength(1);
+    expect(upd.runningShape(true).build[0].pid).toBe(0);
   });
 });

@@ -302,8 +302,10 @@ function folderContentsOf(target) {
 
 /**
  * Where an item of this `home` belongs: a friday-* home is a folder under <FRIDAY_ROOT> (runtime/.venv, runtime, models,
- * cache/stt), the machine and npm-global homes are PC system paths (no folder under the root). "" when unknown.
+ * cache/stt), the machine, npm-global and ollama-store homes are PC system paths (no folder under the root; Ollama's store
+ * is OLLAMA_MODELS, else the user's .ollama/models). "" when unknown.
  */
+const SYSTEM_HOMES = new Set(["machine", "npm-global", "ollama-store"]);
 const HOME_FOLDERS = {
   "friday-python-env": ["runtime"],
   "friday-runtime": ["runtime"],
@@ -314,7 +316,7 @@ const HOME_FOLDERS = {
 function expectedPlace(home, root) {
   const base = rootOf(root);
   if (home in HOME_FOLDERS) return base ? path.join(base, HOME_FOLDERS[home][0]) : "";
-  return home === "machine" || home === "npm-global" ? "system" : "";
+  return SYSTEM_HOMES.has(home) ? "system" : "";
 }
 const within = (child, parent) => {
   const rel = path.relative(path.resolve(parent), path.resolve(child));
@@ -327,6 +329,7 @@ function inRightHome(home, place, root) {
   if (home in HOME_FOLDERS) return within(place, base);
   if (home === "machine" || home === "npm-global")
     return !within(place, path.join(base, "runtime"));
+  // ollama-store: wherever OLLAMA_MODELS points (the owner may set it under <root>), so no place is wrong for it.
   return true;
 }
 

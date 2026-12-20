@@ -84,8 +84,12 @@ export function FinetunePanel() {
 
   const refresh = () => setReload((n) => n + 1);
 
+  // No base chosen: proposeFinetune trains this PC's own plan base (the best chat model that fits its card).
+  const planned = view?.readiness.plan?.chat;
+  const canPropose = Boolean(base || planned?.base);
+
   const propose = async () => {
-    if (!base) return;
+    if (!canPropose) return;
     setBusy(true);
     try {
       // The rails: the owner's opt-in and data classes, rows tagged with their provenance, the kernel's one privacy
@@ -94,7 +98,7 @@ export function FinetunePanel() {
         ?.governorStatus?.()
         .catch(() => null);
       const out = await proposeFinetune({
-        base,
+        ...(base ? { base } : {}),
         adaptersEnabled,
         gate: gateFromGovernor(status),
         rows: rowsFromExperiences(experiences.successes(300)),
@@ -169,7 +173,7 @@ export function FinetunePanel() {
             <Button
               size="sm"
               disabled={
-                !base ||
+                !canPropose ||
                 busy ||
                 !view.readiness.ready ||
                 !adaptersEnabled ||
@@ -181,6 +185,13 @@ export function FinetunePanel() {
               Propose training
             </Button>
           </label>
+          {!base && planned ? (
+            <p className="text-meta-sm text-muted-foreground">
+              {planned.base
+                ? `No base chosen: this PC's plan trains a ${planned.adapterType.toUpperCase()} adapter. ${planned.reason}.`
+                : `No base chosen, and ${planned.reason}.`}
+            </p>
+          ) : null}
           {view.runs.length ? (
             <ul className="grid gap-1">
               {view.runs.map((run) => (

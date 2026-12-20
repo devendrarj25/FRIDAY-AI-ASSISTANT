@@ -349,7 +349,10 @@ describe("long reads and OCR run in worker threads, with the same answers", () =
     const main = read("electron/main.cjs");
     expect(main).toContain("return documents.extractAsync(payload || {});");
     expect(main).toContain(
-      'input.extract = await require("./document-extract.cjs").extractAsync({',
+      'ipcMain.handle("library:ingest", (_e, payload) => fridayLibrary.ingestAsync(payload || {}));',
+    );
+    expect(read("electron/library.cjs")).toContain(
+      "input.extract = await extractAsync({ filename: name, bytes });",
     );
     expect(read("electron/skills.cjs")).toContain(
       "return documents.extractAsync({ filename, text, bytes });",

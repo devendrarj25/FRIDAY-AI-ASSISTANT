@@ -285,8 +285,18 @@ describe("the screens", () => {
     expect(panel).not.toMatch(/setInterval/);
   });
 
-  it("the Install Manager shows the same engine rows, read only", () => {
-    expect(manager).toContain("<LlmEnginePanel");
+  it("the Install Manager leaves the chat engines to Brain settings and links there", () => {
+    // Models, runners and chat engines live outside the Install Manager (owner's request): the read-only copy went,
+    // the full panel stays in Brain settings, and the Install Manager's link card opens it.
+    expect(manager).not.toContain("<LlmEnginePanel");
+    expect(manager).toContain("<ModelsLinkCard />");
+    const card = read("src/components/friday/install/ModelsLinkCard.tsx");
+    expect(card).toContain('to: "/settings", search: { section: "general" }');
+    expect(card).toContain("Chat engine");
+    expect(brain).toContain("<LlmEnginePanel />");
+    // One copy, always with the choice and the bench: the read-only variant the Install Manager used is gone.
+    expect(panel).toContain("export function LlmEnginePanel() {");
+    expect(panel).not.toMatch(/\bcontrols\b/);
   });
 
   it("Learn from me is opt-in with explicit classes, forget and undo", () => {
@@ -308,6 +318,11 @@ describe("the screens", () => {
     expect(tune).toContain("kernelApi.privacy.classify");
     expect(tune).toContain("rows");
     expect(tune).toContain("gate");
+    // No base chosen: the PC's plan base applies (proposeFinetune), and the panel says the plan's reason.
+    expect(tune).toContain("...(base ? { base } : {})");
+    expect(tune).toContain("const canPropose = Boolean(base || planned?.base);");
+    expect(tune).toContain("!canPropose ||");
+    expect(tune).toContain("planned.reason");
   });
 });
 

@@ -117,6 +117,9 @@ export interface SttStatus {
   hinglishEarSkipped?: string;
   /** The engine is still starting after the soft deadline: the stage (engine, model) and the seconds so far. Poll again. */
   loading?: { stage: string; elapsedMs: number; slow?: boolean };
+  /** The crash cause code (voice-worker.cjs exitCause) and the CUDA block (stt.cjs cudaBlocked). */
+  exitCause?: string;
+  cudaBlocked?: string;
 }
 
 /**

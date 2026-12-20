@@ -278,13 +278,16 @@ const FRIDAY_TOOLS = [
     name: "friday.awareness",
     title: "Awareness",
     description:
-      "Read-only facts about FRIDAY or this PC: self, capabilities, pc, models, or catalog. Data only, scrubbed of paths and secrets. The pc topic needs the files scope.",
+      "Read-only facts about FRIDAY or this PC: self, capabilities, pc, models, catalog, or inventory. Data only, scrubbed of paths and secrets. The pc and inventory topics need the files scope.",
     risk: "safe",
     scopes: ["read"],
     schema: {
       type: "object",
       properties: {
-        topic: { type: "string", enum: ["self", "capabilities", "pc", "models", "catalog"] },
+        topic: {
+          type: "string",
+          enum: ["self", "capabilities", "pc", "models", "catalog", "inventory"],
+        },
       },
       required: ["topic"],
     },
@@ -524,6 +527,7 @@ function surfaceManifest(root) {
       "friday://pc",
       "friday://models",
       "friday://catalog",
+      "friday://inventory",
       "friday://memory/{id}",
       "friday://workspace/{path}",
       "friday://docs/{name}",

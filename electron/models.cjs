@@ -1948,6 +1948,39 @@ function localFolders({ workspace = null, userData = null } = {}) {
   return { roots, models, externalRoots: external.filter((p) => fs.existsSync(p)) };
 }
 
+/**
+ * The Ollama models the provider row lists. A running daemon answers for itself (/api/tags). When it does not answer, the
+ * models it holds on disk are still installed: they are read offline from its own store (local-library
+ * ollamaHeldFromManifests: OLLAMA_MODELS or ~/.ollama/models, a model counts only with every layer blob whole) and listed
+ * with `offline: true`, so the Models page shows them installed and never offers them for download again. Using one
+ * starts the engine through the same path as any local turn. `held` is injectable for tests.
+ */
+function ollamaProviderModels(ollama, { held } = {}) {
+  if (ollama?.online) return ollama.models || [];
+  let rows = held;
+  if (rows === undefined) {
+    try {
+      rows = require("./local-library.cjs").ollamaHeldFromManifests(process.env);
+    } catch {
+      rows = null;
+    }
+  }
+  return (Array.isArray(rows) ? rows : []).map((row) => ({
+    id: row.name,
+    name: row.name,
+    provider: "ollama",
+    kind: "local",
+    sizeGb: gb(row.size),
+    family: null,
+    parameters: null,
+    quantization: null,
+    format: "gguf",
+    installedAt: null,
+    offline: true,
+    state: "Ollama not running",
+  }));
+}
+
 // ------------------------------------------------------------------ facade
 /** One real inventory of everything FRIDAY can run right now. */
 async function inventory({ userData = null, workspace = null, voiceRoot = null } = {}) {
@@ -1965,6 +1998,7 @@ async function inventory({ userData = null, workspace = null, voiceRoot = null }
     fs.existsSync(file),
   );
 
+  const ollamaHeld = ollamaProviderModels(ollama);
   const providers = [
     {
       id: "ollama",
@@ -1974,7 +2008,8 @@ async function inventory({ userData = null, workspace = null, voiceRoot = null }
       online: ollama.online,
       latencyMs: ollama.latencyMs,
       error: ollama.error,
-      models: ollama.models,
+      models: ollamaHeld,
+      ...(!ollama.online && ollamaHeld.length ? { state: "Ollama not running" } : {}),
     },
     ...locals,
     {
@@ -2355,6 +2390,16 @@ function coreEndpoint() {
   if (!coreServer) return null;
   const { baseUrl, key, variant, fridayName, vision, port } = coreServer;
   return { baseUrl, apiKey: key, model: "friday-core", variant, fridayName, vision, port };
+}
+
+/** The layers Core's engine put on the graphics card (`{ gpuLayers, totalLayers }` from its own log), or null. */
+function coreOffload() {
+  if (!coreServer?.child) return null;
+  try {
+    return require("./llama-runtime.cjs").offloadOf(coreServer.child);
+  } catch {
+    return null;
+  }
 }
 
 /** Call `fn(endpoint | null)` whenever Core comes up or goes down. Returns the function that stops listening. */
@@ -3839,6 +3884,7 @@ async function aiModelSuggestions({ userData = null, system = null, query = "" }
 }
 
 module.exports = {
+  ollamaProviderModels,
   findOnPath,
   commandAvailable,
   followPages,
@@ -3880,6 +3926,7 @@ module.exports = {
   refreshChatPlan,
   resetChatPlan,
   ollamaRunning,
+  coreOffload,
   localFolders,
   readKeys,
   primeKeys,

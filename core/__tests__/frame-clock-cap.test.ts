@@ -12,9 +12,8 @@ import {
   resetFrameClock,
   setFrameCap,
   setFrameCeiling,
-  startFpsSampler,
 } from "../../src/lib/friday/frame-clock";
-import { sampleFrameGaps } from "../../src/lib/friday/frame-budget";
+import { fpsReading, frameStats, sampleFrameGaps } from "../../src/lib/friday/frame-budget";
 
 afterEach(() => resetFrameClock());
 
@@ -89,19 +88,14 @@ describe("frame ceilings", () => {
     const gaps = sampleFrameGaps(2000, { setTimer: (fn) => (release = fn) });
     oneSecond(240);
     (release as (() => void) | null)?.();
-    expect((await gaps).length).toBe(239);
-
-    resetFrameClock();
-    setFrameCap(30);
-    let fps = 0;
-    const stop = startFpsSampler(
-      (value) => (fps = value),
-      () => 1,
-      () => undefined,
-    );
-    for (let t = 0; t <= 1100; t += 1000 / 240) pumpFrameClock(t);
-    stop();
-    expect(fps).toBeGreaterThanOrEqual(230);
+    const measured = await gaps;
+    expect(measured.length).toBe(239);
+    // The FPS chip reads this same window: the frames really drawn, not the decorative cap.
+    const reading = fpsReading(frameStats(measured, { steady: true }), 0, 1, 30);
+    expect(reading?.fps).toBeGreaterThanOrEqual(230);
+    expect(reading?.displayHz).toBeGreaterThanOrEqual(230);
+    expect(reading?.tone).toBe("good");
+    expect(reading?.capHz).toBe(30);
   });
 
   it("lets a job that left stop being called in the same frame", () => {

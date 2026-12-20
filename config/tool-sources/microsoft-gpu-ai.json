@@ -408,7 +408,7 @@
         "digestUrl": "https://api.github.com/repos/tesseract-ocr/tesseract/releases/tags/{tag}",
         "digestPath": "$.assets[?(@.name=='{file}')].digest"
       },
-      "silentInstall": "tesseract-ocr-w64-setup-<version>.exe /S",
+      "silentInstall": "tesseract-ocr-w64-setup-<version>.exe /S /LANGUAGES=hin",
       "notifyOnly": false,
       "checked": "2026-12-13",
       "verify": {

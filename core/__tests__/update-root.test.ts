@@ -190,6 +190,34 @@ describe("update-root: the update", () => {
     expect(files.length).toBeGreaterThan(0);
   });
 
+  it("a running FRIDAY gets the same answer on the Git route: release\\ refuses before the lock, the installed copy goes on", async () => {
+    w.push(() => write(w.pusher, "src/app.txt", "two\n"));
+    const head = git(w.root, "rev-parse", "HEAD");
+    const release = [{ pid: 51, name: "FRIDAY.exe", where: "release" }];
+    const app = [{ pid: 41, name: "FRIDAY.exe", where: "App" }];
+    const refused = await run(
+      w.root,
+      { build: true },
+      { isRunning: () => ({ build: release, installed: [] }) },
+    );
+    expect(refused.code, refused.text).toBe(2);
+    expect(refused.text.replace(/\s+/g, " ")).toMatch(
+      /the build replaces release\\ .*Nothing was changed\./,
+    );
+    expect(git(w.root, "rev-parse", "HEAD")).toBe(head);
+    expect(refused.snapshot).toBeFalsy();
+    expect(upd.updateRecord.lockStatus(w.root).held).toBeFalsy();
+    const goes = await run(
+      w.root,
+      { build: false },
+      { isRunning: () => ({ build: [], installed: app }) },
+    );
+    expect(goes.code, goes.text).toBe(0);
+    expect(goes.rows.filter((row: Row) => row.what === "FRIDAY.exe")).toEqual([]);
+    expect(goes.text.replace(/\s+/g, " ")).not.toMatch(/run the update again|Nothing was stopped/);
+    expect(fs.readFileSync(path.join(w.root, "src/app.txt"), "utf8")).toBe("two\n");
+  });
+
   it("--check changes nothing and reports the update", async () => {
     owned(w.root);
     w.push(() => write(w.pusher, "src/app.txt", "two\n"));

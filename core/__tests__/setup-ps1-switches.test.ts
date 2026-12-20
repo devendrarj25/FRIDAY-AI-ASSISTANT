@@ -305,6 +305,17 @@ describe("step 2 says why the latest-release check is off", () => {
     expect(stage(2)).toMatch(/latest-release check: off \(\$\(Get-UpdateOffReason\)\)/);
   });
 
+  it("the line when the check is on is honest per item: each tool's own source, never one daily check for all", () => {
+    // Two Write-Step lines, in this order (each sentence stays within 76 columns).
+    expect(stage(2)).toContain(
+      "Write-Step 'latest-release check: on, per tool (its official source)'\r\n    Write-Step 'a recent answer of the same source is reused'",
+    );
+    expect(stage(2)).toContain(
+      "Write-Step 'FRIDAY_SETUP_UPDATE=1 asks every source now, =0 turns it off'",
+    );
+    expect(ps1).not.toContain("latest-release check: on, once a day");
+  });
+
   it("Test-UpdateDue is the same decision: due exactly when there is no reason", () => {
     const due = fn("Test-UpdateDue");
     expect(due).toContain("Get-UpdateOffReason");

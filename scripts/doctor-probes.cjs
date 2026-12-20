@@ -2310,6 +2310,41 @@ function environmentSetupLine(counts) {
     : `environment check: ${ready} ready, none open`;
 }
 
+/**
+ * Doctor's environment step line. That step checks a slice of the rows (`phases`: the toolchain, runtimes, engines and
+ * toolkit); setup's step 11 counts every row. Both numbers are printed, each with what it counts, so "121" after setup's
+ * "150" is never read as 29 components lost: `own` is the step's slice, `all` every row of the same check. Pure.
+ */
+function environmentStepLine(own, all, phases = []) {
+  const mine = environmentCounts(own);
+  const asked = (Array.isArray(own) ? own : []).filter(Boolean).length - mine.leftOut.length;
+  const scope = (Array.isArray(phases) ? phases : []).filter(Boolean).join(", ");
+  const whole = Array.isArray(all) ? environmentCounts(all).ready : null;
+  return `environment check${scope ? ` (${scope})` : ""}: ${mine.ready} of ${Math.max(asked, mine.ready)} ready, nothing to repair${
+    whole !== null && whole !== mine.ready
+      ? `; ${whole} ready on the whole PC, as setup counts (models, voice and packs come in later steps)`
+      : ""
+  }`;
+}
+
+/**
+ * Whether a runner update may start now: AC power and a line that is not metered, read from the plan record of this PC
+ * (<root>/runtime/setup-plan.json). An unreadable record allows it (the update itself keeps a rollback). The one rule of
+ * Doctor's runner step and setup's llama.cpp update.
+ */
+function runnerUpdateAllowed(root, read = (file) => fs.readFileSync(file, "utf8")) {
+  try {
+    const pc = JSON.parse(read(path.join(root, "runtime", "setup-plan.json"))).pc || {};
+    const onBattery = pc.power && pc.power.batteryPresent === true && pc.power.onAc === false;
+    const metered = !!(pc.network && (pc.network.metered === true || pc.network.roaming === true));
+    if (onBattery) return { ok: false, why: "the PC is on battery" };
+    if (metered) return { ok: false, why: "the connection is metered" };
+  } catch {
+    /* no record: the rollback of the update itself protects the installed runner */
+  }
+  return { ok: true, why: "" };
+}
+
 /** The passing line of the environment check: "N ready" once a row is not part of this PC, else "all N components pass". */
 function environmentPassLine(counts, total) {
   return counts && counts.skipped ? `${counts.ready} ready` : `all ${total} components pass`;
@@ -3168,6 +3203,8 @@ module.exports = {
   setupPendingRow,
   STEP_OF_PHASE,
   environmentCounts,
+  environmentStepLine,
+  runnerUpdateAllowed,
   environmentSetupLine,
   environmentPassLine,
   optionalGroupOf,

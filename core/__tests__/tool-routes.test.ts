@@ -23,6 +23,12 @@ const VENDOR_ONLY = [
   "Android SDK cmdline-tools",
   "ONNX DirectML",
   "AMD ROCm",
+  // Display and NPU drivers come from the vendor's own tool; winget carries none (electron/gpu-driver.cjs).
+  "AMD Graphics Driver",
+  "Intel Graphics Driver",
+  "Intel NPU Driver",
+  // Read only: installing it would replace the onnxruntime module FRIDAY's own stacks use.
+  "Windows ML (ONNX Runtime)",
 ];
 
 describe("install routes", () => {

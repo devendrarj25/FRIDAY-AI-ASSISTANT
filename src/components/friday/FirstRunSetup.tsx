@@ -30,7 +30,9 @@ export function FirstRunSetup({ onDone }: { onDone: () => void }) {
       id: p.id as ProviderId,
       apiKey: keys[p.id] ?? "",
     }));
-    await runFirstRunBootstrap({ keys: entries, onStep: setSteps });
+    // This screen names the model and the voice engines it installs before "Set FRIDAY up": the click is the owner's OK
+    // for those installs, so Balanced does not stop each one at "Needs OK" again.
+    await runFirstRunBootstrap({ keys: entries, onStep: setSteps, consent: true });
     setBusy(false);
     onDone();
   };

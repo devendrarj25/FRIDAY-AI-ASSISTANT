@@ -765,6 +765,120 @@ function createResourceGovernor({
     if (entry) entry.lastUsed = now();
   }
 
+  /** The booked resident key for an id, matched exactly or as Ollama spells a tag; null when none. */
+  const residentKeyOf = (id) => {
+    const want = String(id ?? "");
+    if (!want) return null;
+    if (residents.has(want)) return want;
+    return [...residents.keys()].find((k) => sameTag(k, want)) ?? null;
+  };
+
+  /**
+   * Make the booked residents match what the engines measured (Ollama's /api/ps, the runner manager's loaded models,
+   * a running FRIDAY Core): a model loaded outside a lease (another app, the Models page, a turn whose lease ended) is
+   * booked, so `planLoad` sees the card as it is and can evict it for a higher priority. A row already booked keeps its
+   * idle clock (this is a reading, not a use) and only gains a measured size it lacked. A booked resident of an engine
+   * in `engines` that is no longer reported is dropped (the engine let it go). Rows: `[{ spec, priority }]`.
+   */
+  function reconcile(rows = [], { engines = [] } = {}) {
+    const leased = new Set(
+      [...leases.values()].filter((l) => l.spec && l.state !== "cancelled").map((l) => l.spec.id),
+    );
+    const seen = new Set();
+    const added = [];
+    const dropped = [];
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const spec = row?.spec;
+      if (!spec || typeof spec !== "object" || !spec.id) continue;
+      const key = residentKeyOf(spec.id) ?? String(spec.id);
+      seen.add(key);
+      const entry = residents.get(key);
+      if (entry) {
+        if (!(loadManager.totalBytesOf(entry.spec) > 0) && loadManager.totalBytesOf(spec) > 0)
+          entry.spec = { ...entry.spec, weightBytes: spec.weightBytes, placement: spec.placement };
+        continue;
+      }
+      if (leased.has(key) || [...leased].some((id) => sameTag(id, key))) continue;
+      const rank = Object.hasOwn(RANK, row.priority) ? RANK[row.priority] : RANK.chat;
+      residents.set(key, { spec: { ...spec, id: key }, rank, lastUsed: now() });
+      added.push(key);
+    }
+    while (residents.size > RESIDENT_MAX) residents.delete(residents.keys().next().value);
+    const covered = new Set((Array.isArray(engines) ? engines : []).map(String));
+    for (const [id, entry] of [...residents]) {
+      if (seen.has(id) || leased.has(id)) continue;
+      if (!covered.has(String(entry.spec.engine || ""))) continue;
+      residents.delete(id);
+      dropped.push(id);
+    }
+    if (added.length || dropped.length)
+      record(
+        "reconcile",
+        `${added.length ? `booked ${added.join(", ")}` : ""}${added.length && dropped.length ? "; " : ""}${dropped.length ? `gone ${dropped.join(", ")}` : ""}`,
+      );
+    return { added, dropped, resident: residents.size };
+  }
+
+  /**
+   * Unload one resident now (the Models page Unload, the "free GPU memory" command), through the same `evictModel`
+   * action as the planner and the idle sweep, so every engine leaves memory its own way. A model a live lease is using
+   * is refused (`in-use`); one nothing booked answers `not-resident` so the caller can try the engine directly. The
+   * owner's explicit unload also ends a keep-loaded pin for this load. Resolves `{ ok, id, freedMb, reason? }`.
+   */
+  async function evict(id, { why = "owner" } = {}) {
+    const want = String(id ?? "");
+    if (!want) return { ok: false, id: want, freedMb: 0, reason: "no-id" };
+    // A paused or suspended turn still holds its model: only an ended lease lets it go.
+    const busy = [...leases.values()].find(
+      (l) =>
+        l.spec &&
+        l.state !== "cancelled" &&
+        l.state !== "expired" &&
+        (l.spec.id === want || sameTag(l.spec.id, want)),
+    );
+    if (busy) return { ok: false, id: busy.spec.id, freedMb: 0, reason: "in-use" };
+    const key = residentKeyOf(want);
+    if (!key) return { ok: false, id: want, freedMb: 0, reason: "not-resident" };
+    const entry = residents.get(key);
+    residents.delete(key);
+    const freedMb = Math.round(loadManager.totalBytesOf(entry.spec) / (1024 * 1024));
+    const result = await safely(actions.evictModel, entry.spec);
+    const ok = result === undefined ? false : Boolean(result?.ok ?? result);
+    if (!ok) {
+      // The engine kept it: it stays booked, so the plan still counts its memory.
+      residents.set(key, entry);
+      record(
+        "unload-failed",
+        `${key} (${why}): ${String(result?.error || "the engine did not unload it")}`,
+      );
+      return {
+        ok: false,
+        id: key,
+        freedMb: 0,
+        reason: "engine-refused",
+        error: result?.error ? String(result.error) : "the engine did not unload it",
+      };
+    }
+    record("model-evicted", `${key} (${why})`);
+    return { ok: true, id: key, freedMb };
+  }
+
+  /**
+   * Free memory now: evict the resident nothing is using, that is not pinned, with the lowest priority and the oldest
+   * use (the "free GPU memory" command). `gpuOnly` keeps to models placed on the card. Refused while everything is
+   * stopped. Resolves the evict answer, or `{ ok: false, reason: "nothing-to-free" }`.
+   */
+  async function relieve({ gpuOnly = false, why = "relieve" } = {}) {
+    if (halted) return { ok: false, id: null, freedMb: 0, reason: "halted" };
+    const leased = new Set([...leases.values()].filter((l) => l.spec).map((l) => l.spec.id));
+    const pick = [...residents.values()]
+      .filter((r) => !leased.has(r.spec.id) && isPinned(r.spec) !== true)
+      .filter((r) => !gpuOnly || ["gpu", "hybrid"].includes(String(r.spec.placement?.kind || "")))
+      .sort((a, b) => b.rank - a.rank || a.lastUsed - b.lastUsed)[0];
+    if (!pick) return { ok: false, id: null, freedMb: 0, reason: "nothing-to-free" };
+    return evict(pick.spec.id, { why });
+  }
+
   /** The first option that fits, with the leases that must pause to make room. null: nowhere. */
   function place(req, rank, allowPreempt) {
     const planned = placeStatic(req, rank, allowPreempt);
@@ -1620,10 +1734,17 @@ function createResourceGovernor({
         return {
           id: r.spec.id,
           role: r.spec.role ?? null,
+          engine: r.spec.engine ?? null,
+          placement: r.spec.placement?.kind ?? null,
           priority: PRIORITIES[r.rank],
           inUse: r.inUse,
           lastUsed: r.lastUsed,
           bytes: loadManager.totalBytesOf(r.spec),
+          // Where those bytes sit (the planned or measured placement): the Install Manager and the brain read them.
+          ...(() => {
+            const f = loadManager.footprintOf(r.spec);
+            return { vramMb: Math.round(f.gpu / 1048576), ramMb: Math.round(f.cpu / 1048576) };
+          })(),
           pinned: isPinned(r.spec) === true,
           idleMs: r.inUse ? 0 : Math.max(0, t - r.lastUsed),
           ttlMs: idleLimitOf(r.spec),
@@ -1675,6 +1796,9 @@ function createResourceGovernor({
     resumeAll,
     touch: touchResident,
     noteResident,
+    reconcile,
+    evict,
+    relieve,
     sweepIdle,
     status,
     level: () => level,

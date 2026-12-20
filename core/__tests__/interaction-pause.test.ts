@@ -59,10 +59,43 @@ describe("interaction pause", () => {
   it("holds while scrolling and cleans up on removal", () => {
     const f = fake();
     const off = installInteractionPause(f.env);
-    f.handlers.get("scroll")?.({} as Event);
+    f.handlers.get("wheel")?.({} as Event);
     expect(f.classes.has(BUSY_CLASS)).toBe(true);
     off();
     expect(f.classes.has(BUSY_CLASS)).toBe(false);
+    expect(f.timers.size).toBe(0);
+    expect(f.handlers.size).toBe(0);
+  });
+
+  it("holds only for the owner's scrolling, never for a scroll that code makes", () => {
+    const f = fake();
+    const off = installInteractionPause(f.env);
+    // The fake keeps fired timers; firing one here also drops it, as the real timer does.
+    const fire = () => {
+      const last = [...f.timers.entries()].at(-1);
+      if (!last) throw new Error("no timer");
+      f.timers.delete(last[0]);
+      last[1].fn();
+      return last[1].ms;
+    };
+    // Captions and the chat follow each new line by setting scrollTop: that fires `scroll`, which is not listened to,
+    // so the HUD never freezes while FRIDAY speaks or streams.
+    expect(f.handlers.has("scroll")).toBe(false);
+    expect([...f.handlers.keys()].sort()).toEqual(["keydown", "touchmove", "wheel"]);
+    f.handlers.get("touchmove")?.({} as Event);
+    expect(f.classes.has(BUSY_CLASS)).toBe(true);
+    expect(fire()).toBe(350);
+    expect(f.classes.has(BUSY_CLASS)).toBe(false);
+    // The scroll keys hold outside a field, briefly (the scroll pause, not the typing pause).
+    f.handlers.get("keydown")?.({
+      key: "PageDown",
+      target: { tagName: "DIV" },
+    } as unknown as Event);
+    expect(f.classes.has(BUSY_CLASS)).toBe(true);
+    expect(fire()).toBe(350);
+    f.handlers.get("keydown")?.({ key: "a", target: { tagName: "DIV" } } as unknown as Event);
+    expect(f.classes.has(BUSY_CLASS)).toBe(false);
+    off();
     expect(f.timers.size).toBe(0);
   });
 
@@ -76,6 +109,7 @@ describe("interaction pause", () => {
       "body::before",
       ".orb-halo",
       ".circuit-flow",
+      ".circuit-live",
       ".node-glow",
       ".animate-spin",
       ".animate-pulse",

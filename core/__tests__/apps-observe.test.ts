@@ -87,6 +87,15 @@ describe("which PC question is this", () => {
     ["what is using port 8765", "ports"],
     ["list my usb devices", "peripherals"],
     ["show my displays", "peripherals"],
+    ["kya tum GPU use kar rahi ho", "gpu"],
+    ["are you using my gpu?", "gpu"],
+    ["why are you not using the GPU", "gpu"],
+    ["GPU kyu use nahi ho raha", "gpu"],
+    ["which model is on the gpu", "gpu"],
+    ["what is using my vram", "gpu"],
+    ["vram kisne li", "gpu"],
+    ["क्या तुम जीपीयू इस्तेमाल कर रही हो", "gpu"],
+    ["जीपीयू क्यों नहीं चल रहा", "gpu"],
     ["open notepad", null],
     ["how's my pc", null],
     ["write an essay about ports", null],
@@ -126,6 +135,80 @@ describe("answers from the bridge, never from a model", () => {
     expect(await describePcAwareness("software", "what programs are installed")).toMatch(
       /2 programs are installed/,
     );
+  });
+
+  it("says whether she computes on the GPU, why not, and where each loaded model sits", async () => {
+    const gpuState = (onGpu: boolean) => ({
+      saved: true,
+      mode: { graphics: "auto", compute: "auto" },
+      appliedGraphics: "auto",
+      state: {
+        adapters: [],
+        compute: {
+          adapter: "Test GPU 4060",
+          vendor: "nvidia",
+          discrete: true,
+          onGpu,
+          mode: "auto",
+        },
+        rendering: { mode: "auto", software: false, reason: "" },
+        vram: { totalMb: 8192, usedMb: 3072, freeMb: 5120 },
+        reasons: [],
+        fallback: onGpu
+          ? { active: false, code: "", text: "" }
+          : { active: true, code: "vram-unread", text: "video memory could not be read." },
+        headline: onGpu ? "Computing on Test GPU 4060" : "Computing on the CPU",
+        needsOwner: !onGpu,
+      },
+    });
+    const governorStatus = async () => ({
+      ok: true,
+      runners: {
+        runners: [
+          {
+            id: "llamacpp",
+            name: "llama.cpp",
+            enabled: true,
+            installed: true,
+            running: true,
+            state: "ready",
+            resident: [
+              {
+                id: "qwen3-8b",
+                state: "ready",
+                sizeMb: 5000,
+                lastUsedAt: null,
+                gpuLayers: 30,
+                totalLayers: 37,
+              },
+            ],
+          },
+        ],
+      },
+    });
+    withBridge({ ...bridge, gpuState: async () => gpuState(false), governorStatus });
+    const off = await describePcAwareness("gpu", "kya tum GPU use kar rahi ho");
+    expect(off).toMatch(/^No: I am computing on the CPU right now, not on Test GPU 4060\./);
+    expect(off).toMatch(/Why: video memory could not be read\./);
+    expect(off).toMatch(/Settings > GPU/);
+    expect(off).toMatch(/Video memory: 3\.0 GB used of 8\.0 GB, 5\.0 GB free/);
+    expect(off).toMatch(/qwen3-8b \(llama\.cpp\) 30 of 37 layers on the GPU/);
+    withBridge({ ...bridge, gpuState: async () => gpuState(true), governorStatus });
+    const on = await describePcAwareness("gpu", "are you using the gpu");
+    expect(on).toMatch(/^Yes: I compute on Test GPU 4060 \(the dedicated card\)\./);
+    expect(on).not.toMatch(/Why:|To fix it/);
+    expect(baselineRespond("GPU kyu use nahi ho raha").handled).toBe(true);
+  });
+
+  it("says GPU use is not measured when the GPU manager does not answer", async () => {
+    withBridge({
+      ...bridge,
+      gpuState: async () => ({ state: null }),
+      governorStatus: async () => null,
+    });
+    expect(await describePcAwareness("gpu")).toMatch(/Not measured/);
+    withBridge({});
+    expect(await describePcAwareness("gpu")).toMatch(/desktop app/);
   });
 
   it("lists running apps and ports without titles, folders or addresses", async () => {

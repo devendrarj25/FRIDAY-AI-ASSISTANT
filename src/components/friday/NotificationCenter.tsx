@@ -15,7 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { askVerified, canAsk } from "@/lib/friday/ask";
-import { notifications, type Notification } from "@/lib/friday/notifications";
+import { notifications, routeTarget, type Notification } from "@/lib/friday/notifications";
 import { stage } from "@/lib/friday/stage";
 import { useNotifications } from "@/lib/friday/use-notifications";
 import { useSecondsTick } from "@/lib/friday/use-clock-tick";
@@ -56,7 +56,7 @@ function Ago({ at }: { at: number }) {
 /** Human label for where an alert takes you, shown on the entry itself. */
 function whereLabel(route?: string): string {
   if (!route) return "no page linked";
-  const name = route.replace(/^\//, "").replace(/-/g, " ") || "main screen";
+  const name = routeTarget(route).to.replace(/^\//, "").replace(/-/g, " ") || "main screen";
   return name;
 }
 
@@ -142,7 +142,11 @@ export function NotificationCenter() {
       notifications.markRead(item.id);
       if (!item.route) return;
       setOpen(false);
-      void navigate({ to: item.route });
+      const target = routeTarget(item.route);
+      void navigate({
+        to: target.to,
+        ...(target.search ? { search: target.search as never } : {}),
+      });
     },
     [navigate],
   );

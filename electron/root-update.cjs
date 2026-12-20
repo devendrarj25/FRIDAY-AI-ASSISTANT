@@ -44,6 +44,12 @@ const OPS = Object.freeze([
 /** The jobs that change the folder: quitting while one runs is asked about first, and the kernel is stopped around them. */
 const CHANGING_OPS = Object.freeze(["apply", "undo", "build", "retry-setup"]);
 
+/**
+ * The jobs the page shows as a run (steps, rows, a log): the changing jobs and the check. Only these stream progress and
+ * the closing "end" event; a status read, a snapshot list, a removal or a trust fix answer with their result alone.
+ */
+const PROGRESS_OPS = Object.freeze([...CHANGING_OPS, "check"]);
+
 /** The folders a build replaces (scripts/build-pipeline.cjs cleans these and stops what runs from them). */
 const BUILD_OUTPUTS = Object.freeze(["release", "dist-desktop"]);
 
@@ -254,8 +260,69 @@ if (!isMainThread && workerData && workerData.rootUpdateJob && parentPort) {
  */
 function create({ getRoot, getToken, send, resourcesDir = "", worker }) {
   let current = null; // { op, worker, flag, startedAt, settled }
+  let reading = null; // the one status read in flight, shared by every caller (the read-only route)
 
   const idle = () => !current;
+
+  /**
+   * Runs one job in a worker and settles with its result (never rejects). `events` says whether the job streams
+   * progress: only those jobs send the closing { type: "end" } event, so a status read or a snapshot list never looks
+   * like a run to the page.
+   */
+  function spawn(
+    op,
+    args,
+    { root, token = "", flag = new SharedArrayBuffer(4), events, readOnly = false, onSettle },
+  ) {
+    const job = { op, args: { ...args, root }, token, cancelFlag: flag, resourcesDir };
+    const instance = worker
+      ? worker(job)
+      : new Worker(__filename, {
+          workerData: { rootUpdateJob: job },
+          // A read beside a running job takes no optional git lock (index refresh), so it never blocks the job's git.
+          ...(readOnly ? { env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } } : {}),
+        });
+    return {
+      instance,
+      finished: new Promise((resolve) => {
+        let settled = false;
+        const done = (value) => {
+          if (settled) return;
+          settled = true;
+          if (onSettle) onSettle();
+          const result =
+            value && typeof value === "object" ? value : { ok: false, error: "No answer." };
+          if (events)
+            send("root-update:progress", { type: "end", op, at: Date.now(), code: result.code });
+          resolve(result);
+        };
+        instance.on("message", (message) => {
+          if (message.kind === "event") {
+            if (events) send("root-update:progress", { ...message.event, op });
+          } else if (message.kind === "result") done(message.result);
+          else if (message.kind === "error") {
+            done({
+              ok: false,
+              code: 1,
+              error: message.error || "The update stopped unexpectedly.",
+            });
+          }
+        });
+        instance.on("error", (error) =>
+          done({ ok: false, code: 1, error: String((error && error.message) || error) }),
+        );
+        instance.on("exit", (code) => {
+          if (!settled) {
+            done({
+              ok: false,
+              code: 1,
+              error: `The update process ended unexpectedly (${code}). Nothing is half-applied unless the sources were already updated: press Check to see.`,
+            });
+          }
+        });
+      }),
+    };
+  }
 
   function start(op, args = {}) {
     if (!OPS.includes(op)) return Promise.resolve({ ok: false, error: `Unknown job ${op}.` });
@@ -270,56 +337,46 @@ function create({ getRoot, getToken, send, resourcesDir = "", worker }) {
     }
     const needsToken = op === "check" || op === "apply";
     const flag = new SharedArrayBuffer(4);
-    const job = {
-      op,
-      args: { ...args, root },
-      token: needsToken ? String(getToken(root) || "") : "",
-      cancelFlag: flag,
-      resourcesDir,
-    };
-    const instance = worker
-      ? worker(job)
-      : new Worker(__filename, { workerData: { rootUpdateJob: job } });
-    const entry = { op, worker: instance, flag, startedAt: Date.now(), settled: null };
+    const entry = { op, worker: null, flag, startedAt: Date.now(), settled: null };
     current = entry;
-    const finished = new Promise((resolve) => {
-      let settled = false;
-      const done = (value) => {
-        if (settled) return;
-        settled = true;
-        current = null;
-        const result =
-          value && typeof value === "object" ? value : { ok: false, error: "No answer." };
-        send("root-update:progress", { type: "end", op, at: Date.now(), code: result.code });
-        resolve(result);
-      };
-      instance.on("message", (message) => {
-        if (message.kind === "event") send("root-update:progress", { ...message.event, op });
-        else if (message.kind === "result") done(message.result);
-        else if (message.kind === "error") {
-          done({ ok: false, code: 1, error: message.error || "The update stopped unexpectedly." });
-        }
-      });
-      instance.on("error", (error) =>
-        done({ ok: false, code: 1, error: String((error && error.message) || error) }),
-      );
-      instance.on("exit", (code) => {
-        if (!settled) {
-          done({
-            ok: false,
-            code: 1,
-            error: `The update process ended unexpectedly (${code}). Nothing is half-applied unless the sources were already updated: press Check to see.`,
-          });
-        }
-      });
+    const { instance, finished } = spawn(op, args, {
+      root,
+      token: needsToken ? String(getToken(root) || "") : "",
+      flag,
+      events: PROGRESS_OPS.includes(op),
+      onSettle: () => {
+        if (current === entry) current = null;
+      },
     });
+    entry.worker = instance;
     entry.settled = finished;
+    return finished;
+  }
+
+  /**
+   * The folder's status for the page, outside the one-job slot: it only reads (the record, the lock, the snapshots and
+   * git's view), so it answers while a job runs, with `running` set, instead of a busy refusal. Reads that overlap
+   * (the page's mount, focus and after-job refreshes) share one worker and one answer.
+   */
+  function readStatus() {
+    const root = getRoot();
+    if (!root) return Promise.resolve({ ok: false, error: "No FRIDAY workspace is selected." });
+    // Shared only while the job picture is the same: a read begun during a job is not handed to a caller after that job
+    // ended, so the refresh after an apply never shows the folder as it was before it.
+    if (reading && reading.root === root && reading.job === current) return reading.promise;
+    const { finished } = spawn("status", {}, { root, events: false, readOnly: Boolean(current) });
+    const entry = { root, job: current, promise: finished };
+    reading = entry;
+    void finished.then(() => {
+      if (reading === entry) reading = null;
+    });
     return finished;
   }
 
   return {
     idle,
     running: () => (current ? { op: current.op, startedAt: current.startedAt } : null),
+    readStatus,
     /** Settles when the running job has ended (at once when none runs). Never rejects. */
     whenIdle: () =>
       current && current.settled ? current.settled.then(() => undefined) : Promise.resolve(),
@@ -460,6 +517,7 @@ module.exports = {
   runJob,
   OPS,
   CHANGING_OPS,
+  PROGRESS_OPS,
   RUNNING_INSIDE_BUILD,
   loadEngine,
 };

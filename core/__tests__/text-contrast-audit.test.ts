@@ -57,6 +57,7 @@ describe("faded text", () => {
   /** Faded on purpose: a divider glyph, a disabled control. Named by file so a new one cannot hide here. */
   const EXEMPT = new Set([
     "src/components/friday/TitleStrip.tsx:text-primary/25",
+    "src/components/friday/TitleGpuChip.tsx:text-primary/25",
     "src/components/friday/NotificationCenter.tsx:text-muted-foreground/50",
   ]);
 

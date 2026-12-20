@@ -283,12 +283,21 @@ function models(deps = {}) {
       python = "";
     }
   }
+  // FRIDAY_RUNNER_UPDATE=doctor-step: the runner step (step 10, runners-status --update: AC power, the rollback and the
+  // record of a release that was rolled back) is the one Doctor step that updates a runner; this step installs a missing
+  // llama.cpp build and replaces a broken one, and leaves a working older build to that step.
   const fetchModels = (extra = {}) =>
     reasonRun((cause) =>
       run(process.execPath, [path.join(ROOT, "scripts", "prefetch-models.cjs")], {
         cwd: ROOT,
         stdio: "inherit",
-        env: { ...env, ...(python ? { FRIDAY_PYTHON: python } : {}), ...cause, ...extra },
+        env: {
+          ...env,
+          FRIDAY_RUNNER_UPDATE: "doctor-step",
+          ...(python ? { FRIDAY_PYTHON: python } : {}),
+          ...cause,
+          ...extra,
+        },
       }),
     );
   // The Doctor asks once for the short NVIDIA read: a card or driver changed outside FRIDAY is measured again.
@@ -426,21 +435,9 @@ async function voiceStack(env = process.env) {
   );
 }
 
-/**
- * Whether a runner update may start now: AC power and a line that is not metered, read from the plan record of this PC
- * (<root>/runtime/setup-plan.json). An unreadable record allows it (the update itself keeps a rollback).
- */
+/** Whether a runner update may start now (AC power, an unmetered line): the one rule, scripts/doctor-probes.cjs. */
 function runnerUpdateAllowed(root, read = (file) => fs.readFileSync(file, "utf8")) {
-  try {
-    const pc = JSON.parse(read(path.join(root, "runtime", "setup-plan.json"))).pc || {};
-    const onBattery = pc.power && pc.power.batteryPresent === true && pc.power.onAc === false;
-    const metered = !!(pc.network && (pc.network.metered === true || pc.network.roaming === true));
-    if (onBattery) return { ok: false, why: "the PC is on battery" };
-    if (metered) return { ok: false, why: "the connection is metered" };
-  } catch {
-    /* no record: the rollback of the update itself protects the installed runner */
-  }
-  return { ok: true, why: "" };
+  return probes.runnerUpdateAllowed(root, read);
 }
 
 /**
@@ -1173,8 +1170,9 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
       // The environment step prints one line when all is fine, as step 11 of setup does: a step that says nothing looks stopped.
       // The count is the rows that pass and are asked of this PC (`environmentCounts`, the rule of setup's step 11): a row
       // that is informational, off on this run or left out by the plan is not counted as ready.
+      // It names its slice and the whole-PC count beside it: setup's step 11 counts every row, this step a slice.
       if (step.needsProbe && seen.ok && !slice.length)
-        out(`environment check: ${probes.environmentCounts(own).ready} ready, nothing to repair`);
+        out(probes.environmentStepLine(own, seen.rows, step.phases));
     }
     if (bodySkipped && !slice.length) {
       skip("Windows only; nothing was run on this system");

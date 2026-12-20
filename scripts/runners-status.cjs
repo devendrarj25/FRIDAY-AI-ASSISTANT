@@ -2,9 +2,11 @@
 // FRIDAY - where do the local runners (Ollama, llama.cpp, ...) stand against the newest official release?
 //
 // config/local-runners.json keeps the CHOICE of each runner and a `source` (where its newest release is read from).
-// Nothing is pinned: every run asks the official source (electron/pin-resolver.cjs through electron/engine-install.cjs
-// `resolveRunner`), reuses a copy that is already the newest without a download, and updates an older one with a health
-// check and a rollback. An unreachable source is "unknown", never a failure.
+// Nothing is pinned: the official source is asked (electron/pin-resolver.cjs through electron/engine-install.cjs
+// `resolveRunner`) once a day per runner, on the day stamps setup uses (scripts/update-policy.cjs: topics llamacpp,
+// ollama, runner:<id>; FRIDAY_SETUP_UPDATE=1, FRIDAY_FORCE=1 or FRIDAY_DOCTOR_FULL=1 ask now). A copy that is already the
+// newest is reused without a download, an older one is updated with a health check and a rollback. Within the day the
+// stored answer is shown with no network. An unreachable source is "unknown", never a failure.
 //
 //   node scripts/runners-status.cjs            -> print the table (exit 0)
 //   node scripts/runners-status.cjs --strict   -> exit 1 when any runner is behind
@@ -179,9 +181,28 @@ async function report(config, options = {}) {
   const engines = options.resolve ? null : load("engine-install.cjs");
   const resolve = options.resolve || engines.resolveRunner;
   const root = options.root !== undefined ? options.root : defaultRoot();
+  const env = options.env || process.env;
+  const policy = cadenceOf(options, env);
   const rows = [];
   for (const runner of sourcedRunners(config)) {
     const installed = options.installed?.[runner.id] ? String(options.installed[runner.id]) : null;
+    // An installed runner is compared with the newest release once a day (the topic setup and Doctor share): within the
+    // day the stored answer is shown, with no network, and the update waits for the next check.
+    const waits = installed ? checkedToday(runner.id, root, env, policy) : null;
+    if (waits) {
+      const latest = waits.stored ? waits.stored.tag || waits.stored.version || null : null;
+      rows.push({
+        id: runner.id,
+        name: runner.name,
+        installed,
+        latest,
+        action: "none",
+        state: classify(installed, latest),
+        cached: true,
+        checked: waits.text,
+      });
+      continue;
+    }
     let out;
     try {
       out = await resolve(runner.id, {
@@ -194,6 +215,21 @@ async function report(config, options = {}) {
       out = { ok: false, reason: String(error?.message || error), action: "none" };
     }
     const latest = out.ok ? out.tag || out.version || null : null;
+    // A real answer is the day's check of this runner (a stored or offline answer is not). A report alone (the build's
+    // line, Doctor's line while the update waits for mains power) marks only a runner that is current: one that is behind
+    // is left due, so the next update run acts on it instead of keeping it for a day it never compared.
+    if (
+      policy &&
+      installed &&
+      out.ok &&
+      !out.offline &&
+      (options.marksBehind || classify(installed, latest) !== "behind")
+    )
+      try {
+        policy.api.markChecked(topicOf(runner.id), policy.opts);
+      } catch {
+        /* without a stamp the next run simply asks again */
+      }
     rows.push({
       id: runner.id,
       name: runner.name,
@@ -206,6 +242,71 @@ async function report(config, options = {}) {
     });
   }
   return rows;
+}
+
+/** The update-policy topic of a runner: the one llama.cpp and Ollama topics setup uses, else `runner:<id>`. */
+const topicOf = (id) => (id === "llamacpp" || id === "ollama" ? id : `runner:${id}`);
+
+/**
+ * The once-a-day cadence of scripts/update-policy.cjs, or null when it does not apply: a call without `options.cadence`
+ * (the command line sets it; a caller of `report` or `runUpdate` asks for it) and every mode but "daily"
+ * (FRIDAY_SETUP_UPDATE=1 checks now; off, CI and offline keep their own rules). `options.cadence` may carry
+ * `{ root, now }`: the folder of the stamp file (default: this checkout, as setup) and the clock.
+ */
+function cadenceOf(options, env) {
+  if (!options.cadence) return null;
+  const api = require("./update-policy.cjs");
+  if (api.mode(env) !== "daily") return null;
+  const own = options.cadence && typeof options.cadence === "object" ? options.cadence : {};
+  return {
+    api,
+    opts: { env, ...(own.root ? { root: own.root } : {}), ...(own.now ? { now: own.now } : {}) },
+  };
+}
+
+/** "45 min" / "3 h". */
+const agoText = (ms) =>
+  ms >= 3_600_000
+    ? `${Math.round(ms / 3_600_000)} h`
+    : `${Math.max(1, Math.round(ms / 60_000))} min`;
+
+/**
+ * `{ text, stored }` when runner `id` was already compared with the newest release today (FRIDAY_FORCE=1 or
+ * FRIDAY_DOCTOR_FULL=1 ask again), else null. `stored` is the resolver's last answer, read with no network.
+ */
+function checkedToday(id, root, env, policy) {
+  if (!policy) return null;
+  if (
+    String(env.FRIDAY_FORCE || "").trim() === "1" ||
+    String(env.FRIDAY_DOCTOR_FULL || "").trim() === "1"
+  )
+    return null;
+  try {
+    if (policy.api.due(topicOf(id), policy.opts)) return null;
+    let at = NaN;
+    try {
+      at = Date.parse(
+        JSON.parse(require("node:fs").readFileSync(policy.api.stampFile(policy.opts.root), "utf8"))[
+          topicOf(id)
+        ],
+      );
+    } catch {
+      /* the age is a courtesy */
+    }
+    const now = policy.opts.now || Date.now();
+    let stored = null;
+    try {
+      stored = load("pin-resolver.cjs").readResolved(id, root ? { root } : {});
+    } catch {
+      stored = null;
+    }
+    return {
+      text: `checked ${Number.isFinite(at) ? `${agoText(Math.max(0, now - at))} ago` : "today"}; the next check is after 24 h (FRIDAY_FORCE=1 checks now)`,
+      stored,
+    };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -240,6 +341,7 @@ function format(rows, { width } = {}) {
       ),
     );
     if (row.notice) lines.push(...fitTo(`           ${row.notice}`, width, 11));
+    if (row.cached) lines.push(...fitTo(`           ${row.checked}`, width, 11));
   }
   return lines.join("\n");
 }
@@ -252,6 +354,13 @@ function oneLine(rows, { width } = {}) {
   if (!rows.length) return "Local runners: none to compare (informational)";
   const parts = rows.map((row) => {
     const label = `${row.name} ${row.installed ? `${row.installed} installed` : "not installed"}`;
+    // Compared today already: what that check saw (the stored answer, when one is kept), and when.
+    if (row.cached) {
+      const when = String(row.checked).split(";")[0];
+      if (row.state === "behind") return `${label} (newer ${row.latest}; ${when})`;
+      if (row.state === "current") return `${label} (current; ${when})`;
+      return `${label} (${when})`;
+    }
     if (row.state === "behind") return `${label} (newer ${row.latest})`;
     if (row.state === "current") return `${label} (current)`;
     if (row.state === "absent") return `${label} (newest ${row.latest})`;
@@ -760,7 +869,8 @@ async function runUpdate(config, options = {}) {
   const retryFailed =
     String(env.FRIDAY_FORCE || "").trim() === "1" ||
     String(env.FRIDAY_DOCTOR_FULL || "").trim() === "1";
-  const rows = await report(config, { ...options, root });
+  // The update acts on the answer it reads, so its read is the day's check even for a runner that is behind.
+  const rows = await report(config, { ...options, root, marksBehind: true });
   const results = [];
   for (const row of rows) {
     const done = (state, reason, extra = {}) =>
@@ -776,6 +886,14 @@ async function runUpdate(config, options = {}) {
       done(
         "KEPT",
         "not installed here: the engine installer adds it, the updater only updates an installed runner",
+      );
+      continue;
+    }
+    if (row.cached) {
+      // Compared with the newest release today already (setup, an earlier Doctor or the build): no network, no update.
+      done(
+        "KEPT",
+        `${row.installed} stays: ${row.checked}${row.state === "behind" ? `; ${row.latest} was the newest then` : ""}`,
       );
       continue;
     }
@@ -1024,6 +1142,8 @@ async function main(argv, deps = {}) {
 
 module.exports = {
   FAILED_FILE,
+  topicOf,
+  checkedToday,
   MIN_UPDATE_MS,
   RESTORE_RESERVE_MS,
   readFailed,
@@ -1044,7 +1164,8 @@ module.exports = {
 };
 
 if (require.main === module) {
-  main(process.argv.slice(2)).then((code) => {
+  // The command line (Doctor's runner step, the build's report) follows the once-a-day cadence setup uses.
+  main(process.argv.slice(2), { cadence: {} }).then((code) => {
     process.exitCode = code;
   });
 }

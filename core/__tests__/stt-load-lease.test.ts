@@ -14,6 +14,7 @@ const require_ = createRequire(import.meta.url);
 const stt = require_("../../electron/stt.cjs") as {
   setLoadLeases: (api: unknown) => void;
   speechLoadOptions: (wanted: string) => Array<{ size: string; option: Record<string, unknown> }>;
+  speechVramGbFor: (size: string) => number;
   leaseSpeechLoad: (
     wanted: string,
   ) => Promise<{ size: string; done: () => void; fail: () => void; release: () => void }>;
@@ -74,9 +75,30 @@ describe("what a speech load asks for", () => {
     expect(stt.speechLoadOptions("base").map((r) => r.size)).toEqual(["base", "tiny"]);
   });
 
-  it("asks for video memory instead of RAM when the speech worker runs on the card", () => {
+  it("asks for the ear's video memory instead of RAM when the speech worker runs on the card", () => {
     process.env["FRIDAY_STT_CUDA"] = "1";
-    expect(stt.speechLoadOptions("small")[0]?.option).toEqual({ vramGb: 0.8, hint: "small" });
+    // The ear figure of config/chat-tiers.json budget.gpuHeadroom.speechVramGb (small class), not the RAM figure.
+    const ear = (
+      JSON.parse(
+        readFileSync(path.join(__dirname, "..", "..", "config", "chat-tiers.json"), "utf8"),
+      ) as {
+        rules: { budget: { gpuHeadroom: { speechVramGb: { small: number; large: number } } } };
+      }
+    ).rules.budget.gpuHeadroom.speechVramGb;
+    expect(stt.speechLoadOptions("small")[0]?.option).toEqual({ vramGb: ear.small, hint: "small" });
+    expect(stt.speechLoadOptions("small").every((r) => r.option["ramGb"] === undefined)).toBe(true);
+    expect(stt.speechVramGbFor("large-v3-turbo")).toBe(ear.large);
+    expect(stt.speechVramGbFor("base")).toBe(ear.small);
+  });
+
+  it("books the card when the plan puts speech on it, before the worker spawns", () => {
+    const text = readFileSync(path.join(__dirname, "..", "..", "electron", "stt.cjs"), "utf8");
+    expect(text).toMatch(/function speechOnCard\(\) \{[\s\S]*?plannedDevice\(\) === "cuda"/);
+    // ensureWorker takes the lease first, then loadWorker spawns the worker (startWorker) for the granted size.
+    expect(text).toMatch(
+      /async function ensureWorker[\s\S]*?const held = await leaseSpeechLoad\(wanted\);[\s\S]*?await loadWorker\(held\.size/,
+    );
+    expect(text).toMatch(/async function loadWorker[\s\S]*?await startWorker\(\);/);
   });
 });
 
@@ -198,6 +220,47 @@ describe("closing the worker for memory", () => {
     expect(governor.status().leases).toHaveLength(1);
     held.release();
     expect(governor.status().leases).toHaveLength(0);
+  });
+
+  it("on the card it waits for the governor's eviction a little longer, but still never forever", async () => {
+    vi.useFakeTimers();
+    process.env["FRIDAY_STT_CUDA"] = "1";
+    try {
+      const release = vi.fn();
+      stt.setLoadLeases({
+        acquire: () =>
+          new Promise((resolve) =>
+            setTimeout(
+              () => resolve({ state: "granted", lease: { release }, hint: "small" }),
+              1_500,
+            ),
+          ),
+      });
+      let held: { size: string; done: () => void } | null = null;
+      void stt.leaseSpeechLoad("small").then((h) => {
+        held = h;
+      });
+      // The grant (after an eviction) lands at 1.5 s: inside the card's bound, so the lease is held, not given back.
+      await vi.advanceTimersByTimeAsync(1_600);
+      expect((held as { size: string } | null)?.size).toBe("small");
+      expect(release).not.toHaveBeenCalled();
+      stt.setLoadLeases({
+        acquire: () =>
+          new Promise((resolve) =>
+            setTimeout(() => resolve({ state: "granted", lease: { release }, hint: null }), 10_000),
+          ),
+      });
+      held = null;
+      void stt.leaseSpeechLoad("small").then((h) => {
+        held = h;
+      });
+      await vi.advanceTimersByTimeAsync(2_600);
+      expect((held as { size: string } | null)?.size).toBe("small");
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(release).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("a governor that never answers cannot hold the speech worker back", async () => {

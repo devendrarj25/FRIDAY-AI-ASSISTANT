@@ -98,6 +98,45 @@ describe("awareness resources", () => {
     expect(tool.result.isError).toBe(true);
   });
 
+  it("friday://inventory lists the root index, scrubbed, and needs the files scope like pc", async () => {
+    const row = build({
+      inventory: async () => ({
+        inventory: {
+          tools: [{ id: "ffmpeg", status: "ok", path: `${decoyHome}\\ffmpeg.exe` }],
+        },
+        notice: "",
+      }),
+    });
+    const readOnly = pairWith(row, ["read"]);
+    const withFiles = pairWith(row, ["read", "files"]);
+    const uris = async (token: string) =>
+      (await mcp.handleMessage(row, rpc(1, "resources/list", token))).result.resources.map(
+        (r: { uri: string }) => r.uri,
+      );
+    expect(await uris(readOnly)).not.toContain("friday://inventory");
+    expect(await uris(withFiles)).toContain("friday://inventory");
+    const refused = await mcp.handleMessage(
+      row,
+      rpc(2, "resources/read", readOnly, { uri: "friday://inventory" }),
+    );
+    expect(refused.error).toBeTruthy();
+    const ok = await mcp.handleMessage(
+      row,
+      rpc(3, "resources/read", withFiles, { uri: "friday://inventory" }),
+    );
+    const text = ok.result.contents[0].text as string;
+    expect(JSON.parse(text).data.inventory.tools[0].id).toBe("ffmpeg");
+    expect(text).not.toContain("Someone");
+    const tool = await mcp.handleMessage(
+      row,
+      rpc(4, "tools/call", readOnly, {
+        name: "friday.awareness",
+        arguments: { topic: "inventory" },
+      }),
+    );
+    expect(tool.result.isError).toBe(true);
+  });
+
   it("scrubs paths, e-mail, keys and secret-looking fields", async () => {
     const row = build({
       self: async () => ({
@@ -149,7 +188,7 @@ describe("awareness resources", () => {
       rpc(1, "resources/read", token, { uri: "friday://capabilities" }),
     );
     const data = JSON.parse(read.result.contents[0].text).data;
-    expect(data.kernelToolCount).toBe(79);
+    expect(data.kernelToolCount).toBe(80);
     expect(data.exposedKernelTools.safe.length).toBeGreaterThan(0);
     expect(data.withheldKernelTools.length).toBeGreaterThan(0);
     expect(data.withheldKernelTools.every((t: { because: string }) => t.because)).toBe(true);

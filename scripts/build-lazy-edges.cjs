@@ -47,6 +47,7 @@ const QUIET_BOTH_WAYS_MODULES = [
   "src/lib/friday/brain/cognitive-baseline.ts",
   "src/lib/friday/flow-diagram.ts",
   "src/lib/friday/github-updates.ts",
+  "src/lib/friday/installer-awareness.ts",
   "src/lib/friday/voice-library.ts",
   "src/lib/friday/voice-tone.ts",
 ];
