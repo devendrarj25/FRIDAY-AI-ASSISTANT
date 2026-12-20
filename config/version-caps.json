@@ -224,8 +224,8 @@
     },
     {
       "id": "gguf-converter-llama-tag",
-      "heldBack": "the GGUF converter stays on llama.cpp b12230 (config/training-envs.json ggufConvert) with its script, module list and bundle digest pinned by SHA-256",
-      "reason": "This is an integrity design, not a lag: the kernel runs convert_lora_to_gguf.py and the 127 conversion/ and gguf-py/gguf modules beside it only when every file equals its pinned SHA-256 and the list equals CONVERT_BUNDLE_SHA256 in kernel/finetune_lora.py, so a moved tag, a hijacked mirror or a planted module cannot run. A newer tag therefore needs a new record written in one pass, never a loosened check; the runtime llama-server itself already follows the newest release.",
+      "heldBack": "the GGUF converter stays on llama.cpp b13537 (config/training-envs.json ggufConvert) with its script, module list and bundle digest pinned by SHA-256",
+      "reason": "This is an integrity design, not a lag: the kernel runs convert_lora_to_gguf.py and the 152 conversion/ and gguf-py/gguf modules beside it only when every file equals its pinned SHA-256 and the list equals CONVERT_BUNDLE_SHA256 in kernel/finetune_lora.py, so a moved tag, a hijacked mirror or a planted module cannot run. A newer tag therefore needs a new record written in one pass, never a loosened check; the runtime llama-server itself already follows the newest release.",
       "source": [
         "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest",
         "https://github.com/ggml-org/llama.cpp/releases"

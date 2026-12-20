@@ -2,7 +2,10 @@
  * llama.cpp publishes about ten builds a day. Setup, Doctor and the build share one once-a-day check of the newest release
  * (scripts/update-policy.cjs topic "llamacpp"), Doctor's runner step is the one Doctor step that updates a working build,
  * a pending update is a plan row with its bytes (never an "ok" line), the installer installs exactly the release the
- * decision named, and the untagged cudart zip is kept and reused by name and SHA-256. Temp folders, fake builds, injected
+ * decision named, and the untagged cudart zip is kept and reused by name and SHA-256 (or its files are copied from the
+ * build in use that was made from a zip of the same name). The newest llama.cpp is used, checked once a day; the owner may
+ * hold a working build for a number of days (FRIDAY_LLAMACPP_UPDATE_DAYS, off by default), and the plan printed at the
+ * start counts a pending update. Temp folders, fake builds, injected
  * resolvers and downloaders only: no network, no real llama.cpp, nothing that depends on today's date.
  */
 import { afterEach, describe, expect, it } from "vitest";
@@ -390,8 +393,10 @@ async function installCuda(
   pin: Record<string, unknown>,
   bodies: Map<string, Buffer>,
   tag?: string,
+  health: (bin: string) => Promise<{ ok: boolean; reason?: string }> = async () => ({ ok: true }),
 ) {
   const asked: string[] = [];
+  const lines: string[] = [];
   const out = await prefetch.installLlamaEngine(dir, {
     facts: nvidia,
     backend: "cuda",
@@ -407,12 +412,12 @@ async function installCuda(
       writeFileSync(target, body);
       return { ok: true, path: target, bytes: body.length };
     },
-    log: () => {},
+    log: (line: string) => lines.push(line),
     env: { FRIDAY_PYTHON: python },
     board: false,
-    llama: { pin, health: async () => ({ ok: true }) },
+    llama: { pin, health },
   });
-  return { out, asked };
+  return { out, asked, text: lines.join("\n") };
 }
 
 describe("the cudart zip is kept and reused by its name and SHA-256", () => {
@@ -623,5 +628,427 @@ describe("Doctor's runner step follows the same day", () => {
     const { cadence: _c, ...rest } = deps(policyRoot, calls);
     await runners.report(config, rest);
     expect(calls).toEqual(["llamacpp"]);
+  });
+});
+
+/* ------------------------------------------------- the daily check by default, the owner's opt-in hold */
+
+const DAY = 24 * HOUR;
+/** The owner's opt-in hold of a working build, in days. */
+const HOLD = { FRIDAY_LLAMACPP_UPDATE_DAYS: "7" };
+
+describe("the newest llama.cpp, checked once a day; FRIDAY_LLAMACPP_UPDATE_DAYS is the owner's opt-in hold", () => {
+  it("by default a build installed an hour ago is compared at the day's check and updated: no hold", async () => {
+    const root = withBuild("12000", "cpu", { installedAt: Date.now() - HOUR });
+    const policyRoot = temp();
+    const r = await enginesPhase(root, policyRoot);
+    expect(r.asked).toContain("llamacpp");
+    expect(r.downloads.length).toBeGreaterThan(0);
+    expect(r.text).toMatch(
+      /llama\.cpp b12000 is older than the newest official release b13000; 1 MB to download; updating the cpu build$/m,
+    );
+    expect(r.text).not.toMatch(/kept: installed|FRIDAY_LLAMACPP_UPDATE_DAYS/);
+    expect(runners.llamaUpdateHold(root, { env: env() })).toBeNull();
+  });
+
+  it("with a hold set, a build installed a day ago is kept with the reason: no release read, no download", async () => {
+    const root = withBuild("12000", "cpu", { installedAt: Date.now() - DAY });
+    const policyRoot = temp();
+    const r = await enginesPhase(root, policyRoot, HOLD);
+    expect(r.asked).not.toContain("llamacpp");
+    expect(r.downloads).toEqual([]);
+    expect(r.text).toMatch(
+      /\[FRIDAY\] INFO {5}llama\.cpp b12000 kept: installed 24 h ago and starts; FRIDAY_LLAMACPP_UPDATE_DAYS=7 keeps a working build 7 days, the next check is in 6 days \(FRIDAY_SETUP_UPDATE=1 or FRIDAY_FORCE=1 checks now\)/,
+    );
+    expect(r.text).not.toMatch(/is older than the newest/);
+    // the day stamp is not spent by a build that was not compared
+    expect(existsSync(policyApi.stampFile(policyRoot))).toBe(false);
+  });
+
+  it("with a hold set, a build older than it is compared and updated, and the update line says why", async () => {
+    const root = withBuild("12000", "cpu", { installedAt: Date.now() - 8 * DAY });
+    const policyRoot = temp();
+    const r = await enginesPhase(root, policyRoot, HOLD);
+    expect(r.asked).toContain("llamacpp");
+    expect(r.downloads.length).toBeGreaterThan(0);
+    expect(r.text).toMatch(
+      /llama\.cpp b12000 is older than the newest official release b13000; 1 MB to download; updating the cpu build \(installed 8 days ago; FRIDAY_LLAMACPP_UPDATE_DAYS=7 keeps a working build 7 days\)/,
+    );
+  });
+
+  it("FRIDAY_SETUP_UPDATE=1 and FRIDAY_FORCE=1 compare a young build now; FRIDAY_LLAMACPP_UPDATE_DAYS sets the days", async () => {
+    for (const extra of [
+      { ...HOLD, FRIDAY_SETUP_UPDATE: "1" },
+      { ...HOLD, FRIDAY_FORCE: "1" },
+      {},
+      { FRIDAY_LLAMACPP_UPDATE_DAYS: "0" },
+      { FRIDAY_LLAMACPP_UPDATE_DAYS: "0.5" },
+    ]) {
+      const root = withBuild("12000", "cpu", { installedAt: Date.now() - DAY });
+      const r = await enginesPhase(root, temp(), extra);
+      expect(r.asked, JSON.stringify(extra)).toContain("llamacpp");
+    }
+    const root = withBuild("12000", "cpu", { installedAt: Date.now() - 8 * DAY });
+    const r = await enginesPhase(root, temp(), { FRIDAY_LLAMACPP_UPDATE_DAYS: "14" });
+    expect(r.asked).not.toContain("llamacpp");
+    expect(r.text).toContain("FRIDAY_LLAMACPP_UPDATE_DAYS=14 keeps a working build 14 days");
+  });
+
+  it("a forced update names the switch as the reason", () => {
+    expect(prefetch.llamaUpdateWhy({ installedAt: 1 }, env({ FRIDAY_FORCE: "1" }))).toBe(
+      " (FRIDAY_SETUP_UPDATE=1 or FRIDAY_FORCE=1 asked for the newest now)",
+    );
+    expect(prefetch.llamaUpdateWhy({}, env())).toBe("");
+  });
+
+  it("a young build that does not start, and a missing one, are repaired at once", () => {
+    const broken = withBuild("12000", "cpu", { installedAt: Date.now() - HOUR, healthy: false });
+    const held = env(HOLD);
+    expect(prefetch.llamaCheckWaits(broken, held, { env: held, root: temp() })).toBe("");
+    expect(runners.llamaUpdateHold(broken, { env: held })).toBeNull();
+    expect(runners.llamaUpdateHold(temp(), { env: held })).toBeNull();
+  });
+
+  it("the days: none by default (the daily check alone), a number of days when the owner sets one", () => {
+    expect(runners.LLAMA_UPDATE_DAYS).toBe(0);
+    expect(runners.llamaUpdateDays({})).toBe(0);
+    expect(runners.llamaUpdateDays({ FRIDAY_LLAMACPP_UPDATE_DAYS: "3" })).toBe(3);
+    expect(runners.llamaUpdateDays({ FRIDAY_LLAMACPP_UPDATE_DAYS: "0" })).toBe(0);
+    expect(runners.llamaUpdateDays({ FRIDAY_LLAMACPP_UPDATE_DAYS: "soon" })).toBe(0);
+    expect(runners.llamaUpdateDays({ FRIDAY_LLAMACPP_UPDATE_DAYS: "-2" })).toBe(0);
+    const now = 1_000 * DAY;
+    const build = { trusted: true, installedAt: now - 2 * DAY };
+    // the default holds nothing, however young the build
+    expect(runners.llamaUpdateHold("x", { env: env(), now, build })).toBeNull();
+    expect(
+      runners.llamaUpdateHold("x", { env: env(), now: now - 2 * DAY + HOUR, build }),
+    ).toBeNull();
+    expect(prefetch.llamaUpdateWhy({ installedAt: now - HOUR }, env(), now)).toBe("");
+    expect(runners.llamaUpdateHold("x", { env: env(HOLD), now, build })).toMatchObject({
+      days: 7,
+      ageMs: 2 * DAY,
+      waitMs: 5 * DAY,
+    });
+    expect(runners.llamaUpdateHold("x", { env: env(HOLD), now: now + 5 * DAY, build })).toBeNull();
+    // a clock set before the install never holds the build back
+    expect(runners.llamaUpdateHold("x", { env: env(HOLD), now: now - 3 * DAY, build })).toBeNull();
+    // switched-off updates keep their own rule
+    expect(runners.llamaUpdateHold("x", { env: env({ ...HOLD, CI: "1" }), now, build })).toBeNull();
+  });
+
+  it("with a hold set, Doctor's runner step keeps a young build: KEPT with the reason, no network, no update", async () => {
+    const config = { runners: [{ id: "llamacpp", name: "llama.cpp", source: { sources: [] } }] };
+    const calls: string[] = [];
+    const root = withBuild("12000", "cuda", { installedAt: Date.now() - 2 * DAY });
+    const base = {
+      root,
+      env: { ...HOLD },
+      cadence: { root: temp() },
+      installed: { llamacpp: "b12000" },
+      resolve: async (id: string) => {
+        calls.push(id);
+        return { ok: true, tag: "b13000", version: "13000", action: "update" };
+      },
+      apply: async () => void calls.push("apply"),
+      health: async () => ({ ok: true }),
+      restore: async () => {},
+    };
+    const rows = await runners.runUpdate(config, base);
+    expect(calls).toEqual([]);
+    expect(rows[0]).toMatchObject({ id: "llamacpp", state: "KEPT" });
+    expect(rows[0].reason).toMatch(
+      /^b12000 stays: installed 2 days ago and starts; FRIDAY_LLAMACPP_UPDATE_DAYS=7 keeps a working build 7 days, the next check is in 5 days/,
+    );
+    expect(rows[0]).not.toHaveProperty("attention");
+    const forced = await runners.runUpdate(config, {
+      ...base,
+      env: { ...HOLD, FRIDAY_FORCE: "1" },
+    });
+    expect(calls).toContain("apply");
+    expect(forced[0].state).toBe("UPDATED");
+    // without a hold, the day's check compares the same young build and updates it
+    calls.length = 0;
+    const daily = await runners.runUpdate(config, { ...base, env: {}, cadence: { root: temp() } });
+    expect(calls).toContain("llamacpp");
+    expect(calls).toContain("apply");
+    expect(daily[0].state).toBe("UPDATED");
+  });
+});
+
+describe("the plan printed at the start counts a pending llama.cpp update", () => {
+  const startPlan = () => ({
+    llama: { action: "present", install: { backend: "cpu" } },
+    download: { totalBytes: 5_000, byStage: [{ stage: "chat", bytes: 5_000 }] },
+    downloadBytes: 5_000,
+  });
+
+  it("an update that is due is a plan row with its bytes; nothing is stamped", async () => {
+    const root = withBuild("12000");
+    const policyRoot = temp();
+    const asked: string[] = [];
+    const plan = await prefetch.withPendingLlamaUpdate(root, startPlan(), {
+      env: env(),
+      platform: "win32",
+      policyRoot,
+      resolveRunner: async (id: string) => {
+        asked.push(id);
+        return cpuRelease("13000");
+      },
+      llama: { pin: cpuPin("13000") },
+    });
+    expect(asked).toEqual(["llamacpp"]);
+    expect(plan.llama.update).toMatchObject({ from: "b12000", to: "b13000", bytes: 1_000_000 });
+    expect(plan.download.totalBytes).toBe(1_005_000);
+    expect(plan.downloadBytes).toBe(1_005_000);
+    expect(existsSync(policyApi.stampFile(policyRoot))).toBe(false);
+  });
+
+  it("a build the owner's hold keeps, or a build that is current, leaves the plan as it was", async () => {
+    const young = withBuild("12000", "cpu", { installedAt: Date.now() - DAY });
+    const asked: string[] = [];
+    const resolveRunner = async (id: string) => {
+      asked.push(id);
+      return cpuRelease("13000");
+    };
+    const kept = await prefetch.withPendingLlamaUpdate(young, startPlan(), {
+      env: env(HOLD),
+      platform: "win32",
+      policyRoot: temp(),
+      resolveRunner,
+      llama: { pin: cpuPin("13000") },
+    });
+    expect(asked).toEqual([]);
+    expect(kept.download.totalBytes).toBe(5_000);
+    expect(kept.llama.update).toBeUndefined();
+    const current = await prefetch.withPendingLlamaUpdate(withBuild("13000"), startPlan(), {
+      env: env(),
+      platform: "win32",
+      policyRoot: temp(),
+      resolveRunner,
+      llama: { pin: cpuPin("13000") },
+    });
+    expect(current.download.totalBytes).toBe(5_000);
+  });
+
+  it("updates switched off (offline, FRIDAY_SETUP_UPDATE=0) never read the release for the plan", async () => {
+    for (const extra of [{ FRIDAY_OFFLINE: "1" }, { FRIDAY_SETUP_UPDATE: "0" }]) {
+      const asked: string[] = [];
+      const plan = await prefetch.withPendingLlamaUpdate(withBuild("12000"), startPlan(), {
+        env: env(extra),
+        platform: "win32",
+        policyRoot: temp(),
+        resolveRunner: async (id: string) => {
+          asked.push(id);
+          return cpuRelease("13000");
+        },
+        llama: { pin: cpuPin("13000") },
+      });
+      expect(asked).toEqual([]);
+      expect(plan.llama.update).toBeUndefined();
+      expect(plan.download.totalBytes).toBe(5_000);
+    }
+  });
+});
+
+describe("the cudart files of the build in use are reused by the cudart asset name when the zip is gone", () => {
+  const installers = (dir: string) => path.join(dir, "runtime", "installers", "llama.cpp");
+  const CUDART = "cudart-llama-bin-win-cuda-13.5-x64.zip";
+  const dropCudartZip = (dir: string) =>
+    rmSync(path.join(installers(dir), CUDART), { force: true });
+  const folderOf = (dir: string, tag: string) =>
+    path.join(llama.engineDir(dir), `${tag}-cuda-13.5`);
+  const markerOf = (dir: string, tag: string) =>
+    JSON.parse(readFileSync(path.join(folderOf(dir, tag), ".friday-engine.json"), "utf8"));
+  const dlls = {
+    "cudart64_13.dll": "rt",
+    "cublas64_13.dll": "blas",
+    "cublasLt64_13.dll": "blaslt",
+  };
+  /** The same DLLs in a zip rebuilt for another release: another SHA-256 (as 7-Zip's stored times give), same name. */
+  const rebuilt = () => zipOf({ ...dlls, "readme.txt": "rebuilt for the next release" });
+  const cudartOf = (sized: { zips: { name: string; kept: boolean; from?: string }[] }) =>
+    sized.zips.find((z) => z.name === CUDART)!;
+
+  it("same cudart name and SHA-256: the files are copied from the build in use, only the build zip downloads", async () => {
+    const dir = temp();
+    const bodies = new Map<string, Buffer>();
+    const cudart = zipOf(dlls);
+    await installCuda(dir, cudaRelease("b1", cudart, bodies), bodies);
+    const first = markerOf(dir, "b1");
+    expect(first.runtime).toHaveLength(1);
+    expect(first.runtime[0].files.map((f: { name: string }) => f.name).sort()).toEqual(
+      Object.keys(dlls).sort(),
+    );
+    dropCudartZip(dir);
+    const pin2 = cudaRelease("b2", cudart, bodies);
+    const sized = await engines.llamaDownloadPlan(dir, pin2, { facts: nvidia, backend: "cuda" });
+    const build = pin2.assets.find((a) => a.name.includes("b2-bin-win-cuda"))!;
+    expect(sized).toMatchObject({ bytes: build.bytes, keptBytes: cudart.length });
+    expect(cudartOf(sized)).toMatchObject({ kept: true, from: "b1-cuda-13.5" });
+    const second = await installCuda(dir, pin2, bodies);
+    expect(second.out).toMatchObject({ ok: true, tag: "b2", bytes: build.bytes });
+    expect(second.asked).toEqual(["llama-b2-bin-win-cuda-13.5-x64.zip"]);
+    for (const [name, body] of Object.entries(dlls))
+      expect(readFileSync(path.join(folderOf(dir, "b2"), name), "utf8")).toBe(body);
+    // the new build records the same runtime files, so the next update reuses them again
+    expect(markerOf(dir, "b2").runtime).toEqual(first.runtime);
+  });
+
+  it("a cudart zip rebuilt with another SHA-256 but the same name: the intact DLLs are copied, nothing downloaded for cudart", async () => {
+    const dir = temp();
+    const bodies = new Map<string, Buffer>();
+    await installCuda(dir, cudaRelease("b1", zipOf(dlls), bodies), bodies);
+    const first = markerOf(dir, "b1");
+    dropCudartZip(dir);
+    const newer = rebuilt();
+    const pin2 = cudaRelease("b2", newer, bodies);
+    expect(sha(newer)).not.toBe(first.runtime[0].sha256);
+    // the plan counts the cudart as 0 bytes, and names the build it comes from
+    const sized = await engines.llamaDownloadPlan(dir, pin2, { facts: nvidia, backend: "cuda" });
+    const build = pin2.assets.find((a) => a.name.includes("b2-bin-win-cuda"))!;
+    expect(sized).toMatchObject({ bytes: build.bytes, keptBytes: newer.length });
+    expect(cudartOf(sized)).toMatchObject({ kept: true, from: "b1-cuda-13.5" });
+    const seen: string[] = [];
+    const second = await installCuda(dir, pin2, bodies, undefined, async (bin: string) => {
+      seen.push(...readdirSync(path.dirname(bin)));
+      return { ok: true };
+    });
+    expect(second.out).toMatchObject({ ok: true, tag: "b2", bytes: build.bytes });
+    expect(second.asked).toEqual(["llama-b2-bin-win-cuda-13.5-x64.zip"]);
+    // the health check ran on the new build with the copied DLLs beside the server
+    expect(seen).toEqual(expect.arrayContaining(Object.keys(dlls)));
+    for (const [name, body] of Object.entries(dlls))
+      expect(readFileSync(path.join(folderOf(dir, "b2"), name), "utf8")).toBe(body);
+    expect(second.text).toMatch(
+      /reused cudart-llama-bin-win-cuda-13\.5-x64\.zip: 3 files copied from b1-cuda-13\.5/,
+    );
+    // the new marker names the new zip and keeps the file record, so the next release reuses them again
+    const next = markerOf(dir, "b2");
+    expect(next.runtime[0]).toMatchObject({ name: CUDART, sha256: sha(newer) });
+    expect(next.runtime[0].files).toEqual(first.runtime[0].files);
+  });
+
+  it("a recorded file that changed on disk is not trusted: the zip is downloaded, and the plan counts it", async () => {
+    const dir = temp();
+    const bodies = new Map<string, Buffer>();
+    const cudart = zipOf(dlls);
+    await installCuda(dir, cudaRelease("b1", cudart, bodies), bodies);
+    dropCudartZip(dir);
+    writeFileSync(path.join(folderOf(dir, "b1"), "cublas64_13.dll"), "changed");
+    const second = await installCuda(dir, cudaRelease("b2", cudart, bodies), bodies);
+    expect(second.out).toMatchObject({ ok: true, tag: "b2" });
+    expect(second.asked.sort()).toEqual([CUDART, "llama-b2-bin-win-cuda-13.5-x64.zip"].sort());
+  });
+
+  it("a DLL changed with its size kept is caught by its SHA-256: plan and install both download the rebuilt zip", async () => {
+    const dir = temp();
+    const bodies = new Map<string, Buffer>();
+    await installCuda(dir, cudaRelease("b1", zipOf(dlls), bodies), bodies);
+    dropCudartZip(dir);
+    writeFileSync(path.join(folderOf(dir, "b1"), "cublas64_13.dll"), "BLAS");
+    const newer = rebuilt();
+    const pin2 = cudaRelease("b2", newer, bodies);
+    const sized = await engines.llamaDownloadPlan(dir, pin2, { facts: nvidia, backend: "cuda" });
+    expect(cudartOf(sized).kept).toBe(false);
+    expect(sized.keptBytes).toBe(0);
+    const second = await installCuda(dir, pin2, bodies);
+    expect(second.out).toMatchObject({ ok: true, tag: "b2" });
+    expect(second.asked).toContain(CUDART);
+  });
+
+  it("another CUDA version (another cudart asset name) downloads the zip", async () => {
+    const dir = temp();
+    const bodies = new Map<string, Buffer>();
+    await installCuda(dir, cudaRelease("b1", zipOf(dlls), bodies), bodies);
+    dropCudartZip(dir);
+    // the build in use came from the CUDA 12.4 cudart zip: same DLL files, another asset name
+    const file = path.join(folderOf(dir, "b1"), ".friday-engine.json");
+    const marker = markerOf(dir, "b1");
+    const old = "cudart-llama-bin-win-cuda-12.4-x64.zip";
+    marker.runtime[0].name = old;
+    marker.files = marker.files.map((f: { name: string }) =>
+      f.name === CUDART ? { ...f, name: old } : f,
+    );
+    writeFileSync(file, JSON.stringify(marker));
+    const pin2 = cudaRelease("b2", rebuilt(), bodies);
+    const sized = await engines.llamaDownloadPlan(dir, pin2, { facts: nvidia, backend: "cuda" });
+    expect(cudartOf(sized).kept).toBe(false);
+    expect(
+      engines.runtimeFromFolder(dir, engines.ENGINES["llama.cpp"], { name: CUDART }),
+    ).toBeNull();
+    const second = await installCuda(dir, pin2, bodies);
+    expect(second.out).toMatchObject({ ok: true, tag: "b2" });
+    expect(second.asked).toContain(CUDART);
+  });
+
+  it("a new build that does not start with the copied DLLs downloads the cudart zip and installs again", async () => {
+    const dir = temp();
+    const bodies = new Map<string, Buffer>();
+    await installCuda(dir, cudaRelease("b1", zipOf(dlls), bodies), bodies);
+    dropCudartZip(dir);
+    const newer = rebuilt();
+    const pin2 = cudaRelease("b2", newer, bodies);
+    let checks = 0;
+    const second = await installCuda(dir, pin2, bodies, undefined, async () =>
+      ++checks === 1 ? { ok: false, reason: "cudart64_13.dll could not be loaded" } : { ok: true },
+    );
+    expect(checks).toBe(2);
+    expect(second.out).toMatchObject({ ok: true, tag: "b2", backend: "cuda" });
+    expect(second.asked).toContain(CUDART);
+    expect(second.text).toMatch(
+      /with the cudart files copied from b1-cuda-13\.5 failed \(cudart64_13\.dll could not be loaded\); downloading cudart-llama-bin-win-cuda-13\.5-x64\.zip and trying again/,
+    );
+    // the retry is not a step-down: the CUDA build is the one installed, from the downloaded zip
+    expect(second.text).not.toMatch(/stepped down|trying the next step/);
+    expect(markerOf(dir, "b2").runtime[0]).toMatchObject({ name: CUDART, sha256: sha(newer) });
+  });
+
+  it("a build installed before the runtime files were recorded is matched by the three cudart DLLs", async () => {
+    const dir = temp();
+    const bodies = new Map<string, Buffer>();
+    const cudart = zipOf(dlls);
+    await installCuda(dir, cudaRelease("b1", cudart, bodies), bodies);
+    dropCudartZip(dir);
+    const file = path.join(folderOf(dir, "b1"), ".friday-engine.json");
+    const { runtime: _gone, ...legacy } = markerOf(dir, "b1");
+    writeFileSync(file, JSON.stringify(legacy));
+    // the release after it rebuilt the zip (another SHA-256): the name decides, the start check proves the set
+    const second = await installCuda(dir, cudaRelease("b2", rebuilt(), bodies), bodies);
+    expect(second.asked).toEqual(["llama-b2-bin-win-cuda-13.5-x64.zip"]);
+    expect(markerOf(dir, "b2").runtime[0].files).toHaveLength(3);
+  });
+
+  it("a legacy folder missing a DLL downloads the zip", async () => {
+    const legacyDir = temp();
+    const legacyBodies = new Map<string, Buffer>();
+    const cudart = zipOf(dlls);
+    await installCuda(legacyDir, cudaRelease("b1", cudart, legacyBodies), legacyBodies);
+    dropCudartZip(legacyDir);
+    const marker = path.join(folderOf(legacyDir, "b1"), ".friday-engine.json");
+    const { runtime: _gone, ...legacy } = JSON.parse(readFileSync(marker, "utf8"));
+    writeFileSync(marker, JSON.stringify(legacy));
+    rmSync(path.join(folderOf(legacyDir, "b1"), "cublasLt64_13.dll"));
+    const again = await installCuda(
+      legacyDir,
+      cudaRelease("b2", cudart, legacyBodies),
+      legacyBodies,
+    );
+    expect(again.asked).toContain(CUDART);
+  });
+
+  it("a kept cudart zip is reused only by its own SHA-256: a stale one is downloaded and counted in the plan", async () => {
+    const dir = temp();
+    const bodies = new Map<string, Buffer>();
+    await installCuda(dir, cudaRelease("b1", zipOf(dlls), bodies), bodies);
+    expect(existsSync(path.join(installers(dir), CUDART))).toBe(true);
+    const newer = rebuilt();
+    const pin2 = cudaRelease("b2", newer, bodies);
+    const sized = await engines.llamaDownloadPlan(dir, pin2, { facts: nvidia, backend: "cuda" });
+    expect(cudartOf(sized)).toMatchObject({ kept: false });
+    expect(sized.bytes).toBe(
+      pin2.assets.filter((a) => !a.name.includes("cpu")).reduce((n, a) => n + a.bytes, 0),
+    );
+    const second = await installCuda(dir, pin2, bodies);
+    expect(second.asked).toContain(CUDART);
   });
 });

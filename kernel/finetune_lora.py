@@ -61,17 +61,17 @@ os.environ.setdefault("TRANSFORMERS_NO_ADVISORY_WARNINGS", "1")
 # official release at run time. The runtime moves with each llama-server release, the converter only
 # changes when a hashed convert_lora_to_gguf.py is re-read and the adapter it writes is loaded by a newer
 # llama-server. Bump both this tag and the sha256 together, never one of them.
-LLAMA_CPP_TAG = "b12230"
-# sha256 of convert_lora_to_gguf.py at tag b12230 (ggml-org/llama.cpp), read from raw.githubusercontent.com on
-# 2026-11-27 (23258 bytes, git blob f9adecbb11d8dcecd64794fd16a2a6bf6458fe27); two fetches gave the same hash.
-CONVERT_SCRIPT_SHA256: str | None = "ddb143ac34022b0646e51d9c35e9cfa3ec3d0a36091975ebc88f553dd18ca350"
+LLAMA_CPP_TAG = "b13537"
+# sha256 of convert_lora_to_gguf.py at tag b13537 (ggml-org/llama.cpp), read from raw.githubusercontent.com on
+# 2026-12-20 (23274 bytes, git blob a6c9002aa6e78e8d87a52c0c40ef4ab23dc34c2e); written by scripts/gguf-converter-lock.cjs.
+CONVERT_SCRIPT_SHA256: str | None = "9d278b02b1a7a848372f893015c078d150b5c0590859310c1a133440e772ff95"
 # The converter is not one file. At this tag convert_lora_to_gguf.py imports the llama.cpp `conversion/` package and the
-# `gguf-py/gguf` package from beside itself (read from the tag's own sources on 2026-12-05: `from conversion import ...`
-# and a gguf-py folder put on sys.path first; it does not import convert_hf_to_gguf.py). All 127 files are pinned by
+# `gguf-py/gguf` package from beside itself (read from the tag's own sources on 2026-12-20: `from conversion import ...`
+# and a gguf-py folder put on sys.path first; it does not import convert_hf_to_gguf.py). All 152 files are pinned by
 # SHA-256 in config/training-envs.json (ggufConvert.siblings); what is pinned HERE is the digest of that list, so a job
 # file can repeat the list but never replace it. The digest is sha256 of the `<sha>  <path>\n` lines sorted by path.
 # None means no bundle is pinned (only a test that runs a stand-in script sets that); the real value is never None.
-CONVERT_BUNDLE_SHA256: str | None = "79038c3f84ac8d3d111c9167cbb0be7d9f2c4ac6ccff8235f88de696e65cf6f0"
+CONVERT_BUNDLE_SHA256: str | None = "39f2d552e772afb911301358e594791e28738ecd9e6b8ad7905e634a785867d6"
 SCORE_KEYS = ("heldout", "safety", "toolcall", "language")
 EVAL_SCHEMA_VERSION = 1
 CONVERT_TIMEOUT_SECONDS = 1800

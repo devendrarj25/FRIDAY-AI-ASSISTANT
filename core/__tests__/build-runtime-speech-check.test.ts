@@ -55,6 +55,15 @@ function fixture() {
   const venv = path.join(root, "runtime", "Scripts", "python.exe");
   fs.mkdirSync(path.dirname(venv), { recursive: true });
   fs.writeFileSync(venv, "");
+  // The FRIDAY folder of this PC: setup's speech weights live in <dataRoot>/cache/stt/<size>.
+  const dataRoot = path.join(root, "friday-data");
+  const placeModel = (size: string) => {
+    const dir = path.join(dataRoot, "cache", "stt", size);
+    fs.mkdirSync(dir, { recursive: true });
+    for (const name of ["config.json", "model.bin"]) fs.writeFileSync(path.join(dir, name), "w");
+    return dir;
+  };
+  const small = placeModel("small");
   const run = (
     runtime: { status: number; stdout: string } | null,
     extra: Record<string, unknown> = {},
@@ -68,6 +77,8 @@ function fixture() {
       workDir: path.join(root, `work-${Math.random().toString(36).slice(2)}`),
       venvPython: venv,
       sttCuda: false,
+      dataRoot,
+      sttPlan: "small",
       extract: (_pack: string, dest: string) => {
         if (dest.endsWith("python")) fs.writeFileSync(path.join(dest, "python.exe"), "");
         else fs.writeFileSync(path.join(dest, "whisper-cli.exe"), "");
@@ -86,7 +97,7 @@ function fixture() {
     });
     return { detail, probes };
   };
-  return { run, stt, venv };
+  return { run, stt, venv, dataRoot, placeModel, small };
 }
 
 describe("the build checks the speech ear with the Python the app uses", () => {
@@ -134,5 +145,63 @@ describe("the build checks the speech ear with the Python the app uses", () => {
       stdout: '{"ok": true, "skipped": true, "reason": "no model"}',
     });
     expect(detail).toContain("checked with the runtime venv: not run (no model)");
+  });
+
+  it("the check opens the model folder setup placed, with FRIDAY_ROOT, the size and its path", () => {
+    const f = fixture();
+    const { detail, probes } = f.run({ status: 0, stdout: '{"ok": true, "skipped": false}' });
+    const env = probes.find((p) => p.name === "stt-self-test-runtime")?.env || {};
+    expect(env["FRIDAY_ROOT"]).toBe(f.dataRoot);
+    expect(env["FRIDAY_STT_MODEL"]).toBe("small");
+    expect(env["FRIDAY_STT_MODEL_PATH"]).toBe(f.small);
+    expect(detail).toContain("checked with the runtime venv: ok (small)");
+  });
+
+  it("the size setup's GPU speech proof was planned for is the one checked (large-v3-turbo on a card)", () => {
+    const f = fixture();
+    const turbo = f.placeModel("large-v3-turbo");
+    const record = path.join(f.dataRoot, "runtime", "gpu-smoke.json");
+    fs.mkdirSync(path.dirname(record), { recursive: true });
+    fs.writeFileSync(
+      record,
+      JSON.stringify({
+        proof: { ok: true, level: "model", size: "large-v3-turbo", plannedSize: "large-v3-turbo" },
+      }),
+    );
+    const { detail, probes } = f.run(
+      { status: 0, stdout: '{"ok": true, "skipped": false}' },
+      { sttPlan: undefined, sttCuda: undefined },
+    );
+    const env = probes.find((p) => p.name === "stt-self-test-runtime")?.env || {};
+    expect(env["FRIDAY_STT_MODEL"]).toBe("large-v3-turbo");
+    expect(env["FRIDAY_STT_MODEL_PATH"]).toBe(turbo);
+    expect(env["FRIDAY_STT_CUDA"]).toBe("1");
+    expect(detail).toContain("checked with the runtime venv on CUDA: ok (large-v3-turbo)");
+  });
+
+  it("a planned size that is not on disk opens the nearest size that is, as setup's probe does", () => {
+    const f = fixture();
+    const { probes } = f.run(
+      { status: 0, stdout: '{"ok": true, "skipped": false}' },
+      { sttPlan: "large-v3-turbo" },
+    );
+    const env = probes.find((p) => p.name === "stt-self-test-runtime")?.env || {};
+    expect(env["FRIDAY_STT_MODEL"]).toBe("small");
+    expect(env["FRIDAY_STT_MODEL_PATH"]).toBe(f.small);
+  });
+
+  it("no speech model on disk says so plainly and runs nothing (no raw hub error)", () => {
+    const f = fixture();
+    fs.rmSync(path.join(f.dataRoot, "cache"), { recursive: true, force: true });
+    const { detail, probes } = f.run({
+      status: 0,
+      stdout:
+        '{"ok": true, "skipped": true, "reason": "model-missing: Cannot find an appropriate cached snapshot folder"}',
+    });
+    expect(probes.some((p) => p.name === "stt-self-test-runtime")).toBe(false);
+    expect(detail).toContain(
+      "checked with the runtime venv: not run (no speech model is on disk in <root>\\cache\\stt; npm run setup fetches it)",
+    );
+    expect(detail).not.toContain("cached snapshot folder");
   });
 });

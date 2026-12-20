@@ -5215,7 +5215,7 @@ async function prefetch(
         } else {
           if (behind && !upgrade)
             log(
-              `[FRIDAY] INFO     llama.cpp ${setupPlan.llamaUpdateWords(llamaUpdate)}; updating the ${llamaUpdate.backend} build`,
+              `[FRIDAY] INFO     llama.cpp ${setupPlan.llamaUpdateWords(llamaUpdate)}; updating the ${llamaUpdate.backend} build${llamaUpdateWhy(llamaUpdate, env)}`,
             );
           const put = await installLlamaEngine(root, {
             facts: made?.facts,
@@ -5707,6 +5707,9 @@ const ageText = (ms) =>
 /**
  * Why a llama.cpp build that is here and starts is NOT compared with the newest release in this call, or "" when it is:
  *   - Doctor's models step (FRIDAY_RUNNER_UPDATE=doctor-step): Doctor's runner step owns the update of a working runner;
+ *   - the owner set a hold and the build is younger than it (scripts/runners-status.cjs `llamaUpdateHold`:
+ *     FRIDAY_LLAMACPP_UPDATE_DAYS, a number of days from its install; none by default; FRIDAY_SETUP_UPDATE=1 or
+ *     FRIDAY_FORCE=1 checks now);
  *   - the day's check already ran (scripts/update-policy.cjs topic "llamacpp", shared by setup, Doctor and the build;
  *     FRIDAY_SETUP_UPDATE=1 checks now).
  * A build that does not start (no trusted marker) is always checked: that is a repair. Never throws.
@@ -5718,8 +5721,11 @@ function llamaCheckWaits(root, env = process.env, policy = { env }, now = Date.n
     const tag = llamaTag(llamaRuntime.readBackend(root)?.version) || "the installed build";
     if (String(env.FRIDAY_RUNNER_UPDATE ?? "").trim() === "doctor-step")
       return `llama.cpp ${tag} is here and starts; Doctor's runner step compares it with the newest release`;
-    if (updatePolicy.mode(env) !== "daily" || updatePolicy.due("llamacpp", { ...policy, now }))
+    if (updatePolicy.mode(env) !== "daily" || String(env.FRIDAY_FORCE ?? "").trim() === "1")
       return "";
+    const hold = require("./runners-status.cjs").llamaUpdateHold(root, { env, now, build: have });
+    if (hold) return `llama.cpp ${tag} kept: ${hold.text}`;
+    if (updatePolicy.due("llamacpp", { ...policy, now })) return "";
     let at = NaN;
     try {
       at = Date.parse(
@@ -5795,9 +5801,71 @@ async function decideLlamaUpdate(root, { pins, env = process.env, facts = null, 
       pin,
       bytes: sized ? sized.bytes : 0,
       keptBytes: sized ? sized.keptBytes : 0,
+      ...(Number(have.installedAt) > 0 ? { installedAt: Number(have.installedAt) } : {}),
     };
   } catch {
     return null;
+  }
+}
+
+/**
+ * Why a working llama.cpp build is replaced now, for the end of the update line: " (installed 9 days ago;
+ * FRIDAY_LLAMACPP_UPDATE_DAYS=3 keeps a working build 3 days)" when the owner set a hold, " (FRIDAY_SETUP_UPDATE=1 or
+ * FRIDAY_FORCE=1 asked for the newest now)", or "" (the default: the newest release, checked once a day).
+ */
+function llamaUpdateWhy(update, env = process.env, now = Date.now()) {
+  try {
+    if (
+      updatePolicy.mode(env) === "force" ||
+      String(env.FRIDAY_FORCE ?? "").trim() === "1" ||
+      String(env.FRIDAY_DOCTOR_FULL ?? "").trim() === "1"
+    )
+      return " (FRIDAY_SETUP_UPDATE=1 or FRIDAY_FORCE=1 asked for the newest now)";
+    const runners = require("./runners-status.cjs");
+    const days = runners.llamaUpdateDays(env);
+    const at = Number(update?.installedAt);
+    if (!(days > 0) || !(at > 0) || now < at) return "";
+    const age = now - at;
+    const words =
+      age >= 2 * 86_400_000 ? `${Math.round(age / 86_400_000)} days` : ageText(Math.max(0, age));
+    return ` (installed ${words} ago; FRIDAY_LLAMACPP_UPDATE_DAYS=${days} keeps a working build ${days} day${days === 1 ? "" : "s"})`;
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * The plan with the llama.cpp update this run will make, counted with its real bytes (a cudart zip already on this PC, or
+ * held by the build in use, counts 0), for the plan printed and recorded at the START of setup, Doctor and the build: the
+ * same decision the engines phase takes later (`llamaCheckWaits`, then `decideLlamaUpdate`), so "Download vs plan" holds
+ * the update. Only a present build that starts and whose check is due reads the release; nothing is stamped here (the
+ * engines phase records the check when it acts). Any failure leaves the plan as it was. Never throws.
+ */
+async function withPendingLlamaUpdate(
+  root,
+  plan,
+  {
+    env = process.env,
+    facts = null,
+    platform = process.platform,
+    resolveRunner,
+    llama = {},
+    policyRoot,
+  } = {},
+) {
+  try {
+    if (!root || !plan?.llama || plan.llama.update) return plan;
+    // Updates switched off (CI, FRIDAY_OFFLINE=1, FRIDAY_SETUP_UPDATE=0) never read the release: the plan stays offline.
+    if (updatePolicy.mode(env) === "off") return plan;
+    if (!llamaCppPresentChecked(env, platform, plan.llama, null)) return plan;
+    const policy = { env, ...(policyRoot ? { root: policyRoot } : {}) };
+    if (llamaCheckWaits(root, env, policy)) return plan;
+    const got = await (resolveRunner || engineInstall.resolveRunner)("llamacpp", { root });
+    if (!got?.ok) return plan;
+    const decision = await decideLlamaUpdate(root, { pins: { llamacpp: got }, env, facts, llama });
+    return decision?.state === "update" ? setupPlan.withLlamaUpdate(plan, decision) : plan;
+  } catch {
+    return plan;
   }
 }
 
@@ -7512,8 +7580,10 @@ async function installLlamaEngine(root, ctx) {
       download: llama.download || fetchZip,
       stepStart: (_entry, planned) => {
         for (const zip of planned.zips) sizes.set(path.basename(zip.name), zip.bytes);
+        // A cudart zip whose files are copied from the build already here (`zip.reused`) gets no download row.
         const todo = planned.zips.filter(
           (zip) =>
+            !zip.reused &&
             !fs.existsSync(path.join(installers, "llama.cpp", path.basename(zip.name))) &&
             !fs.existsSync(path.join(pooledDir, path.basename(zip.name))),
         );
@@ -8514,6 +8584,8 @@ module.exports = {
   llamaCppBehind,
   llamaCheckWaits,
   decideLlamaUpdate,
+  withPendingLlamaUpdate,
+  llamaUpdateWhy,
   formatItems,
   thisPcRows,
   runnerRelease,
@@ -10287,39 +10359,48 @@ if (require.main === module && process.argv.includes("--plan")) {
   adoptVenvPython(process.env);
   // When this PC was measured: read from the durable record BEFORE the plan, so the line below says the truth.
   const measuredBefore = json ? null : (readStoredPcRecord(picked.root)?.at ?? null);
-  thisPcPlan(picked.root, { env: process.env }).then(
-    ({ plan }) => {
-      if (json) {
-        if (record) writePlanRecord(picked.root, plan, { force: replan });
-        process.stdout.write(
-          `${PLAN_JSON}${JSON.stringify({ ...setupPlan.toJSON(plan), pc: plan.pc })}\n`,
-        );
-        return;
-      }
-      if (delta) {
-        let before = null;
-        try {
-          before = JSON.parse(
-            fs.readFileSync(path.join(picked.root, "runtime", "setup-plan.json"), "utf8"),
+  thisPcPlan(picked.root, { env: process.env })
+    .then(async (made) => ({
+      // A llama.cpp update this run will make is a row of the plan with its bytes, from the first print on.
+      plan: await withPendingLlamaUpdate(picked.root, made.plan, {
+        env: process.env,
+        facts: made.facts,
+      }),
+    }))
+    .then(
+      ({ plan }) => {
+        if (json) {
+          if (record) writePlanRecord(picked.root, plan, { force: replan });
+          process.stdout.write(
+            `${PLAN_JSON}${JSON.stringify({ ...setupPlan.toJSON(plan), pc: plan.pc })}\n`,
           );
-        } catch {
-          /* nothing recorded: the whole table is printed */
+          return;
         }
-        for (const line of planDelta(plan, before, { root: picked.root, scope })) console.log(line);
-      } else if (scope) {
-        for (const line of planTable(plan, { root: picked.root, env: process.env, scope }))
-          console.log(line);
-      } else printPlan(plan, { root: picked.root, env: process.env });
-      console.log(pcMeasureLine(measuredBefore));
-      if (record) writePlanRecord(picked.root, plan, { scope, force: replan });
-    },
-    (err) => {
-      console.error(
-        `[FRIDAY] INFO     this PC's plan could not be made: ${String((err && err.message) || err)}`,
-      );
-      process.exitCode = json ? 1 : 0;
-    },
-  );
+        if (delta) {
+          let before = null;
+          try {
+            before = JSON.parse(
+              fs.readFileSync(path.join(picked.root, "runtime", "setup-plan.json"), "utf8"),
+            );
+          } catch {
+            /* nothing recorded: the whole table is printed */
+          }
+          for (const line of planDelta(plan, before, { root: picked.root, scope }))
+            console.log(line);
+        } else if (scope) {
+          for (const line of planTable(plan, { root: picked.root, env: process.env, scope }))
+            console.log(line);
+        } else printPlan(plan, { root: picked.root, env: process.env });
+        console.log(pcMeasureLine(measuredBefore));
+        if (record) writePlanRecord(picked.root, plan, { scope, force: replan });
+      },
+      (err) => {
+        console.error(
+          `[FRIDAY] INFO     this PC's plan could not be made: ${String((err && err.message) || err)}`,
+        );
+        process.exitCode = json ? 1 : 0;
+      },
+    );
 } else if (require.main === module && process.argv.includes("--core")) {
   // `--core [--dry-run]`: only the optional FRIDAY Core, recall and bge-m3 job (the repair the Doctor rows name).
   const picked = require("./friday-root.cjs").workspaceRootOrDev({ record: false });

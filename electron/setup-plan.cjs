@@ -2281,7 +2281,13 @@ function planPackages(f, deps, tight = false) {
     // "Present" means the build this plan wants: a CPU build does not stand in for the GPU build, whose CUDAExecutionProvider
     // the venv reports as `installed.onnxruntimeGpu` (engine-install.cjs onnxRuntimeBuild).
     if (installNow === "gpu" && deps.installed.onnxruntimeGpu === false) {
-      ort.reason = `only the CPU build of ONNX Runtime is installed; the GPU (CUDA) build (${gpuSize(ortGpuBytes)}) replaces it`;
+      const back = gpuOrtReinstallFromDisk(deps);
+      if (back) {
+        // The CPU wheel landed over the GPU build: setup restores that same version from its verified wheel on disk.
+        ort.bytes = 0;
+        ort.reason = `the CPU onnxruntime wheel sits beside onnxruntime-gpu ${back.version}; the GPU build is put back from its verified wheel already on this PC (nothing to download)`;
+      } else
+        ort.reason = `only the CPU build of ONNX Runtime is installed; the GPU (CUDA) build (${gpuSize(ortGpuBytes)}) replaces it`;
     } else ort.action = "present";
   }
   return {
@@ -2292,6 +2298,35 @@ function planPackages(f, deps, tight = false) {
     offered,
     skipped,
   };
+}
+
+/**
+ * The CPU onnxruntime wheel sits beside an installed `onnxruntime-gpu` (`installed.onnxruntimeVersions`, the `versions`
+ * electron/engine-install.cjs onnxRuntimeBuild reads) and the verified wheel of that same GPU version is still in
+ * <root>/temporary/downloads/ort-gpu/wheels: setup's restore reinstalls it from there and downloads nothing.
+ * `{ version }` then, else null (the plan counts the wheel's download). Never throws.
+ */
+function gpuOrtReinstallFromDisk(deps = {}) {
+  try {
+    const versions = deps.installed?.onnxruntimeVersions;
+    const version = isRecord(versions) ? text(versions["onnxruntime-gpu"]) : null;
+    if (!version || !text(versions.onnxruntime) || !deps.root) return null;
+    const exists =
+      typeof deps.exists === "function"
+        ? deps.exists
+        : (file) => require("node:fs").existsSync(file);
+    const pin = require("./kernel-deps.cjs").pinnedGpuWheel(
+      { name: "onnxruntime-gpu", version },
+      {
+        root: deps.root,
+        fsx: { existsSync: exists },
+        ...(deps.engines ? { engines: deps.engines } : {}),
+      },
+    );
+    return pin?.local ? { version } : null;
+  } catch {
+    return null;
+  }
 }
 
 /* ------------------------------------------------------------------- voice */

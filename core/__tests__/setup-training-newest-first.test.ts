@@ -812,6 +812,10 @@ describe("the pinned converter", () => {
     expect(run("b9999")).not.toMatch(/the newest is/);
     expect(run("b12230")).not.toMatch(/the newest is/);
     expect(run("b12231")).toMatch(/pinned to llama\.cpp b12230, the newest is b12231/);
+    // The note says plainly why the pin stays and the one command that moves the whole record.
+    expect(run("b12231")).toMatch(
+      /stays on purpose because the kernel runs only converter files whose SHA-256 is recorded .*written by the owner \(the change step of config\/version-caps\.json gguf-converter-llama-tag\)/,
+    );
     // a converter in place that matches its pin says nothing
     expect(run("b12230")).not.toMatch(/already in place/);
   });

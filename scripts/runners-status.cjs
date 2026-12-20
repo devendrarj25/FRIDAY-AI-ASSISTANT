@@ -6,7 +6,9 @@
 // `resolveRunner`) once a day per runner, on the day stamps setup uses (scripts/update-policy.cjs: topics llamacpp,
 // ollama, runner:<id>; FRIDAY_SETUP_UPDATE=1, FRIDAY_FORCE=1 or FRIDAY_DOCTOR_FULL=1 ask now). A copy that is already the
 // newest is reused without a download, an older one is updated with a health check and a rollback. Within the day the
-// stored answer is shown with no network. An unreachable source is "unknown", never a failure.
+// stored answer is shown with no network. An unreachable source is "unknown", never a failure. The newest llama.cpp is
+// used: the once-a-day check alone decides by default; the owner may hold a working build for a number of days from its
+// install with FRIDAY_LLAMACPP_UPDATE_DAYS (`llamaUpdateHold`), as setup and the build do.
 //
 //   node scripts/runners-status.cjs            -> print the table (exit 0)
 //   node scripts/runners-status.cjs --strict   -> exit 1 when any runner is behind
@@ -270,9 +272,73 @@ const agoText = (ms) =>
     ? `${Math.round(ms / 3_600_000)} h`
     : `${Math.max(1, Math.round(ms / 60_000))} min`;
 
+const DAY_MS = 24 * 3_600_000;
+
+/**
+ * The default hold of a working llama.cpp build before a newer release replaces it: none. The newest llama.cpp is used and
+ * the once-a-day check (update-policy topic llamacpp) is the only cadence (FRIDAY_STATE.md, Version policy).
+ */
+const LLAMA_UPDATE_DAYS = 0;
+
+/**
+ * The days a working llama.cpp build is kept (FRIDAY_LLAMACPP_UPDATE_DAYS, the owner's opt-in: a number of days; 0,
+ * anything else, or nothing is LLAMA_UPDATE_DAYS, the once-a-day check alone).
+ */
+function llamaUpdateDays(env = process.env) {
+  const raw = String(env.FRIDAY_LLAMACPP_UPDATE_DAYS ?? "").trim();
+  const n = raw === "" ? NaN : Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.min(n, 365) : LLAMA_UPDATE_DAYS;
+}
+
+/** "45 min" / "3 h" / "2 days" for an age in milliseconds. */
+const spanWords = (ms) =>
+  ms >= 2 * DAY_MS
+    ? `${Math.round(ms / DAY_MS)} days`
+    : ms >= 3_600_000
+      ? `${Math.round(ms / 3_600_000)} h`
+      : `${Math.max(1, Math.round(ms / 60_000))} min`;
+
+/**
+ * The owner's opt-in hold: with FRIDAY_LLAMACPP_UPDATE_DAYS set to a number of days, a llama.cpp build that is here and
+ * starts is replaced by a newer release at most once every that many days, counted from when it was installed (its
+ * marker's `installedAt`). By default there is no hold (LLAMA_UPDATE_DAYS is 0): the newest release is used, checked once
+ * a day. Setup, Doctor and the build read this one rule (update-policy topic llamacpp). `{ days, ageMs, waitMs, text }`
+ * while the build is younger than the hold, else null: no hold set, no build, a build that does not start (a repair
+ * installs at once), no install time, a forced run (FRIDAY_SETUP_UPDATE=1, FRIDAY_FORCE=1 or FRIDAY_DOCTOR_FULL=1) or
+ * updates switched off (their own rule). A backend upgrade is a planned install and never asks this. Never throws.
+ */
+function llamaUpdateHold(root, { env = process.env, now = Date.now(), build } = {}) {
+  try {
+    if (require("./update-policy.cjs").mode(env) !== "daily") return null;
+    if (
+      String(env.FRIDAY_FORCE || "").trim() === "1" ||
+      String(env.FRIDAY_DOCTOR_FULL || "").trim() === "1"
+    )
+      return null;
+    const days = llamaUpdateDays(env);
+    if (!(days > 0) || !root) return null;
+    const have = build !== undefined ? build : load("llama-runtime.cjs").installedBuild(root);
+    const at = Number(have?.installedAt);
+    if (!have?.trusted || !Number.isFinite(at) || at <= 0) return null;
+    const ageMs = now - at;
+    const keepMs = days * DAY_MS;
+    if (ageMs < 0 || ageMs >= keepMs) return null;
+    const waitMs = keepMs - ageMs;
+    return {
+      days,
+      ageMs,
+      waitMs,
+      text: `installed ${spanWords(ageMs)} ago and starts; FRIDAY_LLAMACPP_UPDATE_DAYS=${days} keeps a working build ${days} day${days === 1 ? "" : "s"}, the next check is in ${spanWords(waitMs)} (FRIDAY_SETUP_UPDATE=1 or FRIDAY_FORCE=1 checks now)`,
+    };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * `{ text, stored }` when runner `id` was already compared with the newest release today (FRIDAY_FORCE=1 or
- * FRIDAY_DOCTOR_FULL=1 ask again), else null. `stored` is the resolver's last answer, read with no network.
+ * FRIDAY_DOCTOR_FULL=1 ask again), or, for llama.cpp, when the owner set a hold and the working build is younger than it
+ * (`llamaUpdateHold`), else null. `stored` is the resolver's last answer, read with no network.
  */
 function checkedToday(id, root, env, policy) {
   if (!policy) return null;
@@ -281,6 +347,17 @@ function checkedToday(id, root, env, policy) {
     String(env.FRIDAY_DOCTOR_FULL || "").trim() === "1"
   )
     return null;
+  const storedAnswer = () => {
+    try {
+      return load("pin-resolver.cjs").readResolved(id, root ? { root } : {});
+    } catch {
+      return null;
+    }
+  };
+  if (id === "llamacpp") {
+    const hold = llamaUpdateHold(root, { env, now: policy.opts.now || Date.now() });
+    if (hold) return { text: hold.text, stored: storedAnswer() };
+  }
   try {
     if (policy.api.due(topicOf(id), policy.opts)) return null;
     let at = NaN;
@@ -1144,6 +1221,9 @@ module.exports = {
   FAILED_FILE,
   topicOf,
   checkedToday,
+  llamaUpdateHold,
+  llamaUpdateDays,
+  LLAMA_UPDATE_DAYS,
   MIN_UPDATE_MS,
   RESTORE_RESERVE_MS,
   readFailed,

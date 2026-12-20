@@ -2861,11 +2861,24 @@ async function install(options = {}) {
             status: "Installing the speech engine",
             progress: null,
           });
-          return run(
-            py[0],
-            [...py[1], "-m", "pip", "install", "--upgrade", "faster-whisper>=1.2.1", "av>=18.1.1"],
-            600000,
-          );
+          // faster-whisper declares the CPU onnxruntime wheel: with a GPU build installed it is kept out, and put back
+          // if it lands beside it anyway (electron/kernel-deps.cjs, the guard every pip road shares).
+          const pipRun = (exe, args, opts = {}) =>
+            run(exe, args, opts.timeoutMs || 600000).then((r) => ({
+              code: r.ok ? 0 : 1,
+              stdout: r.stdout,
+              out: `${r.stdout}${r.stderr}`,
+            }));
+          return require("./kernel-deps.cjs").withGpuOnnxRuntimeKept({
+            python: py,
+            args: ["--upgrade", "faster-whisper>=1.2.1", "av>=18.1.1"],
+            install: (args) => run(py[0], [...py[1], "-m", "pip", "install", ...args], 600000),
+            root: paths.root() || "",
+            capture: pipRun,
+            run: pipRun,
+            what: "the speech engine",
+            nothingResult: { ok: true, stdout: "", stderr: "" },
+          });
         })()
       : { ok: true, stdout: "", stderr: "" };
     if (!result.ok) {

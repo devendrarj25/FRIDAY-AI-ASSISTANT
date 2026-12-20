@@ -819,6 +819,64 @@ describe("toolkit scan", () => {
     expect(out.tools.map((tool: { id: string }) => tool.id).sort()).toEqual(["Git", "ripgrep"]);
     expect(toolchain.lastDetected().tools ?? []).not.toHaveLength(2);
   }, 60_000);
+
+  it("answers every toolkit id, the agent kit's names of a built-in row included (scrcpy, delta)", async () => {
+    // The kit asks for "scrcpy" and "delta"; the catalog rows are "scrcpy (phone screen mirroring)" and
+    // "git-delta (diff viewer)". A subset scan that dropped them read both as missing on every run, so setup planned
+    // 16.3 MB for two tools winget had installed and asked winget again.
+    const ids = manifest.prefetch.map((entry: { id: string }) => entry.id);
+    const out = await toolchain.detectTools({ force: true, root: "", only: ids });
+    const got = out.tools.map((tool: { id: string }) => tool.id);
+    expect([...got].sort()).toEqual([...ids].sort());
+    const scrcpy = out.tools.find((tool: { id: string }) => tool.id === "scrcpy");
+    expect(scrcpy.aliasOf).toBe("scrcpy (phone screen mirroring)");
+    const delta = out.tools.find((tool: { id: string }) => tool.id === "delta");
+    expect(delta.aliasOf).toBe("git-delta (diff viewer)");
+  }, 120_000);
+
+  it.skipIf(process.platform === "win32")(
+    "reads an installed scrcpy and delta under the kit's names, so the plan keeps them",
+    async () => {
+      const dir = mkdtempSync(path.join(tmpdir(), "friday-kit-alias-"));
+      const saved = process.env.PATH;
+      try {
+        const { writeFileSync, chmodSync } = require_("node:fs");
+        for (const [name, line] of [
+          ["scrcpy", "scrcpy 5.1 <https://github.com/Genymobile/scrcpy>"],
+          ["delta", "delta 0.19.2"],
+        ]) {
+          const file = path.join(dir, name);
+          writeFileSync(file, `#!/bin/sh\necho "${line}"\n`);
+          chmodSync(file, 0o755);
+        }
+        process.env.PATH = `${dir}${path.delimiter}${saved}`;
+        const out = await toolchain.detectTools({
+          force: true,
+          root: "",
+          only: ["scrcpy", "delta"],
+        });
+        const detected: Record<string, { installed: boolean; version: string }> = {};
+        for (const row of out.tools) detected[row.id] = row;
+        expect(detected.scrcpy?.installed).toBe(true);
+        expect(detected.scrcpy?.version).toBe("5.1");
+        expect(detected.delta?.installed).toBe(true);
+        expect(detected.delta?.version).toBe("0.19.2");
+        const entries = manifest.prefetch.filter((entry: { id: string }) =>
+          ["scrcpy", "delta"].includes(entry.id),
+        );
+        const plan = toolkit.toolkitPlan({ detected, update: false, entries, facts: null });
+        expect(plan.map((row: { action: string }) => row.action)).toEqual(["keep", "keep"]);
+        const bytes = plan
+          .filter((row: { action: string }) => row.action === "install")
+          .reduce((sum: number, row: { bytes: number }) => sum + row.bytes, 0);
+        expect(bytes).toBe(0);
+      } finally {
+        process.env.PATH = saved;
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    60_000,
+  );
 });
 
 describe("toolkit in every command", () => {

@@ -4074,7 +4074,12 @@ async function detectTools({ force = false, root: rootArg, only = null, lean = f
   if (Array.isArray(only) && only.length) {
     const want = new Set(only);
     const root = rootArg ?? fridayPaths.root() ?? "";
-    const wanted = TOOLS.filter((t) => want.has(t.id));
+    // A name the agent kit uses for a built-in row (config/agent-toolkit.json "scrcpy", "delta": CATALOG_ALIAS) is the
+    // real row's probe. Without it the row was never probed, read as missing, and setup and Doctor planned a download of
+    // a tool that winget had installed long ago.
+    const ids = new Set(TOOLS.map((t) => t.id));
+    const real = new Set([...want].map((id) => (ids.has(id) ? id : CATALOG_ALIAS.get(id) || id)));
+    const wanted = TOOLS.filter((t) => real.has(t.id));
     // What an install put on the registry PATH, and the folders it created, are seen BEFORE the probes, not by the next scan.
     await refreshProcessPath(root, { force: lean });
     // `lean` (one tool probed again right after its install): the direct probe runs alone, and `pip list` and
@@ -4100,7 +4105,14 @@ async function detectTools({ force = false, root: rootArg, only = null, lean = f
     } catch {
       /* a PATH addition is a convenience */
     }
-    return { at: Date.now(), tools: probed, root };
+    // Each name asked for answers under that name (the alias row carries the real row's state, as in the full scan).
+    const tools = probed.flatMap((p) => [
+      ...(want.has(p.id) ? [p] : []),
+      ...(DISPLAY_IDS.get(p.id) || [])
+        .filter((id) => want.has(id) && !ids.has(id))
+        .map((id) => ({ ...p, id, aliasOf: p.id })),
+    ]);
+    return { at: Date.now(), tools, root };
   }
   // FRIDAY's own installs live under <root>\runtime; without the root a tool she
   // unpacked there read "Missing" on every scan and was downloaded again.
@@ -4572,10 +4584,51 @@ async function commandFor(tool, action, opts = {}) {
     // (llama-cpp-python CUDA builds, for example).
     if (opts.extraIndex) args.push("--extra-index-url", opts.extraIndex);
     args.push(tool.pip);
-    return [python.exe, args];
+    return pipInstallCommand(python, args);
   }
 
   return null;
+}
+
+/**
+ * A `python -m pip install` command of a row. It carries its Python (not enumerable, so the command still reads and
+ * compares as `[exe, args]`) and the Install Manager guards it when it runs (guardPipCommand).
+ */
+function pipInstallCommand(python, args) {
+  const cmd = [python.exe, args];
+  Object.defineProperty(cmd, "pipPython", { value: python, enumerable: false });
+  return cmd;
+}
+
+/**
+ * Right before a row's pip install runs: with a GPU or DirectML build of ONNX Runtime in the venv, the install is kept
+ * clear of the CPU onnxruntime wheel (supertonic, onnx-asr, moonshine-voice, piper-tts and faster-whisper declare it), and
+ * `restore()` after the run puts the GPU build back if the CPU wheel landed beside it anyway. The guard is the one every
+ * pip road shares (electron/kernel-deps.cjs). Any other command comes back as it is. `deps` (tests): the guard's
+ * `capture`, `run`, `fsx` and `engines`. Never throws.
+ */
+async function guardPipCommand(cmd, { root, log = () => {}, what = "", deps = {} } = {}) {
+  const python = cmd?.pipPython;
+  const none = { cmd, restore: async () => {} };
+  if (!python) return none;
+  try {
+    const kernelDeps = require("./kernel-deps.cjs");
+    const lead = [...(python.prefix || []), "-m", "pip", "install"];
+    const args = cmd[1].slice(lead.length);
+    const guard = await kernelDeps.guardPipInstallArgs({ ...deps, python, args, log, what });
+    if (!guard.before.gpu.length) return none;
+    // Everything else is in place already: the row's own package is asked with --no-deps (pip says it is satisfied).
+    const next = guard.nothing ? [...args, "--no-deps"] : guard.args;
+    return {
+      cmd: next === args ? cmd : pipInstallCommand(python, [...lead, ...next]),
+      restore: () =>
+        kernelDeps
+          .restoreGpuOnnxRuntime({ ...deps, python, before: guard.before, root, log })
+          .catch(() => ({ restored: false })),
+    };
+  } catch {
+    return none;
+  }
 }
 
 /* ------------------------------------------------------------- elevation */
@@ -6692,10 +6745,14 @@ async function rollbackCommand(tool, version, opts = {}) {
   if (tool.pip && !/[<>=!~\s;@]/.test(String(tool.pip))) {
     const python = opts.python || (await resolvePython(path.join(__dirname, "..")));
     if (!python) return null;
-    return [
-      python.exe,
-      [...python.prefix, "-m", "pip", "install", "--prefer-binary", `${tool.pip}==${v}`],
-    ];
+    return pipInstallCommand(python, [
+      ...python.prefix,
+      "-m",
+      "pip",
+      "install",
+      "--prefer-binary",
+      `${tool.pip}==${v}`,
+    ]);
   }
   return null;
 }
@@ -6730,7 +6787,18 @@ async function runRollback({ tool, id, root }, emit, deps = {}) {
     phase: "Running",
     line: `[rollback] putting ${name} ${target.previous} back (now ${before.version || "unknown"}): ${cmd[0]} ${cmd[1].join(" ")}`,
   });
-  const code = deps.launch ? await deps.launch(cmd) : await launchRollback(`${id}:${action}`, cmd);
+  const code = deps.launch
+    ? await deps.launch(cmd)
+    : await (async () => {
+        const pipGuard = await guardPipCommand(cmd, {
+          root,
+          what: name,
+          log: (line) => emit({ id, action, phase: "Running", line: `[rollback] ${line}` }),
+        });
+        const exit = await launchRollback(`${id}:${action}`, pipGuard.cmd);
+        await pipGuard.restore();
+        return exit;
+      })();
   if (!deps.probe) await refreshProcessPath(root);
   const after = await probeNow();
   const back = Boolean(after?.installed) && sameVersion(after.version, target.previous);
@@ -7087,7 +7155,15 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
       Boolean(tool.service) && action !== "uninstall" ? await ping(tool.service) : false;
 
     /** Run one attempt to completion and report its raw exit code. */
-    const attempt = async (label, cmd) => {
+    const attempt = async (label, asked) => {
+      // A pip install is kept clear of the CPU onnxruntime wheel when a GPU build is installed, and the GPU build is put
+      // back after if the wheel landed anyway (guardPipCommand).
+      const pipGuard = await guardPipCommand(asked, {
+        root,
+        what: tool.name || id,
+        log: (line) => emit({ id, action, phase: "Running", line: `[${label}] ${line}` }),
+      });
+      const cmd = pipGuard.cmd;
       let command = cmd;
       // Installers that write to Program Files need administrator rights. FRIDAY
       // stays a normal process and asks for elevation only for those jobs.
@@ -7224,6 +7300,7 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
         canElevate: async () => WIN && !(await isElevated()),
         emit: (line) => emit({ id, action, phase: "Running", line: `[${label}] ${line}` }),
       });
+      await pipGuard.restore();
       const declined = code !== 0 && (sawDeclined || (command !== cmd && code === ERROR_CANCELLED));
       if (declined) emit({ id, action, phase: "Running", line: declinedLine(tool.name || id) });
       // Pick up any PATH entries the installer just wrote before verifying,
@@ -8269,6 +8346,8 @@ module.exports = {
   rollbackTarget,
   rollbackCommand,
   runRollback,
+  guardPipCommand,
+  pipInstallCommand,
   noteVersionChange,
   readVersionHistory,
   relaxedWingetCommand,

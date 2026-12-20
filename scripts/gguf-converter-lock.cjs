@@ -32,6 +32,12 @@ const MANIFEST = "config/training-envs.json";
 const KERNEL = "kernel/finetune_lora.py";
 const TAG_PATTERN = /^b\d+$/;
 const FOLDERS = ["conversion/", "gguf-py/gguf/"];
+// Only the modules directly in the two packages: the converter imports `conversion` and `gguf`, never a sub-folder such
+// as gguf-py/gguf/scripts/ (the stand-alone gguf tools), and the pinned list stays the flat shape the kernel and the
+// setup tests expect.
+const isModule = (rel) =>
+  rel.endsWith(".py") &&
+  FOLDERS.some((dir) => rel.startsWith(dir) && !rel.slice(dir.length).includes("/"));
 
 const sha256 = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex");
 
@@ -92,7 +98,7 @@ async function planLock({
   if (!blobs.some((item) => item.path === SCRIPT)) throw new Error(`${chosen} has no ${SCRIPT}`);
   const wanted = blobs
     .map((item) => item.path)
-    .filter((rel) => FOLDERS.some((dir) => rel.startsWith(dir)) && rel.endsWith(".py"))
+    .filter(isModule)
     .sort();
   if (!wanted.length) throw new Error(`${chosen} has no conversion/ or gguf-py/gguf/ module`);
   // The bytes of raw.githubusercontent.com are only trusted when they are the blob the tag's git tree names: a stale or

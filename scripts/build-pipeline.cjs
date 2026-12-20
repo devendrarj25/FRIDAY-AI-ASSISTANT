@@ -1117,11 +1117,23 @@ function runPackagedSelfCheck(input = {}) {
   return lines.join("; ");
 }
 
+/** The FRIDAY folder the app and setup share (`input.dataRoot`, else FRIDAY_ROOT or the folder setup picked); "" when none. */
+function speechDataRoot(input = {}) {
+  try {
+    return String(
+      input.dataRoot ||
+        require("./friday-root.cjs").workspaceRootOrDev({ record: false }).root ||
+        "",
+    );
+  } catch {
+    return "";
+  }
+}
+
 /** True when setup's GPU speech proof on this PC passed (<root>/runtime/gpu-smoke.json `proof.ok`). Never throws. */
 function speechProofOnCuda(input = {}) {
   try {
-    const dataRoot =
-      input.dataRoot || require("./friday-root.cjs").workspaceRootOrDev({ record: false }).root;
+    const dataRoot = speechDataRoot(input);
     return (
       Boolean(dataRoot) &&
       require("./gpu-speech-proof.cjs").readRecord(dataRoot)?.proof?.ok === true
@@ -1132,10 +1144,55 @@ function speechProofOnCuda(input = {}) {
 }
 
 /**
+ * The speech model the runtime check opens: the very pick of setup's load probe (electron/voice-install.cjs
+ * setupProbeModel), so the build checks the folder the app and setup use, never a bare size looked up in a cache that
+ * holds nothing. The planned size is `input.sttPlan`, else the size setup's GPU speech proof was asked for
+ * (<root>/runtime/gpu-smoke.json `proof.plannedSize`), else the plan of this PC (voice-weights budgetForProbe), else
+ * small; the size opened is the nearest one on disk in <root>/cache/stt. `{ root, size, dir }`, `dir` "" when no speech
+ * model is on disk. Never throws.
+ */
+function runtimeSpeechModel(input = {}) {
+  const root = speechDataRoot(input);
+  const none = { root, size: "", dir: "" };
+  if (!root) return none;
+  try {
+    const modules = require("./electron-module.cjs");
+    const weights = modules.load("voice-weights.cjs");
+    let planned = String(input.sttPlan || "");
+    if (!planned) {
+      try {
+        const proof = require("./gpu-speech-proof.cjs").readRecord(root)?.proof;
+        planned = String(proof?.plannedSize || proof?.size || "");
+      } catch {
+        planned = "";
+      }
+    }
+    if (!planned) {
+      try {
+        planned = String(weights.budgetForProbe(weights.probeHardware()).sttSize || "");
+      } catch {
+        planned = "";
+      }
+    }
+    const pick = modules.load("voice-install.cjs").setupProbeModel({
+      planned: planned || "small",
+      root,
+      weights,
+      exists: fs.existsSync,
+    });
+    return { root, size: pick.dir ? pick.size : "", dir: pick.dir || "" };
+  } catch {
+    return none;
+  }
+}
+
+/**
  * The speech self-test with the Python the installed app uses (`input.venvPython`, default the runtime venv of this PC,
  * scripts/python-runtime.cjs resolveVenvPython), with FRIDAY_STT_CUDA=1 when setup proved speech on the card
- * (`input.sttCuda`, default the GPU speech proof), so the planned size loads where it will run. Returns the words for the
- * self-check line: "checked with the runtime venv: ok", or a NOTICE with the cause; never throws, never stops the build.
+ * (`input.sttCuda`, default the GPU speech proof), so the planned size loads where it will run. It opens the model setup's
+ * load probe opens (`runtimeSpeechModel`); with no speech model on disk it says so and runs nothing. Returns the words for
+ * the self-check line: "checked with the runtime venv: ok (<size>)", or a NOTICE with the cause; never throws, never
+ * stops the build.
  */
 function runtimeSpeechCheck(input, sttScript, runner) {
   let python = "";
@@ -1151,6 +1208,11 @@ function runtimeSpeechCheck(input, sttScript, runner) {
     return "no runtime venv on this PC to check it with (setup and Doctor check the ear)";
   const cuda = input.sttCuda !== undefined ? Boolean(input.sttCuda) : speechProofOnCuda(input);
   const where = `checked with the runtime venv${cuda ? " on CUDA" : ""}`;
+  // The same folder and size setup's load probe opens (FRIDAY_ROOT, FRIDAY_STT_MODEL, FRIDAY_STT_MODEL_PATH): without
+  // them the self-test looked up "small" by name in a cache that holds nothing and printed the hub's raw error.
+  const model = runtimeSpeechModel(input);
+  if (!model.dir)
+    return `${where}: not run (no speech model is on disk in <root>\\cache\\stt; npm run setup fetches it)`;
   let got;
   try {
     got =
@@ -1159,7 +1221,14 @@ function runtimeSpeechCheck(input, sttScript, runner) {
         command: [python, sttScript, "--self-test"],
         cwd: path.dirname(sttScript),
         timeoutMs: probeTimeout("stt-self-test-runtime"),
-        env: { ...process.env, ...(cuda ? { FRIDAY_STT_CUDA: "1", FRIDAY_GPU: "1" } : {}) },
+        env: {
+          ...process.env,
+          FRIDAY_ROOT: model.root,
+          FRIDAY_STT_MODEL: model.size,
+          FRIDAY_STT_MODEL_PATH: model.dir,
+          HF_HUB_DISABLE_SYMLINKS_WARNING: "1",
+          ...(cuda ? { FRIDAY_STT_CUDA: "1", FRIDAY_GPU: "1" } : {}),
+        },
       }) || {};
   } catch (error) {
     return `NOTICE ${where}: it did not run (${String(error?.message || error).slice(0, 160)})`;
@@ -1169,7 +1238,7 @@ function runtimeSpeechCheck(input, sttScript, runner) {
     return `NOTICE ${where}: timed out after ${probeTimeout("stt-self-test-runtime") / 1000} s`;
   const answer = selfTestAnswer(out);
   if (answer && answer.skipped) return `${where}: not run${skipReason(out)}`;
-  if (got.status === 0 && answer && answer.ok === true) return `${where}: ok`;
+  if (got.status === 0 && answer && answer.ok === true) return `${where}: ok (${model.size})`;
   // The tail names the cause (an import error, a missing DLL); the user folder is not printed.
   const home = os.homedir();
   const tail = (home ? out.split(home).join("~") : out).replace(/\s+/g, " ").trim().slice(-200);
