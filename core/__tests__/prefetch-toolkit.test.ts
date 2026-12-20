@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { writeCommandStub } from "./helpers/platform-command";
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
@@ -838,18 +839,19 @@ describe("toolkit scan", () => {
     "reads an installed scrcpy and delta under the kit's names, so the plan keeps them",
     async () => {
       const dir = mkdtempSync(path.join(tmpdir(), "friday-kit-alias-"));
-      const saved = process.env.PATH;
+      const saved = process.env["PATH"];
       try {
-        const { writeFileSync, chmodSync } = require_("node:fs");
+        const { writeFileSync } = require_("node:fs");
         for (const [name, line] of [
           ["scrcpy", "scrcpy 5.1 <https://github.com/Genymobile/scrcpy>"],
           ["delta", "delta 0.19.2"],
-        ]) {
-          const file = path.join(dir, name);
-          writeFileSync(file, `#!/bin/sh\necho "${line}"\n`);
-          chmodSync(file, 0o755);
+        ] as const) {
+          // The shared stub (a .cmd launcher on Windows, a shell script elsewhere) prints the version line.
+          const script = path.join(dir, `${name}-version.cjs`);
+          writeFileSync(script, `console.log(${JSON.stringify(line)});\n`);
+          writeCommandStub(dir, name, script);
         }
-        process.env.PATH = `${dir}${path.delimiter}${saved}`;
+        process.env["PATH"] = `${dir}${path.delimiter}${saved}`;
         const out = await toolchain.detectTools({
           force: true,
           root: "",
@@ -857,10 +859,10 @@ describe("toolkit scan", () => {
         });
         const detected: Record<string, { installed: boolean; version: string }> = {};
         for (const row of out.tools) detected[row.id] = row;
-        expect(detected.scrcpy?.installed).toBe(true);
-        expect(detected.scrcpy?.version).toBe("5.1");
-        expect(detected.delta?.installed).toBe(true);
-        expect(detected.delta?.version).toBe("0.19.2");
+        expect(detected["scrcpy"]?.installed).toBe(true);
+        expect(detected["scrcpy"]?.version).toBe("5.1");
+        expect(detected["delta"]?.installed).toBe(true);
+        expect(detected["delta"]?.version).toBe("0.19.2");
         const entries = manifest.prefetch.filter((entry: { id: string }) =>
           ["scrcpy", "delta"].includes(entry.id),
         );
@@ -871,7 +873,7 @@ describe("toolkit scan", () => {
           .reduce((sum: number, row: { bytes: number }) => sum + row.bytes, 0);
         expect(bytes).toBe(0);
       } finally {
-        process.env.PATH = saved;
+        process.env["PATH"] = saved;
         rmSync(dir, { recursive: true, force: true });
       }
     },

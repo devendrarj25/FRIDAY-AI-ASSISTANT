@@ -747,7 +747,7 @@ describe("wiring of the two opt-in settings (source-pinned; the live path cannot
   it("the first audio from the engine is stamped for both playback paths, from the same hook", () => {
     const mode = source("src/lib/friday/assistant-mode.ts");
     expect(mode).toMatch(
-      /onFirstAudio: \(\) => \{\s*if \(gen === this\.speechGen\) this\.turnStages\.mark\("ttsFirstAudioReceived"\);/,
+      /onFirstAudio: \(\) => \{\s*if \(gen === this\.speechGen && stamp\) clock\.mark\("ttsFirstAudioReceived"\);/,
     );
     const lib = source("src/lib/friday/voice-library.ts");
     expect(lib).toMatch(/hooks\.onFirstAudio\?\.\(\);\s*playback\.onStart\(\);/);

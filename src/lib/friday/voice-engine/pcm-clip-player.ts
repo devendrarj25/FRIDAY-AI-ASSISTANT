@@ -80,6 +80,11 @@ export type PcmClip = {
   playedMs: () => number;
   /** Where the clip sits on the answer clock (`PcmClipPlayer.playedMs()` reads the same clock), or null when unknown. */
   span: { startMs: number; endMs: number } | null;
+  /**
+   * Milliseconds from the moment `start` returned until the first sample of this clip reaches the speaker: the wait
+   * behind the queue plus the output latency the audio context reports. The real first sound, not "clip in hand".
+   */
+  firstSampleInMs: number;
 };
 
 export class PcmClipPlayer {
@@ -274,6 +279,7 @@ export class PcmClipPlayer {
       stop: () => this.stop(),
       playedMs,
       span: span ? { startMs: span.startMs, endMs: span.endMs } : null,
+      firstSampleInMs: Math.max(0, Math.round(startWaitMs + latencyMs())),
     };
   }
 

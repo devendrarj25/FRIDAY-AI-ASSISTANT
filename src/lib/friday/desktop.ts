@@ -496,7 +496,15 @@ export type GovernorStatus = {
   notice: string | null;
   memory: { freeMb: number; totalMb: number; level: string } | null;
   vram: { freeMb: number; totalMb: number; level: string } | null;
-  lag: { p99Ms: number; maxMs: number; paused: boolean };
+  lag: {
+    p99Ms: number;
+    maxMs: number;
+    paused: boolean;
+    /** The longest stall of the last minute (the window resets every 10 s). */
+    recentMaxMs?: number;
+    /** What cost the main thread most this start (the stall journal's labels). */
+    top?: Array<{ label: string; ms: number; count: number }>;
+  };
   power: { stress: "none" | "battery" | "saver" | "thermal"; preferSmall: boolean };
   holds: string[];
   leases: Array<{
@@ -635,6 +643,19 @@ export type SttWorkerCache = {
     totalMb: number | null;
   };
   fallbacks: { total: number; byKind: Record<string, number> };
+  /** Model runs a turn did not need (a newer worker), e.g. the Hindi ear skipped on clear English. */
+  skips?: { total: number; byKind: Record<string, number> };
+  /** The split of the last speech model load (a newer worker): probe, open, warm-up and the Hindi ear, in ms. */
+  loadStages?: {
+    model?: string;
+    device?: string;
+    computeType?: string;
+    converted?: boolean;
+    vramProbeMs?: number;
+    openMs?: number;
+    warmMs?: number;
+    earMs?: number;
+  };
 };
 
 export type DataClassification = "public" | "internal" | "private" | "sensitive";

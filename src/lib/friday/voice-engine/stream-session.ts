@@ -278,6 +278,11 @@ export type StreamTurn = {
   lang?: "hi" | "en";
   langConf?: number;
   langLocked?: boolean;
+  /**
+   * A line decoded from a clip that was already captured (the batch ear's partials, sent while the finished clip is
+   * read): it carries words, not fresh voice, so it never restarts the end-of-turn wait. The ear itself never sets it.
+   */
+  decoded?: boolean;
 };
 
 const ENV_KINDS: readonly TurnEnv["kind"][] = ["speech", "music", "tv", "noise"];

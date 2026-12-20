@@ -127,17 +127,22 @@ describe("voice latency budget", () => {
   it("declares the five blueprint stages, and the unstamped ones are never shown as a number", () => {
     for (const s of ["eagerStarted", "eagerResolved", "ackArmed", "ackAudible", "firstClauseReady"])
       expect(VOICE_STAGES).toContain(s);
-    // ackAudible left the list when the instant acknowledgement started stamping it (assistant-mode.ts).
-    expect([...UNSTAMPED_STAGES].sort()).toEqual(
-      ["audioFirstDecoded", "eagerResolved", "eagerStarted", "wakeDetected"].sort(),
-    );
-    expect(UNSTAMPED_STAGES).not.toContain("ackArmed");
-    expect(UNSTAMPED_STAGES).not.toContain("ackAudible");
+    // ackAudible left the list when the instant acknowledgement started stamping it (assistant-mode.ts); wake, decode
+    // and the early start left it when they were stamped where they happen. The list is empty now.
+    expect([...UNSTAMPED_STAGES]).toEqual([]);
     const monitor = new LatencyMonitor();
-    monitor.record("eagerOverlap", 250); // even a stray sample cannot make an unused figure look measured
-    expect(figureNotUsed("eagerOverlap")).toBe(true);
+    monitor.record("eagerOverlap", 250); // a stamped figure shows its real samples
+    expect(figureNotUsed("eagerOverlap")).toBe(false);
     expect(figureNotUsed("ackArmedToAudible")).toBe(false);
-    expect(figureLine("eagerOverlap", monitor)).toBe("not used yet");
+    expect(figureNotUsed("wakeToFirstSound")).toBe(false);
+    expect(figureLine("eagerOverlap", monitor)).toMatch(/^250 ms typical/);
+    // A figure behind a switch that is off and has nothing measured says so, never "not used" and never a number.
+    expect(figureLine("eagerOverlap", new LatencyMonitor(), { eagerTurn: false })).toBe(
+      "off (Settings → Voice)",
+    );
+    expect(figureLine("ackArmedToAudible", new LatencyMonitor(), { instantAck: false })).toBe(
+      "off (Settings → Voice)",
+    );
     expect(figureLine("ackArmedToAudible", new LatencyMonitor())).toBe(
       "no finished turn measured yet",
     );

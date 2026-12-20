@@ -293,12 +293,19 @@ def test_the_hindi_ear_punctuates_only_its_own_unpunctuated_output(monkeypatch, 
 
     monkeypatch.setitem(sys.modules, "onnx_asr", types.SimpleNamespace(load_model=lambda *a, **k: Model()))
     samples = [0.0] * 16000
-    assert hindi_ear.transcribe(samples) == "आज मौसम अच्छा है"  # punctuation model absent: text as heard
+
+    def kept() -> str | None:
+        # The ear returns its raw line; the speech worker punctuates only a line it keeps (kernel/stt.py).
+        line = hindi_ear.transcribe(samples)
+        return hindi_ear.punctuate(line) if line else line
+
+    assert kept() == "आज मौसम अच्छा है"  # punctuation model absent: text as heard
     _stage(tmp_path)
     _use(monkeypatch, FakeRuntime(_last_danda))
-    assert hindi_ear.transcribe(samples) == "आज मौसम अच्छा है।"
+    assert hindi_ear.transcribe(samples) == "आज मौसम अच्छा है"  # raw: a refused line never pays for punctuation
+    assert kept() == "आज मौसम अच्छा है।"
     heard["text"] = "आज मौसम, अच्छा है"
-    assert hindi_ear.transcribe(samples) == "आज मौसम, अच्छा है"  # the ear already wrote a mark: untouched
+    assert kept() == "आज मौसम, अच्छा है"  # the ear already wrote a mark: untouched
 
     def boom(folder):
         raise RuntimeError("broken")
@@ -307,7 +314,7 @@ def test_the_hindi_ear_punctuates_only_its_own_unpunctuated_output(monkeypatch, 
     monkeypatch.setattr(hindi_punct, "_runtime", None)
     monkeypatch.setattr(hindi_punct, "_failed_dir", "")
     monkeypatch.setattr(hindi_punct, "_load_runtime", boom)
-    assert hindi_ear.transcribe(samples) == "कल बारिश होगी"  # a failing punctuation model never loses the utterance
+    assert kept() == "कल बारिश होगी"  # a failing punctuation model never loses the utterance
 
 
 def test_the_voice_check_line_says_installed_missing_or_broken(monkeypatch, tmp_path):

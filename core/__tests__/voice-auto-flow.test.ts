@@ -76,6 +76,7 @@ beforeEach(() => {
   (drive as unknown as { echoUntil: number }).echoUntil = 0;
   drive.followUpUntil = 0;
   drive.awakeUntil = 0;
+  Object.assign(drive, { wakeAwaitingCommand: false, partialWakeSeen: null, lastReplyText: "" });
   sent = [];
   cancelled = 0;
   drive.dispatch = (command: string) => void sent.push(command);
@@ -182,6 +183,62 @@ describe("being addressed", () => {
     drive.state.mode = "manual";
     drive.handleHeard("Friday open the calculator");
     expect(sent).toEqual([]);
+  });
+});
+
+describe("after a name-only wake, the next line is the command she waits for (owner run of 2026-12-20)", () => {
+  const mind = drive as unknown as {
+    wakeAwaitingCommand: boolean;
+    wakeFalseTimer: ReturnType<typeof setTimeout> | null;
+    partialWakeSeen: unknown;
+    lastReplyText: string;
+    spokenText: string;
+  };
+  beforeEach(() => {
+    mind.wakeAwaitingCommand = false;
+    mind.partialWakeSeen = null;
+    mind.lastReplyText = "";
+  });
+
+  it("'hey friday', then 'aaj mausam kaisa hai': dispatched once, and the wake is not counted false", () => {
+    const falseWake = vi.spyOn(voiceGate.wake, "reportFalseWake");
+    drive.handleHeard("hey friday");
+    expect(sent).toEqual([]);
+    expect(spoken).toHaveLength(1);
+    expect(mind.wakeAwaitingCommand).toBe(true);
+    drive.handleHeard("aaj mausam kaisa hai");
+    expect(sent).toEqual(["aaj mausam kaisa hai"]);
+    expect(mind.wakeAwaitingCommand).toBe(false);
+    expect(mind.wakeFalseTimer).toBeNull();
+    // The command used the wake: the line after it is judged by the ordinary rules again.
+    drive.handleHeard("usne bola ki kal mausam kharab rahega");
+    expect(sent).toEqual(["aaj mausam kaisa hai"]);
+    expect(falseWake).not.toHaveBeenCalled();
+    falseWake.mockRestore();
+  });
+
+  it("her own wake line coming back is still her own voice, and a dismissal closes without a false wake", () => {
+    const falseWake = vi.spyOn(voiceGate.wake, "reportFalseWake");
+    drive.handleHeard("hey friday");
+    const line = spoken[0] ?? "";
+    mind.spokenText = line;
+    drive.state.speaking = true;
+    drive.handleHeard(line);
+    expect(sent).toEqual([]);
+    drive.state.speaking = false;
+    drive.handleHeard("rehne do");
+    expect(sent).toEqual([]);
+    expect(mind.wakeAwaitingCommand).toBe(false);
+    expect(mind.wakeFalseTimer).toBeNull();
+    expect(falseWake).not.toHaveBeenCalled();
+    falseWake.mockRestore();
+  });
+
+  it("a short line to her inside the window is answered, though her last sentence asked nothing", () => {
+    drive.followUpUntil = Date.now() + 10_000;
+    mind.spokenText = "Steady.";
+    drive.handleHeard("i love you");
+    expect(sent).toEqual(["i love you"]);
   });
 });
 

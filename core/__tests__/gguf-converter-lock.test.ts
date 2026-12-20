@@ -122,9 +122,11 @@ describe("the converter record generator", () => {
       "gguf-py/gguf/__init__.py",
       "gguf-py/gguf/constants.py",
     ]);
-    expect(Object.keys(manifest.siblings).every((rel: string) => !/^(conversion|gguf-py\/gguf)\/.+\//.test(rel))).toBe(
-      true,
-    );
+    expect(
+      Object.keys(manifest.siblings).every(
+        (rel: string) => !/^(conversion|gguf-py\/gguf)\/.+\//.test(rel),
+      ),
+    ).toBe(true);
   });
 
   it("refuses a tag that is not a b-tag, a missing script, and a truncated tree", async () => {

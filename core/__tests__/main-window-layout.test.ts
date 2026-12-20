@@ -114,8 +114,8 @@ describe("Manual chat levels: Compact, Expanded, Full chat", () => {
     // Manual scales only when asked (fit); Auto hides readout lines first and
     // scales only when a bare box still cannot fit.
     expect(circuit).toContain("maxDetails === 0");
-    expect(circuit).toContain("largeCircuitFitScale(stageW, stageH, viewportH)");
-    expect(circuit).toContain(": fit\n      ? circuitFitScale(stageW, stageH, viewportH)");
+    expect(circuit).toContain("largeCircuitFitScale(stageW, stageH, viewportH, rem)");
+    expect(circuit).toContain(": fit\n      ? compactFit(stageW, stageH, viewportH, rem).scale");
     const large = renderToStaticMarkup(createElement(NeuralCircuit, { large: true }));
     expect(large).not.toContain("neural-circuit-compact");
     // Unmeasured (static render): no scale, the graphic fills its stage.

@@ -908,6 +908,12 @@ export async function applySpeakerChoice(): Promise<void> {
   }
 }
 
+/** Moments of one clip's playback: its samples are decoded, and its first sample is playing. */
+type ClipEvents = {
+  onDecoded?: (() => void) | undefined;
+  onFirstSample?: (() => void) | undefined;
+};
+
 function playBase64(
   audioBase64: string,
   mime: string,
@@ -915,6 +921,7 @@ function playBase64(
   ready?: unknown,
   release?: () => void,
   heardText = "",
+  events: ClipEvents = {},
 ): Promise<boolean> {
   // A clip that is still arriving comes as an element that is already attached to its stream and paused.
   const audio =
@@ -961,20 +968,47 @@ function playBase64(
       );
     };
     const onProgress = () => noteSound();
+    // Decoded: the element holds playable data ("loadeddata", or already had it). First sample: "playing", or the
+    // play() promise resolving, whichever comes first. Each fires once.
+    let decodedSaid = false;
+    let sampleSaid = false;
+    const onDecoded = () => {
+      if (decodedSaid) return;
+      decodedSaid = true;
+      try {
+        events.onDecoded?.();
+      } catch {
+        /* a stamp that failed never fails the clip */
+      }
+    };
+    const onPlaying = () => {
+      onDecoded();
+      if (sampleSaid) return;
+      sampleSaid = true;
+      try {
+        events.onFirstSample?.();
+      } catch {
+        /* a stamp that failed never fails the clip */
+      }
+    };
     const listen = typeof audio.addEventListener === "function";
     if (listen) {
       audio.addEventListener("loadedmetadata", armDeadline);
       audio.addEventListener("durationchange", armDeadline);
       audio.addEventListener("timeupdate", onProgress);
+      audio.addEventListener("loadeddata", onDecoded);
+      audio.addEventListener("playing", onPlaying);
     }
+    if (Number(audio.readyState) >= 2) onDecoded();
     noteSound();
     armDeadline();
     // A saved speaker is set before the first sample; with none saved the clip plays at once, as it always did.
     if (savedSpeaker())
       void routeSpeaker(audio)
         .then(() => audio.play())
+        .then(onPlaying)
         .catch(failed);
-    else void audio.play().catch(failed);
+    else void Promise.resolve(audio.play()).then(onPlaying).catch(failed);
     return () => {
       // Whether it ended, failed or was cancelled: detach, stop and give the clip's resources back.
       if (deadline !== null) clearTimeout(deadline);
@@ -982,6 +1016,8 @@ function playBase64(
         audio.removeEventListener("loadedmetadata", armDeadline);
         audio.removeEventListener("durationchange", armDeadline);
         audio.removeEventListener("timeupdate", onProgress);
+        audio.removeEventListener("loadeddata", onDecoded);
+        audio.removeEventListener("playing", onPlaying);
       }
       audio.onended = null;
       audio.onerror = null;
@@ -1289,7 +1325,7 @@ async function playPcmClip(
   volume: number,
   stale: () => boolean,
   heardText = "",
-  options: { gapMs?: number; early?: boolean } = {},
+  options: { gapMs?: number; early?: boolean } & ClipEvents = {},
 ): Promise<boolean> {
   const pcm = clip.pcm;
   if (!pcm) return true;
@@ -1303,6 +1339,11 @@ async function playPcmClip(
     const gapMs = Math.max(0, Math.round(options.gapMs ?? 0));
     playing = player.start(pcm.samples, pcm.rate, volume, gapMs > 0 ? { gapMs } : {});
     endsInMs = player.backlogMs();
+    // Raw samples need no decoding: they are ready the moment the player takes them. The first sample sounds when
+    // the scheduler reaches it, plus the output latency (`firstSampleInMs`), not when the clip was handed over.
+    options.onDecoded?.();
+    const onFirstSample = options.onFirstSample;
+    if (onFirstSample) setTimeout(() => onFirstSample(), playing.firstSampleInMs);
   } catch (error) {
     pcmFailed(`playback: ${String((error as Error)?.message || error)}`);
     pcmPlayedLast = false;
@@ -1314,6 +1355,7 @@ async function playPcmClip(
       undefined,
       undefined,
       heardText,
+      { onDecoded: options.onDecoded, onFirstSample: options.onFirstSample },
     );
   }
   pcmPlayedLast = true;
@@ -1365,9 +1407,22 @@ async function playPcmClip(
 /** How long before the end of a clause the next one is handed to the scheduler (longer than the join overlap). */
 const PCM_HANDOVER_LEAD_MS = 160;
 
-function playWavClip(clip: SpeechClip, volume: number, heardText = ""): Promise<boolean> {
+function playWavClip(
+  clip: SpeechClip,
+  volume: number,
+  heardText = "",
+  events: ClipEvents = {},
+): Promise<boolean> {
   pcmPlayedLast = false;
-  return playBase64(clip.audioBase64, clip.mime, volume, clip.audio, clip.release, heardText);
+  return playBase64(
+    clip.audioBase64,
+    clip.mime,
+    volume,
+    clip.audio,
+    clip.release,
+    heardText,
+    events,
+  );
 }
 
 /** A pause between two clauses that a stop cuts short. */
@@ -2026,6 +2081,10 @@ export async function speakText(
     onStart?: () => void;
     onEnd?: () => void;
     onFirstAudio?: () => void;
+    /** The first clip's samples are decoded and ready for the speaker. */
+    onDecoded?: () => void;
+    /** The first sample of the reply really reaches the speaker: the first sound, once per call. */
+    onFirstSample?: () => void;
     /** This is the first clause of a reply: its voice takes the quickest route to the first sound. */
     first?: boolean;
   } = {},
@@ -2034,6 +2093,21 @@ export async function speakText(
   if (!spoken) return "none";
   const generation = speechGeneration;
   const stale = () => generation !== speechGeneration;
+  // Each said once per reply, from whichever clip or voice gets there first; never for a reply that was cut.
+  let decodedSaid = false;
+  let sampleSaid = false;
+  const clipEvents = {
+    onDecoded: () => {
+      if (decodedSaid || stale()) return;
+      decodedSaid = true;
+      hooks.onDecoded?.();
+    },
+    onFirstSample: () => {
+      if (sampleSaid || stale()) return;
+      sampleSaid = true;
+      hooks.onFirstSample?.();
+    },
+  };
   const closeGroup = playedTracker.openGroup();
   const api = bridge();
   const playback = {
@@ -2075,11 +2149,15 @@ export async function speakText(
           // What the voice already left in the clip is not asked of the scheduler a second time.
           if (more)
             gapOwed.set(index + 1, Math.max(0, plan.pauseAfterMs - (clip.pcm.paddedMs ?? 0)));
-          return playPcmClip(clip, plan.volume, stale, plan.plain, { gapMs: owed, early: more });
+          return playPcmClip(clip, plan.volume, stale, plan.plain, {
+            gapMs: owed,
+            early: more,
+            ...clipEvents,
+          });
         }
         if (owed > 0) await pauseSpeech(owed);
         if (stale()) return true;
-        return playWavClip(clip, plan.volume, plan.plain);
+        return playWavClip(clip, plan.volume, plan.plain, clipEvents);
       };
       const outcome = await runSpeechPipeline<SegmentPlan, SpeechClip>({
         items: plans,
@@ -2122,7 +2200,7 @@ export async function speakText(
         const finished = await speakWithSystemVoice(
           plans.map((plan) => plan.plain).join(" "),
           tuning,
-          { onEnd: playback.onEnd },
+          { onStart: clipEvents.onFirstSample, onEnd: playback.onEnd },
           stale,
         );
         if (!finished && !stale()) playback.onEnd();
@@ -2141,7 +2219,19 @@ export async function speakText(
     }
     if (stale()) return "none";
     const heard = segments.map((segment) => stripDeliveryTags(segment.text)).join(" ");
-    const system = await speakWithSystemVoice(heard || spoken, tuning, playback, stale);
+    // The system voice reports its own start ("onstart"): that is its first sound.
+    const system = await speakWithSystemVoice(
+      heard || spoken,
+      tuning,
+      {
+        onStart: () => {
+          playback.onStart();
+          clipEvents.onFirstSample();
+        },
+        onEnd: playback.onEnd,
+      },
+      stale,
+    );
     return system ? "system" : "none";
   } finally {
     closeGroup();

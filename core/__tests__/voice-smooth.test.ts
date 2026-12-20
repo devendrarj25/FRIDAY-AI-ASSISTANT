@@ -16,6 +16,7 @@ import {
   liveGraphicKey,
   voiceCueKey,
 } from "../../src/lib/friday/use-friday-live";
+import { largeReadoutLinesAt } from "../../src/lib/friday/chat-level";
 import { gateSpeechKey, shouldPublishVad } from "../../src/lib/friday/voice-audio";
 import {
   formatVoiceRuntimeLine,
@@ -260,10 +261,7 @@ describe("voice screen render budget", () => {
   });
 
   it("keeps the readout line count when the stage height jitters by one pixel", () => {
-    const raw = (height: number) => {
-      const slotPx = height > 0 ? (height * 0.86) / 6 : 0;
-      return Math.max(0, Math.min(3, Math.floor((slotPx - 86) / 13)));
-    };
+    const raw = (height: number) => largeReadoutLinesAt(height);
     let boundary = 0;
     for (let height = 300; height < 1400; height += 1) {
       if (raw(height) !== raw(height + 1)) {

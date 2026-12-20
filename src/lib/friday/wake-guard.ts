@@ -196,6 +196,13 @@ export type WakeCandidate = {
   speaker?: "match" | "different" | "unknown";
   /** The wake scorer's real reading for this utterance; null or absent means the scorer did not hear it. */
   probeScore?: number | null;
+  /**
+   * How long the captured clip itself held speech, in ms (the ear's own measure of the utterance). A transcript or
+   * personal "utterance" candidate is judged at final time, after the closing pause and the decode, which can be
+   * longer than `speechRecencyMs`, and the analyser loop that feeds the VAD is throttled when the window is in the
+   * background: the clip's own speech then backs the wake. A frame candidate ignores it.
+   */
+  clipSpeechMs?: number | null;
 };
 
 /** The guard's input is a candidate; the alias keeps the wiring and the tests on one name. */
@@ -509,6 +516,24 @@ export class WakeGuard {
     return this.runMs + earlier;
   }
 
+  /**
+   * The speech that backs this candidate: the VAD's reading, or for a transcript or personal utterance the clip's own
+   * speech when that is longer. It never lifts the locked, cooldown or self-voice checks, which run before it.
+   */
+  private candidateSpeechMs(input: WakeCandidate): number {
+    const vad = this.speechHeardMs(input.nowMs);
+    const clip = input.clipSpeechMs;
+    const fromClip =
+      input.kind === "utterance" &&
+      (input.source === "transcript" || input.source === "personal") &&
+      typeof clip === "number" &&
+      Number.isFinite(clip) &&
+      clip > 0
+        ? clip
+        : 0;
+    return Math.max(vad, fromClip);
+  }
+
   /** The room is audibly carrying her playback: speaking now, or inside her room tail. */
   speakingNow(nowMs: number): boolean {
     this.expire(nowMs);
@@ -581,7 +606,7 @@ export class WakeGuard {
     if (this.lockReason) return "locked";
     if (input.nowMs < this.cooldownUntil) return "cooldown";
     if (this.speakingNow(input.nowMs) && this.isSelfVoice(input)) return "self-voice";
-    if (this.speechHeardMs(input.nowMs) < this.cfg.minSpeechMs) return "no-speech";
+    if (this.candidateSpeechMs(input) < this.cfg.minSpeechMs) return "no-speech";
     const raise = this.boost + this.sceneLikeRaise(input.nowMs);
     const effective = Math.min(0.98, input.threshold + raise);
     if (input.score < effective) {

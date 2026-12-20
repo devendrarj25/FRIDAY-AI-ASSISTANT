@@ -60,29 +60,51 @@ const PREFERRED = [
 let installing = null;
 let cachedStatus = null;
 
-/** Keep `cache/tts` inside its size and file limits (voice-privacy.cjs); a cache that cannot be trimmed never blocks speech. */
+/**
+ * Keep `cache/tts` inside its size and file limits (voice-privacy.cjs). Off the thread that owns the window and never
+ * awaited by a reply: an index built once is kept by each write, so a new line costs no folder walk. A cache that cannot
+ * be trimmed never blocks speech.
+ */
 function trimTtsCache(keepFile) {
   try {
-    require("./voice-privacy.cjs").boundTtsCache(keepFile ? { keep: [keepFile] } : {});
+    return require("./voice-privacy.cjs").boundTtsCacheAsync(
+      keepFile ? { keep: [keepFile], added: [keepFile] } : {},
+    );
   } catch {
     /* the next write tries again */
+    return Promise.resolve(null);
   }
 }
 let ttsCacheTrimmedAtStart = false;
+/** The folder already made this run, so a spoken line does not create it again. */
+let ttsDirMade = "";
 
 const cacheDir = () => {
-  const dir = path.join(paths.ensureDir("cache"), "tts");
+  const dir = path.join(paths.dir("cache"), "tts");
+  if (ttsDirMade !== dir) {
+    try {
+      // Made through the path service (inside the selected FRIDAY root), once per root, not per spoken line.
+      fs.mkdirSync(path.join(paths.ensureDir("cache"), "tts"), { recursive: true });
+      ttsDirMade = dir;
+    } catch {
+      /* reported by the write that follows */
+    }
+  }
   if (!ttsCacheTrimmedAtStart) {
     ttsCacheTrimmedAtStart = true;
     trimTtsCache();
   }
-  try {
-    fs.mkdirSync(dir, { recursive: true });
-  } catch {
-    /* reported by the write that follows */
-  }
   return dir;
 };
+
+/** The size of a file, or 0 when it is not there, without blocking the thread. */
+async function sizeOf(file) {
+  try {
+    return (await fs.promises.stat(file)).size;
+  } catch {
+    return 0;
+  }
+}
 
 function run(exe, args, timeout = 60000) {
   return new Promise((resolve) => {
@@ -525,10 +547,7 @@ function speakerWorker(py) {
       trackOwned("tts", child, exe);
       return child;
     },
-    onExit: () => {
-      // A worker that left (idle unload, crash, restart) is cold: its successor loads the model again.
-      warmedOnce = false;
-    },
+    onExit: () => markSpeakerCold(),
   });
   speaker = { key, worker, idleMs: ttsIdleUnloadMs() };
   return worker;
@@ -766,21 +785,26 @@ async function speakLocal(
     pitchSt: pitch,
     identity: cleanIdentityVersion(identityVersion),
   };
-  const reply = (engine, file, extra = {}) => ({
+  // Read without blocking the thread that owns the window: the HUD keeps moving while a line is loaded.
+  const reply = async (engine, file, extra = {}) => ({
     ok: true,
     engine,
     own: engine === "friday-voice" && extra.own === true,
     cloud: false,
     voice: voiceStyle || LOCAL_STYLE_DEFAULT,
     mime: "audio/wav",
-    audioBase64: fs.readFileSync(file).toString("base64"),
+    audioBase64: (await fs.promises.readFile(file)).toString("base64"),
     path: file,
     ...(extra.fallback ? { fallback: extra.fallback } : {}),
   });
   for (const engine of CACHEABLE_ENGINES) {
     const hit = wavCacheFile(dir, { ...parts, ...known(), engine });
-    if (fs.existsSync(hit) && fs.statSync(hit).size > 44) {
-      return reply(engine, hit, { own: engine === "friday-voice" });
+    if ((await sizeOf(hit)) > 44) {
+      try {
+        return await reply(engine, hit, { own: engine === "friday-voice" });
+      } catch {
+        /* removed since it was looked at: made again below */
+      }
     }
   }
   const py = await resolvePy();
@@ -796,13 +820,12 @@ async function speakLocal(
     ...(pitch ? { pitchSt: pitch } : {}),
     out: scratch,
   });
-  const written = !answered?.ok || !fs.existsSync(scratch) ? 0 : fs.statSync(scratch).size;
+  const written = !answered?.ok ? 0 : await sizeOf(scratch);
   if (!written) {
-    try {
-      fs.rmSync(scratch, { force: true });
-    } catch {
+    ttsDirMade = ""; // the folder may be gone: made again at the next line
+    await fs.promises.rm(scratch, { force: true }).catch(() => {
       /* nothing written */
-    }
+    });
     return {
       ok: false,
       engine: "local",
@@ -826,22 +849,22 @@ async function speakLocal(
     LATIN.test(spoken);
   if (fallback || unsettled) {
     // A line a fallback made is played but never kept: the next ask must try the FRIDAY engine again.
-    const played = reply(engine, scratch, { fallback, own });
-    try {
-      fs.rmSync(scratch, { force: true });
-    } catch {
+    const played = await reply(engine, scratch, { fallback, own });
+    await fs.promises.rm(scratch, { force: true }).catch(() => {
       /* a leftover scratch file is overwritten by the next call */
-    }
+    });
     return { ...played, path: "" };
   }
   const kept = wavCacheFile(dir, { ...parts, ...known(), engine });
   try {
-    fs.renameSync(scratch, kept);
+    await fs.promises.rename(scratch, kept);
   } catch {
     return reply(engine, scratch, { own });
   }
+  const answer = await reply(engine, kept, { own });
+  // The bound runs after the line is read, off the reply's path: the line just made is always kept.
   trimTtsCache(kept);
-  return reply(engine, kept, { own });
+  return answer;
 }
 
 /** The most text one local clause may carry (the kernel cuts at the same length). */
@@ -943,6 +966,8 @@ async function warmUp(style, { request = speakerRequest, resolvePy = python } = 
     const answered = await request(py, { op: "warm-up", style }, 60000);
     if (answered?.ok === true) {
       warmedOnce = true;
+      // Only failures in a row count: a speaker that was unloaded when idle and warmed again is not a strike.
+      warmTries = 0;
       return { ok: true, warmed: true, engine: "local", cloud: false };
     }
     return {
@@ -954,6 +979,14 @@ async function warmUp(style, { request = speakerRequest, resolvePy = python } = 
   } catch {
     return { ok: false, engine: "local", cloud: false, reason: "warm-up failed" };
   }
+}
+
+/**
+ * A worker that left (idle unload, crash, restart) is cold: its successor loads the model again, and the next
+ * `warm: true` call (Auto mode asks for one at each voice onset) starts that load while the owner is still talking.
+ */
+function markSpeakerCold() {
+  warmedOnce = false;
 }
 
 /** Test hook: lets a test run the once-per-run warm-up again. */
@@ -1329,7 +1362,7 @@ async function speakCloud(
     .digest("hex");
   const file = path.join(dirOf(), `${key}.mp3`);
 
-  if (!fs.existsSync(file)) {
+  if ((await sizeOf(file)) === 0) {
     const resting = edgeHealth.cooling("edge");
     if (resting > 0)
       return {
@@ -1359,13 +1392,11 @@ async function speakCloud(
     ];
     const cap = edgeStarted ? EDGE_RUN_MS : EDGE_FIRST_RUN_MS;
     const result = await runner(py[0], args, cap);
-    if (!result.ok || !fs.existsSync(file) || fs.statSync(file).size === 0) {
+    if (!result.ok || (await sizeOf(file)) === 0) {
       edgeHealth.failure("edge", "the online voice failed");
-      try {
-        fs.rmSync(file, { force: true });
-      } catch {
+      await fs.promises.rm(file, { force: true }).catch(() => {
         /* nothing written */
-      }
+      });
       return {
         ok: false,
         engine: "edge-tts",
@@ -1383,7 +1414,7 @@ async function speakCloud(
     cloud: true,
     voice: voiceId,
     mime: "audio/mpeg",
-    audioBase64: fs.readFileSync(file).toString("base64"),
+    audioBase64: (await fs.promises.readFile(file)).toString("base64"),
     path: file,
   };
 }
@@ -1400,7 +1431,7 @@ async function speakSystem(
   const sapi = sapiModule || require("./sapi-voice.cjs");
   if (!sapi.sapiAvailable()) return { ok: false, engine: "sapi", reason: "not-windows" };
   const dir = path.join(os.tmpdir(), "friday-sapi");
-  fs.mkdirSync(dir, { recursive: true });
+  await fs.promises.mkdir(dir, { recursive: true });
   const file = path.join(dir, `${crypto.randomBytes(8).toString("hex")}.wav`);
   const noteDue = now() - hindiNoteAt >= HINDI_NOTE_EVERY_MS;
   const command = sapi.sapiCommand(text, {
@@ -1430,13 +1461,11 @@ async function speakSystem(
   // The Hindi guard: a Devanagari line with no Hindi voice is not read letter by letter. One English note says why
   // (at most once in ten minutes); every other clause of the reply is refused quietly.
   if (line === "no-hindi") {
-    const spokenNote = fs.existsSync(file) && fs.statSync(file).size > 44;
-    const audioBase64 = spokenNote ? fs.readFileSync(file).toString("base64") : "";
-    try {
-      fs.rmSync(file, { force: true });
-    } catch {
+    const spokenNote = (await sizeOf(file)) > 44;
+    const audioBase64 = spokenNote ? (await fs.promises.readFile(file)).toString("base64") : "";
+    await fs.promises.rm(file, { force: true }).catch(() => {
       /* nothing written */
-    }
+    });
     if (spokenNote) hindiNoteAt = now();
     return spokenNote
       ? {
@@ -1458,25 +1487,21 @@ async function speakSystem(
           note: sapi.NO_HINDI_SPOKEN_NOTE,
         };
   }
-  const ready = result.ok && fs.existsSync(file) && fs.statSync(file).size > 44;
+  const ready = result.ok && (await sizeOf(file)) > 44;
   if (!ready) {
-    try {
-      fs.rmSync(file, { force: true });
-    } catch {
+    await fs.promises.rm(file, { force: true }).catch(() => {
       /* nothing written */
-    }
+    });
     return {
       ok: false,
       engine: "sapi",
       reason: scrubPaths(result.error || "sapi wrote no audio").slice(0, 240),
     };
   }
-  const audioBase64 = fs.readFileSync(file).toString("base64");
-  try {
-    fs.rmSync(file, { force: true });
-  } catch {
+  const audioBase64 = (await fs.promises.readFile(file)).toString("base64");
+  await fs.promises.rm(file, { force: true }).catch(() => {
     /* the clip is already in memory */
-  }
+  });
   const other = line.startsWith("other ");
   const indian = Boolean(line) && line !== "none-indian" && !other;
   return {
@@ -1598,6 +1623,7 @@ module.exports = {
   speakLocal,
   speakPcm,
   resetWarmUp,
+  markSpeakerCold,
   cancelPcm,
   PCM_CANCELLED_KEEP,
   echoShadow,

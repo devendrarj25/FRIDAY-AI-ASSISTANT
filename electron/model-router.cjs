@@ -599,8 +599,23 @@ function classifyError(input) {
   if (status === 408 || has("timeout", "timed out", "deadline")) {
     return withStep({ category: "timeout", retryable: true, cooldownMs: 30_000 });
   }
-  if (has("context length", "context window", "context overflow", "too many tokens")) {
-    return { category: "context_overflow", retryable: false, cooldownMs: 5 * 60_000 };
+  // Ollama: "the prompt is longer than the context length currently available to the model"; llama.cpp (FRIDAY
+  // Core): "request (N tokens) exceeds the available context size (M tokens)" and "input (N tokens) is larger than the
+  // max context size". The size of THIS request, never the model's health: no cooldown, and the walk retries once
+  // compacted (`compactRetry`) before a model with a larger window answers.
+  if (
+    has(
+      "context length",
+      "context window",
+      "context overflow",
+      "context size",
+      "exceeds the available context",
+      "larger than the max context",
+      "prompt is longer than the context",
+      "too many tokens",
+    )
+  ) {
+    return { category: "context_overflow", retryable: false, cooldownMs: 0 };
   }
   if (
     has(
@@ -858,6 +873,18 @@ class ProviderHealthManager {
         : { message: error, modelId };
     const classified = classifyError(payload);
     const entry = this.get(modelId);
+    // Too long for the window is the size of that one request, not the model's health: no failure count, no
+    // recency penalty and no cooldown, so the only local model is never pushed out by one long turn.
+    if (classified.category === "context_overflow") {
+      const kept = {
+        ...entry,
+        modelId,
+        lastError: redactRouterText(String(payload.message || error || "")).slice(0, 400),
+        facts: classified.facts || entry.facts || null,
+      };
+      this.state.set(modelId, kept);
+      return { ...kept, ...classified, cooldownMs: 0 };
+    }
     const failures = entry.failures + 1;
     // Exponential backoff, capped, so a flaky provider is retried sensibly.
     // A wait the provider named is used as told. A guessed per-minute wait grows
@@ -1097,6 +1124,11 @@ function describe(model, health, now = Date.now()) {
     latencyMs: state?.latencyMs ?? model.latencyMs ?? null,
     // Measured time to first words (spoken turns are scored on it, not on the whole duration).
     ttftMs: percentile(state?.ttft?.voice, 50) ?? model.ttftMs ?? null,
+    // How many spoken first-word times and answer speeds were measured, and the median speed in tokens per second
+    // (Auto orders the local and cloud lanes on these once both lanes have enough samples, see measuredLaneOrder).
+    ttftCount: Array.isArray(state?.ttft?.voice) ? state.ttft.voice.length : 0,
+    tpsP50: percentile(state?.tpsSamples, 50) ?? model.tpsP50 ?? null,
+    tpsCount: Array.isArray(state?.tpsSamples) ? state.tpsSamples.length : 0,
     available: !(state && state.cooldownUntil > now),
     spendCapUsd: Number(model.spendCapUsd ?? model.meta?.spendCapUsd) || 0,
   };
@@ -1376,6 +1408,11 @@ function scoreModel(
   // its voice score. Typed chat keeps the duration.
   const speedMs = surface === "voice" && model.ttftMs ? model.ttftMs : model.latencyMs;
   if (speedMs) score += Math.max(-1, 1 - speedMs / 2000);
+  // Typed chat also reads the measured answer speed (median tokens per second, at least three samples): a model
+  // that writes fast scores up to one point more, a slow one up to one less. Voice stays on time to first words.
+  if (surface !== "voice" && measuredTps(model) !== null) {
+    score += Math.max(-1, Math.min(1, (measuredTps(model) - 15) / 30));
+  }
   if (surface === "voice") {
     if (speedMs) score += Math.max(-1, 1 - speedMs / 2000) * 2;
     score += (qp.speedScore || 0) * 4;
@@ -2447,6 +2484,65 @@ function fallbackAdvances(category, options = {}) {
   ].includes(name);
 }
 
+/** Recent turns a compacted retry keeps (the kernel then also fits the turn into half the model's window). */
+const COMPACT_HISTORY_TURNS = 2;
+
+/**
+ * The one retry after a model refused the turn as longer than its window: retry the SAME model once with the history
+ * cut to the last two turns and `compact` sent to the kernel; after that `fallbackAdvances` lets a model with a larger
+ * window answer. `{ retry: boolean, history }`. A context error never cools the model down (cooldownMs 0).
+ */
+function compactRetry({ category, compacted = false, history, error = "" } = {}) {
+  if (category !== "context_overflow" || compacted === true) return { retry: false, history };
+  // The kernel already made its own compacted retry of this model ("even after trimming"): a third try of the same
+  // model would only add delay, so the walk goes on to the next model at once.
+  if (/even after trimming/i.test(String(error || ""))) return { retry: false, history };
+  const turns = Array.isArray(history) ? history.slice(-COMPACT_HISTORY_TURNS) : history;
+  return { retry: true, history: turns };
+}
+
+/**
+ * Undo a compacted retry before the walk moves to the next model: the history comes back whole and `compact` is
+ * no longer sent, so a model with a larger window (the 9b, a cloud model) answers with the full conversation and its
+ * tools. Only the model that refused the turn was squeezed.
+ */
+function restoreCompacted(request) {
+  if (!request || request.compacted !== true) return request;
+  if (Object.prototype.hasOwnProperty.call(request, "fullHistory")) {
+    request.history = request.fullHistory;
+    delete request.fullHistory;
+  }
+  request.compacted = false;
+  return request;
+}
+
+/** The window a context failure names ("(4096 tokens)", "context size (8192 tokens)"), or null. */
+function overflowWindow(failure) {
+  const text = String(failure?.error || failure?.message || "");
+  const found =
+    /available context size \((\d+) tokens\)|max context size \((\d+) tokens\)|context window exceeded \((\d+) tokens\)/i.exec(
+      text,
+    );
+  const n = found ? Number(found[1] || found[2] || found[3]) : NaN;
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+/** "That was too long for X's 8k window even after trimming..." when every failure is the request's size, else "". */
+function contextOverflowMessage(failures = []) {
+  const list = Array.isArray(failures) ? failures : [];
+  if (
+    !list.length ||
+    !list.every((f) => (f.category || classifyError(f.error).category) === "context_overflow")
+  ) {
+    return "";
+  }
+  const first = list[0];
+  const window = overflowWindow(first);
+  const who = first.label || first.modelId || "this model";
+  const size = window ? `'s ${Math.max(1, Math.round(window / 1024))}k window` : "'s window";
+  return `That was too long for ${who}${size} even after trimming. Start a new chat or use a larger model.`;
+}
+
 function fallbackTier(candidate, failed) {
   const sameModel =
     candidate.id !== failed.id &&
@@ -3066,6 +3162,9 @@ function explainFailure({
       "Doosra model par nahi bheja.",
     ].join("\n");
   }
+  // Too long for the window is the request's size, not a connection problem: never "couldn't connect".
+  const tooLong = contextOverflowMessage(failures);
+  if (tooLong) return tooLong;
   const lines = [
     offline
       ? "FRIDAY is offline, so only local models can answer — and none is running."
@@ -3183,6 +3282,8 @@ function blockedSummary({ detail = "", failures = [], offline = false, checked =
   const coded =
     first && /^[A-Z][A-Z_]{3,}:\s*/.test(first) ? first.replace(/^[A-Z][A-Z_]{3,}:\s*/, "") : "";
   if (coded) return coded;
+  const tooLong = contextOverflowMessage(failures);
+  if (tooLong) return tooLong;
   const list = (Array.isArray(failures) ? failures : []).slice(0, 3).map((failure) => {
     const category = failure.category || classifyError(failure.error).category;
     return `${failure.label || failure.modelId} ${HEALTH_REASON[category] || "failed"}`;
@@ -3291,6 +3392,55 @@ function paidLaneOpen(options = {}) {
   return true;
 }
 
+/** Measurements a lane order may trust: at least this many samples. */
+const MEASURED_MIN_SAMPLES = 3;
+/** The other lane must be this much faster to go first; a tie keeps local first. */
+const MEASURED_LEAD = 1.5;
+
+/** The median tokens per second of a model with enough samples, or null. */
+function measuredTps(model) {
+  const tps = Number(model?.tpsP50);
+  return Number(model?.tpsCount) >= MEASURED_MIN_SAMPLES && Number.isFinite(tps) && tps > 0
+    ? tps
+    : null;
+}
+
+/**
+ * Auto's measured lane order: "cloud" when the fastest usable verified-free cloud model is clearly faster than the
+ * fastest usable local one (chat: median tokens per second; voice: median time to first words), "local" when local is
+ * at least as fast, null when either lane lacks three measured samples (the loaded-model rule then stands). Never
+ * consulted for a private, offline or local-only turn: decideLane returns before it, and executionPlan removes every
+ * cloud leg of a SENSITIVE turn.
+ */
+function measuredLaneOrder(models, surface) {
+  const usable = (models || []).filter(
+    (m) =>
+      !m?.coolingDown &&
+      m?.available !== false &&
+      m?.status !== "unavailable" &&
+      m?.meta?.loaded !== false,
+  );
+  const local = usable.filter((m) => modelAccess.isLocalModel(m));
+  const cloud = usable.filter((m) => !modelAccess.isLocalModel(m) && m.access === "free");
+  if (surface === "voice") {
+    const ttft = (list) =>
+      Math.min(
+        ...list
+          .filter((m) => Number(m.ttftCount) >= MEASURED_MIN_SAMPLES && Number(m.ttftMs) > 0)
+          .map((m) => Number(m.ttftMs)),
+      );
+    const l = ttft(local);
+    const c = ttft(cloud);
+    if (!Number.isFinite(l) || !Number.isFinite(c)) return null;
+    return c * MEASURED_LEAD <= l ? "cloud" : "local";
+  }
+  const best = (list) => Math.max(...list.map(measuredTps).filter((v) => v !== null));
+  const l = best(local);
+  const c = best(cloud);
+  if (!Number.isFinite(l) || !Number.isFinite(c) || l <= 0 || c <= 0) return null;
+  return c >= l * MEASURED_LEAD ? "cloud" : "local";
+}
+
 function localCapableLoaded(models) {
   return (models || []).some((model) => {
     if (!modelAccess.isLocalModel(model)) return false;
@@ -3352,7 +3502,19 @@ function decideLane(models, options = {}) {
   // Hybrid is local first by its own definition: cloud answers only when no local model can, and both firewalls
   // still decide whether it may. Auto looks at what is actually loaded.
   const hybrid = mode === "hybrid";
-  const localFirst = hybrid || localCapableLoaded(models);
+  const surface =
+    options.surface === "voice" || options.surface === "chat" ? options.surface : "chat";
+  // Auto picks the faster lane once both are measured (three samples each); a tie stays local first.
+  const measured =
+    hybrid || !localCapableLoaded(models)
+      ? null
+      : measuredLaneOrder(
+          options.health
+            ? models.map((m) => describe(m, options.health, options.now ?? Date.now()))
+            : models,
+          surface,
+        );
+  const localFirst = hybrid || (localCapableLoaded(models) && measured !== "cloud");
   const handoff = localFirst
     ? ["local", "cloud-free", ...(paidOpen ? ["cloud-paid"] : [])]
     : ["cloud-free", "local", ...(paidOpen ? ["cloud-paid"] : [])];
@@ -3361,9 +3523,11 @@ function decideLane(models, options = {}) {
     handoff,
     reason: hybrid
       ? "hybrid is local first; cloud answers only when no model on this PC can"
-      : localFirst
-        ? "a capable local model is available, so the local lane is first"
-        : "no capable local model is loaded, so verified free cloud is first",
+      : measured === "cloud"
+        ? "a verified free cloud model measured clearly faster than the local ones, so the cloud lane is first"
+        : localFirst
+          ? "a capable local model is available, so the local lane is first"
+          : "no capable local model is loaded, so verified free cloud is first",
     paidOpen,
   };
 }
@@ -4352,6 +4516,10 @@ module.exports = {
   runZeroSpendProbes,
   repairModelIssue,
   fallbackAdvances,
+  compactRetry,
+  restoreCompacted,
+  contextOverflowMessage,
+  measuredLaneOrder,
   orderFallbacks,
   commitCatalogue,
   publicDecision,

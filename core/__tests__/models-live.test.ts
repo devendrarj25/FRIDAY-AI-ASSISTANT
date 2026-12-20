@@ -15,6 +15,7 @@ import {
   tagMatches,
 } from "../../src/lib/friday/model-catalog";
 import { formatRetry, formatTokens, modelLiveState } from "../../src/lib/friday/model-live";
+import { isDirectAsk } from "../../src/lib/friday/installer-answers";
 import {
   answerModelsQuestion,
   modelNamed,
@@ -295,6 +296,25 @@ describe("FRIDAY answers about her own models", () => {
     expect(answerModelsQuestion("how many tokens are in this paragraph", view())).toBeNull();
     expect(answerModelsQuestion("write a poem about the sea", view())).toBeNull();
     expect(answerModelsQuestion("is this model good at maths", view())).toBeNull();
+  });
+
+  it("answers only a clear, short, direct question; a whole sentence that mentions a model goes to the chat model", () => {
+    // the owner's own Hinglish sentence of 2026-12-20, and its kin in English and Devanagari
+    for (const sentence of [
+      "mere kahne ki kya jarurt hai tume pata nhi hai kya ki sirf ek model ke bharoshe chalogi kya tum",
+      "sirf ek model ke bharose chalogi kya",
+      "agar ye model kaam nahi kare to kya hai doosra",
+      "why do you keep using only one model when other models are installed and connected",
+      "but which models are installed if the cloud is down",
+      "क्या तुम सिर्फ एक मॉडल के भरोसे चलोगी",
+    ]) {
+      expect(answerModelsQuestion(sentence, view()), sentence).toBeNull();
+      expect(isDirectAsk(sentence), sentence).toBe(false);
+    }
+    // short direct questions keep their instant answer, in English and Hinglish
+    expect(answerModelsQuestion("kaun se model installed hain", view())).toMatch(/Qwen2\.5 1\.5B/i);
+    expect(answerModelsQuestion("which models are installed?", view())).toMatch(/Qwen2\.5 1\.5B/i);
+    expect(answerModelsQuestion("kitne models hain", view())).toMatch(/Qwen2\.5 1\.5B/i);
   });
 
   it("only downloads a model it can name exactly", () => {

@@ -61,6 +61,19 @@ _ROMAN_NUMBERS = {
 _CONTEXT_SPELLING = {**_ROMAN_NUMBERS, "me": "में"}
 # "main" is English before a noun that makes it "main menu", and after an English determiner ("the main page").
 _MAIN_BEFORE = frozenset("a an the this that our your my its their".split())
+# Shared words that are also plain English words: inside an English phrase of a Hinglish line they stay English.
+_ENGLISH_TOO = frozenset("me to do hi".split())
+# English verbs that take "me" as their object ("remind me", "call me"), so "me" after them is never Hindi "में".
+_ME_VERBS = frozenset(
+    """remind call tell help give show send let ping text email message ask told called sent gave take bring meet join
+    wake excuse thank miss love follow""".split()
+)
+# Of those, the ones that are nouns too: "call me baat hui" and "email me attachment hai" read "में" (in the call, in
+# the email). Their "me" is English only at the end of the line or before an English object ("email me the file").
+_ME_NOUNS = frozenset("call text email message ping".split())
+_ME_OBJECT_START = frozenset(
+    "the a an your my this that it its at on back later tomorrow today tonight now when if about please".split()
+)
 _MAIN_NOUNS = frozenset(
     """menu page screen window branch office street road gate door entrance course dish thread character idea point
     reason issue goal focus function loop file folder drive account tab bar panel thing event feature topic""".split()
@@ -178,6 +191,21 @@ def identify(text: str) -> list[tuple[int, int, str]]:
     for i, word in enumerate(lowered):
         before, after = lowered[i - 1] if i else "", lowered[i + 1] if i + 1 < len(lowered) else ""
         if word == "main" and (before in _MAIN_BEFORE or after in _MAIN_NOUNS):
+            kinds[i] = "english"
+    for i, word in enumerate(lowered):
+        if word not in _ENGLISH_TOO or kinds[i] != "roman-hindi":
+            continue
+        # "want to go", "please do it": English on both sides stays English. "me" is English only as the object of an
+        # English verb ("remind me"): between two nouns it is the Hindi "में" ("phone me battery kam hai"), and so it is
+        # after a word that is also a noun ("email me attachment bhej do") unless an English object follows.
+        english_before = i > 0 and kinds[i - 1] == "english" and lowered[i - 1] not in _SHARED
+        english_after = i + 1 < len(kinds) and kinds[i + 1] == "english" and lowered[i + 1] not in _SHARED
+        if word == "me":
+            before = lowered[i - 1] if i > 0 else ""
+            after = lowered[i + 1] if i + 1 < len(lowered) else ""
+            if before in _ME_VERBS and (before not in _ME_NOUNS or after == "" or after in _ME_OBJECT_START):
+                kinds[i] = "english"
+        elif english_before and english_after:
             kinds[i] = "english"
     for i, word in enumerate(lowered):
         if word in _ROMAN_NUMBERS and kinds[i] == "english" and found[i].group(0).isascii():

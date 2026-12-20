@@ -7,11 +7,15 @@ import {
   voiceBudgetLine,
 } from "../../src/lib/friday/assistant-mode";
 import {
+  finishReplyClock,
   LatencyMonitor,
+  LiveStageClock,
   StageClock,
+  TurnClocks,
   UNSTAMPED_STAGES,
   VOICE_STAGES,
 } from "../../src/lib/friday/voice-engine/latency-monitor";
+import { SoakRecorder } from "../../src/lib/friday/voice-engine/soak-recorder";
 
 /** A fixed-clock turn: speech 0..1000, endpoint hold 400, first sound 700 ms after the speech end. */
 function turn(firstSoundAt: number, monitor: LatencyMonitor) {
@@ -70,10 +74,20 @@ describe("voice latency budget wiring", () => {
 
   it("assistant mode stamps at the existing mic and playback events and the row is in the diagnostics", () => {
     const mode = readFileSync("src/lib/friday/assistant-mode.ts", "utf8");
-    expect(mode).toMatch(/listening === "thinking"\)\s*stampEndpoint\(this\.turnStages/);
+    // The endpoint lands on the clip's own hearing clock, which then waits in recognition.
     expect(mode).toMatch(
-      /mark\("playbackFirstSample"\);\s*if \(!this\.budgetRecorded\) this\.budgetRecorded = recordTurnBudget/,
+      /listening === "thinking"\)\s*stampEndpoint\(this\.hearingStages\.listening, this\.endpointHoldMs\(\)\);\s*if \(listening === "thinking"\) this\.hearingStages\.sent\(\)\.mark\("sttAudioFirstSent"\);/,
     );
+    // The first sound is the first sample really playing (onFirstSample), never the clip in hand (onStart).
+    expect(mode).toMatch(
+      /onFirstSample: \(\) => \{[\s\S]*?mark\("playbackFirstSample"\);\s*if \(!this\.budgetRecorded\) this\.budgetRecorded = recordTurnBudget[\s\S]*?markTurnStage\("spoken", true, "", this\.spokenDetail\(\), Date\.now\(\), turnId\)/,
+    );
+    const onStart =
+      /onStart: \(\) => \{\s*if \(gen !== this\.speechGen\) return;[\s\S]*?\n {6}\},/.exec(
+        mode,
+      )?.[0] ?? "";
+    expect(onStart).toContain("pauseForSpeech");
+    expect(onStart).not.toContain("playbackFirstSample");
     const ui = readFileSync("src/components/friday/VoiceDiagnostics.tsx", "utf8");
     expect(ui).toContain("Voice latency budget");
     expect(ui).toContain("voiceBudgetLine()");
@@ -110,7 +124,9 @@ describe("voice latency budget wiring", () => {
     const dir = "src/lib/friday";
     const files = [
       "assistant-mode.ts",
-      ...["sarvam-realtime-stt.ts", "sarvam-streaming-tts.ts"].map((f) => join("voice-engine", f)),
+      ...["sarvam-realtime-stt.ts", "sarvam-streaming-tts.ts", "latency-monitor.ts"].map((f) =>
+        join("voice-engine", f),
+      ),
     ];
     const source = files.map((f) => readFileSync(join(dir, f), "utf8")).join("\n");
     for (const stage of VOICE_STAGES) {
@@ -127,12 +143,187 @@ describe("voice latency budget wiring", () => {
       "endToFirstAudible",
       "brainTokenToFirstAudible",
       "firstClauseToFirstAudible",
-      "eagerOverlap",
-      "ackArmedToAudible",
+      "wakeToFirstSound",
     ])
       expect(ui).toContain(`figureLine("${metric}")`);
+    // The two figures behind an owner switch are told whether the switch is on.
+    expect(ui).toMatch(/figureLine\("eagerOverlap", voiceLatency, \{\s*eagerTurn: preferences/);
+    expect(ui).toMatch(
+      /figureLine\("ackArmedToAudible", voiceLatency, \{\s*instantAck: preferences/,
+    );
     expect(ui).toContain("unstampedStagesLine()");
     expect(ui).toContain("speech end is an estimate");
     expect(ui).toContain("Voice latency budget (speech end to first sound)");
+  });
+});
+
+/** A reply clock in the shape assistant mode leaves it: a clip heard, sent, transcribed and accepted. */
+function heardTurn(clocks: TurnClocks, start: number, endAt: number, finalAt: number): StageClock {
+  clocks.speechStart(start);
+  stampEndpoint(clocks.listening, 400, endAt);
+  clocks.sent().mark("sttAudioFirstSent", endAt);
+  clocks.heard().mark("sttFinalReceived", finalAt);
+  const reply = clocks.take();
+  if (!reply) throw new Error("no clock taken");
+  return reply;
+}
+
+describe("a reply in flight keeps its own clock (the owner's PC: 21 empty drops, 19 ambient lines, 4.6 s replies)", () => {
+  it("a noise onset between the endpoint and the first sample no longer wipes the budget", () => {
+    const monitor = new LatencyMonitor();
+    const clocks = new TurnClocks(() => 0);
+    clocks.speechStart(0);
+    stampEndpoint(clocks.listening, 400, 1000);
+    clocks.sent().mark("sttAudioFirstSent", 1000);
+    // Noise starts while the clip is in recognition, and again while the reply is being made.
+    clocks.speechStart(1300);
+    clocks.heard().mark("sttFinalReceived", 2700);
+    const reply = clocks.take();
+    expect(reply?.at("micSpeechEnd")).toBe(600);
+    clocks.speechStart(3000);
+    reply?.mark("brainRequestStarted", 2710);
+    reply?.mark("brainFirstToken", 3900);
+    reply?.mark("ttsRequestStarted", 4000);
+    reply?.mark("ttsFirstAudioReceived", 4800);
+    reply?.mark("audioFirstDecoded", 4800);
+    reply?.mark("playbackFirstSample", 4920);
+    expect(recordTurnBudget(reply as StageClock, monitor)).toBe(true);
+    expect(monitor.budgetVerdict().firstSound?.p50).toBe(4320);
+    expect(reply?.durations()).toMatchObject({
+      sttFinal: 1700,
+      ttsDecode: 0,
+      finalToFirstAudible: 2220,
+      endToFirstAudible: 4320,
+    });
+    // The noise onset only started a new listening clock.
+    expect(clocks.listening.at("micSpeechStart")).toBe(3000);
+    expect(clocks.listening.at("micSpeechEnd")).toBeNull();
+  });
+
+  it("an ambient transcript in between is never taken, and the next accepted clip is its own", () => {
+    const clocks = new TurnClocks(() => 0);
+    const reply = heardTurn(clocks, 0, 1000, 2000);
+    // An ambient line: heard, sent and transcribed, then routed ✗ (nothing takes it).
+    clocks.speechStart(2500);
+    stampEndpoint(clocks.listening, 400, 3500);
+    clocks.sent();
+    clocks.heard().mark("sttFinalReceived", 4000);
+    reply.mark("playbackFirstSample", 4600);
+    expect(reply.budgetTurn().firstSound).toBe(4000);
+    // The next accepted turn replaces the ambient clip, which never reached the reply clock.
+    const next = heardTurn(clocks, 6000, 7000, 7500);
+    expect(next.at("micSpeechStart")).toBe(6000);
+    expect(next).not.toBe(reply);
+  });
+
+  it("a routed ✓ with nothing waiting changes nothing, and a typed turn gets a clean clock", () => {
+    const clocks = new TurnClocks(() => 0);
+    expect(clocks.take()).toBeNull();
+    const fresh = clocks.take(true);
+    expect(fresh?.at("micSpeechStart")).toBeNull();
+    // A streaming ear that finished before the clip was handed over is taken too.
+    clocks.speechStart(10);
+    clocks.listening.mark("sttFinalReceived", 50);
+    expect(clocks.take()?.at("micSpeechStart")).toBe(10);
+  });
+
+  it("a typed or queued turn never inherits a dropped clip's stale speech end", () => {
+    const clocks = new TurnClocks(() => 0);
+    // An empty or ambient clip: sent to recognition, its transcript dropped before the final was stamped.
+    clocks.speechStart(0);
+    stampEndpoint(clocks.listening, 400, 1000);
+    clocks.sent();
+    const typed = clocks.take(true);
+    expect(typed?.at("micSpeechEnd")).toBeNull();
+    expect(typed?.at("micSpeechStart")).toBeNull();
+    // The dropped clip is gone: a routed ✓ that follows has nothing stale to take either.
+    expect(clocks.take()).toBeNull();
+    // An accepted clip (its final stamped) is still taken by a fresh take, as the voice turn's own clock.
+    clocks.speechStart(2000);
+    stampEndpoint(clocks.listening, 400, 3000);
+    clocks.sent().mark("sttAudioFirstSent", 3000);
+    clocks.heard().mark("sttFinalReceived", 3600);
+    expect(clocks.take(true)?.at("micSpeechStart")).toBe(2000);
+  });
+
+  it("closing a reply gives the soak a real first sound: speech end to first sample", () => {
+    const monitor = new LatencyMonitor();
+    const soak = new SoakRecorder();
+    soak.start(0);
+    const clocks = new TurnClocks(() => 0);
+    const reply = heardTurn(clocks, 0, 1000, 2000);
+    reply.mark("ttsRequestStarted", 2100);
+    reply.mark("playbackFirstSample", 2500);
+    const budgetRecorded = recordTurnBudget(reply, monitor);
+    const done = finishReplyClock(reply, budgetRecorded, monitor);
+    if (done) soak.turn(3000, done.firstSoundMs);
+    expect(soak.record().turns).toEqual([{ at: 3000, firstSoundMs: 1900 }]);
+    // The budget was recorded once, at the first sample, not again at the close.
+    expect(monitor.budgetVerdict().turns).toBe(1);
+    // A clock with no gap at all adds no soak row.
+    expect(finishReplyClock(new StageClock(() => 0), false, monitor)).toBeNull();
+    // With no speech end (a typed turn), the soak keeps the request-to-first-sound time.
+    const typed = new StageClock(() => 0);
+    typed.mark("ttsRequestStarted", 100);
+    typed.mark("playbackFirstSample", 350);
+    expect(finishReplyClock(typed, false, monitor)?.firstSoundMs).toBe(250);
+  });
+
+  it("a session-long stream stamps through a live clock into the clock of that moment", () => {
+    let current = new StageClock(() => 0);
+    const live = new LiveStageClock(() => current);
+    live.mark("ttsRequestStarted", 5);
+    const first = current;
+    current = new StageClock(() => 0);
+    live.mark("ttsRequestStarted", 9);
+    expect(first.at("ttsRequestStarted")).toBe(5);
+    expect(current.at("ttsRequestStarted")).toBe(9);
+    expect(live.at("ttsRequestStarted")).toBe(9);
+  });
+
+  it("assistant mode wires the hearing clock, the promotion and the first sample", () => {
+    const mode = readFileSync("src/lib/friday/assistant-mode.ts", "utf8");
+    const onSpeech = mode.slice(
+      mode.indexOf("onSpeechStart: () => {"),
+      mode.indexOf("wakeProbe: async"),
+    );
+    expect(onSpeech).toContain("this.hearingStages.speechStart();");
+    // A voice onset never finishes or resets the reply in flight.
+    expect(onSpeech).not.toMatch(/turnStages\.(reset|finish)\(/);
+    expect(mode).toMatch(
+      /private markTurnAccepted\(command = ""\) \{\s*this\.promoteTurnStages\(true\);/,
+    );
+    expect(mode).toMatch(
+      /onTurnRouted\(\(turnId\) => \{\s*if \(this\.routingSideQuestion\) \{[\s\S]{0,400}?this\.hearingStages\.take\(\);\s*return;\s*\}\s*this\.replyTurnId = turnId;\s*this\.promoteTurnStages\(false\);/,
+    );
+    // A quick-lane side question is routed ✓ while the main reply plays: it must not close that reply's clock.
+    expect(mode).toMatch(
+      /this\.routingSideQuestion = side && result\.accepted && result\.reason === "quick-lane";\s*try \{\s*markTurnStage\(\s*"routed",/,
+    );
+    expect(mode).toMatch(/\} finally \{\s*this\.routingSideQuestion = false;\s*\}/);
+    // An adopted draft's lines belong to the turn that adopted it, even if they are replayed before its routed ✓.
+    expect(mode).toMatch(
+      /this\.replyTurnId = currentVoiceTurnId\(\) \?\? this\.replyTurnId;\s*if \(brain\.adoptDraft\(/,
+    );
+    expect(mode).toMatch(/this\.finishTurnStages\(\);\s*this\.soak\.stop\(Date\.now\(\)\);/);
+    expect(mode).toMatch(/this\.hearingStages\.heard\(\)\.mark\("sttFinalReceived"\);/);
+    // Wake: the early wake, the wake probe and a partial land on the utterance being heard; the transcript fallback
+    // lands on the clip in recognition. None of them stamps the reply in flight.
+    expect(mode.match(/this\.hearingStages\.listening\.mark\("wakeDetected"\)/g)?.length).toBe(3);
+    expect(mode).toMatch(
+      /if \(wake\.matched\) this\.hearingStages\.heard\(\)\.mark\("wakeDetected"\);/,
+    );
+    expect(mode).not.toMatch(/this\.turnStages\.mark\("wakeDetected"\)/);
+    expect(mode).toMatch(
+      /if \(!started\.started\) return;\s*this\.hearingStages\.heard\(\)\.mark\("eagerStarted"\);/,
+    );
+    expect(mode).toMatch(/seen\?\.mark\("eagerResolved"\)/);
+    // The brain request is stamped where the brain is really asked, not with the final transcript.
+    expect(mode).toMatch(
+      /\.mark\("brainRequestStarted"\);\s*let result = brain\.send\(command, payload\);/,
+    );
+    expect(mode).not.toMatch(
+      /mark\("sttFinalReceived"\);\s*this\.turnStages\.mark\("brainRequestStarted"\)/,
+    );
   });
 });

@@ -107,6 +107,36 @@ export function resetVoiceEngineWarm(): void {
   engineWarmTries = 0;
 }
 
+/** Keep-warm asks at most this often: the worker idles out after minutes, so twice a minute is plenty. */
+export const KEEP_WARM_EVERY_MS = 30_000;
+let keepWarmAt = Number.NEGATIVE_INFINITY;
+
+/** Is a keep-warm ask due now? Never twice inside `KEEP_WARM_EVERY_MS`. */
+export function keepWarmDue(now: number, lastAt: number, everyMs = KEEP_WARM_EVERY_MS): boolean {
+  return !(now - lastAt < everyMs);
+}
+
+/**
+ * Keep the local voice warm while Auto mode listens: a voice onset or a wake asks the speech worker's `warm: true`
+ * op, which is a no-op in the main process while the model is loaded and starts the load when the worker was
+ * unloaded after its idle time. The load then overlaps the owner's speech and recognition instead of the first
+ * reply. Nothing is spoken or kept. Resolves false when no ask was sent (too soon, or no desktop bridge).
+ */
+export async function keepVoiceWarm(now: number = Date.now()): Promise<boolean> {
+  const api = bridge();
+  if (!api?.speakNeuralPcm || !keepWarmDue(now, keepWarmAt)) return false;
+  keepWarmAt = now;
+  const answered = await api
+    .speakNeuralPcm({ text: "", rate: 1, style: activeLocalStyle(), warm: true })
+    .catch(() => null);
+  return answered?.ok === true;
+}
+
+/** Test hook: the next keep-warm ask is due at once. */
+export function resetKeepWarm(): void {
+  keepWarmAt = Number.NEGATIVE_INFINITY;
+}
+
 async function speak(
   text: string,
   lang: string,

@@ -115,6 +115,32 @@ const PHRASES: Array<[RegExp, string]> = [
   [/^(?:models?|मॉडल)\s+(?:scan|refresh|rescan|स्कैन)$/iu, "scan models"],
 ];
 
+/** The most words a direct question or command about FRIDAY's own tools and models may have. */
+export const DIRECT_ASK_MAX_WORDS = 9;
+/**
+ * Words of a longer thought (a condition, a reason, a complaint): "agar ... to", "kyunki", "lekin", "mere kahne ki
+ * kya jarurat", "sirf ek model ke bharose chalogi". A sentence with one is for the chat model, never a fixed answer.
+ */
+const LONGER_THOUGHT =
+  /\b(?:agar|if|because|kyunki|kyonki|lekin|but|magar|warna|otherwise|jarurat|jarurt|zarurat|zaroorat|jaroorat|bharos\w*|bharosh\w*|sirf|chalog\w*|chaloge|should)\b|अगर|क्योंकि|लेकिन|मगर|ज़रूरत|जरूरत|भरोसे|सिर्फ/iu;
+
+/**
+ * True for a clear, short, direct question or command ("which models are installed", "kaun se model hain",
+ * "ollama band karo"): at most DIRECT_ASK_MAX_WORDS words and no clause of a longer thought. The deterministic
+ * answers (installed models, providers, tools, the fleet) fire only for these; a whole sentence that merely mentions
+ * "model" goes to the chat model with its full context.
+ */
+export function isDirectAsk(text: string, maxWords = DIRECT_ASK_MAX_WORDS): boolean {
+  const t = String(text ?? "")
+    .trim()
+    .replace(/[?.!।]+$/u, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!t) return false;
+  if (t.split(" ").length > maxWords) return false;
+  return !LONGER_THOUGHT.test(t);
+}
+
 /**
  * The English form of a Hinglish or Devanagari command, so every handler reads one shape: "git update karo" is
  * "update git", "ollama band karo" is "stop ollama", "doctor chalao" is "quick doctor", "सब ठीक करो" is "fix all
@@ -339,6 +365,8 @@ export function answerInstallerQuestion(text: string, view: InstallerView): stri
     .replace(/\s+/g, " ")
     .trim();
   if (t.length < 6 || t.length > 160) return null;
+  // Only a clear, short, direct question gets a fixed answer; a whole sentence goes to the chat model.
+  if (!isDirectAsk(t)) return null;
 
   if (SETUP_ASK.some((re) => re.test(t))) return setupAnswer(view);
   if (ROOT_ASK.some((re) => re.test(t))) return rootAnswer(view);

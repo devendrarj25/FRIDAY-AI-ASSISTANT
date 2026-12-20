@@ -63,7 +63,8 @@ os.environ.setdefault("TRANSFORMERS_NO_ADVISORY_WARNINGS", "1")
 # llama-server. Bump both this tag and the sha256 together, never one of them.
 LLAMA_CPP_TAG = "b13537"
 # sha256 of convert_lora_to_gguf.py at tag b13537 (ggml-org/llama.cpp), read from raw.githubusercontent.com on
-# 2026-12-20 (23274 bytes, git blob a6c9002aa6e78e8d87a52c0c40ef4ab23dc34c2e); written by scripts/gguf-converter-lock.cjs.
+# 2026-12-20 (23274 bytes, git blob a6c9002aa6e78e8d87a52c0c40ef4ab23dc34c2e);
+# written by scripts/gguf-converter-lock.cjs.
 CONVERT_SCRIPT_SHA256: str | None = "9d278b02b1a7a848372f893015c078d150b5c0590859310c1a133440e772ff95"
 # The converter is not one file. At this tag convert_lora_to_gguf.py imports the llama.cpp `conversion/` package and the
 # `gguf-py/gguf` package from beside itself (read from the tag's own sources on 2026-12-20: `from conversion import ...`

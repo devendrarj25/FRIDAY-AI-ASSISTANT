@@ -341,7 +341,9 @@ let qosTimer = null;
 /** The processes that serve the owner now: the window, graphics, the audio service, the kernel and the tracked helpers. */
 function qosRows() {
   const rows = [{ pid: process.pid, role: "main" }];
-  for (const entry of appMetricsCached(1500)) {
+  // Only the pids are read here, so the answer of the governor window (10 s) is enough: `app.getAppMetrics()` is a
+  // synchronous native call that lists every child process on the thread that owns the window.
+  for (const entry of appMetricsCached(10_000)) {
     if (entry?.type === "Tab") rows.push({ pid: entry.pid, role: "renderer" });
     else if (entry?.type === "GPU") rows.push({ pid: entry.pid, role: "gpu" });
     else if (
@@ -772,7 +774,7 @@ const usageLedger = modelUsage.createUsageLedger({
     usageSaveTimer = setTimeout(() => {
       usageSaveTimer = null;
       try {
-        writeSettings({ ...readSettings(), modelUsage: usageLedger.snapshot() });
+        writeSettingsAsync({ ...readSettings(), modelUsage: usageLedger.snapshot() });
       } catch (error) {
         log(`model usage could not be saved: ${error?.message || error}`);
       }
@@ -1581,11 +1583,24 @@ function readJsonFile(file, { repair = false } = {}) {
   return {};
 }
 
+// Settings and state are saved without stopping the thread that owns the window: a synchronous write (flush, backup,
+// rename with retries) on a busy disk was long enough for Windows to mark the window "Not Responding" while the owner
+// moved a settings slider. A burst of changes writes only the newest body (electron/write-queue.cjs).
+const persistQueue = require("./write-queue.cjs").createWriteQueue();
+
+// Runtime saves of the desktop settings go through the queue with the asynchronous writer, and a read answers the body
+// on its way (electron/settings-store.cjs). Start-up and the folder choice keep the synchronous writeSettings.
+const settingsStore = require("./settings-store.cjs").createSettingsStore({
+  readJson: (file) => readJsonFile(file),
+  bootstrapFile: () => bootstrapSettingsFile(),
+  workspaceFile: (root) => workspaceSettingsFile(root),
+  queue: persistQueue,
+  safeWrite,
+  log: (line) => log(line),
+});
+
 function readSettings() {
-  const bootstrap = readJsonFile(bootstrapSettingsFile());
-  const file = workspaceSettingsFile(bootstrap.workspaceRoot);
-  if (!file || !fs.existsSync(file)) return bootstrap;
-  return { ...bootstrap, ...readJsonFile(file) };
+  return settingsStore.read();
 }
 
 /**
@@ -1657,18 +1672,18 @@ try {
 const settingsFile = () =>
   workspaceSettingsFile(readSettings().workspaceRoot) || bootstrapSettingsFile();
 
+/**
+ * Start-up and the folder choice only: on disk before this returns (the pointer must be readable before any folder is
+ * known). Every other save is writeSettingsAsync.
+ */
 function writeSettings(next) {
-  const bootstrap = bootstrapSettingsFile();
-  // The pointer must always be readable before any folder is known. It is written whole or not at all: a
-  // half-written pointer would send the next start to the folder picker as if FRIDAY were new.
-  safeWrite.writeJsonSafe(bootstrap, { workspaceRoot: next.workspaceRoot || null });
-  const file = workspaceSettingsFile(next.workspaceRoot);
-  if (!file) return;
-  try {
-    safeWrite.writeJsonSafe(file, next);
-  } catch (error) {
-    log(`settings could not be written to the workspace: ${error?.message || error}`);
-  }
+  settingsStore.writeSync(next);
+}
+
+/** A runtime save: off the thread that owns the window; readSettings answers the new body at once. */
+function writeSettingsAsync(next) {
+  stallJournal.mark("settings-save");
+  return settingsStore.writeAsync(next);
 }
 
 // The installer writes the chosen workspace to HKCU\Software\FRIDAY.
@@ -3023,7 +3038,7 @@ function connectSessionStream() {
       // desktop owns the persisted record, so mirror the spend here too.
       const spent = billingPolicy.normaliseBilling(message.data?.billing || {});
       if (spent.grantScope !== billingState().grantScope) {
-        writeSettings({ ...readSettings(), billing: spent });
+        writeSettingsAsync({ ...readSettings(), billing: spent });
         publishBilling(spent);
       }
     }
@@ -3552,6 +3567,9 @@ let routableCache = { at: 0, models: [] };
 let routableLive = false;
 let routableInFlight = null;
 let kernelSyncInFlight = null;
+/** At most one live detection per minute for failed turns (refreshRoutable "after-failure"). */
+const AFTER_FAILURE_REFRESH_MS = 60 * 1000;
+let lastAfterFailureRefreshAt = 0;
 
 async function refreshRoutable(force = false, trigger = "") {
   const ttl = routableCache.models.length ? ROUTABLE_TTL_MS : EMPTY_ROUTABLE_TTL_MS;
@@ -3564,6 +3582,19 @@ async function refreshRoutable(force = false, trigger = "") {
   });
   if (!force && !plan.refresh) return routableCache;
   if (routableInFlight) return routableInFlight;
+  // Every failed turn asked for a full live detection (disk scans, every provider, the catalogue save). Once a minute is
+  // enough: a turn that failed again within it routes on the catalogue that detection just made.
+  const now = Date.now();
+  if (
+    named === "after-failure" &&
+    routableLive &&
+    routableCache.models.length &&
+    now - lastAfterFailureRefreshAt < AFTER_FAILURE_REFRESH_MS
+  ) {
+    return routableCache;
+  }
+  if (named === "after-failure") lastAfterFailureRefreshAt = now;
+  stallJournal.mark("model-refresh");
   routableInFlight = modelsApi
     .routable(modelsContext())
     .then((result) => {
@@ -3575,11 +3606,8 @@ async function refreshRoutable(force = false, trigger = "") {
         named === "after-failure" ||
         named === "catalogue"
       ) {
-        try {
-          persistCatalogueSnapshot(result);
-        } catch (error) {
-          log(`catalogue persist failed: ${error?.message || error}`);
-        }
+        // Not awaited: the answer does not wait for the disk.
+        void persistCatalogueSnapshot(result);
       }
       return result;
     })
@@ -3617,13 +3645,18 @@ function emitModelLifecycle(kind, extra = {}) {
   return payload;
 }
 
-function persistRouterHealth() {
+// Router health changes once per model leg of a turn; a trailing two-second timer saves it once per turn, off the
+// thread that owns the window.
+const routerHealthSave = require("./write-queue.cjs").createTrailingRun(() => {
   try {
-    const current = readSettings();
-    writeSettings({ ...current, routerHealth: providerHealth.exportState() });
+    writeSettingsAsync({ ...readSettings(), routerHealth: providerHealth.exportState() });
   } catch (error) {
     log(`router health could not be saved: ${error?.message || error}`);
   }
+}, 2000);
+
+function persistRouterHealth() {
+  routerHealthSave.ask();
 }
 
 function voicePrivacyOn() {
@@ -3643,7 +3676,20 @@ function catalogueDir() {
   return path.join(paths.dir("cache"), "model-catalogue");
 }
 
+// The catalogue is saved off the thread that owns the window: the read of the previous file is answered from the
+// verified-document memo when the file did not change, a provider whose records did not change is not rewritten, and
+// the write is asynchronous (electron/model-catalogue-store.cjs).
+let catalogueSaving = Promise.resolve();
 function persistCatalogueSnapshot(result) {
+  const run = catalogueSaving.then(() => persistCatalogueSnapshotNow(result));
+  catalogueSaving = run.catch((error) =>
+    log(`catalogue persist failed: ${error?.message || error}`),
+  );
+  return catalogueSaving;
+}
+
+async function persistCatalogueSnapshotNow(result) {
+  stallJournal.mark("catalogue");
   const store = require("./model-catalogue-store.cjs");
   const dir = catalogueDir();
   const models = Array.isArray(result?.models) ? result.models : [];
@@ -3654,25 +3700,38 @@ function persistCatalogueSnapshot(result) {
       .map((row) => store.canonicalFromRoutable(row))
       .filter((row) => row && row.providerId && row.nativeId);
     const file = store.fileFor(dir, providerId);
-    const previous = store.readEnvelope(file);
+    const previous = await store.readEnvelopeAsync(file);
     const diff = store.diffCatalogues(previous.ok ? previous.doc.records : [], records);
+    if (!store.needsWrite(previous, diff, fetchedAt)) continue;
     const next = store.envelope(providerId, records, fetchedAt, rows, store.changeLines(diff));
     const committed = store.commitRecords(previous.ok ? previous.doc : null, next);
-    if (committed.ok && committed.doc) store.atomicWrite(file, committed.doc);
+    if (committed.ok && committed.doc) await store.atomicWriteAsync(file, committed.doc);
+    // One provider's JSON and hash per turn of the loop, so input and the HUD get the thread between them.
+    await new Promise((resolve) => setImmediate(resolve));
   }
 }
 
-function seedCatalogueFromDisk() {
-  const store = require("./model-catalogue-store.cjs");
-  const loaded = store.inspectDir(catalogueDir(), Date.now());
+function seedFrom(loaded) {
   if (!routableCache.models.length && loaded.docs.length) {
     const models = [];
     for (const doc of loaded.docs) {
-      if (Array.isArray(doc.routable)) models.push(...doc.routable);
+      // Copies: the documents are the store's verified memo and stay as they were read.
+      if (Array.isArray(doc.routable)) models.push(...doc.routable.map((row) => ({ ...row })));
     }
     if (models.length) routableCache = { at: Number(loaded.oldestFetchedAt) || 0, models };
   }
   return loaded;
+}
+
+function seedCatalogueFromDisk() {
+  const store = require("./model-catalogue-store.cjs");
+  return seedFrom(store.inspectDir(catalogueDir(), Date.now()));
+}
+
+/** seedCatalogueFromDisk for the interval and resume passes: no synchronous read on the thread that owns the window. */
+async function seedCatalogueFromDiskAsync() {
+  const store = require("./model-catalogue-store.cjs");
+  return seedFrom(await store.inspectDirAsync(catalogueDir(), Date.now()));
 }
 
 async function refreshPricingKnowledge() {
@@ -3709,7 +3768,7 @@ async function runCatalogueRefresh(trigger) {
       .catch(() => {});
   }
   const store = require("./model-catalogue-store.cjs");
-  const loaded = seedCatalogueFromDisk();
+  const loaded = await seedCatalogueFromDiskAsync();
   const ageMs = loaded.oldestFetchedAt
     ? Date.now() - Number(loaded.oldestFetchedAt)
     : Number.POSITIVE_INFINITY;
@@ -4066,7 +4125,7 @@ function modelQualityTarget() {
 
 function setModelQualityTarget(value) {
   const qualityTarget = modelRouter.normaliseQualityTarget(value);
-  writeSettings({ ...readSettings(), modelQualityTarget: qualityTarget });
+  writeSettingsAsync({ ...readSettings(), modelQualityTarget: qualityTarget });
   log(`model quality target set to ${qualityTarget}`);
   return { qualityTarget };
 }
@@ -4077,7 +4136,7 @@ function modelRouteStrategy() {
 
 function setModelRouteStrategy(value) {
   const strategy = modelRouter.normaliseStrategy(value);
-  writeSettings({ ...readSettings(), modelRouteStrategy: strategy });
+  writeSettingsAsync({ ...readSettings(), modelRouteStrategy: strategy });
   log(`model route strategy set to ${strategy}`);
   return { strategy };
 }
@@ -4089,7 +4148,7 @@ function modelManualFallback() {
 
 function setModelManualFallback(value) {
   const manualFallback = modelRouter.normaliseManualFallback(value);
-  writeSettings({ ...readSettings(), modelManualFallback: manualFallback });
+  writeSettingsAsync({ ...readSettings(), modelManualFallback: manualFallback });
   routableCache = { ...routableCache, at: 0 };
   log(`model manual fallback set to ${manualFallback}`);
   return { manualFallback };
@@ -4097,7 +4156,7 @@ function setModelManualFallback(value) {
 
 function setModelRouteMode(value) {
   const mode = modelRouter.normaliseRouteMode(value);
-  writeSettings({ ...readSettings(), modelRouteMode: mode });
+  writeSettingsAsync({ ...readSettings(), modelRouteMode: mode });
   routableCache = { ...routableCache, at: 0 };
   log(`model route mode set to ${mode}`);
   emitModelLifecycle("ROUTE_CHANGED", { mode });
@@ -4113,7 +4172,7 @@ function modelSelection() {
 
 function setModelSelection(ids) {
   const next = Array.isArray(ids) ? ids.map((id) => String(id || "").trim()).filter(Boolean) : [];
-  writeSettings({ ...readSettings(), modelSelection: next });
+  writeSettingsAsync({ ...readSettings(), modelSelection: next });
   send("models:selection", { ids: next });
   // Picking another model is the surest sign it is needed next: it loads ahead of the first turn (tier permitting).
   prewarmModelFor("model-switch", next);
@@ -4155,7 +4214,7 @@ function ownerIdleMinutes() {
 }
 function setOwnerIdleMinutes(minutes) {
   const next = residency.setIdleMinutes(minutes);
-  writeSettings({ ...readSettings(), modelIdleMinutes: next });
+  writeSettingsAsync({ ...readSettings(), modelIdleMinutes: next });
   return { minutes: next };
 }
 function applyKeepLoaded() {
@@ -4170,7 +4229,7 @@ function setKeepLoaded(ids) {
       (Array.isArray(ids) ? ids : []).map((id) => String(id || "").trim()).filter(Boolean),
     ),
   ].slice(0, 16);
-  writeSettings({ ...readSettings(), modelKeepLoaded: next });
+  writeSettingsAsync({ ...readSettings(), modelKeepLoaded: next });
   applyKeepLoaded();
   return { ids: next };
 }
@@ -4187,10 +4246,10 @@ function setModelAllowlist(value) {
   // keep a turn off the cloud.
   if (!next || next.ids.length === 0) {
     const { modelAllowlist: _removed, ...rest } = readSettings();
-    writeSettings(rest);
+    writeSettingsAsync(rest);
     return { ids: [], paidEnabled: false, cleared: true };
   }
-  writeSettings({
+  writeSettingsAsync({
     ...readSettings(),
     modelAllowlist: { ids: next.ids, paidEnabled: next.paidEnabled },
   });
@@ -4213,7 +4272,7 @@ function setModelBudget(value) {
     spentDay: current?.spentDay || null,
     spentMonth: current?.spentMonth || null,
   };
-  writeSettings({ ...readSettings(), modelBudget: stored });
+  writeSettingsAsync({ ...readSettings(), modelBudget: stored });
   return modelRouter.budgetDecision(stored);
 }
 
@@ -4276,25 +4335,25 @@ function publishBilling(state) {
 
 function setBillingState(patch = {}) {
   const next = billingPolicy.normaliseBilling({ ...billingState(), ...patch });
-  writeSettings({ ...readSettings(), billing: next });
+  writeSettingsAsync({ ...readSettings(), billing: next });
   return publishBilling(next);
 }
 
 function grantPaidUsage(scope) {
   const next = billingPolicy.applyGrant(billingState(), scope);
-  writeSettings({ ...readSettings(), billing: next });
+  writeSettingsAsync({ ...readSettings(), billing: next });
   return publishBilling(next);
 }
 
 function setPaidKillSwitch(on) {
   const next = billingPolicy.setKillSwitch(billingState(), Boolean(on));
-  writeSettings({ ...readSettings(), billing: next });
+  writeSettingsAsync({ ...readSettings(), billing: next });
   return publishBilling(next);
 }
 
 function setModelUsagePolicy(value) {
   const policy = modelRouter.normalisePolicy(value);
-  writeSettings({ ...readSettings(), modelUsagePolicy: policy });
+  writeSettingsAsync({ ...readSettings(), modelUsagePolicy: policy });
   // A stricter policy must take effect immediately, not after the next TTL.
   routableCache = { ...routableCache, at: 0 };
   log(`model usage policy set to ${policy} (effective: ${modelUsagePolicy()})`);
@@ -4634,7 +4693,8 @@ async function authoriseProviderRequest({
       // billable request, so it can never pay for a second one.
       const spent = billingPolicy.consumeGrant(billingState());
       if (spent.grantScope !== billingState().grantScope) {
-        writeSettings({ ...readSettings(), billing: spent });
+        // The spent grant is in memory at once (readSettings answers it) and on disk before the request runs.
+        await writeSettingsAsync({ ...readSettings(), billing: spent });
         publishBilling(spent);
         // Wait for the kernel to hold the spent record BEFORE the request runs.
         await pushBillingToKernel();
@@ -4971,6 +5031,8 @@ async function streamOnceRaw({
                 // The recent turns of the one shared thread, so the model answers inside the
                 // conversation instead of treating every message as a first one.
                 history: require("./chat-history.cjs").sanitiseHistory(request.history, prompt),
+                // The one retry after this model refused the turn as too long: the kernel fits it into half the window.
+                ...(request.compacted === true ? { compact: true } : {}),
                 // Desktop already ran confirmEgress for this exact model.
                 privacyConfirmed: true,
                 // A Brain draft (a speculative text-only guess) is stored nowhere and runs no tool.
@@ -5473,11 +5535,29 @@ async function runPlannedChat(ctx) {
           }
           return { action: "retry", waitMs: 0 };
         }
+        // Too long for this model's window: one retry of the same model, compacted, before any other model.
+        const squeeze = modelRouter.compactRetry({
+          category: noted.category,
+          compacted: model.compactTried === true,
+          history: request.history,
+          error: leg_result.error,
+        });
+        if (squeeze.retry) {
+          model.compactTried = true;
+          if (request.compacted !== true) request.fullHistory = request.history;
+          request.compacted = true;
+          request.history = squeeze.history;
+          log(`chat ${requestId}: ${model.id} said the turn is too long, one compacted retry`);
+          return { action: "retry", waitMs: 0 };
+        }
+        if (noted.category === "context_overflow") model.compactTried = true;
         if (
-          !modelRouter.fallbackAdvances(noted.category, { compacted: request.compacted === true })
+          !modelRouter.fallbackAdvances(noted.category, { compacted: model.compactTried === true })
         ) {
           return { action: "abort", error: String(leg_result.error || "request failed") };
         }
+        // The next model gets the whole turn again: only the model that refused it was squeezed.
+        modelRouter.restoreCompacted(request);
         return { action: "next" };
       },
     });
@@ -5892,11 +5972,31 @@ async function startChatTurn(request, requestId, prompt) {
         }
         continue;
       }
-      const compacted = request.compacted === true;
+      {
+        // Too long for this model's window: one retry of the same model, compacted, before any other model.
+        const squeeze = modelRouter.compactRetry({
+          category: noted.category,
+          compacted: model.compactTried === true,
+          history: request.history,
+          error: result.error,
+        });
+        if (squeeze.retry) {
+          model.compactTried = true;
+          if (request.compacted !== true) request.fullHistory = request.history;
+          request.compacted = true;
+          request.history = squeeze.history;
+          log(`chat ${requestId}: ${model.id} said the turn is too long, one compacted retry`);
+          continue;
+        }
+      }
+      if (noted.category === "context_overflow") model.compactTried = true;
+      const compacted = model.compactTried === true;
       if (!modelRouter.fallbackAdvances(noted.category, { compacted })) {
         log(`chat ${requestId}: ${noted.category} stays on this request`);
         break;
       }
+      // The next model gets the whole turn again: only the model that refused it was squeezed.
+      modelRouter.restoreCompacted(request);
       const rest = modelRouter.orderFallbacks(candidates.slice(index), model, noted.category, {
         compacted,
       });
@@ -6235,7 +6335,7 @@ function saveWindowState() {
     const stored = settings.windowState ? JSON.stringify(settings.windowState) : "";
     lastSavedWindowState = key;
     if (stored === key) return;
-    writeSettings({ ...settings, windowState: { ...bounds, maximized } });
+    writeSettingsAsync({ ...settings, windowState: { ...bounds, maximized } });
   } catch {
     /* window went away mid-save — nothing to persist */
   }
@@ -7265,6 +7365,7 @@ lifeSteps.flush = async () => {
   await new Promise((resolve) => setTimeout(resolve, 400));
   // What those pages just sent is written before the window is destroyed: waiting saves go out now, in order.
   try {
+    routerHealthSave.flush();
     persistQueue.flushSync();
     await Promise.race([persistQueue.drain(), new Promise((resolve) => setTimeout(resolve, 900))]);
   } catch {
@@ -7510,6 +7611,8 @@ ipcMain.on("voice:state", (_e, state) => {
   // (electron/model-residency.cjs).
   residency.setVoiceMode(state?.mode);
   residency.setMuted(Boolean(state?.paused || state?.muted));
+  // The live session holds the ear: the worker's own idle unload is off while it lasts (electron/stt.cjs setVoiceHold).
+  void stt.setVoiceHold?.(residency.voiceEnginesWanted());
   // The fast model warms ahead of the first spoken turn, after the speech ear: entering Auto asks the ear for its status
   // (warm), and that call warms the model once the ear is loaded, so the two never load side by side.
   // The tray tooltip is the one status line the renderer computed (listeningStatus), so it agrees with the Auto bar.
@@ -7814,7 +7917,7 @@ function bootWarmNow() {
         }
       },
       adoptedAt: () => Number(readSettings().inventoryAdoptedAt) || 0,
-      markAdopted: (at) => writeSettings({ ...readSettings(), inventoryAdoptedAt: at }),
+      markAdopted: (at) => writeSettingsAsync({ ...readSettings(), inventoryAdoptedAt: at }),
       allowed: () =>
         readinessTrace.backgroundWorkAllowed() && (!governor || governor.allowsPrefetch()),
       detect: async () => {
@@ -8180,7 +8283,7 @@ function persistToolDecision(name, risk, granted, remember) {
   if (!remember) return;
   // Owner rules cannot be turned off: never persist allow for write/exec.
   if (granted && risk !== "safe") return;
-  writeSettings({
+  writeSettingsAsync({
     ...readSettings(),
     toolPolicy: { ...toolPolicy(), [name]: granted ? "allow" : "deny" },
   });
@@ -8419,7 +8522,7 @@ ipcMain.handle("permissions:set-tool-policy", (_e, name, decision) => {
   const next = { ...toolPolicy() };
   if (!toolAuthority.DECISIONS.includes(decision)) delete next[name];
   else next[name] = decision;
-  writeSettings({ ...readSettings(), toolPolicy: next });
+  writeSettingsAsync({ ...readSettings(), toolPolicy: next });
   return { policy: next };
 });
 
@@ -8446,7 +8549,7 @@ ipcMain.handle("companion:set", (_e, enabled) => {
   const next = Boolean(enabled);
   const current = Boolean(readSettings().companionEnabled);
   if (next !== current) {
-    writeSettings({ ...readSettings(), companionEnabled: next });
+    writeSettingsAsync({ ...readSettings(), companionEnabled: next });
     noteRestartRequired(next ? "phone companion enabled" : "phone companion disabled");
   }
   return { enabled: next };
@@ -8557,7 +8660,7 @@ ipcMain.handle("companion:remote-get", async () => {
 ipcMain.handle("companion:remote-set", async (_e, enabled) => {
   const next = Boolean(enabled);
   if (next !== Boolean(readSettings().companionRemoteEnabled)) {
-    writeSettings({ ...readSettings(), companionRemoteEnabled: next });
+    writeSettingsAsync({ ...readSettings(), companionRemoteEnabled: next });
   }
   let phones = 0;
   try {
@@ -8822,11 +8925,7 @@ ipcMain.handle("prefs:get", () => {
   return value;
 });
 
-// Settings and state are saved without stopping the thread that owns the window: a synchronous write (flush, backup,
-// rename with retries) on a busy disk was long enough for Windows to mark the window "Not Responding" while the owner
-// moved a settings slider. A burst of changes writes only the newest body (electron/write-queue.cjs).
-const persistQueue = require("./write-queue.cjs").createWriteQueue();
-
+// persistQueue (declared beside readSettings) carries these saves too.
 ipcMain.handle("prefs:set", async (_e, value) => {
   if (!value || typeof value !== "object") throw new Error("Invalid preferences payload.");
   const file = preferencesFile();
@@ -9381,6 +9480,8 @@ ipcMain.handle("models:keys", () =>
 ipcMain.handle("models:show", (_e, model) => modelsApi.ollamaShow(model));
 ipcMain.handle("models:running", () => modelsApi.ollamaRunning());
 ipcMain.handle("models:remove", async (_e, model, opts) => {
+  // The model folders change: the next inventory scans them again (models.cjs memo).
+  modelsApi.forgetLocalFolders();
   // A row with no engine tag was registered under its catalog id by the download:
   // remove that registration, its folder under <root>\models and its runner link.
   if (opts?.downloadedId) {
@@ -9619,7 +9720,7 @@ ipcMain.handle("models:record-spend", (_e, event) => {
     log: settings.modelSpendLog,
   });
   if (!result.ok) return { ok: false, reason: result.reason };
-  writeSettings({
+  writeSettingsAsync({
     ...readSettings(),
     modelBudget: result.budget,
     modelSpendLog: result.log,
@@ -10023,6 +10124,8 @@ async function verifyLocalModel(name, jobId, model) {
 
 /** Everything that must happen once a model really lands on this machine. */
 function announceModelInstalled(provider) {
+  // A new model is on disk: the remembered folder scan is dropped first (models.cjs localFoldersAsync).
+  modelsApi.forgetLocalFolders();
   void refreshRoutable(true).then(() => {
     void syncKernelModels(true);
     emitModelLifecycle("MODEL_DISCOVERED", { provider });
@@ -10689,12 +10792,22 @@ const idleLocalModels = governorApi.createIdleTracker({ minIdleMs: 45_000 });
 let capabilityWiring = null;
 let modelPrewarm = null;
 const governorHalt = { hook: null, resume: null };
+/** The governor's pressure level now; "ok" before it exists (its own actions may ask while it is being built). */
+function governorLevelNow() {
+  try {
+    return governor?.level?.() || "ok";
+  } catch {
+    return "ok";
+  }
+}
 const governor = (() => {
   try {
     const osApi = require("node:os");
     const MB = 1024 * 1024;
     return governorApi.createResourceGovernor({
       log: (line) => log(line),
+      getStalls: () => stallJournal.shared.topLabels(3),
+      getRecentLagMax: () => loopLag.recentMaxMs(),
       readMemory: () => ({ freeMb: osApi.freemem() / MB, totalMb: osApi.totalmem() / MB }),
       readVram: () => {
         const reading = systemMonitor.cachedVram();
@@ -10735,8 +10848,12 @@ const governor = (() => {
             busyOwners,
           }),
         // The speech worker holds its lease for as long as it lives, so a held lease says nothing about a turn: the
-        // worker itself knows (nothing in flight, not asked anything for a minute) and closes only then.
-        unloadSpeech: async () => stt.releaseIdle(60_000),
+        // worker itself knows (nothing in flight, not asked anything for a minute) and closes only then. The ear a live
+        // Auto session holds (electron/model-residency.cjs voiceEngineIdleMs: never idle) stays until critical pressure.
+        unloadSpeech: async () =>
+          Number.isFinite(residency.voiceEngineIdleMs("stt", { level: governorLevelNow() }))
+            ? stt.releaseIdle(60_000)
+            : false,
         // The least recently used resident the load manager chose to make room for a bigger model, or one whose idle
         // time is over: each kind leaves memory its own way (a tag through Ollama, the speech worker by closing).
         evictModel: modelResidency.createEvictor({
@@ -10848,7 +10965,7 @@ const coldLoadStats = require("./model-prewarm.cjs").createColdLoadStats({
       return {};
     }
   },
-  write: (table) => writeSettings({ ...readSettings(), modelColdLoadMs: table }),
+  write: (table) => writeSettingsAsync({ ...readSettings(), modelColdLoadMs: table }),
 });
 modelPrewarm = require("./model-prewarm.cjs").createPrewarm({
   tier: () => scheduler.tier(),
@@ -11005,6 +11122,7 @@ async function reconcileResidents({ force = false } = {}) {
 /** One window of the main event loop (electron/loop-lag.cjs): feed the lag rule, then take a pressure reading. */
 function governorWindow(window) {
   if (!governor) return;
+  stallJournal.mark("governor");
   void governor
     .onLag(window)
     .then(() => governor.tick())
@@ -11852,7 +11970,7 @@ ipcMain.handle("tools:service", async (_e, id, op) => {
 });
 ipcMain.handle("tools:service-idle", (_e, minutes) => {
   const value = toolServices.setIdleMinutes(minutes);
-  writeSettings({ ...readSettings(), toolServiceIdleMinutes: value });
+  writeSettingsAsync({ ...readSettings(), toolServiceIdleMinutes: value });
   return { idleMinutes: value };
 });
 

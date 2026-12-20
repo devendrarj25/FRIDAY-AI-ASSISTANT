@@ -1063,7 +1063,9 @@ const NUM_CTX_DEFAULT = 8192;
 const NUM_CTX_MIN = 2048;
 // A tampered plan record can never ask Ollama for more than this (kernel/router.py `_MAX_NUM_CTX` is the same value).
 const NUM_CTX_MAX = 131072;
-const NUM_CTX_VOICE_MAX = 4096;
+// The fast model of the pair gets its own planned window up to this (kernel/router.py `_FAST_MAX_NUM_CTX`): 4k was
+// too small for a chat turn with the identity, memory and tools, and Ollama refused it as over its context length.
+const NUM_CTX_FAST_MAX = 8192;
 // The fallback ladder, used only when the plan cannot be built.
 const NUM_CTX_BY_RAM_GB = [
   [6, 2048],
@@ -1094,9 +1096,11 @@ function readChatTiers(tiers) {
 
 /**
  * The window the plan assigns to `model`, or null when the plan has none for it. The planned chat model gets
- * `chat.numCtx` (never above its native context). The fast model of the pair gets its own small window (2k to 4k), never the
- * main model's. Any other model was not what the plan measured: it gets the plan's window at most up to the recorded
- * default (8192), and never above its native context when the table knows it.
+ * `chat.numCtx` (never above its native context). The fast model of the pair gets its own planned window
+ * (`chat.fast.numCtx`, else the voice record's `ctx`, else the plan's window), at most 8192 and never above its native
+ * context, one value for the warm-up and every turn whatever the lane, so Ollama never reloads it. Any other model was
+ * not what the plan measured: it gets the plan's window at most up to the recorded default (8192), and never above its
+ * native context when the table knows it. kernel/router.py `planned_num_ctx` is the same rule.
  */
 function plannedNumCtx(chat, model, cfg) {
   const planned = chat?.numCtx;
@@ -1106,11 +1110,14 @@ function plannedNumCtx(chat, model, cfg) {
     return Number.isFinite(row?.contextK) && row.contextK > 0 ? row.contextK * 1024 : Infinity;
   };
   if (sameCtxTag(chat.tag, model)) return Math.min(planned, native(model), NUM_CTX_MAX);
+  const fast = chat.fast && typeof chat.fast === "object" ? chat.fast : null;
+  if (fast && sameCtxTag(fast.tag, model) && Number.isInteger(fast.numCtx) && fast.numCtx > 0) {
+    return Math.max(NUM_CTX_MIN, Math.min(fast.numCtx, NUM_CTX_FAST_MAX, native(model)));
+  }
   const twins = [chat.voice?.tag, ...setupPlan.voiceModelTags(cfg ? { tiers: cfg } : {})];
   if (twins.some((tag) => sameCtxTag(tag, model))) {
-    const own = Number.isInteger(chat.voice?.ctx) ? chat.voice.ctx : cfg?.rules?.voiceCtx;
-    const ctx = Number.isInteger(own) ? own : NUM_CTX_VOICE_MAX;
-    return Math.max(NUM_CTX_MIN, Math.min(ctx, NUM_CTX_VOICE_MAX));
+    const own = Number.isInteger(chat.voice?.ctx) && chat.voice.ctx > 0 ? chat.voice.ctx : planned;
+    return Math.max(NUM_CTX_MIN, Math.min(own, NUM_CTX_FAST_MAX, native(model)));
   }
   return Math.min(planned, NUM_CTX_DEFAULT, native(model), NUM_CTX_MAX);
 }
@@ -1203,6 +1210,14 @@ async function computeChatPlan(options) {
             voice: picked.voice?.tag
               ? { tag: picked.voice.tag, ctx: picked.voice.ctx ?? null }
               : null,
+            // The fast model of the pair and its own planned window (electron/setup-plan.cjs `fastModel`), read by
+            // `plannedNumCtx` here and kernel/router.py `planned_num_ctx`, so the 2b gets the window setup measured.
+            ...(picked.fastModel?.tag &&
+            picked.fastModel.tag !== picked.tag &&
+            Number.isInteger(picked.fastModel.numCtx) &&
+            picked.fastModel.numCtx > 0
+              ? { fast: { tag: picked.fastModel.tag, numCtx: picked.fastModel.numCtx } }
+              : {}),
           }
         : null;
     const fingerprint = plan?.fingerprint || setupPlan.planFingerprint(plan);
@@ -1949,6 +1964,118 @@ function localFolders({ workspace = null, userData = null } = {}) {
 }
 
 /**
+ * The same scan without blocking the thread that owns the window: an asynchronous walk to the same depth (the file
+ * calls queue on the libuv pool, never on the window's thread). The answer is the same rows as scanModelFolder, in the
+ * same order.
+ */
+async function scanModelFolderAsync(dir, depth = 2, { fsApi = fs.promises } = {}) {
+  const walk = async (current, level) => {
+    let entries = [];
+    try {
+      entries = await fsApi.readdir(current, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+    const parts = await Promise.all(
+      entries.map(async (entry) => {
+        const full = path.join(current, entry.name);
+        if (entry.isDirectory()) return level > 0 ? walk(full, level - 1) : [];
+        const ext = path.extname(entry.name).toLowerCase();
+        if (!MODEL_EXT.has(ext)) return [];
+        let size = 0;
+        try {
+          size = (await fsApi.stat(full)).size;
+        } catch {
+          size = 0;
+        }
+        return [
+          {
+            id: `file:${full}`,
+            name: entry.name,
+            path: full,
+            provider: "local",
+            kind: "local",
+            format: ext.replace(".", ""),
+            sizeGb: gb(size),
+          },
+        ];
+      }),
+    );
+    return parts.flat();
+  };
+  return walk(dir, depth);
+}
+
+/**
+ * The folder scan is remembered for a minute per set of roots, and while no root's own time changed: the inventory
+ * runs before routing and after a failed turn, and walking the Hugging Face and LM Studio caches each time stalled
+ * the HUD. A download, import or delete calls forgetLocalFolders, so the next inventory looks again.
+ */
+const LOCAL_FOLDERS_MEMO_MS = 60 * 1000;
+let localFoldersMemo = null;
+
+function forgetLocalFolders() {
+  localFoldersMemo = null;
+}
+
+const existsAsync = (target) =>
+  fs.promises.stat(target).then(
+    (stat) => stat,
+    () => null,
+  );
+
+/** localFolders without a synchronous file call; the same answer. */
+async function localFoldersAsync(
+  { workspace = null, userData = null } = {},
+  { now = Date.now } = {},
+) {
+  const ownedBase = workspace || userData;
+  const owned = ownedBase
+    ? (contract.candidates("models") || ["models"]).map((name) =>
+        path.join(ownedBase, ...name.split("/")),
+      )
+    : [];
+  const external = [
+    path.join(os.homedir(), ".cache", "lm-studio", "models"),
+    path.join(os.homedir(), ".cache", "huggingface", "hub"),
+  ];
+  const candidates = [...new Set([...owned, ...external].filter(Boolean))];
+  const stats = await Promise.all(candidates.map((p) => existsAsync(p)));
+  const roots = candidates.filter((_, i) => stats[i]);
+  const stamp = candidates.map((p, i) => `${p}|${stats[i] ? stats[i].mtimeMs : "-"}`).join("\n");
+  const t = now();
+  if (
+    localFoldersMemo &&
+    localFoldersMemo.stamp === stamp &&
+    t - localFoldersMemo.at < LOCAL_FOLDERS_MEMO_MS
+  ) {
+    return localFoldersMemo.result;
+  }
+  const scans = await Promise.all(roots.map((r) => scanModelFolderAsync(r)));
+  const result = {
+    roots,
+    models: scans.flat(),
+    externalRoots: external.filter((p) => roots.includes(p)),
+  };
+  localFoldersMemo = { stamp, at: t, result };
+  return result;
+}
+
+/** Ollama's offline store read at most once a minute (it walks every manifest and blob when the daemon is down). */
+const OLLAMA_HELD_MEMO_MS = 60 * 1000;
+let ollamaHeldMemo = null;
+function ollamaHeldCached(env = process.env, { now = Date.now } = {}) {
+  const key = String(env.OLLAMA_MODELS || "");
+  const t = now();
+  if (ollamaHeldMemo && ollamaHeldMemo.key === key && t - ollamaHeldMemo.at < OLLAMA_HELD_MEMO_MS) {
+    return ollamaHeldMemo.rows;
+  }
+  const rows = require("./local-library.cjs").ollamaHeldFromManifests(env);
+  ollamaHeldMemo = { key, at: t, rows };
+  return rows;
+}
+
+/**
  * The Ollama models the provider row lists. A running daemon answers for itself (/api/tags). When it does not answer, the
  * models it holds on disk are still installed: they are read offline from its own store (local-library
  * ollamaHeldFromManifests: OLLAMA_MODELS or ~/.ollama/models, a model counts only with every layer blob whole) and listed
@@ -1960,7 +2087,7 @@ function ollamaProviderModels(ollama, { held } = {}) {
   let rows = held;
   if (rows === undefined) {
     try {
-      rows = require("./local-library.cjs").ollamaHeldFromManifests(process.env);
+      rows = ollamaHeldCached(process.env);
     } catch {
       rows = null;
     }
@@ -1993,7 +2120,7 @@ async function inventory({ userData = null, workspace = null, voiceRoot = null }
   ]);
   const locals = rest.slice(0, localIds.length);
   const cloud = rest.slice(localIds.length);
-  const folders = localFolders({ workspace, userData });
+  const folders = await localFoldersAsync({ workspace, userData });
   const voice = require("./voice-weights.cjs").voiceModelsOnDisk(voiceRoot || workspace, (file) =>
     fs.existsSync(file),
   );
@@ -2078,7 +2205,7 @@ async function testProvider(id, { userData = null, apiKey = null } = {}) {
     };
   }
   if (id === "local") {
-    const f = localFolders({ userData });
+    const f = await localFoldersAsync({ userData });
     return {
       id,
       online: f.models.length > 0,
@@ -3928,6 +4055,9 @@ module.exports = {
   ollamaRunning,
   coreOffload,
   localFolders,
+  localFoldersAsync,
+  scanModelFolderAsync,
+  forgetLocalFolders,
   readKeys,
   primeKeys,
   writeKey,

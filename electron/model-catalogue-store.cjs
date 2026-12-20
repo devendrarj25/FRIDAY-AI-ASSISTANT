@@ -172,14 +172,26 @@ function envelope(providerId, records, fetchedAt, routable, changes) {
   };
 }
 
-function readEnvelope(file) {
-  let text;
-  try {
-    text = fs.readFileSync(file, "utf8");
-  } catch (error) {
-    if (error && error.code === "ENOENT") return { ok: false, error: "missing" };
-    return { ok: false, error: "malformed" };
-  }
+/**
+ * The last verified document per file, keyed by its time and size. A catalogue file is hundreds of KB to MB of JSON,
+ * and its check is a parse plus a SHA-256 over the whole body: done on every refresh, on the thread that owns the
+ * window, it stalled the HUD. An unchanged file is now answered from here; any change of time or size reads it again.
+ */
+const verified = new Map();
+const VERIFIED_LIMIT = 64;
+
+function rememberVerified(file, stat, doc) {
+  verified.delete(file);
+  verified.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, doc });
+  while (verified.size > VERIFIED_LIMIT) verified.delete(verified.keys().next().value);
+}
+
+function verifiedHit(file, stat) {
+  const hit = verified.get(file);
+  return hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size ? hit.doc : null;
+}
+
+function checkEnvelopeText(text) {
   let parsed;
   try {
     parsed = JSON.parse(text);
@@ -191,6 +203,48 @@ function readEnvelope(file) {
   const expected = sha256(JSON.stringify(bodyOf(parsed)));
   if (expected !== parsed.checksum) return { ok: false, error: "checksum" };
   return { ok: true, doc: parsed };
+}
+
+const readFailure = (error) =>
+  error && error.code === "ENOENT"
+    ? { ok: false, error: "missing" }
+    : { ok: false, error: "malformed" };
+
+function readEnvelope(file) {
+  let stat;
+  let text;
+  try {
+    stat = fs.statSync(file);
+    const hit = verifiedHit(file, stat);
+    if (hit) return { ok: true, doc: hit };
+    text = fs.readFileSync(file, "utf8");
+  } catch (error) {
+    verified.delete(file);
+    return readFailure(error);
+  }
+  const read = checkEnvelopeText(text);
+  if (read.ok) rememberVerified(file, stat, read.doc);
+  else verified.delete(file);
+  return read;
+}
+
+/** readEnvelope without blocking the thread: the same answers. */
+async function readEnvelopeAsync(file) {
+  let stat;
+  let text;
+  try {
+    stat = await fs.promises.stat(file);
+    const hit = verifiedHit(file, stat);
+    if (hit) return { ok: true, doc: hit };
+    text = await fs.promises.readFile(file, "utf8");
+  } catch (error) {
+    verified.delete(file);
+    return readFailure(error);
+  }
+  const read = checkEnvelopeText(text);
+  if (read.ok) rememberVerified(file, stat, read.doc);
+  else verified.delete(file);
+  return read;
 }
 
 function commitRecords(previous, next) {
@@ -373,7 +427,42 @@ function atomicWrite(file, doc) {
   const tmp = `${file}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(doc));
   fs.renameSync(tmp, file);
+  verified.delete(file);
   return file;
+}
+
+let tmpCounter = 0;
+
+/** atomicWrite off the thread; the document written is remembered as verified, so the next read is not a parse. */
+async function atomicWriteAsync(file, doc) {
+  await fs.promises.mkdir(path.dirname(file), { recursive: true });
+  tmpCounter += 1;
+  const tmp = `${file}.${process.pid}.${tmpCounter}.tmp`;
+  verified.delete(file);
+  try {
+    await fs.promises.writeFile(tmp, JSON.stringify(doc));
+    await fs.promises.rename(tmp, file);
+  } catch (error) {
+    await fs.promises.rm(tmp, { force: true }).catch(() => {});
+    throw error;
+  }
+  try {
+    rememberVerified(file, await fs.promises.stat(file), doc);
+  } catch {
+    /* read and checked again next time */
+  }
+  return file;
+}
+
+/**
+ * Whether a refresh needs writing: a catalogue whose records did not change is not rewritten (no JSON, no hash, no
+ * disk), until the stamp on disk is a quarter of the freshness window old, so it never reads as expired.
+ */
+function needsWrite(previous, diff, fetchedAt) {
+  if (!previous || !previous.ok || !previous.doc) return true;
+  if (changeLines(diff).length) return true;
+  const age = Number(fetchedAt) - Number(previous.doc.fetchedAt);
+  return !Number.isFinite(age) || age < 0 || age >= FRESH_MS / 4;
 }
 
 function groupByProvider(models) {
@@ -411,6 +500,48 @@ function inspectDir(dir, now) {
   for (const name of fs.readdirSync(dir)) {
     if (!name.endsWith(".json") || name.endsWith(".tmp")) continue;
     const read = readEnvelope(path.join(dir, name));
+    if (!read.ok) {
+      if (read.error !== "missing") notes.push(`${name} ignored (${read.error})`);
+      continue;
+    }
+    docs.push(read.doc);
+    providers.push(read.doc.providerId);
+    if (Array.isArray(read.doc.changes)) changes.push(...read.doc.changes);
+    const stamp = Number(read.doc.fetchedAt);
+    if (Number.isFinite(stamp) && (oldest == null || stamp < oldest)) oldest = stamp;
+  }
+  const mark = providers.length ? freshness(oldest, clock, {}) : "expired";
+  return {
+    notes,
+    providers,
+    changes: changes.slice(-CHANGE_LOG_LIMIT),
+    docs,
+    freshness: mark,
+    summary: providers.length
+      ? `${providers.length} providers on disk, ${mark}`
+      : "no persisted catalogue yet",
+    count: providers.length,
+    oldestFetchedAt: oldest,
+  };
+}
+
+/** inspectDir without blocking the thread: an asynchronous listing and the verified-document memo. */
+async function inspectDirAsync(dir, now) {
+  const clock = Number(now) || Date.now();
+  const notes = [];
+  const providers = [];
+  const changes = [];
+  const docs = [];
+  let oldest = null;
+  let names = [];
+  try {
+    names = dir ? await fs.promises.readdir(dir) : [];
+  } catch {
+    names = [];
+  }
+  for (const name of names) {
+    if (!name.endsWith(".json") || name.endsWith(".tmp")) continue;
+    const read = await readEnvelopeAsync(path.join(dir, name));
     if (!read.ok) {
       if (read.error !== "missing") notes.push(`${name} ignored (${read.error})`);
       continue;
@@ -476,6 +607,10 @@ module.exports = {
   canonicalFromRoutable,
   envelope,
   readEnvelope,
+  readEnvelopeAsync,
+  atomicWriteAsync,
+  inspectDirAsync,
+  needsWrite,
   commitRecords,
   freshness,
   planCatalogueRefresh,

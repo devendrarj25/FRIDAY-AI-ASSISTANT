@@ -190,3 +190,41 @@ def test_a_cpu_plan_never_reads_the_card(monkeypatch):
     monkeypatch.setattr(stt, "free_vram_gb", boom)
     spec = {"device": "cpu", "compute_type": "int8", "download_root": "x", "local_files_only": True}
     assert stt.open_whisper(Whisper, "small", spec)[1] == "cpu"
+
+
+def test_a_load_records_its_stages_so_the_owners_diagnostics_show_the_split(monkeypatch):
+    # The owner's 7058 ms load is not split anywhere: the probe, the open (with a weight conversion when the compute
+    # type differs from the saved float16 weights) and the warm-up are now kept per load.
+    ticks = [10.0, 10.0, 10.25, 13.0]  # load start, probe start, probe end, load end (then it stays at the end)
+
+    def clock() -> float:
+        return ticks.pop(0) if len(ticks) > 1 else ticks[0]
+
+    class Whisper:
+        def __init__(self, target, **kwargs):
+            pass
+
+    monkeypatch.setattr(stt, "_now", clock)
+    monkeypatch.setattr(stt, "_import_whisper", lambda: Whisper)
+    monkeypatch.setattr(
+        stt,
+        "model_load_kwargs",
+        lambda name, path=None: {
+            "target": "large-v3-turbo",
+            "device": "cuda",
+            "compute_type": "int8_float16",
+            "download_root": "x",
+            "local_files_only": True,
+        },
+    )
+    monkeypatch.setattr(stt, "admit_load", lambda wanted, auto: "load")
+    monkeypatch.setattr(stt, "admit", lambda *a, **k: True)
+    monkeypatch.setattr(stt, "free_vram_gb", lambda nvml=None: 5.5)
+    monkeypatch.setattr(stt, "touch", lambda: None)
+    for key, value in (("_model", None), ("_model_name", None), ("_load_stages", {}), ("_load_ms", {})):
+        monkeypatch.setattr(stt, key, value)
+    stt.get_model("large-v3-turbo")
+    stages = stt._load_stages
+    assert stages["vramProbeMs"] == 250 and stages["openMs"] == 2750
+    assert stages["device"] == "cuda" and stages["computeType"] == "int8_float16" and stages["converted"] is True
+    assert stt.cache_status()["loadStages"]["openMs"] == 2750

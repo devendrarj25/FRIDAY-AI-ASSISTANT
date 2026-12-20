@@ -15,6 +15,7 @@ type Profile = {
   blur: unknown;
   floor: unknown;
   character: unknown;
+  displayHz: number;
 };
 
 const pp = require_("../../electron/perf-profile.cjs") as {
@@ -28,6 +29,7 @@ const pp = require_("../../electron/perf-profile.cjs") as {
 const SHAPE = [
   "blur",
   "character",
+  "displayHz",
   "dprCap",
   "floor",
   "frameCapHz",
@@ -66,6 +68,7 @@ describe("the profile shape", () => {
         dprCap: 0,
         character: "high",
         reason: "measured",
+        displayHz: 0,
       });
     }
   });
@@ -289,6 +292,14 @@ describe("stability", () => {
     expect(pp.sameProfile(a, pp.profileFor({ ...input, power: { onBattery: false } }))).toBe(false);
     expect(pp.sameProfile(null, null)).toBe(true);
     expect(pp.sameProfile(a, null)).toBe(false);
+    // Moving the window to another panel is a new answer even when nothing else changed.
+    expect(pp.sameProfile(a, pp.profileFor({ ...input, display: panel(60) }))).toBe(false);
+  });
+
+  it("carries the panel's own refresh rate for the FPS chip, 0 when unknown", () => {
+    expect(pp.profileFor({ gpu: hw, display: panel(240) }).displayHz).toBe(240);
+    expect(pp.profileFor({ gpu: hw, display: panel(59.94) }).displayHz).toBe(60);
+    expect(pp.profileFor({ gpu: hw }).displayHz).toBe(0);
   });
 
   it("more cores or more memory never lands on a lower tier", () => {

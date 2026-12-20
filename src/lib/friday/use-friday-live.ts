@@ -7,7 +7,7 @@
  * the store that owns it.
  */
 
-import { useMemo, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { assistantMode } from "./assistant-mode";
 import type { StageId } from "./brain-catalog";
 import { agentSpecs } from "./brain-catalog";
@@ -19,6 +19,8 @@ import { useModels } from "./use-models";
 import { useOps } from "./use-ops";
 import { ledger, type LedgerState } from "./self/task-ledger";
 import { useLedger } from "./self/use-self";
+import { largeReadoutLinesAt } from "./chat-level";
+import { setWorkInFlight } from "./perf-governor";
 import { earIntentLine } from "./voice-health";
 import { voicePhaseFromState, type VoicePhase, type VoiceState } from "./voice-state";
 import { describeActivity } from "./brain/live-activity";
@@ -353,15 +355,20 @@ export function intentStatusLine(input: {
   return "awaiting input";
 }
 
-export function circuitReadoutLines(heightPx: number, large: boolean, previous = 3): number {
+/**
+ * How many readout lines the large Auto cards show on a stage this tall (chat-level.ts largeReadoutLinesAt, from the
+ * measured card heights), held across a few pixels of jitter so a panel settling by a pixel does not flip it.
+ */
+export function circuitReadoutLines(
+  heightPx: number,
+  large: boolean,
+  previous = 3,
+  rem = 16,
+): number {
   if (!large) return 3;
-  const linesAt = (height: number) => {
-    const slotPx = height > 0 ? (height * 0.86) / 6 : 0;
-    return Math.max(0, Math.min(3, Math.floor((slotPx - 86) / 13)));
-  };
-  const next = linesAt(heightPx);
+  const next = largeReadoutLinesAt(heightPx, rem);
   if (previous < 0 || previous > 3 || next === previous) return next;
-  const held = linesAt(next > previous ? heightPx - 8 : heightPx + 8);
+  const held = largeReadoutLinesAt(next > previous ? heightPx - 8 : heightPx + 8, rem);
   return held === previous ? previous : next;
 }
 
@@ -508,6 +515,14 @@ export function useFridayLive(): FridayLive {
   );
 
   const voice = livePhase(voiceState, run);
+  // A long task while a run is in flight is the work, not the look failing (perf-governor.ts reactToFreeze).
+  const working = brainState.activeRunId !== null;
+  // Cleared on unmount too: the graph is the only reader of this hook, and a run still marked in flight after the home
+  // screen closed would keep the governor from ever reacting to a freeze.
+  useEffect(() => {
+    setWorkInFlight(working);
+    return () => setWorkInFlight(false);
+  }, [working]);
 
   return useMemo(() => {
     const heard = readVoiceCue(cueKey);

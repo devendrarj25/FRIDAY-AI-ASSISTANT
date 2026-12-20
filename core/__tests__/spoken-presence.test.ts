@@ -311,6 +311,133 @@ describe("what is not for her stays unheard", () => {
       decideAddressing({ text: "friday, he said hello to you", mode: "conversation" }).answer,
     ).toBe(true);
   });
+
+  describe("short owner speech inside the window is for her (owner run of 2026-12-20)", () => {
+    // Her last line had no question in it: the window must still take a short reply to her.
+    const window = { followUpOpen: true, lastSpoken: "Steady.", mode: "conversation" as const };
+
+    it("answers social, second-person and short lines in English, Hinglish and Hindi", () => {
+      for (const text of [
+        "i love you",
+        "thank you so much",
+        "tum kaisi ho",
+        "acha suno",
+        "love you yaar",
+        "तुम बहुत अच्छी हो",
+        "aur batao",
+        "how are you",
+        "mujhe tumse baat karni hai",
+        "you are funny",
+      ]) {
+        const heard = decideAddressing({ text, ...window });
+        expect(heard, text).toMatchObject({ tag: "addressed", answer: true, reason: "follow-up" });
+      }
+      expect(followUpFits({ text: "i love you", lastSpoken: "Steady." }).reason).toBe("social");
+      expect(followUpFits({ text: "you are funny", lastSpoken: "Steady." }).reason).toBe(
+        "second-person",
+      );
+      expect(followUpFits({ text: "lights dim", lastSpoken: "Steady." }).reason).toBe(
+        "short-in-window",
+      );
+    });
+
+    it("still keeps other conversations, stories and long talk ambient", () => {
+      for (const text of [
+        "he said that tomorrow we will go to the market",
+        "usne bola ki kal mausam kharab rahega",
+        "main kal chrome kholunga aur dekhunga",
+        "hey alex pass the salt",
+        "mummy khana de do",
+        "the match was great yesterday and everybody was cheering loudly at the stadium tonight",
+        "she was late again",
+        "ok bye mom talk to you later",
+        "bhai tum kab aaoge",
+      ]) {
+        const heard = decideAddressing({ text, ...window });
+        expect(heard, text).toMatchObject({ answer: false, tools: false, tag: "ambient" });
+      }
+    });
+
+    it("her own voice coming back is still hers, a dismissal still closes, name-only mode still needs the name", () => {
+      const echo = decideAddressing({
+        text: "Steady",
+        ...window,
+        recentlySpeaking: true,
+      });
+      expect(echo.tag).toBe("self");
+      expect(decideAddressing({ text: "rehne do", ...window }).closeFollowUp).toBe(true);
+      expect(decideAddressing({ text: "i love you", ...window, mode: "name-only" }).answer).toBe(
+        false,
+      );
+      // A weekday is never her name, in the window or not.
+      expect(decideAddressing({ text: "see you on friday", ...window }).answer).toBe(false);
+    });
+
+    it("a question she asked does not turn someone else's goodbye into a reply; an order naming them is hers", () => {
+      const asked = { followUpOpen: true, lastSpoken: "Haan?", lastReply: "Haan?" };
+      expect(decideAddressing({ text: "ok bye mom talk to you later", ...asked }).answer).toBe(
+        false,
+      );
+      expect(decideAddressing({ text: "call mom on whatsapp", ...asked }).answer).toBe(true);
+    });
+
+    it("a person who is the object of an order to her is not spoken to; a person spoken to is", () => {
+      for (const lastSpoken of ["Haan?", "Done, the file is saved."]) {
+        const open = { followUpOpen: true, lastSpoken, mode: "conversation" as const };
+        for (const text of ["send it to mom", "remind me to call dad at 5", "maa ko yaad dilana"]) {
+          expect(decideAddressing({ text, ...open }).answer, `${lastSpoken} / ${text}`).toBe(true);
+        }
+        for (const text of ["haan maa aa raha hoon", "beta khana kha lo", "bhai tum kab aaoge"]) {
+          expect(decideAddressing({ text, ...open }), `${lastSpoken} / ${text}`).toMatchObject({
+            answer: false,
+            tools: false,
+          });
+        }
+      }
+    });
+
+    it("after a name-only wake the next line is the command, unless it is said to somebody else", () => {
+      const waiting = { awaitingCommand: true, lastSpoken: "Haan?", mode: "name-only" as const };
+      for (const text of ["aaj mausam kaisa hai", "mom ko call karo", "call mom on whatsapp"]) {
+        expect(decideAddressing({ text, ...waiting }), text).toMatchObject({
+          answer: true,
+          reason: "after-wake",
+        });
+      }
+      for (const text of ["mummy khana de do", "haan maa aa raha hoon", "beta khana kha lo"]) {
+        expect(decideAddressing({ text, ...waiting }), text).toMatchObject({
+          answer: false,
+          tools: false,
+        });
+      }
+    });
+
+    it("a partial-transcript wake counts for its final only after the weekday and other-person checks", () => {
+      expect(
+        decideAddressing({ text: "aaj ka mausam kaisa hai", partialWake: true, mode: "name-only" }),
+      ).toMatchObject({ answer: true, reason: "wake-word-partial" });
+      for (const text of ["friday ko meeting hai", "hey alex pass the salt"]) {
+        expect(decideAddressing({ text, partialWake: true }), text).toMatchObject({
+          answer: false,
+          tools: false,
+        });
+      }
+      // The live wake scorer (not a partial) keeps its old precedence.
+      expect(decideAddressing({ text: "aaj ka mausam", wakeHeard: true }).reason).toBe(
+        "wake-word-heard",
+      );
+    });
+
+    it("reads her whole last reply for a question, not only the last sentence she sounded", () => {
+      const asked = decideAddressing({
+        text: "the blue one in the middle row",
+        followUpOpen: true,
+        lastSpoken: "One moment.",
+        lastReply: "I found three files. Which one should I open?",
+      });
+      expect(asked).toMatchObject({ answer: true, reason: "follow-up" });
+    });
+  });
 });
 
 describe("the persona is the same for every model", () => {

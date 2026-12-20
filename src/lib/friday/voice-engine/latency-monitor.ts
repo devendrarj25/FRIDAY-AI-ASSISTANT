@@ -168,19 +168,17 @@ export const VOICE_STAGES = [
 export type VoiceStage = (typeof VOICE_STAGES)[number];
 
 /**
- * Stages that no code stamps yet. They stay in the list so the diagnostics can say "not used" instead of showing a
- * made-up number; a stage leaves this list in the same change that stamps it (a test pins both directions).
+ * Stages that no code stamps yet. A stage stays declared so the diagnostics can say "not used" instead of showing a
+ * made-up number; a stage leaves this list in the same change that stamps it (a test pins both directions). Every
+ * declared stage is stamped today: wake, decode and the early start included.
  */
-export const UNSTAMPED_STAGES: readonly VoiceStage[] = [
-  "wakeDetected",
-  "audioFirstDecoded",
-  "eagerStarted",
-  "eagerResolved",
-];
+export const UNSTAMPED_STAGES: readonly VoiceStage[] = [];
 
 /** The named gaps between two stages. Both ends must have been stamped for a gap to count. */
 const STAGE_GAPS: Array<[string, VoiceStage, VoiceStage]> = [
   ["wakeToFirstAudioSent", "wakeDetected", "sttAudioFirstSent"],
+  // With the transcript fallback the wake is known only after recognition, so wake to first sound is its own figure.
+  ["wakeToFirstSound", "wakeDetected", "playbackFirstSample"],
   ["sttFirstPartial", "sttAudioFirstSent", "sttPartialFirstReceived"],
   ["sttFinal", "sttAudioFirstSent", "sttFinalReceived"],
   ["brainFirstToken", "brainRequestStarted", "brainFirstToken"],
@@ -208,14 +206,30 @@ export function figureNotUsed(metric: string): boolean {
   );
 }
 
-/** One diagnostics line for a derived figure: "not used" when its stages are never stamped, never a fake number. */
-export function figureLine(metric: string, monitor: LatencyMonitor = voiceLatency): string {
-  return figureNotUsed(metric) ? "not used yet" : monitor.line(metric);
+/** Figures that only form when an owner switch in Settings > Voice is on (both are off on a fresh install). */
+const SETTING_FIGURES: Record<string, "eagerTurn" | "instantAck"> = {
+  eagerOverlap: "eagerTurn",
+  ackArmedToAudible: "instantAck",
+};
+
+/**
+ * One diagnostics line for a derived figure: "not used" when its stages are never stamped, "off" when the switch that
+ * makes it is off and nothing was measured, never a fake number.
+ */
+export function figureLine(
+  metric: string,
+  monitor: LatencyMonitor = voiceLatency,
+  switches: Partial<Record<"eagerTurn" | "instantAck", boolean>> = {},
+): string {
+  if (figureNotUsed(metric)) return "not used yet";
+  const gate = SETTING_FIGURES[metric];
+  if (gate && switches[gate] === false && !monitor.summary(metric)) return "off (Settings → Voice)";
+  return monitor.line(metric);
 }
 
 /** The declared stages that nothing stamps yet, as one plain line. */
 export function unstampedStagesLine(): string {
-  return UNSTAMPED_STAGES.join(", ");
+  return UNSTAMPED_STAGES.length ? UNSTAMPED_STAGES.join(", ") : "none: every stage is stamped";
 }
 
 /**
@@ -285,4 +299,97 @@ export class StageClock {
   reset(): void {
     this.stamps.clear();
   }
+}
+
+/** A clock that stamps into whichever clock `target` names at the moment of the stamp (for session-long streams). */
+export class LiveStageClock extends StageClock {
+  private readonly target: (stage: VoiceStage) => StageClock;
+
+  constructor(target: (stage: VoiceStage) => StageClock) {
+    super();
+    this.target = target;
+  }
+
+  override mark(stage: VoiceStage, at?: number): boolean {
+    return at === undefined ? this.target(stage).mark(stage) : this.target(stage).mark(stage, at);
+  }
+
+  override at(stage: VoiceStage): number | null {
+    return this.target(stage).at(stage);
+  }
+}
+
+/**
+ * The hearing side of a voice turn, kept apart from the reply that is playing. A voice onset starts a fresh
+ * `listening` clock and never touches a reply in flight; the clip handed to recognition moves to `inRecognition`, so an
+ * onset during recognition (noise, a room voice, her own voice leaking back) cannot wipe it either. Only a transcript
+ * that is accepted as a turn is `take`n and becomes the reply clock; a dropped, empty, ambient or echo line is simply
+ * replaced by the next clip.
+ */
+export class TurnClocks {
+  listening: StageClock;
+  inRecognition: StageClock | null = null;
+  private readonly now: () => number;
+
+  constructor(now: () => number = () => performance.now()) {
+    this.now = now;
+    this.listening = new StageClock(now);
+  }
+
+  /** A voice onset: a new utterance starts listening. */
+  speechStart(at: number = this.now()): void {
+    this.listening = new StageClock(this.now);
+    this.listening.mark("micSpeechStart", at);
+  }
+
+  /** The clip was handed to recognition: its clock waits there for the transcript. Returns it. */
+  sent(): StageClock {
+    this.inRecognition = this.listening;
+    this.listening = new StageClock(this.now);
+    return this.inRecognition;
+  }
+
+  /** The clock of the words in hand: the clip in recognition, else the utterance still being listened to. */
+  heard(): StageClock {
+    return this.inRecognition ?? this.listening;
+  }
+
+  /**
+   * The accepted transcript's clock, to become the reply clock, or null when there is none. `fresh` gives a typed or
+   * replayed turn a clean clock of its own.
+   */
+  take(fresh = false): StageClock | null {
+    const clip = this.inRecognition;
+    if (clip) {
+      this.inRecognition = null;
+      // A clip whose transcript was dropped (empty, ambient, her own voice) never got its final stamped; a typed or
+      // queued turn taken later must not inherit that stale speech end, so it gets a clean clock instead.
+      if (!fresh || clip.at("sttFinalReceived") !== null) return clip;
+    }
+    if (this.listening.at("sttFinalReceived") !== null) {
+      // A streaming ear can finish the sentence before the clip is handed over.
+      const words = this.listening;
+      this.listening = new StageClock(this.now);
+      return words;
+    }
+    return fresh ? new StageClock(this.now) : null;
+  }
+}
+
+/**
+ * Close one reply clock: its stage gaps go to the monitor (the budget too, unless it was already recorded at the first
+ * sound), and the soak's first sound is speech end to first sound, else the request to first sound. Null when the
+ * clock had no gap at all, so an empty clock adds no soak row.
+ */
+export function finishReplyClock(
+  clock: StageClock,
+  budgetRecorded: boolean,
+  monitor: LatencyMonitor = voiceLatency,
+): { durations: Record<string, number>; firstSoundMs: number | null } | null {
+  const durations = clock.durations();
+  for (const [name, ms] of Object.entries(durations)) monitor.record(name, ms);
+  const budget = clock.budgetTurn();
+  if (!budgetRecorded) monitor.recordBudget(budget);
+  if (!Object.keys(durations).length && budget.firstSound === undefined) return null;
+  return { durations, firstSoundMs: budget.firstSound ?? durations["firstAudible"] ?? null };
 }

@@ -116,6 +116,18 @@ describe("tool questions", () => {
     );
     expect(answerInstallerQuestion("write a poem about tools", view())).toBeNull();
     expect(answerInstallerQuestion("what is the weather", view())).toBeNull();
+    // a longer thought that names tools is for the chat model, in English, Hinglish and Devanagari
+    expect(
+      answerInstallerQuestion(
+        "agar koi tool missing hai to kya tum khud install kar sakti ho",
+        view(),
+      ),
+    ).toBeNull();
+    expect(
+      answerInstallerQuestion("which tools are missing because setup failed", view()),
+    ).toBeNull();
+    expect(answerInstallerQuestion("अगर कोई tool missing है तो बताओ", view())).toBeNull();
+    expect(answerInstallerQuestion("kaun se tools missing hain", view())).not.toBeNull();
     // Models are the models-command's to answer, not the Install Manager's.
     expect(answerInstallerQuestion("which models are installed", view())).toBeNull();
   });

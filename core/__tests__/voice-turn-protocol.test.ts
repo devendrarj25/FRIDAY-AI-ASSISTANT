@@ -412,8 +412,11 @@ describe("the speaker and the room never reach approval code", () => {
     expect(note).not.toMatch(/speaker|needsWake/);
     expect(modeSource.match(/observeScene\(/g)?.length).toBe(1);
     const clarify = modeSource.slice(modeSource.indexOf('result.reason === "clarify"'));
-    expect(clarify.slice(0, 600)).toMatch(/this\.speak\(result\.message\)[\s\S]*return true/);
-    expect(clarify.slice(0, 600)).not.toContain("reportFailure");
+    // Asked beside a running reply, the question is that side turn's answer (an aside), still never a failure.
+    expect(clarify.slice(0, 900)).toMatch(
+      /this\.speak\(result\.message, side \? this\.asideMeta\(\) : \{\}\)[\s\S]*return true/,
+    );
+    expect(clarify.slice(0, 900)).not.toContain("reportFailure");
   });
 
   it("no approval, autonomy, confirmation or authority file imports the stream session", () => {

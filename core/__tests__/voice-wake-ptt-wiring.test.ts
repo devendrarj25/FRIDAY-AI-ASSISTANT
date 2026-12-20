@@ -237,7 +237,7 @@ describe("a wake word that was heard goes through the gate", () => {
 
   it("the wake path is wired: guard, false wake, accepted turn, follow-up, speaking and hands-free", () => {
     expect(modeSource).toMatch(
-      /const guardAllows = heardWake \? this\.wakeGuardAllows\(text\) : true;/,
+      /const guardAllows = heardWake \? this\.wakeGuardAllows\(text, probe\?\.score \?\? null\) : true;/,
     );
     expect(modeSource).toMatch(/if \(wake\.matched\) this\.reportFalseWake\(\);/);
     expect(modeSource).toMatch(
@@ -360,7 +360,7 @@ describe("review fixes: a reply that never reported its end cannot lock the owne
 
   it("a refused wake in hands-free still names her, so the 'Friday,' prefix is stripped from the command", () => {
     expect(modeSource).toMatch(
-      /const guardAllows = heardWake \? this\.wakeGuardAllows\(text\) : true;[\s\S]{0,160}const matched = heardWake && \(guardAllows \|\| this\.state\.handsFree\);/,
+      /const guardAllows = heardWake \? this\.wakeGuardAllows\(text, probe\?\.score \?\? null\) : true;[\s\S]{0,160}const matched = heardWake && \(guardAllows \|\| this\.state\.handsFree\);/,
     );
   });
 });

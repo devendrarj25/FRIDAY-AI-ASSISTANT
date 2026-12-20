@@ -334,6 +334,10 @@ function createResourceGovernor({
   bulkShare = BULK_SHARE_BUSY,
   bulkFloorBps = BULK_FLOOR_BPS,
   frameMaxHoldMs = FRAMES_MAX_HOLD_MS,
+  // What cost the main thread most this start (electron/stall-journal.cjs topLabels): `[{ label, ms, count }]`.
+  getStalls = () => [],
+  // The longest main-loop delay of the last minute (electron/loop-lag.cjs recentMaxMs), in ms.
+  getRecentLagMax = () => 0,
 } = {}) {
   const deadlineOf = { ...DEFAULT_DEADLINES, ...deadlines };
   const capOf = { ...DEFAULT_CAPS, ...caps };
@@ -364,7 +368,7 @@ function createResourceGovernor({
   let lastSweepAt = -Infinity;
   const actionRunning = new Set();
 
-  let lag = { p99Ms: 0, maxMs: 0, paused: false, calm: 0 };
+  let lag = { p99Ms: 0, maxMs: 0, recentMaxMs: 0, paused: false, calm: 0 };
   // Frames: dropped-frame share and GPU load windows (`onFrames`); `paused` holds heavy GPU work, `since` bounds it.
   const frames = { droppedPct: 0, gpuPct: 0, paused: false, calm: 0, since: 0 };
   // Network: interactive streams (id -> expiry) and the bulk pacer's own books. No timer: all read lazily.
@@ -1627,6 +1631,22 @@ function createResourceGovernor({
     });
   }
 
+  /** The three labels that cost the main thread most, cleaned for the status (never a throw). */
+  function stallTop() {
+    try {
+      const rows = getStalls();
+      return Array.isArray(rows)
+        ? rows.slice(0, 3).map((row) => ({
+            label: String(row?.label || "").slice(0, 48),
+            ms: Math.max(0, Math.round(Number(row?.ms) || 0)),
+            count: Math.max(0, Math.round(Number(row?.count) || 0)),
+          }))
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
   /** One window of main-process event loop delay (electron/loop-lag.cjs). */
   function onLag(window = {}) {
     return serial(async () => {
@@ -1635,6 +1655,15 @@ function createResourceGovernor({
       if (!Number.isFinite(p99) || p99 < 0) return;
       lag.p99Ms = Math.round(p99);
       lag.maxMs = Number.isFinite(max) ? Math.round(max) : 0;
+      let recentMax = Number(window.recentMaxMs);
+      if (!Number.isFinite(recentMax)) {
+        try {
+          recentMax = Number(getRecentLagMax());
+        } catch {
+          recentMax = lag.maxMs;
+        }
+      }
+      lag.recentMaxMs = Number.isFinite(recentMax) ? Math.round(recentMax) : lag.maxMs;
       if (p99 >= lagPauseMs) {
         lag.calm = 0;
         if (!lag.paused) {
@@ -1701,7 +1730,13 @@ function createResourceGovernor({
             level: vramLevelNow,
           }
         : null,
-      lag: { p99Ms: lag.p99Ms, maxMs: lag.maxMs, paused: lag.paused },
+      lag: {
+        p99Ms: lag.p99Ms,
+        maxMs: lag.maxMs,
+        recentMaxMs: Math.max(lag.recentMaxMs, lag.maxMs),
+        paused: lag.paused,
+        top: stallTop(),
+      },
       frames: {
         droppedPct: frames.droppedPct,
         gpuPct: frames.gpuPct,

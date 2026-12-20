@@ -23,7 +23,7 @@ import type { GovernorStatusWithRunners } from "./runner-status";
 import { formatTokens, modelLive, modelLiveState, type ModelLiveState } from "./model-live";
 import { modelRegistry, type RegistryState } from "./model-registry";
 import { models as modelsStore, formatGb, isJobActive, type ModelsState } from "./models-engine";
-import { canonicalCommand } from "./installer-answers";
+import { canonicalCommand, isDirectAsk } from "./installer-answers";
 import { cachedGpuState, readGpuState } from "./brain/pc-awareness";
 import type { GpuState } from "./gpu-state";
 import { actionMode, autonomyAllows } from "./brain/action-risk";
@@ -143,6 +143,9 @@ const HAS = (re: RegExp, text: string) => re.test(text);
 export function answerModelsQuestion(text: string, view: ModelsView): string | null {
   const t = text.toLowerCase().trim();
   if (t.length < 6 || t.length > 220) return null;
+  // Only a clear, short, direct question gets the fixed inventory; "mere kahne ki kya jarurat hai ... sirf ek model ke
+  // bharose chalogi kya tum" mentions "model" but is a whole thought for the chat model.
+  if (!isDirectAsk(t)) return null;
   const fleet = answerFleetQuestion(
     t,
     buildFleetSnapshot({

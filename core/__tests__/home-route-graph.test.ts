@@ -96,8 +96,13 @@ const ON_DEMAND = [
  * fleet-snapshot.ts), the voice repair and readiness lines, the FPS reading and the circuit layout (about 70 KB in all)
  * sit in modules the brain, the voice state and the shell already read statically. No new module joined the graph;
  * moving the brain's command parsers behind import() belongs to the same start-up task.
+ * Raised to 7490 KB (measured 7471) for the HUD round of 2026-12-20, the owner's request (bigger logo, no card overlap,
+ * a HUD that never freezes, an honest FPS chip): the measured card metrics, the even card rows, the settled stage size
+ * and the mark and caption geometry in chat-level.ts, the run flag and quick return in perf-governor.ts and the panel
+ * rate in frame-budget.ts (about 14 KB), plus the voice changes of the same day in modules already read. No new module
+ * joined the graph.
  */
-const HOME_SOURCE_BUDGET_KB = 7430;
+const HOME_SOURCE_BUDGET_KB = 7490;
 
 describe("the home route's static imports", () => {
   const files = homeGraph();

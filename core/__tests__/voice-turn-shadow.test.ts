@@ -327,6 +327,61 @@ describe("turn engine shadow: the adapter", () => {
     expect(a.report().counters.disagree["commit-missing"]).toBe(1);
   });
 
+  it("the batch ear: decode lines do not restart the end-of-turn wait, so the engine commits at the voice end", async () => {
+    const { a } = await make();
+    voiced(a, 0, 800);
+    voiced(a, 880, 2400, false);
+    // The finished clip is decoded after the pause: its partial lines carry words, not fresh voice.
+    a.partial("Friday what is the", 2300);
+    expect(a.engineState().state).toBe("think");
+    a.partial("Friday what is the time", 2400);
+    a.liveFinal("Friday what is the time", 2480);
+    expect(a.report().counters.agree).toBe(1);
+    expect(a.report().counters.disagree["commit-missing"]).toBeUndefined();
+    voiced(a, 4000, 4800);
+    a.partial("open the notepad", 5000);
+    expect(a.report().counters.disagree["commit-extra"]).toBeUndefined();
+  });
+
+  it("a batch turn with no line before the final is final-only, not commit-missing, and is measured", async () => {
+    const { a, monitor } = await make();
+    voiced(a, 0, 800);
+    voiced(a, 880, 2400, false);
+    a.liveFinal("Friday mujhe kal ka mausam batao", 2480);
+    const report = a.report();
+    expect(report.counters.finalOnly).toBe(1);
+    expect(report.counters.disagree["commit-missing"]).toBeUndefined();
+    expect(report.counters.agree).toBe(0);
+    expect(a.engineState().state).toBe("think");
+    a.dispatch("Friday mujhe kal ka mausam batao", 2500);
+    a.tts("first-audio", "g1", 0, 3000);
+    a.tts("drained", "g1", 900, 3900);
+    const after = a.report();
+    expect(after.lastTurn?.ttfaMs).toBe(3000 - 800);
+    expect(after.lastTurn?.eotWaitMs).not.toBeNull();
+    // Its end was written by the shadow at the commit after the decode: not an end-of-turn wait, so it never
+    // reaches the eotWait row or the calibration book.
+    expect(after.calibration.hinglish + after.calibration.hi + after.calibration.en).toBe(0);
+    expect(monitor.summary("turn.eotWaitMs")?.count ?? 0).toBe(0);
+    expect(monitor.summary("turn.ttfaMs")).toMatchObject({ count: 1 });
+    // The next turn does not count the batch turn's commit as an extra one.
+    voiced(a, 5000, 5800);
+    a.partial("aur batao", 6000);
+    expect(a.report().counters.disagree["commit-extra"]).toBeUndefined();
+  });
+
+  it("a stream partial still restarts the wait: only the ear's own lines are fresh voice", async () => {
+    const { a } = await make();
+    a.ear(turn("t1", "start"), 0);
+    voiced(a, 0, 800);
+    voiced(a, 880, 2400, false);
+    a.ear(turn("t1", "partial", "Friday what is the time"), 2400);
+    expect(a.engineState().state).toBe("listen");
+    a.liveFinal("Friday what is the time", 2480);
+    expect(a.report().counters.disagree["commit-missing"]).toBe(1);
+    expect(a.report().counters.finalOnly).toBe(0);
+  });
+
   it("counts an engine commit with no live final as commit-extra when the next turn starts", async () => {
     const { a } = await make();
     a.ear(turn("t1", "start"), 0);

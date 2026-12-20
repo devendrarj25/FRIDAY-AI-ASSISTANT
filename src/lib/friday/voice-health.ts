@@ -9,7 +9,7 @@
 
 import type { SelfProblem } from "./brain/self-diagnosis";
 import { earLine, type EarLang } from "./ear-lines";
-import { isEarIdleReason } from "./voice-heal";
+import { isEarIdleReason, isEarLoadingReason } from "./voice-heal";
 import { earCanHear, earIsComing, type EarView } from "./voice-state";
 
 /** Live facts from the Auto voice session. Registered by assistant-mode. */
@@ -428,7 +428,24 @@ export function listeningStatus(input: ListeningInput): ListeningStatus {
   }
   if (ear.state === "unavailable") {
     const automatic = ear.nextTryS !== null || ear.cause === "ear-offline";
-    // An idle worker with no fault named is warming up.
+    // An idle worker with no fault named is warming up only while a load is really in flight. A worker that is not
+    // started yet or unloaded while idle is resting: the microphone listens and the ear loads on the next utterance,
+    // so no "getting ready" spinner stays on screen while nothing is loading (seen after a voice repair).
+    if (
+      isEarIdleReason(input.sttReason) &&
+      !isEarLoadingReason(input.sttReason) &&
+      (ear.cause === "ear-missing" || ear.cause === "none")
+    ) {
+      return {
+        ...base,
+        key: "listening",
+        action: earLine("listening", lang),
+        intent: "wake word armed",
+        bar: earLine("listening", lang),
+        tray: "FRIDAY — listening for the wake word",
+        hearing: false,
+      };
+    }
     if (isEarIdleReason(input.sttReason) && (ear.cause === "ear-missing" || ear.cause === "none")) {
       const bar = earLine("getting-ready", lang);
       return {

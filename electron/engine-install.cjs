@@ -638,6 +638,39 @@ function describeFiles(fsApi, dir, rels) {
 }
 
 /**
+ * Is the runtime zip kept at `file` the very zip `zip` names (its listed SHA-256)? A kept zip of another SHA-256 is stale:
+ * llama.cpp rebuilds its cudart zip in every release, so it never blocks the reuse of an installed build's files.
+ */
+function keptZipFits(fsApi, file, zip) {
+  try {
+    const want = String(zip?.sha256 || "").toLowerCase();
+    return HEX64.test(want) && fsApi.existsSync(file) && sha256Remembered(fsApi, file) === want;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Does the marker's `runtime[]` record what runtime zip `name` unpacked: at least one file, each with a safe relative name
+ * and its SHA-256? Then the build folder is the reuse path for that zip (`runtimeFromFolder`) and the zip can go.
+ */
+function runtimeRecorded(runtime, name) {
+  const want = nodePath.basename(String(name || "")).toLowerCase();
+  return (Array.isArray(runtime) ? runtime : []).some(
+    (r) =>
+      nodePath.basename(String(r?.name || "")).toLowerCase() === want &&
+      Array.isArray(r?.files) &&
+      r.files.length > 0 &&
+      r.files.every(
+        (f) =>
+          f?.name &&
+          !/(^|[\\/])\.\.([\\/]|$)/.test(String(f.name)) &&
+          HEX64.test(String(f?.sha256 || "").toLowerCase()),
+      ),
+  );
+}
+
+/**
  * The installed build folder that already holds the files of runtime zip `zip`, or null. llama.cpp rebuilds its cudart zip
  * in every release (7-Zip stores the file times, so its SHA-256 differs each time), but the asset NAME carries the CUDA
  * version (`cudart-llama-bin-win-cuda-13.5-x64.zip`) and the DLLs inside are the same NVIDIA files. So a healthy folder
@@ -648,7 +681,7 @@ function describeFiles(fsApi, dir, rels) {
  *     server (`cudart64_*`, `cublas64_*`, `cublasLt64_*`): they are the files that build runs on today.
  * The new build's own health check (llama-server starts) then proves the set, and a failure downloads the zip
  * (`installEngine`). Returns `{ folder, dir, files: [{ name, sha256, bytes }], recorded }`; never throws. A kept cudart ZIP
- * under the installers folder is a separate path and is reused only by its own SHA-256.
+ * under the installers folder is reused only by its own SHA-256 (`keptZipFits`); a stale one does not block this path.
  */
 function runtimeFromFolder(root, spec, zip, { fs: fsApi = nodeFs } = {}) {
   try {
@@ -717,10 +750,10 @@ function pinForTag(pin, tag) {
 /**
  * What installing `backend` from `pin` downloads, before anything is fetched: `{ tag, zips: [{ name, bytes, kept }],
  * bytes, keptBytes }`, where `kept` is a runtime zip (cudart) the install will not download, so it counts 0 bytes, in
- * exactly the cases the install reuses it: a zip under the installers folder by that name AND that SHA-256, or, with no
- * zip of that name there, the files of an installed healthy build that came from a cudart zip of the same name, each
- * still matching the SHA-256 its marker recorded (`from` names it, `runtimeFromFolder`). A kept zip with another SHA-256
- * is downloaded again and counts its bytes. Null when the release has no such build for this PC. Pure apart from reading
+ * exactly the cases the install reuses it: a zip under the installers folder by that name AND that SHA-256, or, else
+ * (no zip of that name there, or a stale one of another SHA-256), the files of an installed healthy build that came from
+ * a cudart zip of the same name, each still matching the SHA-256 its marker recorded (`from` names it,
+ * `runtimeFromFolder`). With neither, the zip is downloaded and counts its bytes. Null when the release has no such build for this PC. Pure apart from reading
  * (and hashing) the installers and engine folders.
  */
 async function llamaDownloadPlan(
@@ -743,15 +776,12 @@ async function llamaDownloadPlan(
       const name = nodePath.basename(String(z.name));
       const runtimeZip = Boolean(dir) && RUNTIME_ZIP.test(name);
       const kept = runtimeZip ? nodePath.join(dir, safeName(name)) : "";
-      const zipHere = Boolean(kept) && fsApi.existsSync(kept);
-      // A kept zip is reused only by its own SHA-256 (the install checks the same); another one is downloaded again.
-      const zipFits =
-        zipHere &&
-        HEX64.test(String(z.sha256 || "")) &&
-        sha256Remembered(fsApi, kept) === String(z.sha256).toLowerCase();
-      // With no zip of that name here, the installed build that came from a cudart zip of that name holds its files.
+      // A kept zip is reused only by its own SHA-256 (the install checks the same).
+      const zipFits = Boolean(kept) && keptZipFits(fsApi, kept, z);
+      // Else (no zip of that name here, or a stale one) the installed build that came from a cudart zip of that name
+      // holds its files.
       const folder =
-        runtimeZip && !zipHere ? runtimeFromFolder(root, base, z, { fs: fsApi }) : null;
+        runtimeZip && !zipFits ? runtimeFromFolder(root, base, z, { fs: fsApi }) : null;
       return {
         name,
         bytes: Number(z.bytes) || 0,
@@ -931,8 +961,8 @@ async function installEngine(root, spec, input, deps = {}) {
       );
     const staging = nodePath.join(base, `${final}.staging`);
     const target = nodePath.join(base, final);
-    // A runtime zip (cudart) with no zip of that name under the installers folder is not downloaded again when an
-    // installed healthy build holds the files a cudart zip of the same name (the same CUDA version) unpacked, each still
+    // A runtime zip (cudart) with no fitting zip of that name under the installers folder (none, or a stale one of another
+    // SHA-256 kept by an older install) is not downloaded again when an installed healthy build holds the files a cudart zip of the same name (the same CUDA version) unpacked, each still
     // matching the SHA-256 its marker recorded: they are copied into the new build (`runtimeFromFolder`). llama.cpp
     // rebuilds that zip in every release, so its SHA-256 differs; the new build's own health check proves the copied set,
     // and when it fails the zip is downloaded and this step installed again. A kept zip is reused only by its SHA-256.
@@ -945,7 +975,7 @@ async function installEngine(root, spec, input, deps = {}) {
         for (const zip of planned.zips) {
           const zipName = nodePath.basename(String(zip.name));
           if (!RUNTIME_ZIP.test(zipName)) continue;
-          if (fsApi.existsSync(nodePath.join(installersDir(root, spec), safeName(zipName))))
+          if (keptZipFits(fsApi, nodePath.join(installersDir(root, spec), safeName(zipName)), zip))
             continue;
           const found = runtimeFromFolder(root, spec, zip, { fs: fsApi });
           if (found) fromFolder.set(zip.name, found);
@@ -1120,12 +1150,17 @@ async function installEngine(root, spec, input, deps = {}) {
     }
     pruneOld(root, spec, 2, fsApi, [final]);
     // Setup asks for the zips to be dropped once the build started. The build zip carries its b-tag and is never asked
-    // again; the runtime zip (`cudart-llama-bin-win-cuda-13.5-x64.zip`, 426 MB) carries none and is the same file in every
-    // build of that CUDA version, so it stays for the next update (reused when its SHA-256 still matches) and is removed
-    // only once no installed build names it (a move from CUDA 12.4 to 13.5 frees the old one).
+    // again. The runtime zip (`cudart-llama-bin-win-cuda-13.5-x64.zip`, 426 MB) goes too once the new marker's `runtime[]`
+    // records every file it unpacked with its SHA-256: the build folder is then the reuse path by the cudart asset name
+    // (`runtimeFromFolder`), and a kept zip would only turn stale at the next release (llama.cpp rebuilds it with another
+    // SHA-256). A runtime zip with no such record stays (reused by its SHA-256) and is removed once no installed build
+    // names it (a move from CUDA 12.4 to 13.5 frees the old one).
     if (deps.dropArchives) {
       for (const zip of planned.zips)
-        if (!RUNTIME_ZIP.test(nodePath.basename(zip.name)))
+        if (
+          !RUNTIME_ZIP.test(nodePath.basename(zip.name)) ||
+          runtimeRecorded(marker.runtime, zip.name)
+        )
           rmrf(
             fsApi,
             nodePath.join(installersDir(root, spec), safeName(nodePath.basename(zip.name))),
@@ -3181,6 +3216,7 @@ module.exports = {
   llamaDownloadPlan,
   pruneRuntimeZips,
   runtimeFromFolder,
+  runtimeRecorded,
   RUNTIME_ZIP,
   PIP_BUNDLES,
   installedDists,

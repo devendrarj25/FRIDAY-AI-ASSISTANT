@@ -336,6 +336,13 @@ describe("questions the fleet answers", () => {
     expect(ask("is this model good at maths")).toBeNull();
     expect(ask("write a poem")).toBeNull();
   });
+
+  it("answers a short direct question only, never a longer thought that names a model", () => {
+    expect(ask("sabse fast model kaun sa hai")).toMatch(/Groq Fast/);
+    expect(ask("agar sabse fast model kaam nahi kare to kya doosra model try karogi")).toBeNull();
+    expect(ask("why did you pick that model when a better one was free and loaded")).toBeNull();
+    expect(ask("सिर्फ एक मॉडल के भरोसे क्यों")).toBeNull();
+  });
 });
 
 describe("the digest for a model", () => {

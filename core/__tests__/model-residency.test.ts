@@ -119,11 +119,21 @@ describe("voice engines follow the mode", () => {
     }
     r.setVoiceMode("auto");
     expect(r.voiceSessionLive()).toBe(true);
-    expect(r.voiceEngineIdleMs("stt")).toBe(600_000);
+    // The live session holds the speech ear: it never idles out while the microphone is on (a wake after a quiet
+    // spell paid a 7 s model load on the owner's PC), high pressure does not close it either (on a 6 GB card the
+    // free video memory sits near the high line, and each close moved a 7 s load onto the next spoken turn), and
+    // critical pressure still frees it. The wake engine is freed by high pressure, as before.
+    expect(r.voiceEngineIdleMs("stt")).toBe(Infinity);
+    expect(r.isPinned({ role: "stt", id: "voice-stt", kind: "voice-engine" })).toBe(true);
     expect(r.voiceEngineIdleMs("wake")).toBe(60_000);
-    expect(r.voiceEngineIdleMs("stt", { level: "high" })).toBe(0);
+    expect(r.voiceEngineIdleMs("stt", { level: "high" })).toBe(Infinity);
+    expect(r.voiceEngineIdleMs("wake", { level: "high" })).toBe(0);
+    expect(r.voiceEngineIdleMs("stt", { level: "critical" })).toBe(0);
     r.setMuted(true);
     expect(r.voiceEngineIdleMs("wake")).toBe(0);
+    // Muted keeps the ear for its class time, so unmuting does not pay the load either.
+    expect(r.voiceEngineIdleMs("stt")).toBe(600_000);
+    expect(r.voiceEngineIdleMs("stt", { level: "high" })).toBe(0);
     r.setMuted(false);
     r.setVoiceMode("chat");
     expect(r.isPinned({ role: "fast", id: "a" })).toBe(false);
@@ -143,7 +153,19 @@ describe("voice engines follow the mode", () => {
     releaseSpeech.mockClear();
     expect(await sweep({ level: "ok" })).toEqual(["lmstudio"]);
     expect(releaseWake).toHaveBeenCalledWith(60_000);
+    // The live session holds the ear: the sweep never asks the speech worker to close for idle time, nor under high
+    // pressure; critical pressure closes it.
+    expect(releaseSpeech).not.toHaveBeenCalled();
+    expect(await sweep({ level: "high" })).toEqual(["wake", "lmstudio"]);
+    expect(releaseSpeech).not.toHaveBeenCalled();
+    expect(await sweep({ level: "critical" })).toEqual(["wake", "speech", "lmstudio"]);
+    expect(releaseSpeech).toHaveBeenLastCalledWith(0);
+    releaseSpeech.mockClear();
+    r.setMuted(true);
+    expect(await sweep({ level: "ok" })).toEqual(["wake", "lmstudio"]);
     expect(releaseSpeech).toHaveBeenCalledWith(600_000);
+    expect(await sweep({ level: "high" })).toEqual(["wake", "speech", "lmstudio"]);
+    r.setMuted(false);
     expect(await res.createIdleSweep({ residency: r })()).toEqual([]);
   });
 

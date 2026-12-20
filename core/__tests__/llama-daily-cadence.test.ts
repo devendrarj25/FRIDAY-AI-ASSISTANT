@@ -2,8 +2,9 @@
  * llama.cpp publishes about ten builds a day. Setup, Doctor and the build share one once-a-day check of the newest release
  * (scripts/update-policy.cjs topic "llamacpp"), Doctor's runner step is the one Doctor step that updates a working build,
  * a pending update is a plan row with its bytes (never an "ok" line), the installer installs exactly the release the
- * decision named, and the untagged cudart zip is kept and reused by name and SHA-256 (or its files are copied from the
- * build in use that was made from a zip of the same name). The newest llama.cpp is used, checked once a day; the owner may
+ * decision named, and the untagged cudart zip is dropped once the new marker records every file it unpacked with its
+ * SHA-256: the next update copies those files from the build in use that was made from a zip of the same name (a zip
+ * still kept is reused only by its own SHA-256, and a stale one never blocks that reuse). The newest llama.cpp is used, checked once a day; the owner may
  * hold a working build for a number of days (FRIDAY_LLAMACPP_UPDATE_DAYS, off by default), and the plan printed at the
  * start counts a pending update. Temp folders, fake builds, injected
  * resolvers and downloaders only: no network, no real llama.cpp, nothing that depends on today's date.
@@ -420,7 +421,7 @@ async function installCuda(
   return { out, asked, text: lines.join("\n") };
 }
 
-describe("the cudart zip is kept and reused by its name and SHA-256", () => {
+describe("the cudart zip is dropped once its files are recorded, and the next update reuses the build folder", () => {
   it("an update with the same cudart downloads only the build zip, and counts only its bytes", async () => {
     const dir = temp();
     const bodies = new Map<string, Buffer>();
@@ -430,26 +431,54 @@ describe("the cudart zip is kept and reused by its name and SHA-256", () => {
     expect(first.asked.sort()).toEqual(
       ["cudart-llama-bin-win-cuda-13.5-x64.zip", "llama-b1-bin-win-cuda-13.5-x64.zip"].sort(),
     );
+    // the cudart zip is gone, and the marker records every file it unpacked with the SHA-256 of the file on disk
+    const installers = path.join(dir, "runtime", "installers", "llama.cpp");
+    const zipsLeft = () =>
+      existsSync(installers) ? readdirSync(installers).filter((n) => n.endsWith(".zip")) : [];
+    expect(zipsLeft()).toEqual([]);
+    const folder = path.join(llama.engineDir(dir), "b1-cuda-13.5");
+    const marker = JSON.parse(readFileSync(path.join(folder, ".friday-engine.json"), "utf8"));
+    expect(marker.runtime).toHaveLength(1);
+    expect(marker.runtime[0]).toMatchObject({
+      name: "cudart-llama-bin-win-cuda-13.5-x64.zip",
+      sha256: sha(cudart),
+    });
+    expect(marker.runtime[0].files).toEqual([
+      {
+        name: "cudart64_13.dll",
+        sha256: sha(readFileSync(path.join(folder, "cudart64_13.dll"))),
+        bytes: 4,
+      },
+    ]);
+    expect(engines.runtimeRecorded(marker.runtime, "cudart-llama-bin-win-cuda-13.5-x64.zip")).toBe(
+      true,
+    );
     const pin2 = cudaRelease("b2", cudart, bodies);
-    // before the update: the plan of what it downloads counts the kept cudart as 0
+    // before the update: the plan counts the cudart as 0, from the build in use
     const sized = await engines.llamaDownloadPlan(dir, pin2, { facts: nvidia, backend: "cuda" });
     const build = pin2.assets.find((a) => a.name.includes("b2-bin-win-cuda"))!;
     expect(sized).toMatchObject({ tag: "b2", bytes: build.bytes, keptBytes: cudart.length });
+    expect(sized.zips.find((z: { name: string }) => z.name.startsWith("cudart"))).toMatchObject({
+      kept: true,
+      from: "b1-cuda-13.5",
+    });
     const second = await installCuda(dir, pin2, bodies);
     expect(second.out).toMatchObject({ ok: true, backend: "cuda", tag: "b2" });
     expect(second.asked).toEqual(["llama-b2-bin-win-cuda-13.5-x64.zip"]);
     expect(second.out.bytes).toBe(build.bytes);
-    expect(
-      readdirSync(path.join(dir, "runtime", "installers", "llama.cpp")).filter((n) =>
-        n.endsWith(".zip"),
-      ),
-    ).toEqual(["cudart-llama-bin-win-cuda-13.5-x64.zip"]);
+    expect(zipsLeft()).toEqual([]);
   });
 
-  it("a cudart zip with another SHA-256 is downloaded again", async () => {
+  it("a stale kept zip and a changed build folder: the cudart zip with another SHA-256 is downloaded again", async () => {
     const dir = temp();
     const bodies = new Map<string, Buffer>();
-    await installCuda(dir, cudaRelease("b1", zipOf({ "cudart64_13.dll": "one" }), bodies), bodies);
+    const one = zipOf({ "cudart64_13.dll": "one" });
+    await installCuda(dir, cudaRelease("b1", one, bodies), bodies);
+    // an older install kept its zip, and the recorded DLL changed on disk: neither path fits
+    const installers = path.join(dir, "runtime", "installers", "llama.cpp");
+    mkdirSync(installers, { recursive: true });
+    writeFileSync(path.join(installers, "cudart-llama-bin-win-cuda-13.5-x64.zip"), one);
+    writeFileSync(path.join(llama.engineDir(dir), "b1-cuda-13.5", "cudart64_13.dll"), "tampered");
     const second = await installCuda(
       dir,
       cudaRelease("b2", zipOf({ "cudart64_13.dll": "two" }), bodies),
@@ -459,6 +488,36 @@ describe("the cudart zip is kept and reused by its name and SHA-256", () => {
     expect(second.asked.sort()).toEqual(
       ["cudart-llama-bin-win-cuda-13.5-x64.zip", "llama-b2-bin-win-cuda-13.5-x64.zip"].sort(),
     );
+    expect(readdirSync(installers).filter((n) => n.endsWith(".zip"))).toEqual([]);
+  });
+
+  it("a runtime record with a file that has no SHA-256 does not count: that zip is not dropped", () => {
+    const name = "cudart-llama-bin-win-cuda-13.5-x64.zip";
+    expect(engines.runtimeRecorded([], name)).toBe(false);
+    expect(engines.runtimeRecorded([{ name, files: [] }], name)).toBe(false);
+    expect(
+      engines.runtimeRecorded([{ name, files: [{ name: "cudart64_13.dll", sha256: "x" }] }], name),
+    ).toBe(false);
+    expect(
+      engines.runtimeRecorded(
+        [{ name, files: [{ name: "../cudart64_13.dll", sha256: "a".repeat(64) }] }],
+        name,
+      ),
+    ).toBe(false);
+    expect(
+      engines.runtimeRecorded(
+        [
+          {
+            name: "cudart-llama-bin-win-cuda-12.4-x64.zip",
+            files: [{ name: "a.dll", sha256: "a".repeat(64) }],
+          },
+        ],
+        name,
+      ),
+    ).toBe(false);
+    expect(
+      engines.runtimeRecorded([{ name, files: [{ name: "a.dll", sha256: "A".repeat(64) }] }], name),
+    ).toBe(true);
   });
 
   it("a kept cudart zip that no installed build names any more is removed", () => {
@@ -1036,19 +1095,69 @@ describe("the cudart files of the build in use are reused by the cudart asset na
     expect(again.asked).toContain(CUDART);
   });
 
-  it("a kept cudart zip is reused only by its own SHA-256: a stale one is downloaded and counted in the plan", async () => {
+  it("a stale cudart zip kept by an older install does not block the folder reuse, and is dropped after the update", async () => {
     const dir = temp();
     const bodies = new Map<string, Buffer>();
-    await installCuda(dir, cudaRelease("b1", zipOf(dlls), bodies), bodies);
-    expect(existsSync(path.join(installers(dir), CUDART))).toBe(true);
+    const old = zipOf(dlls);
+    await installCuda(dir, cudaRelease("b1", old, bodies), bodies);
+    expect(existsSync(path.join(installers(dir), CUDART))).toBe(false);
+    // what an install before this change left behind: the b1 cudart zip, stale for the b2 release
+    mkdirSync(installers(dir), { recursive: true });
+    writeFileSync(path.join(installers(dir), CUDART), old);
     const newer = rebuilt();
     const pin2 = cudaRelease("b2", newer, bodies);
     const sized = await engines.llamaDownloadPlan(dir, pin2, { facts: nvidia, backend: "cuda" });
-    expect(cudartOf(sized)).toMatchObject({ kept: false });
-    expect(sized.bytes).toBe(
-      pin2.assets.filter((a) => !a.name.includes("cpu")).reduce((n, a) => n + a.bytes, 0),
-    );
+    const build = pin2.assets.find((a) => a.name.includes("b2-bin-win-cuda"))!;
+    expect(cudartOf(sized)).toMatchObject({ kept: true, from: "b1-cuda-13.5" });
+    expect(sized).toMatchObject({ bytes: build.bytes, keptBytes: newer.length });
     const second = await installCuda(dir, pin2, bodies);
+    expect(second.out).toMatchObject({ ok: true, tag: "b2", bytes: build.bytes });
+    expect(second.asked).toEqual(["llama-b2-bin-win-cuda-13.5-x64.zip"]);
+    expect(existsSync(path.join(installers(dir), CUDART))).toBe(false);
+    expect(markerOf(dir, "b2").runtime[0]).toMatchObject({ name: CUDART, sha256: sha(newer) });
+  });
+
+  it("a stale kept zip and copied DLLs that do not start: the new cudart zip replaces the stale one, then is dropped", async () => {
+    const dir = temp();
+    const bodies = new Map<string, Buffer>();
+    const old = zipOf(dlls);
+    await installCuda(dir, cudaRelease("b1", old, bodies), bodies);
+    mkdirSync(installers(dir), { recursive: true });
+    writeFileSync(path.join(installers(dir), CUDART), old);
+    const newer = rebuilt();
+    let checks = 0;
+    const second = await installCuda(
+      dir,
+      cudaRelease("b2", newer, bodies),
+      bodies,
+      undefined,
+      async () =>
+        ++checks === 1
+          ? { ok: false, reason: "cublas64_13.dll could not be loaded" }
+          : { ok: true },
+    );
+    expect(checks).toBe(2);
+    expect(second.out).toMatchObject({ ok: true, tag: "b2", backend: "cuda" });
     expect(second.asked).toContain(CUDART);
+    expect(markerOf(dir, "b2").runtime[0]).toMatchObject({ name: CUDART, sha256: sha(newer) });
+    expect(existsSync(path.join(installers(dir), CUDART))).toBe(false);
+  });
+
+  it("a kept cudart zip of the very SHA-256 is reused when the build folder cannot serve: nothing downloaded, then dropped", async () => {
+    const dir = temp();
+    const bodies = new Map<string, Buffer>();
+    const cudart = zipOf(dlls);
+    await installCuda(dir, cudaRelease("b1", cudart, bodies), bodies);
+    rmSync(path.join(folderOf(dir, "b1"), "cublasLt64_13.dll"));
+    mkdirSync(installers(dir), { recursive: true });
+    writeFileSync(path.join(installers(dir), CUDART), cudart);
+    const pin2 = cudaRelease("b2", cudart, bodies);
+    const sized = await engines.llamaDownloadPlan(dir, pin2, { facts: nvidia, backend: "cuda" });
+    expect(cudartOf(sized).kept).toBe(true);
+    expect(cudartOf(sized).from).toBeUndefined();
+    const second = await installCuda(dir, pin2, bodies);
+    expect(second.asked).toEqual(["llama-b2-bin-win-cuda-13.5-x64.zip"]);
+    expect(markerOf(dir, "b2").runtime[0].files).toHaveLength(3);
+    expect(existsSync(path.join(installers(dir), CUDART))).toBe(false);
   });
 });

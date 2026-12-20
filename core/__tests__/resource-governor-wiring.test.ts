@@ -255,7 +255,9 @@ describe("main process wiring (source pins)", () => {
 
   it("the pressure unload is not gated on a held speech lease and compares the real Ollama tag", () => {
     // The speech worker keeps its lease for as long as it lives, so a kind-based gate would never let it close.
-    expect(main).toMatch(/unloadSpeech:\s*async \(\) => stt\.releaseIdle\(60_000\)/);
+    expect(main).toMatch(
+      /unloadSpeech: async \(\) =>\s*Number\.isFinite\(residency\.voiceEngineIdleMs\("stt", \{ level: governorLevelNow\(\) \}\)\)\s*\? stt\.releaseIdle\(60_000\)\s*: false,/,
+    );
     expect(main).not.toMatch(/busyKinds\.includes\("speech"\)/);
     expect(main).toMatch(/governorApi\.unloadIdleOllama\(\{[\s\S]*?busyOwners,/);
     // A chat lease is owned as `chat:<Ollama tag>`, the id Ollama lists, so the busy filter matches.

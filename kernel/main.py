@@ -1072,6 +1072,9 @@ async def dispatch(method: str, params: dict, send) -> dict:
             turn_limits["max_tokens"] = params["maxTokens"]
         if params.get("ownerText"):
             turn_limits["owner_text"] = params["ownerText"]
+        # The desktop's one retry after a model refused the turn as longer than its window (strict boolean).
+        if params.get("compact") is True:
+            turn_limits["compact"] = True
 
         async def persist_replies() -> None:
             for model_id, chunks in replies.items():

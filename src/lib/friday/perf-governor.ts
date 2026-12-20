@@ -36,6 +36,7 @@ import {
   frameStats,
   getHardwareProfile,
   judgeFrames,
+  profileDisplayHz,
   profileFrameCapHz,
   publishFrameReading,
   sampleFrameGaps,
@@ -128,12 +129,19 @@ const ORDER: PerfTier[] = ["full", "balanced", "lean"];
 /** Two bad windows in a row step down; eight good ones in a row step back up (a slow, steady return). */
 export const BAD_TO_STEP_DOWN = 2;
 export const GOOD_TO_STEP_UP = 8;
+/**
+ * A step down that a single freeze caused (one long task, not a run of slow windows) comes back after this many good
+ * windows instead of GOOD_TO_STEP_UP: a freeze is a moment, and the full look should not stay held for 80 s after it.
+ */
+export const GOOD_TO_STEP_UP_AFTER_FREEZE = 3;
 
 export function createGovernor(start: PerfTier = "full", floor: PerfTier = "full") {
   let tier: PerfTier = start;
   let minimum: PerfTier = floor;
   let bad = 0;
   let good = 0;
+  // The last step down came from one freeze alone: the way back is short.
+  let quickReturn = false;
   const index = (t: PerfTier) => ORDER.indexOf(t);
   const clamp = (t: PerfTier): PerfTier => (index(t) < index(minimum) ? minimum : t);
   tier = clamp(tier);
@@ -149,6 +157,7 @@ export function createGovernor(start: PerfTier = "full", floor: PerfTier = "full
     force(next: PerfTier): PerfTier {
       bad = 0;
       good = 0;
+      quickReturn = false;
       tier = clamp(next);
       return tier;
     },
@@ -162,14 +171,16 @@ export function createGovernor(start: PerfTier = "full", floor: PerfTier = "full
         good = 0;
         bad += 1;
         if (bad >= BAD_TO_STEP_DOWN || severe) {
+          quickReturn = severe && bad < BAD_TO_STEP_DOWN;
           bad = 0;
           tier = ORDER[Math.min(ORDER.length - 1, index(tier) + 1)] ?? tier;
         }
       } else {
         bad = 0;
         good += 1;
-        if (good >= GOOD_TO_STEP_UP) {
+        if (good >= (quickReturn ? GOOD_TO_STEP_UP_AFTER_FREEZE : GOOD_TO_STEP_UP)) {
           good = 0;
+          quickReturn = false;
           tier = clamp(ORDER[Math.max(0, index(tier) - 1)] ?? tier);
         }
       }
@@ -177,6 +188,17 @@ export function createGovernor(start: PerfTier = "full", floor: PerfTier = "full
     },
   };
 }
+
+/**
+ * Whether FRIDAY is doing a run right now (use-friday-live.ts sets it from the brain's active run). A long task during a
+ * run is the work itself (a streaming commit, a model list re-sync), not the look failing: it does not step the tier
+ * down at once. The sampled windows still judge the page as before.
+ */
+let workInFlight = false;
+export function setWorkInFlight(on: boolean): void {
+  workInFlight = on;
+}
+export const isWorkInFlight = (): boolean => workInFlight;
 
 /** The reason line the title strip shows beside the FPS: "Visual effects: lean (graphics card not used)". */
 export type PerfStatus = { tier: PerfTier; reason: string; text: string };
@@ -223,6 +245,8 @@ type Env = {
    * not need it.
    */
   heavyWork?: () => Promise<boolean>;
+  /** Whether a run is in flight now (synchronous; absent means none). A freeze during a run does not react at once. */
+  working?: () => boolean;
   /** The page moved to another screen: mounting it is work, not a measurement of the page. */
   onRouteChange?: (fn: () => void) => () => void;
   now?: () => number;
@@ -260,6 +284,7 @@ function pageEnv(): Env | null {
       }
     },
     sampleFrames: (ms) => sampleFrameGaps(ms),
+    working: isWorkInFlight,
     now: () => performance.now(),
     whenBootDone,
     onRouteChange: (fn) => {
@@ -425,6 +450,8 @@ export function installPerfGovernor(env?: Env | null, settleMs?: number): () => 
     if (ms < SEVERE_TASK_MS || stopped || settling || !booted || routeChanged || disturbed)
       return false;
     if (!e.focused() || !e.visible()) return false;
+    // A run in flight: the long task is the work. The sampled window still counts it (judgeSample).
+    if (e.working?.()) return false;
     const at = e.now ? e.now() : 0;
     if (at - reactedAt < SEVERE_REACT_EVERY_MS) return false;
     reactedAt = at;
@@ -507,6 +534,7 @@ export function installPerfGovernor(env?: Env | null, settleMs?: number): () => 
             refMedianMs,
             (e.epoch ?? Date.now)(),
             profileFrameCapHz(getHardwareProfile()),
+            profileDisplayHz(getHardwareProfile()),
           ),
         );
       // Slow frames while a model loads are the card being shared for a moment, not this page failing: the tier holds.

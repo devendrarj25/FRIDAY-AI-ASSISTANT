@@ -4,6 +4,8 @@
  * a fake `killTree`. No Python, no model, no microphone.
  */
 import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import os from "node:os";
 import { createRequire } from "node:module";
 import { PassThrough } from "node:stream";
 import { vi } from "vitest";
@@ -44,9 +46,18 @@ export class FakeChild extends EventEmitter {
 }
 
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
-/** Lets the piped streams and the module's promise chains run (real setImmediate, so fake timers may be on). */
+/** One round trip through the file-system thread pool, where the bridge writes the heard clip off the main thread. */
+const diskTurn = () => fs.promises.access(os.tmpdir()).catch(() => {});
+/**
+ * Lets the piped streams, the module's promise chains and its asynchronous file writes run (real setImmediate and real
+ * file calls, so fake timers may be on).
+ */
 export async function settle(): Promise<void> {
   for (let i = 0; i < 5; i += 1) await flush();
+  for (let i = 0; i < 8; i += 1) {
+    await diskTurn();
+    await flush();
+  }
 }
 
 export const STATUS_OK = {

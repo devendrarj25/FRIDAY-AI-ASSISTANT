@@ -216,7 +216,7 @@ const sarvamLanguage = (language) => {
 
 async function sarvamTranscribe(engine, file, language) {
   const started = Date.now();
-  const bytes = fs.readFileSync(file);
+  const bytes = await fs.promises.readFile(file);
   const out = await sarvamLane.transcribe("sarvam", {
     audioBase64: bytes.toString("base64"),
     language: sarvamLanguage(language),
@@ -245,7 +245,7 @@ async function cloudTranscribe(engine, file, language) {
   if (engine.lane === true && engine.id === "sarvam" && sarvamLane)
     return sarvamTranscribe(engine, file, language);
   const form = new FormData();
-  const bytes = fs.readFileSync(file);
+  const bytes = await fs.promises.readFile(file);
   form.append("file", new Blob([bytes]), path.basename(file));
   form.append("model", engine.model);
   const locked = whisperLanguage(language);
@@ -309,9 +309,9 @@ async function listCloudModels(engine) {
 }
 
 /** The minutes of audio in a clip file for the quota; 0 when the file cannot be read (the upload then fails on its own). */
-function clipMinutesOf(file) {
+async function clipMinutesOf(file) {
   try {
-    return earSafety.clipMinutes(fs.readFileSync(file), path.extname(file));
+    return earSafety.clipMinutes(await fs.promises.readFile(file), path.extname(file));
   } catch {
     return 0;
   }
@@ -756,10 +756,59 @@ function residentEar() {
   return { model: worker.modelName || lastLocalLayers.model || "" };
 }
 
+/**
+ * True while a live voice session holds the ear (Auto with the microphone on: electron/model-residency.cjs
+ * voiceEnginesWanted). The worker then never unloads its models for idle time (`idleUnloadSec` 0, kernel/stt.py
+ * configure_idle), so a wake after a quiet spell never pays the model load again; memory pressure still frees them.
+ */
+let voiceHold = false;
+/** A hold was sent to this worker run: its end must send an idle time back, or the worker keeps 0 for good. */
+let holdSent = false;
+/** The worker's own idle time when it was told none (kernel/stt.py `_idle_limit_s`). */
+const WORKER_IDLE_DEFAULT_S = 600;
+
 /** `{ idleUnloadSec }` for a request to the worker (kernel/stt.py configure_idle), or nothing when no profile is known. */
 function idleUnloadField() {
+  if (voiceHold) {
+    holdSent = true;
+    return { idleUnloadSec: 0 };
+  }
   const ms = profileIdleMs();
-  return ms > 0 ? { idleUnloadSec: Math.round(ms / 1000) } : {};
+  if (ms > 0) return { idleUnloadSec: Math.round(ms / 1000) };
+  // No profile: after a hold the worker's own default comes back (an empty field would leave the hold's 0 in place).
+  return holdSent ? { idleUnloadSec: WORKER_IDLE_DEFAULT_S } : {};
+}
+
+/**
+ * The live voice session starts or ends holding the ear (main calls this with every voice state). A change rides the
+ * next request; a live idle worker is told at once with a light status. Returns the idle time the worker gets.
+ */
+async function setVoiceHold(on) {
+  const next = Boolean(on);
+  if (next === voiceHold) return idleUnloadField();
+  voiceHold = next;
+  idleDirty = true;
+  const session = worker;
+  if (session?.alive && session.pending.size === 0 && !streamEar.active()) {
+    try {
+      await workerRequest(session, { op: "status" }, INIT_MS);
+    } catch {
+      /* the next request carries it */
+    }
+  }
+  return idleUnloadField();
+}
+
+/**
+ * After the owner's model is loaded and warm, the worker opens the Hindi ear too when the listening language reaches it
+ * (kernel/stt.py warm_ears: Hindi or auto), so the first Hindi or auto turn pays no ear load. Not awaited: the ready
+ * state never waits for it, and a failure only means the first such turn opens the ear, as before.
+ */
+function warmEarsSoon(session) {
+  if (!session?.alive) return;
+  workerRequest(session, { op: "warm-ears", speech_pref: listeningPref }, INIT_MS).catch(() => {
+    /* the first turn opens it */
+  });
 }
 
 /**
@@ -931,7 +980,37 @@ function workerCacheOf(ping) {
       totalMb: finiteOrNull(ping.memory?.totalMb),
     },
     fallbacks: { total: finiteOrNull(ping.fallbacks?.total) ?? 0, byKind },
+    ...workerCacheExtras(ping),
   };
+}
+
+/**
+ * The two optional parts of a newer worker's cache (kernel/stt.py cache_status): the model runs a turn skipped
+ * (`skips`, beside the fallbacks and never one of them) and the split of the last load (`loadStages`), plain values
+ * only. An older worker reports neither and gets neither.
+ */
+function workerCacheExtras(ping) {
+  const out = {};
+  if (ping.skips && typeof ping.skips === "object") {
+    const byKind = {};
+    for (const [kind, count] of Object.entries(ping.skips.byKind || {}).slice(0, 16)) {
+      if (finiteOrNull(count) !== null) byKind[String(kind).slice(0, 40)] = count;
+    }
+    out.skips = { total: finiteOrNull(ping.skips.total) ?? 0, byKind };
+  }
+  const stages = ping.loadStages;
+  if (stages && typeof stages === "object" && Object.keys(stages).length) {
+    const row = {};
+    for (const key of ["vramProbeMs", "openMs", "warmMs", "earMs"]) {
+      if (finiteOrNull(stages[key]) !== null) row[key] = stages[key];
+    }
+    for (const key of ["model", "device", "computeType"]) {
+      if (typeof stages[key] === "string") row[key] = stages[key].slice(0, 80);
+    }
+    if (typeof stages.converted === "boolean") row.converted = stages.converted;
+    out.loadStages = row;
+  }
+  return out;
 }
 
 function noteWorkerCache(ping) {
@@ -995,6 +1074,40 @@ function audioDir() {
     /* reported by the write that follows */
   }
   return dir;
+}
+
+/** The capture folder already made this run: a heard utterance does not create it again. */
+let audioDirMade = "";
+
+/** audioDir for the turn's path: made once per folder, without blocking the thread; made again after it vanished. */
+async function audioDirReady({ again = false } = {}) {
+  const dir = path.join(paths.dir("cache"), "stt-in");
+  if (again || audioDirMade !== dir) {
+    try {
+      await fs.promises.mkdir(dir, { recursive: true });
+      audioDirMade = dir;
+    } catch {
+      /* reported by the write that follows */
+    }
+  }
+  return dir;
+}
+
+/**
+ * Writes one heard clip into the capture folder off the thread that owns the window. On Windows a new file is scanned
+ * as it is written and closed, which held the window for tens of milliseconds on every utterance when done in place.
+ */
+async function writeCaptureFile(bytes, ext) {
+  const name = `${crypto.randomBytes(8).toString("hex")}.${ext}`;
+  let file = path.join(await audioDirReady(), name);
+  try {
+    await fs.promises.writeFile(file, bytes);
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+    file = path.join(await audioDirReady({ again: true }), name);
+    await fs.promises.writeFile(file, bytes);
+  }
+  return file;
 }
 
 function run(exe, args, timeout = 120000, extraEnv = {}) {
@@ -1148,6 +1261,8 @@ async function initWorker(send, info) {
   session.modelName = plan.wanted;
   session.modelPath = plan.modelPath;
   session.loadCount = loaded.loadCount || 1;
+  // The Hindi ear opens once the start has finished (startWorker): a request inside the start would queue behind it.
+  session.earsPending = true;
   lastLocalLayers = {
     dependency: "ready",
     worker: "ready",
@@ -1247,6 +1362,10 @@ async function startWorker() {
   if (session?.failure && session.generation === voice.status().generation) {
     await voice.stop();
     throw new Error(session.failure);
+  }
+  if (session?.earsPending) {
+    session.earsPending = false;
+    warmEarsSoon(session);
   }
 }
 
@@ -1703,6 +1822,7 @@ async function loadWorker(model, onEvent, options = {}) {
     session.modelName = wanted;
     session.modelPath = modelPath;
     session.loadCount = loaded.loadCount || session.loadCount;
+    warmEarsSoon(session);
     lastLocalLayers = {
       dependency: "ready",
       worker: "ready",
@@ -3171,7 +3291,7 @@ async function hybridUpgrade(req, heard, file, asLocalOnly) {
   const engine = cloudEngine();
   if (!engine || !cloudAllowed(engine)) return heard;
   try {
-    const cloud = await askCloudEar(engine, file, req.language, clipMinutesOf(file));
+    const cloud = await askCloudEar(engine, file, req.language, await clipMinutesOf(file));
     if (cloud?.ok === true && String(cloud.text || "").trim())
       return { ...cloud, hybrid: "cloud", localText: String(heard.text || "") };
   } catch {
@@ -3201,9 +3321,9 @@ async function transcribeNow(req = {}, onPartial) {
     : Buffer.from(String(req.audioBase64 || ""), "base64");
   if (!bytes.length) return { ok: false, reason: "no-audio", error: "No audio was captured." };
   const ext = /wav/i.test(req.mime || "") ? "wav" : /ogg/i.test(req.mime || "") ? "ogg" : "webm";
-  const file = path.join(audioDir(), `${crypto.randomBytes(8).toString("hex")}.${ext}`);
+  let file = "";
   try {
-    fs.writeFileSync(file, bytes);
+    file = await writeCaptureFile(bytes, ext);
   } catch (error) {
     return { ok: false, reason: "write-failed", error: scrubPaths(error?.message || error) };
   }
@@ -3336,7 +3456,7 @@ async function transcribeNow(req = {}, onPartial) {
           keep_wav: Boolean(req.keepWav || req.keep_wav),
           ...decodeExtras(req),
         },
-        transcribeDeadlineMs(loadBudget, file),
+        transcribeDeadlineMs(loadBudget, file, bytes.length),
         onPartial,
       );
     } catch (error) {
@@ -3392,7 +3512,7 @@ async function transcribeNow(req = {}, onPartial) {
               keep_wav: Boolean(req.keepWav || req.keep_wav),
               ...decodeExtras(req),
             },
-            transcribeDeadlineMs(loadBudget, file),
+            transcribeDeadlineMs(loadBudget, file, bytes.length),
             onPartial,
           );
         } else if (!ladderEngine) {
@@ -3417,7 +3537,7 @@ async function transcribeNow(req = {}, onPartial) {
               keep_wav: Boolean(req.keepWav || req.keep_wav),
               ...decodeExtras(req),
             },
-            transcribeDeadlineMs(voiceInstall.loadBudgetMs(fallback), file),
+            transcribeDeadlineMs(voiceInstall.loadBudgetMs(fallback), file, bytes.length),
             onPartial,
           );
         } else {
@@ -3477,11 +3597,8 @@ async function transcribeNow(req = {}, onPartial) {
     };
     return await hybridUpgrade(req, heardLocally, file, asLocalOnly);
   } finally {
-    try {
-      fs.rmSync(file, { force: true });
-    } catch {
-      /* the cache folder is cleaned on next boot */
-    }
+    // Removed off the reply's path; a file that stays is cleaned by the start-up sweep.
+    fs.promises.rm(file, { force: true }).catch(() => {});
   }
 }
 
@@ -3537,10 +3654,11 @@ async function scoreInWorker(clip, session = worker) {
  * A 3 to 5 minute dictation on a CPU decodes in chunks and can outlast a load budget sized for a short utterance.
  * Only a 16 kHz mono 16-bit WAV (what the capture ring sends) is measured; any other clip keeps the load budget.
  */
-function transcribeDeadlineMs(loadBudget, file) {
+function transcribeDeadlineMs(loadBudget, file, size) {
   try {
     if (!/\.wav$/i.test(String(file || ""))) return loadBudget;
-    const bytes = fs.statSync(file).size;
+    // The caller knows the clip's size (it wrote it): no look at the disk on the turn's path.
+    const bytes = Number.isFinite(size) ? size : fs.statSync(file).size;
     const seconds = Math.max(0, bytes - 44) / 32000;
     return Math.max(loadBudget, Math.round(seconds * 3000));
   } catch {
@@ -3654,6 +3772,8 @@ function useForTests(overrides = {}) {
   everLoaded = false;
   speechIdleMs = 0;
   idleDirty = false;
+  voiceHold = false;
+  holdSent = false;
   speechPlan = null;
   spawnedDevice = null;
   planSource = null;
@@ -3764,6 +3884,7 @@ module.exports = {
   sweep,
   shutdown,
   releaseIdle,
+  setVoiceHold,
   onMute,
   MODELS,
   DEFAULT_MODEL,

@@ -807,7 +807,11 @@ describe("live wake wiring keeps the single microphone and the saved policy", ()
       text.indexOf("const stt = createRealtimeStt({"),
       text.indexOf("const opened = await stt.start"),
     );
-    expect(make).toContain("clock: this.turnStages");
+    // The hearing clock of the utterance: the stream stamps a turn that is being heard, never the reply in flight.
+    expect(make).toContain("clock: this.hearingClock");
+    expect(text).toMatch(
+      /private hearingClock = new LiveStageClock\(\(stage\) =>\s*stage === "sttFinalReceived" \? this\.hearingStages\.heard\(\) : this\.hearingStages\.listening,/,
+    );
   });
 
   it("closes the open cloud connections as soon as privacy mode or a cloud switch is turned off", () => {

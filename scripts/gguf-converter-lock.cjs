@@ -200,7 +200,7 @@ function renderKernel(text, plan) {
     /^CONVERT_BUNDLE_SHA256: str \| None = "[0-9a-f]{64}"$/m,
     `CONVERT_BUNDLE_SHA256: str | None = "${plan.bundleSha256}"`,
   );
-  const comment = `# sha256 of ${SCRIPT} at tag ${plan.tag} (ggml-org/llama.cpp), read from raw.githubusercontent.com on\n# ${plan.readOn} (${plan.scriptBytes} bytes${plan.scriptBlob ? `, git blob ${plan.scriptBlob}` : ""}); written by scripts/gguf-converter-lock.cjs.\n`;
+  const comment = `# sha256 of ${SCRIPT} at tag ${plan.tag} (ggml-org/llama.cpp), read from raw.githubusercontent.com on\n# ${plan.readOn} (${plan.scriptBytes} bytes${plan.scriptBlob ? `, git blob ${plan.scriptBlob}` : ""});\n# written by scripts/gguf-converter-lock.cjs.\n`;
   return set(
     out,
     /# sha256 of convert_lora_to_gguf\.py at tag [\s\S]*?\n(?=CONVERT_SCRIPT_SHA256)/,
