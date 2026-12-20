@@ -25,9 +25,18 @@ def _write_record(root: str, record: dict) -> None:
         json.dump(record, handle)
 
 
+# Windows finds a program only through PATHEXT, so the test program there carries ".exe";
+# the lookups still use the bare name, as callers do.
+_EXE = ".exe" if os.name == "nt" else ""
+
+
+def _same(found: "str | None", expected: str) -> bool:
+    return found is not None and os.path.normcase(found) == os.path.normcase(expected)
+
+
 def _program(folder: str, name: str) -> str:
     os.makedirs(folder, exist_ok=True)
-    file = os.path.join(folder, name)
+    file = os.path.join(folder, name + (_EXE if "." not in name else ""))
     with open(file, "w", encoding="utf-8") as handle:
         handle.write("#!/bin/sh\nexit 0\n")
     os.chmod(file, stat.S_IRWXU)
@@ -56,10 +65,10 @@ class RegistryPathTests(unittest.TestCase):
                 import shutil
 
                 self.assertIsNone(shutil.which("ffprobe-friday-test"))
-                self.assertEqual(env_guard.which("ffprobe-friday-test"), exe)
+                self.assertTrue(_same(env_guard.which("ffprobe-friday-test"), exe))
                 import media_tools
 
-                self.assertEqual(media_tools._binary("ffprobe-friday-test"), exe)
+                self.assertTrue(_same(media_tools._binary("ffprobe-friday-test"), exe))
 
     def test_which_falls_back_to_app_paths_programs(self):
         with tempfile.TemporaryDirectory() as root:
@@ -79,7 +88,7 @@ class RegistryPathTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {"FRIDAY_ROOT": root, "PATH": "/nonexistent"}):
                 import runner
 
-                self.assertEqual(runner.find_program("npm-friday-test", windows=False), exe)
+                self.assertTrue(_same(runner.find_program("npm-friday-test", windows=False), exe))
 
 
 class RefreshedVariableTests(unittest.TestCase):
