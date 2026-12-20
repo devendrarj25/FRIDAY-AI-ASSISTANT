@@ -1941,6 +1941,30 @@ function scanModelFolder(dir, depth = 2) {
   return found;
 }
 
+/**
+ * One root per real folder. The folder contract lists "models" and its legacy alias "Models": on Windows (and any
+ * case-insensitive file system) both name the same folder, which was then scanned twice and every model listed twice.
+ * The key is the folder's device and file id when the stat gives one, else its resolved path (lower case on Windows).
+ */
+function folderKey(target, stat) {
+  if (stat && Number(stat.ino) > 0) return `id:${stat.dev}:${stat.ino}`;
+  const full = path.resolve(target);
+  return process.platform === "win32" ? full.toLowerCase() : full;
+}
+
+function distinctFolders(paths, stats) {
+  const seen = new Set();
+  const out = [];
+  paths.forEach((p, i) => {
+    if (!stats[i]) return;
+    const key = folderKey(p, stats[i]);
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(p);
+  });
+  return out;
+}
+
 function localFolders({ workspace = null, userData = null } = {}) {
   // FRIDAY-managed models always live in <FRIDAY_ROOT>\models. Before a root is
   // selected the bootstrap folder stands in for it. The LM Studio and Hugging
@@ -1958,7 +1982,17 @@ function localFolders({ workspace = null, userData = null } = {}) {
     path.join(os.homedir(), ".cache", "lm-studio", "models"),
     path.join(os.homedir(), ".cache", "huggingface", "hub"),
   ];
-  const roots = [...new Set([...owned, ...external].filter((p) => p && fs.existsSync(p)))];
+  const paths = [...new Set([...owned, ...external].filter(Boolean))];
+  const roots = distinctFolders(
+    paths,
+    paths.map((p) => {
+      try {
+        return fs.statSync(p);
+      } catch {
+        return null;
+      }
+    }),
+  );
   const models = roots.flatMap((r) => scanModelFolder(r));
   return { roots, models, externalRoots: external.filter((p) => fs.existsSync(p)) };
 }
@@ -2041,7 +2075,7 @@ async function localFoldersAsync(
   ];
   const candidates = [...new Set([...owned, ...external].filter(Boolean))];
   const stats = await Promise.all(candidates.map((p) => existsAsync(p)));
-  const roots = candidates.filter((_, i) => stats[i]);
+  const roots = distinctFolders(candidates, stats);
   const stamp = candidates.map((p, i) => `${p}|${stats[i] ? stats[i].mtimeMs : "-"}`).join("\n");
   const t = now();
   if (

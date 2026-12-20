@@ -96,6 +96,32 @@ describe("the model folder scan", () => {
     expect(readdir).toHaveBeenCalled();
   });
 
+  it("scans a folder once when two contract names reach it (Models beside models on Windows)", async () => {
+    const home = tmp();
+    vi.spyOn(os, "homedir").mockReturnValue(home);
+    const workspace = tmp();
+    const folder = path.join(workspace, "models", "family");
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, "m.gguf"), "x");
+    // The legacy name points at the same folder: a junction on Windows, a symlink elsewhere. On a case-insensitive
+    // file system it already is the same folder.
+    const alias = path.join(workspace, "Models");
+    if (!fs.existsSync(alias)) {
+      fs.symlinkSync(
+        path.join(workspace, "models"),
+        alias,
+        process.platform === "win32" ? "junction" : "dir",
+      );
+    }
+    models.forgetLocalFolders();
+    const inPlace = models.localFolders({ workspace });
+    expect(inPlace.models).toHaveLength(1);
+    expect(inPlace.roots).toHaveLength(1);
+    const later = await models.localFoldersAsync({ workspace }, { now: () => 5_000_000 });
+    expect(later.models).toHaveLength(1);
+    expect(later.roots).toEqual(inPlace.roots);
+  });
+
   it("the inventory and the local provider test use the asynchronous scan", () => {
     const source = fs.readFileSync(req.resolve("../../electron/models.cjs"), "utf8");
     const inventory = source.slice(source.indexOf("async function inventory("));
