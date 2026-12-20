@@ -444,6 +444,40 @@ class Storage:
         rows = self.conn.execute("SELECT name, enabled FROM tool_state").fetchall()
         return {r["name"]: bool(r["enabled"]) for r in rows}
 
+    def set_tool_state(self, states: dict, known: set | frozenset | None = None) -> dict:
+        """Store the owner's Tools switches, pushed by the desktop, in one transaction.
+
+        ``states`` maps a kernel tool name to on (``True``), off (``False``) or back to the kernel's own default
+        (``None``, which removes the row, so a tool the owner turned on and then off again is not left on). Only names
+        in ``known`` (the kernel RISK names) count; any other name or value is ignored, never guessed. A name that is
+        not sent keeps its row.
+        """
+        rows = []
+        cleared = []
+        ignored = []
+        for name, value in (states or {}).items() if isinstance(states, dict) else []:
+            key = str(name)
+            if known is not None and key not in known:
+                ignored.append(key)
+            elif value is None:
+                cleared.append(key)
+            elif isinstance(value, bool):
+                rows.append((key, 1 if value else 0))
+            else:
+                ignored.append(key)
+        try:
+            self.conn.executemany(
+                "INSERT INTO tool_state(name, enabled) VALUES(?,?) "
+                "ON CONFLICT(name) DO UPDATE SET enabled=excluded.enabled",
+                rows,
+            )
+            self.conn.executemany("DELETE FROM tool_state WHERE name=?", [(key,) for key in cleared])
+            self.conn.commit()
+        except BaseException:
+            self.conn.rollback()
+            raise
+        return {"ok": True, "applied": len(rows), "cleared": len(cleared), "ignored": sorted(ignored)}
+
     def create_task(
         self,
         task_id: str,

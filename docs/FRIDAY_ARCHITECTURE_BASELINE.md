@@ -22,13 +22,13 @@ Folder and subsystem pins the architecture audit enforces, plus the run-time con
 
 `config/project-structure.json` is generated. Source: `electron/friday-contract.cjs` `SOURCE_LAYOUT`. Regenerate: `node scripts/arrange-project.cjs --fix`. Check: `npm run arrange:check`.
 
-| Tree           | Folders in `SOURCE_LAYOUT` (2026-12-15)                                                                                      |
+| Tree           | Folders in `SOURCE_LAYOUT` (2026-12-20)                                                                                      |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | `code`         | 19 (`src/routes`, `src/lib/friday`, `core`, `electron`, `kernel`, `scripts`, `installer`, `updater`, `testing`, `system`, …) |
-| `capabilities` | 53 (every `TREES` segment plus `*/manifests`)                                                                                |
+| `capabilities` | 52 (every `TREES` segment plus `*/manifests`)                                                                                |
 | `data`         | 73 (`backup/*`, `brain-data/*`, `config/*`, …)                                                                               |
 
-The three trees add up to the 145 layout folders that `npm run arrange:check` prints; run it for the live number instead of trusting this table. `FOLDERS` has 40 top-level keys. Program folder constant: `app` (`<root>\App`). Who owns each folder (program, shared or data) is in [FRIDAY_STORAGE_CONTRACT.md](FRIDAY_STORAGE_CONTRACT.md) section 4a.
+The three trees add up to the 144 layout folders that `npm run arrange:check` prints; run it for the live number instead of trusting this table. `FOLDERS` has 40 top-level keys. Program folder constant: `app` (`<root>\App`). Who owns each folder (program, shared or data) is in [FRIDAY_STORAGE_CONTRACT.md](FRIDAY_STORAGE_CONTRACT.md) section 4a.
 
 ## 2. Drift detectors
 

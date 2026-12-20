@@ -67,7 +67,6 @@
         "tools/devices",
         "tools/documents",
         "tools/filesystem",
-        "tools/health",
         "tools/manifests",
         "tools/math",
         "tools/media",

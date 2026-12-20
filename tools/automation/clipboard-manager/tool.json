@@ -1,0 +1,137 @@
+{
+  "schema": 2,
+  "name": "Clipboard",
+  "version": "2.0.0",
+  "category": "automation",
+  "summary": "Read and write the clipboard and keep a searchable clipboard history; each call asks because the clipboard holds private data.",
+  "description": "Reads the Windows clipboard, writes text to it, and keeps a history of copied text in the FRIDAY folder. The clipboard can hold passwords and private notes, so every action asks first.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["system.read", "system.write"],
+  "risk": "write",
+  "keywords": ["clipboard", "copy", "paste", "copied"],
+  "inputs": ["text"],
+  "approvalPrompt": "FRIDAY wants to use your clipboard. Allow this?",
+  "actions": {
+    "read": {
+      "summary": "Read the clipboard",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["paste", "what did I copy", "read clipboard"],
+      "kernelTool": null,
+      "mirrors": ["clipboard.read"],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to READ your clipboard (it may hold private text). Allow this?"
+    },
+    "write": {
+      "summary": "Put text on the clipboard",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["copy", "write clipboard"],
+      "kernelTool": null,
+      "mirrors": ["clipboard.write"],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Text to copy.",
+            "maxLength": 200000
+          }
+        }
+      },
+      "example": {
+        "text": "hello"
+      },
+      "approvalPrompt": "FRIDAY wants to REPLACE your clipboard with new text. Allow this?"
+    },
+    "history": {
+      "summary": "List the clipboard history",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["clipboard history"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to READ your clipboard history (it may hold private text). Allow this?"
+    },
+    "history_add": {
+      "summary": "Save the clipboard (or this text) to the history",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["save clipboard"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Text to save; the clipboard when empty.",
+            "maxLength": 200000
+          }
+        }
+      },
+      "example": {
+        "text": "hello clipboard"
+      },
+      "approvalPrompt": "FRIDAY wants to SAVE clipboard text to the history in the FRIDAY folder. Allow this?"
+    },
+    "history_clear": {
+      "summary": "Clear the clipboard history",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["clear clipboard history"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to CLEAR the clipboard history. Allow this?"
+    }
+  },
+  "aliases": {
+    "tools/automation/clipboard-read": {
+      "action": "read"
+    },
+    "tools/automation/clipboard-write": {
+      "action": "write"
+    },
+    "tools/system/clipboard-history": {
+      "presetByInput": {
+        "key": "action",
+        "map": {
+          "list": "history",
+          "capture": "history_add",
+          "clear": "history_clear"
+        },
+        "default": "history"
+      }
+    }
+  }
+}

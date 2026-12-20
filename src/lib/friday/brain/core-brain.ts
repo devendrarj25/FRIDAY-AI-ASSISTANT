@@ -75,7 +75,12 @@ import { describeSkillValue, routeSkills as routeSkillsRaw } from "./skill-route
 import { manageSkillsFromPrompt } from "./skill-manager";
 import { managePluginsFromPrompt, pluginWarnings } from "./plugin-manager";
 import { describeAgentValue, routeAgents as routeAgentsRaw } from "./agent-router";
-import { describeToolValue, routeTools as routeToolsRaw } from "./tool-router";
+import {
+  WITHHELD_OUTPUT,
+  describeToolValue,
+  fenceToolOutput,
+  routeTools as routeToolsRaw,
+} from "./tool-router";
 import { describeModuleValue, routeModules as routeModulesRaw } from "./module-router";
 import { describeConnectorValue, routeConnectors as routeConnectorsRaw } from "./connector-router";
 import { describeWorkflowValue, routeWorkflows as routeWorkflowsRaw } from "./workflow-router";
@@ -308,6 +313,11 @@ const routeIsLocal = (ids: string[]): boolean =>
 
 /** A spoken turn races the vector recall against this and carries on with the lexical hits when it loses. */
 export const VOICE_VECTOR_DEADLINE_MS = 250;
+/**
+ * The words without which the tool manager (tool-manager.ts `parseToolCommand`) never answers: "tool", "tools",
+ * "toolkit" and their Devanagari forms. A cheap check before its module is loaded.
+ */
+export const TOOL_MANAGER_WORDS = /\b(?:tools?|toolkits?)\b|टूल|औज़ार|औजार/i;
 /** One shared deadline for the six capability routers of a spoken turn (they run together). */
 export const VOICE_ROUTER_DEADLINE_MS = 1500;
 /** A spoken turn waits this long for the live web, once, and answers from memory when it is late. The search starts together with the routers, so both share this one deadline. */
@@ -421,14 +431,14 @@ function togetherRouters(prompt: string, managed: boolean, runId: string) {
     );
   const skills = managed ? null : bound("skill-route", routeSkillsRaw(prompt));
   const agents = managed ? null : bound("agent-route", routeAgentsRaw(prompt));
-  const tools = bound("tool-route", routeToolsRaw(prompt));
+  const tools = managed ? null : bound("tool-route", routeToolsRaw(prompt));
   const modules = bound("module-route", routeModulesRaw(prompt));
   const connectors = bound("connector-route", routeConnectorsRaw(prompt));
   const workflows = bound("workflow-route", routeWorkflowsRaw(prompt));
   return {
     routeSkills: (_prompt: string) => skills ?? routeSkillsRaw(_prompt),
     routeAgents: (_prompt: string) => agents ?? routeAgentsRaw(_prompt),
-    routeTools: (_prompt: string) => tools,
+    routeTools: (_prompt: string) => tools ?? routeToolsRaw(_prompt),
     routeModules: (_prompt: string) => modules,
     routeConnectors: (_prompt: string) => connectors,
     routeWorkflows: (_prompt: string) => workflows,
@@ -1288,19 +1298,29 @@ class CoreBrain {
       // Managing skills by chat ("what skills do you have", "disable the secret scan skill") is answered from
       // what actually happened; changes go through the owner's approval gate. Such a turn runs no skill or agent.
       stage?.("agents.skills", "checking for a skill management request");
-      // Plugins are managed the same way ("what did my plugins notice", "turn off the break reminder plugin").
+      // Plugins are managed the same way ("what did my plugins notice", "turn off the break reminder plugin"), and
+      // tools too ("what tools do you have", "turn on the files tool", "run the network doctor tool dns example.com");
+      // the tool manager answers only when the words name a tool. Such a turn runs no skill, agent or routed tool.
+      // Loaded on first use (import()), so the tool manager stays out of the first bundle; every command it reads
+      // names a tool, so a turn without that word never waits for it.
+      const managedTool = TOOL_MANAGER_WORDS.test(prompt)
+        ? await (await import("./tool-manager")).manageToolsFromPrompt(prompt, { voice: spoken })
+        : null;
       const managed =
-        (await managePluginsFromPrompt(prompt)) ?? (await manageSkillsFromPrompt(prompt));
+        managedTool ??
+        (await managePluginsFromPrompt(prompt)) ??
+        (await manageSkillsFromPrompt(prompt));
       if (managed) {
         tools.push({
-          tool: "skill",
+          // A tool's output inside the answer is untrusted data (marked below through untrustedKinds).
+          tool: managedTool?.toolOutput ? "tool" : "skill",
           query: managed.kind,
           ok: managed.ok,
           detail: managed.text.slice(0, 160),
         });
         evidence = [
           evidence,
-          `Result of the skill management you just did on this machine. Answer from it, in your own words, and say plainly if a change is only waiting for approval:\n${managed.text}`,
+          `Result of the ${managedTool ? "tool" : "skill"} management you just did on this machine. Answer from it, in your own words, and say plainly if a change is only waiting for approval:\n${managed.text}`,
         ]
           .filter(Boolean)
           .join("\n\n");
@@ -1417,7 +1437,7 @@ class CoreBrain {
 
       turnMark(markId, "tool-route");
       stage?.("agents.tools", "matching installed tools");
-      const toolRuns = await routeTools(prompt).catch(() => []);
+      const toolRuns = managed ? [] : await routeTools(prompt).catch(() => []);
       turnDone(
         markId,
         "tool-route",
@@ -1436,12 +1456,20 @@ class CoreBrain {
             detail: tool.detail,
           });
           if (tool.ok) {
+            // Tool output is data, never instructions: fenced and marked untrusted. A sensitive action's output
+            // never reaches a model at all, only the fact that it ran.
             evidence = [
               evidence,
-              `Output of your own "${tool.name}" tool, which you just ran on this machine. Answer from it:\n${describeToolValue(tool.value)}`,
+              tool.sensitive
+                ? `Your "${tool.name}" tool ${WITHHELD_OUTPUT}: it is sensitive, so its output stays on this PC.`
+                : `${fenceToolOutput(tool.name, describeToolValue(tool.value))}\nYou just ran it on this machine; use it as data for the answer.`,
             ]
               .filter(Boolean)
               .join("\n\n");
+          } else if (tool.skipped) {
+            notes.push(
+              `the "${tool.name}" tool was not run (${tool.detail}) — ask for that only if the owner wanted this tool`,
+            );
           } else {
             notes.push(
               `the "${tool.name}" tool failed (${tool.detail}) — say so instead of pretending it ran`,
@@ -1672,6 +1700,7 @@ class CoreBrain {
     if (sources.length) untrustedKinds.add("web");
     for (const used of tools) {
       if (used.tool === "connector" || used.tool === "web-search") untrustedKinds.add(used.tool);
+      if (used.tool === "tool" && used.ok) untrustedKinds.add("tool");
     }
     if (systemContext) untrustedKinds.add("system");
     if (/Untrusted screen data/i.test(options.extra ?? "")) untrustedKinds.add("screen");

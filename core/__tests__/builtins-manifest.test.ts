@@ -30,6 +30,7 @@ const builtins = require_(path.join(ROOT, "scripts", "builtins-manifest.cjs")) a
   write: (appRoot: string, outFile: string, opts?: { release?: string }) => Manifest;
   verify: (appRoot: string, file: string) => { ok: boolean; problems: string[] };
   USER_STATE_ITEMS: Record<string, string[]>;
+  RETIRED_SEED_ITEMS: Record<string, string[]>;
   isUserStateItem: (tree: string, relPath: string) => boolean;
 };
 
@@ -247,9 +248,17 @@ describe("the starter kit a used FRIDAY folder holds is not a built-in", () => {
       .filter((dir) => !dir.startsWith("workflows/schedules/"));
     const tracked = (dir: string) =>
       hasGit ? git(["ls-files", dir]).stdout.trim().length > 0 : dir === "tools/network/dns-lookup";
-    expect([...listed].filter((dir) => !dir.endsWith("/data")).sort()).toEqual(
-      seeded.filter((dir) => !tracked(dir)).sort(),
+    // Plus what an older starter kit seeded and the current one no longer does (the tools before the toolkits): a
+    // FRIDAY folder may still hold those, so they stay out of git, the manifest and the package, and are never seeded.
+    const retired = Object.entries(builtins.RETIRED_SEED_ITEMS).flatMap(([tree, items]) =>
+      items.map((item) => `${tree}/${item}`),
     );
+    expect(retired.length).toBeGreaterThan(0);
+    for (const dir of retired) expect(seeded, dir).not.toContain(dir);
+    expect(essentialPacks().filter((pack) => pack.tree === "tools")).toEqual([]);
+    expect(
+      [...listed].filter((dir) => !dir.endsWith("/data") && !retired.includes(dir)).sort(),
+    ).toEqual(seeded.filter((dir) => !tracked(dir)).sort());
     // 2. .gitignore names each of them (and plugins/data, the runtime data of the plugins).
     const ignore = fs.readFileSync(path.join(ROOT, ".gitignore"), "utf8").split(/\r?\n/);
     for (const dir of listed) expect(ignore, dir).toContain(`/${dir}/`);

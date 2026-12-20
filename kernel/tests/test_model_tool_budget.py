@@ -72,3 +72,46 @@ def test_kernel_model_tools_do_not_include_web_search():
     assert "search" not in names
     assert "web" not in names
     assert "browser" not in names
+
+
+class SwitchStore:
+    def __init__(self, states=None, broken=False):
+        self.states = states or {}
+        self.broken = broken
+
+    def enabled_tools(self):
+        if self.broken:
+            raise RuntimeError("database is locked")
+        return dict(self.states)
+
+
+class SwitchedTools(InstantTools):
+    def __init__(self, storage):
+        self.storage = storage
+        self.ran: list[str] = []
+
+    async def execute_for_model(self, name, args):
+        self.ran.append(name)
+        return {"ok": True, "name": name}
+
+
+@pytest.mark.asyncio
+async def test_a_model_cannot_run_a_tool_the_owner_turned_off_by_naming_it():
+    engine = ModelRouter(Store())
+    engine.tools = SwitchedTools(SwitchStore({"fs.list": False, "fs.read": True}))
+    body = json.loads(await engine._run_model_tool("fs_list", "{}"))
+    assert body == {"ok": False, "error": "Turned off in Tools", "disabled": True}
+    assert json.loads(await engine._run_model_tool("fs.list", "{}"))["disabled"] is True
+    # A tool that is on, or has no row (its kernel default), still runs.
+    assert json.loads(await engine._run_model_tool("fs_read", "{}"))["ok"] is True
+    assert json.loads(await engine._run_model_tool("network_discover", "{}"))["ok"] is True
+    assert engine.tools.ran == ["fs_read", "network_discover"]
+
+
+@pytest.mark.asyncio
+async def test_unreadable_switches_fail_closed():
+    engine = ModelRouter(Store())
+    engine.tools = SwitchedTools(SwitchStore(broken=True))
+    body = json.loads(await engine._run_model_tool("fs_list", "{}"))
+    assert body["disabled"] is True
+    assert engine.tools.ran == []

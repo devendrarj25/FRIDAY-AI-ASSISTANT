@@ -1,0 +1,709 @@
+{
+  "schema": 2,
+  "name": "Dev Runner",
+  "version": "2.0.0",
+  "category": "developer",
+  "summary": "npm scripts, Python and pip, Docker status; tests, lint, typecheck, audits and code runs are off until you turn them on.",
+  "description": "Developer jobs on this PC: list npm scripts and FRIDAY's folders, find Python, list or show pip packages, check Docker. Installing a package asks first. Running tests, lint, typecheck, an audit, a proposal check, sandboxed code, Python, Node, npm scripts, C/C++, Java, the local CI or a container runs code, so each is off until you turn it on and then asks.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["process.exec", "sandbox.exec"],
+  "risk": "exec",
+  "keywords": [
+    "npm",
+    "node",
+    "python",
+    "pip",
+    "package",
+    "install",
+    "docker",
+    "container",
+    "test",
+    "lint",
+    "typecheck",
+    "audit",
+    "build",
+    "compile",
+    "java",
+    "c++",
+    "sandbox",
+    "run code"
+  ],
+  "inputs": [
+    "package",
+    "dryRun",
+    "image",
+    "extraArgs",
+    "diff",
+    "check",
+    "code",
+    "language",
+    "allowNetwork",
+    "script",
+    "source",
+    "output",
+    "command",
+    "network",
+    "memory",
+    "cpus",
+    "timeout"
+  ],
+  "approvalPrompt": "FRIDAY wants to run a developer job on this PC. Allow this?",
+  "actions": {
+    "npm_scripts": {
+      "summary": "List a project's npm scripts",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["npm scripts", "package.json"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "paths": {
+      "summary": "Show FRIDAY's folder names",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["paths", "folders"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "python_resolve": {
+      "summary": "Find the Python interpreter",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["python", "interpreter"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "pip_list": {
+      "summary": "List installed pip packages",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["pip list"],
+      "kernelTool": "pip.list",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "pip_show": {
+      "summary": "Show one pip package",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["pip show"],
+      "kernelTool": "pip.show",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["package"],
+        "properties": {
+          "package": {
+            "type": "string",
+            "description": "Package name.",
+            "maxLength": 214
+          }
+        }
+      },
+      "example": {
+        "package": "pip"
+      },
+      "approvalPrompt": null
+    },
+    "pip_freeze": {
+      "summary": "Freeze pip packages",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["pip freeze", "requirements"],
+      "kernelTool": "pip.freeze",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "docker_status": {
+      "summary": "Check Docker",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["docker"],
+      "kernelTool": "docker.status",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "pip_install": {
+      "summary": "Install a pip package",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["pip install"],
+      "kernelTool": "pip.install",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["package"],
+        "properties": {
+          "package": {
+            "type": "string",
+            "description": "Package name.",
+            "maxLength": 214
+          },
+          "dryRun": {
+            "type": "boolean",
+            "description": "Only show what would happen."
+          }
+        }
+      },
+      "example": {
+        "package": "requests",
+        "dryRun": true
+      },
+      "approvalPrompt": "FRIDAY wants to INSTALL the Python package “{package}”. Allow this?"
+    },
+    "pip_uninstall": {
+      "summary": "Uninstall a pip package",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["pip uninstall"],
+      "kernelTool": "pip.uninstall",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["package"],
+        "properties": {
+          "package": {
+            "type": "string",
+            "description": "Package name.",
+            "maxLength": 214
+          }
+        }
+      },
+      "example": {
+        "package": "requests"
+      },
+      "approvalPrompt": "FRIDAY wants to UNINSTALL the Python package “{package}”. Allow this?"
+    },
+    "npm_install": {
+      "summary": "Install npm packages in the FRIDAY folder",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["npm install"],
+      "kernelTool": "npm.install",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "package": {
+            "type": "string",
+            "description": "Package name; empty installs package.json.",
+            "maxLength": 214
+          },
+          "dryRun": {
+            "type": "boolean",
+            "description": "Only show what would happen."
+          }
+        }
+      },
+      "example": {
+        "package": "left-pad",
+        "dryRun": true
+      },
+      "approvalPrompt": "FRIDAY wants to INSTALL npm packages in the FRIDAY folder. Allow this?"
+    },
+    "docker_pull": {
+      "summary": "Pull a container image",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["docker pull"],
+      "kernelTool": "docker.pull",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["image"],
+        "properties": {
+          "image": {
+            "type": "string",
+            "description": "Image name.",
+            "maxLength": 300
+          }
+        }
+      },
+      "example": {
+        "image": "python:3-slim"
+      },
+      "approvalPrompt": "FRIDAY wants to DOWNLOAD the container image “{image}”. Allow this?"
+    },
+    "run_tests": {
+      "summary": "Run a project's tests",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["run tests", "test"],
+      "kernelTool": null,
+      "mirrors": ["test.run"],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "extraArgs": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "Argument."
+            },
+            "description": "Extra test arguments."
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to RUN the project's tests (runs code on this PC). Allow this?"
+    },
+    "lint": {
+      "summary": "Lint a project",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["lint"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to RUN the project's linter. Allow this?"
+    },
+    "typecheck": {
+      "summary": "Typecheck a project",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["typecheck", "tsc"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to RUN the project's typecheck. Allow this?"
+    },
+    "dep_audit": {
+      "summary": "Audit a project's dependencies",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["audit", "vulnerabilities"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to RUN a dependency audit (it contacts the package registry). Allow this?"
+    },
+    "dev_check": {
+      "summary": "Check a proposed change against the tests",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["check proposal"],
+      "kernelTool": "dev.check",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["diff"],
+        "properties": {
+          "diff": {
+            "type": "string",
+            "description": "The proposal as a unified diff.",
+            "maxLength": 200000
+          },
+          "check": {
+            "type": "string",
+            "description": "Check to run (default pytest).",
+            "maxLength": 100
+          }
+        }
+      },
+      "example": {
+        "diff": "--- a/x\n+++ b/x\n"
+      },
+      "approvalPrompt": "FRIDAY wants to TEST a proposed change in a scratch copy. Allow this?"
+    },
+    "sandbox_run": {
+      "summary": "Run code in the sandbox",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["sandbox", "run code"],
+      "kernelTool": null,
+      "mirrors": ["sandbox.run"],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Code to run.",
+            "maxLength": 200000
+          },
+          "language": {
+            "type": "string",
+            "enum": ["node", "python"],
+            "description": "Language."
+          },
+          "allowNetwork": {
+            "type": "boolean",
+            "description": "Let the code reach the network."
+          }
+        }
+      },
+      "example": {
+        "code": "console.log(1)",
+        "language": "node"
+      },
+      "approvalPrompt": "FRIDAY wants to RUN code in the sandbox. Allow this?"
+    },
+    "python": {
+      "summary": "Run Python code",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["python", "run python"],
+      "kernelTool": "python.exec",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Python code.",
+            "maxLength": 200000
+          }
+        }
+      },
+      "example": {
+        "code": "print(1)"
+      },
+      "approvalPrompt": "FRIDAY wants to RUN Python code on this PC. Allow this?"
+    },
+    "node_run": {
+      "summary": "Run a Node script from the FRIDAY folder",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["node", "run script"],
+      "kernelTool": "node.run",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["script"],
+        "properties": {
+          "script": {
+            "type": "string",
+            "description": "Script relative to the FRIDAY folder.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "script": "scripts/hello.js"
+      },
+      "approvalPrompt": "FRIDAY wants to RUN the Node script “{script}”. Allow this?"
+    },
+    "npm_run": {
+      "summary": "Run an npm script",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["npm run"],
+      "kernelTool": "npm.run",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["script"],
+        "properties": {
+          "script": {
+            "type": "string",
+            "description": "Script name.",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": {
+        "script": "build"
+      },
+      "approvalPrompt": "FRIDAY wants to RUN the npm script “{script}”. Allow this?"
+    },
+    "cpp_build": {
+      "summary": "Compile a C or C++ file",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["compile", "c++", "gcc"],
+      "kernelTool": "cpp.build",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source"],
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "Source file.",
+            "maxLength": 4096
+          },
+          "output": {
+            "type": "string",
+            "description": "Program to make.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "source": "hello.c"
+      },
+      "approvalPrompt": "FRIDAY wants to COMPILE “{source}”. Allow this?"
+    },
+    "cpp_run": {
+      "summary": "Run a compiled C or C++ program",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["run program"],
+      "kernelTool": "cpp.run",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "output": {
+            "type": "string",
+            "description": "Program to run.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to RUN a compiled program. Allow this?"
+    },
+    "java_compile": {
+      "summary": "Compile a Java file",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["javac", "java"],
+      "kernelTool": "java.compile",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source"],
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "Java file.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "source": "Main.java"
+      },
+      "approvalPrompt": "FRIDAY wants to COMPILE “{source}”. Allow this?"
+    },
+    "java_run": {
+      "summary": "Run a Java program",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["java"],
+      "kernelTool": "java.run",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source"],
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "Java file.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "source": "Main.java"
+      },
+      "approvalPrompt": "FRIDAY wants to RUN the Java program “{source}”. Allow this?"
+    },
+    "ci_run": {
+      "summary": "Run the local CI checks",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["ci", "validate"],
+      "kernelTool": "ci.run",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to RUN the local validation (npm run validate:local). Allow this?"
+    },
+    "docker_run": {
+      "summary": "Run a container (no network unless asked)",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["docker run", "container"],
+      "kernelTool": "docker.run",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["image"],
+        "properties": {
+          "image": {
+            "type": "string",
+            "description": "Image name.",
+            "maxLength": 300
+          },
+          "command": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "Argument."
+            },
+            "description": "Command inside the container."
+          },
+          "network": {
+            "type": "boolean",
+            "description": "Give the container network access."
+          },
+          "memory": {
+            "type": "string",
+            "description": "Memory limit like 1g.",
+            "maxLength": 10
+          },
+          "cpus": {
+            "type": "integer",
+            "description": "CPUs.",
+            "minimum": 1,
+            "maximum": 8
+          },
+          "timeout": {
+            "type": "integer",
+            "description": "Seconds.",
+            "minimum": 5,
+            "maximum": 1800
+          }
+        }
+      },
+      "example": {
+        "image": "python:3-slim",
+        "command": ["python", "-V"]
+      },
+      "approvalPrompt": "FRIDAY wants to RUN the container “{image}”. Allow this?"
+    }
+  },
+  "aliases": {
+    "tools/developer/npm-scripts": {
+      "action": "npm_scripts"
+    },
+    "tools/developer/paths-names": {
+      "action": "paths"
+    },
+    "tools/developer/python-resolve": {
+      "action": "python_resolve"
+    },
+    "tools/developer/run-tests": {
+      "action": "run_tests"
+    },
+    "tools/developer/run-lint": {
+      "action": "lint"
+    },
+    "tools/developer/run-typecheck": {
+      "action": "typecheck"
+    },
+    "tools/developer/dep-audit": {
+      "action": "dep_audit"
+    },
+    "tools/developer/sandbox-run": {
+      "action": "sandbox_run"
+    }
+  }
+}

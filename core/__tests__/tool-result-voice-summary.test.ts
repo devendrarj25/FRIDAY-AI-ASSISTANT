@@ -72,3 +72,24 @@ describe("describeToolResult on the voice surface", () => {
     expect(failed).toContain("Error invoking remote method");
   });
 });
+
+describe("a tool run from chat or voice by the tool manager", () => {
+  it("says the same one-line outcome on the voice surface", async () => {
+    const { defaultHost } = await import("../../src/lib/friday/brain/tool-manager");
+    const failed = {
+      ok: false,
+      error:
+        "Error invoking remote method 'toolpacks:invoke': Error: tool timed out after 30000 ms\n    at x (node:internal/y:1:1)",
+    };
+    const line = await defaultHost.summarize!("run Network Doctor · dns", failed, true);
+    expect(line).toBe(voice("run Network Doctor · dns", failed));
+    expect(line).toMatch(/it took too long/);
+    expect(line.split("\n")).toHaveLength(1);
+    const typed = await defaultHost.summarize!(
+      "run Files · list",
+      { ok: true, entries: ["a", "b"] },
+      false,
+    );
+    expect(typed).toBe(describeToolResult("run Files · list", { ok: true, entries: ["a", "b"] }));
+  });
+});

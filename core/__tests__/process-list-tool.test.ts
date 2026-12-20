@@ -1,9 +1,9 @@
-/** tools/system/process-list: parsed names only, scrubbed, with an is-running query. The command host is stood in. */
+/** tools/system/system-monitor (processes, lib/process-list): parsed names only, scrubbed, with an is-running query. The command host is stood in. */
 import { describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
 
 const require_ = createRequire(import.meta.url);
-const tool = require_("../../tools/system/process-list/index.cjs") as {
+const tool = require_("../../tools/system/system-monitor/lib/process-list.cjs") as {
   run: (input?: Record<string, unknown>, deps?: Record<string, unknown>) => Promise<any>;
   parseProcessList: (
     out: string,

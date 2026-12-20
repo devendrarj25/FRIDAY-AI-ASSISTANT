@@ -1269,7 +1269,16 @@ async def dispatch(method: str, params: dict, send) -> dict:
         return router.billing_state()
     if method == "tool.list":
         return {"tools": tools.describe()}
+    if method == "tool.sync_state":
+        # The desktop's Tools page is the one enable store; it pushes the derived kernel switches here so the
+        # planner, shortlist and model schemas follow the owner. Unknown names are ignored.
+        known = frozenset(str(row["name"]) for row in tools.describe())
+        return await asyncio.to_thread(storage.set_tool_state, params.get("states") or {}, known)
     if method == "tool.exec":
+        # The owner turned this tool off in Tools: refuse before any gate. Only an explicit off row counts, so a
+        # fresh install keeps today's defaults.
+        if (await asyncio.to_thread(storage.enabled_tools)).get(str(params.get("name"))) is False:
+            return {"ok": False, "error": "Turned off in Tools", "disabled": True}
         # No caller-supplied approval flag: a non-safe tool runs only with a
         # signed, single-use authorization from the desktop permission gate.
         return await tools.execute(params["name"], params.get("args", {}), authorization=params.get("authorization"))

@@ -56,9 +56,8 @@ describe("quit sweep", () => {
       for (const match of text.matchAll(/(?:trackOwned|\.track)\(\s*"([a-z-]+)"/g))
         roles.add(match[1] as string);
     }
-    expect([...roles]).toEqual(
-      expect.arrayContaining(["tool", "plugin-worker", "kernel", "sandbox"]),
-    );
+    // Tool runs happen inside the kernel (`tool.exec`) or in the sandbox (workspace and custom tools); both are owned.
+    expect([...roles]).toEqual(expect.arrayContaining(["plugin-worker", "kernel", "sandbox"]));
     for (const role of roles) expect(life.shouldStop({ role, command: "x" }), role).toBe(true);
   });
 

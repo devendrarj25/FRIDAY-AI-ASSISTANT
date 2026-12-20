@@ -1,0 +1,312 @@
+{
+  "schema": 2,
+  "name": "Network Doctor",
+  "version": "2.0.0",
+  "category": "network",
+  "summary": "Check the connection, local addresses, DNS, TLS, HTTP and a TCP port; a capped connect-only port check stays off.",
+  "description": "Answers “is the internet working?” and “what is my IP?”: a diagnostics pass over a few hosts, an online/offline snapshot, local addresses and adapters, DNS lookups, a site's TLS certificate, an HTTP HEAD, one TCP port, and URL parts. Checking several ports of a host is connect-only, capped at 64 ports, sensitive and off.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["network"],
+  "risk": "exec",
+  "keywords": [
+    "network",
+    "internet",
+    "wifi",
+    "online",
+    "offline",
+    "ip",
+    "ip address",
+    "dns",
+    "ping",
+    "tls",
+    "certificate",
+    "port",
+    "http"
+  ],
+  "inputs": ["hosts", "host", "port", "path", "url", "ports", "timeoutMs"],
+  "approvalPrompt": "FRIDAY wants to check the network. Allow this?",
+  "actions": {
+    "diagnostics": {
+      "summary": "Check the internet connection",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["is internet working", "diagnose", "connection"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "hosts": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "Host name."
+            },
+            "description": "Hosts to try."
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "snapshot": {
+      "summary": "Tell whether FRIDAY is online",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["online", "offline", "snapshot"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "local_ip": {
+      "summary": "Show this PC's addresses and adapters",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["my ip", "ip address", "adapters", "lan"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "dns": {
+      "summary": "Look up a host name",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["dns", "resolve", "lookup"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["host"],
+        "properties": {
+          "host": {
+            "type": "string",
+            "description": "Host name.",
+            "maxLength": 253
+          }
+        }
+      },
+      "example": {
+        "host": "localhost"
+      },
+      "approvalPrompt": null
+    },
+    "tls": {
+      "summary": "Read a site's TLS certificate",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["tls", "ssl", "certificate", "https"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["host"],
+        "properties": {
+          "host": {
+            "type": "string",
+            "description": "Host name.",
+            "maxLength": 253
+          },
+          "port": {
+            "type": "integer",
+            "description": "Port.",
+            "minimum": 1,
+            "maximum": 65535
+          }
+        }
+      },
+      "example": {
+        "host": "example.com"
+      },
+      "approvalPrompt": null
+    },
+    "http_head": {
+      "summary": "Send an HTTP HEAD request",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["http", "head", "status code"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["host"],
+        "properties": {
+          "host": {
+            "type": "string",
+            "description": "Host name.",
+            "maxLength": 253
+          },
+          "path": {
+            "type": "string",
+            "description": "Path.",
+            "maxLength": 2000
+          }
+        }
+      },
+      "example": {
+        "host": "example.com"
+      },
+      "approvalPrompt": null
+    },
+    "tcp_check": {
+      "summary": "Check whether one TCP port answers",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["port open", "tcp"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["host", "port"],
+        "properties": {
+          "host": {
+            "type": "string",
+            "description": "Host name.",
+            "maxLength": 253
+          },
+          "port": {
+            "type": "integer",
+            "description": "Port.",
+            "minimum": 1,
+            "maximum": 65535
+          }
+        }
+      },
+      "example": {
+        "host": "127.0.0.1",
+        "port": 1
+      },
+      "approvalPrompt": null
+    },
+    "url_parts": {
+      "summary": "Split a URL into its parts",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["url", "parse url"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["url"],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "URL.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "url": "https://example.com/path?q=1#top"
+      },
+      "approvalPrompt": null
+    },
+    "port_check": {
+      "summary": "Check up to 64 TCP ports of a host (connect only)",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": true,
+      "keywords": ["ports"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["host", "ports"],
+        "properties": {
+          "host": {
+            "type": "string",
+            "description": "Host name.",
+            "maxLength": 253
+          },
+          "ports": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "description": "Port.",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "description": "Ports (at most 64)."
+          },
+          "timeoutMs": {
+            "type": "integer",
+            "description": "Timeout per port.",
+            "minimum": 50,
+            "maximum": 5000
+          }
+        }
+      },
+      "example": {
+        "host": "127.0.0.1",
+        "ports": [1],
+        "timeoutMs": 200
+      },
+      "approvalPrompt": "FRIDAY wants to CHECK which TCP ports of “{host}” answer (connect only, at most 64 ports). Only check machines you own. Allow this?"
+    }
+  },
+  "aliases": {
+    "tools/network/network-diagnostics": {
+      "action": "diagnostics"
+    },
+    "tools/network/net-snapshot": {
+      "action": "snapshot"
+    },
+    "tools/network/ip-local": {
+      "action": "local_ip"
+    },
+    "tools/system/lan-addresses": {
+      "action": "local_ip"
+    },
+    "tools/devices/local-adapters": {
+      "action": "local_ip"
+    },
+    "tools/network/dns-lookup": {
+      "action": "dns"
+    },
+    "tools/network/tls-info": {
+      "action": "tls"
+    },
+    "tools/network/http-head": {
+      "action": "http_head"
+    },
+    "tools/network/tcp-check": {
+      "action": "tcp_check"
+    },
+    "tools/network/url-parts": {
+      "action": "url_parts"
+    },
+    "tools/network/port-scan": {
+      "action": "port_check"
+    }
+  }
+}

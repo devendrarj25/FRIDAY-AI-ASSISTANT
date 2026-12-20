@@ -215,7 +215,6 @@ describe("shutdown leaves no process behind", () => {
       ["electron/neural-voice.cjs", 'trackOwned("tts", child, exe)'],
       ["electron/wake-engine.cjs", 'trackOwned("wake", child, py[0])'],
       ["electron/llama-runtime.cjs", '"runner", child, bin'],
-      ["electron/kernel-tool-run.cjs", 'trackOwned("tool", child, executable)'],
       ["electron/sandbox.cjs", 'trackOwned("sandbox", child'],
       ["electron/terminal.cjs", 'trackOwned("terminal", child, shell)'],
     ] as const) {
@@ -319,7 +318,9 @@ describe("the main loop is not blocked by a synchronous spawn", () => {
       "qos.cjs",
     ])
       expect(read(`electron/${file}`)).not.toMatch(/\b(execFileSync|spawnSync|execSync)\b/);
-    expect(read("electron/kernel-tool-run.cjs")).toContain("stopProcessTree(child)");
+    // The catalog's kernel tools run inside the kernel through `tool.exec`; the per-call Python child that needed its
+    // own tree stop is gone, and no module may bring it back.
+    expect(fs.existsSync(path.join(root, "electron/kernel-tool-run.cjs"))).toBe(false);
     // The Windows signature check (a certificate chain and revocation lookup, up to a minute offline), the diagram OCR and
     // the Authenticode check of the pin resolver no longer hold the message loop.
     for (const file of ["download-safety.cjs", "pin-resolver.cjs", "diagram-ocr.cjs"]) {

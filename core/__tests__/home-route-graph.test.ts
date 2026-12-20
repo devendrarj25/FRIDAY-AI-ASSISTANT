@@ -69,6 +69,7 @@ function chain(files: Map<string, string | null>, target: string): string {
 const ON_DEMAND = [
   "components/friday/AutoMode.tsx",
   "components/friday/ImportBar.tsx",
+  "lib/friday/brain/tool-manager.ts",
   "lib/friday/capability-seed.ts",
   "lib/friday/use-imports.ts",
 ] as const;
@@ -101,8 +102,13 @@ const ON_DEMAND = [
  * and the mark and caption geometry in chat-level.ts, the run flag and quick return in perf-governor.ts and the panel
  * rate in frame-budget.ts (about 14 KB), plus the voice changes of the same day in modules already read. No new module
  * joined the graph.
+ * Raised to 7550 KB (measured 7535) for the Tools rebuild of 2026-12-20, the owner's request (20 toolkits with
+ * per-action switches, FRIDAY using and managing them in chat and voice): the per-action router with argument
+ * extraction in tool-router.ts (about 27 KB), the raise-only risk check and v2 manifests in tool-forge.ts (about 20 KB)
+ * and the bulk switch bridge in capability-trees.ts (about 9 KB) sit in modules the brain already read statically. The
+ * new chat tool manager (about 40 KB) loads on first use through import() and is pinned out of the first bundle above.
  */
-const HOME_SOURCE_BUDGET_KB = 7490;
+const HOME_SOURCE_BUDGET_KB = 7550;
 
 describe("the home route's static imports", () => {
   const files = homeGraph();

@@ -79,6 +79,182 @@ export interface CapabilityItem {
   identicalCopy?: { origin: "workspace"; path: string };
   /** Who put a workspace item there; missing reads as `user`. */
   provenance?: CapabilityProvenance | null;
+  /** Tools only: the actions of a toolkit (manifest v2; a v1 pack lists one action `run`). */
+  actions?: ToolActionInfo[];
+  /** Tools only: legacy ids that resolve to one action of this toolkit. */
+  aliases?: Record<string, ToolAliasTarget>;
+  /** Tools only: the whole toolkit at a glance, from its actions' states. */
+  stateSummary?: ToolStateSummary;
+  /** The last sandbox verification, kept so a failed import keeps its reason. */
+  verification?: CapabilityVerificationState | null;
+}
+
+/** Risk tier of one tool action; an unknown tier reads as "exec". */
+export type ToolRisk = "safe" | "write" | "exec";
+/** Shipped default of one action: on (safe), ask (write, gated every call) or off. */
+export type ToolActionDefault = "on" | "ask" | "off";
+export type ToolStateSummary = "on" | "partly" | "asks" | "off";
+
+/** One action of a toolkit, with the state the main process derived from the owner's switches. */
+export interface ToolActionInfo {
+  name: string;
+  summary: string;
+  description?: string;
+  /** Declared tier. */
+  risk: ToolRisk;
+  /** max(declared tier, the kernel tool's tier); the gate and the router use this one. */
+  effectiveRisk: ToolRisk;
+  default: ToolActionDefault;
+  /** Output never reaches a model; switched on only by the owner. */
+  sensitive: boolean;
+  enabled: boolean;
+  keywords: string[];
+  kernelTool: string | null;
+  mirrors: string[];
+  /** Strict JSON Schema of the action's arguments. */
+  params: ToolParamsSchema | null;
+  example: Record<string, unknown> | null;
+  approvalPrompt: string;
+}
+
+export interface ToolParamSchema {
+  type?: string;
+  enum?: unknown[];
+  minimum?: number;
+  maximum?: number;
+  maxLength?: number;
+  items?: ToolParamSchema;
+  properties?: Record<string, ToolParamSchema>;
+  required?: string[];
+  default?: unknown;
+  description?: string;
+}
+
+export interface ToolParamsSchema extends ToolParamSchema {
+  type?: "object";
+  properties?: Record<string, ToolParamSchema>;
+  required?: string[];
+  additionalProperties?: boolean;
+}
+
+export interface ToolAliasTarget {
+  action: string;
+  preset?: Record<string, unknown>;
+}
+
+export interface CapabilityVerificationState {
+  ok: boolean;
+  error?: string | null;
+  at?: number | null;
+}
+
+/** One switch change: a toolkit id, or `<toolkitId>#<action>`. `explicit` is the owner's own per-action switch. */
+export interface CapabilityEnableChange {
+  id: string;
+  /** `null` removes the switch, so the item follows its default again. */
+  enabled: boolean | null;
+  explicit?: boolean;
+  /** Removes the switch and, for a toolkit, every action switch under it. */
+  reset?: boolean;
+}
+
+export interface CapabilityEnableManyResult {
+  ok: boolean;
+  /** The ids of the changes that were written. */
+  applied: string[];
+  refused: { id: string; reason: string }[];
+  error?: string;
+}
+
+const TIERS: ToolRisk[] = ["safe", "write", "exec"];
+const tierOf = (value: unknown): ToolRisk =>
+  TIERS.includes(value as ToolRisk) ? (value as ToolRisk) : "exec";
+/** The higher of two tiers. */
+export const maxRisk = (a: ToolRisk, b: ToolRisk): ToolRisk =>
+  TIERS.indexOf(a) >= TIERS.indexOf(b) ? a : b;
+
+const asStrings = (value: unknown): string[] =>
+  Array.isArray(value) ? value.map((item) => String(item)).filter(Boolean) : [];
+
+const asRecord = (value: unknown): Record<string, unknown> | null =>
+  value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+
+/**
+ * One action as the renderer reads it, whatever shape the main process sent (an array entry or a map value).
+ * A missing state reads safely: unknown tier is exec, a missing switch is off when the action is sensitive or
+ * defaults off.
+ */
+export function normalizeToolAction(raw: unknown, key = "", toolkitEnabled = true): ToolActionInfo {
+  const item = asRecord(raw) ?? {};
+  const state = asRecord(item["state"]) ?? {};
+  const risk = tierOf(item["risk"]);
+  const effectiveRisk = maxRisk(
+    risk,
+    tierOf(item["effectiveRisk"] ?? state["effectiveRisk"] ?? risk),
+  );
+  const sensitive = Boolean(item["sensitive"] ?? state["sensitive"]);
+  const declaredDefault = String(item["default"] ?? state["default"] ?? "");
+  const fallbackDefault: ToolActionDefault =
+    risk === "safe" ? "on" : risk === "write" ? "ask" : "off";
+  const def: ToolActionDefault = sensitive
+    ? "off"
+    : declaredDefault === "on" || declaredDefault === "ask" || declaredDefault === "off"
+      ? declaredDefault
+      : fallbackDefault;
+  const enabledRaw = item["enabled"] ?? state["enabled"];
+  const enabled =
+    typeof enabledRaw === "boolean" ? enabledRaw : toolkitEnabled && def !== "off" && !sensitive;
+  const params = asRecord(item["params"]) as ToolParamsSchema | null;
+  return {
+    name: String(item["name"] ?? item["id"] ?? item["action"] ?? key ?? "run") || "run",
+    summary: String(item["summary"] ?? item["description"] ?? ""),
+    ...(typeof item["description"] === "string" ? { description: item["description"] } : {}),
+    risk,
+    effectiveRisk,
+    default: def,
+    sensitive,
+    enabled,
+    keywords: asStrings(item["keywords"]),
+    kernelTool:
+      typeof item["kernelTool"] === "string" && item["kernelTool"] ? item["kernelTool"] : null,
+    mirrors: asStrings(item["mirrors"]),
+    params,
+    example: asRecord(item["example"]),
+    approvalPrompt: String(item["approvalPrompt"] ?? ""),
+  };
+}
+
+/** The actions of a listed tool: an array or a map from the main process, or nothing for an old main process. */
+export function normalizeToolActions(raw: unknown, toolkitEnabled = true): ToolActionInfo[] {
+  if (Array.isArray(raw)) return raw.map((entry) => normalizeToolAction(entry, "", toolkitEnabled));
+  const map = asRecord(raw);
+  if (!map) return [];
+  return Object.entries(map).map(([key, entry]) => normalizeToolAction(entry, key, toolkitEnabled));
+}
+
+/** The legacy alias map, whatever shape it came in. */
+export function normalizeToolAliases(raw: unknown): Record<string, ToolAliasTarget> {
+  const map = asRecord(raw);
+  if (!map) return {};
+  const out: Record<string, ToolAliasTarget> = {};
+  for (const [legacy, target] of Object.entries(map)) {
+    const record = asRecord(target);
+    const action = typeof target === "string" ? target : String(record?.["action"] ?? "");
+    if (!action) continue;
+    const preset = asRecord(record?.["preset"]);
+    out[legacy] = preset ? { action, preset: { ...preset } } : { action };
+  }
+  return out;
+}
+
+/** Same rule as the main process: "off" when none is on, "partly" when some are, "asks" when all are and one asks. */
+export function toolStateSummary(actions: ToolActionInfo[]): ToolStateSummary {
+  const on = actions.filter((action) => action.enabled);
+  if (!on.length) return "off";
+  if (on.length < actions.length) return "partly";
+  return on.some((action) => action.effectiveRisk !== "safe") ? "asks" : "on";
 }
 
 /** An item "Update content" skipped because this release already ships it. */
@@ -126,6 +302,9 @@ export interface CapabilityIndex {
 type Api = {
   listCapabilities?: () => Promise<CapabilityIndex>;
   setCapabilityEnabled?: (id: string, enabled: boolean) => Promise<{ ok: boolean; error?: string }>;
+  setCapabilitiesEnabled?: (
+    changes: CapabilityEnableChange[],
+  ) => Promise<Partial<CapabilityEnableManyResult> | null>;
   resetBuiltinCapability?: (id: string) => Promise<ResetBuiltinResult>;
   reloadCapabilities?: () => Promise<CapabilityIndex>;
   onCapabilitiesChanged?: (cb: (info: unknown) => void) => () => void;
@@ -150,6 +329,53 @@ export async function setCapabilityEnabled(id: string, enabled: boolean): Promis
     { fallback: null },
   );
   return Boolean(result?.ok);
+}
+
+/**
+ * Many switches in one write (channel `capabilities:set-enabled-many`): the main process applies them in one
+ * pass, broadcasts `capabilities:changed` once and syncs the kernel. A change that would switch on an action
+ * whose default is off is refused unless it carries `explicit` (the owner's own per-action switch).
+ */
+export async function setCapabilitiesEnabled(
+  changes: CapabilityEnableChange[],
+): Promise<CapabilityEnableManyResult> {
+  const clean = changes
+    .filter((change) => change && typeof change.id === "string" && change.id.trim())
+    .map((change) => ({
+      id: change.id.trim(),
+      enabled: change.reset || change.enabled === null ? null : Boolean(change.enabled),
+      ...(change.reset ? { reset: true } : {}),
+      ...(change.explicit && !change.reset && change.enabled !== null ? { explicit: true } : {}),
+    }));
+  if (!clean.length) return { ok: true, applied: [], refused: [] };
+  if (!isDesktopApp() || !api()?.setCapabilitiesEnabled)
+    return { ok: false, applied: [], refused: [], error: RESET_DESKTOP_ONLY };
+  const result = await safeCall<Partial<CapabilityEnableManyResult> | null>(
+    "capabilities:set-enabled-many",
+    () => api()?.setCapabilitiesEnabled?.(clean) ?? null,
+    { fallback: null },
+  );
+  if (!result) return { ok: false, applied: [], refused: [], error: "FRIDAY got no answer." };
+  return {
+    ok: Boolean(result.ok),
+    // The main process answers each applied change as an id or as `{id, key, enabled}`.
+    applied: Array.isArray(result.applied)
+      ? result.applied
+          .map((entry: unknown) =>
+            typeof entry === "string"
+              ? entry
+              : String((entry as { id?: unknown } | null)?.id ?? ""),
+          )
+          .filter(Boolean)
+      : [],
+    refused: Array.isArray(result.refused)
+      ? result.refused.map((entry) => ({
+          id: String(entry?.id ?? ""),
+          reason: String(entry?.reason ?? ""),
+        }))
+      : [],
+    ...(result.error ? { error: String(result.error) } : {}),
+  };
 }
 
 /**
@@ -324,13 +550,15 @@ export function useCapabilities(tree?: CapabilityTree) {
     [index, tree],
   );
 
+  // The main process broadcasts `capabilities:changed` after every switch, and the subscription above re-reads
+  // the list once; a toggle does not read the whole list a second time.
   const toggle = useCallback(
-    async (id: string, enabled: boolean) => {
-      const ok = await setCapabilityEnabled(id, enabled);
-      if (ok) await refresh();
-      return ok;
-    },
-    [refresh],
+    async (id: string, enabled: boolean) => setCapabilityEnabled(id, enabled),
+    [],
+  );
+  const setMany = useCallback(
+    async (changes: CapabilityEnableChange[]) => setCapabilitiesEnabled(changes),
+    [],
   );
 
   return {
@@ -342,5 +570,6 @@ export function useCapabilities(tree?: CapabilityTree) {
     error,
     refresh,
     toggle,
+    setMany,
   };
 }

@@ -1,0 +1,439 @@
+{
+  "schema": 2,
+  "name": "Media Studio",
+  "version": "2.0.0",
+  "category": "media",
+  "summary": "Screen sources and state, probe and transcribe audio or video; convert, cut frames, capture the screen or camera and make images (each asks).",
+  "description": "Media on this PC: list what can be captured, read the screen-vision state, probe a media file, transcribe speech on this PC, and (asking first) convert or trim media, sample video frames, transcode with FFmpeg, capture the screen or the camera, and generate an image with a local ComfyUI.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["screen.read", "camera.read", "fs.write"],
+  "risk": "write",
+  "keywords": [
+    "media",
+    "video",
+    "audio",
+    "image",
+    "picture",
+    "photo",
+    "camera",
+    "webcam",
+    "screenshot",
+    "screen capture",
+    "transcribe",
+    "convert",
+    "ffmpeg",
+    "generate image",
+    "comfyui"
+  ],
+  "inputs": [
+    "path",
+    "language",
+    "operation",
+    "from",
+    "to",
+    "options",
+    "overwrite",
+    "count",
+    "input",
+    "output",
+    "args",
+    "sourceId",
+    "scale",
+    "dataUrl",
+    "frames",
+    "text",
+    "negative",
+    "width",
+    "height",
+    "steps",
+    "seed",
+    "checkpoint",
+    "workflow"
+  ],
+  "approvalPrompt": "FRIDAY wants to use the Media Studio. Allow this?",
+  "actions": {
+    "sources": {
+      "summary": "List screens and windows that can be captured",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["screens", "capture sources"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "state": {
+      "summary": "Show the screen-vision state",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["vision state"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "probe": {
+      "summary": "Describe a media file",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["probe", "duration", "codec"],
+      "kernelTool": "media.probe",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Audio, video or image file.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "path": "clip.mp4"
+      },
+      "approvalPrompt": null
+    },
+    "transcribe": {
+      "summary": "Transcribe speech in an audio or video file",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["transcribe", "speech to text", "subtitles"],
+      "kernelTool": "media.transcribe",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Audio or video file.",
+            "maxLength": 4096
+          },
+          "language": {
+            "type": "string",
+            "description": "Language code like hi or en.",
+            "maxLength": 10
+          }
+        }
+      },
+      "example": {
+        "path": "meeting.mp3"
+      },
+      "approvalPrompt": null
+    },
+    "convert": {
+      "summary": "Convert, trim or extract media",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["convert", "trim", "extract audio"],
+      "kernelTool": "media.convert",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["operation", "from", "to"],
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": ["convert", "extract_audio", "frame", "trim", "slideshow"],
+            "description": "The job."
+          },
+          "from": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "Path relative to the FRIDAY folder.",
+              "maxLength": 4096
+            },
+            "description": "Input files."
+          },
+          "to": {
+            "type": "string",
+            "description": "Output file.",
+            "maxLength": 4096
+          },
+          "options": {
+            "type": "object",
+            "description": "Job options such as start and end."
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output."
+          }
+        }
+      },
+      "example": {
+        "operation": "extract_audio",
+        "from": ["clip.mp4"],
+        "to": "clip.mp3"
+      },
+      "approvalPrompt": "FRIDAY wants to {operation} media into “{to}”. Allow this?"
+    },
+    "frames": {
+      "summary": "Sample frames from a video",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["frames", "thumbnails"],
+      "kernelTool": "media.frames",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["from"],
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "Video file.",
+            "maxLength": 4096
+          },
+          "to": {
+            "type": "string",
+            "description": "Folder for the frames.",
+            "maxLength": 4096
+          },
+          "count": {
+            "type": "integer",
+            "description": "How many frames.",
+            "minimum": 1,
+            "maximum": 60
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace existing frames."
+          }
+        }
+      },
+      "example": {
+        "from": "clip.mp4",
+        "count": 4
+      },
+      "approvalPrompt": "FRIDAY wants to SAVE frames from “{from}”. Allow this?"
+    },
+    "transcode": {
+      "summary": "Transcode with FFmpeg",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["ffmpeg", "transcode"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["input", "output"],
+        "properties": {
+          "input": {
+            "type": "string",
+            "description": "Input file.",
+            "maxLength": 4096
+          },
+          "output": {
+            "type": "string",
+            "description": "Output file.",
+            "maxLength": 4096
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "FFmpeg argument."
+            },
+            "description": "Extra FFmpeg arguments."
+          }
+        }
+      },
+      "example": {
+        "input": "clip.wav",
+        "output": "clip.mp3"
+      },
+      "approvalPrompt": "FRIDAY wants to TRANSCODE “{input}” to “{output}” with FFmpeg. Allow this?"
+    },
+    "screen_capture": {
+      "summary": "Capture the screen",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["screenshot", "capture screen"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "sourceId": {
+            "type": "string",
+            "description": "Screen or window id from sources.",
+            "maxLength": 200
+          },
+          "scale": {
+            "type": "number",
+            "description": "Scale 0.1-1.",
+            "minimum": 0.1,
+            "maximum": 1
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to CAPTURE your screen. Allow this?"
+    },
+    "camera_capture": {
+      "summary": "Save a camera photo",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["camera", "photo", "webcam"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["dataUrl"],
+        "properties": {
+          "dataUrl": {
+            "type": "string",
+            "description": "The photo as a data URL.",
+            "maxLength": 20000000
+          }
+        }
+      },
+      "example": {
+        "dataUrl": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+      },
+      "approvalPrompt": "FRIDAY wants to SAVE a photo from your camera. Allow this?"
+    },
+    "camera_clip": {
+      "summary": "Record a short camera clip",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["camera clip", "record"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "frames": {
+            "type": "integer",
+            "description": "How many frames.",
+            "minimum": 1,
+            "maximum": 120
+          }
+        }
+      },
+      "example": {
+        "frames": 2
+      },
+      "approvalPrompt": "FRIDAY wants to RECORD a short clip from your camera. Allow this?"
+    },
+    "image_generate": {
+      "summary": "Generate an image with ComfyUI on this PC",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["generate image", "draw", "picture", "comfyui"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "What the image should show.",
+            "maxLength": 4000
+          },
+          "negative": {
+            "type": "string",
+            "description": "What to avoid.",
+            "maxLength": 4000
+          },
+          "width": {
+            "type": "integer",
+            "description": "Width.",
+            "minimum": 64,
+            "maximum": 4096
+          },
+          "height": {
+            "type": "integer",
+            "description": "Height.",
+            "minimum": 64,
+            "maximum": 4096
+          },
+          "steps": {
+            "type": "integer",
+            "description": "Steps.",
+            "minimum": 1,
+            "maximum": 200
+          },
+          "seed": {
+            "type": "integer",
+            "description": "Seed."
+          },
+          "checkpoint": {
+            "type": "string",
+            "description": "Checkpoint name.",
+            "maxLength": 300
+          },
+          "workflow": {
+            "type": "object",
+            "description": "A full ComfyUI workflow instead of a prompt."
+          }
+        }
+      },
+      "example": {
+        "text": "a lighthouse at dusk"
+      },
+      "approvalPrompt": "FRIDAY wants to GENERATE an image with ComfyUI on this PC. Allow this?"
+    }
+  },
+  "aliases": {
+    "tools/media/screen-sources": {
+      "action": "sources"
+    },
+    "tools/media/screen-state": {
+      "action": "state"
+    },
+    "tools/media/ffmpeg-transcode": {
+      "action": "transcode"
+    },
+    "tools/media/screen-capture": {
+      "action": "screen_capture"
+    },
+    "tools/media/camera-capture": {
+      "action": "camera_capture"
+    },
+    "tools/media/camera-clip": {
+      "action": "camera_clip"
+    },
+    "tools/media/comfyui-generate": {
+      "action": "image_generate"
+    }
+  }
+}

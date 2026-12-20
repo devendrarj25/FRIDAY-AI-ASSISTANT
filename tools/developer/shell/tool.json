@@ -1,0 +1,108 @@
+{
+  "schema": 2,
+  "name": "Shell",
+  "version": "2.0.0",
+  "category": "developer",
+  "summary": "Run a Command Prompt or PowerShell command, or a shell in the FRIDAY folder; off until you turn it on, and every call asks.",
+  "description": "Full command lines on this PC. Each action is sensitive: off by default, every call asks even after you turn it on, and the output never reaches a model.",
+  "entry": "index.cjs",
+  "enabled": false,
+  "permissions": ["shell.cmd", "process.exec"],
+  "risk": "exec",
+  "keywords": ["shell", "cmd", "command prompt", "powershell", "terminal", "command"],
+  "inputs": ["command", "shell", "cwd"],
+  "approvalPrompt": "FRIDAY wants to run a shell command on this PC. Allow this?",
+  "actions": {
+    "cmd": {
+      "summary": "Run a Command Prompt command",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": true,
+      "keywords": ["cmd", "command prompt"],
+      "kernelTool": "shell.cmd",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["command"],
+        "properties": {
+          "command": {
+            "type": "string",
+            "description": "The command line.",
+            "maxLength": 8000
+          }
+        }
+      },
+      "example": {
+        "command": "echo hello"
+      },
+      "approvalPrompt": "FRIDAY wants to RUN this Command Prompt command: “{command}”. Allow this?"
+    },
+    "powershell": {
+      "summary": "Run a PowerShell command",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": true,
+      "keywords": ["powershell"],
+      "kernelTool": "shell.powershell",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["command"],
+        "properties": {
+          "command": {
+            "type": "string",
+            "description": "The command.",
+            "maxLength": 8000
+          }
+        }
+      },
+      "example": {
+        "command": "Get-Date"
+      },
+      "approvalPrompt": "FRIDAY wants to RUN this PowerShell command: “{command}”. Allow this?"
+    },
+    "workspace": {
+      "summary": "Run a command in the FRIDAY folder",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": true,
+      "keywords": ["terminal", "workspace shell"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["command"],
+        "properties": {
+          "command": {
+            "type": "string",
+            "description": "The command.",
+            "maxLength": 8000
+          },
+          "shell": {
+            "type": "string",
+            "enum": ["node", "cmd", "powershell", "bash", "sh"],
+            "description": "Which shell."
+          },
+          "cwd": {
+            "type": "string",
+            "description": "Folder inside the FRIDAY folder.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "command": "console.log('workspace-shell-ok')",
+        "shell": "node"
+      },
+      "approvalPrompt": "FRIDAY wants to RUN “{command}” in the FRIDAY folder. Allow this?"
+    }
+  },
+  "aliases": {
+    "tools/developer/workspace-shell": {
+      "action": "workspace"
+    }
+  }
+}

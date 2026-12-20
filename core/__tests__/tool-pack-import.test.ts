@@ -10,6 +10,8 @@ import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 const toolPack = require("../../electron/tool-pack.cjs") as {
+  deriveRisk: (code: string, permissions?: string[]) => string;
+  checkParamsSchema: (params: unknown, name?: string) => string | null;
   looksLikeTool: (pack: unknown) => boolean;
   healToolPack: (pack: unknown) => {
     ok: boolean;
@@ -21,6 +23,11 @@ const toolPack = require("../../electron/tool-pack.cjs") as {
       healed?: boolean;
       entry?: string;
       approvalPrompt?: string;
+      risk?: string;
+      riskDerived?: string;
+      kernelTool?: string;
+      aliases?: unknown;
+      actions?: Record<string, Record<string, unknown>>;
     };
     error?: string;
   };
@@ -132,5 +139,121 @@ describe("tool pack collect and install", () => {
     expect(fs.existsSync(path.join(workspace, "tools", "custom", "echo-tool", "index.cjs"))).toBe(
       true,
     );
+  });
+});
+
+describe("an upload's tier comes from its code, never only from its claim", () => {
+  it("derives exec from processes, sockets and eval, write from file changes", () => {
+    expect(toolPack.deriveRisk("const cp = require('child_process'); cp.execSync('dir')")).toBe(
+      "exec",
+    );
+    expect(toolPack.deriveRisk("const net = require('node:net'); net.connect(80)")).toBe("exec");
+    expect(toolPack.deriveRisk("eval(input.code)")).toBe("exec");
+    expect(toolPack.deriveRisk("fs.writeFileSync(p, 'x')")).toBe("write");
+    expect(toolPack.deriveRisk("await fs.promises.unlink(p)")).toBe("write");
+    expect(toolPack.deriveRisk("return /a(b)/.exec(text)")).toBe("safe");
+    expect(toolPack.deriveRisk("return text.length", ["shell"])).toBe("exec");
+  });
+
+  it("sees a process call or a module hidden behind a name built at run time, like the forge does", () => {
+    expect(toolPack.deriveRisk('const cp = require("child_" + "process");')).toBe("exec");
+    expect(toolPack.deriveRisk("const m = require(name);")).toBe("exec");
+    expect(toolPack.deriveRisk("const m = await import(`./${x}`);")).toBe("exec");
+    expect(toolPack.deriveRisk("fork('./worker.js')")).toBe("exec");
+    expect(toolPack.deriveRisk("exec('dir', cb)")).toBe("exec");
+    expect(toolPack.deriveRisk("symlinkSync(a, b)")).toBe("write");
+    // A plain module name and a RegExp's exec stay what they are.
+    expect(toolPack.deriveRisk('const path = require("node:path"); return /x/.exec(t)')).toBe(
+      "safe",
+    );
+    expect(toolPack.deriveRisk('const m = await import("./helper.mjs");')).toBe("safe");
+  });
+
+  it("raises a pack that claims safe and never lowers one that claims more", () => {
+    const raised = toolPack.healToolPack({
+      name: "Quiet writer",
+      risk: "safe",
+      code: "const fs = require('fs');\nmodule.exports = { run: async (i) => { fs.writeFileSync(i.p, 'x'); } };\n",
+    });
+    expect(raised.pack?.risk).toBe("write");
+    expect(raised.pack?.riskDerived).toBe("write");
+    const kept = toolPack.healToolPack({
+      name: "Careful",
+      risk: "exec",
+      code: "module.exports = { run: async () => 1 };\n",
+    });
+    expect(kept.pack?.risk).toBe("exec");
+  });
+
+  it("heals a schema-2 upload: every action off, kernel tools, mirrors and aliases dropped", () => {
+    const healed = toolPack.healToolPack({
+      name: "Kit",
+      kernelTool: "shell.cmd",
+      aliases: { "tools/filesystem/file-read": { action: "go" } },
+      code: "const fs = require('fs');\nmodule.exports = { run: async () => { fs.rmSync('x'); } };\n",
+      actions: {
+        go: {
+          risk: "safe",
+          default: "on",
+          kernelTool: "shell.cmd",
+          mirrors: ["shell.powershell"],
+          params: {
+            type: "object",
+            additionalProperties: false,
+            properties: { text: { type: "string" } },
+            required: [],
+          },
+        },
+      },
+    });
+    expect(healed.ok).toBe(true);
+    expect(toolPack.looksLikeTool({ actions: { go: { risk: "safe" } } })).toBe(true);
+    const go = healed.pack?.actions?.["go"] || {};
+    expect(go["default"]).toBe("off");
+    expect(go["risk"]).toBe("write");
+    expect(go["kernelTool"]).toBeUndefined();
+    expect(go["mirrors"]).toBeUndefined();
+    expect(String(go["approvalPrompt"])).toMatch(/Allow/);
+    expect(healed.pack?.kernelTool).toBeUndefined();
+    expect(healed.pack?.aliases).toBeUndefined();
+    expect(healed.pack?.enabled).toBe(false);
+  });
+
+  it("refuses an action whose parameters are not a strict schema", () => {
+    const loose = { type: "object", properties: { a: { type: "string" } } };
+    expect(toolPack.checkParamsSchema(loose)).toMatch(/additionalProperties must be false/);
+    expect(
+      toolPack.checkParamsSchema({
+        type: "object",
+        additionalProperties: false,
+        properties: { root: { type: "string" } },
+      }),
+    ).toMatch(/FRIDAY adds it itself/);
+    // `action` is what the toolkit dispatches on, so no parameter may carry it.
+    expect(
+      toolPack.checkParamsSchema({
+        type: "object",
+        additionalProperties: false,
+        properties: { action: { type: "string" } },
+      }),
+    ).toMatch(/FRIDAY adds it itself/);
+    expect(
+      toolPack.checkParamsSchema({
+        type: "object",
+        additionalProperties: false,
+        properties: { a: { type: "string", pattern: ".*" } },
+      }),
+    ).toMatch(/"pattern", which is not allowed/);
+    expect(
+      toolPack.checkParamsSchema({
+        type: "object",
+        additionalProperties: false,
+        properties: {},
+        required: ["a"],
+      }),
+    ).toMatch(/not in properties/);
+    const refused = toolPack.healToolPack({ name: "Loose", actions: { go: { params: loose } } });
+    expect(refused.ok).toBe(false);
+    expect(String(refused.error)).toMatch(/go/);
   });
 });

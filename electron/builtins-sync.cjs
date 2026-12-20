@@ -355,7 +355,13 @@ function reconcile({ appRoot, workspaceRoot, built, caps, snapshot }, report, no
 
       // Statuses read the record, so list against the tombstones this run just wrote.
       const listing = caps.list({ appRoot, workspaceRoot, state });
-      const present = new Set(listing.items.map((item) => item.id.toLowerCase()));
+      // Old single-tool switches move to the toolkit actions they now point at, before any
+      // switch is judged missing; a toolkit action's own switch counts as present.
+      if (typeof caps.migrateToolToggles === "function") caps.migrateToolToggles(state, listing);
+      const present =
+        typeof caps.toggleIds === "function"
+          ? caps.toggleIds(listing)
+          : new Set(listing.items.map((item) => item.id.toLowerCase()));
       const exists = (key) => present.has(key.toLowerCase()) || built.byId.has(key.toLowerCase());
       const notAToggle = (key) => caps.RESERVED_KEYS.has(key) || caps.NOT_AN_ID.has(key);
       // A toggle is never lost: one for an item missing from this scan waits in prunedToggles

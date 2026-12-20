@@ -264,7 +264,7 @@ describe("rows keep their identity when the list shifts", () => {
     expect(source).toMatch(/key=\{rowKey \? rowKey\(i\) : i\}/);
   });
 
-  it.each(["skills", "agents", "plugins", "workflows"])(
+  it.each(["skills", "agents", "plugins", "workflows", "tools"])(
     "%s keys its rows by capability id",
     (route) => {
       const source = read(`src/routes/${route}.tsx`);

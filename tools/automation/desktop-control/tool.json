@@ -1,0 +1,324 @@
+{
+  "schema": 2,
+  "name": "Desktop Control",
+  "version": "2.0.0",
+  "category": "automation",
+  "summary": "Read the screen and drive the keyboard and mouse; off until you turn each action on, and every call asks.",
+  "description": "Lets FRIDAY see and use the desktop: read the text on the screen, read the UI tree, type, press shortcuts, click, scroll and drag. Typing and pointer actions are sensitive: they are off, their output never reaches a model, and every call asks. UAC, the secure desktop and password fields are never read or typed into.",
+  "entry": "index.cjs",
+  "enabled": false,
+  "permissions": ["devices", "process.exec"],
+  "risk": "exec",
+  "keywords": [
+    "screen",
+    "ocr",
+    "read screen",
+    "type",
+    "keyboard",
+    "hotkey",
+    "shortcut",
+    "click",
+    "mouse",
+    "scroll",
+    "drag",
+    "desktop"
+  ],
+  "inputs": [
+    "region",
+    "lang",
+    "text",
+    "target",
+    "hwnd",
+    "interval",
+    "keys",
+    "x",
+    "y",
+    "button",
+    "clicks",
+    "amount",
+    "x2",
+    "y2"
+  ],
+  "approvalPrompt": "FRIDAY wants to see or control the desktop. Allow this?",
+  "actions": {
+    "read_screen_text": {
+      "summary": "Read the text on the screen",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["read screen", "ocr", "what is on screen"],
+      "kernelTool": "screen.read_text",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "region": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "description": "Pixel."
+            },
+            "description": "[left, top, width, height]."
+          },
+          "lang": {
+            "type": "string",
+            "description": "OCR language like eng or hin+eng.",
+            "maxLength": 40
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to READ the text on your screen. Allow this?"
+    },
+    "perceive_ui": {
+      "summary": "Read the window's UI tree",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["ui", "controls", "perceive"],
+      "kernelTool": "screen.perceive",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to READ the controls of the window in front. Allow this?"
+    },
+    "type": {
+      "summary": "Type text",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": true,
+      "keywords": ["type", "keyboard"],
+      "kernelTool": "input.type",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Text to type.",
+            "maxLength": 200000
+          },
+          "target": {
+            "type": "string",
+            "description": "Window title to focus first.",
+            "maxLength": 500
+          },
+          "hwnd": {
+            "type": "integer",
+            "description": "Window handle to focus first."
+          },
+          "interval": {
+            "type": "number",
+            "description": "Seconds between keys.",
+            "minimum": 0,
+            "maximum": 1
+          }
+        }
+      },
+      "example": {
+        "text": "hello"
+      },
+      "approvalPrompt": "FRIDAY wants to TYPE text into the window in front. Allow this?"
+    },
+    "hotkey": {
+      "summary": "Press a keyboard shortcut",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": true,
+      "keywords": ["shortcut", "hotkey", "press"],
+      "kernelTool": "input.hotkey",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["keys"],
+        "properties": {
+          "keys": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "Key."
+            },
+            "description": "Keys pressed together, like [ctrl, s]."
+          },
+          "target": {
+            "type": "string",
+            "description": "Window title to focus first.",
+            "maxLength": 500
+          },
+          "hwnd": {
+            "type": "integer",
+            "description": "Window handle to focus first."
+          }
+        }
+      },
+      "example": {
+        "keys": ["ctrl", "s"]
+      },
+      "approvalPrompt": "FRIDAY wants to PRESS a keyboard shortcut. Allow this?"
+    },
+    "click": {
+      "summary": "Click the mouse",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": true,
+      "keywords": ["click", "mouse"],
+      "kernelTool": "input.click",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "x": {
+            "type": "integer",
+            "description": "Screen x."
+          },
+          "y": {
+            "type": "integer",
+            "description": "Screen y."
+          },
+          "button": {
+            "type": "string",
+            "enum": ["left", "right", "middle"],
+            "description": "Button."
+          },
+          "clicks": {
+            "type": "integer",
+            "description": "How many clicks.",
+            "minimum": 1,
+            "maximum": 3
+          },
+          "target": {
+            "type": "string",
+            "description": "Window title to focus first.",
+            "maxLength": 500
+          },
+          "hwnd": {
+            "type": "integer",
+            "description": "Window handle to focus first."
+          }
+        }
+      },
+      "example": {
+        "x": 10,
+        "y": 10
+      },
+      "approvalPrompt": "FRIDAY wants to CLICK on your screen. Allow this?"
+    },
+    "scroll": {
+      "summary": "Scroll",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": true,
+      "keywords": ["scroll"],
+      "kernelTool": "input.scroll",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "amount": {
+            "type": "integer",
+            "description": "Clicks to scroll; negative scrolls down.",
+            "minimum": -100,
+            "maximum": 100
+          },
+          "x": {
+            "type": "integer",
+            "description": "Screen x."
+          },
+          "y": {
+            "type": "integer",
+            "description": "Screen y."
+          },
+          "target": {
+            "type": "string",
+            "description": "Window title to focus first.",
+            "maxLength": 500
+          },
+          "hwnd": {
+            "type": "integer",
+            "description": "Window handle to focus first."
+          }
+        }
+      },
+      "example": {
+        "amount": -3
+      },
+      "approvalPrompt": "FRIDAY wants to SCROLL on your screen. Allow this?"
+    },
+    "drag": {
+      "summary": "Drag the mouse",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": true,
+      "keywords": ["drag"],
+      "kernelTool": "input.drag",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["x", "y", "x2", "y2"],
+        "properties": {
+          "x": {
+            "type": "integer",
+            "description": "From x."
+          },
+          "y": {
+            "type": "integer",
+            "description": "From y."
+          },
+          "x2": {
+            "type": "integer",
+            "description": "To x."
+          },
+          "y2": {
+            "type": "integer",
+            "description": "To y."
+          },
+          "target": {
+            "type": "string",
+            "description": "Window title to focus first.",
+            "maxLength": 500
+          },
+          "hwnd": {
+            "type": "integer",
+            "description": "Window handle to focus first."
+          }
+        }
+      },
+      "example": {
+        "x": 10,
+        "y": 10,
+        "x2": 20,
+        "y2": 20
+      },
+      "approvalPrompt": "FRIDAY wants to DRAG on your screen. Allow this?"
+    }
+  },
+  "aliases": {
+    "tools/system/screen-read-text": {
+      "action": "read_screen_text"
+    },
+    "tools/automation/input-click": {
+      "action": "click"
+    },
+    "tools/automation/input-hotkey": {
+      "action": "hotkey"
+    },
+    "tools/automation/input-type": {
+      "action": "type"
+    }
+  }
+}

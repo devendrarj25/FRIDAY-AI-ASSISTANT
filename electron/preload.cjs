@@ -650,6 +650,9 @@ contextBridge.exposeInMainWorld("friday", {
   listCapabilities: () => ipcRenderer.invoke("capabilities:list"),
   setCapabilityEnabled: (id, enabled) =>
     ipcRenderer.invoke("capabilities:set-enabled", id, enabled),
+  // Many switches in one write: [{ id, enabled, explicit? }] → { ok, applied, refused }.
+  setCapabilitiesEnabled: (changes) =>
+    ipcRenderer.invoke("capabilities:set-enabled-many", Array.isArray(changes) ? changes : []),
   reloadCapabilities: () => ipcRenderer.invoke("capabilities:reload"),
   resetBuiltinCapability: (id) => ipcRenderer.invoke("capabilities:reset-builtin", id),
   installCapability: (pack) => ipcRenderer.invoke("capabilities:install", pack),
@@ -820,6 +823,7 @@ contextBridge.exposeInMainWorld("friday", {
   verifyToolPack: (candidate) => ipcRenderer.invoke("toolpacks:verify", candidate),
   invokeToolPack: (id, input, options) =>
     ipcRenderer.invoke("toolpacks:invoke", id, input || {}, options || {}),
+  toolRuns: (id, limit) => ipcRenderer.invoke("toolpacks:runs", id, limit),
 
   listAgents: () => ipcRenderer.invoke("agents:list"),
   planAgent: (id, input, options) =>

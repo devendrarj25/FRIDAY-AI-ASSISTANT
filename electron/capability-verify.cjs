@@ -181,6 +181,55 @@ try {
 `;
 }
 
+/**
+ * Tool-pack harness (schema 2): load the entry once, then call run() for every action with its
+ * own example, the way the runtime calls it (`input.action` and `ctx.action`). A throw fails the
+ * check; a returned value of any shape counts as the action answering.
+ */
+function toolActionsHarness(entryFile, actions) {
+  return `import { createRequire } from "node:module";
+import { writeFileSync } from "node:fs";
+const require = createRequire(${JSON.stringify(entryFile)});
+const results = {};
+try {
+  const mod = require(${JSON.stringify(entryFile)});
+  const fn = mod && (typeof mod.run === "function" ? mod.run : typeof mod === "function" ? mod : null);
+  if (!fn) throw new Error("tool does not export run(input, ctx)");
+  for (const action of ${JSON.stringify(actions)}) {
+    const input = { ...action.example, action: action.name };
+    const value = await fn(input, { action: action.name });
+    results[action.name] = value === undefined ? null : value;
+  }
+  writeFileSync("result.json", JSON.stringify({ ok: true, value: results }));
+  console.log("tool actions answered");
+} catch (error) {
+  console.error(String(error && error.stack || error));
+  process.exit(1);
+}
+`;
+}
+
+/** The actions of a schema-2 tool manifest the sandbox can run (not kernel-backed). */
+function runnableToolActions(manifest) {
+  const actions =
+    manifest &&
+    manifest.actions &&
+    typeof manifest.actions === "object" &&
+    !Array.isArray(manifest.actions)
+      ? manifest.actions
+      : null;
+  if (!actions) return null;
+  return Object.entries(actions)
+    .filter(([, action]) => action && typeof action === "object" && !action.kernelTool)
+    .map(([name, action]) => ({
+      name,
+      example:
+        action.example && typeof action.example === "object" && !Array.isArray(action.example)
+          ? action.example
+          : {},
+    }));
+}
+
 /** Python harness: import the module by path, then run its self-test. */
 function pythonHarness(entryFile, selfTest) {
   const name = JSON.stringify(selfTest?.export || "self_test");
@@ -257,11 +306,34 @@ async function smokeTest({ root, dir, tree }) {
       : { ok: false, mode: "manifest", output: "no readable manifest" };
   }
 
-  const allowNetwork = Boolean(
-    manifest?.allowNetwork ||
-    (Array.isArray(manifest?.capabilities) && manifest.capabilities.includes("web.access")) ||
-    (Array.isArray(manifest?.permissions) && manifest.permissions.includes("network")),
-  );
+  // A tool pack gets the network only for the exact "network" permission; its own
+  // `allowNetwork` or capability list is not read.
+  const allowNetwork =
+    tree === "tools"
+      ? Array.isArray(manifest?.permissions) && manifest.permissions.includes("network")
+      : Boolean(
+          manifest?.allowNetwork ||
+          (Array.isArray(manifest?.capabilities) && manifest.capabilities.includes("web.access")) ||
+          (Array.isArray(manifest?.permissions) && manifest.permissions.includes("network")),
+        );
+
+  const toolActions =
+    tree === "tools" && !file.endsWith(".py") ? runnableToolActions(manifest) : null;
+  if (toolActions && toolActions.length) {
+    const result = await sandbox.runIsolated({
+      root,
+      code: toolActionsHarness(file, toolActions),
+      language: "node",
+      timeoutMs: 45000,
+      allowNetwork,
+    });
+    return {
+      ok: Boolean(result.ok && result.result?.ok),
+      mode: "actions",
+      output: result.output || "",
+      value: result.result?.value ?? null,
+    };
+  }
 
   // Skills already have a real sandbox harness — reuse it exactly.
   if (tree === "skills" && file.endsWith(".mjs")) {
@@ -432,6 +504,8 @@ async function verifyCapability({ root }, { id, tree, dir }, options = {}) {
 }
 
 module.exports = {
+  toolActionsHarness,
+  runnableToolActions,
   missingFromOutput,
   resolveDependency,
   isAutomatable,

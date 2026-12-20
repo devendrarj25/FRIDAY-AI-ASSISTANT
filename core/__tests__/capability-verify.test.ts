@@ -172,3 +172,83 @@ describe("sandbox command argv", () => {
     expect(String(result.output)).toContain("probe commit");
   });
 });
+
+describe("a schema-2 tool pack is checked action by action", () => {
+  it("runs every action's example in the sandbox and turns on only the safe ones", async () => {
+    const dir = writePack("tools", "custom", "two-face", {
+      "tool.json": JSON.stringify({
+        schema: 2,
+        name: "Two face",
+        entry: "index.cjs",
+        enabled: false,
+        actions: {
+          shout: {
+            risk: "safe",
+            default: "off",
+            params: {
+              type: "object",
+              additionalProperties: false,
+              properties: { text: { type: "string" } },
+            },
+            example: { text: "hi" },
+          },
+          stash: {
+            risk: "write",
+            default: "off",
+            params: { type: "object", additionalProperties: false, properties: {} },
+          },
+        },
+      }),
+      "index.cjs":
+        "module.exports = { run: async (input, ctx) => ctx.action === 'shout' ? { text: String(input.text).toUpperCase(), action: input.action } : { stashed: true } };\n",
+    });
+    const result = await verify.verifyCapability(
+      { root },
+      { id: "tools/custom/two-face", tree: "tools", dir },
+      { allowInstall: false },
+    );
+    expect(result.ok).toBe(true);
+    expect(result.mode).toBe("actions");
+    expect(result.value).toEqual({
+      shout: { text: "HI", action: "shout" },
+      stash: { stashed: true },
+    });
+
+    const marked = capabilities.markVerified(
+      { workspaceRoot: root },
+      "tools/custom/two-face",
+      result,
+    );
+    expect(marked.enabledActions).toEqual(["shout"]);
+    expect(marked.waitingActions).toEqual(["stash"]);
+  }, 60000);
+
+  it("fails the pack when any action throws on its example", async () => {
+    const dir = writePack("tools", "custom", "half-broken", {
+      "tool.json": JSON.stringify({
+        schema: 2,
+        name: "Half broken",
+        entry: "index.cjs",
+        actions: {
+          fine: {
+            risk: "safe",
+            params: { type: "object", additionalProperties: false, properties: {} },
+          },
+          broken: {
+            risk: "safe",
+            params: { type: "object", additionalProperties: false, properties: {} },
+          },
+        },
+      }),
+      "index.cjs":
+        "module.exports = { run: async (input, ctx) => { if (ctx.action === 'broken') throw new Error('broken action on purpose'); return 1; } };\n",
+    });
+    const result = await verify.verifyCapability(
+      { root },
+      { id: "tools/custom/half-broken", tree: "tools", dir },
+      { allowInstall: false },
+    );
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatch(/broken action on purpose/);
+  }, 60000);
+});

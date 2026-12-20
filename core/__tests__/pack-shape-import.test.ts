@@ -84,7 +84,7 @@ const capabilities = require("../../electron/capabilities.cjs") as {
   ) => { ok: boolean; id?: string; tree?: string; path?: string; error?: string };
 };
 
-const TOOL_DIR = path.join(ROOT, "tools", "system", "disk-space");
+const TOOL_DIR = path.join(ROOT, "tools", "system", "system-monitor");
 const SKILL_DIR = path.join(ROOT, "skills", "custom", "wrt-headlines");
 const AGENT_DIR = path.join(ROOT, "agents", "core", "downloads-cleanup");
 const MODULE_DIR = path.join(ROOT, "modules", "repo-import");
@@ -111,7 +111,7 @@ function copyPack(from: string, to: string) {
 }
 
 describe("pack-shape detector on real shipped packs", () => {
-  it("reads disk-space as a tool, wrt-headlines as a skill, downloads-cleanup as an agent", () => {
+  it("reads the System Monitor toolkit as a tool, wrt-headlines as a skill, downloads-cleanup as an agent", () => {
     const tool = {
       ...readJson(path.join(TOOL_DIR, "tool.json")),
       filename: "tool.json",
@@ -153,7 +153,7 @@ describe("pack-shape detector on real shipped packs", () => {
 describe("cross-section import refuse (real packs, one gate)", () => {
   it("refuses a real tool folder on the Skills importer and names Tools", () => {
     const dir = temp();
-    copyPack(TOOL_DIR, path.join(dir, "disk-space"));
+    copyPack(TOOL_DIR, path.join(dir, "system-monitor"));
     const collected = skillPack.collectSkillPacksFromDir(dir);
     expect(collected.nonSkillKinds).toContain("tools");
     const prepared = skillPack.prepareSkillsOnly(collected.packs, {
@@ -227,7 +227,7 @@ describe("cross-section import refuse (real packs, one gate)", () => {
     expect(skillInstalled.tree).toBe("skills");
 
     const toolDir = temp();
-    copyPack(TOOL_DIR, path.join(toolDir, "disk-space"));
+    copyPack(TOOL_DIR, path.join(toolDir, "system-monitor"));
     const toolCollected = toolPack.collectToolPacksFromDir(toolDir);
     const toolPrepared = toolPack.prepareToolsOnly(toolCollected.packs, {
       nonToolKinds: toolCollected.nonToolKinds,
@@ -307,7 +307,7 @@ describe("cross-section import refuse (real packs, one gate)", () => {
 
   it("refuses a real tool pack on the Modules importer and names Tools", () => {
     const dir = temp();
-    copyPack(TOOL_DIR, path.join(dir, "disk-space"));
+    copyPack(TOOL_DIR, path.join(dir, "system-monitor"));
     const collected = modulePack.collectModulePacksFromDir(dir);
     expect(collected.nonModuleKinds).toContain("tools");
     const prepared = modulePack.prepareModulesOnly(collected.packs, {
@@ -376,7 +376,7 @@ describe("cross-section import refuse (real packs, one gate)", () => {
     expect(String(prepared.error)).toMatch(/Plugins page only accepts plugin packs/i);
 
     const toolDir = temp();
-    copyPack(TOOL_DIR, path.join(toolDir, "disk-space"));
+    copyPack(TOOL_DIR, path.join(toolDir, "system-monitor"));
     const toolCollected = pluginPack.collectPluginPacksFromDir(toolDir);
     const toolPrepared = pluginPack.preparePluginsOnly(toolCollected.packs, {
       nonPluginKinds: toolCollected.nonPluginKinds,

@@ -590,3 +590,53 @@ describe("(j) a reset hands the renderer an id, never an absolute path", () => {
     ).toBe(false);
   });
 });
+
+describe("(g) toolkit action switches survive the boot sync", () => {
+  it("keeps <toolkit>#<action> switches and folds legacy tool switches into them", () => {
+    const app = temp("app");
+    const ws = temp("ws");
+    const kit = path.join(app, "tools", "text", "text-toolkit");
+    fs.mkdirSync(kit, { recursive: true });
+    const params = { type: "object", additionalProperties: false, properties: {} };
+    fs.writeFileSync(
+      path.join(kit, "tool.json"),
+      JSON.stringify({
+        schema: 2,
+        name: "Text Toolkit",
+        version: "2.0.0",
+        entry: "index.cjs",
+        actions: {
+          encode: { risk: "safe", default: "on", params },
+          save: { risk: "write", default: "ask", params },
+        },
+        aliases: {
+          "tools/text/base64-encode": { action: "encode" },
+          "tools/text/hex-encode": { action: "encode" },
+        },
+      }),
+    );
+    fs.writeFileSync(path.join(kit, "index.cjs"), "module.exports = { run: async () => 1 };\n");
+    generator.write(app, path.join(app, "builtins.json"), { release: "1.0.0.0" });
+    write(
+      stateOf(ws),
+      JSON.stringify({
+        schema: 2,
+        forks: {},
+        removedBuiltins: {},
+        "tools/text/text-toolkit#save": false,
+        "tools/text/base64-encode": false,
+        "tools/text/hex-encode": false,
+        "tools/text/gone-for-good": true,
+      }),
+    );
+    expect(sync.run({ appRoot: app, workspaceRoot: ws }).ok).toBe(true);
+    const state = JSON.parse(fs.readFileSync(stateOf(ws), "utf8"));
+    expect(state["tools/text/text-toolkit#save"]).toBe(false);
+    expect(state["tools/text/text-toolkit#encode"]).toBe(false);
+    expect(state["tools/text/base64-encode"]).toBeUndefined();
+    expect(state._toolsSchema).toBe(2);
+    // A switch for an item that is gone is parked, never lost.
+    expect(state.prunedToggles["tools/text/gone-for-good"]).toBe(true);
+    expect(state.prunedToggles["tools/text/text-toolkit#save"]).toBeUndefined();
+  });
+});

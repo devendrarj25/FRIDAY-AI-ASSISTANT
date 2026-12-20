@@ -1,0 +1,123 @@
+{
+  "schema": 2,
+  "name": "Archives",
+  "version": "2.0.0",
+  "category": "filesystem",
+  "summary": "List, extract and create zip archives inside the FRIDAY folder.",
+  "description": "Looks inside zip archives (and Office files, which are zips), extracts them and packs files into a new archive. Extracting and packing write files, so they ask first.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.read", "fs.write"],
+  "risk": "write",
+  "keywords": ["zip", "unzip", "archive", "compress", "extract", "tar"],
+  "inputs": ["archive", "path", "dest", "source"],
+  "approvalPrompt": "FRIDAY wants to use the Archives toolkit inside the FRIDAY folder. Allow this?",
+  "actions": {
+    "list": {
+      "summary": "List what is inside an archive",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["list", "entries", "inside"],
+      "kernelTool": null,
+      "mirrors": ["archive.list"],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "archive": {
+            "type": "string",
+            "description": "Archive relative to the FRIDAY folder.",
+            "maxLength": 4096
+          },
+          "path": {
+            "type": "string",
+            "description": "Same as archive (the older name).",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "archive": "pack.zip"
+      },
+      "approvalPrompt": null
+    },
+    "extract": {
+      "summary": "Extract an archive",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["unzip", "extract"],
+      "kernelTool": null,
+      "mirrors": ["archive.extract"],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["archive"],
+        "properties": {
+          "archive": {
+            "type": "string",
+            "description": "Archive to extract.",
+            "maxLength": 4096
+          },
+          "dest": {
+            "type": "string",
+            "description": "Folder to extract into.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "archive": "pack.zip",
+        "dest": "extracted"
+      },
+      "approvalPrompt": "FRIDAY wants to EXTRACT “{archive}” inside the FRIDAY folder. Allow this?"
+    },
+    "create": {
+      "summary": "Pack files into an archive",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["zip", "compress", "pack"],
+      "kernelTool": null,
+      "mirrors": ["archive.create"],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source", "dest"],
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "File or folder to pack.",
+            "maxLength": 4096
+          },
+          "dest": {
+            "type": "string",
+            "description": "Archive to create.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "source": "sample.txt",
+        "dest": "pack.tar.gz"
+      },
+      "approvalPrompt": "FRIDAY wants to PACK “{source}” into “{dest}” inside the FRIDAY folder. Allow this?"
+    }
+  },
+  "aliases": {
+    "tools/filesystem/archive-list": {
+      "action": "list"
+    },
+    "tools/filesystem/archive-extract": {
+      "action": "extract"
+    },
+    "tools/filesystem/archive-compress": {
+      "action": "create"
+    },
+    "tools/documents/zip-entries": {
+      "action": "list"
+    }
+  }
+}

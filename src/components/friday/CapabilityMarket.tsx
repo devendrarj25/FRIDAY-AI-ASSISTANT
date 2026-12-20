@@ -8,7 +8,7 @@
  * local `.json` pack file or a remote URL.
  */
 import { useMemo, useState } from "react";
-import { Download, FileUp, Link2, Loader2, Search, Store, Trash2 } from "lucide-react";
+import { Download, FileUp, Link2, Loader2, Power, Search, Store, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -22,7 +22,13 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import type { CapabilityTree } from "@/lib/friday/capability-trees";
+import { ConfirmDialog, type Confirm } from "@/components/friday/install/ConfirmDialog";
+import {
+  setCapabilitiesEnabled,
+  type CapabilityEnableChange,
+  type CapabilityTree,
+} from "@/lib/friday/capability-trees";
+import { builtinPlan, type ToolkitView } from "@/components/friday/tools/tool-model";
 import {
   capabilityId,
   categoriesForTree,
@@ -34,6 +40,9 @@ import {
   uninstallPack,
   type MarketPack,
 } from "@/lib/friday/marketplace";
+
+/** The built-in toolkit (`tools/<category>/<slug>`) or action (`…#<action>`) a marketplace tools entry stands for. */
+const builtinTarget = (pack: MarketPack): string | null => pack.builtin?.trim() || null;
 
 const riskTone: Record<string, string> = {
   safe: "text-success",
@@ -48,6 +57,8 @@ export interface CapabilityMarketProps {
   /** Re-read the capability index after an install/uninstall. */
   onChanged: () => void | Promise<void>;
   label?: string;
+  /** Tools only: the listed toolkits, so a built-in entry turns on exactly what the Tools page would. */
+  toolkits?: ToolkitView[];
 }
 
 export function CapabilityMarket({
@@ -55,12 +66,14 @@ export function CapabilityMarket({
   installedIds,
   onChanged,
   label = "Marketplace",
+  toolkits,
 }: CapabilityMarketProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("all");
   const [busy, setBusy] = useState<string | null>(null);
   const [url, setUrl] = useState("");
+  const [pending, setPending] = useState<Confirm | null>(null);
 
   const categories = useMemo(() => categoriesForTree(tree), [tree]);
   const packs = useMemo(() => searchPacks(tree, query, category), [tree, query, category]);
@@ -77,7 +90,66 @@ export function CapabilityMarket({
     const result = await installPack(pack);
     setBusy(null);
     if (result?.ok) await finish(`${pack.name} installed`);
-    else toast.error(result?.error || "Install failed.");
+    else toast.error((result && "error" in result && result.error) || "Install failed.");
+  };
+
+  /** A built-in toolkit: nothing is written, its switches are turned on (an off-by-default action is never). */
+  const turnOn = async (pack: MarketPack, changes: CapabilityEnableChange[]) => {
+    setBusy(pack.slug);
+    try {
+      const result = await setCapabilitiesEnabled(changes);
+      if (result.applied.length) {
+        await finish(`${pack.name} is on (built in to FRIDAY).`);
+      } else if (result.refused.length) {
+        toast.error(
+          `${pack.name} is off by default. Turn it on from its Details on the Tools page.`,
+          { description: result.refused[0]?.reason },
+        );
+      } else {
+        toast.error(result.error || "The switch could not be saved. Nothing was changed.");
+      }
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const askTurnOn = (pack: MarketPack, target: string) => {
+    const plan = builtinPlan(target, toolkits);
+    if (plan && !plan.changes.length) {
+      toast.info(
+        plan.skipped.length
+          ? `${pack.name} is off by default. Turn it on from its Details on the Tools page.`
+          : `${pack.name} is already on.`,
+      );
+      return;
+    }
+    const changes = plan ? plan.changes : [{ id: target, enabled: true }];
+    // Without the list, only a single safe action goes straight on; a whole toolkit may hold write or exec actions.
+    const gated = plan
+      ? plan.confirm.map((g) => `${g.action} (${g.risk})${g.prompt ? ` — ${g.prompt}` : ""}`)
+      : pack.risk === "safe" && target.includes("#")
+        ? []
+        : [`Risk: ${pack.risk}. It may include actions that write files or run programs.`];
+    if (!gated.length) {
+      void turnOn(pack, changes);
+      return;
+    }
+    setPending({
+      title: `Turn on ${pack.name}?`,
+      lines: [
+        `It is built in to FRIDAY as ${target}; nothing is downloaded.`,
+        ...gated.slice(0, 10),
+        ...(gated.length > 10 ? [`…and ${gated.length - 10} more.`] : []),
+        ...(plan?.skipped.length
+          ? [
+              `${plan.skipped.length} off-by-default action(s) stay off; turn each on from its Details.`,
+            ]
+          : []),
+        "FRIDAY still asks before each call unless autonomy is Full, and Stop everything halts it.",
+      ],
+      confirmLabel: "Turn on",
+      run: () => void turnOn(pack, changes),
+    });
   };
 
   const remove = async (pack: MarketPack) => {
@@ -165,6 +237,7 @@ export function CapabilityMarket({
             {packs.map((pack) => {
               const id = capabilityId(pack);
               const isInstalled = installed.has(id);
+              const builtin = tree === "tools" ? builtinTarget(pack) : null;
               return (
                 <li
                   key={id}
@@ -191,21 +264,38 @@ export function CapabilityMarket({
                       ))}
                     </div>
                   </div>
-                  <Button
-                    size="sm"
-                    variant={isInstalled ? "outline" : "default"}
-                    disabled={!supported || busy === pack.slug}
-                    onClick={() => (isInstalled ? remove(pack) : install(pack))}
-                  >
-                    {busy === pack.slug ? (
-                      <Loader2 className="size-4 animate-spin" />
-                    ) : isInstalled ? (
-                      <Trash2 className="size-4" />
-                    ) : (
-                      <Download className="size-4" />
-                    )}
-                    {isInstalled ? "Remove" : "Install"}
-                  </Button>
+                  {builtin ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={!supported || busy === pack.slug}
+                      title={`Built in to FRIDAY as ${builtin}; nothing is downloaded`}
+                      onClick={() => askTurnOn(pack, builtin)}
+                    >
+                      {busy === pack.slug ? (
+                        <Loader2 className="size-4 animate-spin" />
+                      ) : (
+                        <Power className="size-4" />
+                      )}
+                      Built in · Turn on
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant={isInstalled ? "outline" : "default"}
+                      disabled={!supported || busy === pack.slug}
+                      onClick={() => (isInstalled ? remove(pack) : install(pack))}
+                    >
+                      {busy === pack.slug ? (
+                        <Loader2 className="size-4 animate-spin" />
+                      ) : isInstalled ? (
+                        <Trash2 className="size-4" />
+                      ) : (
+                        <Download className="size-4" />
+                      )}
+                      {isInstalled ? "Remove" : "Install"}
+                    </Button>
+                  )}
                 </li>
               );
             })}
@@ -237,6 +327,7 @@ export function CapabilityMarket({
             app.
           </p>
         )}
+        <ConfirmDialog pending={pending} onClose={() => setPending(null)} />
       </DialogContent>
     </Dialog>
   );

@@ -2874,6 +2874,20 @@ class ModelRouter:
         except Exception:  # noqa: BLE001 — a tool problem never breaks chat
             return 0.0
 
+    def _tool_turned_off(self, wire: str) -> bool:
+        """True when the owner turned this model-requested tool (dotted or wire name) off in Tools.
+
+        Fails closed: when the switches cannot be read, the tool counts as off.
+        """
+        storage = getattr(self.tools, "storage", None)
+        if storage is None:
+            return False
+        try:
+            states = storage.enabled_tools()
+        except Exception:  # noqa: BLE001 — an unreadable switch never runs the tool
+            return True
+        return any(value is False and wire in (name, name.replace(".", "_")) for name, value in states.items())
+
     async def _run_model_tool(self, name: str, raw_args: str) -> str:
         """Execute one model-requested tool and return its JSON result."""
         import json as _json
@@ -2889,6 +2903,9 @@ class ModelRouter:
             args = {}
         if self.tools is None:
             result = {"ok": False, "error": "tools are not available in this kernel"}
+        elif self._tool_turned_off(str(name)):
+            # A model may name a tool left out of its schemas; the owner's off switch still holds.
+            result = {"ok": False, "error": "Turned off in Tools", "disabled": True}
         else:
             try:
                 result = await asyncio.wait_for(

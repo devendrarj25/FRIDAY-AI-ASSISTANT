@@ -1,0 +1,155 @@
+{
+  "schema": 2,
+  "name": "Secrets Vault",
+  "version": "2.0.0",
+  "category": "system",
+  "summary": "List and check FRIDAY's stored secrets, save or delete one (asks); reading a value is off and owner-only.",
+  "description": "FRIDAY's encrypted secret store (Electron safeStorage on Windows). Listing ids and checking one exists are safe. Saving or deleting asks, and the value is never echoed or logged. Reading a value is sensitive: off, owner-only, and never sent to any model.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.write"],
+  "risk": "exec",
+  "keywords": ["secret", "secrets", "vault", "api key", "credential", "password store"],
+  "inputs": ["id", "value"],
+  "approvalPrompt": "FRIDAY wants to use the Secrets Vault. Allow this?",
+  "actions": {
+    "list_ids": {
+      "summary": "List stored secret ids",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["list secrets"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "has": {
+      "summary": "Check whether a secret is stored",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["has secret"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Secret id.",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": {
+        "id": "probe"
+      },
+      "approvalPrompt": null
+    },
+    "set": {
+      "summary": "Save a secret",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["save secret", "store key"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "value"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Secret id.",
+            "maxLength": 200
+          },
+          "value": {
+            "type": "string",
+            "description": "Secret value (never echoed or logged).",
+            "maxLength": 20000
+          }
+        }
+      },
+      "example": {
+        "id": "probe",
+        "value": "secret-probe"
+      },
+      "approvalPrompt": "FRIDAY wants to SAVE the secret “{id}” in the vault. Allow this?"
+    },
+    "delete": {
+      "summary": "Delete a secret",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["delete secret"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Secret id.",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": {
+        "id": "probe"
+      },
+      "approvalPrompt": "FRIDAY wants to DELETE the secret “{id}” from the vault. Allow this?"
+    },
+    "get_value": {
+      "summary": "Show a secret's value to you",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": true,
+      "keywords": ["secret value"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Secret id.",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": {
+        "id": "probe"
+      },
+      "approvalPrompt": "FRIDAY wants to READ the value of the secret “{id}”. It is shown only to you and kept from every model. Allow this?"
+    }
+  },
+  "aliases": {
+    "tools/system/credential-vault": {
+      "presetByInput": {
+        "key": "action",
+        "map": {
+          "list": "list_ids",
+          "has": "has",
+          "set": "set",
+          "delete": "delete",
+          "get": "get_value"
+        },
+        "default": "list_ids"
+      }
+    }
+  }
+}

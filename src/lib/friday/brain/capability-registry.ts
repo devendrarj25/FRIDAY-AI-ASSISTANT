@@ -277,13 +277,13 @@ const BUILTIN: Omit<CapabilityResource, "id" | "available" | "health">[] = [
     type: "tool",
     name: "Catalog tools",
     ref: "tool-catalog",
-    capabilities: ["tools", "catalog", "packs"],
+    capabilities: ["tools", "catalog", "packs", "toolkits", "actions"],
     reliability: null,
     latencyMs: null,
     cost: "free",
     permission: "open",
     detail:
-      "enabled+safe tool.json packs from the Tools page, routed by the keyword tool-router; write/exec still asks",
+      "toolkits from the Tools page, each a set of actions that are on, ask or off; the tool-router runs only actions that are on, safe and not sensitive (at most 3, arguments read from the request and checked against the action's params); write/exec actions ask before every run through the one gate; the tool manager lists, switches, runs, creates and removes tools by chat and voice",
   },
   {
     type: "module",

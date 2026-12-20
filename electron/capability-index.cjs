@@ -19,7 +19,7 @@ const path = require("path");
 const SNAPSHOT_FILE = "index.cache.json";
 const SNAPSHOT_SCHEMA = 1;
 /** Bump when the shape of a scanned item changes, so an old snapshot is never read. */
-const SCAN_VERSION = 2;
+const SCAN_VERSION = 3;
 
 const sha1 = (value) => crypto.createHash("sha1").update(value).digest("hex");
 

@@ -3224,6 +3224,8 @@ async function waitForKernel(timeoutMs = 20000, { fetchMs = 800 } = {}) {
             void syncKernelModels(true);
             // The desktop's enabled-module set becomes the kernel's: nothing is imported there until a module is called.
             void syncKernelModules();
+            // The owner's Tools switches become the kernel's: the planner and model schemas follow them.
+            void refreshKernelToolRisk().finally(() => syncKernelToolState());
             serviceHealth.invalidate();
             // A start that gave up before the kernel answered ("kernel is not responding") is made true: the same flow
             // runs once more now. Only that case; a normal start is never run twice.
@@ -3238,6 +3240,34 @@ async function waitForKernel(timeoutMs = 20000, { fetchMs = 800 } = {}) {
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
   return false;
+}
+
+/**
+ * The kernel's tool switches, derived from the one enable store by tools.cjs `kernelToolStates`: every toolkit action
+ * names its kernel tool (`kernelTool`) and the kernel tools it mirrors (`mirrors`). A kernel name is off when the owner
+ * turned off any action that maps to it, on when an action that maps to it is on, and left to the kernel's own default
+ * (null) when it is only off by default, so a fresh install keeps today's kernel behaviour.
+ */
+async function syncKernelToolState() {
+  if (!kernelReady || typeof fridayTools.kernelToolStates !== "function") return null;
+  try {
+    const states = fridayTools.kernelToolStates(capabilityRoots());
+    return await kernelRequest("tool.sync_state", { states }, 8000);
+  } catch (error) {
+    log(`tool.sync_state failed: ${error?.message || error}`);
+    return null;
+  }
+}
+
+let kernelToolSyncTimer = null;
+/** Many switches in a row become one kernel sync, 500 ms after the last. */
+function scheduleKernelToolSync() {
+  if (kernelToolSyncTimer) clearTimeout(kernelToolSyncTimer);
+  kernelToolSyncTimer = setTimeout(() => {
+    kernelToolSyncTimer = null;
+    void syncKernelToolState();
+  }, 500);
+  if (kernelToolSyncTimer.unref) kernelToolSyncTimer.unref();
 }
 
 /**
@@ -8259,18 +8289,27 @@ ipcMain.handle("plugins:dispatch", (_e, hook, payload, options) =>
 // then carries a signed, single-use authorization the kernel can verify.
 let toolRiskCache = { at: 0, risk: new Map() };
 
-async function toolRisk(name) {
-  if (Date.now() - toolRiskCache.at > 60_000) {
-    try {
-      const listed = await kernelRequest("tool.list", {}, 8000);
-      toolRiskCache = {
-        at: Date.now(),
-        risk: new Map((listed?.tools || []).map((t) => [t.name, t.risk])),
-      };
-    } catch {
-      /* keep the previous map; unknown tools stay at the strictest tier */
-    }
+/** Re-reads the kernel's tool tiers (at most once a minute); the toolkit actions' effective tiers follow them. */
+async function refreshKernelToolRisk() {
+  if (Date.now() - toolRiskCache.at <= 60_000) return;
+  try {
+    const listed = await kernelRequest("tool.list", {}, 8000);
+    toolRiskCache = {
+      at: Date.now(),
+      risk: new Map((listed?.tools || []).map((t) => [t.name, t.risk])),
+    };
+    const before = capabilityIndex.kernelRiskVersion?.();
+    capabilityIndex.setKernelRisk?.(listed?.tools || []);
+    // The Tools page, the router and the voice path re-read the effective tiers once the kernel has named them.
+    if (before !== capabilityIndex.kernelRiskVersion?.())
+      send("capabilities:changed", { kernelRisk: true });
+  } catch {
+    /* keep the previous map; unknown tools stay at the strictest tier */
   }
+}
+
+async function toolRisk(name) {
+  await refreshKernelToolRisk();
   return toolRiskCache.risk.get(name) || "exec";
 }
 
@@ -8318,7 +8357,27 @@ function routeToolAskNotice(target, name) {
   }
 }
 
-async function askOwnerForTool(name, risk, args) {
+/**
+ * A toolkit action's own approval question with its `{key}` placeholders filled from the call's arguments. The values
+ * are the caller's data: shown as plain text, one line, cut short, never read as anything else. No prompt gives "".
+ */
+function fillApprovalPrompt(prompt, args) {
+  const text = typeof prompt === "string" ? prompt.trim() : "";
+  if (!text) return "";
+  const values = args && typeof args === "object" ? args : {};
+  return text
+    .replace(/\{([A-Za-z_][\w]*)\}/g, (_match, key) => {
+      const value = values[key];
+      if (value === undefined || value === null || typeof value === "object") return "…";
+      const plain = String(value)
+        .replace(/[\u0000-\u001f\u007f]+/g, " ")
+        .trim();
+      return plain.length > 120 ? `${plain.slice(0, 119)}…` : plain || "…";
+    })
+    .slice(0, 600);
+}
+
+async function askOwnerForTool(name, risk, args, prompt = "") {
   const target = liveWin();
   if (!target) return { granted: false, remember: false };
   routeToolAskNotice(target, name);
@@ -8330,7 +8389,7 @@ async function askOwnerForTool(name, risk, args) {
       defaultId: 1,
       cancelId: 1,
       title: "FRIDAY needs your permission",
-      message: `Allow FRIDAY to run “${name}”?`,
+      message: (typeof prompt === "string" && prompt) || `Allow FRIDAY to run “${name}”?`,
       detail: toolAuthority.describe(name, risk, args),
       checkboxLabel: "Remember this choice for this tool",
       checkboxChecked: false,
@@ -8340,14 +8399,96 @@ async function askOwnerForTool(name, risk, args) {
   });
 }
 
+const RISK_RANK = { safe: 0, write: 1, exec: 2 };
+
+/** The stricter of two risk tiers; an unknown tier counts as exec, and a missing one is ignored. */
+function strongerRisk(a, b) {
+  const tier = (value) => (value in RISK_RANK ? value : "exec");
+  if (b === undefined || b === null || b === "") return tier(a);
+  return RISK_RANK[tier(a)] >= RISK_RANK[tier(b)] ? tier(a) : tier(b);
+}
+
 /**
- * The gate every tool call passes before the kernel sees it. The owner's stored rules and permission toggles decide
- * first; the autonomy dial then applies (electron/tool-gate.cjs): at Full a write or exec call runs without a prompt,
- * a stopped FRIDAY refuses it, anything else asks. What the dial never covers stays: the app's own shutdown and
- * restart always ask, and an allowed call still carries a signed authorization bound to its exact arguments, so the
- * kernel's argument policy and its secret and credential refusals apply at every dial.
+ * The owner's stored choice across every name one call goes by (a toolkit action `T#a`, its toolkit `T`, its legacy
+ * ids, a kernel tool name): a deny anywhere wins, then an ask, then an allow. Nothing stored gives "".
  */
-async function authorizeToolCall(name, args) {
+function strictestStoredChoice(keys, policy) {
+  const stored = keys.map((key) => policy[key]).filter(Boolean);
+  if (stored.includes("deny")) return "deny";
+  if (stored.includes("ask")) return "ask";
+  if (stored.includes("allow")) return "allow";
+  return "";
+}
+
+/**
+ * The one gate every tool call passes, whatever runs it (a kernel tool, a catalog toolkit action, a skill, a module).
+ * The owner's stored rules and permission toggles decide first; the autonomy dial then applies
+ * (electron/tool-gate.cjs): at Full a write or exec call runs without a prompt, a stopped FRIDAY refuses it, anything
+ * else asks, and a question nobody answers is no. A late Allow after Stop everything no longer runs it. A stored allow
+ * never covers write or exec (tool-authority.cjs). `policyKeys` are the other names the same call goes by.
+ */
+async function gateToolCall(name, risk, args, { policyKeys = [], prompt = "" } = {}) {
+  const tier = strongerRisk(risk);
+  const keys = [
+    ...new Set([name, ...(Array.isArray(policyKeys) ? policyKeys : [])].map(String)),
+  ].filter(Boolean);
+  const policy = toolPolicy();
+  const stored = strictestStoredChoice(keys, policy);
+  let owned = toolAuthority.decide(name, tier, stored ? { [name]: stored } : {});
+  for (const key of keys) owned = applyOwnerPermissionOverlay(key, tier, owned);
+  const state = ownerAutonomyState();
+  const gated = toolGate.gateDecision({
+    risk: tier,
+    decision: owned,
+    dial: state.dial,
+    halted: state.halted,
+    stored,
+  });
+  const haltedReason = `Stop everything is on, so “${name}” was not run. Resume FRIDAY to run it.`;
+  if (gated.decision === "deny") {
+    return {
+      allowed: false,
+      risk: tier,
+      halted: gated.reason === "halted",
+      reason:
+        gated.reason === "halted"
+          ? haltedReason
+          : `“${name}” is blocked by your permission settings.`,
+    };
+  }
+  if (gated.decision === "ask") {
+    const answer = await askOwnerForTool(name, tier, args || {}, prompt);
+    persistToolDecision(name, tier, answer.granted, answer.remember);
+    // Stop everything may have been pressed while the question was open: a late "allow" no longer runs it.
+    if (answer.granted && ownerAutonomyState().halted === true) {
+      return { allowed: false, risk: tier, halted: true, reason: haltedReason };
+    }
+    if (!answer.granted) {
+      return {
+        allowed: false,
+        risk: tier,
+        timedOut: answer.timedOut === true,
+        reason: answer.timedOut
+          ? `No answer in time, so “${name}” was not run.`
+          : `You denied “${name}”.`,
+      };
+    }
+    return { allowed: true, risk: tier, asked: true };
+  }
+  if (gated.reason === "full-autonomy") {
+    log(`tool ${name} (${tier}) allowed without a prompt: autonomy is Full`);
+  }
+  return { allowed: true, risk: tier, asked: false };
+}
+
+/**
+ * The gate every kernel tool call passes before the kernel sees it: `gateToolCall`, then a signed authorization.
+ * What the dial never covers stays: the app's own shutdown and restart always ask, and an allowed call still carries
+ * a signed authorization bound to its exact arguments, so the kernel's argument policy and its secret and credential
+ * refusals apply at every dial. `minRisk` raises the tier (a toolkit action may be stricter than its kernel tool);
+ * `policyKeys` adds the toolkit names the owner may have set a rule on.
+ */
+async function authorizeToolCall(name, args, options = {}) {
   if (appLifecycle.alwaysAsk(name)) {
     // Stop everything holds here too, before the question and after it (a late Allow no longer runs it).
     const halted = {
@@ -8363,55 +8504,13 @@ async function authorizeToolCall(name, args) {
     if (ownerAutonomyState().halted === true) return halted;
     return { allowed: true, risk: "exec", authorization: null, desktop: true };
   }
-  const risk = await toolRisk(name);
-  const owned = applyOwnerPermissionOverlay(
-    name,
-    risk,
-    toolAuthority.decide(name, risk, toolPolicy()),
-  );
-  const state = ownerAutonomyState();
-  const gated = toolGate.gateDecision({
-    risk,
-    decision: owned,
-    dial: state.dial,
-    halted: state.halted,
-    stored: toolPolicy()[name],
+  const risk = strongerRisk(await toolRisk(name), options.minRisk);
+  const verdict = await gateToolCall(name, risk, args, {
+    policyKeys: options.policyKeys,
+    prompt: options.prompt,
   });
-  if (risk === "safe" && gated.decision === "allow")
-    return { allowed: true, authorization: null, risk };
-  if (gated.decision === "deny") {
-    return {
-      allowed: false,
-      risk,
-      reason:
-        gated.reason === "halted"
-          ? `Stop everything is on, so “${name}” was not run. Resume FRIDAY to run it.`
-          : `“${name}” is blocked by your permission settings.`,
-    };
-  }
-  if (gated.decision === "ask") {
-    const answer = await askOwnerForTool(name, risk, args);
-    persistToolDecision(name, risk, answer.granted, answer.remember);
-    // Stop everything may have been pressed while the question was open: a late "allow" no longer runs it.
-    if (answer.granted && ownerAutonomyState().halted === true) {
-      return {
-        allowed: false,
-        risk,
-        reason: `Stop everything is on, so “${name}” was not run. Resume FRIDAY to run it.`,
-      };
-    }
-    if (!answer.granted) {
-      return {
-        allowed: false,
-        risk,
-        reason: answer.timedOut
-          ? `No answer in time, so “${name}” was not run.`
-          : `You denied “${name}”.`,
-      };
-    }
-  } else if (gated.reason === "full-autonomy") {
-    log(`tool ${name} (${risk}) allowed without a prompt: autonomy is Full`);
-  }
+  if (!verdict.allowed) return verdict;
+  if (risk === "safe" && !verdict.asked) return { allowed: true, authorization: null, risk };
   return {
     allowed: true,
     risk,
@@ -15380,13 +15479,12 @@ ipcMain.handle("capabilities:reset-builtin", (_e, id) => {
   if (result.ok) send("capabilities:changed", { reset: result.id });
   return result;
 });
-ipcMain.handle("capabilities:set-enabled", async (_e, id, enabled) => {
-  const key = String(id || "");
-  const result = capabilityIndex.setEnabled(capabilityRoots(), key, enabled);
-  if (result.ok && key.startsWith("plugins/")) {
+/** What turning one capability on or off also does outside the index: plugins and modules tell their own runtimes. */
+async function applyCapabilityToggle(key, enabled) {
+  if (key.startsWith("plugins/")) {
     plugins.setEnabled(capabilityRoots(), key, enabled);
   }
-  if (result.ok && key.startsWith("modules/")) {
+  if (key.startsWith("modules/")) {
     try {
       await fridayModules.setEnabled(capabilityRoots(), key, enabled, {
         kernelToggle: (name, on) => kernelRequest("module.toggle", { name, enabled: on }, 8000),
@@ -15394,6 +15492,72 @@ ipcMain.handle("capabilities:set-enabled", async (_e, id, enabled) => {
     } catch (error) {
       log(`module.toggle after Enable failed: ${error?.message || error}`);
     }
+  }
+}
+
+ipcMain.handle("capabilities:set-enabled", async (_e, id, enabled) => {
+  const key = String(id || "");
+  const result = capabilityIndex.setEnabled(capabilityRoots(), key, enabled);
+  if (result.ok) {
+    await applyCapabilityToggle(key, enabled);
+    // Every page and the brain re-read from the one store; the kernel's tool switches follow.
+    send("capabilities:changed", { id: key, enabled: Boolean(enabled) });
+    scheduleKernelToolSync();
+  }
+  return result;
+});
+
+/** At most this many switches in one bulk change (the Tools page's "Select all shown" stays far below it). */
+const BULK_ENABLE_LIMIT = 2000;
+
+/**
+ * Many switches in one write (`capabilities.setEnabledMany`), one `capabilities:changed` broadcast and one kernel sync.
+ * `explicit` (turning on an action whose default is off) is honoured only from FRIDAY's own window, where it follows the
+ * owner's confirmation in the per-action switch.
+ */
+ipcMain.handle("capabilities:set-enabled-many", async (e, changes) => {
+  if (!Array.isArray(changes))
+    return { ok: false, error: "Expected a list of changes.", applied: [], refused: [] };
+  if (changes.length > BULK_ENABLE_LIMIT)
+    return {
+      ok: false,
+      error: `At most ${BULK_ENABLE_LIMIT} changes at once.`,
+      applied: [],
+      refused: [],
+    };
+  const trusted = fromMainWindow(e);
+  const list = changes
+    .filter((change) => change && typeof change === "object" && typeof change.id === "string")
+    .map((change) => {
+      // `enabled: null` or `reset: true` removes the switch (a toolkit's reset clears its action switches too), so
+      // the item follows its defaults again: the safe direction, open to any caller.
+      const reset = change.reset === true || change.enabled === null;
+      const entry = { id: change.id, enabled: reset ? null : change.enabled === true };
+      if (change.reset === true) entry.reset = true;
+      if (!reset && trusted && change.explicit === true) entry.explicit = true;
+      return entry;
+    });
+  if (typeof capabilityIndex.setEnabledMany !== "function")
+    return {
+      ok: false,
+      error: "Bulk changes are not available in this build.",
+      applied: [],
+      refused: [],
+    };
+  const result = capabilityIndex.setEnabledMany(capabilityRoots(), list);
+  const applied = Array.isArray(result?.applied) ? result.applied : [];
+  for (const done of applied) {
+    const key = String(typeof done === "string" ? done : done?.id || "");
+    if (!key.startsWith("plugins/") && !key.startsWith("modules/")) continue;
+    const wanted =
+      typeof done === "object" && done && typeof done.enabled === "boolean"
+        ? done.enabled
+        : list.find((change) => change.id === key)?.enabled === true;
+    await applyCapabilityToggle(key, wanted);
+  }
+  if (applied.length > 0) {
+    send("capabilities:changed", { bulk: applied.length });
+    scheduleKernelToolSync();
   }
   return result;
 });
@@ -15420,6 +15584,7 @@ async function verifyInstalledCapability(id) {
   capabilityIndex.markVerified(roots, id, result);
   send("capabilities:verified", { id, ...result });
   send("capabilities:changed", { verified: id, enabled: result.ok });
+  scheduleKernelToolSync();
   return result;
 }
 
@@ -15433,6 +15598,9 @@ async function verifyInstalledCapabilities(ids) {
 ipcMain.handle("capabilities:install", async (_e, pack) => {
   const result = capabilityIndex.installPack(capabilityRoots(), pack);
   if (!result.ok) return result;
+  // A shipped toolkit (or one of its actions) is already installed: nothing was written, so there is nothing to
+  // check in the sandbox, and its switch is the Tools page's.
+  if (result.builtin) return result;
   send("capabilities:changed", { tree: result.tree, installed: result.id });
   const verification = await verifyInstalledCapability(result.id);
   return { ...result, enabled: verification.ok, verification };
@@ -16421,25 +16589,13 @@ ipcMain.handle("skills:invoke", async (_e, id, input, options) => {
     skill?.risk === "safe" || skill?.risk === "write" || skill?.risk === "exec"
       ? skill.risk
       : "exec";
-  {
-    let decision = applyOwnerPermissionOverlay(
-      skillId,
-      risk,
-      toolAuthority.decide(skillId, risk, toolPolicy()),
-    );
-    if (decision === "deny")
-      return {
-        ok: false,
-        error: `“${skillId}” is blocked by your permission settings.`,
-        denied: true,
-        risk,
-      };
-    if (decision === "ask") {
-      const answer = await askOwnerForTool(skillId, risk, args);
-      persistToolDecision(skillId, risk, answer.granted, answer.remember);
-      if (!answer.granted)
-        return { ok: false, error: `You denied “${skillId}”.`, denied: true, risk };
-    }
+  // The one gate: the owner's rules, the autonomy dial and Stop everything apply here as to every tool call.
+  const verdict = await gateToolCall(skillId, risk, args);
+  if (!verdict.allowed) {
+    const refused = { ok: false, error: verdict.reason, denied: true, risk: verdict.risk };
+    if (verdict.halted) refused.halted = true;
+    if (verdict.timedOut) refused.timedOut = true;
+    return refused;
   }
   return fridaySkills.invoke(capabilityRoots(), skillId, args, {
     allowDisabled: Boolean(options && options.allowDisabled),
@@ -16451,38 +16607,181 @@ ipcMain.handle("toolpacks:write", (_e, pack) => fridayTools.write(getWorkspaceRo
 ipcMain.handle("toolpacks:verify", (_e, candidate) =>
   fridayTools.verifyCandidate(getWorkspaceRoot(), candidate || {}),
 );
-ipcMain.handle("toolpacks:invoke", async (_e, id, input, options) => {
+/** True only for a call from FRIDAY's own main window (not the Browser, a pop-out or any other page). */
+function fromMainWindow(event) {
+  const target = liveWin();
+  return Boolean(target && event && event.sender === target.webContents);
+}
+
+/**
+ * Which toolkit and action one catalog call means. tools.cjs `resolveAction` is the one resolver (an exact id, `T#a`,
+ * a legacy id with its preset or its input-picked action, a short id), so the action the gate weighs is the action that
+ * runs: the call then goes to tools.cjs pinned as `T#a` with the resolved arguments. The risk is the action's effective
+ * tier (an unknown one is exec); `policyKeys` are every name the owner may have set a rule on (`T#a`, `T`, legacy ids).
+ */
+function resolveCatalogAction(roots, toolId, input = {}) {
+  const wanted = String(toolId || "").trim();
+  if (!wanted || typeof fridayTools.resolveAction !== "function") return null;
+  const found = fridayTools.resolveAction(roots, wanted, input);
+  if (!found || found.ok !== true) {
+    const error = String(found?.error || "Tool not found.");
+    return error === "Tool not found." ? null : { error };
+  }
+  const spec = found.action && typeof found.action === "object" ? found.action : {};
+  const declared = spec.risk || found.item?.risk;
+  return {
+    toolkitId: found.toolkitId,
+    action: found.actionName,
+    risk: strongerRisk(found.effectiveRisk || declared, declared),
+    // The manifest's own tier: a kernel-backed action adds its kernel tool's tier at the gate (authorizeToolCall).
+    declaredRisk: strongerRisk(declared),
+    kernelTool: typeof found.kernelTool === "string" && found.kernelTool ? found.kernelTool : null,
+    sensitive: found.sensitive === true,
+    enabled: found.enabled === true,
+    policyKeys: Array.isArray(found.policyKeys) ? found.policyKeys.map(String) : [],
+    via: found.via || null,
+    args: found.args && typeof found.args === "object" ? found.args : {},
+    // The action's own approval question (its `{key}` placeholders are filled from the arguments when it is asked).
+    approvalPrompt: typeof found.approvalPrompt === "string" ? found.approvalPrompt : "",
+  };
+}
+
+/** Appends one catalog run to the workspace journal (tools.cjs owns the file); a journal failure never fails the run. */
+function recordCatalogRun(entry) {
+  try {
+    if (typeof fridayTools.recordRun === "function")
+      fridayTools.recordRun(getWorkspaceRoot(), entry);
+  } catch (error) {
+    log(`tool run journal: ${error?.message || error}`);
+  }
+}
+
+/**
+ * One catalog toolkit call, through the one gate. A kernel-backed action is authorized by `authorizeToolCall` for its
+ * own kernel tool and exact kernel arguments, then runs through kernel `tool.exec` with that signed token, so the
+ * kernel's argument policy, token check, backups and the owner's Tools switch apply. Any other action passes
+ * `gateToolCall` first and then runs in tools.cjs (shipped code in-process, workspace and custom code in the sandbox).
+ * A disabled action is refused before any question; `allowDisabled` (the Tools page's Test) still passes the gate.
+ */
+async function invokeCatalogTool(id, input, { allowDisabled = false } = {}) {
   const toolId = String(id || "");
-  const args = input && typeof input === "object" ? input : {};
-  const listed = fridayTools.list(capabilityRoots());
-  const tool = (listed.tools || []).find(
-    (entry) => entry.id === toolId || String(entry.id).endsWith(`/${toolId}`),
-  );
-  const risk =
-    tool?.risk === "safe" || tool?.risk === "write" || tool?.risk === "exec" ? tool.risk : "exec";
-  {
-    let decision = applyOwnerPermissionOverlay(
-      toolId,
-      risk,
-      toolAuthority.decide(toolId, risk, toolPolicy()),
-    );
-    if (decision === "deny")
+  const args = input && typeof input === "object" && !Array.isArray(input) ? { ...input } : {};
+  const roots = capabilityRoots();
+  const started = Date.now();
+  const call = resolveCatalogAction(roots, toolId, args);
+  if (!call) return { ok: false, id: toolId, error: "Tool not found." };
+  if (call.error) return { ok: false, id: toolId, error: call.error };
+  const shown = {
+    id: toolId,
+    toolkit: call.toolkitId,
+    action: call.action,
+    sensitive: call.sensitive,
+  };
+  const journal = (decision, result) =>
+    recordCatalogRun({
+      at: new Date(started).toISOString(),
+      id: call.toolkitId,
+      action: call.action,
+      risk: call.risk,
+      decision,
+      ok: Boolean(result && result.ok),
+      ms: Date.now() - started,
+      error: result && result.ok === false ? String(result.error || "").slice(0, 300) : undefined,
+      sensitive: call.sensitive,
+      via: call.via || undefined,
+    });
+  if (!call.enabled && !allowDisabled) {
+    return {
+      ok: false,
+      ...shown,
+      risk: call.risk,
+      disabled: true,
+      error: "This tool is turned off in Tools.",
+    };
+  }
+  let decision = "allow";
+  if (!call.kernelTool) {
+    const verdict = await gateToolCall(`${call.toolkitId}#${call.action}`, call.risk, call.args, {
+      policyKeys: call.policyKeys,
+      prompt: fillApprovalPrompt(call.approvalPrompt, call.args),
+    });
+    if (!verdict.allowed) {
+      const refused = {
+        ok: false,
+        ...shown,
+        error: verdict.reason,
+        denied: true,
+        risk: verdict.risk,
+      };
+      if (verdict.halted) refused.halted = true;
+      if (verdict.timedOut) refused.timedOut = true;
+      journal("deny", refused);
+      return refused;
+    }
+    if (verdict.asked) decision = "asked";
+  }
+  // Only the action's own kernel tool, with the arguments the toolkit built, under a token minted for exactly those.
+  const kernel = async (name, kernelArgs) => {
+    if (!call.kernelTool || String(name) !== call.kernelTool) {
+      decision = "deny";
       return {
         ok: false,
-        error: `“${toolId}” is blocked by your permission settings.`,
         denied: true,
-        risk,
+        error: `“${call.toolkitId}#${call.action}” may not run “${name}”.`,
       };
-    if (decision === "ask") {
-      const answer = await askOwnerForTool(toolId, risk, args);
-      persistToolDecision(toolId, risk, answer.granted, answer.remember);
-      if (!answer.granted)
-        return { ok: false, error: `You denied “${toolId}”.`, denied: true, risk };
     }
+    const exact = kernelArgs && typeof kernelArgs === "object" ? kernelArgs : {};
+    // The question shows the action's own prompt, filled from the arguments the caller gave (the kernel's may differ).
+    const verdict = await authorizeToolCall(call.kernelTool, exact, {
+      minRisk: call.declaredRisk,
+      policyKeys: call.policyKeys,
+      prompt: fillApprovalPrompt(call.approvalPrompt, call.args),
+    });
+    if (!verdict.allowed) {
+      decision = "deny";
+      return { ok: false, error: verdict.reason, denied: true, risk: verdict.risk };
+    }
+    return kernelRequest(
+      "tool.exec",
+      { name: call.kernelTool, args: exact, authorization: verdict.authorization || undefined },
+      120_000,
+    );
+  };
+  let result;
+  try {
+    // tools.cjs reports how the run ended; the journal adds what the gate decided (read when the run ends).
+    // Pinned to the action the gate weighed, with the arguments it saw (the preset is already in them).
+    result = await fridayTools.invoke(roots, `${call.toolkitId}#${call.action}`, call.args, {
+      allowDisabled,
+      kernel,
+      onRun: (entry) => recordCatalogRun({ ...entry, decision, via: entry?.via || call.via }),
+    });
+  } catch (error) {
+    result = { ok: false, error: String(error?.message || error) };
+    journal(decision, result);
   }
-  return fridayTools.invoke(capabilityRoots(), toolId, args, {
-    allowDisabled: Boolean(options && options.allowDisabled),
-  });
+  return {
+    ...(result && typeof result === "object" ? result : { ok: false }),
+    ...shown,
+    risk: call.risk,
+  };
+}
+
+ipcMain.handle("toolpacks:invoke", (e, id, input, options) =>
+  invokeCatalogTool(id, input, {
+    // Running a tool that is turned off is the Tools page's Test, so only FRIDAY's own window may ask for it.
+    allowDisabled: Boolean(options && options.allowDisabled) && fromMainWindow(e),
+  }),
+);
+ipcMain.handle("toolpacks:runs", (_e, id, limit) => {
+  const wanted = Math.min(100, Math.max(1, Number(limit) || 10));
+  try {
+    if (typeof fridayTools.runs !== "function") return { ok: true, runs: [] };
+    const runs = fridayTools.runs(getWorkspaceRoot(), String(id || ""), wanted);
+    return Array.isArray(runs) ? { ok: true, runs } : runs;
+  } catch (error) {
+    return { ok: false, runs: [], error: String(error?.message || error) };
+  }
 });
 
 ipcMain.handle("agents:list", () => fridayAgents.list(capabilityRoots()));
@@ -16516,25 +16815,13 @@ ipcMain.handle("modules:invoke", async (_e, id, input, options) => {
   );
   const risk =
     pack?.risk === "safe" || pack?.risk === "write" || pack?.risk === "exec" ? pack.risk : "exec";
-  {
-    let decision = applyOwnerPermissionOverlay(
-      moduleId,
-      risk,
-      toolAuthority.decide(moduleId, risk, toolPolicy()),
-    );
-    if (decision === "deny")
-      return {
-        ok: false,
-        error: `“${moduleId}” is blocked by your permission settings.`,
-        denied: true,
-        risk,
-      };
-    if (decision === "ask") {
-      const answer = await askOwnerForTool(moduleId, risk, args);
-      persistToolDecision(moduleId, risk, answer.granted, answer.remember);
-      if (!answer.granted)
-        return { ok: false, error: `You denied “${moduleId}”.`, denied: true, risk };
-    }
+  // The one gate: the owner's rules, the autonomy dial and Stop everything apply here as to every tool call.
+  const verdict = await gateToolCall(moduleId, risk, args);
+  if (!verdict.allowed) {
+    const refused = { ok: false, error: verdict.reason, denied: true, risk: verdict.risk };
+    if (verdict.halted) refused.halted = true;
+    if (verdict.timedOut) refused.timedOut = true;
+    return refused;
   }
   return fridayModules.invoke(capabilityRoots(), moduleId, args, {
     allowDisabled: Boolean(options && options.allowDisabled),

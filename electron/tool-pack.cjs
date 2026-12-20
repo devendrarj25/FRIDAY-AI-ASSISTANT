@@ -93,7 +93,10 @@ function declaredTree(pack) {
 
 function hasRun(code) {
   const src = String(code || "");
-  return /function\s+run\s*\(|const\s+run\s*=|exports\.run\s*=|export\s+\{[^}]*\brun\b/.test(src);
+  return (
+    /function\s+run\s*\(|const\s+run\s*=|exports\.run\s*=|export\s+\{[^}]*\brun\b/.test(src) ||
+    /module\.exports\s*=\s*\{[^}]*\brun\b/.test(src)
+  );
 }
 
 function looksLikeTool(pack) {
@@ -102,6 +105,7 @@ function looksLikeTool(pack) {
   const tree = declaredTree(pack);
   if (tree && tree !== "tools") return false;
   if (tree === "tools") return true;
+  if (packShape.isToolkit(pack)) return true;
   if (String(pack.manifestName || "").toLowerCase() === "tool") return true;
   if (String(pack.manifestName || "").toLowerCase() === "skill") return false;
   const id = slugify(pack.id || pack.slug || pack.name);
@@ -162,9 +166,177 @@ const TOOL_SEGMENTS = new Set([
   "media",
   "time",
   "math",
-  "health",
   "custom",
 ]);
+
+/* ------------------------------------------------------------------ risk */
+
+const RISK_RANK = { safe: 0, write: 1, exec: 2 };
+const higher = (a, b) => ((RISK_RANK[a] ?? 2) >= (RISK_RANK[b] ?? 2) ? a : b);
+const tier = (value) =>
+  value == null || value === "" ? "safe" : RISK_RANK[value] !== undefined ? value : "exec";
+
+// What code does, read from its source. Running other programs, opening sockets, loading native
+// code or evaluating strings is exec; changing files is write. A match only ever raises a tier.
+const EXEC_PATTERNS = [
+  /\bchild_process\b/,
+  /\b(?:spawn|execFile|fork)(?:Sync)?\s*\(/,
+  /\bexec(?:Sync)\s*\(/,
+  // A bare exec() call (not a RegExp's `.exec(`).
+  /(?<![.\w$])exec(?:Sync)?\s*\(/,
+  /\brequire\s*\(\s*["'](?:node:)?(?:net|dgram|tls|worker_threads|vm|cluster|inspector)["']\s*\)/,
+  /\bfrom\s+["'](?:node:)?(?:net|dgram|tls|worker_threads|vm|cluster|inspector)["']/,
+  /\bnet\.(?:connect|createConnection|createServer|Socket)\b/,
+  /\bdgram\b/,
+  /\bworker_threads\b/,
+  /\bprocess\.(?:dlopen|binding|kill)\b/,
+  /\bvm\.(?:runIn\w*|Script|compileFunction|createContext)\b/,
+  /\beval\s*\(/,
+  /\bnew\s+Function\s*\(/,
+  // A module name built at run time hides what is loaded.
+  /\brequire\s*\(\s*(?!["'`]\s*[\w@:./-]+\s*["'`]\s*\))/,
+  /\bimport\s*\(\s*(?!["'`]\s*[\w@:./-]+\s*["'`]\s*\))/,
+];
+const WRITE_PATTERNS = [
+  /\bfs(?:\.promises)?\.(?:write\w*|appendFile\w*|unlink\w*|rm\w*|rename\w*|mkdir\w*|copyFile\w*|cp\w*|symlink\w*|chmod\w*|chown\w*|truncate\w*|createWriteStream|utimes\w*)\b/,
+  /\b(?:writeFile|writeFileSync|appendFile|appendFileSync|unlink|unlinkSync|rmSync|rmdir|rmdirSync|rename|renameSync|mkdir|mkdirSync|copyFile|copyFileSync|createWriteStream)\s*\(/,
+  /\b(?:symlink|truncate)(?:Sync)?\s*\(/,
+];
+const EXEC_PERMISSIONS = /^(?:exec|shell|process|spawn|system\.exec|native)$/i;
+const WRITE_PERMISSIONS = /^(?:write|fs\.write|filesystem\.write|files\.write|delete)$/i;
+
+/**
+ * The tier the code and permissions of a pack call for: exec, write or safe. A pack's own
+ * claim is never trusted below this; callers take max(declared, derived).
+ */
+function deriveRisk(code, permissions) {
+  const src = String(code || "");
+  const perms = Array.isArray(permissions) ? permissions.map(String) : [];
+  if (perms.some((p) => EXEC_PERMISSIONS.test(p)) || EXEC_PATTERNS.some((re) => re.test(src)))
+    return "exec";
+  if (perms.some((p) => WRITE_PERMISSIONS.test(p)) || WRITE_PATTERNS.some((re) => re.test(src)))
+    return "write";
+  return "safe";
+}
+
+/* ---------------------------------------------------------- param schemas */
+
+const SCHEMA_KEYWORDS = new Set([
+  "type",
+  "enum",
+  "minimum",
+  "maximum",
+  "maxLength",
+  "items",
+  "properties",
+  "required",
+  "default",
+  "description",
+  "additionalProperties",
+]);
+const SCHEMA_TYPES = new Set(["string", "number", "integer", "boolean", "object", "array", "null"]);
+// The runtime adds these itself, and a toolkit dispatches on `action`: no parameter may use them.
+const RUNTIME_KEYS = new Set(["root", "probe", "previous", "prompt", "action"]);
+const ACTION_NAME = /^[a-z][a-z0-9_]{0,47}$/;
+
+function schemaProblem(schema, where, depth = 0) {
+  if (!schema || typeof schema !== "object" || Array.isArray(schema))
+    return `${where} is not a schema object`;
+  if (depth > 6) return `${where} is nested too deeply`;
+  for (const key of Object.keys(schema))
+    if (!SCHEMA_KEYWORDS.has(key)) return `${where} uses "${key}", which is not allowed`;
+  const types = Array.isArray(schema.type) ? schema.type : schema.type == null ? [] : [schema.type];
+  for (const type of types)
+    if (!SCHEMA_TYPES.has(type)) return `${where} has unknown type "${type}"`;
+  if (schema.enum !== undefined && (!Array.isArray(schema.enum) || !schema.enum.length))
+    return `${where}.enum must be a non-empty list`;
+  if (schema.properties !== undefined) {
+    if (
+      !schema.properties ||
+      typeof schema.properties !== "object" ||
+      Array.isArray(schema.properties)
+    )
+      return `${where}.properties must be an object`;
+    for (const [name, child] of Object.entries(schema.properties)) {
+      const problem = schemaProblem(child, `${where}.${name}`, depth + 1);
+      if (problem) return problem;
+    }
+  }
+  if (schema.items !== undefined) {
+    const problem = schemaProblem(schema.items, `${where}[]`, depth + 1);
+    if (problem) return problem;
+  }
+  return null;
+}
+
+/**
+ * Why an action's `params` is not a strict parameter schema, or null. Strict means: an object
+ * schema, `additionalProperties: false`, every required key listed in `properties`, only the
+ * allowed keywords, and none of the keys the runtime adds itself.
+ */
+function checkParamsSchema(params, name = "params") {
+  if (!params || typeof params !== "object" || Array.isArray(params))
+    return `${name} must be a JSON schema object`;
+  if (params.type !== "object") return `${name}.type must be "object"`;
+  if (params.additionalProperties !== false) return `${name}.additionalProperties must be false`;
+  const problem = schemaProblem(params, name);
+  if (problem) return problem;
+  const properties = params.properties || {};
+  for (const key of Object.keys(properties))
+    if (RUNTIME_KEYS.has(key)) return `${name} may not declare "${key}" (FRIDAY adds it itself)`;
+  const required = params.required === undefined ? [] : params.required;
+  if (!Array.isArray(required)) return `${name}.required must be a list`;
+  for (const key of required)
+    if (!Object.prototype.hasOwnProperty.call(properties, key))
+      return `${name}.required names "${key}", which is not in properties`;
+  return null;
+}
+
+/**
+ * The actions of an uploaded schema-2 pack, made safe to install: every action off, no kernel
+ * tool or mirror, each tier raised to `derived`, a strict schema each, and an approval prompt
+ * for anything that may write or run.
+ */
+function healActions(actions, { derived, name, toolkitPrompt }) {
+  const out = {};
+  for (const [actionName, raw] of Object.entries(actions || {})) {
+    if (!ACTION_NAME.test(actionName))
+      return {
+        ok: false,
+        error: `Action name "${actionName}" must be lower case letters, digits or _.`,
+      };
+    if (!raw || typeof raw !== "object" || Array.isArray(raw))
+      return { ok: false, error: `Action "${actionName}" must be an object.` };
+    const params = raw.params ?? { type: "object", properties: {}, additionalProperties: false };
+    const problem = checkParamsSchema(params, `${actionName}.params`);
+    if (problem) return { ok: false, error: `Action "${actionName}": ${problem}.` };
+    const risk = higher(tier(raw.risk), derived);
+    const ownPrompt = String(raw.approvalPrompt || "").trim();
+    const prompt =
+      risk === "safe"
+        ? ownPrompt
+        : ownPrompt.length > 20 && /Allow/.test(ownPrompt)
+          ? ownPrompt
+          : toolkitPrompt.length > 20 && /Allow/.test(toolkitPrompt)
+            ? toolkitPrompt
+            : `FRIDAY wants to use “${name}” to ${actionName.replace(/_/g, " ")}. Allow this?`;
+    out[actionName] = {
+      summary: String(raw.summary || raw.description || actionName),
+      ...(raw.description ? { description: String(raw.description) } : {}),
+      risk,
+      default: "off",
+      ...(raw.sensitive === true ? { sensitive: true } : {}),
+      ...(Array.isArray(raw.keywords) ? { keywords: raw.keywords.map(String).slice(0, 24) } : {}),
+      params,
+      ...(raw.example && typeof raw.example === "object" && !Array.isArray(raw.example)
+        ? { example: raw.example }
+        : {}),
+      ...(prompt ? { approvalPrompt: prompt } : {}),
+    };
+  }
+  if (!Object.keys(out).length) return { ok: false, error: "The pack declares no usable action." };
+  return { ok: true, actions: out };
+}
 
 /** Fill shipped-tool fields. Never enables the pack. */
 function healToolPack(pack) {
@@ -185,6 +357,29 @@ function healToolPack(pack) {
     .toLowerCase();
   const category = TOOL_SEGMENTS.has(categoryRaw) ? categoryRaw : "custom";
   const name = String(pack.name || slug);
+  const permissions = Array.isArray(pack.permissions) ? pack.permissions.map(String) : [];
+  // The pack's claimed tier is a floor, never a ceiling: the code decides how high it goes.
+  const derived = higher(
+    deriveRisk(wrapped.code, permissions),
+    deriveRisk(String(pack.code || ""), permissions),
+  );
+  const approvalPrompt = String(
+    pack.approvalPrompt || `FRIDAY wants to run the tool “${name}”. Allow this?`,
+  ).trim();
+  let actions = null;
+  if (pack.actions !== undefined) {
+    const healedActions = healActions(pack.actions, {
+      derived,
+      name,
+      toolkitPrompt: approvalPrompt,
+    });
+    if (!healedActions.ok) return healedActions;
+    actions = healedActions.actions;
+  }
+  const declaredRisk = tier(pack.risk);
+  const risk = actions
+    ? Object.values(actions).reduce((top, action) => higher(top, action.risk), "safe")
+    : higher(declaredRisk, derived);
   const healed = {
     tree: "tools",
     segment: category,
@@ -196,12 +391,14 @@ function healToolPack(pack) {
     category,
     entry: "index.cjs",
     inputs: Array.isArray(pack.inputs) ? pack.inputs.map(String) : [],
-    permissions: Array.isArray(pack.permissions) ? pack.permissions.map(String) : [],
-    risk: ["safe", "write", "exec"].includes(pack.risk) ? pack.risk : "safe",
+    permissions,
+    risk,
+    ...(risk !== declaredRisk ? { riskDerived: risk } : {}),
+    ...(actions ? { schema: 2, actions } : {}),
+    // An upload never reaches the kernel and never claims a legacy id: kernelTool, mirrors and
+    // aliases are not copied.
     enabled: false,
-    approvalPrompt: String(
-      pack.approvalPrompt || `FRIDAY wants to run the tool “${name}”. Allow this?`,
-    ).trim(),
+    approvalPrompt,
     author: String(pack.author || "imported"),
     code: wrapped.code,
     selfTest: pack.selfTest || { input: {} },
@@ -443,6 +640,8 @@ function attachSiblingToolCode(packs, files) {
 }
 
 module.exports = {
+  deriveRisk,
+  checkParamsSchema,
   looksLikeTool,
   healToolPack,
   prepareToolsOnly,

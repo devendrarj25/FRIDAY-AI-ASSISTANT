@@ -158,19 +158,25 @@ describe("ComfyUI local runner", () => {
     historyCalls = 0;
     try {
       expect(await comfy.checkpoints()).toEqual(["sdxl_base.safetensors"]);
-      const tool = require_("../../tools/media/comfyui-generate/index.cjs");
+      const studio = require_("../../tools/media/media-studio/index.cjs");
+      // The chat tool is Media Studio's image_generate action; `text` is what the image shows.
+      const tool = {
+        run: (input: Record<string, unknown>) => studio.run({ action: "image_generate", ...input }),
+      };
       const outDir = mkdtempSync(path.join(os.tmpdir(), "friday-comfy-tool-"));
-      const made = await tool.run({ prompt: "a red fox", outDir });
+      const made = await tool.run({ text: "a red fox", outDir });
       expect(made.ok).toBe(true);
       expect(made.checkpoint).toBe("sdxl_base.safetensors");
       expect(
         (posted as { prompt: Record<string, { inputs: { text?: string } }> }).prompt["6"]?.inputs
           .text,
       ).toBe("a red fox");
-      const missing = await tool.run({ prompt: "x", checkpoint: "nope.safetensors", outDir });
+      const missing = await tool.run({ text: "x", checkpoint: "nope.safetensors", outDir });
       expect(missing.ok).toBe(false);
       expect(missing.reason).toMatch(/no checkpoint named/);
-      expect((await tool.run({ prompt: "  " })).reason).toMatch(/what the image should show/);
+      expect((await tool.run({ text: "  " })).reason).toMatch(/what the image should show/);
+      // An older caller that still names it `prompt` gets the same image.
+      expect((await tool.run({ prompt: "a red fox", outDir })).ok).toBe(true);
     } finally {
       if (previous === undefined) delete process.env["FRIDAY_COMFYUI_ENDPOINT"];
       else process.env["FRIDAY_COMFYUI_ENDPOINT"] = previous;

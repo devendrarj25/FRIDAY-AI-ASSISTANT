@@ -99,6 +99,27 @@ class ReplanTests(unittest.TestCase):
         self.assertEqual(events[-1]["type"], "approval-required")
         self.assertEqual(events[-1]["tool"], "write")
 
+    def test_a_tool_the_owner_turned_off_never_runs_even_when_a_plan_names_it(self):
+        self.storage.set_tool_state({"open": False}, known={"open"})
+        router, tools = ReplanRouter(), Tools()
+        _, events = self._run(router, tools)
+        # The step is refused with the switch's own reason, never executed and never retried.
+        self.assertNotIn("open", tools.calls)
+        steps = self.storage.conn.execute("SELECT tool, result FROM task_steps WHERE tool = 'open'").fetchall()
+        self.assertEqual(len(steps), 1)
+        self.assertIn("Turned off in Tools", steps[0]["result"])
+
+    def test_a_replan_never_brings_back_a_tool_that_is_off(self):
+        class OffRead(Tools):
+            def describe(self):
+                return [{**row, "enabled": row["name"] != "read"} for row in super().describe()]
+
+        router, tools = ReplanRouter(), OffRead()
+        _, events = self._run(router, tools)
+        replanned = next(event for event in events if event["type"] == "replanned")
+        self.assertEqual([step["tool"] for step in replanned["steps"]], ["write"])
+        self.assertNotIn("read", tools.calls)
+
     def test_the_rewrite_is_asked_for_once_only(self):
         router = ReplanRouter(json.dumps({"steps": [{"title": "try", "tool": "open", "args": {"p": "z"}}]}))
         _, events = self._run(router, Tools())

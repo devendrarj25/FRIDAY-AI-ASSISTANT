@@ -353,6 +353,55 @@ async function verify({ root, areas = [], onProgress = () => {} } = {}) {
   }
 }
 
+// The only variables a sandboxed run inherits: where programs, the system and the temp folder
+// are, the locale, and the container engine's own location settings. Names compare without case
+// (Windows spells PATH as Path).
+const SANDBOX_ENV_KEYS = new Set(
+  [
+    "PATH",
+    "PATHEXT",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "USERPROFILE",
+    "HOME",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "OS",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "XDG_RUNTIME_DIR",
+    "DOCKER_HOST",
+    "DOCKER_CONFIG",
+    "CONTAINER_HOST",
+    "FRIDAY_RUNTIME",
+    "FRIDAY_ROOT",
+  ].map((key) => key.toUpperCase()),
+);
+
+/**
+ * The environment a sandboxed child gets from `source`: only the location and locale names above
+ * (never an API key, token or password the parent holds), with NODE_OPTIONS cleared so no
+ * preload or inspector flag of the parent reaches the child.
+ */
+function sandboxEnv(source = process.env) {
+  const env = {};
+  for (const [key, value] of Object.entries(source || {})) {
+    if (typeof value === "string" && SANDBOX_ENV_KEYS.has(key.toUpperCase())) env[key] = value;
+  }
+  env.NODE_OPTIONS = "";
+  return env;
+}
+
 /**
  * Run a piece of code in isolation.
  *
@@ -392,8 +441,10 @@ async function runIsolated({
     fs.writeFileSync(path.join(dir, "input.json"), JSON.stringify(input), "utf8");
   }
 
+  // A scrubbed environment: the child sees where things are, never the keys and tokens the
+  // main process may hold in its own environment.
   const env = {
-    ...process.env,
+    ...sandboxEnv(process.env),
     CI: "1",
     FORCE_COLOR: "0",
     FRIDAY_SANDBOX: "1",
@@ -591,6 +642,7 @@ module.exports = {
   verify,
   copyProject,
   runIsolated,
+  sandboxEnv,
   SKIP,
   runCommand: run,
   commandNeedsWindowsShell,

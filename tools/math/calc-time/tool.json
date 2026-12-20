@@ -1,0 +1,317 @@
+{
+  "schema": 2,
+  "name": "Calculator & Time",
+  "version": "2.0.0",
+  "category": "math",
+  "summary": "Sum, average, round, clamp and percent; random numbers and UUIDs; the time now; parse, format and shift dates.",
+  "description": "Small, exact maths and date work done locally: list sums and averages, rounding, clamping, percentages, random integers, UUIDs, the current time in unix, local or time-zone form, ISO date parsing and formatting, adding days, weekday names and readable durations.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": [],
+  "risk": "safe",
+  "keywords": [
+    "calculate",
+    "math",
+    "sum",
+    "average",
+    "percent",
+    "round",
+    "random",
+    "uuid",
+    "time",
+    "date",
+    "now",
+    "weekday",
+    "duration",
+    "timezone"
+  ],
+  "inputs": [
+    "op",
+    "text",
+    "value",
+    "min",
+    "max",
+    "places",
+    "part",
+    "whole",
+    "kind",
+    "locale",
+    "days",
+    "ms"
+  ],
+  "approvalPrompt": "FRIDAY wants to use the Calculator & Time toolkit. Allow this?",
+  "actions": {
+    "calc": {
+      "summary": "Sum, average, round, clamp or take a percentage",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["sum", "total", "average", "mean", "round", "clamp", "percent"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["op"],
+        "properties": {
+          "op": {
+            "type": "string",
+            "enum": ["sum", "average", "round", "clamp", "percent"],
+            "description": "The calculation."
+          },
+          "text": {
+            "type": "string",
+            "description": "sum/average: numbers separated by commas or spaces.",
+            "maxLength": 100000
+          },
+          "value": {
+            "type": "number",
+            "description": "round/clamp: the number."
+          },
+          "min": {
+            "type": "number",
+            "description": "clamp: lower bound."
+          },
+          "max": {
+            "type": "number",
+            "description": "clamp: upper bound."
+          },
+          "places": {
+            "type": "integer",
+            "description": "round: decimal places.",
+            "minimum": 0,
+            "maximum": 15
+          },
+          "part": {
+            "type": "number",
+            "description": "percent: the part."
+          },
+          "whole": {
+            "type": "number",
+            "description": "percent: the whole."
+          }
+        }
+      },
+      "example": {
+        "op": "sum",
+        "text": "1, 2, 3"
+      },
+      "approvalPrompt": null
+    },
+    "random": {
+      "summary": "Make a random integer or a UUID",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["random", "dice", "uuid", "guid"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["op"],
+        "properties": {
+          "op": {
+            "type": "string",
+            "enum": ["int", "uuid"],
+            "description": "What to make."
+          },
+          "min": {
+            "type": "integer",
+            "description": "int: lowest value."
+          },
+          "max": {
+            "type": "integer",
+            "description": "int: highest value."
+          }
+        }
+      },
+      "example": {
+        "op": "int",
+        "min": 1,
+        "max": 6
+      },
+      "approvalPrompt": null
+    },
+    "now": {
+      "summary": "Tell the time now",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["now", "time", "timestamp", "epoch", "timezone"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["unix", "local", "timezone"],
+            "description": "unix seconds, local time, or time-zone details."
+          },
+          "locale": {
+            "type": "string",
+            "description": "Locale like en-IN.",
+            "maxLength": 40
+          }
+        }
+      },
+      "example": {
+        "kind": "timezone"
+      },
+      "approvalPrompt": null
+    },
+    "date": {
+      "summary": "Parse, format, shift or name the weekday of a date",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["date", "parse", "format", "add days", "weekday", "day of week"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["op", "text"],
+        "properties": {
+          "op": {
+            "type": "string",
+            "enum": ["parse", "format", "add_days", "weekday"],
+            "description": "What to do."
+          },
+          "text": {
+            "type": "string",
+            "description": "The date, ISO 8601.",
+            "maxLength": 100
+          },
+          "days": {
+            "type": "integer",
+            "description": "add_days: days to add (negative goes back).",
+            "minimum": -100000,
+            "maximum": 100000
+          },
+          "locale": {
+            "type": "string",
+            "description": "Locale like en-IN.",
+            "maxLength": 40
+          }
+        }
+      },
+      "example": {
+        "op": "weekday",
+        "text": "2026-09-06T00:00:00Z"
+      },
+      "approvalPrompt": null
+    },
+    "duration": {
+      "summary": "Turn milliseconds into a readable duration",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["duration", "elapsed"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ms"],
+        "properties": {
+          "ms": {
+            "type": "number",
+            "description": "Milliseconds.",
+            "minimum": 0
+          }
+        }
+      },
+      "example": {
+        "ms": 3661000
+      },
+      "approvalPrompt": null
+    }
+  },
+  "aliases": {
+    "tools/math/average-list": {
+      "action": "calc",
+      "preset": {
+        "op": "average"
+      }
+    },
+    "tools/math/clamp-number": {
+      "action": "calc",
+      "preset": {
+        "op": "clamp"
+      }
+    },
+    "tools/math/percent-of": {
+      "action": "calc",
+      "preset": {
+        "op": "percent"
+      }
+    },
+    "tools/math/random-int": {
+      "action": "random",
+      "preset": {
+        "op": "int"
+      }
+    },
+    "tools/math/round-number": {
+      "action": "calc",
+      "preset": {
+        "op": "round"
+      }
+    },
+    "tools/math/sum-list": {
+      "action": "calc",
+      "preset": {
+        "op": "sum"
+      }
+    },
+    "tools/math/uuid-v4": {
+      "action": "random",
+      "preset": {
+        "op": "uuid"
+      }
+    },
+    "tools/time/add-days": {
+      "action": "date",
+      "preset": {
+        "op": "add_days"
+      }
+    },
+    "tools/time/duration-ms": {
+      "action": "duration"
+    },
+    "tools/time/format-local": {
+      "action": "date",
+      "preset": {
+        "op": "format"
+      }
+    },
+    "tools/time/parse-iso": {
+      "action": "date",
+      "preset": {
+        "op": "parse"
+      }
+    },
+    "tools/time/unix-now": {
+      "action": "now",
+      "preset": {
+        "kind": "unix"
+      }
+    },
+    "tools/time/weekday-name": {
+      "action": "date",
+      "preset": {
+        "op": "weekday"
+      }
+    },
+    "tools/system/timezone-now": {
+      "action": "now",
+      "preset": {
+        "kind": "timezone"
+      }
+    }
+  }
+}

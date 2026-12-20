@@ -790,7 +790,12 @@ class Planner:
             if tool_name:
                 step_args = step.get("args", {})
                 result: dict = {"ok": False, "error": "step not executed"}
-                for attempt in range(1, MAX_STEP_ATTEMPTS + 1):
+                # The owner's Tools switch holds here too: a tool he turned off never runs, even if a plan names it.
+                turned_off = self.storage.enabled_tools().get(tool_name) is False
+                if turned_off:
+                    result = {"ok": False, "error": "Turned off in Tools", "disabled": True}
+                    self.storage.log_step(task_id, step_id, tool_name, result, args=step_args, attempt=1, duration_ms=0)
+                for attempt in range(1, (0 if turned_off else MAX_STEP_ATTEMPTS) + 1):
                     # The owner approved this step (safe tier, or an explicit
                     # approval recorded in the checkpoint). Mint a single-use
                     # authorization for exactly this tool + arguments instead of
@@ -996,7 +1001,10 @@ class Planner:
             planned = parse_plan(raw)
         except Exception:
             return []
-        known = {str(row.get("name")) for row in self.tools.describe() if isinstance(row, dict)}
+        # Only tools that are on: a replan never brings back a tool the owner turned off.
+        known = {
+            str(row.get("name")) for row in self.tools.describe() if isinstance(row, dict) and row.get("enabled", True)
+        }
         planned = [row for row in planned if not row.get("tool") or row["tool"] in known]
         return order_replan(planned, step, self.tools.risk)
 

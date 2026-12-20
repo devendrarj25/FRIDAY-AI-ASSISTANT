@@ -524,3 +524,58 @@ describe("Reset to built-in resolves the copy the way list() does", () => {
     expect(readState().forks[ID]).toBeUndefined();
   });
 });
+
+describe("bulk switches go through the same guarded writer", () => {
+  const caps = require_(path.join(ROOT, "electron", "capabilities.cjs")) as {
+    setEnabledMany: (
+      roots: { workspaceRoot: string },
+      changes: { id: string; enabled: boolean }[],
+    ) => { ok: boolean; applied: unknown[]; refused: { id: string; reason: string }[] };
+  };
+
+  it("refuses every reserved key in a batch and writes nothing for them", () => {
+    const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), "friday-caps-bulk-"));
+    try {
+      const done = caps.setEnabledMany({ workspaceRoot }, [
+        ...[
+          "schema",
+          "forks",
+          "removedBuiltins",
+          "lastBuiltins",
+          "prunedToggles",
+          "_toolsSchema",
+        ].map((id) => ({ id, enabled: true })),
+        { id: "constructor", enabled: true },
+      ]);
+      expect(done.ok).toBe(false);
+      expect(done.applied).toEqual([]);
+      expect(done.refused).toHaveLength(7);
+      expect(fs.existsSync(path.join(workspaceRoot, "config", "capabilities.json"))).toBe(false);
+    } finally {
+      fs.rmSync(workspaceRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("writes a batch once, atomically, keeping the previous body as .bak", () => {
+    const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), "friday-caps-bulk-"));
+    try {
+      const file = path.join(workspaceRoot, "config", "capabilities.json");
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(
+        file,
+        JSON.stringify({ schema: 2, forks: { keep: { at: 1 } }, removedBuiltins: {} }),
+      );
+      const done = caps.setEnabledMany({ workspaceRoot }, [
+        { id: "skills/custom/a", enabled: true },
+        { id: "agents/custom/b", enabled: false },
+      ]);
+      expect(done.ok).toBe(true);
+      const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+      expect(saved).toMatchObject({ "skills/custom/a": true, "agents/custom/b": false });
+      expect(saved.forks).toEqual({ keep: { at: 1 } });
+      expect(fs.existsSync(`${file}.bak`)).toBe(true);
+    } finally {
+      fs.rmSync(workspaceRoot, { recursive: true, force: true });
+    }
+  });
+});
