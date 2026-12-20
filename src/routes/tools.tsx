@@ -1,5 +1,13 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useDeferredValue, useMemo, useState } from "react";
+import {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   Boxes,
   Cpu,
@@ -13,6 +21,7 @@ import {
   RefreshCw,
   Search,
   Sparkles,
+  Star,
   Wrench,
   X,
 } from "lucide-react";
@@ -40,13 +49,27 @@ import { ConfirmDialog, type Confirm } from "@/components/friday/install/Confirm
 import { ToolBulkBar } from "@/components/friday/tools/ToolBulkBar";
 import { ToolDetails } from "@/components/friday/tools/ToolDetails";
 import { CustomToolDialog } from "@/components/friday/tools/CustomToolDialog";
+import { ToolRunsPanel, RECENT_RUNS } from "@/components/friday/tools/ToolRunsPanel";
+import { ToolJobsPanel } from "@/components/friday/tools/ToolJobsPanel";
+import { ToolSettingsTransfer } from "@/components/friday/tools/ToolSettingsTransfer";
 import {
   STATE_LABEL,
   STATE_TONE,
   TIER_TONE,
   actionChange,
+  askPrompt,
   confirmBeforeOn,
   countTools,
+  healthPill,
+  installManagerLink,
+  installPkgOf,
+  installTargets,
+  needsSetup,
+  normalizeHealth,
+  normalizeUsage,
+  relativeTime,
+  sortToolkits,
+  usageFromRuns,
   matchesQuery,
   matchesRisk,
   matchesStatus,
@@ -61,6 +84,9 @@ import {
   type GatedAction,
   type Tier,
   type ToolActionView,
+  type ToolHealth,
+  type ToolMissing,
+  type ToolRun,
   type ToolkitView,
 } from "@/components/friday/tools/tool-model";
 import { setCapabilitiesEnabled, useCapabilities } from "@/lib/friday/capability-trees";
@@ -76,7 +102,12 @@ import {
   verifyCapability,
   type CapabilityVerification,
 } from "@/lib/friday/marketplace";
-import { forgeTool, invokeToolPack } from "@/lib/friday/brain/tool-forge";
+import { forgeTool, invokeToolPack, toolRuns } from "@/lib/friday/brain/tool-forge";
+import { desktopApi, onInstallerCatalogChanged, safeCall } from "@/lib/friday/desktop";
+import { deferEffect } from "@/lib/friday/defer-effect";
+import { onVisibleSecond } from "@/lib/friday/frame-clock";
+import { pinnedToolsOf, preferences, togglePinnedTool } from "@/lib/friday/preferences";
+import { usePreferences } from "@/lib/friday/use-preferences";
 
 export const Route = createFileRoute("/tools")({
   head: () => ({
@@ -113,6 +144,35 @@ function gatedLines(list: GatedAction[]): string[] {
 
 const skippedLine = (skipped: GatedAction[]) =>
   `${skipped.length} action${skipped.length === 1 ? "" : "s"} stay off because ${skipped.length === 1 ? "it is" : "they are"} off by default (exec, sensitive, or added by you). Turn each on from its Details.`;
+
+/** What the Tools page asks main for beyond the list: health, usage and the run log. Each may be missing on an older main. */
+type ToolsBridge = {
+  toolHealth?: (force?: boolean) => Promise<unknown>;
+  onToolHealthChanged?: (cb: (info: unknown) => void) => () => void;
+  toolUsage?: () => Promise<unknown>;
+  clearToolRuns?: () => Promise<{ ok?: boolean; error?: string } | null>;
+  onToolRunsChanged?: (cb: (info: unknown) => void) => () => void;
+};
+
+const toolsBridge = () => desktopApi() as unknown as ToolsBridge | null;
+
+/** The browser's own online signal (no timer): a network toolkit reads Offline while it is false. */
+const onlineStore = {
+  subscribe: (fn: () => void) => {
+    window.addEventListener("online", fn);
+    window.addEventListener("offline", fn);
+    return () => {
+      window.removeEventListener("online", fn);
+      window.removeEventListener("offline", fn);
+    };
+  },
+  get: () => (typeof navigator === "undefined" ? true : navigator.onLine !== false),
+};
+
+/** True while focus is in a field, so the page's keys never take a typed letter. */
+const typing = (target: EventTarget | null) =>
+  target instanceof HTMLElement &&
+  (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
 
 type RuntimeRow = {
   name: string;
@@ -152,25 +212,109 @@ function ToolsPage() {
   const [testText, setTestText] = useState("");
   const [forgeLog, setForgeLog] = useState("");
   const [runsVersion, setRunsVersion] = useState(0);
+  const [sort, setSort] = useState("name");
+  const [health, setHealth] = useState<Record<string, ToolHealth>>({});
+  const [usageRaw, setUsageRaw] = useState<unknown>(null);
+  const [recent, setRecent] = useState<ToolRun[] | null>(null);
+  const [recentError, setRecentError] = useState<string | null>(null);
+  const [clearing, setClearing] = useState(false);
+  const [trying, setTrying] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  const online = useSyncExternalStore(onlineStore.subscribe, onlineStore.get, () => true);
+  const prefs = usePreferences();
+  const pinnedList = useMemo(() => pinnedToolsOf(prefs.fields["toolsPinned"]), [prefs.fields]);
+  const pinned = useMemo(() => new Set(pinnedList), [pinnedList]);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  // "5 min ago" moves on the shared one-second clock and re-renders at most every 30 s.
+  useEffect(() => onVisibleSecond((t) => setNow((prev) => (t - prev >= 30_000 ? t : prev))), []);
 
   const toolkits = useMemo<ToolkitView[]>(
     () => (supported ? items.map(toolkitView) : []),
     [supported, items],
   );
   const counts = useMemo(() => countTools(toolkits), [toolkits]);
+  const usage = useMemo(
+    () => normalizeUsage(usageRaw) ?? (recent ? usageFromRuns(recent, now) : null),
+    [usageRaw, recent, now],
+  );
+  const setupCount = toolkits.filter((t) => needsSetup(health[t.id])).length;
+  const tiersReading = toolkits.some((t) => t.tierPending);
+  const nameOf = useCallback(
+    (id: string) => toolkits.find((t) => t.id === id)?.name ?? id,
+    [toolkits],
+  );
+
+  /** Health, usage and the run log: read with the list, after every switch change, and after an install. */
+  const loadHealth = useCallback(async (force = false) => {
+    const api = toolsBridge();
+    if (!api?.toolHealth) return;
+    const result = await safeCall("toolpacks:health", () => api.toolHealth?.(force), {
+      fallback: null,
+    });
+    if (result) setHealth(normalizeHealth(result));
+  }, []);
+  const loadRuns = useCallback(async () => {
+    if (!supported) return;
+    try {
+      // Every toolkit (an empty id); main keeps up to 100 lines per read.
+      const runs = (await toolRuns("", 100)) as unknown as ToolRun[];
+      setRecent(runs);
+      setRecentError(null);
+    } catch (failure) {
+      setRecentError(failure instanceof Error ? failure.message : "The run log could not be read.");
+    }
+    const api = toolsBridge();
+    if (api?.toolUsage) {
+      const result = await safeCall("toolpacks:usage", () => api.toolUsage?.(), { fallback: null });
+      setUsageRaw(result);
+    }
+  }, [supported]);
+  useEffect(() => deferEffect(() => void loadHealth()), [loadHealth, items]);
+  useEffect(() => deferEffect(() => void loadRuns()), [loadRuns, runsVersion, items]);
+  // A finished install, an update or a rescan changes what is on this PC: health reads again.
+  useEffect(() => onInstallerCatalogChanged(() => void loadHealth()), [loadHealth]);
+  // Main says when its health cache was cleared (an install, a scan, a catalogue change): read it again, live.
+  useEffect(() => toolsBridge()?.onToolHealthChanged?.(() => void loadHealth()), [loadHealth]);
+  // A run from chat, voice, MCP or the Test box was journaled: Recent runs, Used and Runs today read again, at most
+  // once per burst (a plan's steps land together).
+  useEffect(() => {
+    let timer: number | null = null;
+    const off = toolsBridge()?.onToolRunsChanged?.(() => {
+      if (timer !== null) return;
+      timer = window.setTimeout(() => {
+        timer = null;
+        void loadRuns();
+      }, 400);
+    });
+    return () => {
+      off?.();
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [loadRuns]);
+  const installedSignature = Object.keys(state.installed).sort().join(",");
+  useEffect(() => deferEffect(() => void loadHealth()), [loadHealth, installedSignature]);
   const categories = useMemo(
     () => [...new Set(toolkits.map((t) => t.category).filter(Boolean))].sort(),
     [toolkits],
   );
 
-  const rows = toolkits.filter(
-    (t) =>
-      matchesStatus(t, tab) &&
-      (category === "all" || t.category === category) &&
-      (source === "all" ||
-        (source === "builtin" ? t.origin === "app" : t.origin === "workspace")) &&
-      matchesRisk(t, riskTab) &&
-      matchesQuery(t, deferredQuery),
+  const rows = sortToolkits(
+    toolkits.filter(
+      (t) =>
+        (tab === "setup"
+          ? needsSetup(health[t.id])
+          : tab === "pinned"
+            ? pinned.has(t.id)
+            : matchesStatus(t, tab)) &&
+        (category === "all" || t.category === category) &&
+        (source === "all" ||
+          (source === "builtin" ? t.origin === "app" : t.origin === "workspace")) &&
+        matchesRisk(t, riskTab) &&
+        matchesQuery(t, deferredQuery),
+    ),
+    sort,
+    usage,
+    pinned,
   );
   const filtered =
     tab !== "all" || source !== "all" || category !== "all" || riskTab !== "all" || Boolean(query);
@@ -368,7 +512,8 @@ function ToolsPage() {
   const onRefresh = async () => {
     setRefreshing(true);
     try {
-      await refresh();
+      // Refresh also checks every program and Python module again (health skips its 5-minute cache).
+      await Promise.all([refresh(), loadHealth(true)]);
       toast.success("Tool list refreshed.");
     } catch {
       toast.error("Could not read the tool folders.", {
@@ -486,21 +631,18 @@ function ToolsPage() {
     }
   };
 
-  const onTest = async () => {
-    if (!testRow || !testActionView) return;
-    const parsed = parseArgs(testText);
-    if (!parsed.ok) {
-      toast.error(parsed.error);
-      return;
-    }
+  /** Runs one action through the same approval gate as chat and voice; the output shows in the Test log. */
+  const runAction = async (
+    row: ToolkitView,
+    action: ToolActionView,
+    args: Record<string, unknown>,
+  ) => {
     setImportBusy("test");
-    const label = testRow.single ? testRow.name : `${testRow.name} · ${testActionView.name}`;
+    const label = row.single ? row.name : `${row.name} · ${action.name}`;
     try {
-      const result = await invokeToolPack(
-        testRow.id,
-        testPayload(testRow, testActionView.name, parsed.args),
-        { allowDisabled: true },
-      );
+      const result = await invokeToolPack(row.id, testPayload(row, action.name, args), {
+        allowDisabled: true,
+      });
       if (result?.ok) {
         const value = (result as { value?: unknown }).value;
         const preview =
@@ -513,7 +655,24 @@ function ToolsPage() {
       } else {
         const message = String((result as { error?: string })?.error || "The tool test failed.");
         setForgeLog(`fail — ${message}`);
-        toast.error(message);
+        // A missing program answers needsInstall: the toast offers the same Install as the row.
+        const need = (result as { needsInstall?: Partial<ToolMissing> } | null)?.needsInstall;
+        toast.error(
+          message,
+          need?.catalogId
+            ? {
+                action: {
+                  label: "Install",
+                  onClick: () =>
+                    onInstall({
+                      bin: need.bin ?? "",
+                      catalogId: need.catalogId ?? "",
+                      name: need.name || need.catalogId || "",
+                    }),
+                },
+              }
+            : undefined,
+        );
       }
     } catch (failure) {
       const message = failure instanceof Error ? failure.message : "The tool test failed.";
@@ -524,6 +683,144 @@ function ToolsPage() {
       setRunsVersion((n) => n + 1);
     }
   };
+
+  const onTest = async () => {
+    if (!testRow || !testActionView) return;
+    const parsed = parseArgs(testText);
+    if (!parsed.ok) {
+      toast.error(parsed.error);
+      return;
+    }
+    await runAction(testRow, testActionView, parsed.args);
+  };
+
+  /** Details › Try: a safe action's example, put in the Test box and run now. */
+  const onTry = async (t: ToolkitView, a: ToolActionView) => {
+    if (!supported || a.risk !== "safe" || a.sensitive || !a.example) return;
+    openTool(t, a);
+    setTrying(a.key);
+    try {
+      await runAction(t, a, { ...a.example });
+    } finally {
+      setTrying(null);
+    }
+  };
+
+  /** Recent runs › Run again: the action and its example back in the Test box (inputs are never kept). */
+  const onRunAgain = (run: ToolRun) => {
+    const t = toolkits.find((x) => x.id === run.id);
+    if (!t) {
+      toast.error(`${run.id} is no longer listed, so it cannot run again.`);
+      return;
+    }
+    const a = t.actions.find((x) => x.name === run.action) ?? (t.single ? t.actions[0] : undefined);
+    if (!a) {
+      toast.error(`${t.name} has no action “${run.action}” any more.`);
+      return;
+    }
+    onTestShortcut(t, a);
+  };
+
+  const onClearRuns = () => {
+    const api = toolsBridge();
+    if (!api?.clearToolRuns) return;
+    setPending({
+      title: "Clear the tool run history?",
+      lines: [
+        "Every line of the run log goes: when each tool ran, the decision, the result and the time it took.",
+        "Your tools, their switches and their permissions are kept. Inputs and outputs were never stored.",
+      ],
+      confirmLabel: "Clear history",
+      destructive: true,
+      run: () => {
+        setClearing(true);
+        void safeCall("toolpacks:runs-clear", () => api.clearToolRuns?.(), { fallback: null })
+          .then((result) => {
+            if (!result?.ok) {
+              toast.error(result?.error || "The run history could not be cleared.");
+              return;
+            }
+            toast.success("Run history cleared.");
+            setRecent([]);
+            setUsageRaw(null);
+            setRunsVersion((n) => n + 1);
+          })
+          .finally(() => setClearing(false));
+      },
+    });
+  };
+
+  const onPin = (t: ToolkitView) => {
+    const next = togglePinnedTool(prefs.fields["toolsPinned"], t.id);
+    preferences.setField("toolsPinned", next);
+  };
+
+  const openInstallManager = (catalogId: string) => void navigate(installManagerLink(catalogId));
+
+  /** Install a program a toolkit misses: the owner's yes here is the OK the Install Manager would ask for. */
+  const onInstall = (m: ToolMissing) => {
+    if (!supported) {
+      toast.error(DESKTOP_ONLY);
+      return;
+    }
+    setPending({
+      title: `Install ${m.name}?`,
+      lines: [
+        `${m.name} comes from its official source through the Install Manager, which checks it before it runs.`,
+        "A program that installs for the whole PC may still show the Windows administrator prompt.",
+      ],
+      confirmLabel: "Install",
+      run: () => {
+        // The catalogue id names its Install Manager row (`delta` is listed as `git-delta (diff viewer)`).
+        const job = installer.enqueue(installPkgOf(m.catalogId), "install", { consent: true });
+        if (!job) {
+          toast.error(`Unknown package: ${m.catalogId}. Nothing was queued.`, {
+            action: { label: "Open", onClick: () => openInstallManager(m.catalogId) },
+          });
+          return;
+        }
+        if (job.phase === "Needs OK") {
+          toast.warning("Waiting for your OK in Install Manager", {
+            action: { label: "Open", onClick: () => openInstallManager(m.catalogId) },
+          });
+          return;
+        }
+        toast.info(`Installing ${m.name}… Follow it in Install Manager.`, {
+          action: { label: "Open", onClick: () => openInstallManager(m.catalogId) },
+        });
+      },
+    });
+  };
+
+  /** Details › Ask FRIDAY: chat opens with the question in the box; nothing is sent until the owner sends it. */
+  const onAsk = (t: ToolkitView, a?: ToolActionView) =>
+    void navigate({ to: "/", search: { draft: askPrompt(t, a) } });
+
+  // "/" focuses the search, Esc clears it, and "t" jumps to the Test box while a tool is open. One listener, never
+  // while typing in a field.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      const field = searchRef.current;
+      if (event.key === "Escape" && field && event.target === field && field.value) {
+        setQuery("");
+        return;
+      }
+      if (typing(event.target)) return;
+      if (event.key === "/") {
+        event.preventDefault();
+        field?.focus();
+      } else if ((event.key === "t" || event.key === "T") && openId) {
+        const box = document.getElementById("tool-test-input");
+        if (box) {
+          event.preventDefault();
+          box.focus();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [openId]);
 
   // Runtime rows follow the live installer store on the desktop; the browser preview shows none.
   const runtimes: RuntimeRow[] = supported
@@ -587,6 +884,14 @@ function ToolsPage() {
       subtitle="What FRIDAY is allowed to do, and what it keeps installed for you"
       actions={
         <div className="flex flex-wrap items-center gap-2">
+          <ToolSettingsTransfer
+            toolkits={toolkits}
+            pinned={pinnedList}
+            onPinned={(ids) => preferences.setField("toolsPinned", ids.join(","))}
+            onDone={() => void refresh()}
+            ask={setPending}
+            supported={supported}
+          />
           <Button
             size="sm"
             variant="outline"
@@ -604,7 +909,7 @@ function ToolsPage() {
       }
     >
       <div className="space-y-4">
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7 xl:grid-cols-9">
           <StatTile
             icon={<Boxes className="size-4" />}
             label="Toolkits"
@@ -626,6 +931,18 @@ function ToolsPage() {
             value={counts.attention}
             state="failed a check"
             tone={counts.attention ? "destructive" : "muted"}
+          />
+          <StatTile
+            label="Needs setup"
+            value={setupCount}
+            state={setupCount ? "a program to install" : "all ready"}
+            tone={setupCount ? "warning" : "muted"}
+          />
+          <StatTile
+            label="Runs today"
+            value={usage ? usage.today : "—"}
+            state="from the run log"
+            tone="muted"
           />
         </div>
 
@@ -754,6 +1071,8 @@ function ToolsPage() {
                   label: `Off (${toolkits.filter((t) => matchesStatus(t, "off")).length})`,
                 },
                 { key: "attention", label: `Needs attention (${counts.attention})` },
+                { key: "setup", label: `Needs setup (${setupCount})` },
+                { key: "pinned", label: `Pinned (${pinned.size})` },
               ]}
             />
           }
@@ -762,10 +1081,13 @@ function ToolsPage() {
             <div className="relative max-w-md">
               <Search className="absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input
+                ref={searchRef}
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
                 placeholder="Search tools, actions, or old tool names…"
                 aria-label="Search tools"
+                aria-keyshortcuts="/ Escape"
+                title="Press / to search, Esc to clear"
                 className="h-8 pl-8 font-mono text-xs"
               />
             </div>
@@ -787,10 +1109,12 @@ function ToolsPage() {
               wrap
               tabs={[
                 { key: "all", label: "All categories" },
-                ...categories.map((key) => ({
-                  key,
-                  label: `${key} (${toolkits.filter((t) => t.category === key).length})`,
-                })),
+                ...categories.map((key) => {
+                  const inCategory = toolkits.filter((t) => t.category === key);
+                  // A small dot marks a category with a toolkit that needs setup.
+                  const dot = inCategory.some((t) => needsSetup(health[t.id])) ? " •" : "";
+                  return { key, label: `${key} (${inCategory.length})${dot}` };
+                }),
               ]}
             />
             <FilterTabs
@@ -801,6 +1125,15 @@ function ToolsPage() {
                 { key: "safe", label: "Safe" },
                 { key: "write", label: "Write" },
                 { key: "exec", label: "Exec" },
+              ]}
+            />
+            <FilterTabs
+              value={sort}
+              onChange={setSort}
+              tabs={[
+                { key: "name", label: "Name" },
+                { key: "used", label: "Most used" },
+                { key: "recent", label: "Recently used" },
               ]}
             />
             {supported && toolkits.length ? (
@@ -819,6 +1152,7 @@ function ToolsPage() {
                 onRestore={onRestore}
                 busy={bulkBusy}
                 disabled={Boolean(busyId) || loading}
+                safeWaiting={tiersReading}
               />
             ) : null}
           </div>
@@ -842,11 +1176,32 @@ function ToolsPage() {
               <DataTable
                 pinLast
                 rowKey={(index) => rows[index]?.id || index}
-                columns={["", "Toolkit", "Category", "Actions", "State", "Source", "Do"]}
+                columns={[
+                  "",
+                  "Toolkit",
+                  "Category",
+                  "Actions",
+                  "State",
+                  "Health",
+                  "Used",
+                  "Source",
+                  "Do",
+                ]}
                 rows={rows.map((t) => {
+                  // An action whose kernel tier is still being read is counted apart, never as exec.
                   const tiers = (["safe", "write", "exec"] as const).map(
-                    (tier) => [tier, t.actions.filter((a) => a.risk === tier).length] as const,
+                    (tier) =>
+                      [
+                        tier,
+                        t.actions.filter((a) => a.risk === tier && !a.tierPending).length,
+                      ] as const,
                   );
+                  const reading = t.actions.filter((a) => a.tierPending).length;
+                  const h = health[t.id];
+                  const pill = healthPill(h, online);
+                  const install = installTargets(h)[0];
+                  const used = usage?.toolkits[t.id];
+                  const isPinned = pinned.has(t.id);
                   const onCount = t.actions.filter((a) => a.enabled).length;
                   const anyOn = onCount > 0;
                   return [
@@ -859,6 +1214,18 @@ function ToolsPage() {
                     />,
                     <span key="n" className="flex min-w-[14rem] max-w-[26rem] flex-col gap-0.5">
                       <span className="flex items-center gap-2 text-foreground">
+                        <button
+                          type="button"
+                          aria-label={`${isPinned ? "Unpin" : "Pin"} ${t.name}`}
+                          aria-pressed={isPinned}
+                          title={isPinned ? "Pinned: shown first" : "Pin: show it first"}
+                          className="shrink-0 rounded-ctl text-muted-foreground transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                          onClick={() => onPin(t)}
+                        >
+                          <Star
+                            className={`size-3.5 ${isPinned ? "fill-current text-primary" : ""}`}
+                          />
+                        </button>
                         <Wrench className="size-3.5 shrink-0 text-primary" />
                         {t.name}
                         {t.version ? (
@@ -880,11 +1247,44 @@ function ToolsPage() {
                         .map(([tier, n]) => (
                           <StatusPill key={tier} label={`${n} ${tier}`} tone={TIER_TONE[tier]} />
                         ))}
+                      {reading ? (
+                        <span title="The kernel has not reported these tools' tiers yet; they count as exec until then">
+                          <StatusPill label="Reading kernel tiers…" tone="muted" />
+                        </span>
+                      ) : null}
                       <span className="text-note text-muted-foreground">{onCount} on</span>
                     </span>,
                     <StatusPill key="s" label={STATE_LABEL[t.state]} tone={STATE_TONE[t.state]} />,
+                    pill ? (
+                      <span key="h" title={pill.hint}>
+                        <StatusPill label={pill.label} tone={pill.tone} />
+                      </span>
+                    ) : (
+                      <span key="h" className="text-note text-muted-foreground">
+                        —
+                      </span>
+                    ),
+                    <span key="u" className="flex flex-col">
+                      <span className="font-mono text-xs text-foreground">{used?.runs ?? 0}</span>
+                      <span className="text-note text-muted-foreground">
+                        {relativeTime(used?.lastAt ?? null, now)}
+                      </span>
+                    </span>,
                     <CapabilityBadge key="b" status={t.layer} origin={t.origin} />,
                     <span key="do" className="flex items-center gap-1">
+                      {install ? (
+                        <Button
+                          size="sm"
+                          variant="default"
+                          className="h-7 px-2 text-note"
+                          disabled={busyAny}
+                          title={`Install ${install.name} through the Install Manager`}
+                          onClick={() => onInstall(install)}
+                        >
+                          <Download className="size-3" />
+                          Install
+                        </Button>
+                      ) : null}
                       <Button
                         size="sm"
                         variant="outline"
@@ -956,6 +1356,13 @@ function ToolsPage() {
                   runsVersion={runsVersion}
                   onToggleAction={(a, next) => onActionSwitch(openRow, a, next)}
                   onTestAction={(a) => onTestShortcut(openRow, a)}
+                  health={health[openRow.id]}
+                  online={online}
+                  onInstall={onInstall}
+                  onOpenInstallManager={openInstallManager}
+                  onAsk={(a) => onAsk(openRow, a)}
+                  onTryAction={supported ? (a) => void onTry(openRow, a) : undefined}
+                  trying={trying}
                 />
               ) : null}
             </>
@@ -978,6 +1385,22 @@ function ToolsPage() {
             />
           )}
         </HudPanel>
+
+        {supported ? <ToolJobsPanel nameOf={nameOf} now={now} /> : null}
+
+        {supported ? (
+          <ToolRunsPanel
+            runs={recent ? recent.slice(0, RECENT_RUNS) : null}
+            error={recentError}
+            now={now}
+            nameOf={nameOf}
+            onRetry={() => void loadRuns()}
+            onRunAgain={onRunAgain}
+            onClear={onClearRuns}
+            clearing={clearing}
+            canClear={typeof toolsBridge()?.clearToolRuns === "function"}
+          />
+        ) : null}
 
         <HudPanel title="Create and test" hint="sandbox then owner approval — tools only">
           <div className="space-y-3">

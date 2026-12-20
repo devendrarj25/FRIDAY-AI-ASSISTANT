@@ -1,0 +1,19 @@
+{
+  "results": [
+    {
+      "id": 1269515,
+      "name": "Jaipur",
+      "latitude": 26.91962,
+      "longitude": 75.78781,
+      "elevation": 435.0,
+      "feature_code": "PPLA",
+      "country_code": "IN",
+      "timezone": "Asia/Kolkata",
+      "population": 3046163,
+      "country": "India",
+      "admin1": "Rajasthan",
+      "admin2": "Jaipur"
+    }
+  ],
+  "generationtime_ms": 0.09
+}

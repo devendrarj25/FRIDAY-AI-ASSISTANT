@@ -1,0 +1,480 @@
+{
+  "schema": 2,
+  "name": "Spreadsheets",
+  "version": "1.0.0",
+  "category": "documents",
+  "summary": "Read, total, filter and pivot Excel and CSV files, and write new ones.",
+  "description": "Lists sheets, reads ranges, describes a column (sum, average, median, min, max), filters rows, builds a pivot summary and spots duplicate rows, all without changing the file. Writing asks first: save a sheet as CSV, turn CSV into a new Excel workbook, add rows (a backup copy is kept) and convert with LibreOffice.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.read", "fs.write", "process.exec"],
+  "risk": "write",
+  "keywords": ["excel", "xlsx", "csv", "spreadsheet", "sheet", "pivot", "sum", "table"],
+  "inputs": [
+    "path",
+    "sheet",
+    "range",
+    "limit",
+    "column",
+    "where",
+    "rows",
+    "values",
+    "agg",
+    "columns",
+    "out",
+    "overwrite",
+    "csv",
+    "to"
+  ],
+  "approvalPrompt": "FRIDAY wants to use Spreadsheets on your file. Allow this?",
+  "actions": {
+    "sheets": {
+      "summary": "The sheets in a workbook, with their sizes",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["sheets", "tabs", "workbook"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The workbook or CSV (.xlsx, .csv, .tsv; .ods and .xls with LibreOffice).",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "path": "budget.xlsx"
+      },
+      "approvalPrompt": null,
+      "phrases": ["what sheets are in {path}", "{path} me kaun kaun si sheet hai"]
+    },
+    "read": {
+      "summary": "Read rows or a cell range",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["read", "rows", "range", "cells"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The workbook or CSV (.xlsx, .csv, .tsv; .ods and .xls with LibreOffice).",
+            "maxLength": 4096
+          },
+          "sheet": {
+            "type": "string",
+            "description": "Sheet name or number (default: the first).",
+            "maxLength": 200
+          },
+          "range": {
+            "type": "string",
+            "description": "Cell range like A1:F50 (default: the table with its header).",
+            "maxLength": 20
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Most rows to return.",
+            "minimum": 1,
+            "maximum": 5000
+          }
+        }
+      },
+      "example": {
+        "path": "budget.xlsx",
+        "limit": 20
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "show me {path}",
+        "read {range} from {path}",
+        "{path} ki rows dikhao",
+        "{path} की पंक्तियाँ दिखाओ"
+      ]
+    },
+    "stats": {
+      "summary": "Sum, average, median, min, max of a column",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["sum", "total", "average", "median", "statistics"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "column"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The workbook or CSV (.xlsx, .csv, .tsv; .ods and .xls with LibreOffice).",
+            "maxLength": 4096
+          },
+          "sheet": {
+            "type": "string",
+            "description": "Sheet name or number (default: the first).",
+            "maxLength": 200
+          },
+          "column": {
+            "type": "string",
+            "description": "Column header name, or a column letter like C.",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": {
+        "path": "budget.xlsx",
+        "column": "Amount"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "total of {column} in {path}",
+        "average {column}",
+        "{column} ka total kitna hai",
+        "{column} का कुल योग"
+      ]
+    },
+    "filter": {
+      "summary": "Rows where a column matches",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["filter", "where", "rows matching"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "where"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The workbook or CSV (.xlsx, .csv, .tsv; .ods and .xls with LibreOffice).",
+            "maxLength": 4096
+          },
+          "sheet": {
+            "type": "string",
+            "description": "Sheet name or number (default: the first).",
+            "maxLength": 200
+          },
+          "where": {
+            "type": "object",
+            "description": "The condition.",
+            "properties": {
+              "column": {
+                "type": "string",
+                "description": "Column header name, or a column letter like C.",
+                "maxLength": 200
+              },
+              "op": {
+                "type": "string",
+                "description": "How to compare.",
+                "enum": ["eq", "ne", "gt", "lt", "contains"]
+              },
+              "value": {
+                "type": "string",
+                "description": "Value to compare with.",
+                "maxLength": 1000
+              }
+            },
+            "required": ["column", "op", "value"]
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Most rows to return.",
+            "minimum": 1,
+            "maximum": 5000
+          }
+        }
+      },
+      "example": {
+        "path": "budget.xlsx",
+        "where": {
+          "column": "City",
+          "op": "eq",
+          "value": "Jaipur"
+        }
+      },
+      "approvalPrompt": null,
+      "phrases": ["rows in {path} where {column} is {value}", "sirf Jaipur wali rows dikhao"]
+    },
+    "pivot": {
+      "summary": "Summarise one column grouped by another",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["pivot", "group by", "summary", "subtotal"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "rows", "values"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The workbook or CSV (.xlsx, .csv, .tsv; .ods and .xls with LibreOffice).",
+            "maxLength": 4096
+          },
+          "sheet": {
+            "type": "string",
+            "description": "Sheet name or number (default: the first).",
+            "maxLength": 200
+          },
+          "rows": {
+            "type": "string",
+            "description": "Column header name, or a column letter like C.",
+            "maxLength": 200
+          },
+          "values": {
+            "type": "string",
+            "description": "Column header name, or a column letter like C.",
+            "maxLength": 200
+          },
+          "agg": {
+            "type": "string",
+            "description": "How to combine.",
+            "enum": ["sum", "count", "mean", "min", "max"]
+          }
+        }
+      },
+      "example": {
+        "path": "budget.xlsx",
+        "rows": "Category",
+        "values": "Amount",
+        "agg": "sum"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "total {values} by {rows}",
+        "pivot {path} by {rows}",
+        "{rows} ke hisaab se {values} jodo"
+      ]
+    },
+    "dedupe_preview": {
+      "summary": "Find duplicate rows (changes nothing)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["duplicates", "dedupe", "repeated rows"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The workbook or CSV (.xlsx, .csv, .tsv; .ods and .xls with LibreOffice).",
+            "maxLength": 4096
+          },
+          "sheet": {
+            "type": "string",
+            "description": "Sheet name or number (default: the first).",
+            "maxLength": 200
+          },
+          "columns": {
+            "type": "array",
+            "description": "Compare on these columns (default: all).",
+            "items": {
+              "type": "string",
+              "description": "Column header name, or a column letter like C.",
+              "maxLength": 200
+            }
+          }
+        }
+      },
+      "example": {
+        "path": "contacts.csv",
+        "columns": ["Email"]
+      },
+      "approvalPrompt": null,
+      "phrases": ["find duplicate rows in {path}", "duplicate entries dikhao"]
+    },
+    "to_csv": {
+      "summary": "Save one sheet as CSV",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["to csv", "export csv"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The workbook or CSV (.xlsx, .csv, .tsv; .ods and .xls with LibreOffice).",
+            "maxLength": 4096
+          },
+          "sheet": {
+            "type": "string",
+            "description": "Sheet name or number (default: the first).",
+            "maxLength": 200
+          },
+          "out": {
+            "type": "string",
+            "description": "Output file (default: beside the input as <name>-<suffix>).",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace the output file when it already exists."
+          }
+        }
+      },
+      "example": {
+        "path": "budget.xlsx"
+      },
+      "approvalPrompt": "FRIDAY wants to save a sheet of “{path}” as a CSV file. Allow this?",
+      "phrases": ["save {path} as csv", "excel ko csv me badlo"]
+    },
+    "from_csv": {
+      "summary": "Make a new Excel workbook from CSV text",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["csv to excel", "new workbook", "xlsx"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["csv", "out"],
+        "properties": {
+          "csv": {
+            "type": "string",
+            "description": "The CSV text (first line is the header).",
+            "maxLength": 5000000
+          },
+          "out": {
+            "type": "string",
+            "description": "The new .xlsx file.",
+            "maxLength": 4096
+          },
+          "sheet": {
+            "type": "string",
+            "description": "Sheet name or number (default: the first).",
+            "maxLength": 200
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace the output file when it already exists."
+          }
+        }
+      },
+      "example": {
+        "csv": "Name,Amount\nRent,12000\nFood,4500\n",
+        "out": "budget.xlsx"
+      },
+      "approvalPrompt": "FRIDAY wants to create the workbook “{out}”. Allow this?",
+      "phrases": [
+        "make an excel file from this csv",
+        "is data ki excel sheet bana do",
+        "इस डेटा की एक्सेल शीट बनाओ"
+      ]
+    },
+    "append_rows": {
+      "summary": "Add rows to the end of a sheet (backup kept)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["append", "add rows", "add entry"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "rows"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The workbook or CSV (.xlsx, .csv, .tsv; .ods and .xls with LibreOffice).",
+            "maxLength": 4096
+          },
+          "sheet": {
+            "type": "string",
+            "description": "Sheet name or number (default: the first).",
+            "maxLength": 200
+          },
+          "rows": {
+            "type": "array",
+            "description": "Rows to add, each a list of cells.",
+            "items": {
+              "type": "array",
+              "description": "One row."
+            }
+          }
+        }
+      },
+      "example": {
+        "path": "expenses.csv",
+        "rows": [["2026-12-20", "Tea", 40]]
+      },
+      "approvalPrompt": "FRIDAY wants to ADD rows to “{path}” (a backup copy is kept for workbooks). Allow this?",
+      "phrases": ["add a row to {path}", "{path} me nayi entry jodo", "{path} में नई पंक्ति जोड़ो"]
+    },
+    "convert": {
+      "summary": "Convert with LibreOffice (xlsx, csv, pdf, ods)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["convert", "to pdf", "ods", "xlsx"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "to"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The workbook or CSV (.xlsx, .csv, .tsv; .ods and .xls with LibreOffice).",
+            "maxLength": 4096
+          },
+          "to": {
+            "type": "string",
+            "description": "Target format.",
+            "enum": ["xlsx", "csv", "pdf", "ods"]
+          },
+          "out": {
+            "type": "string",
+            "description": "Output file (default: beside the input as <name>-<suffix>).",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace the output file when it already exists."
+          }
+        }
+      },
+      "example": {
+        "path": "budget.xlsx",
+        "to": "pdf"
+      },
+      "approvalPrompt": "FRIDAY wants to convert “{path}” to {to} with LibreOffice. Allow this?",
+      "requires": {
+        "bins": [
+          {
+            "bin": "soffice",
+            "catalogId": "LibreOffice"
+          }
+        ]
+      },
+      "phrases": ["convert {path} to {to}", "{path} ko pdf bana do"]
+    }
+  }
+}

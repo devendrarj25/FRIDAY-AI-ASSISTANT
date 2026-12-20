@@ -14,3 +14,5 @@ export * from "./text";
 export * from "./media";
 export * from "./time";
 export * from "./math";
+export * from "./knowledge";
+export * from "./productivity";

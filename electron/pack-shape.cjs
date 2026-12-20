@@ -75,6 +75,8 @@ const TOOL_SEGMENTS = new Set([
   "media",
   "time",
   "math",
+  "knowledge",
+  "productivity",
   "health",
   "custom",
 ]);
@@ -184,7 +186,14 @@ function isToolkit(pack) {
       action &&
       typeof action === "object" &&
       !Array.isArray(action) &&
-      (action.params !== undefined || action.risk !== undefined || action.default !== undefined),
+      (action.params !== undefined ||
+        action.risk !== undefined ||
+        action.default !== undefined ||
+        // Manifest v2 action flags (electron/capabilities.cjs actionExtras) belong to no other tree either.
+        Array.isArray(action.phrases) ||
+        (action.limits && typeof action.limits === "object") ||
+        typeof action.private === "boolean" ||
+        typeof action.network === "boolean"),
   );
 }
 

@@ -207,6 +207,8 @@ describe("the whole root is indexed", () => {
       "machine",
       "ollama-store",
       "npm-global",
+      // toolkitRows: one row per toolkit of the Tools page.
+      "friday-toolkits",
     ]);
     expect(new Set(Object.keys(inventory.HOMES))).toEqual(produced);
   });

@@ -97,4 +97,66 @@ describe("Tools page customization", () => {
     // Without the list, only a single safe action goes on unconfirmed; a whole toolkit always asks first.
     expect(market).toMatch(/pack\.risk === "safe" && target\.includes\("#"\)/);
   });
+
+  it("adds the round 2 controls from the same shared parts, each wired to a real handler", () => {
+    for (const pinned of [
+      '"Needs setup"',
+      "Needs setup (",
+      "Pinned (",
+      '"Runs today"',
+      "Most used",
+      "Recently used",
+      "<ToolRunsPanel",
+      "<ToolJobsPanel",
+      "<ToolSettingsTransfer",
+      'aria-keyshortcuts="/ Escape"',
+      "safeWaiting={tiersReading}",
+      "onInstall={onInstall}",
+      "onOpenInstallManager={openInstallManager}",
+      "onAsk={(a) => onAsk(openRow, a)}",
+    ]) {
+      expect(source, pinned).toContain(pinned);
+    }
+    // Install asks first, then queues with the owner's OK, and checks what the queue answers.
+    expect(source).toMatch(
+      /title: `Install \$\{m\.name\}\?`[\s\S]{0,600}installer\.enqueue\(installPkgOf\(m\.catalogId\), "install", \{ consent: true \}\)[\s\S]{0,80}if \(!job\)[\s\S]{0,80}Unknown package/,
+    );
+    expect(source).toContain("navigate(installManagerLink(catalogId))");
+    // Health follows main's broadcast, and Refresh checks every program again.
+    expect(source).toContain("toolsBridge()?.onToolHealthChanged?.(() => void loadHealth())");
+    expect(source).toContain("await Promise.all([refresh(), loadHealth(true)]);");
+    expect(source).toMatch(/navigate\(\{ to: "\/", search: \{ draft: askPrompt\(t, a\) \} \}\)/);
+    // Clear history waits for a yes; one keydown listener, never while typing.
+    expect(source).toMatch(/title: "Clear the tool run history\?"[\s\S]{0,400}destructive: true/);
+    expect(source.match(/addEventListener\("keydown"/g)).toHaveLength(1);
+    expect(source).toContain("if (typing(event.target)) return;");
+    // No timer of its own: the clock is the shared one, jobs follow their broadcast.
+    expect(source).not.toMatch(/setInterval\(/);
+  });
+
+  it("keeps new panels honest: their own empty states, the jobs broadcast, and the one enable store", () => {
+    const runs = read("src/components/friday/tools/ToolRunsPanel.tsx");
+    const jobs = read("src/components/friday/tools/ToolJobsPanel.tsx");
+    const transfer = read("src/components/friday/tools/ToolSettingsTransfer.tsx");
+    const details = read("src/components/friday/tools/ToolDetails.tsx");
+    const bulk = read("src/components/friday/tools/ToolBulkBar.tsx");
+    expect(runs).toContain('"No runs yet"');
+    expect(runs).toContain('hint="inputs are not kept"');
+    expect(runs).toMatch(/<ErrorState[\s\S]{0,120}onRetry=\{onRetry\}/);
+    expect(runs).toContain("Run again");
+    expect(jobs).toContain("onToolJobsChanged");
+    expect(jobs).toContain("stopToolJob");
+    expect(jobs).not.toMatch(/setInterval\(/);
+    expect(transfer).toContain("setCapabilitiesEnabled(plan.changes)");
+    expect(transfer).toContain("setToolPolicy");
+    expect(transfer).toContain('confirmLabel: "Import"');
+    expect(details).toContain("Ask FRIDAY");
+    expect(details).toContain("Open Install Manager");
+    expect(details).toContain('"Reading kernel tiers…"');
+    expect(details).toMatch(/disabled=\{[^}]*a\.risk !== "safe"[^}]*\}[\s\S]{0,800}Try/);
+    expect(bulk).toMatch(/disabled=\{off \|\| safeWaiting\}/);
+    // Pins live in preferences, not in a second enable store.
+    expect(source).toContain('preferences.setField("toolsPinned"');
+    expect(source).not.toMatch(/capabilities\.json|localStorage/);
+  });
 });

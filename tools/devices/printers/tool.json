@@ -1,0 +1,184 @@
+{
+  "schema": 2,
+  "name": "Printers",
+  "version": "1.0.0",
+  "category": "devices",
+  "summary": "Printers, the default printer and the queue; print a file, cancel a job or change the default (each asks).",
+  "description": "Reads this PC's printers, the default printer and the print queue. Printing a file, cancelling a job and changing the default printer ask first. Text, web pages and images print from a hidden FRIDAY window with scripts off; a PDF goes to the app that prints PDFs on this PC, else LibreOffice; office files print through LibreOffice, which the Install Manager installs. Windows only (the printer list also works in the desktop app elsewhere).",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["devices.print"],
+  "risk": "write",
+  "keywords": ["print", "printer", "queue", "pdf", "default printer", "paper"],
+  "inputs": ["printer", "path", "copies", "duplex", "color", "jobId"],
+  "approvalPrompt": "FRIDAY wants to use a printer on this PC. Allow this?",
+  "requires": {
+    "platform": ["win32"]
+  },
+  "actions": {
+    "printers": {
+      "summary": "List the printers and their status",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["printers", "printer", "status", "offline"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": ["which printers do I have", "printer online hai kya"]
+    },
+    "default_printer": {
+      "summary": "Show the default printer",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["default printer", "printer"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": ["which is my default printer", "default printer kaunsa hai"]
+    },
+    "queue": {
+      "summary": "Show the print queue",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["queue", "jobs", "printing", "stuck"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "printer": {
+            "type": "string",
+            "description": "The printer's name, as printers lists it.",
+            "maxLength": 260
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": ["what is in the print queue", "print queue dikhao"]
+    },
+    "print": {
+      "summary": "Print a file (text, web page, image, PDF or office file)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["print", "printout", "paper"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file to print.",
+            "maxLength": 4096
+          },
+          "printer": {
+            "type": "string",
+            "description": "The printer (default: the default printer).",
+            "maxLength": 260
+          },
+          "copies": {
+            "type": "integer",
+            "description": "Copies, 1 to 20 (default 1).",
+            "minimum": 1,
+            "maximum": 20
+          },
+          "duplex": {
+            "type": "string",
+            "description": "Two-sided: long, short or off.",
+            "enum": ["long", "short", "off"]
+          },
+          "color": {
+            "type": "boolean",
+            "description": "Print in colour (default: the printer's setting)."
+          }
+        }
+      },
+      "example": {
+        "path": "notes.txt"
+      },
+      "approvalPrompt": "FRIDAY wants to print a file. Allow this?",
+      "phrases": ["print this pdf", "ye file print karo", "print two copies"]
+    },
+    "cancel_job": {
+      "summary": "Cancel a print job",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["cancel", "job", "stop printing"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["printer", "jobId"],
+        "properties": {
+          "printer": {
+            "type": "string",
+            "description": "The printer's name.",
+            "maxLength": 260
+          },
+          "jobId": {
+            "type": "integer",
+            "description": "The job's number, from queue.",
+            "minimum": 1
+          }
+        }
+      },
+      "example": {
+        "printer": "Microsoft Print to PDF",
+        "jobId": 1
+      },
+      "approvalPrompt": "FRIDAY wants to cancel a print job. Allow this?",
+      "phrases": ["cancel the stuck print job", "print job cancel karo"]
+    },
+    "set_default": {
+      "summary": "Make a printer the default",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["default", "set default", "printer"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["printer"],
+        "properties": {
+          "printer": {
+            "type": "string",
+            "description": "The printer's name, as printers lists it.",
+            "maxLength": 260
+          }
+        }
+      },
+      "example": {
+        "printer": "Microsoft Print to PDF"
+      },
+      "approvalPrompt": "FRIDAY wants to change the default printer. Allow this?",
+      "phrases": ["make the office printer the default", "default printer badlo"]
+    }
+  }
+}

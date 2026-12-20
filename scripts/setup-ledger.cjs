@@ -300,12 +300,8 @@ function folderContentsOf(target) {
   }
 }
 
-/**
- * Where an item of this `home` belongs: a friday-* home is a folder under <FRIDAY_ROOT> (runtime/.venv, runtime, models,
- * cache/stt), the machine, npm-global and ollama-store homes are PC system paths (no folder under the root; Ollama's store
- * is OLLAMA_MODELS, else the user's .ollama/models). "" when unknown.
- */
-const SYSTEM_HOMES = new Set(["machine", "npm-global", "ollama-store"]);
+// Homes outside <root>: this PC, npm and Ollama's stores, and the toolkits that ship in the program (`friday-toolkits`).
+const SYSTEM_HOMES = new Set(["machine", "npm-global", "ollama-store", "friday-toolkits"]);
 const HOME_FOLDERS = {
   "friday-python-env": ["runtime"],
   "friday-runtime": ["runtime"],
@@ -313,6 +309,11 @@ const HOME_FOLDERS = {
   "friday-models": ["models", "brain-data", "runtime"],
   "friday-speech": ["cache"],
 };
+/**
+ * Where an item of this `home` belongs: a friday-* home is a folder under <FRIDAY_ROOT> (runtime/.venv, runtime, models,
+ * cache/stt), the machine, npm-global, ollama-store and friday-toolkits homes are outside the root (no folder under it;
+ * Ollama's store is OLLAMA_MODELS, else the user's .ollama/models). "" when unknown.
+ */
 function expectedPlace(home, root) {
   const base = rootOf(root);
   if (home in HOME_FOLDERS) return base ? path.join(base, HOME_FOLDERS[home][0]) : "";

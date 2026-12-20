@@ -349,7 +349,7 @@
       "sensitive": true,
       "keywords": ["push", "publish"],
       "kernelTool": null,
-      "mirrors": ["git.push"],
+      "mirrors": ["git.push", "git"],
       "params": {
         "type": "object",
         "additionalProperties": false,

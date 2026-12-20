@@ -190,6 +190,76 @@ describe("manifest schema 2 is read as a toolkit of actions", () => {
     expect(action(item, "dump")).toMatchObject({ default: "off", enabled: false, sensitive: true });
   });
 
+  it("reads the manifest v2 flags without letting any of them raise a default or lower a tier", () => {
+    const { appRoot, workspaceRoot } = fixture();
+    writeToolkit(appRoot, "productivity/flags", {
+      schema: 2,
+      name: "Flags",
+      category: "productivity",
+      entry: "index.cjs",
+      approvalPrompt: "FRIDAY wants to use Flags. Allow this?",
+      actions: {
+        pass: { summary: "Passphrase", risk: "safe", private: true, params: strict({}) },
+        net: {
+          summary: "Fetch",
+          risk: "safe",
+          network: true,
+          phrases: ["fetch it"],
+          params: strict({}),
+        },
+        wifi: {
+          summary: "Wi-Fi profile",
+          risk: "write",
+          private: true,
+          default: "on",
+          params: strict({}),
+        },
+        run: {
+          summary: "Run",
+          risk: "exec",
+          default: "on",
+          private: false,
+          limits: { timeoutMs: 5000 },
+          requires: { bins: [{ bin: "ffmpeg", catalogId: "FFmpeg" }] },
+          params: strict({}),
+        },
+      },
+    });
+    const item = capabilities
+      .list({ appRoot, workspaceRoot })
+      .items.find((entry) => entry.id === "tools/productivity/flags")!;
+    const flags = (name: string) => action(item, name) as Action & Record<string, unknown>;
+    // Private is not sensitive: a safe private action stays on, a write one asks; exec stays off whatever it claims.
+    expect(flags("pass")).toMatchObject({
+      default: "on",
+      enabled: true,
+      private: true,
+      sensitive: false,
+    });
+    expect(flags("wifi")).toMatchObject({ default: "ask", private: true });
+    expect(flags("net")).toMatchObject({
+      default: "on",
+      network: true,
+      phrases: ["fetch it"],
+      private: false,
+    });
+    expect(flags("run")).toMatchObject({
+      risk: "exec",
+      default: "off",
+      enabled: false,
+      limits: { timeoutMs: 5000 },
+      requires: { bins: [{ bin: "ffmpeg", catalogId: "FFmpeg" }] },
+    });
+    // An action that declares nothing carries the plain shape.
+    expect(action(kit({ appRoot, workspaceRoot }), "encode")).toMatchObject({
+      private: false,
+      network: false,
+      phrases: [],
+      requires: null,
+      limits: null,
+    });
+  });
+
   it("reads an unknown tier as exec, never as safe", () => {
     const item = kit(fixture());
     expect(action(item, "odd").risk).toBe("exec");

@@ -13,6 +13,8 @@ const { lazyModule } = require("./lazy-module.cjs");
 // Loaded by the first workspace tool that needs the sandbox, not when this file is read.
 const sandbox = lazyModule(() => require("./sandbox.cjs"));
 const toolPack = lazyModule(() => require("./tool-pack.cjs"));
+// The shared helpers a shipped toolkit runs with (programs, Python, PowerShell, folders, fetch, health).
+const toolkitRuntime = lazyModule(() => require("./toolkit-runtime.cjs"));
 
 function isRoots(value) {
   return Boolean(
@@ -421,6 +423,16 @@ function resolveAction(rootOrRoots, id, input = {}) {
       ? [requested]
       : []),
   ];
+  let health = null;
+  try {
+    // What the last health check found for this action (never computed here): main and the router read it.
+    health = toolkitRuntime.cachedHealth(item.id, actionName);
+  } catch {
+    health = null;
+  }
+  // A custom pack that asked for the network asks once before its first run, even a safe action (G12).
+  const firstRunAsk = firstRunPending(roots.workspaceRoot, item);
+  const tierNow = action.effectiveRisk || capabilities.effectiveRiskOf(action);
   return {
     ok: true,
     item,
@@ -429,8 +441,15 @@ function resolveAction(rootOrRoots, id, input = {}) {
     action,
     args: { ...preset, ...raw },
     enabled: Boolean(action.enabled),
-    effectiveRisk: action.effectiveRisk || capabilities.effectiveRiskOf(action),
+    effectiveRisk: firstRunAsk ? capabilities.maxRisk(tierNow, "write") : tierNow,
+    ...(firstRunAsk ? { firstRunAsk: true } : {}),
     sensitive: Boolean(action.sensitive),
+    private: action.private === true,
+    network: action.network === true,
+    requires: action.requires || null,
+    limits: action.limits || null,
+    secretParams: Array.isArray(action.secretParams) ? action.secretParams : [],
+    health,
     kernelTool: action.kernelTool || null,
     approvalPrompt: action.approvalPrompt || item.approvalPrompt || "",
     policyKeys: [...new Set(policyKeys)],
@@ -515,7 +534,7 @@ function recordRun(workspaceRoot, entry) {
     ms: Number(entry.ms) || 0,
     error: entry.ok
       ? null
-      : entry.sensitive
+      : entry.sensitive || entry.private
         ? "failed (details withheld)"
         : entry.error == null
           ? null
@@ -537,8 +556,11 @@ function recordRun(workspaceRoot, entry) {
   }
 }
 
-/** The newest runs (newest first) of a toolkit, a toolkit action (`id#action`), or all. */
-function runs(workspaceRoot, id, limit = 10) {
+/**
+ * The newest runs (newest first) of a toolkit, a toolkit action (`id#action`), or all. `limit` is capped at 200 for a
+ * caller; the usage summary reads the whole journal (`unbounded`).
+ */
+function runs(workspaceRoot, id, limit = 10, { unbounded = false } = {}) {
   if (!workspaceRoot) return [];
   const wanted = String(id || "");
   const rows = [];
@@ -565,8 +587,208 @@ function runs(workspaceRoot, id, limit = 10) {
       }
     }
   }
+  if (unbounded) return rows.reverse();
   const max = Math.max(1, Math.min(200, Number(limit) || 10));
   return rows.slice(-max).reverse();
+}
+
+/**
+ * Does this toolkit still owe its first-run question? Only a workspace (custom) pack that asked for the "network"
+ * permission does, until the run log holds one run of it that the owner let through (asked or allowed, and ok). The
+ * sandbox cannot tell what such a pack sends, so its first run asks once even when its code reads as safe. Clearing the
+ * run history makes it ask once more, never less.
+ */
+function firstRunPending(workspaceRoot, item) {
+  if (!workspaceRoot || !item || item.origin !== "workspace") return false;
+  const permissions = Array.isArray(item.permissions) ? item.permissions.map(String) : [];
+  if (!permissions.includes("network")) return false;
+  return !runs(workspaceRoot, item.id, 0, { unbounded: true }).some(
+    (row) => row && row.ok === true && (row.decision === "asked" || row.decision === "allow"),
+  );
+}
+
+/** Removes the run journal (both files). The Tools page's "Clear history"; returns how many files went. */
+function clearRuns(workspaceRoot) {
+  if (!workspaceRoot) return { ok: false, removed: 0, error: "No FRIDAY workspace is selected." };
+  let removed = 0;
+  for (const name of [RUN_LOG, RUN_LOG_OLD]) {
+    try {
+      fs.rmSync(path.join(workspaceRoot, name));
+      removed += 1;
+    } catch {
+      /* not there */
+    }
+  }
+  return { ok: true, removed };
+}
+
+const startOfDay = (at) => {
+  const day = new Date(at);
+  day.setHours(0, 0, 0, 0);
+  return day.getTime();
+};
+
+/**
+ * How the catalogue is used, from the run journal: per toolkit and per `toolkit#action`, `{ runs, ok, okPct, lastAt,
+ * avgMs }`, and `today` (runs since local midnight). Nothing about inputs or outputs exists to read.
+ */
+function usage(workspaceRoot, { now = Date.now() } = {}) {
+  const rows = runs(workspaceRoot, "", 0, { unbounded: true });
+  const toolkits = {};
+  const actions = {};
+  const bump = (map, key, row) => {
+    const entry = map[key] || (map[key] = { runs: 0, ok: 0, totalMs: 0, lastAt: 0 });
+    entry.runs += 1;
+    if (row.ok) entry.ok += 1;
+    entry.totalMs += Number(row.ms) || 0;
+    entry.lastAt = Math.max(entry.lastAt, Number(row.at) || 0);
+  };
+  const midnight = startOfDay(now);
+  let today = 0;
+  for (const row of rows) {
+    if (!row || !row.id) continue;
+    bump(toolkits, row.id, row);
+    if (row.action) bump(actions, `${row.id}#${row.action}`, row);
+    if ((Number(row.at) || 0) >= midnight) today += 1;
+  }
+  const finish = (map) =>
+    Object.fromEntries(
+      Object.entries(map).map(([key, entry]) => [
+        key,
+        {
+          runs: entry.runs,
+          ok: entry.ok,
+          okPct: entry.runs ? Math.round((entry.ok / entry.runs) * 100) : 0,
+          lastAt: entry.lastAt || null,
+          avgMs: entry.runs ? Math.round(entry.totalMs / entry.runs) : 0,
+        },
+      ]),
+    );
+  const perAction = finish(actions);
+  const perToolkit = finish(toolkits);
+  for (const [id, entry] of Object.entries(perToolkit)) {
+    // The page reads a toolkit's actions under it, keyed by the action name.
+    entry.actions = {};
+    for (const [key, row] of Object.entries(perAction))
+      if (key.startsWith(`${id}#`)) entry.actions[key.slice(id.length + 1)] = row;
+  }
+  return { ok: true, total: rows.length, today, toolkits: perToolkit, actions: perAction };
+}
+
+/* ------------------------------------------------------- settings transfer */
+
+const SETTINGS_KIND = "friday-tool-settings";
+const SETTINGS_VERSION = 1;
+const POLICY_DECISIONS = new Set(["allow", "ask", "deny"]);
+const MAX_PINNED = 200;
+const MAX_SETTINGS_KEYS = 5000;
+const isToolKey = (key) => typeof key === "string" && key.startsWith("tools/") && key.length <= 300;
+
+/**
+ * The toolkit settings the Tools page may change (`toolkitSettings` in settings.json), each checked: the home city for
+ * Weather, metric or imperial units, a language tag, an IANA time zone, and the HTTP client's "Allow local network
+ * addresses" switch (`httpAllowLocal`, true only when set to exactly true). An empty text clears the value back to
+ * FRIDAY's default. Anything else in the patch is dropped. Answers `{ok, settings}` merged over `current`.
+ */
+const TOOLKIT_SETTINGS = Object.freeze([
+  "homeCity",
+  "units",
+  "language",
+  "timeZone",
+  "httpAllowLocal",
+]);
+function sanitizeToolkitSettings(patch, current = {}) {
+  if (!patch || typeof patch !== "object" || Array.isArray(patch))
+    return { ok: false, error: "No settings to change." };
+  const base = current && typeof current === "object" && !Array.isArray(current) ? current : {};
+  const out = {};
+  for (const key of TOOLKIT_SETTINGS) if (base[key] !== undefined) out[key] = base[key];
+  const textOf = (value, max) =>
+    typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, max) : null;
+  for (const [key, value] of Object.entries(patch)) {
+    if (!TOOLKIT_SETTINGS.includes(key)) continue;
+    if (key === "httpAllowLocal") {
+      out.httpAllowLocal = value === true;
+      continue;
+    }
+    const text = textOf(value, key === "homeCity" ? 80 : 64);
+    if (text === null) return { ok: false, error: `${key} must be text.` };
+    if (!text) {
+      delete out[key];
+      continue;
+    }
+    if (key === "units" && text !== "metric" && text !== "imperial")
+      return { ok: false, error: "Units are metric or imperial." };
+    if (key === "language" && !/^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(text))
+      return { ok: false, error: "The language is a tag like en, hi or en-IN." };
+    if (key === "timeZone") {
+      try {
+        new Intl.DateTimeFormat("en", { timeZone: text });
+      } catch {
+        return { ok: false, error: `${text} is not a time zone this PC knows.` };
+      }
+    }
+    if (key === "homeCity" && /[<>{}\\]/.test(text))
+      return { ok: false, error: "The home city is a plain place name." };
+    out[key] = text;
+  }
+  return { ok: true, settings: out };
+}
+
+/**
+ * A tool settings file (the Tools page's "Export settings" / "Import settings") with its shape checked and anything
+ * else dropped: `{ kind, version, exportedAt, enabled: {toolKey: bool}, policy: {toolKey: allow|ask|deny}, pinned }`.
+ * Only `tools/` keys survive, so a file can never carry a secret, an input, or a switch of another section. Main runs
+ * this on the way out (save) and on the way in (open); the page then shows the diff and applies it through the one
+ * switch store and the one policy store.
+ */
+function sanitizeToolSettings(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || raw.kind !== SETTINGS_KIND)
+    return { ok: false, error: "That file is not a FRIDAY tool settings file." };
+  const version = Number(raw.version);
+  if (version !== SETTINGS_VERSION)
+    return {
+      ok: false,
+      error:
+        version > SETTINGS_VERSION
+          ? "That settings file is from a newer FRIDAY."
+          : "That settings file has no version FRIDAY knows.",
+    };
+  const enabled = {};
+  const policy = {};
+  let count = 0;
+  for (const [key, value] of Object.entries(
+    raw.enabled && typeof raw.enabled === "object" ? raw.enabled : {},
+  )) {
+    if (count >= MAX_SETTINGS_KEYS) break;
+    if (isToolKey(key) && typeof value === "boolean") {
+      enabled[key] = value;
+      count += 1;
+    }
+  }
+  for (const [key, value] of Object.entries(
+    raw.policy && typeof raw.policy === "object" ? raw.policy : {},
+  )) {
+    if (count >= MAX_SETTINGS_KEYS) break;
+    if (isToolKey(key) && POLICY_DECISIONS.has(value)) {
+      policy[key] = value;
+      count += 1;
+    }
+  }
+  const at = Date.parse(String(raw.exportedAt || ""));
+  return {
+    ok: true,
+    file: {
+      kind: SETTINGS_KIND,
+      version: SETTINGS_VERSION,
+      exportedAt: Number.isFinite(at) ? new Date(at).toISOString() : new Date(0).toISOString(),
+      enabled,
+      policy,
+      pinned: [
+        ...new Set((Array.isArray(raw.pinned) ? raw.pinned : []).filter(isToolKey).map(String)),
+      ].slice(0, MAX_PINNED),
+    },
+  };
 }
 
 /**
@@ -579,7 +801,11 @@ function kernelToolStates(rootOrRoots) {
   const states = {};
   for (const item of decorated(normalizeRoots(rootOrRoots))) {
     for (const action of item.actions || []) {
-      const ownerOff = !action.enabled && action.default !== "off";
+      // The owner's off: an action on by default that is off now, or any action the owner switched off himself
+      // (its own switch or the toolkit's), so switching git-code#push off also turns the generic kernel `git` off.
+      const ownerOff =
+        !action.enabled &&
+        (action.default !== "off" || action.source === "action" || action.source === "toolkit");
       const declared = capabilities.effectiveRiskOf({ risk: action.risk });
       for (const name of [action.kernelTool, ...(action.mirrors || [])]) {
         if (!name || states[name] === false) continue;
@@ -622,6 +848,15 @@ console.log("tool finished");
 `;
 }
 
+/** An honest "not on this machine" answer (`needsInstall`, `unsupported`, `offline`), or "" for any other answer. */
+function environmentAnswer(value) {
+  if (!value || typeof value !== "object") return "";
+  if (value.needsInstall) return "needsInstall";
+  if (value.unsupported) return "unsupported";
+  if (value.offline) return "offline";
+  return "";
+}
+
 async function verifyCandidate(
   root,
   { code, sample = {}, allowNetwork = false, risk, permissions } = {},
@@ -637,12 +872,21 @@ async function verifyCandidate(
     timeoutMs: 30000,
     allowNetwork,
   });
+  const value = result.result?.value ?? null;
+  // An answer of {ok:false} to its own sample fails the candidate, unless it is an honest answer about this machine.
+  const refused =
+    value && typeof value === "object" && value.ok === false && !environmentAnswer(value);
   return {
-    ok: Boolean(result.ok && result.result?.ok),
-    output: result.output,
-    value: result.result?.value ?? null,
+    ok: Boolean(result.ok && result.result?.ok) && !refused,
+    output: refused
+      ? `${result.output || ""}\nThe tool answered its own example with ok:false: ${String(value.error || "no reason given").slice(0, 300)}`
+      : result.output,
+    value,
     ms: result.ms,
     derivedRisk,
+    ...(value && typeof value === "object" && environmentAnswer(value)
+      ? { environment: environmentAnswer(value) }
+      : {}),
   };
 }
 
@@ -650,9 +894,50 @@ function write(workspaceRoot, pack) {
   return capabilities.installPack({ workspaceRoot }, { ...pack, tree: "tools" }, "tools");
 }
 
+/**
+ * Where a toolkit's `require` of a main-process module lands. Toolkits reach `electron/<name>.cjs` by a path relative to
+ * their own folder (`tools/<cat>/<kit>/../../../electron`), which is right in a checkout. In the installed app `tools/`
+ * is an extra resource beside app.asar (and the FRIDAY folder may hold its own copy), so that path does not exist; the
+ * same file is this module's own sibling. Only a request from a file under a `tools` folder, for a missing
+ * `electron/<name>.cjs`, is mapped, and only to FRIDAY's own main-process folder. Answers the mapped path, or null.
+ */
+function toolkitElectronTarget(request, parentFile, ownDir = __dirname) {
+  if (typeof request !== "string" || typeof parentFile !== "string") return null;
+  if (!/[\\/]tools[\\/]/.test(parentFile)) return null;
+  const absolute = path.isAbsolute(request)
+    ? request
+    : request.startsWith(".")
+      ? path.resolve(path.dirname(parentFile), request)
+      : null;
+  if (!absolute || path.basename(path.dirname(absolute)) !== "electron") return null;
+  const name = path.basename(absolute);
+  if (!/^[a-z0-9][a-z0-9-]*(?:\.cjs)?$/i.test(name)) return null;
+  const target = path.join(ownDir, name);
+  return path.resolve(target) === path.resolve(absolute) ? null : target;
+}
+
+let toolkitRequiresMapped = false;
+/** Once per process: a toolkit's missing `electron/<name>.cjs` resolves to FRIDAY's own (toolkitElectronTarget). */
+function mapToolkitElectronRequires() {
+  if (toolkitRequiresMapped) return;
+  toolkitRequiresMapped = true;
+  const Module = require("module");
+  const original = Module._resolveFilename;
+  Module._resolveFilename = function resolveToolkitElectron(request, parent, isMain, options) {
+    try {
+      return original.call(this, request, parent, isMain, options);
+    } catch (error) {
+      const mapped = toolkitElectronTarget(request, parent && parent.filename);
+      if (!mapped) throw error;
+      return original.call(this, mapped, parent, isMain, options);
+    }
+  };
+}
+
 function loadShipped(item) {
   const file = entryFile(item);
   if (!file) return null;
+  mapToolkitElectronRequires();
   return require(file);
 }
 
@@ -664,12 +949,19 @@ async function invokeShipped(item, input, ctx) {
   if (!fn) return { ok: false, error: "This tool does not export run()." };
   const value = await fn(input || {}, ctx || {});
   if (value && typeof value === "object" && value.ok === false) {
-    return { ok: false, error: String(value.error || "tool failed"), value };
+    // An honest "not on this machine" answer is lifted to the top, where the chat, the model bridge and the Tools
+    // page read it (the Install chip, the offline note).
+    const environment = {};
+    if (value.needsInstall && typeof value.needsInstall === "object")
+      environment.needsInstall = value.needsInstall;
+    if (value.unsupported) environment.unsupported = true;
+    if (value.offline) environment.offline = true;
+    return { ok: false, error: String(value.error || "tool failed"), value, ...environment };
   }
   return { ok: true, value };
 }
 
-async function invokeCustom(item, input, workspace, ctx) {
+async function invokeCustom(item, input, workspace, ctx, timeoutMs = 0) {
   const file = entryFile(item);
   if (!file) return { ok: false, error: "This tool has no index.cjs to run." };
   let code = "";
@@ -684,7 +976,7 @@ async function invokeCustom(item, input, workspace, ctx) {
     root: workspace,
     code: harness(code, input || {}, ctx || {}),
     language: "node",
-    timeoutMs: 60000,
+    timeoutMs: Number(timeoutMs) > 0 ? Math.min(Number(timeoutMs), 10 * 60_000) : 60000,
     allowNetwork,
   });
   const ok = Boolean(result.ok && result.result?.ok);
@@ -710,6 +1002,253 @@ function fromKernel(answer) {
   return { ok: true, value: answer };
 }
 
+/* ---------------------------------------------------------------- services */
+
+/** Kernel methods a shipped toolkit may call (`ctx.services.kernelMethod`), with the tier each needs at least. */
+const KERNEL_METHODS = Object.freeze({
+  "memory.search": "safe",
+  "memory.status": "safe",
+  // The SQLite copy of the memory page (recall, recent, note_list); a read.
+  "memstore.search": "safe",
+  "privacy.classify": "safe",
+  // A model call goes through the kernel, so the privacy and billing firewalls apply to it.
+  "chat.complete": "safe",
+  "memory.add": "write",
+  "memory.remove": "write",
+});
+/** Connectors a toolkit may call through `ctx.services.connectors` this release. */
+const SERVICE_CONNECTORS = new Set(["github"]);
+/** Native notices one toolkit may raise per minute (`ctx.services.notify`); more answer false and show nothing. */
+const NOTICES_PER_MINUTE = 6;
+const noticeTimes = new Map();
+function noticeAllowed(toolkitId, now = Date.now()) {
+  const recent = (noticeTimes.get(toolkitId) || []).filter((at) => now - at < 60_000);
+  if (recent.length >= NOTICES_PER_MINUTE) {
+    noticeTimes.set(toolkitId, recent);
+    return false;
+  }
+  recent.push(now);
+  noticeTimes.set(toolkitId, recent);
+  return true;
+}
+/** One toolkit action may run another (through the gate again), at most this deep. */
+const MAX_NESTING = 2;
+const RISK_RANK = { safe: 0, write: 1, exec: 2 };
+const rankOf = (risk) =>
+  Object.prototype.hasOwnProperty.call(RISK_RANK, risk) ? RISK_RANK[risk] : 2;
+
+const refuse = (error, extra = {}) => ({ ok: false, error, ...extra });
+
+/**
+ * The arguments a toolkit's kernel call carries, with every firewall override taken out: a toolkit can never say the
+ * owner OK'd a paid model (`explicitPaid`) or a cloud send of private text (`privacyConfirmed`). Only the owner's own
+ * click carries those, so the billing and privacy firewalls decide a toolkit's model call as for any other.
+ */
+const FIREWALL_OVERRIDES = Object.freeze(["explicitPaid", "privacyConfirmed"]);
+function firewallArgs(method, args) {
+  const out = args && typeof args === "object" && !Array.isArray(args) ? { ...args } : {};
+  for (const key of FIREWALL_OVERRIDES) delete out[key];
+  if (method === "chat.complete" && out.requirements && typeof out.requirements === "object") {
+    out.requirements = { ...out.requirements };
+    for (const key of FIREWALL_OVERRIDES) delete out.requirements[key];
+  }
+  return out;
+}
+
+/**
+ * What a shipped toolkit action gets as `ctx.services`, built from main's raw services for this one call. Each door is
+ * narrowed to the action that runs: the kernel methods of the allowlist up to its tier, another action only through the
+ * gate and at most two deep, its own jobs, the GitHub connector up to its tier, printing only from an action that asks,
+ * and a secret only when the toolkit declared it, injected into a request and never handed back. A custom (sandboxed)
+ * tool never gets services.
+ */
+function buildServices(raw, resolution, depth = 0) {
+  if (!raw || typeof raw !== "object") return null;
+  const toolkitId = resolution.toolkitId;
+  const caller = `${toolkitId}#${resolution.actionName}`;
+  const tier = resolution.effectiveRisk || "exec";
+  const declaredSecrets =
+    resolution.requires && Array.isArray(resolution.requires.secrets)
+      ? resolution.requires.secrets
+      : [];
+  const jobs = raw.jobs && typeof raw.jobs === "object" ? raw.jobs : null;
+  const ownJob = (id) => {
+    const job = jobs && typeof jobs.get === "function" ? jobs.get(id) : null;
+    return Boolean(job && job.toolkitId === toolkitId);
+  };
+  return Object.freeze({
+    caller,
+    depth,
+    async kernelMethod(name, args = {}) {
+      const method = String(name || "");
+      if (!Object.prototype.hasOwnProperty.call(KERNEL_METHODS, method))
+        return refuse(`"${method}" is not open to toolkits.`);
+      if (rankOf(KERNEL_METHODS[method]) > rankOf(tier))
+        return refuse(
+          `"${method}" changes FRIDAY's memory, so only an action that asks first may call it.`,
+        );
+      if (typeof raw.kernelMethod !== "function")
+        return refuse("FRIDAY's kernel is not connected.", { needsKernel: true });
+      return raw.kernelMethod(method, firewallArgs(method, args));
+    },
+    async invoke(id, args = {}) {
+      if (depth >= MAX_NESTING)
+        return refuse(`Toolkits may call each other at most ${MAX_NESTING} deep.`);
+      if (typeof raw.invoke !== "function") return refuse("Another tool cannot be run from here.");
+      return raw.invoke(String(id || ""), args && typeof args === "object" ? args : {}, {
+        nested: true,
+        depth: depth + 1,
+        caller,
+      });
+    },
+    notify(title, body) {
+      if (typeof raw.notify !== "function") return false;
+      // A toolkit may raise a few notices a minute, not a flood (a safe action could otherwise loop on it).
+      if (!noticeAllowed(toolkitId)) return false;
+      return raw.notify(String(title || "").slice(0, 120), String(body || "").slice(0, 400), {
+        caller,
+      });
+    },
+    /**
+     * One short line for the voice (a timer that rang). Main hands it to the page, whose Auto mode says it under its
+     * own rules (Chat and Manual never speak, mute, quiet hours and the tray pause hold it); capped at 300 characters.
+     */
+    speak(text) {
+      if (typeof raw.speak !== "function") return false;
+      const line = String(text || "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 300);
+      return line ? raw.speak(line, { caller }) : false;
+    },
+    folders: raw.folders && typeof raw.folders === "object" ? raw.folders : null,
+    jobs: jobs
+      ? Object.freeze({
+          start: (job = {}) => jobs.start({ ...job, toolkitId }),
+          list: () => jobs.list().filter((job) => job.toolkitId === toolkitId),
+          get: (id) => (ownJob(id) ? jobs.get(id) : null),
+          update: (id, meta) => (ownJob(id) ? jobs.update(id, meta) : false),
+          end: (id) => (ownJob(id) ? jobs.end(id) : false),
+          stop: (id) => (ownJob(id) ? jobs.stop(id) : false),
+        })
+      : null,
+    powerSave: raw.powerSave || null,
+    connectors: Object.freeze({
+      async call(id, action, params = {}) {
+        const connector = String(id || "");
+        if (!SERVICE_CONNECTORS.has(connector))
+          return refuse(`The ${connector || "unnamed"} connector is not open to toolkits.`);
+        const source = raw.connectors;
+        if (!source || typeof source.call !== "function")
+          return refuse("Connectors are not available.");
+        const risk =
+          typeof source.risk === "function" ? source.risk(connector, String(action || "")) : null;
+        if (!risk) return refuse(`The ${connector} connector has no "${action}" action.`);
+        if (rankOf(risk) > rankOf(tier))
+          return refuse(
+            `That ${connector} action is ${risk}; this tool action is ${tier}, so it may not run it.`,
+          );
+        return source.call(
+          connector,
+          String(action || ""),
+          params && typeof params === "object" ? params : {},
+        );
+      },
+    }),
+    async printers() {
+      return typeof raw.printers === "function" ? raw.printers() : [];
+    },
+    async printFile(file, options = {}) {
+      if (rankOf(tier) < rankOf("write"))
+        return refuse("Printing needs an action that asks first.");
+      if (typeof raw.printFile !== "function") return refuse("Printing is not available.");
+      return raw.printFile(
+        String(file || ""),
+        options && typeof options === "object" ? options : {},
+      );
+    },
+    settings: Object.freeze({
+      get: (key) =>
+        raw.settings && typeof raw.settings.get === "function"
+          ? raw.settings.get(String(key))
+          : null,
+    }),
+    secrets: Object.freeze({
+      has: (id) =>
+        declaredSecrets.includes(String(id)) && raw.secrets && typeof raw.secrets.has === "function"
+          ? raw.secrets.has(String(id))
+          : false,
+      /** A request with the secret in one header; the value itself never comes back. */
+      async fetch(id, url, options = {}) {
+        const opts = options && typeof options === "object" ? options : {};
+        // Every secret request ends: at most a minute, 20 s unless the toolkit asks for less or more.
+        const timeoutMs = Math.min(Math.max(Number(opts.timeoutMs) || 20_000, 1_000), 60_000);
+        if (!declaredSecrets.includes(String(id)))
+          return refuse(`This toolkit did not declare the secret "${id}".`);
+        if (!raw.secrets || typeof raw.secrets.fetch !== "function")
+          return refuse("Secrets are not available.");
+        return raw.secrets.fetch(String(id), String(url || ""), { ...opts, timeoutMs });
+      },
+    }),
+    requestInstall(catalogId) {
+      if (typeof raw.requestInstall !== "function")
+        return refuse("The Install Manager is not reachable.");
+      return raw.requestInstall(String(catalogId || ""), caller);
+    },
+    online: () => (typeof raw.online === "function" ? raw.online() !== false : true),
+  });
+}
+
+/** Cuts a result down to `maxChars` of JSON: long strings first, then the whole value as a preview. */
+function capOutput(value, maxChars) {
+  const limit = Number(maxChars) || 0;
+  if (!limit || value == null) return { value, truncated: false };
+  let text;
+  try {
+    text = JSON.stringify(value);
+  } catch {
+    return { value, truncated: false };
+  }
+  if (text.length <= limit) return { value, truncated: false };
+  const cut = (entry, budget, depth = 0) => {
+    if (typeof entry === "string")
+      return entry.length > budget ? `${entry.slice(0, Math.max(0, budget))}… [cut]` : entry;
+    if (depth > 6 || !entry || typeof entry !== "object") return entry;
+    if (Array.isArray(entry)) return entry.map((item) => cut(item, budget, depth + 1));
+    return Object.fromEntries(
+      Object.entries(entry).map(([key, item]) => [key, cut(item, budget, depth + 1)]),
+    );
+  };
+  let budget = Math.max(200, Math.floor(limit / 2));
+  for (let i = 0; i < 6; i += 1) {
+    const next = cut(value, budget);
+    if (JSON.stringify(next).length <= limit) return { value: next, truncated: true };
+    budget = Math.floor(budget / 2);
+  }
+  return { value: { preview: text.slice(0, limit), cut: true }, truncated: true };
+}
+
+function withTimeout(promise, ms, label) {
+  const limit = Number(ms) || 0;
+  if (!limit) return promise;
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((resolve) => {
+      timer = setTimeout(
+        () =>
+          resolve({
+            ok: false,
+            timedOut: true,
+            error: `${label} took longer than ${Math.round(limit / 1000)} s and was stopped waiting.`,
+          }),
+        limit,
+      );
+      if (timer.unref) timer.unref();
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
 /**
  * Runs one toolkit action. `ctx.allowDisabled` runs an action that is switched off (the Tools
  * page Test; main allows it only for its own window), `ctx.kernel(name, args)` runs a
@@ -730,11 +1269,20 @@ async function invoke(rootOrRoots, id, input = {}, ctx = {}) {
             action: resolution.actionName,
             risk: resolution.effectiveRisk,
             sensitive: resolution.sensitive,
+            // The output is for the owner's eyes only: never a model, the voice, or a log.
+            ...(resolution.private ? { private: true } : {}),
+            ...(resolution.network ? { network: true } : {}),
             ...(resolution.via ? { via: resolution.via } : {}),
           }
         : {}),
       ms: result.ms ?? Date.now() - started,
     };
+    const maxChars = resolution && resolution.limits ? resolution.limits.maxOutputChars : 0;
+    if (maxChars && out.ok && out.value !== undefined) {
+      const capped = capOutput(out.value, maxChars);
+      out.value = capped.value;
+      if (capped.truncated) out.truncated = true;
+    }
     if (typeof ctx.onRun === "function") {
       try {
         ctx.onRun({
@@ -747,6 +1295,7 @@ async function invoke(rootOrRoots, id, input = {}, ctx = {}) {
           ms: out.ms,
           error: out.ok ? null : out.error,
           sensitive: Boolean(out.sensitive),
+          private: Boolean(out.private),
           via: out.via ?? null,
         });
       } catch {
@@ -776,6 +1325,38 @@ async function invoke(rootOrRoots, id, input = {}, ctx = {}) {
     return finish({ ok: false, error: `Bad input: ${prepared.error}`, invalid: true }, resolution);
   const { item, actionName } = resolution;
   const runCtx = { action: actionName, toolkitId: item.id };
+  // An action that reaches the internet answers honestly when this PC is offline (main says so through ctx.online).
+  if (resolution.network && !resolution.kernelTool && typeof ctx.online === "function") {
+    let online = true;
+    try {
+      online = ctx.online() !== false;
+    } catch {
+      online = true;
+    }
+    if (!online)
+      return finish(
+        {
+          ok: false,
+          offline: true,
+          error: `This PC is offline, so ${item.name} cannot reach the internet. Try again when you are back online.`,
+        },
+        resolution,
+      );
+  }
+  if (item.origin !== "workspace") {
+    // Shipped code only: the runtime helpers, the workspace and granted folders, and the narrowed services.
+    const services = buildServices(ctx.services, resolution, Number(ctx.depth) || 0);
+    runCtx.root = workspace;
+    runCtx.runtime = require("./toolkit-runtime.cjs");
+    runCtx.folders = (services && services.folders) || {
+      workspace,
+      read: [],
+      write: [],
+      readOnly: [],
+    };
+    if (services) runCtx.services = services;
+  }
+  const timeoutMs = resolution.limits ? resolution.limits.timeoutMs : 0;
   try {
     if (resolution.kernelTool) {
       if (typeof ctx.kernel !== "function")
@@ -799,10 +1380,13 @@ async function invoke(rootOrRoots, id, input = {}, ctx = {}) {
       return finish({ ...fromKernel(answer), kernelTool: resolution.kernelTool }, resolution);
     }
     if (item.origin === "workspace") {
-      const custom = await invokeCustom(item, prepared.args, workspace, runCtx);
+      const custom = await invokeCustom(item, prepared.args, workspace, runCtx, timeoutMs);
       return finish(custom, resolution);
     }
-    return finish(await invokeShipped(item, prepared.args, runCtx), resolution);
+    return finish(
+      await withTimeout(invokeShipped(item, prepared.args, runCtx), timeoutMs, item.name),
+      resolution,
+    );
   } catch (error) {
     return finish({ ok: false, error: String(error.message || error) }, resolution);
   }
@@ -817,8 +1401,22 @@ module.exports = {
   prepareArgs,
   recordRun,
   runs,
+  clearRuns,
+  usage,
+  sanitizeToolSettings,
+  sanitizeToolkitSettings,
+  toolkitElectronTarget,
+  NOTICES_PER_MINUTE,
+  mapToolkitElectronRequires,
+  TOOLKIT_SETTINGS,
+  buildServices,
+  capOutput,
+  KERNEL_METHODS,
+  MAX_NESTING,
   kernelToolStates,
   verifyCandidate,
+  environmentAnswer,
+  firstRunPending,
   write,
   harness,
   enrichInput,

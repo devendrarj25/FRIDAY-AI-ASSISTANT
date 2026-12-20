@@ -1,0 +1,312 @@
+{
+  "schema": 2,
+  "name": "Disk Space Analyzer",
+  "version": "1.0.0",
+  "category": "filesystem",
+  "summary": "See where your disk space went and free it safely.",
+  "description": "Shows free space on every drive, the biggest folders and files, old files, space by file type, empty folders and how big the temp and browser-cache folders are. Recycling sends files to the Recycle Bin (restorable) and asks first.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.read", "fs.write", "system.read"],
+  "risk": "write",
+  "keywords": ["disk", "space", "storage", "large files", "cleanup", "temp", "drive", "free space"],
+  "inputs": ["path", "depth", "top", "minMB", "days", "paths", "olderThanDays"],
+  "approvalPrompt": "FRIDAY wants to use the Disk Space Analyzer. Allow this?",
+  "actions": {
+    "drives": {
+      "summary": "Free and used space on every drive",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["drives", "free space", "disk full"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": [
+        "how much disk space is left",
+        "which drive is full",
+        "C drive me kitni jagah bachi hai",
+        "डिस्क में कितनी जगह बची है"
+      ]
+    },
+    "folder_sizes": {
+      "summary": "The biggest folders inside a folder",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["folder size", "biggest folders", "what takes space"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Folder inside the FRIDAY folder or a folder you granted. Default: the FRIDAY folder.",
+            "maxLength": 4096
+          },
+          "depth": {
+            "type": "integer",
+            "description": "How many levels down to total.",
+            "minimum": 1,
+            "maximum": 4
+          },
+          "top": {
+            "type": "integer",
+            "description": "How many folders to list.",
+            "minimum": 1,
+            "maximum": 100
+          }
+        }
+      },
+      "example": {
+        "path": ".",
+        "depth": 1,
+        "top": 10
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "which folders are biggest",
+        "what is taking space in {path}",
+        "kaunsa folder sabse bada hai",
+        "कौन सा फ़ोल्डर सबसे बड़ा है"
+      ]
+    },
+    "largest_files": {
+      "summary": "The largest files in a folder",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["large files", "biggest files", "huge files"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Folder inside the FRIDAY folder or a folder you granted. Default: the FRIDAY folder.",
+            "maxLength": 4096
+          },
+          "top": {
+            "type": "integer",
+            "description": "How many files to list.",
+            "minimum": 1,
+            "maximum": 500
+          },
+          "minMB": {
+            "type": "number",
+            "description": "Only files at least this many MB.",
+            "minimum": 0,
+            "maximum": 1000000
+          }
+        }
+      },
+      "example": {
+        "top": 10
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "show the largest files",
+        "find big files over {minMB} MB",
+        "sabse badi files dikhao",
+        "सबसे बड़ी फ़ाइलें दिखाओ"
+      ]
+    },
+    "old_files": {
+      "summary": "Files not changed for a number of days",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["old files", "stale", "unused files"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["days"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Folder inside the FRIDAY folder or a folder you granted. Default: the FRIDAY folder.",
+            "maxLength": 4096
+          },
+          "days": {
+            "type": "integer",
+            "description": "Not changed for at least this many days.",
+            "minimum": 1,
+            "maximum": 36500
+          },
+          "top": {
+            "type": "integer",
+            "description": "How many files to list.",
+            "minimum": 1,
+            "maximum": 500
+          }
+        }
+      },
+      "example": {
+        "days": 365,
+        "top": 20
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "files I have not touched in {days} days",
+        "purani files dikhao",
+        "पुरानी फ़ाइलें दिखाओ"
+      ]
+    },
+    "by_type": {
+      "summary": "Space used by each file type",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["file types", "by extension", "space by type"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Folder inside the FRIDAY folder or a folder you granted. Default: the FRIDAY folder.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": [
+        "what kind of files take the most space",
+        "space by file type",
+        "kis type ki files zyada jagah le rahi hain"
+      ]
+    },
+    "empty_folders": {
+      "summary": "Empty folders",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["empty folders", "cleanup"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Folder inside the FRIDAY folder or a folder you granted. Default: the FRIDAY folder.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": ["find empty folders", "khali folders dikhao", "खाली फ़ोल्डर दिखाओ"]
+    },
+    "temp_report": {
+      "summary": "How big the temp and browser-cache folders are (sizes only)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["temp", "cache", "junk", "browser cache"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": [
+        "how much junk is in temp",
+        "how big is my browser cache",
+        "temp files kitni jagah le rahi hain",
+        "टेम्प फ़ाइलें कितनी जगह ले रही हैं"
+      ]
+    },
+    "recycle": {
+      "summary": "Send files or folders to the Recycle Bin",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["recycle", "delete", "trash", "remove"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["paths"],
+        "properties": {
+          "paths": {
+            "type": "array",
+            "description": "Files or folders to recycle.",
+            "items": {
+              "type": "string",
+              "description": "A file or folder.",
+              "maxLength": 4096
+            }
+          }
+        }
+      },
+      "example": {
+        "paths": ["old-report.tmp"]
+      },
+      "approvalPrompt": "FRIDAY wants to send {count} item(s) to the Recycle Bin (you can restore them). Allow this?",
+      "phrases": [
+        "move {paths} to the recycle bin",
+        "recycle {paths}",
+        "{paths} ko recycle bin me daal do"
+      ]
+    },
+    "clean_temp": {
+      "summary": "Recycle temp files older than some days",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["clean temp", "free space", "junk cleanup"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "olderThanDays": {
+            "type": "integer",
+            "description": "Only items not changed for this many days.",
+            "minimum": 1,
+            "maximum": 3650
+          }
+        }
+      },
+      "example": {
+        "olderThanDays": 7
+      },
+      "approvalPrompt": "FRIDAY wants to send temp files older than {olderThanDays} days to the Recycle Bin. Allow this?",
+      "phrases": [
+        "clean my temp files",
+        "free up space from temp",
+        "temp files saaf karo",
+        "टेम्प फ़ाइलें साफ़ करो"
+      ]
+    }
+  }
+}

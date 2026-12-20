@@ -247,6 +247,8 @@ export type DesktopInstallerApi = {
   onToolServicesChanged?: (cb: () => void) => () => void;
   /** Main's `installer:catalog-changed` (reasons scan, latest, update, environment). */
   onInstallerCatalogChanged?: (cb: (change: { reason: string; at: number }) => void) => () => void;
+  /** A toolkit asked for a program it needs (main `requestToolInstall`): queue its row, without the owner's OK. */
+  onInstallerEnqueueRequest?: (cb: (request: unknown) => void) => () => void;
   detectTools?: (force?: boolean) => Promise<{ at: number; tools: DetectedTool[] }>;
   latestToolVersions?: (force?: boolean) => Promise<Record<string, string>>;
   /** Which cloud providers actually have a stored credential right now. */
@@ -1616,6 +1618,28 @@ class InstallerStore {
   }
 
   /**
+   * A toolkit's request for a program it needs (`installer:enqueue-request` from main's `requestToolInstall`). Only an
+   * install of a known catalogue row is taken, and it is queued WITHOUT the owner's consent flag, so main's autonomy
+   * gate stops it at "Needs OK" until he confirms it here. A row already installed, or already queued, is left alone.
+   */
+  async acceptToolkitRequest(request: unknown): Promise<Job | null> {
+    if (!request || typeof request !== "object" || Array.isArray(request)) return null;
+    const row = request as Record<string, unknown>;
+    const pkg = typeof row["pkg"] === "string" ? row["pkg"] : "";
+    if (!pkg || row["action"] !== "install" || !entryOf(pkg)) return null;
+    this.hydrate();
+    // The desktop queue runs only rows the scan has looked at: read the machine first when this one is not known yet.
+    if (this.state.bridge === "desktop" && !this.state.probed.includes(pkg))
+      await this.refreshFromSystem(false).catch(() => false);
+    if (this.state.installed[pkg]) return null;
+    const queued = this.state.jobs.find((j) => j.pkg === pkg && isActive(j.phase));
+    if (queued) return queued;
+    const caller = typeof row["caller"] === "string" ? row["caller"].slice(0, 120) : "";
+    this.push("info", `${pkg} requested by ${caller || "a tool"} — waiting for your OK`);
+    return this.enqueue(pkg, "install");
+  }
+
+  /**
    * Cancel a job. The row says so at once. On the desktop the running job's place in the queue is freed once the main
    * process says the installer stopped, or after CANCEL_WAIT_MS when it does not answer, so a slow answer never keeps
    * the queue shut. When it answers that the installer is still closing (an elevated installer FRIDAY cannot end), the
@@ -2101,6 +2125,11 @@ function hash(s: string) {
 }
 
 export const installer = new InstallerStore();
+// A toolkit's install request reaches the store whatever page is open (the Install Manager need not be mounted).
+if (typeof window !== "undefined") {
+  const desktop = window.friday as unknown as DesktopInstallerApi | undefined;
+  desktop?.onInstallerEnqueueRequest?.((request) => void installer.acceptToolkitRequest(request));
+}
 export const isJobActive = isActive;
 export { statusOf as catalogStatusOf };
 

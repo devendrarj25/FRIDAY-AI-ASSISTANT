@@ -165,6 +165,70 @@ class ReplanTests(unittest.TestCase):
         self.assertNotIn("dup", [step["title"] for step in ordered])
 
 
+class DesktopToolStepTests(unittest.TestCase):
+    """A plan step may name a desktop toolkit action (tk__): it runs through the desktop's gate, only while the
+    desktop's catalogue holds it (on and safe), and never through the kernel's own tools."""
+
+    WIRE = "tk__weather__rain_check"
+
+    def setUp(self):
+        import desktop_tools
+
+        self.dt = desktop_tools
+        self.dir = tempfile.TemporaryDirectory()
+        self.storage = Storage(Path(self.dir.name) / "friday.sqlite3")
+        self.storage.migrate()
+        self.sent: list[dict] = []
+
+        async def sender(frame):
+            self.sent.append(frame)
+            data = frame["data"]
+            asyncio.get_running_loop().call_soon(
+                desktop_tools.settle, data["callId"], {"ok": True, "output": {"rain": "likely", "args": data["args"]}}
+            )
+            return 1
+
+        desktop_tools.set_sender(sender)
+
+    def tearDown(self):
+        self.dt.sync([])
+        self.dt.set_sender(None)
+        self.storage.close()
+        self.dir.cleanup()
+
+    def _plan(self):
+        plan = json.dumps({"steps": [{"title": "rain", "tool": self.WIRE, "args": {"place": "Jaipur"}}]})
+
+        class PlanRouter(ReplanRouter):
+            async def complete(self, model, messages, explicit_paid: bool = False) -> str:
+                text = messages[0]["content"]
+                if "step of your plan failed" in text or "ONE short imperative rule" in text:
+                    return await super().complete(model, messages, explicit_paid)
+                return plan
+
+        return PlanRouter()
+
+    def test_a_catalogue_step_runs_on_the_desktop_without_an_approval(self):
+        self.dt.sync([{"wire": self.WIRE, "description": "Will it rain", "risk": "safe"}])
+        tools = Tools()
+        planner = Planner(self._plan(), tools, FakeMemory(), self.storage)
+        events = asyncio.run(drain(planner.run("will it rain in Jaipur")))
+        self.assertNotIn("approval-required", [e["type"] for e in events])
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.sent[0]["data"]["wire"], self.WIRE)
+        self.assertEqual(tools.calls, [])  # never the kernel's own tools
+        row = self.storage.conn.execute("SELECT result FROM task_steps WHERE tool = ?", (self.WIRE,)).fetchone()
+        self.assertIn("_untrusted_data", row["result"])  # the desktop's answer is data for the model
+
+    def test_a_step_that_left_the_catalogue_is_turned_off_and_never_sent(self):
+        self.dt.sync([])
+        planner = Planner(self._plan(), Tools(), FakeMemory(), self.storage)
+        asyncio.run(drain(planner.run("will it rain in Jaipur")))
+        self.assertEqual(self.sent, [])
+        row = self.storage.conn.execute("SELECT result FROM task_steps WHERE tool = ?", (self.WIRE,)).fetchone()
+        self.assertIn("Turned off in Tools", row["result"])
+
+
 class LessonEvaluatorTests(unittest.TestCase):
     def test_a_plain_short_line_passes(self):
         self.assertTrue(lesson_ok("Check the folder exists before opening it"))

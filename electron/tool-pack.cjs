@@ -166,6 +166,8 @@ const TOOL_SEGMENTS = new Set([
   "media",
   "time",
   "math",
+  "knowledge",
+  "productivity",
   "custom",
 ]);
 
@@ -338,6 +340,26 @@ function healActions(actions, { derived, name, toolkitPrompt }) {
   return { ok: true, actions: out };
 }
 
+/** Helper scripts a custom pack cannot bring: the sandbox runs Node only, and their tier cannot be read from code. */
+const SCRIPT_HELPER = /\.(?:py|pyw|ps1|psm1)$/i;
+
+/**
+ * Why a custom pack that carries a Python or PowerShell helper is refused, or "". Shipped toolkits run their fixed
+ * helper scripts from the app folder; an upload's tier is read from its code (deriveRisk), which a script is not, and
+ * the sandbox it runs in runs Node only, so such a pack would be exec at best and cannot be tested before it is on.
+ */
+function scriptHelper(pack) {
+  const names = [
+    pack?.entry,
+    ...(Array.isArray(pack?.files) ? pack.files.map((file) => file?.path || file?.name) : []),
+  ]
+    .filter(Boolean)
+    .map(String);
+  const found = names.find((name) => SCRIPT_HELPER.test(name));
+  if (!found) return "";
+  return `This tool brings a script (${found.split(/[\\/]/).pop()}). A custom tool runs in FRIDAY's Node sandbox only, so Python and PowerShell helpers cannot be tested or tiered; rewrite it in JavaScript (index.cjs).`;
+}
+
 /** Fill shipped-tool fields. Never enables the pack. */
 function healToolPack(pack) {
   if (!looksLikeTool(pack)) {
@@ -350,6 +372,8 @@ function healToolPack(pack) {
   }
   const slug = slugify(pack.id || pack.slug || pack.name);
   if (!slug) return { ok: false, error: "The pack needs an id." };
+  const script = scriptHelper(pack);
+  if (script) return { ok: false, refused: "script", error: script };
   const wrapped = wrapRun(pack.code);
   const description = String(pack.description || pack.summary || pack.name || slug).trim();
   const categoryRaw = String(pack.category || pack.segment || "custom")
@@ -394,7 +418,9 @@ function healToolPack(pack) {
     permissions,
     risk,
     ...(risk !== declaredRisk ? { riskDerived: risk } : {}),
-    ...(actions ? { schema: 2, actions } : {}),
+    ...(actions ? { schema: 2, actions: networkActions(actions, permissions) } : {}),
+    // A pack that asked for the network shows the "network" chip, and its first run asks once (tools.cjs).
+    ...(permissions.includes("network") ? { network: true, firstRunAsk: true } : {}),
     // An upload never reaches the kernel and never claims a legacy id: kernelTool, mirrors and
     // aliases are not copied.
     enabled: false,
@@ -410,6 +436,14 @@ function healToolPack(pack) {
   return { ok: true, pack: healed };
 }
 
+/** Every action of a pack that asked for the network is marked so (the Tools page's "network" chip). */
+function networkActions(actions, permissions) {
+  if (!permissions.includes("network")) return actions;
+  const out = {};
+  for (const [name, action] of Object.entries(actions)) out[name] = { ...action, network: true };
+  return out;
+}
+
 function flattenPayload(payload) {
   return skillPack.flattenPayload(payload);
 }
@@ -418,6 +452,7 @@ function prepareToolsOnly(payload, extra = {}) {
   const items = flattenPayload(payload);
   const nonToolKinds = new Set(extra.nonToolKinds || extra.nonSkillKinds || []);
   const packs = [];
+  const refused = [];
   let skipped = 0;
   for (const item of items) {
     const mismatch = packShape.crossSectionMismatch(item, "tools");
@@ -435,10 +470,12 @@ function prepareToolsOnly(payload, extra = {}) {
     const healed = healToolPack(item);
     if (!healed.ok) {
       skipped += 1;
+      if (healed.refused) refused.push(healed.error);
       continue;
     }
     packs.push(healed.pack);
   }
+  if (!packs.length && refused.length) return { ok: false, error: refused[0], skipped };
   if (!packs.length) {
     const mismatch = packShape.kindListMismatch(nonToolKinds, "tools");
     if (mismatch) {
@@ -452,7 +489,13 @@ function prepareToolsOnly(payload, extra = {}) {
       skipped,
     };
   }
-  return { ok: true, packs, skipped, healed: packs.filter((p) => p.healed).length };
+  return {
+    ok: true,
+    packs,
+    skipped,
+    healed: packs.filter((p) => p.healed).length,
+    ...(refused.length ? { refused } : {}),
+  };
 }
 
 function walkFiles(dir, base = dir, out = []) {
@@ -507,7 +550,7 @@ function extraFiles(dir, skipNames) {
   const files = [];
   for (const entry of walkFiles(dir)) {
     if (skip.has(entry.name)) continue;
-    if (!/\.(md|txt|json|mjs|js|cjs|py)$/i.test(entry.name)) continue;
+    if (!/\.(md|txt|json|mjs|js|cjs|py|pyw|ps1|psm1)$/i.test(entry.name)) continue;
     const content = readText(entry.full);
     if (!content) continue;
     files.push({ path: entry.rel || entry.name, content });

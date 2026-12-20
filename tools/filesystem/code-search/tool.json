@@ -1,0 +1,363 @@
+{
+  "schema": 2,
+  "name": "Code & File Search",
+  "version": "1.0.0",
+  "category": "filesystem",
+  "summary": "Fast regex search across your folders, with ripgrep when installed.",
+  "description": "Searches file contents and names across the FRIDAY folder and the folders you granted: grep with context, find files by glob, count matches, find where a symbol is defined, list TODOs and preview a replace. Ripgrep and fd from the Install Manager make it faster; without them a built-in search gives the same answers. Replace asks first and keeps a backup copy of every file it changes.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.read", "fs.write", "process.exec"],
+  "risk": "write",
+  "keywords": ["search", "grep", "ripgrep", "find", "regex", "code", "todo", "symbol", "replace"],
+  "inputs": [
+    "pattern",
+    "path",
+    "glob",
+    "ignoreCase",
+    "fixed",
+    "maxHits",
+    "context",
+    "type",
+    "name",
+    "lang",
+    "replacement",
+    "maxFiles"
+  ],
+  "approvalPrompt": "FRIDAY wants to use Code & File Search in your folders. Allow this?",
+  "actions": {
+    "grep": {
+      "summary": "Search file contents with a regex (or plain text)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["grep", "search", "find text", "regex"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["pattern"],
+        "properties": {
+          "pattern": {
+            "type": "string",
+            "description": "Regex to search for (plain text with fixed).",
+            "maxLength": 1000
+          },
+          "path": {
+            "type": "string",
+            "description": "Folder (or one file) to search, inside the FRIDAY folder or a folder you granted. Default: the FRIDAY folder.",
+            "maxLength": 4096
+          },
+          "glob": {
+            "type": "string",
+            "description": "Only files matching this glob, for example *.ts or src/**/*.md.",
+            "maxLength": 500
+          },
+          "ignoreCase": {
+            "type": "boolean",
+            "description": "Ignore upper and lower case."
+          },
+          "fixed": {
+            "type": "boolean",
+            "description": "Treat the pattern as plain text."
+          },
+          "maxHits": {
+            "type": "integer",
+            "description": "Most matches to return.",
+            "minimum": 1,
+            "maximum": 2000
+          },
+          "context": {
+            "type": "integer",
+            "description": "Lines of context around each match.",
+            "minimum": 0,
+            "maximum": 5
+          }
+        }
+      },
+      "example": {
+        "pattern": "TODO",
+        "path": ".",
+        "maxHits": 20
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "search for {pattern} in my files",
+        "grep {pattern}",
+        "find where {pattern} is written",
+        "files me {pattern} dhundo",
+        "{pattern} kahan likha hai",
+        "फ़ाइलों में {pattern} खोजो"
+      ]
+    },
+    "files": {
+      "summary": "Find files or folders by name pattern",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["find files", "glob", "file names", "locate"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["glob"],
+        "properties": {
+          "glob": {
+            "type": "string",
+            "description": "Name pattern, for example *.pdf or report-*.docx.",
+            "maxLength": 500
+          },
+          "path": {
+            "type": "string",
+            "description": "Folder (or one file) to search, inside the FRIDAY folder or a folder you granted. Default: the FRIDAY folder.",
+            "maxLength": 4096
+          },
+          "type": {
+            "type": "string",
+            "description": "Only files or only folders.",
+            "enum": ["file", "dir"]
+          },
+          "maxHits": {
+            "type": "integer",
+            "description": "Most paths to return.",
+            "minimum": 1,
+            "maximum": 2000
+          }
+        }
+      },
+      "example": {
+        "glob": "*.md",
+        "maxHits": 50
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "find all {glob} files",
+        "list every {glob}",
+        "saari {glob} files dikhao",
+        "सारी {glob} फ़ाइलें ढूँढो"
+      ]
+    },
+    "count": {
+      "summary": "Count matches per file",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["count", "how many", "occurrences"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["pattern"],
+        "properties": {
+          "pattern": {
+            "type": "string",
+            "description": "Regex to count.",
+            "maxLength": 1000
+          },
+          "path": {
+            "type": "string",
+            "description": "Folder (or one file) to search, inside the FRIDAY folder or a folder you granted. Default: the FRIDAY folder.",
+            "maxLength": 4096
+          },
+          "glob": {
+            "type": "string",
+            "description": "Only files matching this glob, for example *.ts or src/**/*.md.",
+            "maxLength": 500
+          }
+        }
+      },
+      "example": {
+        "pattern": "console\\.log",
+        "glob": "*.js"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "how many times does {pattern} appear",
+        "count {pattern}",
+        "{pattern} kitni baar aaya hai"
+      ]
+    },
+    "symbols": {
+      "summary": "Find where a function, class or symbol is defined",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["symbol", "definition", "function", "class", "where defined"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Symbol name, or part of it.",
+            "maxLength": 200
+          },
+          "path": {
+            "type": "string",
+            "description": "Folder (or one file) to search, inside the FRIDAY folder or a folder you granted. Default: the FRIDAY folder.",
+            "maxLength": 4096
+          },
+          "lang": {
+            "type": "string",
+            "description": "Only this language (python, typescript, go, …).",
+            "maxLength": 50
+          }
+        }
+      },
+      "example": {
+        "name": "run"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "where is {name} defined",
+        "find the function {name}",
+        "{name} function kahan hai",
+        "{name} कहाँ परिभाषित है"
+      ]
+    },
+    "todo_scan": {
+      "summary": "List TODO, FIXME, HACK and XXX notes",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["todo", "fixme", "hack", "notes in code"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Folder (or one file) to search, inside the FRIDAY folder or a folder you granted. Default: the FRIDAY folder.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": [
+        "list the TODOs",
+        "show all FIXME notes",
+        "code me kitne TODO hain",
+        "सारे TODO दिखाओ"
+      ]
+    },
+    "replace_preview": {
+      "summary": "Preview a find-and-replace as a diff (changes nothing)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["replace preview", "dry run", "diff", "rename text"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["pattern", "replacement"],
+        "properties": {
+          "pattern": {
+            "type": "string",
+            "description": "Regex to replace (line by line).",
+            "maxLength": 1000
+          },
+          "replacement": {
+            "type": "string",
+            "description": "Replacement ($1 for groups).",
+            "maxLength": 2000
+          },
+          "path": {
+            "type": "string",
+            "description": "Folder (or one file) to search, inside the FRIDAY folder or a folder you granted. Default: the FRIDAY folder.",
+            "maxLength": 4096
+          },
+          "glob": {
+            "type": "string",
+            "description": "Only files matching this glob, for example *.ts or src/**/*.md.",
+            "maxLength": 500
+          },
+          "ignoreCase": {
+            "type": "boolean",
+            "description": "Ignore upper and lower case."
+          }
+        }
+      },
+      "example": {
+        "pattern": "colour",
+        "replacement": "color",
+        "glob": "*.md"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "preview replacing {pattern} with {replacement}",
+        "what would change if I replace {pattern}",
+        "{pattern} ko {replacement} se badlo, pehle dikhao"
+      ]
+    },
+    "replace": {
+      "summary": "Find and replace across files (backup kept)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["replace", "find and replace", "rename text", "bulk edit"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["pattern", "replacement"],
+        "properties": {
+          "pattern": {
+            "type": "string",
+            "description": "Regex to replace (line by line).",
+            "maxLength": 1000
+          },
+          "replacement": {
+            "type": "string",
+            "description": "Replacement ($1 for groups).",
+            "maxLength": 2000
+          },
+          "path": {
+            "type": "string",
+            "description": "Folder (or one file) to search, inside the FRIDAY folder or a folder you granted. Default: the FRIDAY folder.",
+            "maxLength": 4096
+          },
+          "glob": {
+            "type": "string",
+            "description": "Only files matching this glob, for example *.ts or src/**/*.md.",
+            "maxLength": 500
+          },
+          "ignoreCase": {
+            "type": "boolean",
+            "description": "Ignore upper and lower case."
+          },
+          "maxFiles": {
+            "type": "integer",
+            "description": "Refuse when more files than this would change.",
+            "minimum": 1,
+            "maximum": 200
+          }
+        }
+      },
+      "example": {
+        "pattern": "colour",
+        "replacement": "color",
+        "glob": "*.md",
+        "maxFiles": 20
+      },
+      "approvalPrompt": "FRIDAY wants to REPLACE “{pattern}” with “{replacement}” in your files (a backup copy is kept). Allow this?",
+      "phrases": [
+        "replace {pattern} with {replacement} in all files",
+        "{pattern} ko {replacement} se badal do",
+        "सब फ़ाइलों में {pattern} को {replacement} से बदलो"
+      ]
+    }
+  }
+}

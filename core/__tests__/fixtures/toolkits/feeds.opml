@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<opml version="2.0"><head><title>Feeds</title></head><body>
+<outline text="Tech"><outline type="rss" text="FRIDAY Test News" xmlUrl="https://news.example.org/rss" category="news"/>
+<outline type="rss" title="Atom Blog" text="Atom" xmlUrl="https://atom.example.org/feed"/></outline>
+<outline text="no url here"/>
+</body></opml>

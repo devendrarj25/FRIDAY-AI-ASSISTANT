@@ -139,7 +139,7 @@ What ships in this checkout (counted from the files by `npm run docs:sync`, so t
 | Kind | Count | Counted from |
 | --- | --- | --- |
 | Skills | 243 `skill.json` | `skills/` |
-| Tools | 20 `tool.json` | `tools/` |
+| Tools | 50 `tool.json` | `tools/` |
 | Agents | 122 `manifest.json` | `agents/` |
 | Plugins | 107 `plugin.json` | `plugins/` |
 | Workflows | 117 `workflow.json` | `workflows/` |

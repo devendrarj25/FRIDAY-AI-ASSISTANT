@@ -11,6 +11,7 @@
  */
 
 import type { ToolActionInfo, ToolParamSchema, ToolParamsSchema } from "../capability-trees";
+import { capabilityRegistry } from "./capability-registry";
 import { shortlist } from "./intent-examples";
 import { routable } from "./lexicon";
 import { invokeToolPack, listToolPacks, type ToolPackManifest } from "./tool-forge";
@@ -21,11 +22,19 @@ export type ToolRun = {
   name: string;
   /** The action that ran (v2 toolkits); absent for a v1 pack. */
   action?: string;
+  /** The toolkit's category (live-fact routing reads it). */
+  category?: string;
   ok: boolean;
   detail: string;
   value: unknown;
   /** The action's output never reaches a model (the router never picks one; kept for any caller that does). */
   sensitive?: boolean;
+  /** The output is shown to the owner only: never to a model, never spoken, never logged. */
+  private?: boolean;
+  /** The action needs a program the Install Manager installs (its answer said so). */
+  needsInstall?: { catalogId: string; name: string; bin?: string };
+  /** The action needs the network and this PC is offline. */
+  offline?: boolean;
   /** Picked but not run, because a required argument was missing from the request. */
   skipped?: boolean;
 };
@@ -46,6 +55,8 @@ export type ActionPick = ActionEntry & {
   ready: boolean;
   /** How many required arguments the request's own words gave. */
   given?: number;
+  /** An enum argument (a mode, a unit) was said in the request's own words. */
+  saidEnum?: boolean;
 };
 
 const STOP = new Set([
@@ -170,6 +181,59 @@ const GENERIC = new Set([
 const SEQUENCE = /\b(then|after that|and then|also|plus|followed by|next)\b/i;
 const MAX_SEQUENCE = 3;
 export const MIN_SCORE = 0.6;
+/** The most toolkits one request scores (a catalogue of 50 is never scored whole). */
+export const MAX_CANDIDATE_TOOLS = 12;
+
+/** Manifest v2 facts an action may carry (phrases, requires, network, private, health); read defensively. */
+export type ActionExtras = {
+  phrases?: string[];
+  requires?: {
+    bins?: { bin?: string; catalogId?: string; name?: string }[];
+    anyBins?: { bin?: string; catalogId?: string; name?: string }[];
+    python?: string[];
+    platform?: string[];
+    network?: boolean;
+  } | null;
+  network?: boolean;
+  private?: boolean;
+  health?: { ok?: boolean } | null;
+};
+
+export const extrasOf = (action: ToolActionInfo | null | undefined): ActionExtras =>
+  (action ?? {}) as ActionExtras;
+
+const phrasesOf = (action: ToolActionInfo | null | undefined): string[] =>
+  Array.isArray(extrasOf(action).phrases)
+    ? (extrasOf(action).phrases as unknown[]).map(String).slice(0, 8)
+    : [];
+
+/** The names an action's requirements give (programs and Python modules), as findable words. */
+const requiresText = (action: ToolActionInfo | null | undefined): string => {
+  const req = extrasOf(action).requires;
+  if (!req || typeof req !== "object") return "";
+  const bins = [
+    ...(Array.isArray(req.bins) ? req.bins : []),
+    ...(Array.isArray(req.anyBins) ? req.anyBins : []),
+  ].map((row) => `${row?.bin ?? ""} ${row?.name ?? ""}`);
+  const python = Array.isArray(req.python) ? req.python.map(String) : [];
+  return [...bins, ...python].join(" ");
+};
+
+/** Is this PC online (the renderer's own view)? Unknown counts as online. */
+const online = (): boolean => {
+  try {
+    const nav = (globalThis as { navigator?: { onLine?: boolean } }).navigator;
+    return nav?.onLine !== false;
+  } catch {
+    return true;
+  }
+};
+
+/** Does this action need the network (its own flag or its requirements)? */
+export const needsNetwork = (action: ToolActionInfo | null | undefined): boolean => {
+  const extras = extrasOf(action);
+  return extras.network === true || extras.requires?.network === true;
+};
 
 function words(text: string): string[] {
   return (text.toLowerCase().match(/[a-z0-9+#.]{3,}/g) ?? []).filter((w) => !STOP.has(w));
@@ -197,17 +261,32 @@ function signatureOf(tools: ToolPackManifest[]): string {
   return tools
     .map(
       (tool) =>
-        `${tool.id}:${tool.enabled ? 1 : 0}:${tool.risk}:${(tool.actions ?? [])
-          .map((action) => `${action.name}${action.enabled ? 1 : 0}${action.effectiveRisk}`)
+        `${tool.id}:${tool.enabled ? 1 : 0}:${tool.risk}:${tool.healthy === false ? 0 : 1}:${(
+          tool.actions ?? []
+        )
+          .map(
+            (action) =>
+              `${action.name}${action.enabled ? 1 : 0}${action.effectiveRisk}${
+                extrasOf(action).health?.ok === false ? "h" : ""
+              }${needsNetwork(action) ? "n" : ""}${phrasesOf(action).length}`,
+          )
           .join(",")}`,
     )
     .join("|");
 }
 
-/** All the words a toolkit can be found by: its own, its actions' and its legacy ids'. */
+/** A phrase as plain words, its `{slot}` names left out. */
+const phraseWords = (phrase: string) => phrase.replace(/\{[^}]*\}/g, " ");
+
+/** All the words a toolkit can be found by: its own, its actions' (with their phrases and requirements) and its legacy ids'. */
 function toolText(tool: ToolPackManifest): string {
   const actions = (tool.actions ?? [])
-    .map((action) => `${humanize(action.name)} ${action.summary} ${action.keywords.join(" ")}`)
+    .map(
+      (action) =>
+        `${humanize(action.name)} ${action.summary} ${action.keywords.join(" ")} ${phrasesOf(action)
+          .map(phraseWords)
+          .join(" ")} ${requiresText(action)}`,
+    )
     .join(" ");
   const aliases = Object.keys(tool.aliases ?? {})
     .map((id) => humanize(tail(id)))
@@ -249,18 +328,37 @@ export function toolIndex(tools: ToolPackManifest[]): ToolIndex {
 export function candidateTools(prompt: string, tools: ToolPackManifest[]): ToolPackManifest[] {
   prompt = routable(prompt);
   const index = toolIndex(tools);
-  const hits = new Set<number>();
-  for (const token of words(prompt)) {
+  // Each toolkit a word of the request finds, weighed by how rare the word is (a word in one toolkit says more than
+  // a word in twenty).
+  const weight = new Map<number, number>();
+  for (const token of new Set(words(prompt))) {
     const list = index.byToken.get(token);
     if (!list) continue;
-    for (const i of list) hits.add(i);
+    for (const i of list) weight.set(i, (weight.get(i) ?? 0) + 1 / list.length);
   }
-  const found = [...hits].map((i) => index.tools[i]!);
-  // A catalog of hundreds is not all scored: the closest few are, and a tool the prompt names is always kept.
-  return shortlist(prompt, found, (tool) => ({
-    name: tool.name,
-    text: toolText(tool),
-  }));
+  const found = [...weight.keys()].map((i) => index.tools[i]!);
+  if (found.length <= MAX_CANDIDATE_TOOLS) return found;
+  // A catalog of hundreds is not all scored: the closest few are (at most MAX_CANDIDATE_TOOLS), and a tool the prompt
+  // names comes first.
+  const position = new Map(index.tools.map((tool, i) => [tool, i] as const));
+  const lower = prompt.toLowerCase();
+  const named = (tool: ToolPackManifest) =>
+    tool.name.length >= 4 && lower.includes(tool.name.toLowerCase()) ? 1 : 0;
+  // A phrase of one of its actions said with every slot filled ("read {path}" → "read package.json") weighs most.
+  const text = lower;
+  for (const tool of found) {
+    const i = position.get(tool)!;
+    if ((tool.actions ?? []).some((action) => phraseHit(text, action)))
+      weight.set(i, (weight.get(i) ?? 0) + 2);
+  }
+  const pool = shortlist(prompt, found, (tool) => ({ name: tool.name, text: toolText(tool) }));
+  return [...pool]
+    .sort((a, b) => {
+      const ia = position.get(a)!;
+      const ib = position.get(b)!;
+      return named(b) - named(a) || (weight.get(ib) ?? 0) - (weight.get(ia) ?? 0) || ia - ib;
+    })
+    .slice(0, MAX_CANDIDATE_TOOLS);
 }
 
 /** Every routable entry of a tool: its actions and their legacy aliases, or the v1 pack itself. */
@@ -289,6 +387,10 @@ export function routableEntry(entry: ActionEntry): boolean {
   const { tool, action } = entry;
   if (tool.runnable === false || tool.healthy === false) return false;
   if (!action) return tool.enabled && tool.risk === "safe";
+  const extras = extrasOf(action);
+  // A missing program or an offline PC: the action stays listed and switchable, the router just does not pick it.
+  if (extras.health?.ok === false) return false;
+  if (needsNetwork(action) && !online()) return false;
   return (
     action.enabled && action.risk === "safe" && action.effectiveRisk === "safe" && !action.sensitive
   );
@@ -349,6 +451,17 @@ function scoreEntryAt(text: string, entry: ActionEntry): Scored {
       return { score: 1, pos: at(text, spoken) };
     return none;
   }
+  // The action's own phrases ("will it rain {place}", "kal {place} me barish hogi", "read {path}") name it when one
+  // matches the request with every slot filled sensibly; the better of that and the word score counts.
+  const phrased = phraseHit(text, action);
+  const worded = scoreWords(text, entry);
+  return phrased && phrased.score > worded.score ? phrased : worded;
+}
+
+function scoreWords(text: string, entry: ActionEntry): Scored {
+  const { tool, action } = entry;
+  const none = { score: 0, pos: Number.POSITIVE_INFINITY };
+  if (!action) return none;
   const actionWords = humanize(action.name);
   const toolName = tool.name.toLowerCase().trim();
   const toolNamed = toolName.length >= 4 && text.includes(toolName);
@@ -417,6 +530,17 @@ function scoreEntryAt(text: string, entry: ActionEntry): Scored {
   const needles = [...new Set(words(`${actionWords} ${action.summary}`))];
   if (!needles.length) return none;
   const found = needles.filter((word) => promptWords.has(word));
+  // A short request that names the toolkit itself ("weather in Pune", "the weather?") and no action of it is its
+  // leading action (the first in the manifest), below every real match. The name must be a word of its own, never
+  // part of a path (a folder called Documents names no Documents toolkit).
+  if (
+    found.length < 2 &&
+    toolNamed &&
+    tool.actions?.[0]?.name === action.name &&
+    promptWords.size <= 8 &&
+    new RegExp(`(?:^|[\\s,.?!])${escape(toolName)}(?=$|[\\s,.?!])`).test(text)
+  )
+    return { score: 0.7, pos: at(text, toolName) };
   if (found.length < 2) return none;
   const overlap = found.length / needles.length + (toolHinted ? 0.2 : 0.1);
   return {
@@ -427,6 +551,187 @@ function scoreEntryAt(text: string, entry: ActionEntry): Scored {
 
 function escape(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Phrase templates: "{part} percent of {whole}", "kal {place} me barish hogi", "read {path}"
+
+/** Templates any action gets for the param names it has (G5): numbers and units said in a sentence. */
+const SLOT_TEMPLATES = [
+  "{part} percent of {whole}",
+  "{part}% of {whole}",
+  "{part} out of {whole}",
+  "{part} of {whole} in percent",
+  "convert {value} {from} to {to}",
+  "convert {value} {from} into {to}",
+  "{value} {from} to {to}",
+  "{value} {from} in {to}",
+  "{value} {from} into {to}",
+  "between {min} and {max}",
+  "from {min} to {max}",
+  "{min} to {max}",
+];
+
+const SLOT_NUMBER = "(-?\\d+(?:[.,]\\d+)?)";
+const SLOT_TEXT = "(.+?)";
+const SLOT_TAIL = "([^?!;:।\\n]+)";
+
+type Template = { re: RegExp; slots: string[]; literal: string[] };
+const templateCache = new Map<string, Template | null>();
+
+function compileTemplate(
+  phrase: string,
+  properties: Record<string, ToolParamSchema>,
+): Template | null {
+  const key = `${phrase}\u0000${Object.keys(properties).join(",")}`;
+  if (templateCache.has(key)) return templateCache.get(key)!;
+  const slots: string[] = [];
+  const literal: string[] = [];
+  let ok = true;
+  const words = phrase.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  // Word by word: a word is literal text, a slot, or both ("{part}%"); words are joined by any whitespace.
+  const tokens = words.map((word, index) =>
+    word
+      .split(/(\{[a-z_][a-z0-9_]*\})/i)
+      .filter(Boolean)
+      .map((part) => {
+        const slot = /^\{([a-z_][a-z0-9_]*)\}$/i.exec(part);
+        if (!slot) {
+          literal.push(part);
+          return escape(part);
+        }
+        const name = Object.keys(properties).find(
+          (p) => p.toLowerCase() === slot[1]!.toLowerCase(),
+        );
+        if (!name) {
+          ok = false;
+          return "";
+        }
+        slots.push(name);
+        const type = properties[name]!.type;
+        if (type === "number" || type === "integer") return SLOT_NUMBER;
+        // An enum slot is one of its own values (or an everyday word for one), so a free slot before it stops there.
+        const values = properties[name]!.enum;
+        if (Array.isArray(values) && values.length)
+          return `(${values
+            .flatMap((v) => [String(v), ...(ENUM_SYNONYMS[String(v).toLowerCase()] ?? [])])
+            .map((v) => escape(v.toLowerCase()))
+            .join("|")})`;
+        // The last slot of the phrase runs to the end of the clause; any other stops at the next literal word.
+        return index === words.length - 1 ? SLOT_TAIL : SLOT_TEXT;
+      })
+      .join(""),
+  );
+  if (!ok || !slots.length) {
+    templateCache.set(key, null);
+    return null;
+  }
+  // Words around the phrase are allowed; a slot at either end stops at punctuation or the end.
+  const re = new RegExp(`(?:^|[\\s,;:¿¡])${tokens.join("\\s+")}(?=$|[\\s?.!,;:।])`, "i");
+  const out = { re, slots, literal };
+  templateCache.set(key, out);
+  return out;
+}
+
+const looksLikePathValue = (value: string) =>
+  !/^https?:\/\//i.test(value) &&
+  (/[\\/]/.test(value) || /\.[a-z0-9]{1,8}$/i.test(value)) &&
+  !/\s/.test(value);
+
+/** One slot value, or undefined when it does not fit its param (a path that is no path, a long free phrase). */
+function slotValue(name: string, schema: ToolParamSchema, raw: string): unknown {
+  const value = raw.trim().replace(/^["'“”`]+|["'“”`.,;:!?]+$/g, "");
+  if (!value) return undefined;
+  const type = schema.type ?? "string";
+  if (type === "number" || type === "integer") {
+    const n = Number(value.replace(",", "."));
+    return Number.isFinite(n) ? n : undefined;
+  }
+  if (Array.isArray(schema.enum)) return enumHit(value, schema.enum);
+  if (URL_PARAM.test(name)) return /^https?:\/\//i.test(value) ? value : undefined;
+  if (PATH_PARAM.test(name) && !/^(?:from|to)$/i.test(name))
+    return looksLikePathValue(value) ? value : undefined;
+  // A free slot is a name or a short phrase, never half the sentence.
+  if (value.split(/\s+/).length > 5 || value.length > 80) return undefined;
+  return value;
+}
+
+/** "what's" and "what is" read alike (a phrase may use either). */
+const contract = (text: string) =>
+  text.replace(/\b(what|it|that|where|who|how)'s\b/gi, "$1 is").replace(/\s+/g, " ");
+
+/** The slots a template fills from the request, or null when it does not match or a slot does not fit. */
+function matchTemplate(
+  text: string,
+  phrase: string,
+  properties: Record<string, ToolParamSchema>,
+): { args: Record<string, unknown>; pos: number; strong: boolean } | null {
+  const template = compileTemplate(contract(phrase), properties);
+  if (!template) return null;
+  const match = template.re.exec(contract(text));
+  if (!match) return null;
+  const args: Record<string, unknown> = {};
+  for (let i = 0; i < template.slots.length; i += 1) {
+    const name = template.slots[i]!;
+    const value = slotValue(name, properties[name]!, match[i + 1] ?? "");
+    if (value === undefined) return null;
+    args[name] = value;
+  }
+  // A typed slot (number, enum, path, URL) or two words of the phrase's own are evidence; one everyday word
+  // around a free slot ("calculate {expression}") is only a hint.
+  const typed = template.slots.every((name) => {
+    const schema = properties[name]!;
+    return (
+      schema.type === "number" ||
+      schema.type === "integer" ||
+      Array.isArray(schema.enum) ||
+      URL_PARAM.test(name) ||
+      (PATH_PARAM.test(name) && !/^(?:from|to)$/i.test(name))
+    );
+  });
+  const own = template.literal.filter(
+    (word) =>
+      word.length >= 2 &&
+      !STOP.has(word) &&
+      !GENERIC.has(word) &&
+      !/^(?:is|me|in|ka|ki|ke|kya|what)$/.test(word),
+  );
+  return { args, pos: match.index, strong: typed || own.length >= 2 };
+}
+
+/** Arguments the action's phrases (and the shared number templates) read from the request. */
+export function templateArgs(
+  prompt: string,
+  params: ToolParamsSchema | null | undefined,
+  phrases: string[] = [],
+): Record<string, unknown> {
+  const properties = params?.properties ?? {};
+  if (!Object.keys(properties).length) return {};
+  for (const phrase of [...phrases, ...SLOT_TEMPLATES]) {
+    if (!phrase.includes("{")) continue;
+    const hit = matchTemplate(String(prompt ?? ""), phrase, properties);
+    if (hit) return hit.args;
+  }
+  return {};
+}
+
+/** A phrase of the action said in the request: a template with every slot filled, or a plain phrase word for word. */
+function phraseHit(text: string, action: ToolActionInfo): Scored | null {
+  const properties = action.params?.properties ?? {};
+  for (const phrase of phrasesOf(action)) {
+    const plain = phrase.trim().toLowerCase();
+    if (!plain) continue;
+    if (plain.includes("{")) {
+      const hit = matchTemplate(text, plain, properties);
+      if (hit) return { score: hit.strong ? 0.9 : 0.8, pos: hit.pos };
+    } else if (
+      plain.length >= 6 &&
+      new RegExp(`(?:^|\\s)${escape(plain)}(?=$|[\\s?.!,])`).test(text)
+    ) {
+      return { score: 0.9, pos: at(text, plain) };
+    }
+  }
+  return null;
 }
 
 /** The best score any entry of a tool gets, whatever its state (the picker applies the state). */
@@ -462,16 +767,41 @@ export function scoredActions(prompt: string, tools: ToolPackManifest[]): Action
               (name) => name in check.args && !(entry.preset && name in entry.preset),
             ).length
           : 0;
-        best.set(key, { ...entry, ...scored, ready: check.ok, given });
+        // A mode the request says in its own words ("the average of 3 4 5" → op: average) is strong evidence.
+        const saidEnum =
+          check.ok &&
+          Object.entries(entry.action?.params?.properties ?? {}).some(
+            ([name, schema]) =>
+              Array.isArray(schema.enum) &&
+              typeof check.args[name] === "string" &&
+              String(check.args[name]).length >= 3 &&
+              new RegExp(`\\b${escape(String(check.args[name]).toLowerCase())}\\b`).test(text),
+          );
+        best.set(key, { ...entry, ...scored, ready: check.ok, given, saidEnum });
       }
     }
   }
   // An action the request gives every argument to outranks a near match it cannot run (worth more than the
   // tie-break words, less than a whole tier), and one that uses what the request gave ("diff "a" and "b"" → the
   // text diff, not the repository diff) outranks one that ignores it.
+  // A request that names a file prefers an action that takes a path ("read package.json" reads the file).
+  const pathy = pieces(prompt).paths.length > 0;
+  const takesPath = (pick: ActionPick) =>
+    Object.keys(pick.action?.params?.properties ?? {}).some(
+      (name) => PATH_PARAM.test(name) && !/^(?:from|to)$/i.test(name),
+    );
   const rank = (pick: ActionPick) =>
-    pick.score + (pick.ready ? 0.05 : 0) + (pick.ready && (pick.given ?? 0) > 0 ? 0.02 : 0);
-  return [...best.values()].sort((a, b) => rank(b) - rank(a) || a.pos - b.pos);
+    pick.score +
+    (pick.ready ? 0.05 : 0) +
+    (pick.ready && (pick.given ?? 0) > 0 ? 0.02 : 0) +
+    (pathy && pick.ready && takesPath(pick) ? 0.03 : 0);
+  // On a tie, the action whose mode the request says in its own words wins, then the one said first.
+  return [...best.values()].sort(
+    (a, b) =>
+      rank(b) - rank(a) ||
+      Number(b.saidEnum ?? false) - Number(a.saidEnum ?? false) ||
+      a.pos - b.pos,
+  );
 }
 
 /** At most three actions: every action named outright, a chain ("then"), or the single best match. */
@@ -541,6 +871,60 @@ const HOST_PARAM = /^(?:host|hostname|domain|server)$/i;
 const FREE_TEXT_PARAM =
   /^(?:text|content|body|message|value|code|left|right|html|query|q|search|term|name|app|title|goal|expression|sql|command|prompt_text)$/i;
 const QUERY_PARAM = /^(?:query|q|search|term|name|app|title|goal)$/i;
+const PLACE_PARAM = /^(?:place|city|location|town)$/i;
+/** Words that sit before "me"/"mein" without being a place ("kal me", "ghar me" stays a place on purpose). */
+const NOT_A_PLACE = new Set([
+  "kal",
+  "aaj",
+  "abhi",
+  "parso",
+  "isme",
+  "usme",
+  "jisme",
+  "kitne",
+  "kitni",
+  "kya",
+  "hindi",
+  "english",
+  "time",
+  "din",
+  "raat",
+  "subah",
+  "shaam",
+  "week",
+  "hafte",
+  "mahine",
+  "saal",
+  "baad",
+  "pehle",
+  "zyada",
+  "kam",
+  "file",
+]);
+
+/**
+ * A place said in the request: "in Jaipur", "at New Delhi", "for Mumbai", "Jaipur me", "jaipur mein", "जयपुर में".
+ * Capitalised words after in/at/for, or one or two words before the Hinglish or Hindi "in"; undefined when none.
+ */
+function placeOf(prompt: string): string | undefined {
+  const text = String(prompt ?? "");
+  const english = /\b(?:in|at|for|near)\s+([A-Z][\p{L}.'-]+(?:\s+[A-Z][\p{L}.'-]+){0,2})/u.exec(
+    text,
+  );
+  if (english) return english[1];
+  const hindi = /([\u0900-\u097F]{2,}(?:\s+[\u0900-\u097F]{2,})?)\s+(?:में|मे)(?=$|[\s?।,!])/u.exec(
+    text,
+  );
+  if (hindi) return hindi[1]!.trim().split(/\s+/).pop();
+  const roman = /(?:^|[\s,])([A-Za-z][A-Za-z.'-]{2,})\s+(?:me|mein|mai|main)(?=$|[\s?.,!])/.exec(
+    text,
+  );
+  if (roman && !NOT_A_PLACE.has(roman[1]!.toLowerCase())) {
+    const word = roman[1]!;
+    return word[0]!.toUpperCase() + word.slice(1);
+  }
+  return undefined;
+}
 
 type Pieces = {
   quoted: string[];
@@ -625,9 +1009,25 @@ function pieces(prompt: string): Pieces {
   };
 }
 
+/** Everyday Hinglish and Hindi words for common enum values ("kal" is tomorrow when an action offers it). */
+const ENUM_SYNONYMS: Record<string, string[]> = {
+  today: ["aaj", "आज"],
+  tomorrow: ["kal", "कल", "tmrw"],
+  now: ["abhi", "अभी"],
+  week: ["hafta", "hafte", "हफ्ता"],
+  hindi: ["हिंदी", "hindi me"],
+  english: ["angrezi", "अंग्रेज़ी"],
+};
+
 function enumHit(text: string, values: unknown[]): unknown {
   const lower = text.toLowerCase();
   let best: { value: unknown; index: number } | null = null;
+  for (const value of values) {
+    for (const word of ENUM_SYNONYMS[String(value).toLowerCase()] ?? []) {
+      const found = new RegExp(`(?:^|[\\s,.?!])${escape(word)}(?=$|[\\s,.?!])`, "i").exec(lower);
+      if (found && (!best || found.index < best.index)) best = { value, index: found.index };
+    }
+  }
   for (const value of values) {
     const raw = String(value).toLowerCase();
     const spoken = humanize(String(value));
@@ -668,7 +1068,7 @@ function namedNumber(text: string, name: string): number | undefined {
 export function extractArgs(
   prompt: string,
   params: ToolParamsSchema | null | undefined,
-  options: { drop?: string[] } = {},
+  options: { drop?: string[]; phrases?: string[] } = {},
 ): Record<string, unknown> {
   const properties = params?.properties ?? {};
   const names = Object.keys(properties);
@@ -683,6 +1083,14 @@ export function extractArgs(
   if (p.json && names.some((name) => name in p.json!)) {
     for (const name of names) if (name in p.json) out[name] = p.json[name];
     p.quoted.shift();
+  }
+  // The action's phrase templates and the shared number templates ("15 percent of 200", "convert 5 km to miles").
+  const templated = templateArgs(String(prompt ?? ""), params, options.phrases ?? []);
+  const usedNumbers: number[] = [];
+  for (const [name, value] of Object.entries(templated)) {
+    if (name in out) continue;
+    out[name] = value;
+    if (typeof value === "number") usedNumbers.push(value);
   }
   // Enums first: the request's own word for a mode ("base64", "sha1", "upper").
   for (const name of names) {
@@ -710,6 +1118,9 @@ export function extractArgs(
         const used = quoted.indexOf(path);
         if (used >= 0) quoted.splice(used, 1);
       }
+    } else if (PLACE_PARAM.test(name)) {
+      const place = placeOf(String(prompt ?? ""));
+      if (place) out[name] = place;
     } else if (HOST_PARAM.test(name)) {
       const host = take(hosts);
       if (host) {
@@ -721,6 +1132,10 @@ export function extractArgs(
   }
   // Numbers: the one said with the param's name, else (for a required param) the next free one.
   const free = [...p.numbers];
+  for (const used of usedNumbers) {
+    const at = free.indexOf(used);
+    if (at >= 0) free.splice(at, 1);
+  }
   for (const name of names) {
     const schema = properties[name]!;
     const type = kind(schema);
@@ -860,7 +1275,7 @@ export function argsFor(pick: ActionEntry, prompt: string, previous: ToolRun[] =
     ...(pick.action?.keywords ?? []),
     ...(pick.alias ? [tail(pick.alias)] : []),
   ];
-  const extracted = extractArgs(prompt, params, { drop });
+  const extracted = extractArgs(prompt, params, { drop, phrases: phrasesOf(pick.action) });
   const merged: Record<string, unknown> = { ...(pick.preset ?? {}), ...extracted };
   // In a chain, a step with no text of its own works on the previous step's output.
   const last = [...previous].reverse().find((run) => run.ok && !run.sensitive && run.value != null);
@@ -895,7 +1310,9 @@ async function invokeOne(pick: ActionEntry, prompt: string, previous: ToolRun[])
     id: tool.id,
     name,
     ...(action ? { action: action.name } : {}),
+    ...(tool.category ? { category: tool.category } : {}),
     ...(action?.sensitive ? { sensitive: true } : {}),
+    ...(extrasOf(action).private === true ? { private: true } : {}),
   };
   let input: Record<string, unknown>;
   if (action) {
@@ -922,16 +1339,76 @@ async function invokeOne(pick: ActionEntry, prompt: string, previous: ToolRun[])
     const result = await invokeToolPack(tool.id, input);
     const ok = Boolean(result?.ok);
     turnDone("tool", "invoke", ok ? "ok" : "failed");
+    const env = environmentOf(result);
     return {
       ...base,
+      // The run itself may say its output is for the owner only.
+      ...((result as { private?: boolean } | null)?.private === true ? { private: true } : {}),
       ok,
       detail: ok ? `ran in ${result?.ms ?? 0}ms` : String(result?.error ?? "tool failed"),
       value: ok ? (result as { value?: unknown }).value : null,
+      ...env,
     };
   } catch (error) {
     turnDone("tool", "invoke", "threw");
     return { ...base, ok: false, detail: String((error as Error)?.message ?? error), value: null };
   }
+}
+
+/** The honest "not on this machine" part of a toolkit answer (top level, or under `value` from an older main). */
+export function environmentOf(result: unknown): Pick<ToolRun, "needsInstall" | "offline"> {
+  const top = (result && typeof result === "object" ? result : {}) as Record<string, unknown>;
+  const inner = (top["value"] && typeof top["value"] === "object" ? top["value"] : {}) as Record<
+    string,
+    unknown
+  >;
+  const need = (top["needsInstall"] ?? inner["needsInstall"]) as
+    { catalogId?: unknown; name?: unknown; bin?: unknown } | undefined;
+  const out: Pick<ToolRun, "needsInstall" | "offline"> = {};
+  if (need && typeof need === "object" && (need.catalogId || need.name)) {
+    out.needsInstall = {
+      catalogId: String(need.catalogId ?? ""),
+      name: String(need.name || need.catalogId || ""),
+      ...(need.bin ? { bin: String(need.bin) } : {}),
+    };
+  }
+  if (top["offline"] === true || inner["offline"] === true) out.offline = true;
+  return out;
+}
+
+/** The capability registry's category rows follow the catalogue this turn read (a no-op when nothing changed). */
+function noteCatalog(tools: ToolPackManifest[]): void {
+  try {
+    capabilityRegistry.noteToolCatalog(tools);
+  } catch {
+    /* the registry is awareness only: routing never waits for it */
+  }
+}
+
+/** Categories whose safe actions answer a live fact (weather, a definition, a rate, a sum) before the web does. */
+export const LIVE_FACT_CATEGORIES = new Set(["knowledge", "math"]);
+
+/**
+ * The live-fact lane: when the best pick for the request is a safe action of a knowledge or math toolkit with a score
+ * of at least MIN_SCORE, it runs (with any chained steps the request asks for) before web research. null when no such
+ * pick exists, so the caller does its research as before; a failed or offline run is returned so the caller can
+ * fall back to the web and still say what happened.
+ */
+export async function routeLiveFactTool(prompt: string): Promise<ToolRun[] | null> {
+  let tools: ToolPackManifest[];
+  try {
+    tools = await listToolPacks();
+  } catch {
+    return null;
+  }
+  noteCatalog(tools);
+  const chosen = chooseActions(prompt, tools, { limit: MAX_SEQUENCE });
+  const first = chosen[0];
+  if (!first || first.score < MIN_SCORE || !LIVE_FACT_CATEGORIES.has(String(first.tool.category)))
+    return null;
+  const runs: ToolRun[] = [];
+  for (const pick of chosen) runs.push(await invokeOne(pick, prompt, runs));
+  return runs;
 }
 
 export async function routeTools(prompt: string): Promise<ToolRun[]> {
@@ -944,6 +1421,7 @@ export async function routeTools(prompt: string): Promise<ToolRun[]> {
     return [];
   }
   turnDone("tool", "list", `${tools.length} tool(s)`);
+  noteCatalog(tools);
   const chosen = chooseActions(prompt, tools, { limit: MAX_SEQUENCE });
   if (!chosen.length) return [];
   const runs: ToolRun[] = [];

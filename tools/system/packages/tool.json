@@ -1,0 +1,273 @@
+{
+  "schema": 2,
+  "name": "Apps & Packages",
+  "version": "1.0.0",
+  "category": "system",
+  "summary": "Search, inspect, list and update apps with winget; installs ask and Install Manager tools go to its queue.",
+  "description": "winget for FRIDAY. Searching, app details, the installed list, available updates, WinGet's health and a Scoop or Chocolatey search are safe reads. Saving the installed list asks. Installing, updating and uninstalling are off until you turn them on and each asks: a tool the Install Manager knows goes to its queue, any other app runs winget silently for your user. There is no update-everything action. Windows only.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["system.read", "system.install"],
+  "risk": "exec",
+  "keywords": ["apps", "install", "uninstall", "update", "winget", "packages", "software", "store"],
+  "inputs": ["query", "source", "id", "filter", "out"],
+  "approvalPrompt": "FRIDAY wants to install, update or remove an app on this PC. Allow this?",
+  "requires": {
+    "platform": ["win32"]
+  },
+  "actions": {
+    "search": {
+      "summary": "Search winget for an app",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["search", "find app", "winget", "store"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "What to look for.",
+            "maxLength": 80
+          },
+          "source": {
+            "type": "string",
+            "description": "winget or msstore (default both).",
+            "enum": ["winget", "msstore"]
+          }
+        }
+      },
+      "example": {
+        "query": "firefox"
+      },
+      "approvalPrompt": null,
+      "phrases": ["find vlc on winget", "koi pdf reader dhundo"],
+      "network": true
+    },
+    "show": {
+      "summary": "Show an app's details from winget",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["show", "details", "version", "publisher"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The winget package id, for example Mozilla.Firefox.",
+            "maxLength": 128
+          }
+        }
+      },
+      "example": {
+        "id": "Mozilla.Firefox"
+      },
+      "approvalPrompt": null,
+      "network": true,
+      "phrases": ["tell me about the VLC package", "is app ki details dikhao"]
+    },
+    "installed": {
+      "summary": "List installed apps",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["installed", "apps", "programs", "list"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "filter": {
+            "type": "string",
+            "description": "Only apps whose name or id has this word.",
+            "maxLength": 80
+          }
+        }
+      },
+      "example": {
+        "filter": "Microsoft"
+      },
+      "approvalPrompt": null,
+      "phrases": ["which apps are installed", "installed apps dikhao"]
+    },
+    "upgrades": {
+      "summary": "List apps that have updates",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["updates", "upgrade", "outdated", "new version"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": ["which apps need updates", "kis app ka update aaya hai"],
+      "network": true
+    },
+    "health": {
+      "summary": "Check that WinGet works",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["winget", "health", "app installer", "status"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": ["is winget working", "winget theek hai kya"]
+    },
+    "install": {
+      "summary": "Install an app (Install Manager tools go to its queue)",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["install", "get", "download app"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The winget package id, for example Mozilla.Firefox.",
+            "maxLength": 128
+          }
+        }
+      },
+      "example": {
+        "id": "VideoLAN.VLC"
+      },
+      "approvalPrompt": "FRIDAY wants to install an app on this PC with winget. Allow this?",
+      "phrases": ["install vlc", "vlc install karo"],
+      "network": true
+    },
+    "upgrade": {
+      "summary": "Update one app",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["upgrade", "update", "new version"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The winget package id, for example Mozilla.Firefox.",
+            "maxLength": 128
+          }
+        }
+      },
+      "example": {
+        "id": "VideoLAN.VLC"
+      },
+      "approvalPrompt": "FRIDAY wants to update an app on this PC with winget. Allow this?",
+      "phrases": ["update vlc"],
+      "network": true
+    },
+    "uninstall": {
+      "summary": "Uninstall an app",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["uninstall", "remove app", "delete program"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The winget package id, for example Mozilla.Firefox.",
+            "maxLength": 128
+          }
+        }
+      },
+      "example": {
+        "id": "VideoLAN.VLC"
+      },
+      "approvalPrompt": "FRIDAY wants to uninstall an app from this PC with winget. Allow this?",
+      "phrases": ["uninstall vlc", "vlc hatao"]
+    },
+    "export": {
+      "summary": "Save the list of installed apps to a file",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["export", "backup", "list", "migrate"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "out": {
+            "type": "string",
+            "description": "Where to save it, inside FRIDAY's workspace (default exports/winget-packages-<date>.json).",
+            "maxLength": 260
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to save the list of installed apps to a file. Allow this?",
+      "phrases": ["save a list of my installed apps", "installed apps ki list save karo"]
+    },
+    "alt_search": {
+      "summary": "Search Scoop and Chocolatey (when already installed)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["scoop", "chocolatey", "choco", "search"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "What to look for.",
+            "maxLength": 80
+          }
+        }
+      },
+      "example": {
+        "query": "ripgrep"
+      },
+      "approvalPrompt": null,
+      "network": true,
+      "phrases": ["search scoop for ripgrep", "choco me dhundo"]
+    }
+  }
+}

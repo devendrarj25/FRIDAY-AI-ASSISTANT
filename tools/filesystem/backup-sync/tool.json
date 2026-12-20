@@ -1,0 +1,311 @@
+{
+  "schema": 2,
+  "name": "Backup & Sync",
+  "version": "1.0.0",
+  "category": "filesystem",
+  "summary": "Back up and compare folders, with Robocopy on Windows.",
+  "description": "Plans and runs folder backups (only new and changed files, never deleting at the destination), compares two folders, packs a dated snapshot, verifies a copy by hashing a sample and keeps a history of runs. Mirror makes the destination an exact copy and deletes extra files there, so it is off until you switch it on. Windows uses its built-in Robocopy.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.read", "fs.write", "process.exec"],
+  "risk": "exec",
+  "keywords": [
+    "backup",
+    "sync",
+    "copy",
+    "mirror",
+    "robocopy",
+    "snapshot",
+    "compare folders",
+    "verify"
+  ],
+  "inputs": ["source", "dest", "exclude", "a", "b", "hash", "out", "overwrite", "limit", "sample"],
+  "approvalPrompt": "FRIDAY wants to use Backup & Sync on your folders. Allow this?",
+  "actions": {
+    "plan": {
+      "summary": "What a backup would copy (a dry run)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["dry run", "backup plan", "what would copy"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source", "dest"],
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "Folder to copy from.",
+            "maxLength": 4096
+          },
+          "dest": {
+            "type": "string",
+            "description": "Folder to copy to.",
+            "maxLength": 4096
+          },
+          "exclude": {
+            "type": "array",
+            "description": "Leave out: file patterns (*.tmp) and folders ending in / (node_modules/).",
+            "items": {
+              "type": "string",
+              "description": "A file pattern or folder/.",
+              "maxLength": 500
+            }
+          }
+        }
+      },
+      "example": {
+        "source": "documents",
+        "dest": "backup/documents"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "what would a backup of {source} copy",
+        "plan a backup to {dest}",
+        "backup se pehle dikhao kya copy hoga"
+      ]
+    },
+    "compare": {
+      "summary": "Compare two folders: new, changed and missing files",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["compare", "difference", "folder diff"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["a", "b"],
+        "properties": {
+          "a": {
+            "type": "string",
+            "description": "First folder (the source).",
+            "maxLength": 4096
+          },
+          "b": {
+            "type": "string",
+            "description": "Second folder (the copy).",
+            "maxLength": 4096
+          },
+          "hash": {
+            "type": "boolean",
+            "description": "Also read equal-looking files to compare content."
+          }
+        }
+      },
+      "example": {
+        "a": "documents",
+        "b": "backup/documents"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "compare {a} with {b}",
+        "what is different between {a} and {b}",
+        "dono folders me kya farak hai"
+      ]
+    },
+    "backup": {
+      "summary": "Copy new and changed files (never deletes at the destination)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["backup", "copy", "sync"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source", "dest"],
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "Folder to copy from.",
+            "maxLength": 4096
+          },
+          "dest": {
+            "type": "string",
+            "description": "Folder to copy to.",
+            "maxLength": 4096
+          },
+          "exclude": {
+            "type": "array",
+            "description": "Leave out: file patterns (*.tmp) and folders ending in / (node_modules/).",
+            "items": {
+              "type": "string",
+              "description": "A file pattern or folder/.",
+              "maxLength": 500
+            }
+          }
+        }
+      },
+      "example": {
+        "source": "documents",
+        "dest": "backup/documents"
+      },
+      "approvalPrompt": "FRIDAY wants to BACK UP “{source}” to “{dest}” (copies new and changed files, deletes nothing). Allow this?",
+      "phrases": [
+        "back up {source} to {dest}",
+        "{source} ka backup {dest} me lo",
+        "{source} का बैकअप {dest} में लो"
+      ]
+    },
+    "snapshot_zip": {
+      "summary": "Pack a file or folder into a dated .tar.gz snapshot",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["snapshot", "archive", "zip", "tar"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source"],
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "File or folder to pack.",
+            "maxLength": 4096
+          },
+          "out": {
+            "type": "string",
+            "description": "Archive to write (.tar.gz). Default: backup/snapshots in the FRIDAY folder.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace the output file when it already exists."
+          }
+        }
+      },
+      "example": {
+        "source": "notes"
+      },
+      "approvalPrompt": "FRIDAY wants to pack “{source}” into a snapshot archive. Allow this?",
+      "phrases": [
+        "snapshot {source}",
+        "make a dated archive of {source}",
+        "{source} ka snapshot bana do"
+      ]
+    },
+    "mirror": {
+      "summary": "Make the destination an exact copy (DELETES extra files there)",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["mirror", "exact copy", "robocopy mir"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source", "dest"],
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "Folder to copy from.",
+            "maxLength": 4096
+          },
+          "dest": {
+            "type": "string",
+            "description": "Folder to copy to.",
+            "maxLength": 4096
+          },
+          "exclude": {
+            "type": "array",
+            "description": "Leave out: file patterns (*.tmp) and folders ending in / (node_modules/).",
+            "items": {
+              "type": "string",
+              "description": "A file pattern or folder/.",
+              "maxLength": 500
+            }
+          }
+        }
+      },
+      "example": {
+        "source": "documents",
+        "dest": "backup/documents"
+      },
+      "approvalPrompt": "FRIDAY wants to MIRROR “{source}” onto “{dest}”: files in “{dest}” that are not in “{source}” will be DELETED. Allow this?",
+      "phrases": ["mirror {source} to {dest}", "make {dest} an exact copy of {source}"]
+    },
+    "history": {
+      "summary": "Past backup, snapshot and mirror runs",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["backup history", "last backup", "runs"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "description": "How many runs to show.",
+            "minimum": 1,
+            "maximum": 200
+          }
+        }
+      },
+      "example": {
+        "limit": 10
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "when did I last back up",
+        "show backup history",
+        "last backup kab hua tha",
+        "पिछला बैकअप कब हुआ"
+      ]
+    },
+    "verify": {
+      "summary": "Check a copy byte for byte on a sample of files",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["verify", "check backup", "hash", "integrity"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source", "dest"],
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "Folder to copy from.",
+            "maxLength": 4096
+          },
+          "dest": {
+            "type": "string",
+            "description": "The copy to check.",
+            "maxLength": 4096
+          },
+          "sample": {
+            "type": "integer",
+            "description": "How many files to check.",
+            "minimum": 1,
+            "maximum": 500
+          }
+        }
+      },
+      "example": {
+        "source": "documents",
+        "dest": "backup/documents",
+        "sample": 50
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "verify the backup of {source}",
+        "is my backup in {dest} good",
+        "backup sahi hai kya check karo"
+      ]
+    }
+  }
+}

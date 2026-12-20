@@ -1,0 +1,309 @@
+{
+  "schema": 2,
+  "name": "Weather",
+  "version": "2.0.0",
+  "category": "knowledge",
+  "summary": "Current weather, forecasts, rain checks, air quality and sunrise for any place, from Open-Meteo.",
+  "description": "Live weather from Open-Meteo (no key, CC BY 4.0): the weather now, a forecast of up to 16 days, the next hours, a plain yes or no on rain today or tomorrow, the air quality index, sunrise and sunset, and place look-up. The place defaults to your home city (Tools, Weather, Details); answers are cached for 15 minutes and carry the attribution.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["network"],
+  "risk": "safe",
+  "keywords": [
+    "weather",
+    "mausam",
+    "forecast",
+    "rain",
+    "barish",
+    "temperature",
+    "air quality",
+    "aqi",
+    "sunrise",
+    "sunset",
+    "humidity"
+  ],
+  "inputs": ["place", "lat", "lon", "units", "days", "hours", "when", "date", "name", "count"],
+  "approvalPrompt": "FRIDAY wants to use the Weather toolkit. Allow this?",
+  "requires": {
+    "network": true
+  },
+  "actions": {
+    "current": {
+      "summary": "Tell the weather now",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["weather now", "temperature", "mausam", "how hot", "how cold"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "place": {
+            "type": "string",
+            "description": "A city or place name. Leave out to use your home city (Tools, Weather, Details).",
+            "maxLength": 120
+          },
+          "lat": {
+            "type": "number",
+            "description": "Latitude, instead of a place.",
+            "minimum": -90,
+            "maximum": 90
+          },
+          "lon": {
+            "type": "number",
+            "description": "Longitude, instead of a place.",
+            "minimum": -180,
+            "maximum": 180
+          },
+          "units": {
+            "type": "string",
+            "enum": ["metric", "imperial"],
+            "description": "metric (°C, km/h, mm) or imperial (°F, mph, inch)."
+          }
+        }
+      },
+      "example": {
+        "place": "Jaipur"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "what's the weather in {place}",
+        "aaj mausam kaisa hai",
+        "{place} me abhi temperature kitna hai",
+        "मौसम कैसा है"
+      ],
+      "network": true
+    },
+    "forecast": {
+      "summary": "Forecast the coming days",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["forecast", "weekend weather", "weekly forecast"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "place": {
+            "type": "string",
+            "description": "A city or place name. Leave out to use your home city (Tools, Weather, Details).",
+            "maxLength": 120
+          },
+          "days": {
+            "type": "integer",
+            "description": "How many days, 1 to 16.",
+            "minimum": 1,
+            "maximum": 16
+          },
+          "units": {
+            "type": "string",
+            "enum": ["metric", "imperial"],
+            "description": "metric (°C, km/h, mm) or imperial (°F, mph, inch)."
+          }
+        }
+      },
+      "example": {
+        "place": "Jaipur",
+        "days": 3
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "weather forecast for {place} this week",
+        "agle {days} din ka mausam",
+        "kal ka mausam kaisa rahega"
+      ],
+      "network": true
+    },
+    "hourly": {
+      "summary": "Forecast the next hours",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["hourly", "next hours", "hourly forecast"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "place": {
+            "type": "string",
+            "description": "A city or place name. Leave out to use your home city (Tools, Weather, Details).",
+            "maxLength": 120
+          },
+          "hours": {
+            "type": "integer",
+            "description": "How many hours, 1 to 48.",
+            "minimum": 1,
+            "maximum": 48
+          },
+          "units": {
+            "type": "string",
+            "enum": ["metric", "imperial"],
+            "description": "metric (°C, km/h, mm) or imperial (°F, mph, inch)."
+          }
+        }
+      },
+      "example": {
+        "place": "Jaipur",
+        "hours": 6
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "hourly weather for {place}",
+        "agle kuch ghante mausam",
+        "will it be cold tonight"
+      ],
+      "network": true
+    },
+    "rain_check": {
+      "summary": "Say whether it will rain today or tomorrow",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["rain", "barish", "umbrella", "will it rain", "chhata"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "place": {
+            "type": "string",
+            "description": "A city or place name. Leave out to use your home city (Tools, Weather, Details).",
+            "maxLength": 120
+          },
+          "when": {
+            "type": "string",
+            "enum": ["today", "tomorrow"],
+            "description": "today or tomorrow."
+          },
+          "units": {
+            "type": "string",
+            "enum": ["metric", "imperial"],
+            "description": "metric (°C, km/h, mm) or imperial (°F, mph, inch)."
+          }
+        }
+      },
+      "example": {
+        "place": "Mumbai",
+        "when": "tomorrow"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "will it rain in {place} {when}",
+        "kal barish hogi kya",
+        "aaj chhata le jaun",
+        "{place} me baarish hogi kya",
+        "क्या कल बारिश होगी"
+      ],
+      "network": true
+    },
+    "air_quality": {
+      "summary": "Tell the air quality index",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["air quality", "aqi", "pollution", "pm2.5", "smog", "pradushan"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "place": {
+            "type": "string",
+            "description": "A city or place name. Leave out to use your home city (Tools, Weather, Details).",
+            "maxLength": 120
+          }
+        }
+      },
+      "example": {
+        "place": "Delhi"
+      },
+      "approvalPrompt": null,
+      "phrases": ["air quality in {place}", "aaj AQI kitna hai", "pollution kitna hai {place} me"],
+      "network": true
+    },
+    "sun": {
+      "summary": "Tell sunrise and sunset",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["sunrise", "sunset", "daylight", "suryoday", "suryast", "uv"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "place": {
+            "type": "string",
+            "description": "A city or place name. Leave out to use your home city (Tools, Weather, Details).",
+            "maxLength": 120
+          },
+          "date": {
+            "type": "string",
+            "description": "YYYY-MM-DD; leave out for today.",
+            "maxLength": 10
+          }
+        }
+      },
+      "example": {
+        "place": "Jaipur"
+      },
+      "approvalPrompt": null,
+      "phrases": ["when is sunset in {place}", "kal suraj kab ugega", "sunrise time {date}"],
+      "network": true
+    },
+    "geocode": {
+      "summary": "Find a place and its coordinates",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["coordinates", "latitude", "longitude", "find place"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The place name.",
+            "maxLength": 120
+          },
+          "count": {
+            "type": "integer",
+            "description": "How many matches, 1 to 10.",
+            "minimum": 1,
+            "maximum": 10
+          }
+        }
+      },
+      "example": {
+        "name": "Udaipur",
+        "count": 2
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "coordinates of {name}",
+        "latitude longitude of {name}",
+        "where on the map is {name}"
+      ],
+      "network": true
+    }
+  },
+  "aliases": {}
+}

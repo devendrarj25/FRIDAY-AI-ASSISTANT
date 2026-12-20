@@ -1,0 +1,293 @@
+{
+  "schema": 2,
+  "name": "Event Logs",
+  "version": "1.0.0",
+  "category": "system",
+  "summary": "Recent errors, boot history, app crashes, blue screens, update results and reliability records, read-only.",
+  "description": "Reads what happened on this PC from the Windows event logs: recent errors, a filtered search, startups and unexpected restarts, app crashes, blue screens with their codes, Windows Update results and Reliability Monitor records, plus a local explanation of common event ids. Every action is a read. The Security log is never read. Messages are capped and treated as untrusted text. Windows only, except explain.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["system.read"],
+  "risk": "safe",
+  "keywords": [
+    "event log",
+    "event viewer",
+    "errors",
+    "crash",
+    "blue screen",
+    "bsod",
+    "boot",
+    "updates",
+    "reliability"
+  ],
+  "inputs": ["hours", "log", "limit", "level", "source", "eventId", "sinceHours", "days"],
+  "approvalPrompt": "FRIDAY wants to read this PC's event logs. Allow this?",
+  "requires": {
+    "platform": ["win32"]
+  },
+  "actions": {
+    "recent_errors": {
+      "summary": "Show recent errors and critical events",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["errors", "problems", "event log", "what went wrong"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "hours": {
+            "type": "integer",
+            "description": "How many hours back, 1 to 168 (default 24).",
+            "minimum": 1,
+            "maximum": 168
+          },
+          "log": {
+            "type": "string",
+            "description": "System, Application or another allowed log (default both).",
+            "maxLength": 120
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many, 1 to 200 (default 50).",
+            "minimum": 1,
+            "maximum": 200
+          }
+        }
+      },
+      "example": {
+        "hours": 24,
+        "limit": 10
+      },
+      "approvalPrompt": null,
+      "phrases": ["any errors on my pc today", "pc me kya error aaye", "event log errors"]
+    },
+    "query": {
+      "summary": "Search an event log by level, source and id",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["event", "log", "query", "search", "id"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["log"],
+        "properties": {
+          "log": {
+            "type": "string",
+            "description": "The log: System, Application, Setup or another allowed log (never Security).",
+            "maxLength": 120
+          },
+          "level": {
+            "type": "string",
+            "description": "critical, error, warning or info.",
+            "enum": ["critical", "error", "warning", "info"]
+          },
+          "source": {
+            "type": "string",
+            "description": "The provider name.",
+            "maxLength": 200
+          },
+          "eventId": {
+            "type": "integer",
+            "description": "The event id.",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "sinceHours": {
+            "type": "integer",
+            "description": "How many hours back (default 72).",
+            "minimum": 1,
+            "maximum": 8760
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many, 1 to 200 (default 50).",
+            "minimum": 1,
+            "maximum": 200
+          }
+        }
+      },
+      "example": {
+        "log": "System",
+        "level": "warning",
+        "limit": 10
+      },
+      "approvalPrompt": null,
+      "phrases": ["show warnings from the system log", "event log me errors dhundo"]
+    },
+    "boot_history": {
+      "summary": "Show startups, shutdowns and unexpected restarts",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["boot", "shutdown", "restart", "uptime", "unexpected"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "description": "How many days back, 1 to 90 (default 14).",
+            "minimum": 1,
+            "maximum": 90
+          }
+        }
+      },
+      "example": {
+        "days": 7
+      },
+      "approvalPrompt": null,
+      "phrases": ["when did my pc restart", "pc kab restart hua"]
+    },
+    "app_crashes": {
+      "summary": "Show which apps crashed or hung",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["crash", "crashed", "hang", "not responding", "app"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "description": "How many days back, 1 to 90 (default 7).",
+            "minimum": 1,
+            "maximum": 90
+          }
+        }
+      },
+      "example": {
+        "days": 7
+      },
+      "approvalPrompt": null,
+      "phrases": ["which apps crashed this week", "kaunsa app crash hua"]
+    },
+    "bluescreens": {
+      "summary": "Show blue screens (bugchecks) and their codes",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["blue screen", "bsod", "bugcheck", "crash"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "description": "How many days back, 1 to 365 (default 30).",
+            "minimum": 1,
+            "maximum": 365
+          }
+        }
+      },
+      "example": {
+        "days": 30
+      },
+      "approvalPrompt": null,
+      "phrases": ["did my pc blue screen", "blue screen kab aaya"]
+    },
+    "updates": {
+      "summary": "Show Windows Update installs and failures",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["windows update", "update", "installed", "failed"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "description": "How many days back, 1 to 365 (default 30).",
+            "minimum": 1,
+            "maximum": 365
+          }
+        }
+      },
+      "example": {
+        "days": 30
+      },
+      "approvalPrompt": null,
+      "phrases": ["which updates installed recently", "update fail hua kya"]
+    },
+    "reliability": {
+      "summary": "Show Reliability Monitor records",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["reliability", "stability", "history", "monitor"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "description": "How many days back, 1 to 90 (default 7).",
+            "minimum": 1,
+            "maximum": 90
+          }
+        }
+      },
+      "example": {
+        "days": 7
+      },
+      "approvalPrompt": null,
+      "phrases": ["show the reliability history", "PC kitna stable hai"]
+    },
+    "explain": {
+      "summary": "Explain what an event id means",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["explain", "meaning", "event id", "what is"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source", "eventId"],
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "The event's source (provider), for example Kernel-Power.",
+            "maxLength": 200
+          },
+          "eventId": {
+            "type": "integer",
+            "description": "The event id.",
+            "minimum": 0,
+            "maximum": 65535
+          }
+        }
+      },
+      "example": {
+        "source": "Kernel-Power",
+        "eventId": 41
+      },
+      "approvalPrompt": null,
+      "phrases": ["what does kernel power 41 mean", "event 41 ka matlab"]
+    }
+  }
+}

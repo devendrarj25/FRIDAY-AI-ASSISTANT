@@ -1,0 +1,285 @@
+{
+  "schema": 2,
+  "name": "Downloads Manager",
+  "version": "2.0.0",
+  "category": "network",
+  "summary": "A download queue: add a file (asks), list, pause, resume, cancel, verify a SHA-256, open the folder, history.",
+  "description": "Downloads files from public web addresses into the FRIDAY folder's downloads folder, in the background: resumable, in parallel pieces for a large file, through the Windows proxy, or with aria2 when you ask for it and the Install Manager has put it on this PC. Nothing is fetched from this PC or the local network, a finished file gets Windows' downloaded-from-the-internet mark, a program or script is flagged, and a SHA-256 you give is checked (a mismatch deletes the file). Downloads show under Running now; Stop everything stops them and keeps what arrived, so they can be resumed. For a single quick download, the Web toolkit's download is enough.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["network", "fs.write"],
+  "risk": "write",
+  "keywords": [
+    "download",
+    "download manager",
+    "queue",
+    "pause download",
+    "resume download",
+    "sha256",
+    "checksum",
+    "aria2"
+  ],
+  "inputs": ["url", "name", "folder", "sha256", "engine", "id", "path", "limit"],
+  "approvalPrompt": "FRIDAY wants to use the Downloads Manager. Allow this?",
+  "actions": {
+    "add": {
+      "summary": "Download a file in the background (resumable)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["download file", "queue download"],
+      "phrases": [
+        "download {url}",
+        "add {url} to downloads",
+        "ye file download karo {url}",
+        "यह फ़ाइल डाउनलोड करो {url}"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "requires": {
+        "network": true
+      },
+      "network": true,
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["url"],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "The file's web address (https).",
+            "maxLength": 4096
+          },
+          "name": {
+            "type": "string",
+            "description": "Save as this file name.",
+            "maxLength": 180
+          },
+          "folder": {
+            "type": "string",
+            "enum": ["downloads", "workspace"],
+            "description": "The downloads folder (default) or the FRIDAY folder itself."
+          },
+          "sha256": {
+            "type": "string",
+            "description": "The expected SHA-256, to check the file.",
+            "maxLength": 64
+          },
+          "engine": {
+            "type": "string",
+            "enum": ["auto", "builtin", "aria2"],
+            "description": "auto and builtin use FRIDAY's own downloader, which checks every redirect; aria2 only when asked (it gets the address the checked redirects end at)."
+          }
+        }
+      },
+      "example": {
+        "url": "https://raw.githubusercontent.com/github/gitignore/main/Node.gitignore",
+        "name": "Node.gitignore"
+      },
+      "approvalPrompt": "FRIDAY wants to DOWNLOAD “{url}” into the FRIDAY folder. Allow this?"
+    },
+    "list": {
+      "summary": "List this session's downloads with progress",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["downloads", "progress"],
+      "phrases": ["show my downloads", "how far is the download", "download kitna hua"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "pause": {
+      "summary": "Pause a download (keeps what arrived)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["pause download"],
+      "phrases": ["pause the download", "download rok do"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The download's id (from add or list).",
+            "maxLength": 64
+          }
+        }
+      },
+      "example": {
+        "id": "dl-1"
+      },
+      "approvalPrompt": null
+    },
+    "resume": {
+      "summary": "Resume a paused or failed download",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["resume download", "continue download"],
+      "phrases": ["resume the download", "download phir se chalao"],
+      "kernelTool": null,
+      "mirrors": [],
+      "network": true,
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The download's id (from add or list).",
+            "maxLength": 64
+          }
+        }
+      },
+      "example": {
+        "id": "dl-1"
+      },
+      "approvalPrompt": null
+    },
+    "cancel": {
+      "summary": "Cancel a download and delete its partial file",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["cancel download"],
+      "phrases": ["cancel the download", "download cancel karo"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The download's id (from add or list).",
+            "maxLength": 64
+          }
+        }
+      },
+      "example": {
+        "id": "dl-1"
+      },
+      "approvalPrompt": null
+    },
+    "verify": {
+      "summary": "Check a file's SHA-256",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["sha256", "checksum", "verify file", "hash"],
+      "phrases": [
+        "check the sha256 of {path}",
+        "verify {path} against {sha256}",
+        "is this download genuine {path}",
+        "{path} ka checksum milao"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "sha256"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file to check.",
+            "maxLength": 4096
+          },
+          "sha256": {
+            "type": "string",
+            "description": "The expected SHA-256 (64 hex characters).",
+            "maxLength": 64
+          }
+        }
+      },
+      "example": {
+        "path": "downloads/setup.zip",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "approvalPrompt": null
+    },
+    "open_folder": {
+      "summary": "Show a download (or the downloads folder) in Explorer",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["open downloads folder", "show in folder"],
+      "phrases": ["open my downloads folder", "show the downloaded file", "downloads folder kholo"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The download's id (from add or list).",
+            "maxLength": 64
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to open the downloads folder in Explorer. Allow this?"
+    },
+    "history": {
+      "summary": "List finished downloads",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["download history"],
+      "phrases": ["what did I download", "show download history", "pichle downloads dikhao"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "description": "How many (1-200, default 20).",
+            "minimum": 1,
+            "maximum": 200
+          }
+        }
+      },
+      "example": {
+        "limit": 10
+      },
+      "approvalPrompt": null
+    },
+    "clear_finished": {
+      "summary": "Clear finished, failed and cancelled downloads from the list (files stay)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["clear downloads"],
+      "phrases": ["clear the finished downloads", "download list saaf karo"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    }
+  }
+}

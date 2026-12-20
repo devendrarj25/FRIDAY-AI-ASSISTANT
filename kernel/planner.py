@@ -21,6 +21,7 @@ import uuid
 from collections.abc import AsyncGenerator, AsyncIterator
 from typing import Any
 
+import desktop_tools
 import privacy
 
 PLAN_SYSTEM = """You are FRIDAY's planner. Break the user's goal into 2-8 concrete steps.
@@ -471,7 +472,13 @@ class Planner:
             {
                 "role": "system",
                 "content": "Tools: "
-                + json.dumps(self.tools.shortlist(goal) if hasattr(self.tools, "shortlist") else self.tools.describe()),
+                + json.dumps(
+                    [
+                        *(self.tools.shortlist(goal) if hasattr(self.tools, "shortlist") else self.tools.describe()),
+                        # The desktop's safe toolkit actions that match the goal (client tools, tk__ names).
+                        *desktop_tools.describe(goal, limit=6),
+                    ]
+                ),
             },
             *([block] if (block := lessons_block(lessons)) else []),
             {"role": "user", "content": goal},
@@ -723,7 +730,10 @@ class Planner:
             step = steps[index]
             step_id = f"s{index + 1}"
             tool_name = _tool_name(step.get("tool"))
-            risk = self.tools.risk(tool_name) if tool_name else "safe"
+            # A desktop toolkit action (tk__) is safe only while it is in the desktop's catalogue, which holds on, safe
+            # actions only; a name that left it runs nowhere (the off check below refuses it).
+            desktop_step = desktop_tools.is_desktop_tool(tool_name)
+            risk = "safe" if desktop_step else (self.tools.risk(tool_name) if tool_name else "safe")
             if risk == "exec":
                 needs_approval = True
             elif risk != "safe":
@@ -791,7 +801,9 @@ class Planner:
                 step_args = step.get("args", {})
                 result: dict = {"ok": False, "error": "step not executed"}
                 # The owner's Tools switch holds here too: a tool he turned off never runs, even if a plan names it.
-                turned_off = self.storage.enabled_tools().get(tool_name) is False
+                turned_off = self.storage.enabled_tools().get(tool_name) is False or (
+                    desktop_step and not desktop_tools.known(tool_name)
+                )
                 if turned_off:
                     result = {"ok": False, "error": "Turned off in Tools", "disabled": True}
                     self.storage.log_step(task_id, step_id, tool_name, result, args=step_args, attempt=1, duration_ms=0)
@@ -800,6 +812,30 @@ class Planner:
                     # approval recorded in the checkpoint). Mint a single-use
                     # authorization for exactly this tool + arguments instead of
                     # asserting a plain boolean the kernel would have to trust.
+                    if desktop_step:
+                        # The desktop's own gate decides (safe tier, source model); its answer is untrusted data.
+                        started = time.monotonic()
+                        result = await desktop_tools.call(tool_name, step_args)
+                        self.storage.log_step(
+                            task_id,
+                            step_id,
+                            tool_name,
+                            result,
+                            args=step_args,
+                            attempt=attempt,
+                            duration_ms=int((time.monotonic() - started) * 1000),
+                        )
+                        if result.get("ok") or result.get("disabled"):
+                            break
+                        if attempt < MAX_STEP_ATTEMPTS:
+                            yield {
+                                "taskId": task_id,
+                                "stepId": step_id,
+                                "type": "retry",
+                                "attempt": attempt + 1,
+                                "error": result.get("error"),
+                            }
+                        continue
                     authorization = None
                     if self.tools.risk(tool_name) != "safe":
                         try:
@@ -1005,8 +1041,10 @@ class Planner:
         known = {
             str(row.get("name")) for row in self.tools.describe() if isinstance(row, dict) and row.get("enabled", True)
         }
-        planned = [row for row in planned if not row.get("tool") or row["tool"] in known]
-        return order_replan(planned, step, self.tools.risk)
+        planned = [
+            row for row in planned if not row.get("tool") or row["tool"] in known or desktop_tools.known(row["tool"])
+        ]
+        return order_replan(planned, step, lambda name: "safe" if desktop_tools.known(name) else self.tools.risk(name))
 
     async def _write_lesson(self, brain, goal: str, step: dict, result: dict) -> None:
         if not self.write_lessons:

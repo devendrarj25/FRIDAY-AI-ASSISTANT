@@ -12,12 +12,14 @@ import {
 } from "@tanstack/react-router";
 import { useEffect, type ReactNode } from "react";
 
+import { toast } from "sonner";
 import { Toaster } from "@/components/ui/sonner";
 import { AppShell } from "@/components/friday/AppShell";
 import { WindowHitAreas } from "@/components/friday/WindowHitAreas";
 import "../lib/friday/fonts";
 import appCss from "../styles.css?url";
 import { reportRendererError } from "../lib/error-reporting";
+import { attachToolkitSignals, type ToolkitSignalBridge } from "../lib/friday/toolkit-signals";
 
 /** These pages replace the whole shell, so the frameless window has no strip: this is its way to close (Alt+F4 works too). */
 function CloseWindowButton() {
@@ -163,6 +165,18 @@ function RootComponent() {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   // Companion overlay must stay chrome-free (no sidebar / workspace gate).
   const overlay = pathname === "/character";
+  // A toolkit's notice shows as a toast and its spoken line goes to Auto mode, whatever page is open.
+  useEffect(
+    () =>
+      attachToolkitSignals((window as unknown as { friday?: ToolkitSignalBridge }).friday, {
+        notice: (title, body) => toast(title, body ? { description: body } : undefined),
+        speak: (line) =>
+          void import("../lib/friday/assistant-mode").then(({ assistantMode }) =>
+            assistantMode.announceTask(line, { priority: "direct" }),
+          ),
+      }),
+    [],
+  );
 
   return (
     <QueryClientProvider client={queryClient}>

@@ -647,6 +647,23 @@ export function acceptedLearnClasses(stored: unknown): string[] {
   return known.filter((id) => picked.includes(id));
 }
 
+/** The pinned toolkits of the Tools page, from the `toolsPinned` field: ids under `tools/`, once each. Pure. */
+export function pinnedToolsOf(value: unknown): string[] {
+  if (typeof value !== "string" || !value) return [];
+  const out: string[] = [];
+  for (const part of value.split(",")) {
+    const id = part.trim();
+    if (id.startsWith("tools/") && !out.includes(id)) out.push(id);
+  }
+  return out;
+}
+
+/** The `toolsPinned` field with one toolkit pinned or unpinned. Pure. */
+export function togglePinnedTool(value: unknown, id: string): string {
+  const list = pinnedToolsOf(value);
+  return (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]).join(",");
+}
+
 export type FridayPreferences = {
   theme: string;
   toggles: Record<string, boolean>;
@@ -789,6 +806,8 @@ export const DEFAULT_PREFERENCES: FridayPreferences = {
     quietEnd: "07:00",
     talk: "balanced",
     warmth: "steady",
+    /** Tools page favourites: toolkit ids, comma separated (see pinnedToolsOf). Not an enable switch. */
+    toolsPinned: "",
   },
   voice: {
     wakeWord: "friday",

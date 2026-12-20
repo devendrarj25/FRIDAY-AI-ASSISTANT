@@ -290,8 +290,10 @@ export function isReadOnlyRequest(request: string): boolean {
 const ACTION_WORDS =
   /\b(send|delete|remove|erase|wipe|install|uninstall|open|launch|close|kill|run|execute|write|edit|create|make|save|move|rename|copy|paste|buy|order|pay|purchase|book|post|publish|upload|download|email|mail|message|text|call|restart|shut\s?down|reboot|log\s?in|sign\s?in|password|type|click|press|set|change|update|turn|enable|disable|schedule|remind|add|clear|reset|format|drop|push|commit|merge|deploy|reply|respond|forward|share|approve|transfer|cancel|accept|submit|sync|export|stop|start|play|bhejo|bhej|likho|likh|kar\s?do|karo|kholo|band|hatao|bana\s?do|chalao|rakh|bhijwa)\b/;
 const SECOND_STEP = /\b(?:and then|then|after that|afterwards|also|next|phir|aur phir|uske baad)\b/;
+// The read verbs of the toolkits too (weather, forecast, will it rain, define, rhymes, headlines, convert a unit, the
+// Hinglish "kal barish hogi?", "mausam batao"): asking is reading, whatever toolkit answers it.
 const READ_START =
-  /^(?:(?:and|please|friday|can you|could you)[,\s]+)*(?:summari[sz]e|summary of|read|find|search|look up|check|show|list|explain|tell me|what|who|when|where|why|how|compare|translate|count|calculate|define|describe)\b/;
+  /^(?:(?:and|please|friday|can you|could you)[,\s]+)*(?:summari[sz]e|summary of|read|find|search|look up|check|show|list|explain|tell me|what|who|when|where|why|how|compare|translate|count|calculate|define|describe|weather|forecast|will it|is it|is there|meaning of|synonyms? (?:of|for)|rhymes? (?:of|for|with)|spell|latest|headlines|news|convert \d|percent|kal|aaj|mausam|batao|bata do|dikhao|kitna|kitne|kya)\b/;
 
 /** The owner's yes or no to a task that asked for approval. */
 export function answerTaskApproval(yes: boolean): string | null {

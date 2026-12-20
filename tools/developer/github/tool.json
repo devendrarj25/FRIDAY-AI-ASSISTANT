@@ -1,0 +1,710 @@
+{
+  "schema": 2,
+  "name": "GitHub",
+  "version": "1.0.0",
+  "category": "developer",
+  "summary": "Your GitHub repositories, issues, pull requests, checks, Actions runs and releases.",
+  "description": "GitHub from FRIDAY: who you are signed in as, repositories, issues and pull requests with their comments, a pull request's checks, Actions runs (read only), releases and repository search are safe reads. Opening an issue, commenting, and opening a pull request (a draft unless you say otherwise) each ask. Starting a workflow and merging a pull request are sensitive: off, and only you can turn them on. It uses FRIDAY's GitHub connector for your repositories when it is connected, and the GitHub CLI (from the Install Manager, with its own gh auth login) for the rest; FRIDAY never reads a GitHub token.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["network", "process.exec"],
+  "risk": "exec",
+  "keywords": [
+    "github",
+    "repo",
+    "repository",
+    "issue",
+    "pull request",
+    "pr",
+    "actions",
+    "release",
+    "gh"
+  ],
+  "inputs": [
+    "owner",
+    "name",
+    "repo",
+    "state",
+    "limit",
+    "number",
+    "query",
+    "title",
+    "body",
+    "head",
+    "base",
+    "draft",
+    "workflow",
+    "ref"
+  ],
+  "approvalPrompt": "FRIDAY wants to make a change on GitHub. Allow this?",
+  "requires": {
+    "bins": [
+      {
+        "bin": "gh",
+        "catalogId": "GitHub CLI"
+      }
+    ],
+    "network": true
+  },
+  "actions": {
+    "auth_status": {
+      "summary": "Is GitHub set up, and as whom?",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["github login", "gh auth", "signed in"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": ["am I signed in to GitHub", "github connected hai kya"],
+      "requires": {
+        "bins": [
+          {
+            "bin": "gh",
+            "catalogId": "GitHub CLI"
+          }
+        ],
+        "network": true
+      },
+      "network": true
+    },
+    "repo": {
+      "summary": "A repository's details, or a list of repositories",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["my repos", "repository info", "stars"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "owner": {
+            "type": "string",
+            "description": "A user or organisation; leave out for your own repositories.",
+            "maxLength": 39
+          },
+          "name": {
+            "type": "string",
+            "description": "A repository name (with owner).",
+            "maxLength": 100
+          }
+        }
+      },
+      "example": {
+        "owner": "cli",
+        "name": "cli"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "show my GitHub repositories",
+        "details of {owner}/{name}",
+        "mere github repos dikhao"
+      ],
+      "requires": {
+        "bins": [
+          {
+            "bin": "gh",
+            "catalogId": "GitHub CLI"
+          }
+        ],
+        "network": true
+      },
+      "network": true
+    },
+    "issues": {
+      "summary": "List a repository's issues",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["issues", "bugs", "open issues"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["repo"],
+        "properties": {
+          "repo": {
+            "type": "string",
+            "description": "The repository as \"owner/name\" or its github.com URL.",
+            "maxLength": 300
+          },
+          "state": {
+            "type": "string",
+            "enum": ["open", "closed", "all"],
+            "description": "Which issues (default open)."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many (default 30).",
+            "minimum": 1,
+            "maximum": 100
+          }
+        }
+      },
+      "example": {
+        "repo": "cli/cli",
+        "state": "open",
+        "limit": 5
+      },
+      "approvalPrompt": null,
+      "phrases": ["open issues in {repo}", "{repo} ke issues dikhao"],
+      "requires": {
+        "bins": [
+          {
+            "bin": "gh",
+            "catalogId": "GitHub CLI"
+          }
+        ],
+        "network": true
+      },
+      "network": true
+    },
+    "issue": {
+      "summary": "One issue with its latest comments",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["issue details", "read issue"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["repo", "number"],
+        "properties": {
+          "repo": {
+            "type": "string",
+            "description": "The repository as \"owner/name\" or its github.com URL.",
+            "maxLength": 300
+          },
+          "number": {
+            "type": "integer",
+            "description": "The issue or pull request number.",
+            "minimum": 1,
+            "maximum": 100000000
+          }
+        }
+      },
+      "example": {
+        "repo": "cli/cli",
+        "number": 1
+      },
+      "approvalPrompt": null,
+      "phrases": ["show issue {number} in {repo}", "issue {number} padho"],
+      "requires": {
+        "bins": [
+          {
+            "bin": "gh",
+            "catalogId": "GitHub CLI"
+          }
+        ],
+        "network": true
+      },
+      "network": true
+    },
+    "prs": {
+      "summary": "List a repository's pull requests",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["pull requests", "prs", "open prs"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["repo"],
+        "properties": {
+          "repo": {
+            "type": "string",
+            "description": "The repository as \"owner/name\" or its github.com URL.",
+            "maxLength": 300
+          },
+          "state": {
+            "type": "string",
+            "enum": ["open", "closed", "all"],
+            "description": "Which pull requests (default open)."
+          }
+        }
+      },
+      "example": {
+        "repo": "cli/cli",
+        "state": "open"
+      },
+      "approvalPrompt": null,
+      "phrases": ["open pull requests in {repo}", "{repo} ke PR dikhao"],
+      "requires": {
+        "bins": [
+          {
+            "bin": "gh",
+            "catalogId": "GitHub CLI"
+          }
+        ],
+        "network": true
+      },
+      "network": true
+    },
+    "pr": {
+      "summary": "One pull request in detail",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["pr details", "pull request"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["repo", "number"],
+        "properties": {
+          "repo": {
+            "type": "string",
+            "description": "The repository as \"owner/name\" or its github.com URL.",
+            "maxLength": 300
+          },
+          "number": {
+            "type": "integer",
+            "description": "The issue or pull request number.",
+            "minimum": 1,
+            "maximum": 100000000
+          }
+        }
+      },
+      "example": {
+        "repo": "cli/cli",
+        "number": 1
+      },
+      "approvalPrompt": null,
+      "phrases": ["show PR {number} of {repo}", "PR {number} ka status"],
+      "requires": {
+        "bins": [
+          {
+            "bin": "gh",
+            "catalogId": "GitHub CLI"
+          }
+        ],
+        "network": true
+      },
+      "network": true
+    },
+    "pr_checks": {
+      "summary": "A pull request's checks: passing, failing or pending",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["checks", "ci status", "is ci green"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["repo", "number"],
+        "properties": {
+          "repo": {
+            "type": "string",
+            "description": "The repository as \"owner/name\" or its github.com URL.",
+            "maxLength": 300
+          },
+          "number": {
+            "type": "integer",
+            "description": "The issue or pull request number.",
+            "minimum": 1,
+            "maximum": 100000000
+          }
+        }
+      },
+      "example": {
+        "repo": "cli/cli",
+        "number": 1
+      },
+      "approvalPrompt": null,
+      "phrases": ["are the checks passing on PR {number}", "PR {number} ki CI pass hui kya"],
+      "requires": {
+        "bins": [
+          {
+            "bin": "gh",
+            "catalogId": "GitHub CLI"
+          }
+        ],
+        "network": true
+      },
+      "network": true
+    },
+    "runs": {
+      "summary": "Recent GitHub Actions runs (read only)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["actions", "workflow runs", "builds", "ci"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["repo"],
+        "properties": {
+          "repo": {
+            "type": "string",
+            "description": "The repository as \"owner/name\" or its github.com URL.",
+            "maxLength": 300
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many (default 10).",
+            "minimum": 1,
+            "maximum": 50
+          }
+        }
+      },
+      "example": {
+        "repo": "cli/cli",
+        "limit": 5
+      },
+      "approvalPrompt": null,
+      "phrases": ["latest Actions runs of {repo}", "{repo} ke workflow runs dikhao"],
+      "requires": {
+        "bins": [
+          {
+            "bin": "gh",
+            "catalogId": "GitHub CLI"
+          }
+        ],
+        "network": true
+      },
+      "network": true
+    },
+    "releases": {
+      "summary": "A repository's releases",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["releases", "latest version", "tags"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["repo"],
+        "properties": {
+          "repo": {
+            "type": "string",
+            "description": "The repository as \"owner/name\" or its github.com URL.",
+            "maxLength": 300
+          }
+        }
+      },
+      "example": {
+        "repo": "cli/cli"
+      },
+      "approvalPrompt": null,
+      "phrases": ["latest release of {repo}", "{repo} ka latest release kya hai"],
+      "requires": {
+        "bins": [
+          {
+            "bin": "gh",
+            "catalogId": "GitHub CLI"
+          }
+        ],
+        "network": true
+      },
+      "network": true
+    },
+    "search_repos": {
+      "summary": "Search GitHub repositories",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["search github", "find repo", "open source project"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "What to search for (GitHub search syntax works).",
+            "maxLength": 256
+          }
+        }
+      },
+      "example": {
+        "query": "voice assistant language:python"
+      },
+      "approvalPrompt": null,
+      "phrases": ["find GitHub projects about {query}", "github par {query} dhundo"],
+      "requires": {
+        "bins": [
+          {
+            "bin": "gh",
+            "catalogId": "GitHub CLI"
+          }
+        ],
+        "network": true
+      },
+      "network": true
+    },
+    "issue_create": {
+      "summary": "Open a new issue",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["new issue", "report bug", "create issue"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["repo", "title"],
+        "properties": {
+          "repo": {
+            "type": "string",
+            "description": "The repository as \"owner/name\" or its github.com URL.",
+            "maxLength": 300
+          },
+          "title": {
+            "type": "string",
+            "description": "The title.",
+            "maxLength": 256
+          },
+          "body": {
+            "type": "string",
+            "description": "The description (Markdown).",
+            "maxLength": 60000
+          }
+        }
+      },
+      "example": {
+        "repo": "owner/name",
+        "title": "Bug: example",
+        "body": "Steps to reproduce"
+      },
+      "approvalPrompt": "FRIDAY wants to open the issue “{title}” on {repo}. Allow this?",
+      "phrases": ["open an issue on {repo}: {title}", "{repo} me issue banao"],
+      "requires": {
+        "bins": [
+          {
+            "bin": "gh",
+            "catalogId": "GitHub CLI"
+          }
+        ],
+        "network": true
+      },
+      "network": true
+    },
+    "issue_comment": {
+      "summary": "Comment on an issue or pull request",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["comment", "reply on issue"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["repo", "number", "body"],
+        "properties": {
+          "repo": {
+            "type": "string",
+            "description": "The repository as \"owner/name\" or its github.com URL.",
+            "maxLength": 300
+          },
+          "number": {
+            "type": "integer",
+            "description": "The issue or pull request number.",
+            "minimum": 1,
+            "maximum": 100000000
+          },
+          "body": {
+            "type": "string",
+            "description": "The comment (Markdown).",
+            "maxLength": 60000
+          }
+        }
+      },
+      "example": {
+        "repo": "owner/name",
+        "number": 1,
+        "body": "Thanks!"
+      },
+      "approvalPrompt": "FRIDAY wants to comment on #{number} in {repo}. Allow this?",
+      "phrases": ["comment on issue {number} in {repo}", "issue {number} par comment karo"],
+      "requires": {
+        "bins": [
+          {
+            "bin": "gh",
+            "catalogId": "GitHub CLI"
+          }
+        ],
+        "network": true
+      },
+      "network": true
+    },
+    "pr_create": {
+      "summary": "Open a pull request (a draft by default)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["open pr", "create pull request"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["repo", "head", "base", "title"],
+        "properties": {
+          "repo": {
+            "type": "string",
+            "description": "The repository as \"owner/name\" or its github.com URL.",
+            "maxLength": 300
+          },
+          "head": {
+            "type": "string",
+            "description": "The branch with the changes.",
+            "maxLength": 250
+          },
+          "base": {
+            "type": "string",
+            "description": "The branch to merge into.",
+            "maxLength": 250
+          },
+          "title": {
+            "type": "string",
+            "description": "The title.",
+            "maxLength": 256
+          },
+          "body": {
+            "type": "string",
+            "description": "The description (Markdown).",
+            "maxLength": 60000
+          },
+          "draft": {
+            "type": "boolean",
+            "description": "Open as a draft (default true)."
+          }
+        }
+      },
+      "example": {
+        "repo": "owner/name",
+        "head": "fix/typo",
+        "base": "main",
+        "title": "Fix a typo",
+        "draft": true
+      },
+      "approvalPrompt": "FRIDAY wants to open a pull request from {head} into {base} on {repo}. Allow this?",
+      "phrases": ["open a PR from {head} to {base}", "{head} se PR banao"],
+      "requires": {
+        "bins": [
+          {
+            "bin": "gh",
+            "catalogId": "GitHub CLI"
+          }
+        ],
+        "network": true
+      },
+      "network": true
+    },
+    "run_workflow": {
+      "summary": "Start a GitHub Actions workflow (sensitive, owner only)",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": true,
+      "keywords": ["run workflow", "dispatch", "trigger action"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["repo", "workflow", "ref"],
+        "properties": {
+          "repo": {
+            "type": "string",
+            "description": "The repository as \"owner/name\" or its github.com URL.",
+            "maxLength": 300
+          },
+          "workflow": {
+            "type": "string",
+            "description": "The workflow file name (ci.yml) or id.",
+            "maxLength": 120
+          },
+          "ref": {
+            "type": "string",
+            "description": "The branch or tag to run on.",
+            "maxLength": 250
+          }
+        }
+      },
+      "example": {
+        "repo": "owner/name",
+        "workflow": "ci.yml",
+        "ref": "main"
+      },
+      "approvalPrompt": "FRIDAY wants to start the workflow {workflow} on {repo} ({ref}). Allow this?",
+      "requires": {
+        "bins": [
+          {
+            "bin": "gh",
+            "catalogId": "GitHub CLI"
+          }
+        ],
+        "network": true
+      },
+      "network": true
+    },
+    "pr_merge": {
+      "summary": "Merge a pull request (sensitive, owner only)",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": true,
+      "keywords": ["merge pr", "merge pull request"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["repo", "number"],
+        "properties": {
+          "repo": {
+            "type": "string",
+            "description": "The repository as \"owner/name\" or its github.com URL.",
+            "maxLength": 300
+          },
+          "number": {
+            "type": "integer",
+            "description": "The issue or pull request number.",
+            "minimum": 1,
+            "maximum": 100000000
+          }
+        }
+      },
+      "example": {
+        "repo": "owner/name",
+        "number": 1
+      },
+      "approvalPrompt": "FRIDAY wants to MERGE pull request #{number} on {repo}. Allow this?",
+      "requires": {
+        "bins": [
+          {
+            "bin": "gh",
+            "catalogId": "GitHub CLI"
+          }
+        ],
+        "network": true
+      },
+      "network": true
+    }
+  }
+}

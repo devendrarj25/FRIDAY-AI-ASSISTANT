@@ -257,3 +257,95 @@ describe("an upload's tier comes from its code, never only from its claim", () =
     expect(String(refused.error)).toMatch(/go/);
   });
 });
+
+describe("custom tools: the sandbox check, the network question and script helpers (G4, G12, G13)", () => {
+  const tools = require("../../electron/tools.cjs") as {
+    verifyCandidate: (
+      root: string,
+      options: { code: string; sample?: Record<string, unknown> },
+    ) => Promise<{ ok: boolean; output: string; value: unknown; environment?: string }>;
+    environmentAnswer: (value: unknown) => string;
+    firstRunPending: (workspaceRoot: string, item: Record<string, unknown>) => boolean;
+    recordRun: (workspaceRoot: string, entry: Record<string, unknown>) => void;
+  };
+  const code = (body: string) => `async function run(input) { ${body} }\nmodule.exports = { run };`;
+
+  it("fails a candidate whose own example answers ok:false, and passes an honest answer about this PC", async () => {
+    const root = temp();
+    const refused = await tools.verifyCandidate(root, {
+      code: code('return { ok: false, error: "could not do it" };'),
+    });
+    expect(refused.ok).toBe(false);
+    expect(refused.output).toMatch(/answered its own example with ok:false: could not do it/);
+    const missing = await tools.verifyCandidate(root, {
+      code: code(
+        'return { ok: false, needsInstall: { catalogId: "qpdf", name: "qpdf" }, error: "Install qpdf" };',
+      ),
+    });
+    expect(missing).toMatchObject({ ok: true, environment: "needsInstall" });
+    const fine = await tools.verifyCandidate(root, {
+      code: code("return { sum: input.a + input.b };"),
+      sample: { a: 2, b: 3 },
+    });
+    expect(fine).toMatchObject({ ok: true, value: { sum: 5 } });
+    expect(tools.environmentAnswer({ ok: false, offline: true })).toBe("offline");
+    expect(tools.environmentAnswer({ ok: false, unsupported: true })).toBe("unsupported");
+    expect(tools.environmentAnswer({ ok: false, error: "x" })).toBe("");
+  }, 60_000);
+
+  it("marks a pack that asks for the network, and its first run asks once until one run was let through", () => {
+    const healed = toolPack.healToolPack({
+      name: "Rate fetch",
+      permissions: ["network"],
+      code: code("return { ok: true };"),
+      actions: { fetch_rate: { summary: "Fetch a rate", risk: "safe" } },
+    });
+    expect(healed.ok).toBe(true);
+    expect(healed.pack).toMatchObject({ network: true, firstRunAsk: true });
+    expect(healed.pack?.actions?.["fetch_rate"]).toMatchObject({ network: true });
+    const quiet = toolPack.healToolPack({ name: "Offline", code: code("return 1;") });
+    expect(quiet.pack).not.toHaveProperty("firstRunAsk");
+
+    const workspace = temp();
+    const item = { id: "tools/custom/rate-fetch", origin: "workspace", permissions: ["network"] };
+    expect(tools.firstRunPending(workspace, item)).toBe(true);
+    // A refused or failed run does not count; one the owner let through and that worked does.
+    tools.recordRun(workspace, { id: item.id, action: "fetch_rate", decision: "deny", ok: false });
+    tools.recordRun(workspace, { id: item.id, action: "fetch_rate", decision: "asked", ok: false });
+    expect(tools.firstRunPending(workspace, item)).toBe(true);
+    tools.recordRun(workspace, { id: item.id, action: "fetch_rate", decision: "asked", ok: true });
+    expect(tools.firstRunPending(workspace, item)).toBe(false);
+    // Shipped toolkits and packs without the network permission never owe the question.
+    expect(tools.firstRunPending(workspace, { ...item, origin: "app" })).toBe(false);
+    expect(tools.firstRunPending(workspace, { ...item, permissions: [] })).toBe(false);
+  });
+
+  it("refuses a custom pack that brings a Python or PowerShell helper, with the reason", () => {
+    for (const helper of ["helper.py", "scripts/run.ps1", "tool.pyw", "mod.psm1"]) {
+      const refused = toolPack.healToolPack({
+        name: "Scripted",
+        code: code("return 1;"),
+        files: [{ path: helper, content: "print(1)" }],
+      });
+      expect(refused.ok, helper).toBe(false);
+      expect(String(refused.error)).toMatch(/Node sandbox only/);
+    }
+    expect(
+      toolPack.prepareToolsOnly({
+        name: "Scripted",
+        code: code("return 1;"),
+        files: [{ path: "a.ps1", content: "Write-Host 1" }],
+      }),
+    ).toMatchObject({ ok: false, error: expect.stringMatching(/a\.ps1/) });
+    const dir = temp();
+    fs.writeFileSync(
+      path.join(dir, "tool.json"),
+      JSON.stringify({ name: "Folder pack", entry: "index.cjs" }),
+    );
+    fs.writeFileSync(path.join(dir, "index.cjs"), code("return 1;"));
+    fs.writeFileSync(path.join(dir, "helper.py"), "print(1)");
+    const collected = toolPack.collectToolPacksFromDir(dir);
+    expect(collected.packs.length).toBe(1);
+    expect(toolPack.healToolPack(collected.packs[0]).ok).toBe(false);
+  });
+});

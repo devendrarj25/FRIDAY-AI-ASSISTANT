@@ -19,6 +19,7 @@ const LAZY_EDGE_MODULES = [
   "src/lib/friday/assistant-mode.ts",
   "src/lib/friday/brain-engine.ts",
   "src/lib/friday/brain/self-diagnosis.ts",
+  "src/lib/friday/brain/tool-router.ts",
   "src/lib/friday/brain/vector-index.ts",
   "src/lib/friday/brain/workflow-forge.ts",
   "src/lib/friday/capabilities.ts",

@@ -115,6 +115,87 @@ export interface ToolActionInfo {
   params: ToolParamsSchema | null;
   example: Record<string, unknown> | null;
   approvalPrompt: string;
+  /** What the action needs on this PC (programs with their Install Manager row, Python modules, platform, network). */
+  requires?: ToolRequires | null;
+  /** The output is shown to the owner only: never a model, the voice or a log. Not the same as sensitive. */
+  private?: boolean;
+  /** It reaches the internet; offline it answers "offline" and the router skips it. */
+  network?: boolean;
+  /** Up to 8 example phrasings (English, Hinglish, Devanagari) the router and "Ask FRIDAY" read. */
+  phrases?: string[];
+  /** The time and output size the action runs within. */
+  limits?: ToolLimits | null;
+  /** Parameters that carry a secret the owner types (a PDF password): masked when asked, never stored or logged. */
+  secretParams?: string[];
+}
+
+/** One program an action needs, and the Install Manager row (config/agent-toolkit.json id) that brings it. */
+export interface ToolRequiredBin {
+  bin: string;
+  catalogId: string | null;
+}
+
+/** Manifest v2 `requires` of an action (its own keys over its toolkit's). */
+export interface ToolRequires {
+  bins?: ToolRequiredBin[];
+  python?: string[];
+  platform?: string[];
+  network?: boolean;
+  secrets?: string[];
+}
+
+export interface ToolLimits {
+  timeoutMs?: number;
+  maxOutputChars?: number;
+}
+
+/** What `toolpacks:health` says about one toolkit (and each of its actions). */
+export interface ToolkitHealth {
+  ok: boolean;
+  partly?: boolean;
+  missing: { bin: string; catalogId: string | null; name: string }[];
+  python: string[];
+  platformOk: boolean;
+  network: boolean;
+  actions?: Record<string, Omit<ToolkitHealth, "actions" | "partly">>;
+}
+
+/** Usage of a toolkit or an action, from the run journal (inputs and outputs are never kept). */
+export interface ToolUsageStat {
+  runs: number;
+  ok: number;
+  okPct: number;
+  lastAt: number | null;
+  avgMs: number;
+}
+
+export interface ToolUsageReport {
+  ok: boolean;
+  total: number;
+  today: number;
+  toolkits: Record<string, ToolUsageStat & { actions: Record<string, ToolUsageStat> }>;
+  actions: Record<string, ToolUsageStat>;
+  error?: string;
+}
+
+/** One job a toolkit keeps running (electron/toolkit-jobs.cjs). */
+export interface ToolkitJob {
+  id: string;
+  toolkitId: string;
+  kind: "timer" | "alarm" | "stopwatch" | "recording" | "download" | "keep-awake" | "media";
+  label: string;
+  startedAt: number;
+  meta: Record<string, unknown>;
+}
+
+/** The tool settings file "Export settings" writes and "Import settings" reads (checked by main both ways). */
+export interface ToolSettingsTransferFile {
+  kind: "friday-tool-settings";
+  version: 1;
+  exportedAt: string;
+  enabled: Record<string, boolean>;
+  policy: Record<string, "allow" | "ask" | "deny">;
+  pinned: string[];
 }
 
 export interface ToolParamSchema {
@@ -223,7 +304,46 @@ export function normalizeToolAction(raw: unknown, key = "", toolkitEnabled = tru
     params,
     example: asRecord(item["example"]),
     approvalPrompt: String(item["approvalPrompt"] ?? ""),
+    requires: normalizeToolRequires(item["requires"]),
+    private: item["private"] === true,
+    network: item["network"] === true,
+    phrases: asStrings(item["phrases"]).slice(0, 8),
+    limits: normalizeToolLimits(item["limits"]),
+    secretParams: asStrings(item["secretParams"]).slice(0, 8),
   };
+}
+
+/** An action's `requires`, whatever the main process sent; null when it declares nothing. */
+export function normalizeToolRequires(raw: unknown): ToolRequires | null {
+  const map = asRecord(raw);
+  if (!map) return null;
+  const out: ToolRequires = {};
+  if (Array.isArray(map["bins"]))
+    out.bins = map["bins"]
+      .map((entry) => {
+        const record = asRecord(entry);
+        const bin = typeof entry === "string" ? entry : String(record?.["bin"] ?? "");
+        const catalogId =
+          record && typeof record["catalogId"] === "string" ? record["catalogId"] : null;
+        return { bin, catalogId: catalogId || null };
+      })
+      .filter((entry) => entry.bin);
+  if (Array.isArray(map["python"])) out.python = asStrings(map["python"]);
+  if (Array.isArray(map["platform"])) out.platform = asStrings(map["platform"]);
+  if (typeof map["network"] === "boolean") out.network = map["network"];
+  if (Array.isArray(map["secrets"])) out.secrets = asStrings(map["secrets"]);
+  return Object.keys(out).length ? out : null;
+}
+
+function normalizeToolLimits(raw: unknown): ToolLimits | null {
+  const map = asRecord(raw);
+  if (!map) return null;
+  const out: ToolLimits = {};
+  if (typeof map["timeoutMs"] === "number" && map["timeoutMs"] > 0)
+    out.timeoutMs = map["timeoutMs"];
+  if (typeof map["maxOutputChars"] === "number" && map["maxOutputChars"] > 0)
+    out.maxOutputChars = map["maxOutputChars"];
+  return Object.keys(out).length ? out : null;
 }
 
 /** The actions of a listed tool: an array or a map from the main process, or nothing for an old main process. */
@@ -308,9 +428,82 @@ type Api = {
   resetBuiltinCapability?: (id: string) => Promise<ResetBuiltinResult>;
   reloadCapabilities?: () => Promise<CapabilityIndex>;
   onCapabilitiesChanged?: (cb: (info: unknown) => void) => () => void;
+  toolHealth?: (force?: boolean) => Promise<unknown>;
+  onToolHealthChanged?: (cb: (info: unknown) => void) => () => void;
+  toolUsage?: () => Promise<unknown>;
+  clearToolRuns?: () => Promise<{ ok?: boolean; removed?: number; error?: string } | null>;
+  onToolRunsChanged?: (cb: (info: unknown) => void) => () => void;
+  onToolNotice?: (cb: (notice: unknown) => void) => () => void;
+  onToolSpeak?: (cb: (line: unknown) => void) => () => void;
+  toolJobs?: () => Promise<unknown>;
+  stopToolJob?: (id: string) => Promise<{ ok?: boolean; error?: string } | null>;
+  onToolJobsChanged?: (cb: (info: unknown) => void) => () => void;
+  exportToolSettings?: (
+    file: ToolSettingsTransferFile,
+  ) => Promise<{ ok?: boolean; path?: string; error?: string } | null>;
+  importToolSettings?: () => Promise<{
+    ok?: boolean;
+    data?: ToolSettingsTransferFile;
+    text?: string;
+    error?: string;
+  } | null>;
+  onInstallerEnqueueRequest?: (cb: (request: unknown) => void) => () => void;
 };
 
 const api = () => desktopApi() as unknown as Api | null;
+
+/* ------------------------------------------------------------- tools runtime */
+
+/** `{[toolkitId]: health}` from `toolpacks:health`; null on an older main process or a failed read. */
+export async function readToolHealth(force = false): Promise<Record<string, ToolkitHealth> | null> {
+  const result = await safeCall<unknown>(
+    "toolpacks:health",
+    () => api()?.toolHealth?.(force) ?? null,
+    {
+      fallback: null,
+    },
+  );
+  const map = asRecord(asRecord(result)?.["health"]);
+  return map ? (map as Record<string, ToolkitHealth>) : null;
+}
+
+/** Usage per toolkit and action from the run journal (`toolpacks:usage`); null when unavailable. */
+export async function readToolUsage(): Promise<ToolUsageReport | null> {
+  const result = await safeCall<unknown>("toolpacks:usage", () => api()?.toolUsage?.() ?? null, {
+    fallback: null,
+  });
+  const map = asRecord(result);
+  return map && map["ok"] !== false ? (map as unknown as ToolUsageReport) : null;
+}
+
+/** Clears the run journal ("Clear history"; main allows it from FRIDAY's own window only). */
+export async function clearToolRunHistory(): Promise<boolean> {
+  const result = await safeCall("toolpacks:runs-clear", () => api()?.clearToolRuns?.() ?? null, {
+    fallback: null,
+  });
+  return Boolean(result?.ok);
+}
+
+/** The jobs toolkits keep running (`toolpacks:jobs`). */
+export async function listToolkitJobs(): Promise<ToolkitJob[]> {
+  const result = await safeCall<unknown>("toolpacks:jobs", () => api()?.toolJobs?.() ?? null, {
+    fallback: null,
+  });
+  const jobs = asRecord(result)?.["jobs"];
+  return Array.isArray(jobs) ? (jobs as ToolkitJob[]) : [];
+}
+
+/** Stops one toolkit job (`toolpacks:jobs-stop`). */
+export async function stopToolkitJob(id: string): Promise<boolean> {
+  const result = await safeCall(
+    `toolpacks:jobs-stop:${id}`,
+    () => api()?.stopToolJob?.(id) ?? null,
+    {
+      fallback: null,
+    },
+  );
+  return Boolean(result?.ok);
+}
 
 export async function listCapabilities(): Promise<CapabilityIndex | null> {
   return safeCall<CapabilityIndex | null>(

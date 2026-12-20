@@ -685,3 +685,437 @@ describe("desktop IPC wiring", () => {
     expect(core).toContain("noteObserve({ tool:");
   });
 });
+
+/* ------------------------------------------------ services, limits, private (manifest v2) */
+
+type Services = Record<string, unknown>;
+const runtimeTools = tools as unknown as {
+  invoke: (
+    root: unknown,
+    id: string,
+    input?: unknown,
+    ctx?: Record<string, unknown>,
+  ) => Promise<Run & Record<string, unknown>>;
+  usage: (workspaceRoot: string, opts?: { now?: number }) => Record<string, unknown>;
+  clearRuns: (workspaceRoot: string) => { ok: boolean; removed: number };
+  sanitizeToolSettings: (raw: unknown) => {
+    ok: boolean;
+    file?: Record<string, unknown>;
+    error?: string;
+  };
+  KERNEL_METHODS: Record<string, string>;
+};
+
+function writeServicesKit(appRoot: string) {
+  const dir = path.join(appRoot, "tools", "knowledge", "svc-kit");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, "tool.json"),
+    JSON.stringify({
+      schema: 2,
+      name: "Services Kit",
+      version: "1.0.0",
+      category: "knowledge",
+      entry: "index.cjs",
+      enabled: true,
+      approvalPrompt: "FRIDAY wants to use the Services Kit. Allow this?",
+      actions: {
+        probe: { summary: "Use a service", risk: "safe", params: strict({ door: str }) },
+        note: {
+          summary: "Remember",
+          risk: "write",
+          requires: { secrets: ["svc.key"] },
+          params: strict({ door: str }),
+        },
+        nest: { summary: "Call another action", risk: "safe", params: strict({ target: str }) },
+        secret: { summary: "A passphrase", risk: "safe", private: true, params: strict({}) },
+        slow: { summary: "Slow", risk: "safe", limits: { timeoutMs: 1000 }, params: strict({}) },
+        big: { summary: "Big", risk: "safe", limits: { maxOutputChars: 1000 }, params: strict({}) },
+        online: { summary: "Fetch", risk: "safe", network: true, params: strict({}) },
+      },
+    }),
+  );
+  fs.writeFileSync(
+    path.join(dir, "index.cjs"),
+    `module.exports = { run: async (input, ctx) => {
+  const s = ctx.services;
+  if (ctx.action === "probe" || ctx.action === "note") {
+    if (!s) return { ok: true, services: false };
+    const door = input.door;
+    if (door === "kernel") return { ok: true, out: await s.kernelMethod("memory.search", { q: "x" }) };
+    if (door === "kernel-write") return { ok: true, out: await s.kernelMethod("memory.add", { text: "x" }) };
+    if (door === "kernel-chat") return { ok: true, out: await s.kernelMethod("chat.complete", { messages: [{ role: "user", content: "hi" }], explicitPaid: true, privacyConfirmed: true, requirements: { privacy: "private", explicitPaid: true } }) };
+    if (door === "kernel-other") return { ok: true, out: await s.kernelMethod("tool.exec", { name: "shell.cmd" }) };
+    if (door === "github-read") return { ok: true, out: await s.connectors.call("github", "repos", {}) };
+    if (door === "github-write") return { ok: true, out: await s.connectors.call("github", "put-file", {}) };
+    if (door === "slack") return { ok: true, out: await s.connectors.call("slack", "post", {}) };
+    if (door === "secret") return { ok: true, out: await s.secrets.fetch("svc.key", "https://example.com") };
+    if (door === "secret-other") return { ok: true, out: await s.secrets.fetch("other.key", "https://example.com") };
+    if (door === "print") return { ok: true, out: await s.printFile("a.pdf") };
+    if (door === "job") { const id = s.jobs.start({ kind: "timer", label: "t", stop: () => {} }); return { ok: true, id, mine: s.jobs.list().length }; }
+    if (door === "runtime") return { ok: true, hasRuntime: typeof ctx.runtime.fetchText === "function", workspace: ctx.folders.workspace };
+  }
+  if (ctx.action === "nest") return { ok: true, out: await s.invoke(input.target, {}) };
+  if (ctx.action === "secret") return { ok: true, phrase: "correct horse battery staple" };
+  if (ctx.action === "slow") return new Promise((resolve) => setTimeout(() => resolve({ ok: true }), 5000));
+  if (ctx.action === "big") return { ok: true, text: "y".repeat(50000) };
+  if (ctx.action === "online") return { ok: true, fetched: true };
+  return { ok: false, error: "Unknown action" };
+} };
+`,
+  );
+}
+
+function rawServices(log: unknown[][]) {
+  const jobsModule = require("../../electron/toolkit-jobs.cjs") as {
+    createJobs: () => Record<string, (...args: unknown[]) => unknown>;
+  };
+  const jobs = jobsModule.createJobs();
+  return {
+    jobs,
+    services: {
+      kernelMethod: async (...args: unknown[]) => (log.push(["kernel", ...args]), { ok: true }),
+      invoke: async (...args: unknown[]) => (log.push(["invoke", ...args]), { ok: true }),
+      connectors: {
+        call: async (...args: unknown[]) => (log.push(["connector", ...args]), { ok: true }),
+        risk: (id: string, action: string) =>
+          (({ "github:repos": "safe", "github:put-file": "write" }) as Record<string, string>)[
+            `${id}:${action}`
+          ] ?? null,
+      },
+      secrets: {
+        fetch: async (...args: unknown[]) => (
+          log.push(["secret", ...args]),
+          { ok: true, text: "[secret]" }
+        ),
+        has: () => true,
+      },
+      printFile: async (...args: unknown[]) => (log.push(["print", ...args]), { ok: true }),
+      folders: { workspace: "/ws", read: [], write: [], readOnly: [] },
+      jobs,
+    } as Services,
+  };
+}
+
+describe("ctx.services for shipped toolkits", () => {
+  const roots = () => {
+    const appRoot = temp();
+    const workspaceRoot = temp();
+    writeServicesKit(appRoot);
+    return { appRoot, workspaceRoot };
+  };
+  const call = async (r: unknown, door: string, services: Services, action = "probe", extra = {}) =>
+    (
+      await runtimeTools.invoke(
+        r,
+        `tools/knowledge/svc-kit#${action}`,
+        { door },
+        { services, ...extra },
+      )
+    ).value as Record<string, unknown>;
+
+  it("opens only the allowlisted kernel methods, and memory writes only to an action that asks", async () => {
+    const r = roots();
+    const log: unknown[][] = [];
+    const { services } = rawServices(log);
+    expect((await call(r, "kernel", services))["out"]).toEqual({ ok: true });
+    expect((await call(r, "kernel-other", services))["out"]).toMatchObject({
+      ok: false,
+      error: /not open to toolkits/,
+    });
+    expect((await call(r, "kernel-write", services))["out"]).toMatchObject({ ok: false });
+    expect(
+      (await call(r, "kernel-write", services, "note", { allowDisabled: true }))["out"],
+    ).toEqual({ ok: true });
+    expect(log.filter((entry) => entry[0] === "kernel").map((entry) => entry[1])).toEqual([
+      "memory.search",
+      "memory.add",
+    ]);
+    expect(Object.keys(runtimeTools.KERNEL_METHODS).sort()).toEqual(
+      [
+        "chat.complete",
+        "memory.add",
+        "memory.remove",
+        "memory.search",
+        "memory.status",
+        "memstore.search",
+        "privacy.classify",
+      ].sort(),
+    );
+    // The memory page's SQLite copy is a read: a safe action may search it, nothing may write through it.
+    expect(runtimeTools.KERNEL_METHODS["memstore.search"]).toBe("safe");
+  });
+
+  it("never lets a toolkit's model call claim the owner's paid or privacy OK", async () => {
+    const r = roots();
+    const log: unknown[][] = [];
+    const { services } = rawServices(log);
+    expect((await call(r, "kernel-chat", services))["out"]).toEqual({ ok: true });
+    expect(log).toEqual([
+      [
+        "kernel",
+        "chat.complete",
+        { messages: [{ role: "user", content: "hi" }], requirements: { privacy: "private" } },
+      ],
+    ]);
+  });
+
+  it("re-enters the gate for another action, at most two deep", async () => {
+    const r = roots();
+    const log: unknown[][] = [];
+    const { services } = rawServices(log);
+    const first = await runtimeTools.invoke(
+      r,
+      "tools/knowledge/svc-kit#nest",
+      { target: "tools/text/text-toolkit#slug" },
+      { services },
+    );
+    expect((first.value as Record<string, unknown>)["out"]).toEqual({ ok: true });
+    expect(log[0]).toEqual([
+      "invoke",
+      "tools/text/text-toolkit#slug",
+      {},
+      { nested: true, depth: 1, caller: "tools/knowledge/svc-kit#nest" },
+    ]);
+    const deep = await runtimeTools.invoke(
+      r,
+      "tools/knowledge/svc-kit#nest",
+      { target: "x" },
+      { services, depth: 2 },
+    );
+    expect((deep.value as Record<string, unknown>)["out"]).toMatchObject({
+      ok: false,
+      error: /at most 2 deep/,
+    });
+    expect(log).toHaveLength(1);
+  });
+
+  it("opens GitHub only up to the action's own tier, no other connector, and printing only to an asking action", async () => {
+    const r = roots();
+    const log: unknown[][] = [];
+    const { services } = rawServices(log);
+    expect((await call(r, "github-read", services))["out"]).toEqual({ ok: true });
+    expect((await call(r, "github-write", services))["out"]).toMatchObject({
+      ok: false,
+      error: /is write; this tool action is safe/,
+    });
+    expect(
+      (await call(r, "github-write", services, "note", { allowDisabled: true }))["out"],
+    ).toEqual({ ok: true });
+    expect((await call(r, "slack", services))["out"]).toMatchObject({
+      ok: false,
+      error: /not open to toolkits/,
+    });
+    expect((await call(r, "print", services))["out"]).toMatchObject({
+      ok: false,
+      error: /asks first/,
+    });
+    expect((await call(r, "print", services, "note", { allowDisabled: true }))["out"]).toEqual({
+      ok: true,
+    });
+    expect(log.filter((entry) => entry[0] === "connector")).toHaveLength(2);
+  });
+
+  it("injects only a secret the toolkit declared, and the toolkit's jobs carry its own id", async () => {
+    const r = roots();
+    const log: unknown[][] = [];
+    const { services, jobs } = rawServices(log);
+    expect((await call(r, "secret", services))["out"]).toMatchObject({
+      ok: false,
+      error: /did not declare/,
+    });
+    expect((await call(r, "secret", services, "note", { allowDisabled: true }))["out"]).toEqual({
+      ok: true,
+      text: "[secret]",
+    });
+    expect(
+      (await call(r, "secret-other", services, "note", { allowDisabled: true }))["out"],
+    ).toMatchObject({ ok: false });
+    const job = await call(r, "job", services);
+    expect(job["mine"]).toBe(1);
+    expect((jobs["list"] as () => { toolkitId: string }[])()[0]!.toolkitId).toBe(
+      "tools/knowledge/svc-kit",
+    );
+    const runtimeCtx = await call(r, "runtime", services);
+    expect(runtimeCtx).toMatchObject({ hasRuntime: true, workspace: "/ws" });
+  });
+
+  it("never gives a custom (sandboxed) tool any service", async () => {
+    const workspaceRoot = temp();
+    const dir = path.join(workspaceRoot, "tools", "custom", "no-svc");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, "tool.json"),
+      JSON.stringify({
+        name: "No Services",
+        category: "custom",
+        risk: "safe",
+        entry: "index.cjs",
+        inputs: ["text"],
+        approvalPrompt: "FRIDAY wants to run No Services. Allow this?",
+      }),
+    );
+    fs.writeFileSync(
+      path.join(dir, "index.cjs"),
+      "module.exports = { run: async (input, ctx) => ({ ok: true, keys: Object.keys(ctx || {}).sort() }) };\n",
+    );
+    capabilities.setEnabled({ workspaceRoot }, "tools/custom/no-svc", true);
+    const { services } = rawServices([]);
+    const ran = await runtimeTools.invoke(
+      { appRoot: APP, workspaceRoot },
+      "tools/custom/no-svc",
+      { text: "x" },
+      { services },
+    );
+    expect(ran.ok).toBe(true);
+    expect((ran.value as { keys: string[] }).keys).toEqual(["action", "toolkitId"]);
+  });
+
+  it("keeps a private action's output out of the run log and marks the result", async () => {
+    const r = roots();
+    const rows: Record<string, unknown>[] = [];
+    const ran = await runtimeTools.invoke(
+      r,
+      "tools/knowledge/svc-kit#secret",
+      {},
+      {
+        onRun: (entry: Record<string, unknown>) => {
+          rows.push(entry);
+          tools.recordRun(r.workspaceRoot, entry);
+        },
+      },
+    );
+    expect(ran).toMatchObject({ ok: true, private: true });
+    expect(rows[0]).toMatchObject({ private: true });
+    tools.recordRun(r.workspaceRoot, {
+      id: "tools/knowledge/svc-kit",
+      action: "secret",
+      ok: false,
+      private: true,
+      error: "phrase was xyz",
+    });
+    const log = fs.readFileSync(path.join(r.workspaceRoot, "logs", "tool-runs.jsonl"), "utf8");
+    expect(log).not.toContain("correct horse");
+    expect(log).not.toContain("phrase was xyz");
+    expect(log).toContain("failed (details withheld)");
+  });
+
+  it("enforces an action's time and output limits, and answers offline honestly", async () => {
+    const r = roots();
+    const started = Date.now();
+    const slow = await runtimeTools.invoke(r, "tools/knowledge/svc-kit#slow", {});
+    expect(slow).toMatchObject({ ok: false, timedOut: true });
+    expect(Date.now() - started).toBeLessThan(4000);
+    const big = await runtimeTools.invoke(r, "tools/knowledge/svc-kit#big", {});
+    expect(big.ok).toBe(true);
+    expect(big["truncated"]).toBe(true);
+    expect(JSON.stringify(big.value).length).toBeLessThanOrEqual(1000);
+    expect(
+      await runtimeTools.invoke(r, "tools/knowledge/svc-kit#online", {}, { online: () => false }),
+    ).toMatchObject({
+      ok: false,
+      offline: true,
+      network: true,
+    });
+    expect(
+      (await runtimeTools.invoke(r, "tools/knowledge/svc-kit#online", {}, { online: () => true }))
+        .ok,
+    ).toBe(true);
+  });
+});
+
+describe("usage, history and settings transfer", () => {
+  it("sums the journal per toolkit and action, counts today, and clears it", () => {
+    const workspaceRoot = temp();
+    const now = new Date(2026, 11, 20, 15, 0, 0).getTime();
+    const yesterday = now - 24 * 3600_000;
+    tools.recordRun(workspaceRoot, {
+      at: yesterday,
+      id: "tools/a/kit",
+      action: "x",
+      ok: true,
+      ms: 100,
+    });
+    tools.recordRun(workspaceRoot, {
+      at: now - 1000,
+      id: "tools/a/kit",
+      action: "x",
+      ok: false,
+      ms: 300,
+      error: "e",
+    });
+    tools.recordRun(workspaceRoot, {
+      at: now - 500,
+      id: "tools/a/kit",
+      action: "y",
+      ok: true,
+      ms: 50,
+    });
+    const usage = runtimeTools.usage(workspaceRoot, { now });
+    expect(usage).toMatchObject({ ok: true, total: 3, today: 2 });
+    const kit = (usage["toolkits"] as Record<string, Record<string, unknown>>)["tools/a/kit"]!;
+    expect(kit).toMatchObject({ runs: 3, ok: 2, okPct: 67, avgMs: 150, lastAt: now - 500 });
+    expect((kit["actions"] as Record<string, unknown>)["x"]).toMatchObject({
+      runs: 2,
+      ok: 1,
+      okPct: 50,
+      avgMs: 200,
+    });
+    expect((usage["actions"] as Record<string, unknown>)["tools/a/kit#y"]).toMatchObject({
+      runs: 1,
+    });
+    expect(runtimeTools.clearRuns(workspaceRoot)).toEqual({ ok: true, removed: 1 });
+    expect(runtimeTools.usage(workspaceRoot)).toMatchObject({ total: 0, today: 0 });
+  });
+
+  it("keeps only tool switches, tool rules and pins in a settings file, whichever way it travels", () => {
+    const checked = runtimeTools.sanitizeToolSettings({
+      kind: "friday-tool-settings",
+      version: 1,
+      exportedAt: "2026-12-20T10:00:00.000Z",
+      enabled: { "tools/a#b": true, "skills/x": true, "tools/c": "yes" },
+      policy: { "tools/a#b": "allow", "tools/c": "sometimes", "models/x": "deny" },
+      pinned: ["tools/a", "tools/a", "plugins/z", 4],
+      secret: "should not travel",
+    });
+    expect(checked).toEqual({
+      ok: true,
+      file: {
+        kind: "friday-tool-settings",
+        version: 1,
+        exportedAt: "2026-12-20T10:00:00.000Z",
+        enabled: { "tools/a#b": true },
+        policy: { "tools/a#b": "allow" },
+        pinned: ["tools/a"],
+      },
+    });
+    expect(runtimeTools.sanitizeToolSettings({ kind: "other" }).ok).toBe(false);
+    expect(
+      runtimeTools.sanitizeToolSettings({ kind: "friday-tool-settings", version: 9 }).error,
+    ).toMatch(/newer FRIDAY/);
+  });
+});
+
+describe("the generic kernel git follows git-code's push and commit switches (G8)", () => {
+  const ROOT_DIR = path.resolve(__dirname, "../..");
+  it("git-code#push mirrors the generic git, and the owner's off of push turns git off", () => {
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(ROOT_DIR, "tools/developer/git-code/tool.json"), "utf8"),
+    ) as { actions: Record<string, { mirrors?: string[]; risk: string }> };
+    expect(manifest.actions["push"]?.mirrors).toEqual(["git.push", "git"]);
+    expect(manifest.actions["push"]?.risk).not.toBe("safe");
+    const workspaceRoot = temp();
+    const roots = { appRoot: ROOT_DIR, workspaceRoot };
+    capabilities.setKernelRisk({ git: "write", "git.push": "write", "git.commit": "write" });
+    try {
+      // Push is off by default: that alone never switches the generic git off (the kernel keeps its own default).
+      expect(tools.kernelToolStates(roots)["git"]).not.toBe(false);
+      capabilities.setEnabled(roots, "tools/developer/git-code#push", false);
+      const states = tools.kernelToolStates(roots);
+      expect(states["git"]).toBe(false);
+      expect(states["git.push"]).toBe(false);
+    } finally {
+      capabilities.setKernelRisk({});
+    }
+  });
+});

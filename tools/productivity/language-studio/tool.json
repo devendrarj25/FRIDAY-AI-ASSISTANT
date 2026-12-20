@@ -1,0 +1,418 @@
+{
+  "schema": 2,
+  "name": "Language Studio",
+  "version": "2.0.0",
+  "category": "productivity",
+  "summary": "Summarise, rewrite, proofread and translate; draft emails, replies and letters; save or open drafts in your mail app.",
+  "description": "Writing help through FRIDAY's own brain: a local model first, with the privacy and billing firewalls applied by the kernel. Sensitive text stays on this PC. Summaries of text or files (PDF and Office through markitdown), tone rewrites, proofreading with a list of changes, translation (English, Hindi, Hinglish and more), offline language detection, and drafts of emails, replies and formal letters. A draft can be saved as an .eml file or opened in your mail app; FRIDAY never sends mail.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.read", "fs.write"],
+  "risk": "write",
+  "keywords": [
+    "summarize",
+    "summarise",
+    "rewrite",
+    "proofread",
+    "translate",
+    "anuvad",
+    "email",
+    "letter",
+    "draft",
+    "grammar",
+    "reply"
+  ],
+  "inputs": [
+    "text",
+    "path",
+    "length",
+    "bullets",
+    "tone",
+    "to",
+    "subject",
+    "points",
+    "original",
+    "intent",
+    "kind",
+    "details",
+    "lang",
+    "body",
+    "out",
+    "overwrite"
+  ],
+  "approvalPrompt": "FRIDAY wants to use the Language Studio toolkit. Allow this?",
+  "actions": {
+    "summarize": {
+      "summary": "Summarise text or a file",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["summarize", "summary", "tl;dr", "saar", "short me batao"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The text.",
+            "maxLength": 60000
+          },
+          "path": {
+            "type": "string",
+            "description": "A file to summarise instead (text, PDF, Word, PowerPoint).",
+            "maxLength": 1000
+          },
+          "length": {
+            "type": "string",
+            "enum": ["short", "medium", "long"],
+            "description": "short, medium or long."
+          },
+          "bullets": {
+            "type": "boolean",
+            "description": "As bullet points."
+          }
+        }
+      },
+      "example": {
+        "text": "FRIDAY is a local-first desktop assistant for Windows. It keeps data on the PC and uses local models first.",
+        "length": "short"
+      },
+      "approvalPrompt": null,
+      "phrases": ["summarise this {text}", "{path} ka summary do", "iska saar batao"],
+      "requires": {
+        "python": ["markitdown"]
+      }
+    },
+    "rewrite": {
+      "summary": "Rewrite text in another tone",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["rewrite", "rephrase", "make formal", "make polite", "dobara likho"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text", "tone"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The text.",
+            "maxLength": 60000
+          },
+          "tone": {
+            "type": "string",
+            "enum": ["formal", "friendly", "short", "polite", "firm"],
+            "description": "The tone."
+          }
+        }
+      },
+      "example": {
+        "text": "send me the file now",
+        "tone": "polite"
+      },
+      "approvalPrompt": null,
+      "phrases": ["rewrite this more {tone}", "isko formal bana do", "make this polite"]
+    },
+    "proofread": {
+      "summary": "Proofread text and list the changes",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["proofread", "grammar", "spelling mistakes", "galti sudharo"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The text.",
+            "maxLength": 60000
+          }
+        }
+      },
+      "example": {
+        "text": "Their is a meeting tomorow at 5 pm."
+      },
+      "approvalPrompt": null,
+      "phrases": ["check grammar of {text}", "isme galtiyan theek karo", "proofread this"]
+    },
+    "translate": {
+      "summary": "Translate text",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["translate", "anuvad", "in hindi", "in english", "translation"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text", "to"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The text.",
+            "maxLength": 60000
+          },
+          "to": {
+            "type": "string",
+            "description": "The language: en, hi, hinglish, or a language name.",
+            "maxLength": 40
+          }
+        }
+      },
+      "example": {
+        "text": "Good morning, how are you?",
+        "to": "hi"
+      },
+      "approvalPrompt": null,
+      "phrases": ["translate {text} to {to}", "isko hindi me batao", "{text} ka english"]
+    },
+    "detect_language": {
+      "summary": "Tell which language text is in",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["which language", "detect language", "kaunsi bhasha"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The text.",
+            "maxLength": 60000
+          }
+        }
+      },
+      "example": {
+        "text": "kal meeting hai, please yaad dilana"
+      },
+      "approvalPrompt": null,
+      "phrases": ["which language is {text}", "ye kaunsi bhasha hai"]
+    },
+    "email": {
+      "summary": "Draft an email",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["draft mail", "write email", "mail likho", "email draft"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["points"],
+        "properties": {
+          "to": {
+            "type": "string",
+            "description": "Who it is for (name or address).",
+            "maxLength": 200
+          },
+          "subject": {
+            "type": "string",
+            "description": "The subject.",
+            "maxLength": 200
+          },
+          "points": {
+            "type": "array",
+            "description": "What the email should say, point by point.",
+            "items": {
+              "type": "string",
+              "description": "A point.",
+              "maxLength": 1000
+            }
+          },
+          "tone": {
+            "type": "string",
+            "enum": ["formal", "friendly", "short", "polite", "firm"],
+            "description": "The tone."
+          }
+        }
+      },
+      "example": {
+        "subject": "Leave on Friday",
+        "points": ["I need leave on Friday", "Work is handed over to Ravi"],
+        "tone": "formal"
+      },
+      "approvalPrompt": null,
+      "phrases": ["write an email to {to} about {points}", "{to} ko mail likho", "draft an email"]
+    },
+    "reply": {
+      "summary": "Draft a reply to a message",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["reply", "jawab", "answer this mail"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["original", "intent"],
+        "properties": {
+          "original": {
+            "type": "string",
+            "description": "The message being answered.",
+            "maxLength": 60000
+          },
+          "intent": {
+            "type": "string",
+            "description": "What the reply should do.",
+            "maxLength": 500
+          },
+          "tone": {
+            "type": "string",
+            "enum": ["formal", "friendly", "short", "polite", "firm"],
+            "description": "The tone."
+          }
+        }
+      },
+      "example": {
+        "original": "Can we move our call to Thursday?",
+        "intent": "agree and suggest 4 pm",
+        "tone": "friendly"
+      },
+      "approvalPrompt": null,
+      "phrases": ["reply to this saying {intent}", "iska jawab likho", "draft a reply"]
+    },
+    "letter": {
+      "summary": "Write a formal letter",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["letter", "patra", "leave letter", "complaint letter", "leave application"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "details"],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["leave", "complaint", "application", "request", "thanks"],
+            "description": "The kind of letter."
+          },
+          "details": {
+            "type": "object",
+            "description": "Names, dates, reason and anything else the letter needs, as key and value."
+          },
+          "lang": {
+            "type": "string",
+            "enum": ["en", "hi", "hinglish"],
+            "description": "en, hi or hinglish."
+          }
+        }
+      },
+      "example": {
+        "kind": "leave",
+        "details": {
+          "to": "The Principal",
+          "from": "Aarav",
+          "dates": "22 to 24 December",
+          "reason": "family function"
+        }
+      },
+      "approvalPrompt": null,
+      "phrases": ["write a {kind} letter", "chutti ki application likho", "complaint letter likho"]
+    },
+    "save_eml": {
+      "summary": "Save a mail draft as an .eml file",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["save email", "eml", "save draft"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["subject", "body"],
+        "properties": {
+          "to": {
+            "type": "string",
+            "description": "Email addresses, comma separated.",
+            "maxLength": 1000
+          },
+          "subject": {
+            "type": "string",
+            "description": "The subject.",
+            "maxLength": 300
+          },
+          "body": {
+            "type": "string",
+            "description": "The mail text.",
+            "maxLength": 60000
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save the .eml file.",
+            "maxLength": 1000
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing file."
+          }
+        }
+      },
+      "example": {
+        "subject": "Leave on Friday",
+        "body": "Dear Sir, ...",
+        "out": "exports/leave.eml"
+      },
+      "approvalPrompt": "FRIDAY wants to SAVE the mail draft “{subject}” as an .eml file. Allow this?",
+      "phrases": ["save this email as a draft", "mail ko file me save karo"]
+    },
+    "open_mail": {
+      "summary": "Open a draft in your mail app",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["open mail app", "mailto", "compose email"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["subject", "body"],
+        "properties": {
+          "to": {
+            "type": "string",
+            "description": "Email addresses, comma separated.",
+            "maxLength": 1000
+          },
+          "subject": {
+            "type": "string",
+            "description": "The subject.",
+            "maxLength": 300
+          },
+          "body": {
+            "type": "string",
+            "description": "The mail text.",
+            "maxLength": 60000
+          }
+        }
+      },
+      "example": {
+        "to": "ravi@example.com",
+        "subject": "Hello",
+        "body": "Hi Ravi,"
+      },
+      "approvalPrompt": "FRIDAY wants to OPEN a mail draft “{subject}” in your mail app (you send it yourself). Allow this?",
+      "phrases": ["open this in my mail app", "mail app me draft kholo"]
+    }
+  },
+  "aliases": {}
+}

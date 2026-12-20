@@ -1,0 +1,401 @@
+{
+  "schema": 2,
+  "name": "Windows Settings",
+  "version": "1.0.0",
+  "category": "system",
+  "summary": "Volume, brightness, power plan, battery, dark or light mode, displays, Wi-Fi status and keep awake.",
+  "description": "This PC's everyday settings. Reads (volume, brightness, power plans, battery health, theme, displays, Wi-Fi status and networks in range) are safe; every change (volume, mute, brightness, power plan, dark or light mode, opening a Settings page, keeping the PC awake) asks first and returns the previous value. Brightness works on built-in panels. Wi-Fi passwords are never read. Windows only, except keep awake.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["system.read", "system.settings"],
+  "risk": "write",
+  "keywords": [
+    "settings",
+    "volume",
+    "brightness",
+    "power",
+    "battery",
+    "theme",
+    "dark mode",
+    "display",
+    "wifi",
+    "awake"
+  ],
+  "inputs": ["level", "on", "plan", "mode", "apps", "system", "page", "minutes", "screen"],
+  "approvalPrompt": "FRIDAY wants to change a Windows setting on this PC. Allow this?",
+  "requires": {
+    "platform": ["win32"]
+  },
+  "actions": {
+    "volume": {
+      "summary": "Show the speaker volume and mute state",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["volume", "sound", "speaker", "loud"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": ["what is the volume", "awaaz kitni hai", "volume kitna hai"]
+    },
+    "set_volume": {
+      "summary": "Set the speaker volume",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["volume", "set", "louder", "quieter"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["level"],
+        "properties": {
+          "level": {
+            "type": "integer",
+            "description": "Volume from 0 to 100.",
+            "minimum": 0,
+            "maximum": 100
+          }
+        }
+      },
+      "example": {
+        "level": 40
+      },
+      "approvalPrompt": "FRIDAY wants to change this PC's speaker volume. Allow this?",
+      "phrases": ["set volume to 40", "volume kam karo", "awaaz badhao"]
+    },
+    "mute": {
+      "summary": "Mute or unmute the speakers",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["mute", "unmute", "silence", "sound"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "on": {
+            "type": "boolean",
+            "description": "true mutes, false unmutes (default true)."
+          }
+        }
+      },
+      "example": {
+        "on": true
+      },
+      "approvalPrompt": "FRIDAY wants to mute or unmute this PC's speakers. Allow this?",
+      "phrases": ["mute the speakers", "awaaz band karo", "unmute"]
+    },
+    "brightness": {
+      "summary": "Show the screen brightness",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["brightness", "screen", "display", "dim"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": ["how bright is the screen", "brightness kitni hai"]
+    },
+    "set_brightness": {
+      "summary": "Set the screen brightness (built-in display)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["brightness", "dim", "brighter", "screen"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["level"],
+        "properties": {
+          "level": {
+            "type": "integer",
+            "description": "Brightness from 0 to 100.",
+            "minimum": 0,
+            "maximum": 100
+          }
+        }
+      },
+      "example": {
+        "level": 70
+      },
+      "approvalPrompt": "FRIDAY wants to change the screen brightness. Allow this?",
+      "phrases": ["set brightness to 70", "brightness kam karo", "screen dim karo"]
+    },
+    "power_plans": {
+      "summary": "List the power plans and the active one",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["power", "plan", "battery saver", "performance"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": ["which power plan is on", "power plan dikhao"]
+    },
+    "set_power_plan": {
+      "summary": "Switch the power plan",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["power", "plan", "performance", "balanced", "saver"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["plan"],
+        "properties": {
+          "plan": {
+            "type": "string",
+            "description": "The plan's name (Balanced, High performance, Power saver ...) or its GUID.",
+            "maxLength": 80
+          }
+        }
+      },
+      "example": {
+        "plan": "Balanced"
+      },
+      "approvalPrompt": "FRIDAY wants to switch this PC's power plan. Allow this?",
+      "phrases": ["switch to high performance", "power saver on karo"]
+    },
+    "battery": {
+      "summary": "Show the battery charge, state and health",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["battery", "charge", "health", "cycles"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": ["how much battery is left", "battery kitni hai", "battery health"]
+    },
+    "theme": {
+      "summary": "Show whether Windows and apps use dark or light mode",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["theme", "dark mode", "light mode"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": ["is dark mode on", "theme kya hai"]
+    },
+    "set_theme": {
+      "summary": "Switch Windows and apps to dark or light mode",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["theme", "dark mode", "light mode", "switch"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["mode"],
+        "properties": {
+          "mode": {
+            "type": "string",
+            "description": "dark or light.",
+            "enum": ["dark", "light"]
+          },
+          "apps": {
+            "type": "boolean",
+            "description": "Change the apps' mode (default true)."
+          },
+          "system": {
+            "type": "boolean",
+            "description": "Change the taskbar and Start mode (default true)."
+          }
+        }
+      },
+      "example": {
+        "mode": "dark"
+      },
+      "approvalPrompt": "FRIDAY wants to switch Windows between dark and light mode. Allow this?",
+      "phrases": ["turn on dark mode", "dark mode on karo", "light mode lagao"]
+    },
+    "display": {
+      "summary": "Show the displays and graphics adapters",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["display", "monitor", "resolution", "refresh rate", "gpu"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": ["what is my screen resolution", "display details"]
+    },
+    "open_page": {
+      "summary": "Open a Windows Settings page",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["settings", "open", "night light", "bluetooth", "updates"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["page"],
+        "properties": {
+          "page": {
+            "type": "string",
+            "description": "The page to open.",
+            "enum": [
+              "display",
+              "sound",
+              "bluetooth",
+              "wifi",
+              "nightlight",
+              "power",
+              "storage",
+              "apps",
+              "updates",
+              "privacy",
+              "location"
+            ]
+          }
+        }
+      },
+      "example": {
+        "page": "display"
+      },
+      "approvalPrompt": "FRIDAY wants to open a Windows Settings page. Allow this?",
+      "phrases": ["open bluetooth settings", "night light settings kholo", "windows update kholo"]
+    },
+    "wifi_status": {
+      "summary": "Show the Wi-Fi connection (network, signal, band); never the password",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["wifi", "wi-fi", "signal", "connected", "network"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": ["which wifi am I on", "wifi signal kaisa hai"]
+    },
+    "wifi_networks": {
+      "summary": "List the Wi-Fi networks in range",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["wifi", "networks", "nearby", "scan"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": ["which wifi networks are around", "aas paas ke wifi dikhao"]
+    },
+    "keep_awake": {
+      "summary": "Keep the PC awake for a while",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["awake", "sleep", "caffeine", "stay on"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "minutes": {
+            "type": "integer",
+            "description": "How long, 1 to 720 minutes (default 60).",
+            "minimum": 1,
+            "maximum": 720
+          },
+          "screen": {
+            "type": "boolean",
+            "description": "Keep the screen on too (default false)."
+          }
+        }
+      },
+      "example": {
+        "minutes": 30
+      },
+      "approvalPrompt": "FRIDAY wants to keep this PC from sleeping for a while. Allow this?",
+      "phrases": ["keep the pc awake for an hour", "pc ko sone mat do"]
+    },
+    "allow_sleep": {
+      "summary": "Let the PC sleep again (ends keep awake)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["sleep", "awake", "stop", "allow"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": ["let the pc sleep", "keep awake band karo"]
+    }
+  }
+}

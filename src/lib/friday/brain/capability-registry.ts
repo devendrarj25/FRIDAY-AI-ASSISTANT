@@ -681,7 +681,74 @@ function healthOf(
   return reliability >= 0.6 ? "ready" : "degraded";
 }
 
+/** What the registry needs of one listed toolkit (tool-forge `ToolPackManifest`), read defensively. */
+export type ToolkitSummaryInput = {
+  id: string;
+  name: string;
+  category?: string;
+  enabled?: boolean;
+  healthy?: boolean;
+  actions?: { name: string; enabled?: boolean }[];
+};
+
+/**
+ * One registry row per tool category (never one per action): its toolkit count, how many actions are on, and the
+ * category words plus the toolkit names as capabilities, so "what can you do" and the self-model read a compact list.
+ * The phone gets each toolkit and its actions on their own (the companion's toolkit rows).
+ */
+export function toolCategoryResources(tools: ToolkitSummaryInput[]): CapabilityResource[] {
+  const byCategory = new Map<string, ToolkitSummaryInput[]>();
+  for (const tool of Array.isArray(tools) ? tools : []) {
+    if (!tool || typeof tool.id !== "string") continue;
+    const category = String(tool.category || "other").toLowerCase();
+    byCategory.set(category, [...(byCategory.get(category) ?? []), tool]);
+  }
+  return [...byCategory.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([category, list]) => {
+      const actions = list.flatMap((tool) => tool.actions ?? []);
+      const on = actions.filter((action) => action.enabled).length;
+      const ready = list.filter((tool) => tool.enabled !== false && tool.healthy !== false).length;
+      return {
+        id: `tool:category:${category}`,
+        type: "tool" as const,
+        name: `${category[0]!.toUpperCase()}${category.slice(1)} tools`,
+        ref: `tool-category:${category}`,
+        capabilities: [
+          "tools",
+          category,
+          ...category.split(/[-_\s]+/),
+          ...list.map((tool) => tool.name.toLowerCase()),
+        ].filter((word, i, all) => word && all.indexOf(word) === i),
+        available: ready > 0,
+        health: ready > 0 ? ("ready" as const) : ("offline" as const),
+        reliability: null,
+        latencyMs: null,
+        cost: "free" as const,
+        permission: "ask" as const,
+        detail: `${list.length} toolkit(s), ${actions.length} action(s), ${on} on: ${list
+          .map((tool) => tool.name)
+          .slice(0, 8)
+          .join(", ")}${list.length > 8 ? ", …" : ""}`,
+        // A category is something to ask about, not one thing to run.
+        runnable: false,
+      };
+    });
+}
+
+/** The "Catalog tools" line with the live count and categories. */
+export function toolCatalogDetail(tools: ToolkitSummaryInput[]): string {
+  const list = Array.isArray(tools) ? tools : [];
+  const actions = list.flatMap((tool) => tool.actions ?? []);
+  const categories = [...new Set(list.map((tool) => String(tool.category || "other")))].sort();
+  return `${list.length} toolkits with ${actions.length} actions (${actions.filter((a) => a.enabled).length} on) in ${categories.length} categories: ${categories.join(", ")}`;
+}
+
 class CapabilityRegistry {
+  /** The last tool catalogue seen (tool-router reads it every turn), as category rows and one summary line. */
+  private toolRows: CapabilityResource[] = [];
+  private toolDetail = "";
+  private toolSignature = "";
   private snapshot: CapabilitySnapshot = {
     resources: [],
     counts: EMPTY_COUNTS(),
@@ -781,11 +848,16 @@ class CapabilityRegistry {
       const available = needsDesktop ? Boolean(bridge) : true;
       push({
         ...builtin,
+        ...(builtin.ref === "tool-catalog" && this.toolDetail
+          ? { detail: `${this.toolDetail}. ${builtin.detail}` }
+          : {}),
         id: `${builtin.type}:${builtin.ref}`,
         available,
         health: available ? "ready" : "offline",
       });
     }
+    // One row per tool category, from the catalogue the tool router last read.
+    for (const row of this.toolRows) push(row);
 
     // Resources contributed by other subsystems (Friday Hub installs).
     for (const provider of this.providers) {
@@ -849,6 +921,29 @@ class CapabilityRegistry {
     return () => {
       this.providers.delete(fn);
     };
+  }
+
+  /**
+   * The tool catalogue as the tool router just listed it. The category rows and the "Catalog tools" line follow it;
+   * the snapshot is rebuilt only when the catalogue really changed (toolkits, categories, actions or switches).
+   */
+  noteToolCatalog(tools: ToolkitSummaryInput[]): void {
+    const list = Array.isArray(tools) ? tools : [];
+    const signature = list
+      .map(
+        (tool) =>
+          `${tool.id}:${tool.category ?? ""}:${tool.enabled === false ? 0 : 1}:${tool.healthy === false ? 0 : 1}:${(
+            tool.actions ?? []
+          )
+            .map((a) => (a.enabled ? 1 : 0))
+            .join("")}`,
+      )
+      .join("|");
+    if (signature === this.toolSignature) return;
+    this.toolSignature = signature;
+    this.toolRows = toolCategoryResources(list);
+    this.toolDetail = list.length ? toolCatalogDetail(list) : "";
+    this.refresh();
   }
 
   /** Compact line for prompts and logs. */

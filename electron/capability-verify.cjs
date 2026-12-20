@@ -184,7 +184,9 @@ try {
 /**
  * Tool-pack harness (schema 2): load the entry once, then call run() for every action with its
  * own example, the way the runtime calls it (`input.action` and `ctx.action`). A throw fails the
- * check; a returned value of any shape counts as the action answering.
+ * check, and so does an action that answers its own example with `{ok: false}`, unless the answer
+ * is an honest one about this machine (`needsInstall`, `unsupported`, `offline`): those are kept
+ * in the result as `environment` and pass.
  */
 function toolActionsHarness(entryFile, actions) {
   return `import { createRequire } from "node:module";
@@ -195,12 +197,20 @@ try {
   const mod = require(${JSON.stringify(entryFile)});
   const fn = mod && (typeof mod.run === "function" ? mod.run : typeof mod === "function" ? mod : null);
   if (!fn) throw new Error("tool does not export run(input, ctx)");
+  const failed = [];
+  const environment = {};
   for (const action of ${JSON.stringify(actions)}) {
     const input = { ...action.example, action: action.name };
     const value = await fn(input, { action: action.name });
     results[action.name] = value === undefined ? null : value;
+    if (value && typeof value === "object" && value.ok === false) {
+      const honest = value.needsInstall ? "needsInstall" : value.unsupported ? "unsupported" : value.offline ? "offline" : "";
+      if (honest) environment[action.name] = honest;
+      else failed.push(action.name + ": " + String(value.error || "answered ok:false").slice(0, 200));
+    }
   }
-  writeFileSync("result.json", JSON.stringify({ ok: true, value: results }));
+  if (failed.length) throw new Error("tool actions failed their own example: " + failed.join("; "));
+  writeFileSync("result.json", JSON.stringify({ ok: true, value: results, environment }));
   console.log("tool actions answered");
 } catch (error) {
   console.error(String(error && error.stack || error));

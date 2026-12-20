@@ -346,6 +346,90 @@ function normalizePresetByInput(raw) {
   return Object.keys(map).length ? { input, map, default: fallback } : null;
 }
 
+const BIN_NAME = /^[A-Za-z0-9._+-]{1,64}$/;
+const PY_MODULE = /^[A-Za-z_][A-Za-z0-9_.]{0,63}$/;
+const SECRET_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+const PLATFORMS = new Set(["win32", "darwin", "linux"]);
+
+/**
+ * What an action needs on this PC (manifest v2 `requires`): `{ bins: [{ bin, catalogId }], python: [module],
+ * platform: ["win32"], network, secrets: [id] }`, or null when nothing is declared. `catalogId` names the Install
+ * Manager row (config/agent-toolkit.json) that brings the program. An array `requires` is the older pack-dependency
+ * list (read by `health`), not this.
+ */
+function normalizeRequires(raw) {
+  if (!isPlain(raw)) return null;
+  const out = {};
+  const binList = (list) => {
+    const bins = [];
+    for (const entry of list) {
+      const bin = typeof entry === "string" ? entry : isPlain(entry) ? String(entry.bin || "") : "";
+      if (!BIN_NAME.test(bin)) continue;
+      const catalogId =
+        isPlain(entry) && typeof entry.catalogId === "string" && entry.catalogId.trim()
+          ? entry.catalogId.trim().slice(0, 80)
+          : null;
+      if (!bins.some((have) => have.bin === bin)) bins.push({ bin, catalogId });
+    }
+    return bins.slice(0, 8);
+  };
+  if (Array.isArray(raw.bins)) out.bins = binList(raw.bins);
+  // "Either one": the action runs when at least one of these programs is on this PC (Pandoc or LibreOffice).
+  if (Array.isArray(raw.anyBins)) {
+    const any = binList(raw.anyBins);
+    if (any.length) out.anyBins = any;
+  }
+  if (Array.isArray(raw.python))
+    out.python = [...new Set(raw.python.map(String).filter((mod) => PY_MODULE.test(mod)))].slice(
+      0,
+      16,
+    );
+  if (Array.isArray(raw.platform))
+    out.platform = [...new Set(raw.platform.map(String).filter((name) => PLATFORMS.has(name)))];
+  if (typeof raw.network === "boolean") out.network = raw.network;
+  if (Array.isArray(raw.secrets))
+    out.secrets = [...new Set(raw.secrets.map(String).filter((id) => SECRET_ID.test(id)))].slice(
+      0,
+      8,
+    );
+  return Object.keys(out).length ? out : null;
+}
+
+/** An action's own `requires` over its toolkit's: each key the action declares replaces the toolkit's key. */
+function mergeRequires(toolkit, action) {
+  if (!toolkit && !action) return null;
+  return { ...(toolkit || {}), ...(action || {}) };
+}
+
+/** Up to 8 example phrasings of an action (English, Hinglish, Devanagari), for the router and "Ask FRIDAY". */
+function normalizePhrases(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const entry of raw) {
+    const text = String(entry == null ? "" : entry)
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 160);
+    if (text && !out.includes(text)) out.push(text);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+/** `{ timeoutMs, maxOutputChars }` an action runs within (tools.cjs enforces them), or null. */
+function normalizeLimits(raw, fallback = null) {
+  const base = fallback ? { ...fallback } : {};
+  if (isPlain(raw)) {
+    const timeoutMs = Number(raw.timeoutMs);
+    if (Number.isFinite(timeoutMs) && timeoutMs > 0)
+      base.timeoutMs = Math.round(Math.min(Math.max(timeoutMs, 1000), 30 * 60_000));
+    const maxOutputChars = Number(raw.maxOutputChars);
+    if (Number.isFinite(maxOutputChars) && maxOutputChars > 0)
+      base.maxOutputChars = Math.round(Math.min(Math.max(maxOutputChars, 1000), 8_000_000));
+  }
+  return Object.keys(base).length ? base : null;
+}
+
 /**
  * The actions and aliases of one tool manifest. `trustKernel` is false for a pack that came from
  * outside (an import, the marketplace, a forge): such a pack can never name a kernel tool, as its
@@ -354,6 +438,8 @@ function normalizePresetByInput(raw) {
 function parseToolSpec(m, { trustKernel = true } = {}) {
   const manifest = m || {};
   const toolkitPrompt = String(manifest.approvalPrompt || "").trim();
+  const toolkitRequires = normalizeRequires(manifest.requires);
+  const toolkitLimits = normalizeLimits(manifest.limits);
   const actions = [];
   const declared = isPlain(manifest.actions) ? manifest.actions : null;
   if (declared) {
@@ -388,6 +474,7 @@ function parseToolSpec(m, { trustKernel = true } = {}) {
         params,
         example: plainCopy(rawAction.example),
         approvalPrompt: String(rawAction.approvalPrompt || toolkitPrompt || "").trim(),
+        ...actionExtras(manifest, rawAction, toolkitRequires, toolkitLimits),
       });
     }
   } else {
@@ -410,6 +497,7 @@ function parseToolSpec(m, { trustKernel = true } = {}) {
       params: looseParams(manifest.inputs),
       example: selfTest ? plainCopy(selfTest.input) : null,
       approvalPrompt: toolkitPrompt,
+      ...actionExtras(manifest, {}, toolkitRequires, toolkitLimits),
     });
   }
   const names = new Set(actions.map((action) => action.name));
@@ -426,7 +514,52 @@ function parseToolSpec(m, { trustKernel = true } = {}) {
       aliases[key] = { action, preset: plainCopy(alias.preset) || {}, presetByInput };
     }
   }
-  return { schema: declared ? 2 : 1, actions, aliases };
+  return {
+    schema: declared ? 2 : 1,
+    actions,
+    aliases,
+    requires: toolkitRequires,
+    limits: toolkitLimits,
+  };
+}
+
+/**
+ * The manifest v2 flags of one action: `requires` (its own keys over the toolkit's), `private` (the output is shown
+ * to the owner only, never to a model or a log), `network` (it reaches the internet), `phrases` and `limits`.
+ */
+function actionExtras(manifest, rawAction, toolkitRequires, toolkitLimits) {
+  const requires = mergeRequires(toolkitRequires, normalizeRequires(rawAction.requires));
+  const network =
+    rawAction.network === true ||
+    (rawAction.network !== false && manifest.network === true) ||
+    Boolean(requires && requires.network === true);
+  return {
+    requires,
+    private: rawAction.private === true,
+    network,
+    phrases: normalizePhrases(rawAction.phrases),
+    limits: normalizeLimits(rawAction.limits, toolkitLimits),
+    secretParams: normalizeSecretParams(rawAction),
+  };
+}
+
+/**
+ * The parameters of an action that carry a secret the owner types (a PDF password): `secretParams` names them, and
+ * only names of real parameters count. Their values are masked in the approval question and never reach a log.
+ */
+function normalizeSecretParams(rawAction) {
+  if (!Array.isArray(rawAction.secretParams)) return [];
+  const properties =
+    isPlain(rawAction.params) && isPlain(rawAction.params.properties)
+      ? rawAction.params.properties
+      : {};
+  return [
+    ...new Set(
+      rawAction.secretParams
+        .map(String)
+        .filter((name) => Object.prototype.hasOwnProperty.call(properties, name)),
+    ),
+  ].slice(0, 8);
 }
 
 /* Kernel tiers, as the kernel reports them (`tool.list`). Main pushes them in once the kernel is
@@ -556,6 +689,9 @@ function decorateTool(item, overrides) {
     risk: actions.length ? risk : item.risk,
     enabled: actions.some((action) => action.enabled),
     stateSummary: stateSummaryOf(actions),
+    // False until the kernel has named its tool tiers: the Tools page shows "Reading kernel tiers…" for a
+    // kernel-backed action instead of the exec placeholder.
+    kernelTiersKnown: kernelRisk.version > 0,
   };
 }
 
@@ -653,6 +789,9 @@ function normalize(
               .map(([key, alias]) => [key, alias.action]),
           ),
           verification: verificationOf(m.verification),
+          // What the whole toolkit needs (manifest v2 `requires` object); each action carries its merged copy.
+          toolRequires: toolSpec.requires,
+          toolLimits: toolSpec.limits,
         }
       : {}),
     configured: Boolean(manifest),
@@ -1864,6 +2003,19 @@ function installedToolActions(pack, derived) {
       params: action.params,
       ...(action.example ? { example: action.example } : {}),
       ...(action.approvalPrompt ? { approvalPrompt: action.approvalPrompt } : {}),
+      // Detection facts and output limits travel with the pack; they never raise what it may do.
+      ...(action.private ? { private: true } : {}),
+      ...(action.network ? { network: true } : {}),
+      ...(action.phrases.length ? { phrases: action.phrases } : {}),
+      ...(action.secretParams.length ? { secretParams: action.secretParams } : {}),
+      ...(action.limits ? { limits: action.limits } : {}),
+      ...(action.requires
+        ? {
+            requires: Object.fromEntries(
+              Object.entries(action.requires).filter(([key]) => key !== "secrets"),
+            ),
+          }
+        : {}),
     };
   }
   return Object.keys(out).length ? out : null;
@@ -2493,6 +2645,9 @@ module.exports = {
   resolveToolId,
   resolveToolIdIn,
   parseToolSpec,
+  normalizeRequires,
+  normalizeLimits,
+  normalizePhrases,
   actionState,
   effectiveRiskOf,
   kernelRiskVersion,

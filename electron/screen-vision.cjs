@@ -70,8 +70,29 @@ function save() {
   }
 }
 
+/** When the screen recorder toolkit started its recording (in memory only; a restart ends any recording). */
+let recordingSince = null;
+
 function getState() {
-  return { ...load() };
+  return { ...load(), recording: recordingSince !== null, recordingSince };
+}
+
+/**
+ * The screen recorder toolkit's word that it started (true) or ended (false) a recording, so the same honest "capture
+ * active" indicator covers it: a start counts as a capture. Refused while screen vision is off.
+ */
+function setRecording(on) {
+  const current = load();
+  if (on === true) {
+    if (!current.enabled) return false;
+    recordingSince = Date.now();
+    state.lastCaptureAt = recordingSince;
+    state.captures += 1;
+    save();
+    return true;
+  }
+  recordingSince = null;
+  return true;
 }
 
 function setState(patch) {
@@ -155,4 +176,4 @@ async function capture(options = {}) {
   }
 }
 
-module.exports = { getState, setState, sources, capture, setRoot };
+module.exports = { getState, setState, sources, capture, setRoot, setRecording };

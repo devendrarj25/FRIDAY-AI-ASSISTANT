@@ -1,0 +1,298 @@
+{
+  "schema": 2,
+  "name": "HTTP API Client",
+  "version": "1.0.0",
+  "category": "data",
+  "summary": "Call web APIs: GET and HEAD freely, POST, PUT, PATCH and DELETE after asking, with saved requests.",
+  "description": "A small Postman inside FRIDAY: GET and HEAD a public API, send POST, PUT, PATCH or DELETE (asks, naming the method and address, because it sends data out), save requests in a collection and run them again, and turn a pasted curl command into a request without running it. Requests to this PC or the local network are blocked unless you allow local addresses for this toolkit; FRIDAY's own services never. A key from the Secrets Vault (http.key1 to http.key8) can fill one header: FRIDAY injects it, sends it over https only, drops it at a redirect to another site and never returns it; a request with a key always asks. Answers are capped at 2 MB and 20 seconds, with at most 5 redirects, each checked again.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["network", "fs.write"],
+  "risk": "write",
+  "keywords": ["http", "api", "rest", "request", "get", "post", "curl", "postman", "webhook"],
+  "inputs": [
+    "url",
+    "query",
+    "headers",
+    "method",
+    "json",
+    "body",
+    "secretHeader",
+    "name",
+    "request",
+    "curl"
+  ],
+  "approvalPrompt": "FRIDAY wants to send data to a web API with the HTTP API Client. Allow this?",
+  "requires": {
+    "secrets": [
+      "http.key1",
+      "http.key2",
+      "http.key3",
+      "http.key4",
+      "http.key5",
+      "http.key6",
+      "http.key7",
+      "http.key8"
+    ]
+  },
+  "actions": {
+    "get": {
+      "summary": "GET a web API or page",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["get", "call api", "fetch json", "rest api"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["url"],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "The http or https address.",
+            "maxLength": 8000
+          },
+          "query": {
+            "type": "object",
+            "description": "Query parameters { name: value }, added to the URL."
+          },
+          "headers": {
+            "type": "object",
+            "description": "Extra headers { name: value } (no credentials: use secretHeader)."
+          }
+        }
+      },
+      "example": {
+        "url": "https://api.github.com/zen"
+      },
+      "approvalPrompt": null,
+      "phrases": ["call the API {url}", "GET {url}", "{url} API ko call karo", "इस API से डेटा लाओ"],
+      "network": true,
+      "limits": {
+        "timeoutMs": 30000,
+        "maxOutputChars": 200000
+      }
+    },
+    "head": {
+      "summary": "Check an address: status and headers only",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["head", "status code", "headers", "is the site up"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["url"],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "The http or https address.",
+            "maxLength": 8000
+          }
+        }
+      },
+      "example": {
+        "url": "https://example.com"
+      },
+      "approvalPrompt": null,
+      "phrases": ["what status does {url} give", "check the headers of {url}"],
+      "network": true
+    },
+    "request": {
+      "summary": "Send POST, PUT, PATCH or DELETE (or any request with a saved key)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["post", "put", "patch", "delete", "webhook", "send to api"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["method", "url"],
+        "properties": {
+          "method": {
+            "type": "string",
+            "enum": ["POST", "PUT", "PATCH", "DELETE", "GET", "HEAD"],
+            "description": "The method; GET and HEAD only with a secretHeader."
+          },
+          "url": {
+            "type": "string",
+            "description": "The http or https address.",
+            "maxLength": 8000
+          },
+          "query": {
+            "type": "object",
+            "description": "Query parameters { name: value }, added to the URL."
+          },
+          "headers": {
+            "type": "object",
+            "description": "Extra headers { name: value } (no credentials: use secretHeader)."
+          },
+          "json": {
+            "type": "object",
+            "description": "A JSON object to send as the body."
+          },
+          "body": {
+            "type": "string",
+            "description": "A text body to send instead of json.",
+            "maxLength": 1000000
+          },
+          "secretHeader": {
+            "type": "object",
+            "description": "A header filled from the Secrets Vault inside FRIDAY; the value never comes back.",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The header, for example Authorization or X-Api-Key.",
+                "maxLength": 40
+              },
+              "secretId": {
+                "type": "string",
+                "enum": [
+                  "http.key1",
+                  "http.key2",
+                  "http.key3",
+                  "http.key4",
+                  "http.key5",
+                  "http.key6",
+                  "http.key7",
+                  "http.key8"
+                ],
+                "description": "Which saved key (save it in the Secrets Vault under this id)."
+              },
+              "prefix": {
+                "type": "string",
+                "enum": ["", "Bearer", "Token", "Key", "ApiKey", "Api-Key"],
+                "description": "Text before the value (default Bearer)."
+              }
+            }
+          }
+        }
+      },
+      "example": {
+        "method": "POST",
+        "url": "https://httpbin.org/post",
+        "json": {
+          "hello": "friday"
+        }
+      },
+      "approvalPrompt": "FRIDAY wants to send a {method} request to {url}. Allow this?",
+      "phrases": ["post this JSON to {url}", "send a webhook to {url}", "{url} par POST karo"],
+      "network": true,
+      "limits": {
+        "timeoutMs": 30000,
+        "maxOutputChars": 200000
+      }
+    },
+    "save": {
+      "summary": "Save a request in the collection",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["save request", "collection"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "request"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "A name for it (letters, digits, space, . _ -).",
+            "maxLength": 64
+          },
+          "request": {
+            "type": "object",
+            "description": "{ method, url, query?, headers?, json?, body?, secretHeader? }, for example from curl_import."
+          }
+        }
+      },
+      "example": {
+        "name": "zen",
+        "request": {
+          "method": "GET",
+          "url": "https://api.github.com/zen"
+        }
+      },
+      "approvalPrompt": "FRIDAY wants to save the request {name} in the HTTP collection. Allow this?",
+      "phrases": ["save this request as {name}", "ye request {name} naam se save karo"]
+    },
+    "collections": {
+      "summary": "List the saved requests",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["saved requests", "collection", "my apis"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": ["show my saved API requests", "saved requests dikhao"]
+    },
+    "run_saved": {
+      "summary": "Run a saved request (one that sends data or a key asks first)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["run saved request", "repeat request"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The saved request.",
+            "maxLength": 64
+          }
+        }
+      },
+      "example": {
+        "name": "zen"
+      },
+      "approvalPrompt": null,
+      "phrases": ["run my saved request {name}", "{name} request chalao"],
+      "network": true
+    },
+    "curl_import": {
+      "summary": "Turn a curl command into a request (nothing runs)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["curl", "import curl", "copy as curl"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["curl"],
+        "properties": {
+          "curl": {
+            "type": "string",
+            "description": "The curl command, for example from a browser's Copy as cURL.",
+            "maxLength": 100000
+          }
+        }
+      },
+      "example": {
+        "curl": "curl -X POST https://httpbin.org/post -H 'Content-Type: application/json' -d '{\"a\":1}'"
+      },
+      "approvalPrompt": null,
+      "phrases": ["convert this curl command", "ye curl command samjhao"]
+    }
+  }
+}

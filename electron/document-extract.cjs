@@ -116,9 +116,18 @@ function asBuffer(bytes) {
   throw new Error("Need file bytes.");
 }
 
-function unzip(bytes) {
+/** What one ZIP may inflate to in memory (a docx, xlsx or pptx is far below): a ZIP bomb stops here, not in RAM. */
+const UNZIP_MAX_MEMBER_BYTES = 256 * 1024 * 1024;
+const UNZIP_MAX_TOTAL_BYTES = 512 * 1024 * 1024;
+const ZIP_TOO_LARGE = "The archive expands too far to read safely.";
+
+function unzip(
+  bytes,
+  { maxMemberBytes = UNZIP_MAX_MEMBER_BYTES, maxTotalBytes = UNZIP_MAX_TOTAL_BYTES } = {},
+) {
   const buf = asBuffer(bytes);
   const files = new Map();
+  let total = 0;
   const eocd = buf.lastIndexOf(Buffer.from("PK\x05\x06"));
   if (eocd < 0) throw new Error("Not a ZIP archive.");
   const cdOffset = buf.readUInt32LE(eocd + 16);
@@ -140,8 +149,19 @@ function unzip(bytes) {
     const dataStart = localOffset + 30 + localNameLen + localExtra;
     const packed = buf.subarray(dataStart, dataStart + compressed);
     let data = packed;
-    if (method === 8) data = zlib.inflateRawSync(packed);
-    else if (method !== 0) continue;
+    const room = Math.min(maxMemberBytes, maxTotalBytes - total);
+    if (room <= 0) throw new Error(ZIP_TOO_LARGE);
+    if (method === 8) {
+      try {
+        data = zlib.inflateRawSync(packed, { maxOutputLength: room });
+      } catch (error) {
+        if (error instanceof RangeError || error?.code === "ERR_BUFFER_TOO_LARGE")
+          throw new Error(ZIP_TOO_LARGE);
+        throw error;
+      }
+    } else if (method !== 0) continue;
+    if (data.length > room) throw new Error(ZIP_TOO_LARGE);
+    total += data.length;
     files.set(name.replace(/\\/g, "/"), data);
   }
   return files;

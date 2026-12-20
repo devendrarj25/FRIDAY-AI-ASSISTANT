@@ -1,0 +1,347 @@
+{
+  "schema": 2,
+  "name": "Format Converter",
+  "version": "1.0.0",
+  "category": "documents",
+  "summary": "Convert data and documents between formats.",
+  "description": "Converts data between JSON, YAML, TOML, XML, CSV and INI, reads any document as Markdown, converts documents with Pandoc and LibreOffice (Word, ODT, HTML, EPUB, RTF, PDF), turns Markdown and LaTeX into PDF, and tells what a file really is from its bytes. Missing converters point to the Install Manager; nothing downloads by itself.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.read", "fs.write", "process.exec"],
+  "risk": "write",
+  "keywords": ["convert", "format", "json", "yaml", "markdown", "pandoc", "pdf", "docx", "latex"],
+  "inputs": ["text", "from", "to", "path", "out", "overwrite", "engine"],
+  "approvalPrompt": "FRIDAY wants to use the Format Converter. Allow this?",
+  "actions": {
+    "formats": {
+      "summary": "Which converters are ready on this PC",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["formats", "converters", "what can convert"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": ["which formats can you convert", "kaun se format badal sakti ho"]
+    },
+    "data": {
+      "summary": "Convert data text (JSON, YAML, TOML, XML, CSV, INI)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["json to yaml", "yaml to json", "xml to json", "csv to json", "toml"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text", "from", "to"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The data text.",
+            "maxLength": 2000000
+          },
+          "from": {
+            "type": "string",
+            "description": "Its format.",
+            "enum": ["json", "yaml", "toml", "xml", "csv", "ini"]
+          },
+          "to": {
+            "type": "string",
+            "description": "The format to write.",
+            "enum": ["json", "yaml", "toml", "xml", "csv", "markdown_table"]
+          }
+        }
+      },
+      "example": {
+        "text": "{\"name\":\"FRIDAY\",\"tags\":[\"a\",\"b\"]}",
+        "from": "json",
+        "to": "yaml"
+      },
+      "approvalPrompt": null,
+      "requires": {
+        "python": ["yaml"]
+      },
+      "phrases": [
+        "convert this {from} to {to}",
+        "{from} ko {to} me badlo",
+        "इस {from} को {to} में बदलो"
+      ]
+    },
+    "data_file": {
+      "summary": "Convert a data file and save the result",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["convert file", "json file", "yaml file"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "to"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file.",
+            "maxLength": 4096
+          },
+          "from": {
+            "type": "string",
+            "description": "Its format (default: from the extension).",
+            "enum": ["json", "yaml", "toml", "xml", "csv", "ini"]
+          },
+          "to": {
+            "type": "string",
+            "description": "The format to write.",
+            "enum": ["json", "yaml", "toml", "xml", "csv", "markdown_table"]
+          },
+          "out": {
+            "type": "string",
+            "description": "Output file (default: beside the input as <name>-<suffix>).",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace the output file when it already exists."
+          }
+        }
+      },
+      "example": {
+        "path": "config.yaml",
+        "to": "json"
+      },
+      "approvalPrompt": "FRIDAY wants to save “{path}” converted to {to}. Allow this?",
+      "requires": {
+        "python": ["yaml"]
+      },
+      "phrases": ["convert {path} to {to}", "{path} ko {to} file bana do"]
+    },
+    "to_markdown": {
+      "summary": "Read a document as Markdown (PDF, Word, HTML, slides, sheets)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["to markdown", "read document", "md"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "path": "notes.docx"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "read {path} as markdown",
+        "convert {path} to markdown",
+        "{path} ko markdown me dikhao"
+      ]
+    },
+    "document": {
+      "summary": "Convert a document (docx, pdf, html, md, odt, epub, rtf)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["docx", "word to pdf", "html", "epub", "pandoc", "libreoffice"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "to"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file.",
+            "maxLength": 4096
+          },
+          "to": {
+            "type": "string",
+            "description": "Target format.",
+            "enum": ["docx", "pdf", "html", "md", "odt", "epub", "rtf"]
+          },
+          "engine": {
+            "type": "string",
+            "description": "PDF engine for Markdown and HTML input.",
+            "enum": ["tectonic", "soffice"]
+          },
+          "out": {
+            "type": "string",
+            "description": "Output file (default: beside the input as <name>-<suffix>).",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace the output file when it already exists."
+          }
+        }
+      },
+      "example": {
+        "path": "notes.md",
+        "to": "docx"
+      },
+      "approvalPrompt": "FRIDAY wants to convert “{path}” to {to}. Allow this?",
+      "requires": {
+        "anyBins": [
+          {
+            "bin": "pandoc",
+            "catalogId": "Pandoc"
+          },
+          {
+            "bin": "soffice",
+            "catalogId": "LibreOffice"
+          }
+        ]
+      },
+      "phrases": ["convert {path} to {to}", "word file ko pdf bana do", "{path} को {to} में बदलो"]
+    },
+    "markdown_to_pdf": {
+      "summary": "Make a PDF from Markdown (file or text)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["markdown to pdf", "md to pdf", "print markdown"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["out"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Markdown file (or give text).",
+            "maxLength": 4096
+          },
+          "text": {
+            "type": "string",
+            "description": "Markdown text (or give path).",
+            "maxLength": 2000000
+          },
+          "out": {
+            "type": "string",
+            "description": "The PDF to write.",
+            "maxLength": 4096
+          },
+          "engine": {
+            "type": "string",
+            "description": "tectonic (LaTeX quality) or soffice (LibreOffice).",
+            "enum": ["tectonic", "soffice"]
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace the output file when it already exists."
+          }
+        }
+      },
+      "example": {
+        "text": "# Plan\n\n- one\n- two\n",
+        "out": "plan.pdf"
+      },
+      "approvalPrompt": "FRIDAY wants to write the PDF “{out}” from Markdown. Allow this?",
+      "requires": {
+        "bins": [
+          {
+            "bin": "pandoc",
+            "catalogId": "Pandoc"
+          }
+        ]
+      },
+      "phrases": ["make a pdf of this markdown", "markdown ki pdf bana do"]
+    },
+    "tex_to_pdf": {
+      "summary": "Compile a LaTeX file to PDF (Tectonic)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["latex", "tex", "compile", "tectonic"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The .tex file.",
+            "maxLength": 4096
+          },
+          "out": {
+            "type": "string",
+            "description": "Output file (default: beside the input as <name>-<suffix>).",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace the output file when it already exists."
+          }
+        }
+      },
+      "example": {
+        "path": "paper.tex"
+      },
+      "approvalPrompt": "FRIDAY wants to compile “{path}” to PDF with Tectonic (its first run downloads TeX files). Allow this?",
+      "requires": {
+        "bins": [
+          {
+            "bin": "tectonic",
+            "catalogId": "Tectonic"
+          }
+        ],
+        "network": true
+      },
+      "network": true,
+      "phrases": ["compile {path}", "latex ki pdf banao"]
+    },
+    "detect": {
+      "summary": "What a file really is (from its bytes)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["file type", "detect", "mime", "what is this file"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "path": "download.bin"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "what kind of file is {path}",
+        "is {path} really a pdf",
+        "ye file asal me kya hai",
+        "यह फ़ाइल असल में क्या है"
+      ]
+    }
+  }
+}

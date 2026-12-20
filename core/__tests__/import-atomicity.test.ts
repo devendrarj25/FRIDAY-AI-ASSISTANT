@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { spawnSync } from "node:child_process";
 
 const require_ = createRequire(import.meta.url);
 const importer = require_(path.resolve(process.cwd(), "electron/importer.cjs"));
@@ -161,5 +162,35 @@ describe("per-file import backup", () => {
     } finally {
       transaction.freeSpaceProblem = real;
     }
+  });
+});
+
+const HAS_TAR = spawnSync("tar", ["--version"]).status === 0;
+
+describe("createArchive", () => {
+  it.skipIf(!HAS_TAR)(
+    "archives a folder whose name starts with a dash as that folder, never as a tar option",
+    async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-archive-"));
+      try {
+        const source = path.join(dir, "-v");
+        fs.mkdirSync(source);
+        fs.writeFileSync(path.join(source, "a.txt"), "hello");
+        const out = path.join(dir, "out", "snap.tar.gz");
+        const result = await importer.createArchive(source, out);
+        expect(result).toMatchObject({ ok: true, via: "tar" });
+        const listed = spawnSync("tar", ["-tzf", out], {
+          encoding: "utf8",
+        });
+        expect(listed.stdout).toContain("-v/a.txt");
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("uses Compress-Archive only for a .zip destination", () => {
+    const src = fs.readFileSync(path.resolve(process.cwd(), "electron/importer.cjs"), "utf8");
+    expect(src).toContain('process.platform === "win32" && !/\\.zip$/i.test(to)');
   });
 });

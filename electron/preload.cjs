@@ -824,6 +824,28 @@ contextBridge.exposeInMainWorld("friday", {
   invokeToolPack: (id, input, options) =>
     ipcRenderer.invoke("toolpacks:invoke", id, input || {}, options || {}),
   toolRuns: (id, limit) => ipcRenderer.invoke("toolpacks:runs", id, limit),
+  // What each toolkit still needs on this PC, how the catalogue is used, and the run journal's "Clear history".
+  toolHealth: (force) => ipcRenderer.invoke("toolpacks:health", force === true),
+  onToolHealthChanged: on("toolpacks:health-changed"),
+  toolUsage: () => ipcRenderer.invoke("toolpacks:usage"),
+  clearToolRuns: () => ipcRenderer.invoke("toolpacks:runs-clear"),
+  onToolRunsChanged: on("toolpacks:runs-changed"),
+  // "Running now": the jobs a toolkit keeps going (timers, recordings, downloads, keep-awake), each with Stop.
+  toolJobs: () => ipcRenderer.invoke("toolpacks:jobs"),
+  stopToolJob: (id) => ipcRenderer.invoke("toolpacks:jobs-stop", String(id || "")),
+  onToolJobsChanged: on("toolpacks:jobs-changed"),
+  // A toolkit's notice (a timer that rang, a download that finished) for the page's notification queue.
+  onToolNotice: on("toolpacks:notice"),
+  // A toolkit's spoken line (a timer that rang): Auto mode says it, Chat and Manual never do.
+  onToolSpeak: on("toolpacks:speak"),
+  // Export and import of the tool settings, through main's save and open dialogs (the file's shape checked both ways).
+  exportToolSettings: (file) => ipcRenderer.invoke("toolpacks:settings-export", file || {}),
+  importToolSettings: () => ipcRenderer.invoke("toolpacks:settings-import"),
+  // Toolkit settings: home city, units, language, time zone, and the HTTP client's local addresses switch.
+  toolkitSettings: () => ipcRenderer.invoke("toolpacks:toolkit-settings"),
+  setToolkitSettings: (patch) => ipcRenderer.invoke("toolpacks:toolkit-settings-set", patch || {}),
+  // A toolkit asked for a program it needs: the page queues that Install Manager row, which waits for the owner's OK.
+  onInstallerEnqueueRequest: on("installer:enqueue-request"),
 
   listAgents: () => ipcRenderer.invoke("agents:list"),
   planAgent: (id, input, options) =>

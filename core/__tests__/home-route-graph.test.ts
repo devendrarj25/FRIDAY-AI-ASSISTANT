@@ -70,6 +70,8 @@ const ON_DEMAND = [
   "components/friday/AutoMode.tsx",
   "components/friday/ImportBar.tsx",
   "lib/friday/brain/tool-manager.ts",
+  // The tool router (scoring, argument reading, the live-fact lane): the chat turn imports it when it routes tools.
+  "lib/friday/brain/tool-router.ts",
   "lib/friday/capability-seed.ts",
   "lib/friday/use-imports.ts",
 ] as const;

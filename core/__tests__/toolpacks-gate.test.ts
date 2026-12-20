@@ -161,6 +161,14 @@ function harness(options: {
       {},
     ),
     recordCatalogRun: (entry: Record<string, unknown>) => journal.push(entry),
+    maskSecretParams: build<unknown>(
+      extract("function maskSecretParams(args, names) {"),
+      "maskSecretParams",
+      {},
+    ),
+    // The services a shipped toolkit gets and the online state (their own tests: tools-runtime-wiring, tools-health).
+    toolkitServices: async () => ({}),
+    isPcOnline: () => true,
     gateToolCall: async (...args: unknown[]) => {
       gated.push(args);
       return options.gate ?? { allowed: true, asked: false, risk: String(args[1]) };
@@ -181,7 +189,9 @@ function harness(options: {
       options?: { allowDisabled?: boolean },
     ) => Promise<Record<string, unknown>>
   >(
-    extract("async function invokeCatalogTool(id, input, { allowDisabled = false } = {}) {"),
+    extract(
+      "async function invokeCatalogTool(id, input, { allowDisabled = false, via = null, depth = 0 } = {}) {",
+    ),
     "invokeCatalogTool",
     deps,
   );
@@ -386,6 +396,22 @@ describe("toolpacks:invoke runs every catalog action through the one gate", () =
     expect(no.journal.at(-1)).toMatchObject({ decision: "deny", action: "organize" });
   });
 
+  it("masks a secret parameter in the question, while the action itself gets the real value", async () => {
+    const h = harness({});
+    await h.invoke("tools/documents/pdf-studio#protect", {
+      path: "report.pdf",
+      password: "probe-pass-123",
+    });
+    expect(h.gated[0]?.slice(0, 3)).toEqual([
+      "tools/documents/pdf-studio#protect",
+      "write",
+      { path: "report.pdf", password: "••••••" },
+    ]);
+    expect(JSON.stringify(h.gated[0])).not.toContain("probe-pass-123");
+    expect(h.invoked[0]?.[1]).toMatchObject({ password: "probe-pass-123" });
+    expect(JSON.stringify(h.journal)).not.toContain("probe-pass-123");
+  });
+
   it("a turned-off action is refused without a question unless the Test asks for it, which still passes the gate", async () => {
     const h = harness({ kernelName: "app.close", kernelArgs: { title: "Notepad" } });
     const off = await h.invoke("tools/applications/apps-windows", { action: "close" });
@@ -570,6 +596,30 @@ describe("bulk switches and the kernel's tool switches", () => {
     capabilitiesReal.setKernelRisk({});
   });
 
+  it("tells the Tools page whether the kernel has named its tiers yet (kernelTiersKnown)", () => {
+    // A fresh index, as on the first seconds after start: the kernel has not reported a tier.
+    const file = require_.resolve("../../electron/capabilities.cjs");
+    const cached = require_.cache[file];
+    delete require_.cache[file];
+    try {
+      const fresh = require_(file) as {
+        list: (roots: unknown) => { items: Array<Record<string, unknown>> };
+        setKernelRisk: (entries: Record<string, string>) => number;
+      };
+      const tools = (roots: unknown) =>
+        fresh.list(roots).items.filter((item) => item["tree"] === "tools");
+      const before = tools(workspace());
+      expect(before.length).toBeGreaterThan(0);
+      expect(before.every((item) => item["kernelTiersKnown"] === false)).toBe(true);
+      expect(fresh.setKernelRisk(kernelRiskTable())).toBeGreaterThan(50);
+      const after = tools(workspace());
+      expect(after.every((item) => item["kernelTiersKnown"] === true)).toBe(true);
+    } finally {
+      if (cached) require_.cache[file] = cached;
+      else delete require_.cache[file];
+    }
+  });
+
   it("every new channel is in the preload, the main process and the budget table", () => {
     const preload = read("electron/preload.cjs");
     const budget = read("electron/ipc-budget-table.cjs");
@@ -611,9 +661,11 @@ describe("the approval question names what the action will do", () => {
 
   it("is used by both paths of toolpacks:invoke and shown in the question", () => {
     const body = extract(
-      "async function invokeCatalogTool(id, input, { allowDisabled = false } = {}) {",
+      "async function invokeCatalogTool(id, input, { allowDisabled = false, via = null, depth = 0 } = {}) {",
     );
-    expect(body.match(/fillApprovalPrompt\(call\.approvalPrompt, call\.args\)/g)).toHaveLength(2);
+    // Both paths fill the question from the same arguments, with a secret parameter masked first.
+    expect(body.match(/fillApprovalPrompt\(call\.approvalPrompt, asked\)/g)).toHaveLength(2);
+    expect(body).toContain("const asked = maskSecretParams(call.args, call.secretParams);");
     expect(extract("function resolveCatalogAction(roots, toolId, input = {}) {")).toContain(
       "found.approvalPrompt",
     );
@@ -640,5 +692,42 @@ describe("a marketplace entry for a shipped toolkit", () => {
     expect(body).toContain(
       "if (!reset && trusted && change.explicit === true) entry.explicit = true;",
     );
+  });
+});
+
+describe("the owner's PC-control switch asks for the listed actions only (G3)", () => {
+  const overlay = (prefs: Record<string, boolean>) =>
+    build<(name: string, risk: string, decision: string) => string>(
+      extract("function applyOwnerPermissionOverlay(name, risk, decision) {"),
+      "applyOwnerPermissionOverlay",
+      {
+        ownerPrefToggle: (key: string, fallback: boolean) => prefs[key] ?? fallback,
+        toolModelBridge: require_("../../electron/tool-model-bridge.cjs"),
+      },
+    );
+
+  it("asks for input, window, process and service actions, and no longer for a read whose id says window", () => {
+    const apply = overlay({});
+    for (const name of [
+      "tools/applications/apps-windows#launch",
+      "tools/automation/desktop-control#type",
+      "tools/system/task-manager#kill",
+      "tools/browser/browser-pilot#interact",
+    ])
+      expect(apply(name, "exec", "allow"), name).toBe("ask");
+    for (const name of [
+      "tools/applications/apps-windows#which",
+      "tools/browser/browser-pilot#screenshot",
+      "tools/applications/apps-windows",
+      "tools/applications/window-layout#monitors",
+    ])
+      expect(apply(name, "safe", "allow"), name).toBe("allow");
+    // The old rule still covers what is not a toolkit, and the switch off means no extra question.
+    expect(apply("pc.mouse_click", "exec", "allow")).toBe("ask");
+    expect(
+      overlay({ pcControlApproval: false })("tools/system/task-manager#kill", "exec", "allow"),
+    ).toBe("allow");
+    // A deny stays a deny.
+    expect(apply("tools/system/task-manager#kill", "exec", "deny")).toBe("deny");
   });
 });

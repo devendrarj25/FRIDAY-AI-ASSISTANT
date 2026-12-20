@@ -28,8 +28,22 @@ export const Route = createFileRoute("/")({
       { name: "twitter:card", content: "summary_large_image" },
     ],
   }),
+  // `?draft=` puts words in the chat box (the Tools page's "Ask FRIDAY"); they are never sent on their own.
+  validateSearch: (search: Record<string, unknown>): { draft?: string | undefined } => ({
+    draft: chatDraftOf(search["draft"]),
+  }),
   component: MainWindow,
 });
+
+/** Longest draft a link may put in the chat box. */
+const DRAFT_MAX = 500;
+
+/** The `?draft=` of a link: plain text, trimmed and capped, or nothing. Pure. */
+export function chatDraftOf(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const text = value.trim().slice(0, DRAFT_MAX);
+  return text || undefined;
+}
 
 // The voice screen and everything only it reads (voice session, captions, the pipeline panels) stay out of the first
 // screen's parse. The chunk starts loading as soon as the main window mounts, in either mode, so the stop control and

@@ -19,6 +19,7 @@ import {
   type ToolParamsSchema,
   type ToolRisk,
 } from "@/lib/friday/capability-trees";
+import agentToolkit from "../../../../config/agent-toolkit.json";
 
 export type Tier = ToolRisk;
 export type ActionDefault = ToolActionDefault;
@@ -33,6 +34,26 @@ export interface ToolActionView extends Omit<ToolActionInfo, "risk" | "kernelToo
   risk: Tier;
   declaredRisk: Tier;
   kernelTool: string;
+  /** Output is shown to the owner only (the Test log and chat bubble), never to a model or a log. */
+  private: boolean;
+  /** Reaches the network: skipped when this PC is offline. */
+  network: boolean;
+  /** How the owner may ask for it (English, Hinglish, Devanagari); the first one seeds "Ask FRIDAY". */
+  phrases: string[];
+  /** Programs this action needs, each with its Install Manager row. */
+  bins: ToolBinNeed[];
+  /** Programs of which one is enough (`requires.anyBins`: Pandoc or LibreOffice). */
+  anyBins: ToolBinNeed[];
+  /** Platforms it runs on (empty: any). */
+  platform: string[];
+  /** Backed by a kernel tool whose tier the kernel has not reported yet: the tier shown is a placeholder. */
+  tierPending: boolean;
+}
+
+/** One program an action or a toolkit needs, with its Install Manager catalogue row. */
+export interface ToolBinNeed {
+  bin: string;
+  catalogId: string;
 }
 
 export interface ToolVerification {
@@ -63,6 +84,10 @@ export interface ToolkitView {
   verification: ToolVerification | null;
   runnable: boolean;
   state: ToolState;
+  /** False while the kernel has not reported its tool tiers yet (the first seconds after start). */
+  kernelTiersKnown: boolean;
+  /** True when a kernel-backed action still waits for the kernel's tier. */
+  tierPending: boolean;
 }
 
 /** One switch change sent through `setCapabilitiesEnabled` (one batch IPC, one broadcast). */
@@ -86,10 +111,40 @@ const record = (value: unknown): Record<string, unknown> | null =>
     ? (value as Record<string, unknown>)
     : null;
 
+/** Programs named by a v2 `requires.bins` list (or `requires.anyBins`, where one of them is enough). */
+function binsOf(value: unknown, key: "bins" | "anyBins" = "bins"): ToolBinNeed[] {
+  const map = record(value);
+  const list = map ? map[key] : null;
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((entry) => {
+      const row = record(entry);
+      if (typeof entry === "string") return { bin: entry, catalogId: "" };
+      return row ? { bin: text(row["bin"]), catalogId: text(row["catalogId"]) } : null;
+    })
+    .filter((need): need is ToolBinNeed => Boolean(need && need.bin));
+}
+
+/** A manifest's `requires` in words: a v1 list or map, or the v2 shape `{bins, python, platform, network}`. */
 function requiresList(value: unknown): string[] {
   if (Array.isArray(value)) return strings(value);
   const map = record(value);
   if (!map) return [];
+  const v2 = ["bins", "anyBins", "python", "platform", "network", "secrets"].some(
+    (key) => key in map,
+  );
+  if (v2) {
+    const named = (need: ToolBinNeed) =>
+      need.catalogId && need.catalogId !== need.bin ? `${need.bin} (${need.catalogId})` : need.bin;
+    const out = binsOf(map).map(named);
+    const either = binsOf(map, "anyBins").map(named);
+    if (either.length) out.push(either.join(" or "));
+    for (const mod of strings(map["python"])) out.push(`Python ${mod}`);
+    const platform = strings(map["platform"]);
+    if (platform.length) out.push(platform.includes("win32") ? "Windows" : platform.join(", "));
+    if (map["network"] === true) out.push("network");
+    return out;
+  }
   return Object.entries(map).map(([key, v]) =>
     typeof v === "string" || typeof v === "number" ? `${key} ${v}` : key,
   );
@@ -102,14 +157,45 @@ function verificationOf(value: unknown): ToolVerification | null {
   return { ok: v["ok"], error: text(v["error"]), at: typeof at === "number" ? at : null };
 }
 
-const viewOf = (toolkitId: string, a: ToolActionInfo, toolkitPrompt: string): ToolActionView => ({
-  ...a,
-  key: `${toolkitId}#${a.name}`,
-  risk: a.effectiveRisk,
-  declaredRisk: a.risk,
-  kernelTool: a.kernelTool ?? "",
-  approvalPrompt: a.approvalPrompt || toolkitPrompt,
-});
+/** The raw entry of one action as main sent it (an array entry or a map value), for the v2 flags. */
+function rawActionOf(raw: unknown, name: string): Record<string, unknown> {
+  if (Array.isArray(raw)) {
+    const hit = raw.find((entry) => {
+      const row = record(entry);
+      return row && String(row["name"] ?? row["id"] ?? row["action"] ?? "") === name;
+    });
+    return record(hit) ?? {};
+  }
+  return record(record(raw)?.[name]) ?? {};
+}
+
+const viewOf = (
+  toolkitId: string,
+  a: ToolActionInfo,
+  toolkitPrompt: string,
+  raw: Record<string, unknown>,
+  kit: { requires: unknown; tiersKnown: boolean },
+): ToolActionView => {
+  // An action's own `requires` overrides the toolkit's for that action.
+  const own = record(raw["requires"]);
+  const requires = own ?? record(kit.requires) ?? {};
+  const kernelTool = a.kernelTool ?? "";
+  return {
+    ...a,
+    key: `${toolkitId}#${a.name}`,
+    risk: a.effectiveRisk,
+    declaredRisk: a.risk,
+    kernelTool,
+    approvalPrompt: a.approvalPrompt || toolkitPrompt,
+    private: raw["private"] === true,
+    network: raw["network"] === true || requires["network"] === true,
+    phrases: strings(raw["phrases"]).slice(0, 8),
+    bins: binsOf(requires),
+    anyBins: binsOf(requires, "anyBins"),
+    platform: strings(requires["platform"]),
+    tierPending: Boolean(kernelTool) && !kit.tiersKnown,
+  };
+};
 
 /** The state pill: a failed sandbox check wins over the switches. */
 export function stateOf(
@@ -149,8 +235,11 @@ export const TIER_TONE: Record<Tier, "accent" | "warning" | "destructive"> = {
 export function toolkitView(item: CapabilityItem): ToolkitView {
   const extra = item as unknown as Record<string, unknown>;
   const approvalPrompt = item.approvalPrompt || "";
+  // Main says whether the kernel has reported its tiers; an older main says nothing, which reads as known.
+  const kernelTiersKnown = extra["kernelTiersKnown"] !== false;
+  const kit = { requires: extra["requires"], tiersKnown: kernelTiersKnown };
   let actions = normalizeToolActions(item.actions, item.enabled).map((a) =>
-    viewOf(item.id, a, approvalPrompt),
+    viewOf(item.id, a, approvalPrompt, rawActionOf(item.actions, a.name), kit),
   );
   const single = actions.length === 0;
   if (single) {
@@ -173,6 +262,13 @@ export function toolkitView(item: CapabilityItem): ToolkitView {
         params: inputsSchema(item.inputs),
         example: null,
         approvalPrompt,
+        private: false,
+        network: (item.permissions || []).includes("network"),
+        phrases: [],
+        bins: binsOf(extra["requires"]),
+        anyBins: binsOf(extra["requires"], "anyBins"),
+        platform: strings(record(extra["requires"])?.["platform"]),
+        tierPending: Boolean(text(extra["kernelTool"])) && !kernelTiersKnown,
       },
     ];
   }
@@ -200,6 +296,8 @@ export function toolkitView(item: CapabilityItem): ToolkitView {
     verification,
     runnable: extra["runnable"] !== false,
     state,
+    kernelTiersKnown,
+    tierPending: actions.some((a) => a.tierPending),
   };
 }
 
@@ -626,3 +724,478 @@ export function buildCustomPack(
     },
   };
 }
+
+/* ----------------------------------------------------------- health, usage, runs, pins, settings */
+
+/** One program a toolkit misses, with the Install Manager row that installs it. */
+export interface ToolMissing {
+  bin: string;
+  catalogId: string;
+  name: string;
+}
+
+/** What `toolpacks:health` says about one toolkit. */
+export interface ToolHealth {
+  ok: boolean;
+  missing: ToolMissing[];
+  python: string[];
+  platformOk: boolean;
+  network: boolean;
+}
+
+/** `toolpacks:health` as the page reads it: `{[id]: health}` or `{ok, health: {[id]: health}}`. Pure. */
+export function normalizeHealth(raw: unknown): Record<string, ToolHealth> {
+  const outer = record(raw);
+  const map = record(outer?.["health"]) ?? record(outer?.["toolkits"]) ?? outer;
+  const out: Record<string, ToolHealth> = {};
+  if (!map) return out;
+  for (const [id, value] of Object.entries(map)) {
+    const row = record(value);
+    if (!row || !id.startsWith("tools/")) continue;
+    const missing = (Array.isArray(row["missing"]) ? row["missing"] : [])
+      .map((entry) => {
+        const m = record(entry);
+        if (!m) return null;
+        const bin = text(m["bin"]);
+        const catalogId = text(m["catalogId"]);
+        return { bin, catalogId, name: text(m["name"]) || catalogId || bin };
+      })
+      .filter((m): m is ToolMissing => Boolean(m && (m.bin || m.catalogId)));
+    const python = strings(row["python"]);
+    const platformOk = row["platformOk"] !== false;
+    out[id] = {
+      ok:
+        typeof row["ok"] === "boolean"
+          ? row["ok"]
+          : !missing.length && !python.length && platformOk,
+      missing,
+      python,
+      platformOk,
+      network: row["network"] === true,
+    };
+  }
+  return out;
+}
+
+export type HealthPill = {
+  label: string;
+  tone: "accent" | "warning" | "muted" | "destructive";
+  /** Why, in a sentence (the pill's tooltip). */
+  hint: string;
+};
+
+/** The Health column: Ready, Needs <dep>, Windows only or Offline. Null when health is not known (older main). Pure. */
+export function healthPill(h: ToolHealth | undefined, online: boolean): HealthPill | null {
+  if (!h) return null;
+  if (!h.platformOk)
+    return { label: "Windows only", tone: "muted", hint: "This toolkit runs on Windows only." };
+  if (h.missing.length) {
+    const first = h.missing[0]!;
+    const more = h.missing.length > 1 ? ` +${h.missing.length - 1}` : "";
+    return {
+      label: `Needs ${first.name || first.bin}${more}`,
+      tone: "warning",
+      hint: `Install ${h.missing.map((m) => m.name || m.bin).join(", ")} from the Install Manager.`,
+    };
+  }
+  if (h.python.length)
+    return {
+      label: `Needs ${h.python[0]}${h.python.length > 1 ? ` +${h.python.length - 1}` : ""}`,
+      tone: "warning",
+      hint: `Python packages missing: ${h.python.join(", ")}. Run Setup or Doctor to repair the kernel.`,
+    };
+  if (h.network && !online)
+    return { label: "Offline", tone: "muted", hint: "This toolkit needs the network." };
+  return { label: "Ready", tone: "accent", hint: "Everything it needs is on this PC." };
+}
+
+/** A toolkit that cannot run every action yet: a missing program, Python package or the wrong platform. Pure. */
+export const needsSetup = (h: ToolHealth | undefined): boolean =>
+  Boolean(h && (!h.platformOk || h.missing.length > 0 || h.python.length > 0));
+
+/** The Install Manager rows a toolkit's missing programs name, once each. Pure. */
+export const installTargets = (h: ToolHealth | undefined): ToolMissing[] => {
+  const seen = new Set<string>();
+  return (h?.missing ?? []).filter((m) => {
+    if (!m.catalogId || seen.has(m.catalogId)) return false;
+    seen.add(m.catalogId);
+    return true;
+  });
+};
+
+/** `config/agent-toolkit.json` id → the Install Manager package name (its `catalog` when that differs from the id). */
+const CATALOG_PKG: ReadonlyMap<string, string> = new Map(
+  [
+    ...((agentToolkit as { prefetch?: unknown[] }).prefetch ?? []),
+    ...((agentToolkit as { onDemand?: unknown[] }).onDemand ?? []),
+  ]
+    .map((row) => record(row))
+    .filter((row): row is Record<string, unknown> => Boolean(row && text(row["id"])))
+    .map((row) => [text(row["id"]), text(row["catalog"]) || text(row["id"])] as const),
+);
+
+/**
+ * The Install Manager package a toolkit's `catalogId` names: rows such as `delta` are listed there as
+ * `git-delta (diff viewer)`, so the queue and the deep link use that name. An unknown id is returned as it is. Pure.
+ */
+export const installPkgOf = (catalogId: string): string => CATALOG_PKG.get(catalogId) ?? catalogId;
+
+/** The deep link that opens one catalogue row in the Install Manager (by its package name). Pure. */
+export const installManagerLink = (catalogId: string) => ({
+  to: "/install-manager" as const,
+  search: { section: "catalog" as const, item: installPkgOf(catalogId) },
+});
+
+/** Usage of one toolkit or one action, from the run log (inputs and outputs are never kept there). */
+export interface ToolUsageRow {
+  runs: number;
+  ok: number;
+  lastAt: number | null;
+  avgMs: number;
+}
+
+export interface ToolUsage {
+  toolkits: Record<string, ToolUsageRow & { actions: Record<string, ToolUsageRow> }>;
+  today: number;
+}
+
+const usageRow = (value: unknown): ToolUsageRow => {
+  const row = record(value) ?? {};
+  const num = (key: string) =>
+    typeof row[key] === "number" && Number.isFinite(row[key]) ? (row[key] as number) : 0;
+  const runs = num("runs");
+  // `ok` may come as a count or as a percent (`okPct`).
+  const ok = typeof row["ok"] === "number" ? num("ok") : Math.round((num("okPct") / 100) * runs);
+  const last = row["lastAt"];
+  return {
+    runs,
+    ok,
+    lastAt: typeof last === "number" && last > 0 ? last : null,
+    avgMs: Math.round(num("avgMs")),
+  };
+};
+
+/** `toolpacks:usage` as the page reads it. Pure. */
+export function normalizeUsage(raw: unknown): ToolUsage | null {
+  const outer = record(raw);
+  if (!outer) return null;
+  const map = record(outer["toolkits"]) ?? record(outer["usage"]);
+  if (!map) return null;
+  const toolkits: ToolUsage["toolkits"] = {};
+  for (const [id, value] of Object.entries(map)) {
+    const actions: Record<string, ToolUsageRow> = {};
+    for (const [name, a] of Object.entries(record(record(value)?.["actions"]) ?? {}))
+      actions[name] = usageRow(a);
+    toolkits[id] = { ...usageRow(value), actions };
+  }
+  const today = outer["today"] ?? outer["runsToday"];
+  return { toolkits, today: typeof today === "number" ? today : 0 };
+}
+
+/** One line of the run log (`toolpacks:runs`). */
+export interface ToolRun {
+  at: number;
+  id: string;
+  action: string;
+  decision: string;
+  ok: boolean;
+  ms: number;
+  error?: string | null;
+  via?: string;
+}
+
+const startOfDay = (now: number) => {
+  const d = new Date(now);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+};
+
+/** Usage counted from the run lines the page already read: the fallback when main has no `toolpacks:usage`. Pure. */
+export function usageFromRuns(runs: readonly ToolRun[], now: number): ToolUsage {
+  const toolkits: ToolUsage["toolkits"] = {};
+  const totals = new Map<string, number>();
+  const add = (row: ToolUsageRow, run: ToolRun, key: string) => {
+    row.runs += 1;
+    if (run.ok) row.ok += 1;
+    row.lastAt = Math.max(row.lastAt ?? 0, run.at) || null;
+    totals.set(key, (totals.get(key) ?? 0) + (Number(run.ms) || 0));
+    row.avgMs = Math.round((totals.get(key) ?? 0) / row.runs);
+  };
+  for (const run of runs) {
+    if (!run.id) continue;
+    const kit = (toolkits[run.id] ??= { runs: 0, ok: 0, lastAt: null, avgMs: 0, actions: {} });
+    add(kit, run, run.id);
+    const name = run.action || "run";
+    const action = (kit.actions[name] ??= { runs: 0, ok: 0, lastAt: null, avgMs: 0 });
+    add(action, run, `${run.id}#${name}`);
+  }
+  const from = startOfDay(now);
+  return { toolkits, today: runs.filter((run) => run.at >= from).length };
+}
+
+/** "just now", "5 min ago", "3 h ago", "2 d ago". Pure. */
+export function relativeTime(at: number | null, now: number): string {
+  if (!at) return "never";
+  const s = Math.max(0, Math.round((now - at) / 1000));
+  if (s < 45) return "just now";
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  return `${Math.round(s / 86400)} d ago`;
+}
+
+export type RunFilter = "all" | "failed" | "asked" | "denied";
+
+/** The Recent runs filters. Pure. */
+export function matchesRunFilter(run: ToolRun, filter: string): boolean {
+  if (filter === "failed") return !run.ok;
+  if (filter === "asked") return run.decision === "asked" || run.decision === "ask";
+  if (filter === "denied") return run.decision === "deny" || run.decision === "denied";
+  return true;
+}
+
+export type ToolSort = "name" | "used" | "recent";
+
+/** Pinned rows first, then by the chosen sort; ties keep the catalogue's order. Pure. */
+export function sortToolkits(
+  rows: readonly ToolkitView[],
+  sort: string,
+  usage: ToolUsage | null,
+  pinned: ReadonlySet<string>,
+): ToolkitView[] {
+  const used = (t: ToolkitView) => usage?.toolkits[t.id]?.runs ?? 0;
+  const last = (t: ToolkitView) => usage?.toolkits[t.id]?.lastAt ?? 0;
+  return rows
+    .map((t, index) => ({ t, index }))
+    .sort((a, b) => {
+      const pin = Number(pinned.has(b.t.id)) - Number(pinned.has(a.t.id));
+      if (pin) return pin;
+      if (sort === "used") return used(b.t) - used(a.t) || a.index - b.index;
+      if (sort === "recent") return last(b.t) - last(a.t) || a.index - b.index;
+      if (sort === "name") return a.t.name.localeCompare(b.t.name) || a.index - b.index;
+      return a.index - b.index;
+    })
+    .map(({ t }) => t);
+}
+
+/** The words "Ask FRIDAY" puts in the chat box for a toolkit, or for one of its actions. Pure. */
+export function askPrompt(t: ToolkitView, a?: ToolActionView): string {
+  const action = a ?? t.actions.find((x) => x.enabled) ?? t.actions[0];
+  if (a?.phrases[0]) return a.phrases[0];
+  if (!action || t.single) return `What can ${t.name} do, and how do I use it?`;
+  return `What can ${t.name} do, and how do I use ${action.name}?`;
+}
+
+/** The action-table chips: network, private, Windows only, needs <bin> (missing programs only when health is known). Pure. */
+export function actionChips(a: ToolActionView, h: ToolHealth | undefined): string[] {
+  const chips: string[] = [];
+  if (a.network) chips.push("network");
+  if (a.private) chips.push("private");
+  if (a.platform.length && a.platform.every((p) => p === "win32")) chips.push("Windows only");
+  const missing = new Set((h?.missing ?? []).map((m) => m.bin));
+  for (const need of a.bins) {
+    if (!h || missing.has(need.bin)) chips.push(`needs ${need.bin}`);
+  }
+  // Either one is enough: named only while none of them is here.
+  const either = a.anyBins ?? [];
+  if (either.length && (!h || either.every((need) => missing.has(need.bin))))
+    chips.push(`needs ${either.map((need) => need.bin).join(" or ")}`);
+  return chips;
+}
+
+/* Tool settings export and import: switches, permissions and pins, never secrets. */
+
+export const TOOL_SETTINGS_KIND = "friday-tool-settings";
+
+export type PolicyDecision = "allow" | "ask" | "deny";
+
+export interface ToolSettingsFile {
+  kind: typeof TOOL_SETTINGS_KIND;
+  version: 1;
+  exportedAt: string;
+  /** `<toolkitId>#<action>` → on or off, only where it differs from the shipped default. */
+  enabled: Record<string, boolean>;
+  /** Stored Allow / Ask / Deny of tool actions. */
+  policy: Record<string, PolicyDecision>;
+  pinned: string[];
+}
+
+/** The file "Export settings" writes. Pure. */
+export function buildSettingsExport(
+  toolkits: readonly ToolkitView[],
+  policy: Record<string, string>,
+  pinned: readonly string[],
+  now: number,
+): ToolSettingsFile {
+  const enabled: Record<string, boolean> = {};
+  for (const t of toolkits)
+    for (const a of t.actions) {
+      const byDefault = a.default !== "off" && !a.sensitive;
+      if (a.enabled !== byDefault) enabled[a.key] = a.enabled;
+    }
+  const toolPolicy: Record<string, PolicyDecision> = {};
+  for (const [key, value] of Object.entries(policy)) {
+    if (key.startsWith("tools/") && (value === "allow" || value === "ask" || value === "deny"))
+      toolPolicy[key] = value;
+  }
+  return {
+    kind: TOOL_SETTINGS_KIND,
+    version: 1,
+    exportedAt: new Date(now).toISOString(),
+    enabled,
+    policy: toolPolicy,
+    pinned: [...pinned],
+  };
+}
+
+/** Reads an imported file's text: the shape is checked, unknown keys are dropped. Pure. */
+export function parseSettingsFile(
+  raw: string,
+): { ok: true; file: ToolSettingsFile } | { ok: false; error: string } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    return { ok: false, error: `That file is not JSON: ${(error as Error).message}` };
+  }
+  const map = record(parsed);
+  if (!map || map["kind"] !== TOOL_SETTINGS_KIND)
+    return { ok: false, error: "That file is not a FRIDAY tool settings export." };
+  const enabled: Record<string, boolean> = {};
+  for (const [key, value] of Object.entries(record(map["enabled"]) ?? {}))
+    if (key.startsWith("tools/") && typeof value === "boolean") enabled[key] = value;
+  const policy: Record<string, PolicyDecision> = {};
+  for (const [key, value] of Object.entries(record(map["policy"]) ?? {}))
+    if (key.startsWith("tools/") && (value === "allow" || value === "ask" || value === "deny"))
+      policy[key] = value;
+  const pinned = strings(map["pinned"]).filter((id) => id.startsWith("tools/"));
+  return {
+    ok: true,
+    file: {
+      kind: TOOL_SETTINGS_KIND,
+      version: 1,
+      exportedAt: text(map["exportedAt"]),
+      enabled,
+      policy,
+      pinned,
+    },
+  };
+}
+
+export interface SettingsImportPlan {
+  changes: EnableChange[];
+  policy: { key: string; decision: PolicyDecision }[];
+  pinned: string[];
+  /** Write or exec actions the import turns on: listed in the confirmation. */
+  gated: GatedAction[];
+  /** What the import leaves alone, and why. */
+  skipped: { key: string; reason: string }[];
+  /** The diff in words, for the confirmation. */
+  lines: string[];
+}
+
+/**
+ * What an imported file changes on this PC. A switch that matches today is not sent. A sensitive action, an action
+ * that is off by default (exec, a pack you added), an allow on a write or exec action and a key no toolkit here has
+ * are skipped and listed: those need the per-action switch in Details. Pure.
+ */
+export function planSettingsImport(
+  file: ToolSettingsFile,
+  toolkits: readonly ToolkitView[],
+  currentPolicy: Record<string, string>,
+): SettingsImportPlan {
+  const byKey = new Map<string, { t: ToolkitView; a: ToolActionView }>();
+  for (const t of toolkits) for (const a of t.actions) byKey.set(a.key, { t, a });
+  const changes: EnableChange[] = [];
+  const gated: GatedAction[] = [];
+  const skipped: { key: string; reason: string }[] = [];
+  const lines: string[] = [];
+  for (const [key, on] of Object.entries(file.enabled)) {
+    const hit = byKey.get(key);
+    if (!hit) {
+      skipped.push({ key, reason: "no such tool action on this PC" });
+      continue;
+    }
+    if (hit.a.enabled === on) continue;
+    if (on && (hit.a.sensitive || hit.a.default === "off")) {
+      skipped.push({
+        key,
+        reason: hit.a.sensitive
+          ? "sensitive: turn it on from its own switch in Details"
+          : "off by default: turn it on from its own switch in Details",
+      });
+      continue;
+    }
+    changes.push({ id: key, enabled: on });
+    lines.push(`${hit.t.name} · ${hit.a.name}: turn ${on ? "on" : "off"}`);
+    if (on && hit.a.risk !== "safe") gated.push(gatedOf(hit.t, hit.a));
+  }
+  const policy: { key: string; decision: PolicyDecision }[] = [];
+  for (const [key, decision] of Object.entries(file.policy)) {
+    const hit = byKey.get(key);
+    if (!hit) {
+      skipped.push({ key, reason: "no such tool action on this PC" });
+      continue;
+    }
+    if (decision === "allow" && (hit.a.risk !== "safe" || hit.a.sensitive)) {
+      skipped.push({ key, reason: `a stored Allow never covers a ${hit.a.risk} action` });
+      continue;
+    }
+    if (currentPolicy[key] === decision) continue;
+    policy.push({ key, decision });
+    lines.push(`${hit.t.name} · ${hit.a.name}: permission ${decision}`);
+  }
+  const known = new Set(toolkits.map((t) => t.id));
+  const pinned = file.pinned.filter((id) => known.has(id));
+  return { changes, policy, pinned, gated, skipped, lines };
+}
+
+/** One long job a toolkit keeps running (`electron/toolkit-jobs.cjs`): a timer, an alarm, a recording, a download. */
+export interface ToolJob {
+  id: string;
+  toolkitId: string;
+  kind: string;
+  label: string;
+  startedAt: number | null;
+}
+
+/** `toolpacks:jobs` (a list, or `{jobs}`) as rows. Pure. */
+export function normalizeJobs(raw: unknown): ToolJob[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === "object" && Array.isArray((raw as { jobs?: unknown }).jobs)
+      ? (raw as { jobs: unknown[] }).jobs
+      : [];
+  const out: ToolJob[] = [];
+  for (const entry of list) {
+    if (!entry || typeof entry !== "object") continue;
+    const row = entry as Record<string, unknown>;
+    const id = String(row["id"] ?? row["jobId"] ?? "");
+    if (!id) continue;
+    const started = row["startedAt"] ?? row["at"];
+    out.push({
+      id,
+      toolkitId: String(row["toolkitId"] ?? ""),
+      kind: String(row["kind"] ?? ""),
+      label: String(row["label"] ?? row["kind"] ?? id),
+      startedAt: typeof started === "number" ? started : null,
+    });
+  }
+  return out;
+}
+
+/* Toolkit settings shown in Details (ToolkitSettingsFields.tsx). */
+
+export type ToolkitSettings = {
+  homeCity?: string;
+  units?: "metric" | "imperial";
+  language?: string;
+  timeZone?: string;
+  httpAllowLocal?: boolean;
+};
+
+/** Which settings each shipped toolkit reads (`ctx.services.settings.get`). */
+export const TOOLKIT_SETTING_FIELDS: Readonly<Record<string, readonly (keyof ToolkitSettings)[]>> =
+  Object.freeze({
+    "tools/knowledge/weather": ["homeCity", "units"],
+    "tools/data/http-client": ["httpAllowLocal"],
+  });

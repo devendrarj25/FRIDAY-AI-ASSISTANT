@@ -9,7 +9,10 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import {
+  bestAction,
+  canDo,
   describeTools,
+  healthAnswer,
   manageTools,
   managedFrom,
   parseToolCommand,
@@ -19,7 +22,17 @@ import {
   type ToolManagerHost,
 } from "../../src/lib/friday/brain/tool-manager";
 import type { GateOutcome } from "../../src/lib/friday/brain/skill-manager";
-import type { CapabilityEnableChange } from "../../src/lib/friday/capability-trees";
+import type {
+  CapabilityEnableChange,
+  ToolActionInfo,
+  ToolkitHealth,
+} from "../../src/lib/friday/capability-trees";
+import type { ToolPackManifest } from "../../src/lib/friday/brain/tool-forge";
+import { resetToolIndex } from "../../src/lib/friday/brain/tool-router";
+import {
+  toolCatalogDetail,
+  toolCategoryResources,
+} from "../../src/lib/friday/brain/capability-registry";
 
 const act = (
   toolId: string,
@@ -396,7 +409,11 @@ describe("finding the tool that was meant", () => {
 describe("the catalogue answer", () => {
   it("counts toolkits and actions by state and narrows by category or state", () => {
     const text = describeTools(catalog());
-    expect(text).toMatch(/6 toolkit\(s\) with 13 action\(s\): 4 on, 0 on but ask each time, 9 off/);
+    expect(text).toMatch(
+      /6 toolkit\(s\) in 6 categories with 13 action\(s\): 4 on, 0 on but ask each time, 9 off\./,
+    );
+    // Without a health read the setup count is left out, never guessed.
+    expect(text).not.toMatch(/need setup/);
     expect(text).toMatch(/5 ship with FRIDAY, 1 were added/);
     expect(describeTools(catalog(), "network")).toMatch(/Matching "network": 1 toolkit/);
     expect(describeTools(catalog(), "off")).toMatch(/Files \(write, delete\)/);
@@ -673,7 +690,10 @@ describe("wired into the chat and voice turn", () => {
     expect(plugin).toBeGreaterThan(tool);
     expect(skill).toBeGreaterThan(plugin);
     expect(brain).toContain("manageToolsFromPrompt(prompt, { voice: spoken })");
-    expect(brain).toContain("const toolRuns = managed ? [] : await routeTools(prompt)");
+    // A turn the manager answered routes no tool; the live-fact lane's runs are reused, never run twice.
+    expect(brain).toContain(
+      "liveToolRuns ?? (managed ? [] : await routeTools(prompt).catch(() => [] as ToolRun[]))",
+    );
     expect(brain).toContain(
       'const tools = managed ? null : bound("tool-route", routeToolsRaw(prompt))',
     );
@@ -711,5 +731,326 @@ describe("the chat turn loads the tool manager only for words that name a tool",
       'TOOL_MANAGER_WORDS.test(prompt)\n        ? await (await import("./tool-manager"))',
     );
     expect(brain).not.toMatch(/^import .* from "\.\/tool-manager";$/m);
+  });
+});
+
+const info = (name: string, extra: Record<string, unknown> = {}): ToolActionInfo =>
+  ({
+    name,
+    summary: `${name.replace(/_/g, " ")} summary`,
+    risk: "safe",
+    effectiveRisk: "safe",
+    default: "on",
+    sensitive: false,
+    enabled: true,
+    keywords: [],
+    kernelTool: null,
+    mirrors: [],
+    params: null,
+    example: null,
+    approvalPrompt: "",
+    ...extra,
+  }) as ToolActionInfo;
+
+const manifest = (
+  id: string,
+  name: string,
+  category: string,
+  actions: ToolActionInfo[],
+  keywords: string[] = [],
+): ToolPackManifest =>
+  ({
+    id,
+    name,
+    description: `${name} toolkit`,
+    category,
+    permissions: [],
+    risk: "safe",
+    inputs: [],
+    enabled: true,
+    origin: "app",
+    keywords,
+    actions,
+  }) as ToolPackManifest;
+
+const PLACE = {
+  type: "object" as const,
+  additionalProperties: false,
+  required: [],
+  properties: {
+    place: { type: "string" as const },
+    when: { type: "string" as const, enum: ["today", "tomorrow"] },
+  },
+};
+
+function shippedLike(): ManagedTool[] {
+  return [
+    manifest(
+      "tools/knowledge/weather",
+      "Weather",
+      "knowledge",
+      [
+        info("current", {
+          summary: "Tell the weather now",
+          keywords: ["temperature"],
+          params: PLACE,
+        }),
+        info("rain_check", {
+          summary: "Say whether it will rain",
+          keywords: ["rain", "barish", "umbrella"],
+          params: PLACE,
+        }),
+        info("forecast", { summary: "Forecast for days", keywords: ["forecast"], params: PLACE }),
+      ],
+      ["weather", "rain", "mausam"],
+    ),
+    manifest(
+      "tools/documents/pdf-studio",
+      "PDF Studio",
+      "documents",
+      [
+        info("info", { summary: "Pages and size of a PDF", keywords: ["pdf info"] }),
+        info("compress", {
+          summary: "Compress a PDF to make it smaller",
+          risk: "write",
+          effectiveRisk: "write",
+          default: "ask",
+          keywords: ["compress pdf", "shrink pdf"],
+        }),
+      ],
+      ["pdf"],
+    ),
+    manifest(
+      "tools/data/generators",
+      "Generators",
+      "data",
+      [
+        info("password", {
+          summary: "Make a strong password",
+          keywords: ["password", "passphrase"],
+          private: true,
+        }),
+        info("uuid", { summary: "Make a UUID", keywords: ["uuid", "guid"], enabled: false }),
+      ],
+      ["generate"],
+    ),
+  ].map(managedFrom);
+}
+
+const HEALTH: Record<string, ToolkitHealth> = {
+  "tools/knowledge/weather": { ok: true, missing: [], python: [], platformOk: true, network: true },
+  "tools/documents/pdf-studio": {
+    ok: false,
+    missing: [{ bin: "qpdf", catalogId: "qpdf", name: "qpdf" }],
+    python: [],
+    platformOk: true,
+    network: false,
+    actions: {
+      info: { ok: true, missing: [], python: [], platformOk: true, network: false },
+      compress: {
+        ok: false,
+        missing: [{ bin: "qpdf", catalogId: "qpdf", name: "qpdf" }],
+        python: [],
+        platformOk: true,
+        network: false,
+      },
+    },
+  },
+  "tools/data/generators": { ok: true, missing: [], python: [], platformOk: true, network: false },
+};
+
+const answer = (ok: boolean, text: string, extra = {}) => ({
+  handled: true as const,
+  kind: "can-do" as const,
+  ok,
+  text,
+  ...extra,
+});
+
+function awareHost(calls: Call[] = []): ToolManagerHost {
+  return {
+    ...host("done", calls),
+    list: async () => shippedLike(),
+    health: async () => HEALTH,
+    install: async (name) => {
+      calls.push({ kind: "install", detail: name });
+      return name === "qpdf" ? "qpdf queued for install. Watch Install Manager." : null;
+    },
+    run: async (id, input) => {
+      calls.push({ kind: "run", detail: { id, input } });
+      return id === "tools/data/generators"
+        ? { ok: true, private: true, value: "Tr0ub4dor&3-horse" }
+        : { ok: true, value: { rain: false } };
+    },
+  };
+}
+
+describe("asked to run a toolkit without naming its action (G6)", () => {
+  it("runs the action the words fit best, and asks between two that fit alike", async () => {
+    resetToolIndex();
+    const tools = shippedLike();
+    const weather = tools[0]!;
+    expect(bestAction(weather, "will it rain tomorrow in Pune").action?.name).toBe("rain_check");
+    expect(bestAction(weather, "")).toEqual({});
+    expect(bestAction(weather, "hello there")).toEqual({});
+    const calls: Call[] = [];
+    const out = await manageTools("run the weather tool rain check in Pune", awareHost(calls));
+    expect(out?.ok).toBe(true);
+    expect(calls.find((c) => c.kind === "run")?.detail).toMatchObject({
+      id: "tools/knowledge/weather",
+      input: { action: "rain_check" },
+    });
+    // The phone's tap sends exactly this shape ("run the <toolkit> tool <action words>").
+    expect(parseToolCommand("run the Weather tool rain check")).toMatchObject({
+      kind: "run",
+      target: "weather",
+    });
+    // Two actions within 0.1 of each other: a question, nothing runs.
+    const tie: ManagedTool = managedFrom(
+      manifest("tools/data/hashes", "Hashes", "data", [
+        info("md5", { summary: "Hash text", keywords: ["checksum"] }),
+        info("sha256", { summary: "Hash text", keywords: ["checksum"] }),
+      ]),
+    );
+    const asked = bestAction(tie, "checksum of this");
+    expect(asked.ask?.map((a) => a.name).sort()).toEqual(["md5", "sha256"]);
+    const tieHost: ToolManagerHost = { ...awareHost(), list: async () => [tie] };
+    const question = await manageTools("run the hashes tool checksum of this", tieHost);
+    expect(question?.text).toMatch(/^Which one: Hashes › (md5|sha256) or (md5|sha256)\?/);
+  });
+});
+
+describe("can you …? (a dry run over every toolkit, §6.3)", () => {
+  it("reads the question in English, Hinglish and Hindi", () => {
+    for (const [ask, want] of [
+      ["do you have a tool for compressing a pdf", "compressing a pdf"],
+      ["is there a tool to compress pdf", "compress pdf"],
+      ["kya tum pdf compress kar sakti ho", "pdf compress"],
+      ["kya aap pdf compress kar sakte ho?", "pdf compress"],
+      ["क्या तुम pdf compress कर सकती हो", "pdf compress"],
+      ["koi tool hai jo pdf compress kare", "pdf compress kare"],
+    ] as const)
+      expect(parseToolCommand(ask), ask).toMatchObject({
+        kind: "can-do",
+        ask: want,
+        explicit: true,
+      });
+    expect(parseToolCommand("can you compress my pdf")).toMatchObject({
+      kind: "can-do",
+      explicit: false,
+    });
+    // A polite command that is a tool command stays one.
+    expect(parseToolCommand("can you turn on the files tool")?.kind).not.toBe("can-do");
+  });
+
+  it("answers with the top actions: needs a program, off, or ready; and offers Install", () => {
+    resetToolIndex();
+    const tools = shippedLike();
+    const pdf = canDo("compress pdf", true, tools, HEALTH, answer);
+    expect(pdf?.text).toMatch(
+      /Yes, PDF Studio › compress \(asks first\)\. It needs qpdf: say "install qpdf"/,
+    );
+    expect(pdf?.chips).toEqual([{ label: "Install qpdf", prompt: "install qpdf" }]);
+    const uuid = canDo("make a uuid", true, tools, HEALTH, answer);
+    expect(uuid?.text).toMatch(
+      /Generators › uuid can, but it's off\. Say "turn on the Generators tool uuid action"/,
+    );
+    const rain = canDo("tell if it will rain tomorrow", true, tools, HEALTH, answer);
+    expect(rain?.text).toMatch(/^Yes, Weather › rain check: Say whether it will rain\./);
+    const none = canDo("bake a cake", true, tools, HEALTH, answer);
+    expect(none?.text).toMatch(
+      /^No tool for that yet\. I can write one: say "create a tool that bake a cake"/,
+    );
+  });
+
+  it("a polite request that a ready action can do, or that no tool covers, is left to the turn", () => {
+    resetToolIndex();
+    const tools = shippedLike();
+    // The router runs it ("can you tell me if it will rain"): no description instead of the answer.
+    expect(canDo("tell me if it will rain tomorrow", false, tools, HEALTH, answer)).toBeNull();
+    expect(canDo("write me a poem", false, tools, HEALTH, answer)).toBeNull();
+    // Something that needs setup is still explained.
+    expect(canDo("compress pdf", false, tools, HEALTH, answer)?.text).toMatch(/needs qpdf/);
+  });
+});
+
+describe("are my tools OK? and the catalogue answer", () => {
+  it("summarises health: ready, need setup, what is missing, with Install chips", () => {
+    const out = healthAnswer(shippedLike(), HEALTH, (ok, text, extra = {}) => ({
+      handled: true,
+      kind: "health",
+      ok,
+      text,
+      ...extra,
+    }));
+    expect(out.text).toMatch(/^2 of 3 toolkits are ready; 1 need setup\./);
+    expect(out.text).toContain("Missing: qpdf (for PDF Studio).");
+    expect(out.chips).toEqual([{ label: "Install qpdf", prompt: "install qpdf" }]);
+    for (const ask of [
+      "are my tools ok?",
+      "are all tools working",
+      "tools theek hain?",
+      "check my tools",
+    ])
+      expect(parseToolCommand(ask), ask).toEqual({ kind: "health" });
+  });
+
+  it("groups the catalogue by category with counts and the setup count, never every action", () => {
+    const text = describeTools(shippedLike(), "", HEALTH);
+    expect(text.split("\n")[0]).toMatch(
+      /^3 toolkit\(s\) in 3 categories with 7 action\(s\): 5 on, 1 on but ask each time, 1 off; 1 need setup\./,
+    );
+    expect(text).toContain("documents (1): PDF Studio (2 action(s)");
+    expect(text).not.toContain("rain_check");
+  });
+
+  it("installs a missing program through the Install Manager's own command", async () => {
+    const calls: Call[] = [];
+    const out = await manageTools("install qpdf for my tools", awareHost(calls));
+    expect(out).toMatchObject({ kind: "install-dep", ok: true });
+    expect(calls).toContainEqual({ kind: "install", detail: "qpdf" });
+    const source = readFileSync(
+      path.join(__dirname, "../../src/lib/friday/brain/tool-manager.ts"),
+      "utf8",
+    );
+    expect(source).toContain("handleInstallerCommand(`install ${name}`)");
+  });
+});
+
+describe("a private action's output stays with the owner", () => {
+  it("is never in the text a model reads or the voice says", async () => {
+    resetToolIndex();
+    for (const voice of [false, true]) {
+      const out = await manageTools("run the generators tool password", awareHost(), { voice });
+      expect(out?.ok).toBe(true);
+      expect(out?.text).not.toContain("Tr0ub4dor");
+      expect(out?.text).toMatch(/shown to the owner only/);
+      expect(out?.privateOutput).toContain("Tr0ub4dor");
+      expect(out?.toolOutput).toBeUndefined();
+    }
+  });
+});
+
+describe("the capability registry knows the tools by category (§6.4)", () => {
+  it("has one row per category with its toolkits, and a live catalogue line", () => {
+    const tools = shippedLike().map((t) => t.source!);
+    const rows = toolCategoryResources(tools);
+    expect(rows.map((row) => row.id)).toEqual([
+      "tool:category:data",
+      "tool:category:documents",
+      "tool:category:knowledge",
+    ]);
+    expect(rows[2]).toMatchObject({
+      type: "tool",
+      name: "Knowledge tools",
+      runnable: false,
+      detail: expect.stringMatching(/^1 toolkit\(s\), 3 action\(s\), 3 on: Weather$/),
+    });
+    expect(rows[2]!.capabilities).toEqual(
+      expect.arrayContaining(["tools", "knowledge", "weather"]),
+    );
+    expect(toolCatalogDetail(tools)).toBe(
+      "3 toolkits with 7 actions (6 on) in 3 categories: data, documents, knowledge",
+    );
   });
 });

@@ -450,7 +450,7 @@ describe("the one gate for catalog toolkit actions, skills and modules", () => {
       expect(body).not.toContain("askOwnerForTool(");
     }
     const catalog = extract(
-      "async function invokeCatalogTool(id, input, { allowDisabled = false } = {}) {",
+      "async function invokeCatalogTool(id, input, { allowDisabled = false, via = null, depth = 0 } = {}) {",
     );
     expect(catalog.indexOf("await gateToolCall(")).toBeLessThan(
       catalog.indexOf("fridayTools.invoke("),

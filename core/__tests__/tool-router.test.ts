@@ -6,7 +6,12 @@ import {
   chooseTools,
   extractArgs,
   fenceToolOutput,
+  lastToolScoredCount,
+  MAX_CANDIDATE_TOOLS,
   resetToolIndex,
+  scoredActions,
+  templateArgs,
+  routeLiveFactTool,
   routeTools,
   scoreTool,
   validateArgs,
@@ -347,6 +352,246 @@ describe("tool router: toolkit actions", () => {
   });
 });
 
+// ---------------------------------------------------------------------------------------------------------------
+// Round 2: phrases, number slots, path preference, live facts and a 50-toolkit catalogue
+
+type Extras = Partial<ToolActionInfo> & {
+  phrases?: string[];
+  network?: boolean;
+  private?: boolean;
+  health?: { ok: boolean };
+};
+const act = (name: string, extra: Extras = {}) => action(name, extra as Partial<ToolActionInfo>);
+
+const WEATHER = tool("tools/knowledge/weather", "Weather", "Weather, rain and air for a place", {
+  category: "knowledge",
+  keywords: ["weather", "rain", "barish", "mausam"],
+  actions: [
+    act("rain_check", {
+      summary: "Will it rain at a place today or tomorrow",
+      keywords: ["rain", "umbrella"],
+      phrases: [
+        "will it rain in {place} {when}",
+        "will it rain in {place}",
+        "kal {place} me barish hogi",
+        "{place} me barish hogi",
+        "क्या {place} में बारिश होगी",
+      ],
+      network: true,
+      params: {
+        type: "object",
+        additionalProperties: false,
+        required: [],
+        properties: {
+          place: { type: "string", maxLength: 120 },
+          when: { type: "string", enum: ["today", "tomorrow"] },
+        },
+      },
+    }),
+    act("current", {
+      summary: "The weather now at a place",
+      keywords: ["temperature"],
+      phrases: ["weather in {place}", "{place} ka mausam"],
+      network: true,
+      params: {
+        type: "object",
+        additionalProperties: false,
+        required: [],
+        properties: { place: { type: "string" } },
+      },
+    }),
+  ],
+});
+
+const MATH = tool("tools/math/calc-time", "Calc & Time", "Arithmetic", {
+  category: "math",
+  keywords: ["calculate", "percent"],
+  actions: [
+    act("calc", {
+      summary: "Sum, average, round, clamp or percent",
+      keywords: ["percent", "average"],
+      params: {
+        type: "object",
+        additionalProperties: false,
+        required: ["op"],
+        properties: {
+          op: { type: "string", enum: ["sum", "average", "round", "clamp", "percent"] },
+          part: { type: "number" },
+          whole: { type: "number" },
+          text: { type: "string" },
+        },
+      },
+    }),
+  ],
+});
+
+const UNITS = tool("tools/math/math-units", "Math & Units", "Convert units and solve math", {
+  category: "math",
+  keywords: ["convert", "units"],
+  actions: [
+    act("convert", {
+      summary: "Convert a value between units",
+      keywords: ["km", "miles", "unit"],
+      params: {
+        type: "object",
+        additionalProperties: false,
+        required: ["value", "from", "to"],
+        properties: {
+          value: { type: "number" },
+          from: { type: "string", maxLength: 40 },
+          to: { type: "string", maxLength: 40 },
+        },
+      },
+    }),
+  ],
+});
+
+const READ_FILES = tool("tools/filesystem/files", "Files", "Files on this PC", {
+  category: "filesystem",
+  keywords: ["file", "folder"],
+  actions: [
+    act("read", {
+      summary: "Read a text file",
+      keywords: ["open", "show", "contents", "cat"],
+      phrases: ["read {path}", "open {path} and show it", "{path} padh ke batao"],
+      params: {
+        type: "object",
+        additionalProperties: false,
+        required: ["path"],
+        properties: { path: { type: "string" }, maxChars: { type: "integer" } },
+      },
+    }),
+  ],
+});
+
+const DEV = tool("tools/developer/dev-runner", "Dev Runner", "Node and Python projects", {
+  category: "developer",
+  keywords: ["npm", "node", "scripts"],
+  actions: [
+    act("npm_scripts", {
+      summary: "List the scripts in package.json",
+      keywords: ["package.json", "npm scripts"],
+      params: {
+        type: "object",
+        additionalProperties: false,
+        required: [],
+        properties: { root: { type: "string" } },
+      },
+    }),
+  ],
+});
+
+describe("tool router: phrases, number slots and the path preference", () => {
+  it("maps 'kal Jaipur me barish hogi?' to weather#rain_check {place: Jaipur, when: tomorrow}", () => {
+    resetToolIndex();
+    const q = "kal Jaipur me barish hogi?";
+    const [first] = chooseActions(q, [WEATHER, MATH, READ_FILES, DEV]);
+    expect(`${first?.tool.id}#${first?.action?.name}`).toBe("tools/knowledge/weather#rain_check");
+    expect(argsFor(first!, q)).toMatchObject({
+      ok: true,
+      args: { place: "Jaipur", when: "tomorrow" },
+    });
+    // English too, with the time word read from the sentence.
+    const english = "will it rain in Pune tomorrow";
+    const [again] = chooseActions(english, [WEATHER]);
+    expect(argsFor(again!, english).args).toEqual({ place: "Pune", when: "tomorrow" });
+  });
+
+  it("fills optional numbers said in a sentence (G5)", () => {
+    const calc = MATH.actions![0]!.params!;
+    expect(extractArgs("what is 15 percent of 200", calc)).toMatchObject({
+      op: "percent",
+      part: 15,
+      whole: 200,
+    });
+    expect(extractArgs("15% of 200", calc)).toMatchObject({ part: 15, whole: 200 });
+    const convert = UNITS.actions![0]!.params!;
+    expect(extractArgs("convert 5 km to miles", convert)).toEqual({
+      value: 5,
+      from: "km",
+      to: "miles",
+    });
+    expect(templateArgs("convert 2.5 kg into lb", convert)).toEqual({
+      value: 2.5,
+      from: "kg",
+      to: "lb",
+    });
+    // A slot that does not fit its param fills nothing.
+    expect(templateArgs("convert five km to miles", convert)).toEqual({});
+    resetToolIndex();
+    const [pick] = chooseActions("convert 5 km to miles", [UNITS, MATH]);
+    expect(`${pick?.tool.id}#${pick?.action?.name}`).toBe("tools/math/math-units#convert");
+    expect(pick?.ready).toBe(true);
+  });
+
+  it("reads a named file with files#read, not the npm scripts of package.json (G7)", () => {
+    resetToolIndex();
+    const [first] = chooseActions("read package.json", [DEV, READ_FILES]);
+    expect(`${first?.tool.id}#${first?.action?.name}`).toBe("tools/filesystem/files#read");
+    expect(argsFor(first!, "read package.json").args).toEqual({ path: "package.json" });
+    // A phrase slot that is not a path is no match: "read a book" is talk.
+    expect(chooseActions("how do I read a book faster", [READ_FILES])).toEqual([]);
+  });
+
+  it("never picks an action whose program is missing or that needs the network while offline", () => {
+    resetToolIndex();
+    const sick = tool("tools/documents/pdf-studio", "PDF Studio", "PDF pages", {
+      category: "documents",
+      actions: [
+        act("compress", {
+          summary: "Compress a PDF",
+          keywords: ["compress pdf"],
+          health: { ok: false },
+        }),
+      ],
+    });
+    expect(chooseActions("compress pdf report.pdf", [sick])).toEqual([]);
+    const g = globalThis as unknown as { navigator?: unknown };
+    const before = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", {
+      value: { onLine: false },
+      configurable: true,
+      writable: true,
+    });
+    try {
+      resetToolIndex();
+      expect(chooseActions("kal Jaipur me barish hogi?", [WEATHER])).toEqual([]);
+    } finally {
+      if (before) Object.defineProperty(globalThis, "navigator", before);
+      else delete g.navigator;
+    }
+  });
+
+  it("scores at most twelve toolkits of a 50-toolkit catalogue for a typical request", () => {
+    resetToolIndex();
+    const catalogue: ToolPackManifest[] = [WEATHER, MATH, UNITS, READ_FILES, DEV];
+    for (let i = 0; catalogue.length < 50; i += 1) {
+      catalogue.push(
+        tool(`tools/data/kit-${i}`, `Kit ${i}`, `Data files text weather numbers kit ${i}`, {
+          category: "data",
+          keywords: ["data", "files", "text", "weather", "numbers", "rain"],
+          actions: [
+            act("run_it", {
+              summary: `Kit ${i} works on data, files and rain`,
+              keywords: ["rain"],
+            }),
+          ],
+        }),
+      );
+    }
+    expect(catalogue).toHaveLength(50);
+    expect(MAX_CANDIDATE_TOOLS).toBe(12);
+    const picks = scoredActions(
+      "will it rain in Jaipur tomorrow, and the weather data files",
+      catalogue,
+    );
+    expect(lastToolScoredCount()).toBeLessThanOrEqual(12);
+    expect(lastToolScoredCount()).toBeGreaterThan(0);
+    expect(picks.some((p) => p.tool.id === "tools/knowledge/weather")).toBe(true);
+    expect(candidateTools("good morning", catalogue)).toEqual([]);
+  });
+});
+
 describe("tool router on the shipped toolkits", () => {
   it("routes everyday requests to the right safe action with its arguments, and leaves talk alone", async () => {
     const { createRequire } = await import("node:module");
@@ -431,5 +676,168 @@ describe("tool router on the shipped toolkits", () => {
     } finally {
       g.window = before;
     }
+  });
+});
+
+describe("tool router at 50 toolkits: the shipped catalogue (§6)", () => {
+  const shipped = async () => {
+    const { createRequire } = await import("node:module");
+    const path = await import("node:path");
+    const require = createRequire(import.meta.url);
+    const runtime = require("../../electron/tools.cjs") as {
+      list: (roots: { appRoot: string; workspaceRoot: null }) => { tools: unknown[] };
+    };
+    return runtime.list({ appRoot: path.resolve(__dirname, "../.."), workspaceRoot: null });
+  };
+  const withPacks = async <T>(fn: (packs: ToolPackManifest[]) => Promise<T> | T): Promise<T> => {
+    const listed = await shipped();
+    const g = globalThis as unknown as { window?: unknown };
+    const before = g.window;
+    g.window = { friday: { listToolPacks: async () => listed } };
+    try {
+      const { listToolPacks } = await import("../../src/lib/friday/brain/tool-forge");
+      resetToolIndex();
+      return await fn(await listToolPacks());
+    } finally {
+      if (before === undefined) delete g.window;
+      else g.window = before;
+    }
+  };
+  const pick = (q: string, packs: ToolPackManifest[]) => {
+    const [first] = chooseActions(q, packs);
+    return first
+      ? { id: `${first.tool.id}#${first.action?.name}`, args: argsFor(first, q).args }
+      : null;
+  };
+
+  it("'kal Jaipur me barish hogi?' is weather#rain_check {place: Jaipur, when: tomorrow}", async () => {
+    await withPacks((packs) => {
+      expect(pick("kal Jaipur me barish hogi?", packs)).toEqual({
+        id: "tools/knowledge/weather#rain_check",
+        args: { place: "Jaipur", when: "tomorrow" },
+      });
+      expect(pick("jaipur mein kal barish hogi", packs)).toMatchObject({
+        id: "tools/knowledge/weather#rain_check",
+        args: { place: "Jaipur", when: "tomorrow" },
+      });
+      // A free slot stops at the enum word after it ("New Delhi", not "New").
+      expect(pick("will it rain in New Delhi tomorrow", packs)).toMatchObject({
+        id: "tools/knowledge/weather#rain_check",
+        args: { place: "New Delhi", when: "tomorrow" },
+      });
+      // A short request that names the toolkit and no action of it runs its leading action.
+      expect(pick("weather in Pune", packs)).toMatchObject({
+        id: "tools/knowledge/weather#current",
+        args: { place: "Pune" },
+      });
+      expect(pick("whats the weather in Pune", packs)).toMatchObject({
+        id: "tools/knowledge/weather#current",
+        args: { place: "Pune" },
+      });
+    });
+  });
+
+  it("reads a named file and numbers said in a sentence on the real manifests (G5, G7)", async () => {
+    await withPacks((packs) => {
+      expect(pick("read package.json", packs)).toMatchObject({
+        id: "tools/filesystem/files#read",
+        args: { path: "package.json" },
+      });
+      expect(pick("15 percent of 200", packs)).toMatchObject({ args: { part: 15, whole: 200 } });
+      expect(pick("convert 5 km to miles", packs)).toMatchObject({
+        id: "tools/math/math-units#convert",
+        args: { value: 5, from: "km", to: "miles" },
+      });
+      // The mode said in the request's own words breaks a tie ("average" → calc op average).
+      expect(pick("calculate the average of 3 4 5", packs)).toMatchObject({
+        id: "tools/math/calc-time#calc",
+        args: { op: "average" },
+      });
+    });
+  });
+
+  it("scores at most twelve toolkits, and keeps the one the request names among many that share its words", async () => {
+    await withPacks((packs) => {
+      expect(packs.length).toBeGreaterThanOrEqual(40);
+      for (const q of [
+        "list the files in C:\\Users\\me\\Documents",
+        "kal Jaipur me barish hogi?",
+        "convert this csv file to json and show the rows",
+      ]) {
+        scoredActions(q, packs);
+        expect(lastToolScoredCount(), q).toBeLessThanOrEqual(MAX_CANDIDATE_TOOLS);
+      }
+      expect(
+        candidateTools("list the files in C:\\Users\\me\\Documents", packs).map((t) => t.id),
+      ).toContain("tools/filesystem/files");
+      expect(pick("list the files in C:\\Users\\me\\Documents", packs)).toMatchObject({
+        id: "tools/filesystem/files#list",
+      });
+    });
+  });
+
+  it("the live-fact lane runs a knowledge or math action before the web, and nothing else", async () => {
+    const listed = await shipped();
+    const calls: unknown[][] = [];
+    const g = globalThis as unknown as { window?: unknown };
+    const before = g.window;
+    g.window = {
+      friday: {
+        listToolPacks: async () => listed,
+        invokeToolPack: async (id: string, input: unknown) => {
+          calls.push([id, input]);
+          return id === "tools/knowledge/weather"
+            ? { ok: true, value: { rain: true, chance: 80 }, ms: 3 }
+            : { ok: true, value: null };
+        },
+      },
+    };
+    try {
+      resetToolIndex();
+      const runs = await routeLiveFactTool("kal Jaipur me barish hogi?");
+      expect(runs?.[0]).toMatchObject({
+        id: "tools/knowledge/weather",
+        action: "rain_check",
+        category: "knowledge",
+        ok: true,
+        value: { rain: true, chance: 80 },
+      });
+      expect(calls[0]).toEqual([
+        "tools/knowledge/weather",
+        { action: "rain_check", place: "Jaipur", when: "tomorrow" },
+      ]);
+      calls.length = 0;
+      // A request whose best action is not a knowledge or math one is left to the usual route.
+      expect(await routeLiveFactTool("list the files in C:\\Users\\me\\Documents")).toBeNull();
+      expect(await routeLiveFactTool("hello how are you")).toBeNull();
+      expect(calls).toEqual([]);
+    } finally {
+      if (before === undefined) delete g.window;
+      else g.window = before;
+    }
+  });
+
+  it("a missing program or an offline PC comes back as such, for the Install chip and the web fallback", async () => {
+    const { environmentOf } = await import("../../src/lib/friday/brain/tool-router");
+    expect(
+      environmentOf({
+        ok: false,
+        value: { ok: false, needsInstall: { catalogId: "qpdf", name: "qpdf", bin: "qpdf" } },
+      }),
+    ).toEqual({ needsInstall: { catalogId: "qpdf", name: "qpdf", bin: "qpdf" } });
+    expect(environmentOf({ ok: false, offline: true })).toEqual({ offline: true });
+    expect(environmentOf({ ok: true, value: 3 })).toEqual({});
+    const { readFileSync } = await import("node:fs");
+    const path = await import("node:path");
+    const brain = readFileSync(
+      path.join(__dirname, "../../src/lib/friday/brain/core-brain.ts"),
+      "utf8",
+    );
+    // The lane runs before the web search, and a good answer skips the search.
+    const lane = brain.indexOf("router.routeLiveFactTool(prompt)");
+    const web = brain.indexOf("if (wantsResearch && !liveToolRuns?.some((run) => run.ok))");
+    expect(lane).toBeGreaterThan(-1);
+    expect(web).toBeGreaterThan(lane);
+    expect(brain).toContain("chips.push({ label: `Install ${need}`, prompt: `install ${need}` });");
   });
 });

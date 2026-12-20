@@ -560,6 +560,8 @@ life.on((event, detail) => {
     (detail.state === "SHUTTING_DOWN" || detail.state === "EXITED" || detail.state === "RESTARTING")
   ) {
     appLifecycle.setQuitting(true);
+    // A quit or a restart ends every background toolkit job (a recording is finalised, a keep-awake hold released).
+    stopToolkitJobs("quit");
   }
 });
 exitNow = (code, reason) => life.exitNow(code, reason);
@@ -818,6 +820,18 @@ const modulePack = loadNamed("module-pack", () => require("./module-pack.cjs"));
 const pluginPack = loadNamed("plugin-pack", () => require("./plugin-pack.cjs"));
 const workflowPack = loadNamed("workflow-pack", () => require("./workflow-pack.cjs"));
 const fridayTools = loadNamed("tools", () => require("./tools.cjs"));
+// The shared toolkit runtime (programs, Python, PowerShell, folders, fetch, health) and the one owner of the jobs a
+// toolkit leaves running (timers, recordings, downloads, keep-awake); both read on first use.
+const toolkitRuntime = lazyModule(() => require("./toolkit-runtime.cjs"));
+const toolkitJobs = lazyModule(() => require("./toolkit-jobs.cjs"));
+// Client tools (the model's safe toolkit actions) and the PC-control action list; read on first use.
+const toolModelBridge = lazyModule(() => require("./tool-model-bridge.cjs"));
+// The catalogue last pushed to the kernel (wire name → toolkit action) and the push debounce (see pushToolCatalog).
+let toolCatalog = { tools: [], byWire: new Map() };
+let toolCatalogTimer = null;
+// The toolkit health owner (toolpacks:health) sets this to its cached read `{[toolkitId]: {ok}}`; null keeps the
+// manifest's own health.
+let toolCatalogHealthSource = null;
 const fridayModules = loadNamed("modules", () => require("./modules.cjs"));
 const connectors = loadNamed("connectors", () => require("./connectors.cjs"));
 const mcpServer = loadNamed("mcp-server", () => require("./mcp-server.cjs"));
@@ -2114,6 +2128,10 @@ function send(channel, payload) {
     return;
   }
   if (typeof channel === "string" && channel.startsWith("chat:")) chatDeltas.flush();
+  if (channel === "capabilities:changed" || channel === "installer:catalog-changed")
+    scheduleToolCatalogPush();
+  // An install, an update or a scan changed what is on this PC: every toolkit's health is read again.
+  if (channel === "installer:catalog-changed") clearToolkitHealth();
   sendNow(channel, payload);
 }
 
@@ -3032,6 +3050,7 @@ function connectSessionStream() {
       send("session:delta", message.data);
     else if (message.type === "privacy.ask") void handleCompanionPrivacyAsk(message.data || {});
     else if (message.type === "governor.lease.ask") void handleKernelLeaseAsk(message.data || {});
+    else if (message.type === "desktop.tool_call") void answerDesktopToolCall(message.data || {});
     else if (message.type === "governor.lease.release") kernelLeaseRelease(message.data?.id);
     else if (message.type === "billing.spent") {
       // The kernel spent a one-shot unlock at its own provider boundary. The
@@ -3252,7 +3271,10 @@ async function syncKernelToolState() {
   if (!kernelReady || typeof fridayTools.kernelToolStates !== "function") return null;
   try {
     const states = fridayTools.kernelToolStates(capabilityRoots());
-    return await kernelRequest("tool.sync_state", { states }, 8000);
+    const synced = await kernelRequest("tool.sync_state", { states }, 8000);
+    // The client-tool catalogue follows the same switches, right after them.
+    void pushToolCatalog();
+    return synced;
   } catch (error) {
     log(`tool.sync_state failed: ${error?.message || error}`);
     return null;
@@ -9008,7 +9030,7 @@ function applyOwnerPermissionOverlay(name, risk, decision) {
   }
   if (
     ownerPrefToggle("pcControlApproval", true) &&
-    /(mouse|keyboard|screenshot|window|desktop|pc\.)/i.test(String(name || "")) &&
+    toolModelBridge.isPcControl(name) &&
     decision === "allow"
   ) {
     return "ask";
@@ -12087,6 +12109,9 @@ function recordInventory(scan) {
     version: productVersion(),
     // Models a local build on this PC holds get a `localSource` row in inventory.json.
     localSources: () => discoverLocalBuilds(root),
+    // One row per toolkit (kind "toolkit"), so the kernel's friday.inventory knows which toolkits are ready.
+    toolkits: () => toolkitInventoryItems(),
+    toolkitHealth: () => toolkitRuntime.healthSnapshot(),
   });
   if (readinessTrace.backgroundWorkAllowed()) void runPostUpdateModelCheck();
 }
@@ -12257,6 +12282,8 @@ ipcMain.on("autonomy:halt-sync", (event, halted) => {
     return;
   }
   event.returnValue = autonomyReader.signalHalted(halted);
+  // Stop everything ends every background toolkit job (timers, alarms, recordings, downloads, keep-awake) at once.
+  if (halted === true) stopToolkitJobs("halted");
   // Stop everything halts every lane of the resource governor; turning it off lets them move again.
   if (governor) {
     if (halted === true) void governor.haltAll("stop-everything").catch(() => {});
@@ -16637,6 +16664,10 @@ function resolveCatalogAction(roots, toolId, input = {}) {
     declaredRisk: strongerRisk(declared),
     kernelTool: typeof found.kernelTool === "string" && found.kernelTool ? found.kernelTool : null,
     sensitive: found.sensitive === true,
+    // Its output is the owner's alone (never a model, the voice or the journal's error text).
+    private: found.private === true,
+    // Parameters that carry a secret the owner typed (a PDF password): masked in the question, never logged.
+    secretParams: Array.isArray(found.secretParams) ? found.secretParams.map(String) : [],
     enabled: found.enabled === true,
     policyKeys: Array.isArray(found.policyKeys) ? found.policyKeys.map(String) : [],
     via: found.via || null,
@@ -16646,11 +16677,22 @@ function resolveCatalogAction(roots, toolId, input = {}) {
   };
 }
 
+/** The arguments as the approval question shows them: a parameter the action marks secret is masked. */
+function maskSecretParams(args, names) {
+  const out = args && typeof args === "object" ? { ...args } : {};
+  for (const name of Array.isArray(names) ? names : [])
+    if (Object.prototype.hasOwnProperty.call(out, name) && out[name] != null && out[name] !== "")
+      out[name] = "••••••";
+  return out;
+}
+
 /** Appends one catalog run to the workspace journal (tools.cjs owns the file); a journal failure never fails the run. */
 function recordCatalogRun(entry) {
   try {
     if (typeof fridayTools.recordRun === "function")
       fridayTools.recordRun(getWorkspaceRoot(), entry);
+    // The Tools page's Recent runs, Used and Runs today follow runs from chat, voice and MCP live (no poll).
+    send("toolpacks:runs-changed", { at: Date.now() });
   } catch (error) {
     log(`tool run journal: ${error?.message || error}`);
   }
@@ -16663,7 +16705,7 @@ function recordCatalogRun(entry) {
  * `gateToolCall` first and then runs in tools.cjs (shipped code in-process, workspace and custom code in the sandbox).
  * A disabled action is refused before any question; `allowDisabled` (the Tools page's Test) still passes the gate.
  */
-async function invokeCatalogTool(id, input, { allowDisabled = false } = {}) {
+async function invokeCatalogTool(id, input, { allowDisabled = false, via = null, depth = 0 } = {}) {
   const toolId = String(id || "");
   const args = input && typeof input === "object" && !Array.isArray(input) ? { ...input } : {};
   const roots = capabilityRoots();
@@ -16688,7 +16730,8 @@ async function invokeCatalogTool(id, input, { allowDisabled = false } = {}) {
       ms: Date.now() - started,
       error: result && result.ok === false ? String(result.error || "").slice(0, 300) : undefined,
       sensitive: call.sensitive,
-      via: call.via || undefined,
+      private: call.private,
+      via: via || call.via || undefined,
     });
   if (!call.enabled && !allowDisabled) {
     return {
@@ -16700,10 +16743,12 @@ async function invokeCatalogTool(id, input, { allowDisabled = false } = {}) {
     };
   }
   let decision = "allow";
+  // What the question shows: the arguments with any secret parameter (a password the owner typed) masked.
+  const asked = maskSecretParams(call.args, call.secretParams);
   if (!call.kernelTool) {
-    const verdict = await gateToolCall(`${call.toolkitId}#${call.action}`, call.risk, call.args, {
+    const verdict = await gateToolCall(`${call.toolkitId}#${call.action}`, call.risk, asked, {
       policyKeys: call.policyKeys,
-      prompt: fillApprovalPrompt(call.approvalPrompt, call.args),
+      prompt: fillApprovalPrompt(call.approvalPrompt, asked),
     });
     if (!verdict.allowed) {
       const refused = {
@@ -16735,7 +16780,7 @@ async function invokeCatalogTool(id, input, { allowDisabled = false } = {}) {
     const verdict = await authorizeToolCall(call.kernelTool, exact, {
       minRisk: call.declaredRisk,
       policyKeys: call.policyKeys,
-      prompt: fillApprovalPrompt(call.approvalPrompt, call.args),
+      prompt: fillApprovalPrompt(call.approvalPrompt, asked),
     });
     if (!verdict.allowed) {
       decision = "deny";
@@ -16754,7 +16799,13 @@ async function invokeCatalogTool(id, input, { allowDisabled = false } = {}) {
     result = await fridayTools.invoke(roots, `${call.toolkitId}#${call.action}`, call.args, {
       allowDisabled,
       kernel,
-      onRun: (entry) => recordCatalogRun({ ...entry, decision, via: entry?.via || call.via }),
+      // What a shipped toolkit may reach (tools.cjs narrows it to this one action), how deep the call is, and whether
+      // this PC is online (an action that needs the internet then answers "offline" honestly).
+      services: await toolkitServices(),
+      depth,
+      online: isPcOnline,
+      onRun: (entry) =>
+        recordCatalogRun({ ...entry, decision, via: via || entry?.via || call.via }),
     });
   } catch (error) {
     result = { ok: false, error: String(error?.message || error) };
@@ -16765,6 +16816,79 @@ async function invokeCatalogTool(id, input, { allowDisabled = false } = {}) {
     ...shown,
     risk: call.risk,
   };
+}
+
+// ------------------------------------------------------------ client tools (the kernel model's toolkit actions) --
+// The kernel's model and planner may call the toolkit actions that are on, safe, not sensitive, not private, healthy
+// and online (electron/tool-model-bridge.cjs). Main pushes that catalogue as `tool.sync_catalog` after the kernel's
+// switches (tool.sync_state), again when a capability or the Install Manager catalogue changes; the kernel's
+// `desktop.tool_call` is answered through the one gate (invokeCatalogTool, run log via "model").
+function currentToolCatalog() {
+  const listed = fridayTools.list(capabilityRoots());
+  const items = Array.isArray(listed?.tools) ? listed.tools : [];
+  let online = true;
+  try {
+    const { net } = require("electron");
+    if (net && typeof net.isOnline === "function") online = Boolean(net.isOnline());
+  } catch {
+    online = true;
+  }
+  // The toolkit health map, when the health owner offers a cached read (a missing one keeps the manifest's health).
+  let health = null;
+  try {
+    health = typeof toolCatalogHealthSource === "function" ? toolCatalogHealthSource() : null;
+  } catch {
+    health = null;
+  }
+  return toolModelBridge.buildToolCatalog(items, { online, health });
+}
+
+async function pushToolCatalog() {
+  if (!kernelReady) return null;
+  try {
+    toolCatalog = currentToolCatalog();
+    return await kernelRequest("tool.sync_catalog", { tools: toolCatalog.tools }, 8000);
+  } catch (error) {
+    log(`tool.sync_catalog failed: ${error?.message || error}`);
+    return null;
+  }
+}
+
+/** The toolkits as the inventory index lists them (install-inventory toolkitRows reads id, name, category, actions). */
+function toolkitInventoryItems() {
+  const listed = fridayTools.list(capabilityRoots());
+  return Array.isArray(listed?.tools) ? listed.tools : [];
+}
+
+/** Many changes in a row become one catalogue push, 800 ms after the last. */
+function scheduleToolCatalogPush() {
+  if (toolCatalogTimer) clearTimeout(toolCatalogTimer);
+  toolCatalogTimer = setTimeout(() => {
+    toolCatalogTimer = null;
+    void pushToolCatalog();
+  }, 800);
+  if (toolCatalogTimer.unref) toolCatalogTimer.unref();
+}
+
+/** The kernel's model asked for one catalogue action: run it through the gate and answer on the session socket. */
+async function desktopToolCall(request) {
+  return toolModelBridge.desktopToolCall(request, {
+    catalog: () => toolCatalog,
+    resolve: (id, args) => resolveCatalogAction(capabilityRoots(), id, args),
+    invoke: (id, args, options) => invokeCatalogTool(id, args, { via: options?.via || "model" }),
+  });
+}
+
+async function answerDesktopToolCall(data) {
+  const callId = String(data?.callId || "");
+  if (!callId) return;
+  let result;
+  try {
+    result = await desktopToolCall(data);
+  } catch (error) {
+    result = { ok: false, error: String(error?.message || error) };
+  }
+  sendSessionKernel("desktop.tool_result", { callId, result });
 }
 
 ipcMain.handle("toolpacks:invoke", (e, id, input, options) =>
@@ -16781,6 +16905,440 @@ ipcMain.handle("toolpacks:runs", (_e, id, limit) => {
     return Array.isArray(runs) ? { ok: true, runs } : runs;
   } catch (error) {
     return { ok: false, runs: [], error: String(error?.message || error) };
+  }
+});
+
+// ------------------------------------------------- toolkit runtime: services, health, usage, jobs, settings --
+// A shipped toolkit gets `ctx.services` from here (tools.cjs narrows each door to the one action that runs), its
+// health is read by electron/toolkit-runtime.cjs, and the work it leaves running lives in electron/toolkit-jobs.cjs:
+// Stop everything and quitting end all of it.
+// The same keys as tools.cjs TOOLKIT_SETTINGS (a test keeps them in step); a literal so tools.cjs stays lazy.
+const TOOLKIT_SETTING_KEYS = new Set([
+  "homeCity",
+  "units",
+  "language",
+  "timeZone",
+  "httpAllowLocal",
+]);
+const TOOLKIT_POWER_SAVE = new Set(["prevent-app-suspension", "prevent-display-sleep"]);
+const SECRET_HEADER = /^[A-Za-z][A-Za-z0-9-]{0,39}$/;
+const SECRET_PREFIXES = new Set(["", "Bearer", "Token", "Key", "ApiKey", "Api-Key"]);
+const TOOL_SETTINGS_MAX_BYTES = 1024 * 1024;
+let toolFoldersCache = null;
+let toolkitJobsWired = false;
+let lastToolHealthSignature = "";
+
+/** Whether this PC has a network connection (Electron's view); unknown reads as online. */
+function isPcOnline() {
+  try {
+    const { net } = require("electron");
+    return net && typeof net.isOnline === "function" ? Boolean(net.isOnline()) : true;
+  } catch {
+    return true;
+  }
+}
+
+/** The job owner, wired once: Stop everything refuses a new job, and every change reaches the Tools page. */
+function wireToolkitJobs() {
+  if (toolkitJobsWired) return;
+  toolkitJobsWired = true;
+  require("./toolkit-jobs.cjs").configure({
+    isHalted: () => ownerAutonomyState().halted === true,
+    onChange: (jobs) => send("toolpacks:jobs-changed", { jobs }),
+  });
+}
+
+/** Ends every background toolkit job ("halted" from Stop everything, "quit" when FRIDAY closes). Never throws. */
+function stopToolkitJobs(reason) {
+  try {
+    const stopped = require("./toolkit-jobs.cjs").stopAll(reason);
+    if (stopped) log(`toolkit jobs: ${stopped} stopped (${reason})`);
+    return stopped;
+  } catch (error) {
+    try {
+      log(`toolkit jobs could not be stopped (${reason}): ${error?.message || error}`);
+    } catch {
+      /* logging is not ready this early */
+    }
+    return 0;
+  }
+}
+
+/** An install, an update or a scan changed the PC: the next health read asks again, and the page is told. */
+function clearToolkitHealth() {
+  toolFoldersCache = null;
+  try {
+    toolkitRuntime.clearCaches();
+  } catch (error) {
+    log(`toolkit health cache: ${error?.message || error}`);
+  }
+  send("toolpacks:health-changed", { at: Date.now() });
+}
+
+/** The folders a toolkit may read and write: the same lists the kernel's file tools honour (cached 30 s). */
+async function toolFolders() {
+  if (toolFoldersCache && Date.now() - toolFoldersCache.at < 30_000) return toolFoldersCache.value;
+  const workspace = getWorkspaceRoot();
+  let settings = {};
+  if (kernelReady) {
+    try {
+      const answer = await kernelRequest("settings.get", {}, 5000);
+      settings =
+        answer && typeof answer.settings === "object" && answer.settings ? answer.settings : {};
+    } catch {
+      settings = {};
+    }
+  }
+  const list = (value) => (Array.isArray(value) ? value.map(String).filter(Boolean) : []);
+  const value = {
+    workspace: workspace || null,
+    read: [
+      ...(typeof settings.workspace_root === "string" && settings.workspace_root
+        ? [settings.workspace_root]
+        : []),
+      ...list(settings.read_roots),
+    ],
+    write: list(settings.write_roots),
+    readOnly: list(settings.read_only_roots),
+  };
+  toolFoldersCache = { at: Date.now(), value };
+  return value;
+}
+
+/**
+ * Asks the page to queue an Install Manager row (`installer:enqueue-request`). Nothing is installed here: the page
+ * queues it without the owner's consent flag, so the row waits for his OK in the Install Manager.
+ */
+function requestToolInstall(catalogId, caller = "") {
+  const row = toolkitRuntime.catalogRow(catalogId);
+  if (!row) return { ok: false, error: "Unknown package." };
+  send("installer:enqueue-request", {
+    catalogId: row.id,
+    pkg: row.pkg,
+    name: row.name,
+    action: "install",
+    caller: String(caller || ""),
+    at: Date.now(),
+  });
+  return {
+    ok: true,
+    asked: true,
+    name: row.name,
+    message: `${row.name} is waiting for your OK in the Install Manager.`,
+  };
+}
+
+/** A toolkit's notice: to the page's own notification queue, and a native one when FRIDAY is not in front. */
+function toolkitNotify(title, body, { caller = "" } = {}) {
+  send("toolpacks:notice", { title, body, caller, at: Date.now() });
+  try {
+    const target = liveWin();
+    if (target && target.isVisible() && target.isFocused()) return true;
+    const { Notification } = require("electron");
+    if (!Notification.isSupported()) return true;
+    new Notification({ title: title || "FRIDAY", body, silent: false }).show();
+  } catch {
+    /* the page's notice is enough */
+  }
+  return true;
+}
+
+const PRINT_DUPLEX = new Set(["simplex", "shortEdge", "longEdge"]);
+/** Prints one file the toolkit may read, from a hidden window that runs no script; the system dialog unless silent. */
+async function toolkitPrintFile(file, options = {}) {
+  const checked = toolkitRuntime.resolveRead({ folders: await toolFolders() }, file);
+  if (!checked.ok) return checked;
+  if (!fs.existsSync(checked.path)) return { ok: false, error: "That file is not there." };
+  const printer = new BrowserWindow({
+    show: false,
+    webPreferences: {
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      javascript: false,
+      plugins: true,
+    },
+  });
+  try {
+    await printer.loadFile(checked.path);
+    return await new Promise((resolve) => {
+      printer.webContents.print(
+        {
+          silent: options.silent === true,
+          deviceName: typeof options.deviceName === "string" ? options.deviceName : undefined,
+          copies: Math.min(Math.max(Number(options.copies) || 1, 1), 99),
+          // The printers toolkit's duplex and colour choices, each only from its known values.
+          ...(PRINT_DUPLEX.has(options.duplexMode) ? { duplexMode: options.duplexMode } : {}),
+          ...(typeof options.color === "boolean" ? { color: options.color } : {}),
+          ...(typeof options.printBackground === "boolean"
+            ? { printBackground: options.printBackground }
+            : {}),
+        },
+        (success, failureReason) =>
+          resolve(
+            success ? { ok: true } : { ok: false, error: String(failureReason || "Not printed.") },
+          ),
+      );
+    });
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error) };
+  } finally {
+    if (!printer.isDestroyed()) printer.destroy();
+  }
+}
+
+/** A request with one stored secret in one header; the value never returns to the toolkit and is cut from the answer. */
+async function toolkitSecretFetch(id, url, options = {}) {
+  const credentials = require("./credentials.cjs");
+  const value = credentials.getSecret(keyStoreRoot(), id);
+  if (!value)
+    return {
+      ok: false,
+      needsSecret: true,
+      error: `Save "${id}" in the Secrets Vault first, then try again.`,
+    };
+  const header = SECRET_HEADER.test(String(options.header || ""))
+    ? String(options.header)
+    : "authorization";
+  const prefix = SECRET_PREFIXES.has(String(options.prefix ?? "Bearer"))
+    ? String(options.prefix ?? "Bearer")
+    : "Bearer";
+  let secure = false;
+  try {
+    secure = new URL(String(url)).protocol === "https:";
+  } catch {
+    secure = false;
+  }
+  // A stored secret travels only over https, and never to a site a redirect leads to (sensitiveHeaders).
+  if (!secure) return { ok: false, error: "A secret is only sent to an https address." };
+  const {
+    header: _h,
+    prefix: _p,
+    cacheKey: _c,
+    allowLocal: _l,
+    sensitiveHeaders: _s,
+    headers,
+    ...rest
+  } = options;
+  const result = await toolkitRuntime.fetchText(url, {
+    ...rest,
+    sensitiveHeaders: [header],
+    headers: {
+      ...(headers && typeof headers === "object" ? headers : {}),
+      [header]: prefix ? `${prefix} ${value}` : value,
+    },
+  });
+  const scrub = (text) => (typeof text === "string" ? text.split(value).join("[secret]") : text);
+  return { ...result, text: scrub(result.text), error: scrub(result.error) };
+}
+
+/** The raw services main offers a shipped toolkit; tools.cjs buildServices narrows them per action. */
+async function toolkitServices() {
+  wireToolkitJobs();
+  return {
+    kernelMethod: (name, args) =>
+      kernelReady
+        ? kernelRequest(name, args, 120_000)
+        : { ok: false, needsKernel: true, error: "FRIDAY's kernel is not connected." },
+    invoke: (id, args, meta = {}) =>
+      invokeCatalogTool(id, args, { depth: Number(meta.depth) || 1, via: meta.caller || null }),
+    notify: toolkitNotify,
+    // A spoken line goes to the page; Auto mode says it under its own rules, Chat and Manual stay silent.
+    speak: (text, { caller = "" } = {}) => {
+      send("toolpacks:speak", { text: String(text || "").slice(0, 300), caller, at: Date.now() });
+      return true;
+    },
+    folders: await toolFolders(),
+    jobs: require("./toolkit-jobs.cjs"),
+    powerSave: {
+      start: (type = "prevent-app-suspension") => {
+        const { powerSaveBlocker } = require("electron");
+        return powerSaveBlocker.start(
+          TOOLKIT_POWER_SAVE.has(type) ? type : "prevent-app-suspension",
+        );
+      },
+      stop: (id) => {
+        const { powerSaveBlocker } = require("electron");
+        if (powerSaveBlocker.isStarted(id)) powerSaveBlocker.stop(id);
+        return true;
+      },
+      isStarted: (id) => require("electron").powerSaveBlocker.isStarted(id),
+    },
+    connectors: {
+      call: (id, action, params) =>
+        connectors.callConnector(getWorkspaceRoot(), id, action, params),
+      risk: (id, action) => connectors.CONNECTORS?.[id]?.actions?.[action]?.risk || null,
+    },
+    printers: async () => {
+      const target = liveWin();
+      if (!target) return [];
+      const list = await target.webContents.getPrintersAsync();
+      return (Array.isArray(list) ? list : []).map((p) => ({
+        name: p.name,
+        displayName: p.displayName || p.name,
+        description: p.description || "",
+        isDefault: Boolean(p.isDefault || p.options?.["printer-is-default"] === "true"),
+      }));
+    },
+    printFile: toolkitPrintFile,
+    settings: {
+      get: (key) => {
+        if (!TOOLKIT_SETTING_KEYS.has(key)) return null;
+        const stored = readSettings().toolkitSettings;
+        const value = stored && typeof stored === "object" ? stored[key] : undefined;
+        // A security switch is on only when the owner set exactly true on the Tools page.
+        if (key === "httpAllowLocal") return value === true;
+        if (value != null && value !== "") return value;
+        if (key === "language") return app.getLocale();
+        if (key === "units") return "metric";
+        if (key === "timeZone") return Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+        return null;
+      },
+    },
+    secrets: {
+      has: (id) => require("./credentials.cjs").hasSecret(keyStoreRoot(), id),
+      fetch: toolkitSecretFetch,
+    },
+    requestInstall: requestToolInstall,
+    online: isPcOnline,
+  };
+}
+
+/** Every toolkit's health (`{[id]: {ok, missing, python, platformOk, network, actions}}`), cached 5 minutes. */
+async function readToolkitHealth(force = false) {
+  const listed = fridayTools.list(capabilityRoots());
+  const items = Array.isArray(listed?.tools) ? listed.tools : [];
+  const health = await toolkitRuntime.healthOf(items, { force: Boolean(force) });
+  // The model's tool catalogue follows health: a toolkit that became ready (or lost a program) is pushed again.
+  // Per action, as the catalogue reads it: one action gaining or losing its program changes what the model may call.
+  const signature = Object.entries(health)
+    .map(
+      ([id, entry]) =>
+        `${id}:${Object.entries(entry.actions || {})
+          .map(([name, state]) => `${name}=${state && state.ok ? 1 : 0}`)
+          .join("|")}`,
+    )
+    .sort()
+    .join(",");
+  if (signature !== lastToolHealthSignature) {
+    lastToolHealthSignature = signature;
+    if (typeof scheduleToolCatalogPush === "function") scheduleToolCatalogPush();
+  }
+  return health;
+}
+// The model's catalogue (tool.sync_catalog) reads the last health check, never computes one.
+toolCatalogHealthSource = () => toolkitRuntime.healthSnapshot();
+// One quiet health read after start, so the router and the model's catalogue know what is ready without the Tools
+// page being opened first. One `which` per program and one Python process; never a download.
+app.whenReady().then(() => {
+  if (!readinessTrace.backgroundWorkAllowed()) return;
+  startupTasks.register({
+    id: "toolkit-health",
+    phase: "idle",
+    timeoutMs: 1000,
+    readiness: false,
+    run() {
+      const timer = setTimeout(() => {
+        readToolkitHealth(false).catch((error) =>
+          log(`toolkit health: ${error?.message || error}`),
+        );
+      }, 45_000);
+      if (timer.unref) timer.unref();
+    },
+  });
+});
+
+ipcMain.handle("toolpacks:health", async (_e, force) => {
+  try {
+    return {
+      ok: true,
+      health: await readToolkitHealth(force === true),
+      online: isPcOnline(),
+      at: Date.now(),
+    };
+  } catch (error) {
+    return { ok: false, health: {}, error: String(error?.message || error) };
+  }
+});
+ipcMain.handle("toolpacks:usage", () => {
+  try {
+    return fridayTools.usage(getWorkspaceRoot());
+  } catch (error) {
+    return { ok: false, toolkits: {}, today: 0, error: String(error?.message || error) };
+  }
+});
+ipcMain.handle("toolpacks:runs-clear", (e) => {
+  // Only FRIDAY's own window (after its confirmation) may clear the journal.
+  if (!fromMainWindow(e))
+    return { ok: false, error: "Only the Tools page can clear the run history." };
+  return fridayTools.clearRuns(getWorkspaceRoot());
+});
+ipcMain.handle("toolpacks:jobs", () => {
+  wireToolkitJobs();
+  return { ok: true, jobs: require("./toolkit-jobs.cjs").list() };
+});
+ipcMain.handle("toolpacks:jobs-stop", (_e, id) => {
+  const stopped = require("./toolkit-jobs.cjs").stop(String(id || ""), "owner");
+  return stopped ? { ok: true } : { ok: false, error: "That job is no longer running." };
+});
+// The toolkit settings (home city, units, language, time zone, local addresses for the HTTP client).
+ipcMain.handle("toolpacks:toolkit-settings", () => {
+  const checked = fridayTools.sanitizeToolkitSettings({}, readSettings().toolkitSettings);
+  return { ok: true, settings: checked.ok ? checked.settings : {} };
+});
+ipcMain.handle("toolpacks:toolkit-settings-set", async (e, patch) => {
+  // Only FRIDAY's own window may change them: one of them opens local addresses to the HTTP client.
+  if (!fromMainWindow(e))
+    return { ok: false, error: "Only the Tools page can change toolkit settings." };
+  const current = readSettings();
+  const checked = fridayTools.sanitizeToolkitSettings(patch, current.toolkitSettings);
+  if (!checked.ok) return checked;
+  await writeSettingsAsync({ ...current, toolkitSettings: checked.settings });
+  return { ok: true, settings: checked.settings };
+});
+ipcMain.handle("toolpacks:settings-export", async (e, file) => {
+  if (!fromMainWindow(e))
+    return { ok: false, error: "Only the Tools page can export tool settings." };
+  const checked = fridayTools.sanitizeToolSettings(file);
+  if (!checked.ok) return checked;
+  const day = new Date().toISOString().slice(0, 10);
+  const picked = await dialog.showSaveDialog(liveWin(), {
+    title: "Export tool settings",
+    defaultPath: path.join(app.getPath("documents"), `friday-tool-settings-${day}.json`),
+    filters: [{ name: "FRIDAY tool settings", extensions: ["json"] }],
+  });
+  if (picked.canceled || !picked.filePath) return { ok: false, error: "cancelled" };
+  try {
+    require("./safe-write.cjs").writeFileSafe(
+      picked.filePath,
+      `${JSON.stringify(checked.file, null, 2)}\n`,
+    );
+    return { ok: true, path: picked.filePath };
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error) };
+  }
+});
+ipcMain.handle("toolpacks:settings-import", async (e) => {
+  if (!fromMainWindow(e))
+    return { ok: false, error: "Only the Tools page can import tool settings." };
+  const picked = await dialog.showOpenDialog(liveWin(), {
+    title: "Import tool settings",
+    properties: ["openFile"],
+    filters: [{ name: "FRIDAY tool settings", extensions: ["json"] }],
+  });
+  if (picked.canceled || !picked.filePaths?.[0]) return { ok: false, error: "cancelled" };
+  try {
+    const stat = fs.statSync(picked.filePaths[0]);
+    if (stat.size > TOOL_SETTINGS_MAX_BYTES)
+      return { ok: false, error: "That file is too large to be tool settings." };
+    const checked = fridayTools.sanitizeToolSettings(
+      JSON.parse(fs.readFileSync(picked.filePaths[0], "utf8")),
+    );
+    if (!checked.ok) return checked;
+    // The page plans the change from this, shows the diff and applies it only after the owner's OK.
+    return { ok: true, data: checked.file, text: JSON.stringify(checked.file) };
+  } catch (error) {
+    return { ok: false, error: `The file could not be read: ${String(error?.message || error)}` };
   }
 });
 
@@ -17981,6 +18539,7 @@ app.on("window-all-closed", () => {
 });
 
 app.on("before-quit", (event) => {
+  stopToolkitJobs("quit");
   if (
     life.getState() === "SHUTTING_DOWN" ||
     life.getState() === "EXITED" ||

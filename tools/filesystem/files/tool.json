@@ -117,6 +117,15 @@
       "default": "on",
       "sensitive": false,
       "keywords": ["open", "show", "contents", "cat"],
+      "phrases": [
+        "read {path}",
+        "open {path} and show it",
+        "show me what is in {path}",
+        "what does {path} say",
+        "{path} padh ke batao",
+        "{path} kholo aur dikhao",
+        "{path} पढ़ो"
+      ],
       "kernelTool": null,
       "mirrors": ["fs.read"],
       "params": {

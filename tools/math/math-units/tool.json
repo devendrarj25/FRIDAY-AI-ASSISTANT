@@ -1,0 +1,532 @@
+{
+  "schema": 2,
+  "name": "Math, Units & Currency",
+  "version": "2.0.0",
+  "category": "math",
+  "summary": "Evaluate expressions, statistics, regression, linear systems and matrices, factors, EMI and SIP, unit conversion and live currency rates.",
+  "description": "Exact maths done locally: a safe expression evaluator (no code runs), statistics, linear and exponential regression, linear systems and matrix work, prime factors, GCD and LCM, percent change, loan EMI and SIP estimates, and unit conversion through FRIDAY's own converter. Currency uses Frankfurter's central-bank reference rates (no key), cached for 6 hours and marked cached when offline.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["network"],
+  "risk": "safe",
+  "keywords": [
+    "math",
+    "hisab",
+    "statistics",
+    "emi",
+    "sip",
+    "convert",
+    "currency",
+    "dollar",
+    "rupee",
+    "exchange rate",
+    "matrix",
+    "equation"
+  ],
+  "inputs": [
+    "expression",
+    "numbers",
+    "x",
+    "y",
+    "kind",
+    "a",
+    "b",
+    "op",
+    "n",
+    "from",
+    "to",
+    "principal",
+    "ratePct",
+    "months",
+    "monthly",
+    "years",
+    "value",
+    "amount",
+    "base",
+    "symbols"
+  ],
+  "approvalPrompt": "FRIDAY wants to use the Math, Units & Currency toolkit. Allow this?",
+  "actions": {
+    "evaluate": {
+      "summary": "Work out an expression",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["evaluate", "expression", "arithmetic", "kitna hota hai", "square root"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["expression"],
+        "properties": {
+          "expression": {
+            "type": "string",
+            "description": "Numbers, + - * / ^ %, brackets, sqrt, sin, cos, tan, log, ln, abs, round, min, max, pi, e.",
+            "maxLength": 500
+          }
+        }
+      },
+      "example": {
+        "expression": "2*(3+4)^2 - sqrt(16)"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "evaluate {expression}",
+        "{expression} kitna hota hai",
+        "work out this expression",
+        "यह हिसाब लगाओ"
+      ]
+    },
+    "stats": {
+      "summary": "Describe a list of numbers",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["median", "mode", "standard deviation", "variance", "quartile", "statistics"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["numbers"],
+        "properties": {
+          "numbers": {
+            "type": "array",
+            "description": "The numbers.",
+            "items": {
+              "type": "number"
+            }
+          }
+        }
+      },
+      "example": {
+        "numbers": [4, 8, 15, 16, 23, 42]
+      },
+      "approvalPrompt": null,
+      "phrases": ["mean and median of {numbers}", "in numbers ka average"]
+    },
+    "regression": {
+      "summary": "Fit a line or curve to points",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["regression", "trend line", "best fit", "correlation"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["x", "y"],
+        "properties": {
+          "x": {
+            "type": "array",
+            "description": "The x values.",
+            "items": {
+              "type": "number"
+            }
+          },
+          "y": {
+            "type": "array",
+            "description": "The y values.",
+            "items": {
+              "type": "number"
+            }
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["linear", "exp"],
+            "description": "linear or exp."
+          }
+        }
+      },
+      "example": {
+        "x": [1, 2, 3, 4],
+        "y": [2.1, 3.9, 6.2, 7.8]
+      },
+      "approvalPrompt": null,
+      "phrases": ["fit a line through these points", "trend line nikalo"]
+    },
+    "solve_linear": {
+      "summary": "Solve a system of linear equations",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["simultaneous equations", "linear system", "solve equations"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["a", "b"],
+        "properties": {
+          "a": {
+            "type": "array",
+            "description": "The coefficient rows.",
+            "items": {
+              "type": "array",
+              "description": "One row.",
+              "items": {
+                "type": "number"
+              }
+            }
+          },
+          "b": {
+            "type": "array",
+            "description": "The right-hand side.",
+            "items": {
+              "type": "number"
+            }
+          }
+        }
+      },
+      "example": {
+        "a": [
+          [2, 1],
+          [1, -1]
+        ],
+        "b": [5, 1]
+      },
+      "approvalPrompt": null,
+      "phrases": ["solve 2x + y = 5 and x - y = 1", "equations solve karo"]
+    },
+    "matrix": {
+      "summary": "Determinant, inverse, transpose or product of matrices",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["matrix", "determinant", "inverse", "transpose", "multiply matrices"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["op", "a"],
+        "properties": {
+          "op": {
+            "type": "string",
+            "enum": ["det", "inverse", "transpose", "multiply"],
+            "description": "What to work out."
+          },
+          "a": {
+            "type": "array",
+            "description": "The matrix rows.",
+            "items": {
+              "type": "array",
+              "description": "One row.",
+              "items": {
+                "type": "number"
+              }
+            }
+          },
+          "b": {
+            "type": "array",
+            "description": "multiply: the second matrix.",
+            "items": {
+              "type": "array",
+              "description": "One row.",
+              "items": {
+                "type": "number"
+              }
+            }
+          }
+        }
+      },
+      "example": {
+        "op": "det",
+        "a": [
+          [1, 2],
+          [3, 4]
+        ]
+      },
+      "approvalPrompt": null,
+      "phrases": ["determinant of this matrix", "matrix ka inverse"]
+    },
+    "factor": {
+      "summary": "Break a number into prime factors",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["prime factors", "is prime", "factorise", "abhajya"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["n"],
+        "properties": {
+          "n": {
+            "type": "integer",
+            "description": "A whole number of 2 or more.",
+            "minimum": 2,
+            "maximum": 9007199254740991
+          }
+        }
+      },
+      "example": {
+        "n": 360
+      },
+      "approvalPrompt": null,
+      "phrases": ["prime factors of {n}", "is {n} prime"]
+    },
+    "gcd_lcm": {
+      "summary": "Find the GCD (HCF) and LCM",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["gcd", "hcf", "lcm", "lasa", "masa"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["numbers"],
+        "properties": {
+          "numbers": {
+            "type": "array",
+            "description": "Whole numbers.",
+            "items": {
+              "type": "integer"
+            }
+          }
+        }
+      },
+      "example": {
+        "numbers": [12, 18, 30]
+      },
+      "approvalPrompt": null,
+      "phrases": ["hcf and lcm of {numbers}", "lcm nikalo"]
+    },
+    "percent_change": {
+      "summary": "Percent change between two numbers",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["percent change", "growth", "increase", "decrease", "kitna percent badha"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["from", "to"],
+        "properties": {
+          "from": {
+            "type": "number",
+            "description": "The starting value."
+          },
+          "to": {
+            "type": "number",
+            "description": "The new value."
+          }
+        }
+      },
+      "example": {
+        "from": 80,
+        "to": 100
+      },
+      "approvalPrompt": null,
+      "phrases": ["percent change from {from} to {to}", "{from} se {to} kitna percent badha"]
+    },
+    "emi": {
+      "summary": "Work out a loan EMI",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["emi", "loan", "home loan", "car loan", "kist"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["principal", "ratePct", "months"],
+        "properties": {
+          "principal": {
+            "type": "number",
+            "description": "The loan amount.",
+            "minimum": 1
+          },
+          "ratePct": {
+            "type": "number",
+            "description": "Yearly interest rate in percent.",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "months": {
+            "type": "integer",
+            "description": "Tenure in months.",
+            "minimum": 1,
+            "maximum": 600
+          }
+        }
+      },
+      "example": {
+        "principal": 500000,
+        "ratePct": 9,
+        "months": 60
+      },
+      "approvalPrompt": null,
+      "phrases": ["emi for {principal} at {ratePct}% for {months} months", "loan ki emi kitni hogi"]
+    },
+    "sip": {
+      "summary": "Estimate SIP growth",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["sip", "mutual fund", "investment", "nivesh"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["monthly", "ratePct", "years"],
+        "properties": {
+          "monthly": {
+            "type": "number",
+            "description": "The monthly amount.",
+            "minimum": 1
+          },
+          "ratePct": {
+            "type": "number",
+            "description": "Expected yearly return in percent.",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "years": {
+            "type": "number",
+            "description": "Years.",
+            "minimum": 0.1,
+            "maximum": 60
+          }
+        }
+      },
+      "example": {
+        "monthly": 5000,
+        "ratePct": 12,
+        "years": 10
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "sip of {monthly} a month for {years} years at {ratePct}%",
+        "sip ka return kitna hoga"
+      ]
+    },
+    "convert": {
+      "summary": "Convert units",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["convert", "km to miles", "kg to pounds", "celsius", "fahrenheit", "unit"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["value", "from", "to"],
+        "properties": {
+          "value": {
+            "type": "number",
+            "description": "The amount."
+          },
+          "from": {
+            "type": "string",
+            "description": "The unit it is in, like km, kg, F, MB.",
+            "maxLength": 30
+          },
+          "to": {
+            "type": "string",
+            "description": "The unit to convert to.",
+            "maxLength": 30
+          }
+        }
+      },
+      "example": {
+        "value": 5,
+        "from": "km",
+        "to": "mi"
+      },
+      "approvalPrompt": null,
+      "phrases": ["convert {value} {from} to {to}", "{value} {from} kitne {to} hote hain"]
+    },
+    "currency": {
+      "summary": "Convert money at today's reference rate",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["currency", "exchange rate", "dollar to rupee", "usd inr", "forex"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["amount", "from", "to"],
+        "properties": {
+          "amount": {
+            "type": "number",
+            "description": "The amount."
+          },
+          "from": {
+            "type": "string",
+            "description": "Three-letter code, like USD.",
+            "maxLength": 3
+          },
+          "to": {
+            "type": "string",
+            "description": "Three-letter code, like INR.",
+            "maxLength": 3
+          }
+        }
+      },
+      "example": {
+        "amount": 100,
+        "from": "USD",
+        "to": "INR"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "convert {amount} {from} to {to}",
+        "{amount} dollar kitne rupaye",
+        "aaj dollar ka rate",
+        "डॉलर का रेट"
+      ],
+      "network": true
+    },
+    "rates": {
+      "summary": "List exchange rates",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["exchange rates", "forex rates", "currency rates"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "base": {
+            "type": "string",
+            "description": "Base currency, like EUR or USD.",
+            "maxLength": 3
+          },
+          "symbols": {
+            "type": "array",
+            "description": "Only these currencies.",
+            "items": {
+              "type": "string",
+              "description": "A three-letter code.",
+              "maxLength": 3
+            }
+          }
+        }
+      },
+      "example": {
+        "base": "USD",
+        "symbols": ["INR", "EUR", "GBP"]
+      },
+      "approvalPrompt": null,
+      "phrases": ["exchange rates for {base}", "aaj ke currency rates"],
+      "network": true
+    }
+  },
+  "aliases": {}
+}

@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 import billing
+import desktop_tools
 import gpu_budget
 import httpx
 import local_engines
@@ -1187,6 +1188,20 @@ def model_window(model: Model) -> int:
         planned = _whole((_planned_chat() or {}).get("numCtx"))
         return planned if planned and _MIN_NUM_CTX <= planned <= _CORE_MAX_WINDOW else _DEFAULT_NUM_CTX
     return native if native > 0 else CLOUD_DEFAULT_WINDOW
+
+
+def _turn_intent(messages: list[dict] | None) -> str:
+    """The owner's words this turn (the last user message): what the desktop's client tools are shortlisted by."""
+    for m in reversed(messages or []):
+        if isinstance(m, dict) and m.get("role") == "user":
+            text = _content_text(m.get("content"))
+            if not text.startswith(MEMORY_BLOCK_PREFIX):
+                return text[:2000]
+    return ""
+
+
+#: The most desktop client tools one turn is offered (a shortlist by intent, never the whole catalogue).
+DESKTOP_TOOL_LIMIT = 8
 
 
 def _tool_fn(tool: dict) -> dict:
@@ -2613,7 +2628,7 @@ class ModelRouter:
         # retried once on this same model, compacted (half the window, no tools, only the last turn); a context
         # error is the request's size, never the model's health, so the model is not marked dead for it.
         window = model_window(model)
-        all_tools = [] if no_tools else self._model_tools(model)
+        all_tools = [] if no_tools else self._model_tools(model, intent=_turn_intent(messages))
         try:
             try:
                 async for chunk in self._fitted_attempt(
@@ -2738,7 +2753,7 @@ class ModelRouter:
                 "description": t["function"]["description"],
                 "input_schema": t["function"]["parameters"],
             }
-            for t in ([] if no_tools else self._model_tools(model, tool_names))
+            for t in ([] if no_tools else self._model_tools(model, tool_names, intent=_turn_intent(messages)))
         ]
         convo = list(turns)
         tool_budget_t0: float | None = None
@@ -2850,9 +2865,13 @@ class ModelRouter:
             if answered:
                 yield "\n"
 
-    def _model_tools(self, model: Model, names: frozenset[str] | None = None) -> list[dict]:
+    def _model_tools(self, model: Model, names: frozenset[str] | None = None, intent: str = "") -> list[dict]:
         """The read-only tools this model may call, or [] when unavailable. ``names`` keeps only those (the prompt
-        budget's shortlist for a small window)."""
+        budget's shortlist for a small window).
+
+        The kernel's own model tools are merged with a short list (at most ``DESKTOP_TOOL_LIMIT``) of the desktop's
+        safe toolkit actions that match the owner's words this turn; the same prompt budget then trims the merged
+        list. A desktop tool the owner switched off in Tools is never offered."""
         registry = self.tools
         if registry is None or NO_TOOLS.get() or model.options.get("tools") is False:
             return []
@@ -2860,17 +2879,30 @@ class ModelRouter:
             schemas = registry.model_schemas()
         except Exception:  # noqa: BLE001 — a tool problem never breaks chat
             return []
+        try:
+            desktop = [
+                t
+                for t in desktop_tools.schemas(intent, limit=DESKTOP_TOOL_LIMIT)
+                if not self._tool_turned_off(_tool_name(t))
+            ]
+        except Exception:  # noqa: BLE001 — a client-tool problem never breaks chat
+            desktop = []
+        schemas = [*schemas, *desktop]
         if names is None:
             return schemas
         return [t for t in schemas if isinstance(t, dict) and _tool_name(t) in names]
 
     def _tools_tokens(self) -> float:
-        """The size of the tool definitions a turn would carry, in estimated tokens (0 without tools)."""
+        """The size of the tool definitions a turn would carry, in estimated tokens (0 without tools). The desktop's
+        client tools count at their per-turn cap (the largest shortlist a turn can carry)."""
         registry = self.tools
         if registry is None or NO_TOOLS.get():
             return 0.0
         try:
-            return tools_tokens(registry.model_schemas())
+            desktop = sorted(desktop_tools.all_schemas(), key=lambda t: tools_tokens([t]), reverse=True)[
+                :DESKTOP_TOOL_LIMIT
+            ]
+            return tools_tokens([*registry.model_schemas(), *desktop])
         except Exception:  # noqa: BLE001 — a tool problem never breaks chat
             return 0.0
 
@@ -2901,7 +2933,14 @@ class ModelRouter:
             args = _json.loads(raw_args or "{}")
         except ValueError:
             args = {}
-        if self.tools is None:
+        if desktop_tools.is_desktop_tool(name):
+            # A desktop toolkit action: only a name in the desktop's catalogue (on, safe, healthy) runs, and only
+            # through the desktop's own gate; the owner's off switch holds even for a stale name.
+            if self._tool_turned_off(str(name)) or not desktop_tools.known(str(name)):
+                result = {"ok": False, "error": "Turned off in Tools", "disabled": True}
+            else:
+                result = await desktop_tools.call(str(name), args, timeout=MODEL_TOOL_TIMEOUT_SECONDS)
+        elif self.tools is None:
             result = {"ok": False, "error": "tools are not available in this kernel"}
         elif self._tool_turned_off(str(name)):
             # A model may name a tool left out of its schemas; the owner's off switch still holds.
@@ -2968,7 +3007,7 @@ class ModelRouter:
         base = model.endpoint.rstrip("/") or (PROVIDER_SURFACES.get(str(model.provider).lower(), {}).get("base") or "")
         url = openai_chat_url(base, model.options.get("chat_path"))
 
-        tools = [] if no_tools else self._model_tools(model, tool_names)
+        tools = [] if no_tools else self._model_tools(model, tool_names, intent=_turn_intent(messages))
         # Each model gets its own copy: `messages` is shared by every model in
         # a multi-model turn, so tool results must never leak between them.
         convo = list(messages)
@@ -3129,7 +3168,7 @@ class ModelRouter:
         import json as _json
 
         url = model.endpoint.rstrip("/") + "/api/chat"
-        tools = [] if no_tools else self._model_tools(model, tool_names)
+        tools = [] if no_tools else self._model_tools(model, tool_names, intent=_turn_intent(messages))
         # Each model gets its own copy: `messages` is shared by every model in
         # a multi-model turn, so tool results must never leak between them.
         convo = list(messages)

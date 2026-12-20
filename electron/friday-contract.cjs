@@ -183,6 +183,8 @@ const TREES = {
       "media",
       "time",
       "math",
+      "knowledge",
+      "productivity",
       "custom",
     ],
     names: ["manifest.json", "tool.json"],

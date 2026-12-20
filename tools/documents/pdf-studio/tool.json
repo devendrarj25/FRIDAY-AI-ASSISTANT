@@ -1,0 +1,544 @@
+{
+  "schema": 2,
+  "name": "PDF Studio",
+  "version": "1.0.0",
+  "category": "documents",
+  "summary": "Read, OCR, render, rotate, extract, compress, watermark and protect PDFs.",
+  "description": "Everything you do to a PDF besides merging and splitting (those are in Documents): page count and details, text per page, OCR of scanned pages, pages as images, rotate, extract and reorder pages, images to PDF, compress, watermark, and add or remove a password on your own file. qpdf from the Install Manager does compress and protect; the rest also works with the bundled PDF engine.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.read", "fs.write", "process.exec"],
+  "risk": "write",
+  "keywords": ["pdf", "ocr", "rotate", "compress", "watermark", "password", "pages", "scan"],
+  "inputs": [
+    "path",
+    "pages",
+    "dpi",
+    "out",
+    "overwrite",
+    "degrees",
+    "order",
+    "paths",
+    "text",
+    "opacity",
+    "password"
+  ],
+  "approvalPrompt": "FRIDAY wants to use PDF Studio on your PDF. Allow this?",
+  "requires": {
+    "python": ["pypdfium2", "pdfplumber", "PIL"]
+  },
+  "actions": {
+    "info": {
+      "summary": "Pages, size, metadata and whether it is encrypted",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["pdf info", "page count", "metadata"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The PDF file.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "path": "report.pdf"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "how many pages in {path}",
+        "pdf details of {path}",
+        "{path} me kitne page hain",
+        "{path} में कितने पेज हैं"
+      ]
+    },
+    "page_text": {
+      "summary": "Text of chosen pages",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["pdf text", "read pages", "extract text"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The PDF file.",
+            "maxLength": 4096
+          },
+          "pages": {
+            "type": "string",
+            "description": "Pages, for example 1-3,5,7- (default: all).",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": {
+        "path": "report.pdf",
+        "pages": "1-2"
+      },
+      "approvalPrompt": null,
+      "phrases": ["read page {pages} of {path}", "text of {path}", "{path} ka page {pages} padho"]
+    },
+    "ocr": {
+      "summary": "Read a scanned PDF with OCR (digital text is read directly)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["ocr", "scanned pdf", "image text"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The PDF file.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "path": "scan.pdf"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "ocr {path}",
+        "read the scanned pdf {path}",
+        "scan wali pdf padho",
+        "स्कैन की हुई पीडीएफ़ पढ़ो"
+      ]
+    },
+    "render_pages": {
+      "summary": "Save pages as PNG images",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["pdf to image", "png", "render"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The PDF file.",
+            "maxLength": 4096
+          },
+          "pages": {
+            "type": "string",
+            "description": "Pages, for example 1-3,5,7- (default: all).",
+            "maxLength": 200
+          },
+          "dpi": {
+            "type": "integer",
+            "description": "Image resolution (72-300).",
+            "minimum": 72,
+            "maximum": 300
+          },
+          "out": {
+            "type": "string",
+            "description": "Folder for the images (default: <name>-pages beside the PDF).",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace the output file when it already exists."
+          }
+        }
+      },
+      "example": {
+        "path": "report.pdf",
+        "pages": "1",
+        "dpi": 150
+      },
+      "approvalPrompt": "FRIDAY wants to save pages of “{path}” as images. Allow this?",
+      "phrases": ["save page {pages} of {path} as an image", "pdf ko image me badlo"]
+    },
+    "rotate": {
+      "summary": "Rotate pages",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["rotate", "turn pages", "sideways"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "degrees"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The PDF file.",
+            "maxLength": 4096
+          },
+          "pages": {
+            "type": "string",
+            "description": "Pages, for example 1-3,5,7- (default: all).",
+            "maxLength": 200
+          },
+          "degrees": {
+            "type": "integer",
+            "description": "Clockwise turn.",
+            "enum": [90, 180, 270]
+          },
+          "out": {
+            "type": "string",
+            "description": "Output file (default: beside the input as <name>-<suffix>).",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace the output file when it already exists."
+          }
+        }
+      },
+      "example": {
+        "path": "scan.pdf",
+        "pages": "2",
+        "degrees": 90
+      },
+      "approvalPrompt": "FRIDAY wants to write a rotated copy of “{path}”. Allow this?",
+      "phrases": ["rotate page {pages} of {path} by {degrees}", "pdf ka page ghumao"]
+    },
+    "extract_pages": {
+      "summary": "Copy chosen pages into a new PDF",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["extract pages", "pick pages", "keep pages"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "pages"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The PDF file.",
+            "maxLength": 4096
+          },
+          "pages": {
+            "type": "string",
+            "description": "Pages, for example 1-3,5,7- (default: all).",
+            "maxLength": 200
+          },
+          "out": {
+            "type": "string",
+            "description": "Output file (default: beside the input as <name>-<suffix>).",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace the output file when it already exists."
+          }
+        }
+      },
+      "example": {
+        "path": "report.pdf",
+        "pages": "1-2"
+      },
+      "approvalPrompt": "FRIDAY wants to copy pages {pages} of “{path}” into a new PDF. Allow this?",
+      "phrases": ["take pages {pages} out of {path}", "{path} se page {pages} alag karo"]
+    },
+    "reorder": {
+      "summary": "Put pages in a new order",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["reorder", "page order", "move pages"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "order"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The PDF file.",
+            "maxLength": 4096
+          },
+          "order": {
+            "type": "array",
+            "description": "New page order, for example [3,1,2].",
+            "items": {
+              "type": "integer",
+              "description": "A page number.",
+              "minimum": 1,
+              "maximum": 100000
+            }
+          },
+          "out": {
+            "type": "string",
+            "description": "Output file (default: beside the input as <name>-<suffix>).",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace the output file when it already exists."
+          }
+        }
+      },
+      "example": {
+        "path": "report.pdf",
+        "order": [2, 1]
+      },
+      "approvalPrompt": "FRIDAY wants to write “{path}” with its pages reordered. Allow this?",
+      "phrases": ["reorder the pages of {path}", "pages ka order badlo"]
+    },
+    "images_to_pdf": {
+      "summary": "Make one PDF from images",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["images to pdf", "photos to pdf", "jpg to pdf"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["paths", "out"],
+        "properties": {
+          "paths": {
+            "type": "array",
+            "description": "Images in page order.",
+            "items": {
+              "type": "string",
+              "description": "An image file.",
+              "maxLength": 4096
+            }
+          },
+          "out": {
+            "type": "string",
+            "description": "The new PDF.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace the output file when it already exists."
+          }
+        }
+      },
+      "example": {
+        "paths": ["page1.jpg", "page2.jpg"],
+        "out": "scans.pdf"
+      },
+      "approvalPrompt": "FRIDAY wants to make the PDF “{out}” from images. Allow this?",
+      "requires": {
+        "python": ["PIL"]
+      },
+      "phrases": ["turn these images into a pdf", "photos ki pdf bana do", "फ़ोटो की पीडीएफ़ बनाओ"]
+    },
+    "compress": {
+      "summary": "Make a smaller copy",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["compress", "shrink", "reduce size"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The PDF file.",
+            "maxLength": 4096
+          },
+          "out": {
+            "type": "string",
+            "description": "Output file (default: beside the input as <name>-<suffix>).",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace the output file when it already exists."
+          }
+        }
+      },
+      "example": {
+        "path": "report.pdf"
+      },
+      "approvalPrompt": "FRIDAY wants to write a compressed copy of “{path}”. Allow this?",
+      "requires": {
+        "bins": [
+          {
+            "bin": "qpdf",
+            "catalogId": "qpdf"
+          }
+        ]
+      },
+      "phrases": [
+        "compress {path}",
+        "make {path} smaller",
+        "pdf ka size kam karo",
+        "पीडीएफ़ का साइज़ कम करो"
+      ]
+    },
+    "watermark": {
+      "summary": "Stamp a text watermark on pages",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["watermark", "stamp", "confidential", "draft"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "text"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The PDF file.",
+            "maxLength": 4096
+          },
+          "text": {
+            "type": "string",
+            "description": "Watermark text.",
+            "maxLength": 200
+          },
+          "pages": {
+            "type": "string",
+            "description": "Pages, for example 1-3,5,7- (default: all).",
+            "maxLength": 200
+          },
+          "opacity": {
+            "type": "number",
+            "description": "How strong (0.05-1).",
+            "minimum": 0.05,
+            "maximum": 1
+          },
+          "out": {
+            "type": "string",
+            "description": "Output file (default: beside the input as <name>-<suffix>).",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace the output file when it already exists."
+          }
+        }
+      },
+      "example": {
+        "path": "report.pdf",
+        "text": "DRAFT",
+        "opacity": 0.2
+      },
+      "approvalPrompt": "FRIDAY wants to write a copy of “{path}” watermarked “{text}”. Allow this?",
+      "phrases": ["watermark {path} with {text}", "{path} par {text} likh do"]
+    },
+    "protect": {
+      "summary": "Add a password (AES-256) to your PDF",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["password", "encrypt", "lock pdf"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "password"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The PDF file.",
+            "maxLength": 4096
+          },
+          "password": {
+            "type": "string",
+            "description": "The password to open it (never stored or shown).",
+            "maxLength": 200
+          },
+          "out": {
+            "type": "string",
+            "description": "Output file (default: beside the input as <name>-<suffix>).",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace the output file when it already exists."
+          }
+        }
+      },
+      "example": {
+        "path": "report.pdf",
+        "password": "example-passphrase"
+      },
+      "approvalPrompt": "FRIDAY wants to write a password-protected copy of “{path}”. Allow this?",
+      "requires": {
+        "bins": [
+          {
+            "bin": "qpdf",
+            "catalogId": "qpdf"
+          }
+        ]
+      },
+      "secretParams": ["password"],
+      "phrases": ["password protect {path}", "pdf par password lagao", "पीडीएफ़ पर पासवर्ड लगाओ"]
+    },
+    "unlock": {
+      "summary": "Remove the password from your own PDF (you give it)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["unlock", "decrypt", "remove password"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "password"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The PDF file.",
+            "maxLength": 4096
+          },
+          "password": {
+            "type": "string",
+            "description": "The PDF's current password (never stored or shown).",
+            "maxLength": 200
+          },
+          "out": {
+            "type": "string",
+            "description": "Output file (default: beside the input as <name>-<suffix>).",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace the output file when it already exists."
+          }
+        }
+      },
+      "example": {
+        "path": "locked.pdf",
+        "password": "example-passphrase"
+      },
+      "approvalPrompt": "FRIDAY wants to write an unlocked copy of your PDF “{path}”. Allow this?",
+      "secretParams": ["password"],
+      "phrases": ["remove the password from {path}", "pdf ka password hatao"]
+    }
+  }
+}

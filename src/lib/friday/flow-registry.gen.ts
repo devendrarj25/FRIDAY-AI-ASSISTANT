@@ -240,6 +240,7 @@ export const FLOW_REGISTRY = {
     "fields.textWeight",
     "fields.timeFormat",
     "fields.timezone",
+    "fields.toolsPinned",
     "fields.uiStyle",
     "fields.updateChannel",
     "fields.warmth",
@@ -2391,7 +2392,19 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "toolpacks:health",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "toolpacks:invoke",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "toolpacks:jobs",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "toolpacks:jobs-stop",
       file: "electron/main.cjs",
     },
     {
@@ -2400,6 +2413,30 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "toolpacks:runs",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "toolpacks:runs-clear",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "toolpacks:settings-export",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "toolpacks:settings-import",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "toolpacks:toolkit-settings",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "toolpacks:toolkit-settings-set",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "toolpacks:usage",
       file: "electron/main.cjs",
     },
     {
@@ -8232,6 +8269,12 @@ export const FLOW_REGISTRY = {
       file: "tools/applications/apps-windows/tool.json",
     },
     {
+      id: "tools/applications/window-layout/tool",
+      kind: "tool",
+      name: "Window Layout",
+      file: "tools/applications/window-layout/tool.json",
+    },
+    {
       id: "tools/automation/clipboard-manager/tool",
       kind: "tool",
       name: "Clipboard",
@@ -8256,10 +8299,40 @@ export const FLOW_REGISTRY = {
       file: "tools/browser/web/tool.json",
     },
     {
+      id: "tools/data/charts/tool",
+      kind: "tool",
+      name: "Charts & Diagrams",
+      file: "tools/data/charts/tool.json",
+    },
+    {
       id: "tools/data/data-toolkit/tool",
       kind: "tool",
       name: "Data Toolkit",
       file: "tools/data/data-toolkit/tool.json",
+    },
+    {
+      id: "tools/data/database/tool",
+      kind: "tool",
+      name: "Database Explorer",
+      file: "tools/data/database/tool.json",
+    },
+    {
+      id: "tools/data/generators/tool",
+      kind: "tool",
+      name: "Generators & Codes",
+      file: "tools/data/generators/tool.json",
+    },
+    {
+      id: "tools/data/http-client/tool",
+      kind: "tool",
+      name: "HTTP API Client",
+      file: "tools/data/http-client/tool.json",
+    },
+    {
+      id: "tools/data/regex-lab/tool",
+      kind: "tool",
+      name: "Regex Lab",
+      file: "tools/data/regex-lab/tool.json",
     },
     {
       id: "tools/developer/dev-runner/tool",
@@ -8274,6 +8347,12 @@ export const FLOW_REGISTRY = {
       file: "tools/developer/git-code/tool.json",
     },
     {
+      id: "tools/developer/github/tool",
+      kind: "tool",
+      name: "GitHub",
+      file: "tools/developer/github/tool.json",
+    },
+    {
       id: "tools/developer/shell/tool",
       kind: "tool",
       name: "Shell",
@@ -8286,10 +8365,34 @@ export const FLOW_REGISTRY = {
       file: "tools/devices/devices-hub/tool.json",
     },
     {
+      id: "tools/devices/printers/tool",
+      kind: "tool",
+      name: "Printers",
+      file: "tools/devices/printers/tool.json",
+    },
+    {
       id: "tools/documents/documents/tool",
       kind: "tool",
       name: "Documents",
       file: "tools/documents/documents/tool.json",
+    },
+    {
+      id: "tools/documents/format-convert/tool",
+      kind: "tool",
+      name: "Format Converter",
+      file: "tools/documents/format-convert/tool.json",
+    },
+    {
+      id: "tools/documents/pdf-studio/tool",
+      kind: "tool",
+      name: "PDF Studio",
+      file: "tools/documents/pdf-studio/tool.json",
+    },
+    {
+      id: "tools/documents/spreadsheets/tool",
+      kind: "tool",
+      name: "Spreadsheets",
+      file: "tools/documents/spreadsheets/tool.json",
     },
     {
       id: "tools/filesystem/archives/tool",
@@ -8298,10 +8401,46 @@ export const FLOW_REGISTRY = {
       file: "tools/filesystem/archives/tool.json",
     },
     {
+      id: "tools/filesystem/backup-sync/tool",
+      kind: "tool",
+      name: "Backup & Sync",
+      file: "tools/filesystem/backup-sync/tool.json",
+    },
+    {
+      id: "tools/filesystem/code-search/tool",
+      kind: "tool",
+      name: "Code & File Search",
+      file: "tools/filesystem/code-search/tool.json",
+    },
+    {
+      id: "tools/filesystem/disk-analyzer/tool",
+      kind: "tool",
+      name: "Disk Space Analyzer",
+      file: "tools/filesystem/disk-analyzer/tool.json",
+    },
+    {
       id: "tools/filesystem/files/tool",
       kind: "tool",
       name: "Files",
       file: "tools/filesystem/files/tool.json",
+    },
+    {
+      id: "tools/knowledge/knowledge/tool",
+      kind: "tool",
+      name: "Knowledge & Dictionary",
+      file: "tools/knowledge/knowledge/tool.json",
+    },
+    {
+      id: "tools/knowledge/news-feeds/tool",
+      kind: "tool",
+      name: "News & Feeds",
+      file: "tools/knowledge/news-feeds/tool.json",
+    },
+    {
+      id: "tools/knowledge/weather/tool",
+      kind: "tool",
+      name: "Weather",
+      file: "tools/knowledge/weather/tool.json",
     },
     {
       id: "tools/math/calc-time/tool",
@@ -8310,16 +8449,70 @@ export const FLOW_REGISTRY = {
       file: "tools/math/calc-time/tool.json",
     },
     {
+      id: "tools/math/math-units/tool",
+      kind: "tool",
+      name: "Math, Units & Currency",
+      file: "tools/math/math-units/tool.json",
+    },
+    {
+      id: "tools/media/av-studio/tool",
+      kind: "tool",
+      name: "Audio & Video Studio",
+      file: "tools/media/av-studio/tool.json",
+    },
+    {
+      id: "tools/media/image-studio/tool",
+      kind: "tool",
+      name: "Image Studio",
+      file: "tools/media/image-studio/tool.json",
+    },
+    {
       id: "tools/media/media-studio/tool",
       kind: "tool",
       name: "Media Studio",
       file: "tools/media/media-studio/tool.json",
     },
     {
+      id: "tools/media/screen-recorder/tool",
+      kind: "tool",
+      name: "Screen Recorder",
+      file: "tools/media/screen-recorder/tool.json",
+    },
+    {
+      id: "tools/network/downloads/tool",
+      kind: "tool",
+      name: "Downloads Manager",
+      file: "tools/network/downloads/tool.json",
+    },
+    {
       id: "tools/network/network-doctor/tool",
       kind: "tool",
       name: "Network Doctor",
       file: "tools/network/network-doctor/tool.json",
+    },
+    {
+      id: "tools/productivity/language-studio/tool",
+      kind: "tool",
+      name: "Language Studio",
+      file: "tools/productivity/language-studio/tool.json",
+    },
+    {
+      id: "tools/productivity/notes-memory/tool",
+      kind: "tool",
+      name: "Notes & Memory",
+      file: "tools/productivity/notes-memory/tool.json",
+    },
+    {
+      id: "tools/system/event-logs/tool",
+      kind: "tool",
+      name: "Event Logs",
+      file: "tools/system/event-logs/tool.json",
+    },
+    {
+      id: "tools/system/packages/tool",
+      kind: "tool",
+      name: "Apps & Packages",
+      file: "tools/system/packages/tool.json",
     },
     {
       id: "tools/system/secrets-vault/tool",
@@ -8334,6 +8527,24 @@ export const FLOW_REGISTRY = {
       file: "tools/system/system-monitor/tool.json",
     },
     {
+      id: "tools/system/task-manager/tool",
+      kind: "tool",
+      name: "Processes, Services & Startup",
+      file: "tools/system/task-manager/tool.json",
+    },
+    {
+      id: "tools/system/task-scheduler/tool",
+      kind: "tool",
+      name: "Task Scheduler",
+      file: "tools/system/task-scheduler/tool.json",
+    },
+    {
+      id: "tools/system/windows-settings/tool",
+      kind: "tool",
+      name: "Windows Settings",
+      file: "tools/system/windows-settings/tool.json",
+    },
+    {
       id: "tools/text/text-toolkit/tool",
       kind: "tool",
       name: "Text Toolkit",
@@ -8344,6 +8555,12 @@ export const FLOW_REGISTRY = {
       kind: "tool",
       name: "Reminders & Calendar",
       file: "tools/time/reminders/tool.json",
+    },
+    {
+      id: "tools/time/timers/tool",
+      kind: "tool",
+      name: "Timers & Alarms",
+      file: "tools/time/timers/tool.json",
     },
     {
       id: "vertex-gemini",
@@ -9242,16 +9459,16 @@ export const FLOW_REGISTRY = {
       total: 31,
     },
     options: {
-      mapped: 195,
-      total: 195,
+      mapped: 196,
+      total: 196,
     },
     capabilities: {
-      mapped: 972,
-      total: 972,
+      mapped: 1002,
+      total: 1002,
     },
     ipc: {
-      mapped: 598,
-      total: 598,
+      mapped: 607,
+      total: 607,
     },
     kernel: {
       mapped: 14,

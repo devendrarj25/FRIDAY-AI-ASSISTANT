@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowDown, Check, Copy, Pencil, RotateCcw } from "lucide-react";
-import type { Message } from "@/lib/friday/brain-engine";
+import type { Message, TurnExtras } from "@/lib/friday/brain-engine";
 import { brain } from "@/lib/friday/brain-engine";
 import { splitChatBlocks } from "@/lib/friday/chat-blocks";
 import {
@@ -122,6 +122,8 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   answerSize,
   canRegenerate,
   onEdit,
+  extras,
+  onChip,
 }: {
   message: Message;
   userBubbleClass: string;
@@ -132,6 +134,10 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   canRegenerate: boolean;
   /** Only the owner's newest typed message, and only while no turn is running. */
   onEdit?: ((message: Message) => void) | undefined;
+  /** This reply's owner-only output and suggested replies (BrainState.turnExtras), shown in this bubble only. */
+  extras?: TurnExtras | undefined;
+  /** Sends a suggested reply as the owner's next turn; absent while a turn runs. */
+  onChip?: ((prompt: string) => void) | undefined;
 }) {
   if (message.role === "user") {
     return (
@@ -205,6 +211,35 @@ export const ChatMessageRow = memo(function ChatMessageRow({
           )}
         />
       ) : null}
+      {extras?.ownerOnly?.map((row, index) => (
+        <div
+          key={`own-${index}`}
+          aria-label={`Only for you: ${row.label}`}
+          className="mt-1.5 rounded-ctl border border-primary/20 bg-primary/5 px-2 py-1"
+        >
+          <p className="flex items-center gap-1 text-meta-sm text-muted-foreground">
+            Only for you · {row.label}
+            <CopyButton text={row.text} label={`Copy ${row.label}`} className="ml-auto" />
+          </p>
+          <p className={cn("whitespace-pre-wrap break-all font-mono", answerSize)}>{row.text}</p>
+        </div>
+      ))}
+      {extras?.chips?.length ? (
+        <div className="mt-1.5 flex flex-wrap gap-1" aria-label="Suggested replies">
+          {extras.chips.map((chip) => (
+            <button
+              key={chip.prompt}
+              type="button"
+              disabled={!onChip}
+              title={`Send "${chip.prompt}"`}
+              onClick={() => onChip?.(chip.prompt)}
+              className="rounded-ctl border border-primary/30 px-2 py-0.5 text-meta-sm text-primary transition-colors hover:bg-primary/10 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+            >
+              {chip.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 });
@@ -225,7 +260,13 @@ export function ChatTranscript({
   empty,
   className,
   onEditLast,
+  extras,
+  onChip,
 }: {
+  /** Owner-only output and suggested replies per run id (BrainState.turnExtras). */
+  extras?: Record<string, TurnExtras> | undefined;
+  /** Sends a suggested reply as the owner's next turn. */
+  onChip?: ((prompt: string) => void) | undefined;
   /** What this level shows (Compact: the newest few; a search: the matches). */
   messages: Message[];
   /** The whole conversation, for "newest" and "a different chat". */
@@ -320,6 +361,8 @@ export function ChatTranscript({
               answerSize={answerSize}
               canRegenerate={!busy && m.id === regenerateId}
               onEdit={m.id === editId ? onEditLast : undefined}
+              extras={m.role === "friday" && m.runId ? extras?.[m.runId] : undefined}
+              onChip={busy ? undefined : onChip}
             />
           ))}
           {busy && (!newest || newest.role === "user" || !newest.text) ? <TypingDots /> : null}

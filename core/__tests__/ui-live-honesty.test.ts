@@ -252,3 +252,24 @@ describe("FRIDAY Browser section", () => {
     expect(read("electron/browser.cjs")).toContain("waitForLoad");
   });
 });
+
+describe("Tools page live data", () => {
+  it("reads health, usage, runs and jobs from main and follows broadcasts, never a poll or a sample", () => {
+    const page = read("src/routes/tools.tsx");
+    const jobs = read("src/components/friday/tools/ToolJobsPanel.tsx");
+    const runs = read("src/components/friday/tools/ToolRunsPanel.tsx");
+    expect(page).toContain('"toolpacks:health"');
+    expect(page).toContain('"toolpacks:usage"');
+    expect(page).toContain('toolRuns("", 100)');
+    expect(page).toContain("onInstallerCatalogChanged(");
+    expect(page).toContain("onVisibleSecond(");
+    expect(jobs).toContain('"toolpacks:jobs"');
+    expect(jobs).toContain("onToolJobsChanged");
+    for (const src of [page, jobs, runs]) {
+      expect(src).not.toContain("setInterval");
+      expect(src).not.toContain("@/lib/friday/mock");
+    }
+    // Health that main does not report shows a dash, never a made-up "Ready".
+    expect(page).toMatch(/pill \? \([\s\S]{0,200}\) : \([\s\S]{0,120}—/);
+  });
+});

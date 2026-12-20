@@ -1,0 +1,405 @@
+{
+  "schema": 2,
+  "name": "Window Layout",
+  "version": "1.0.0",
+  "category": "applications",
+  "summary": "Monitors, open windows, snap zones, move between monitors, always on top and saved layouts.",
+  "description": "Arranges the windows of this PC. Listing monitors and saved layouts is safe. Listing the open windows asks, because titles can hold private text, and saving or deleting a layout asks. Snapping, moving, resizing, minimizing, restoring, pinning on top and applying a layout act on other apps, so they stay off until you turn them on. Windows only (monitors also reads the displays in the desktop app).",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["apps.windows"],
+  "risk": "exec",
+  "keywords": [
+    "windows",
+    "snap",
+    "layout",
+    "monitor",
+    "always on top",
+    "fancyzones",
+    "arrange",
+    "tile"
+  ],
+  "inputs": ["title", "hwnd", "zone", "monitor", "width", "height", "on", "name"],
+  "approvalPrompt": "FRIDAY wants to arrange the windows on this PC. Allow this?",
+  "requires": {
+    "platform": ["win32"]
+  },
+  "actions": {
+    "monitors": {
+      "summary": "List the monitors and their work areas",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["monitors", "screens", "displays", "multi monitor"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": ["how many monitors do I have", "kitne monitor lage hain"]
+    },
+    "windows": {
+      "summary": "List the open windows (titles can be private, so this asks)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["windows", "open", "list", "titles"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to read the titles of your open windows. Allow this?",
+      "phrases": ["which windows are open", "kaunsi windows khuli hain"]
+    },
+    "snap": {
+      "summary": "Snap a window to a half, a quarter, the centre or full screen",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["snap", "half", "left", "right", "split", "tile"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["zone"],
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "The window's title, or part of it, or the program's name.",
+            "maxLength": 260
+          },
+          "hwnd": {
+            "type": "integer",
+            "description": "The window's handle, from windows.",
+            "minimum": 1
+          },
+          "zone": {
+            "type": "string",
+            "description": "left, right, top, bottom, top_left, top_right, bottom_left, bottom_right, center or maximize.",
+            "enum": [
+              "left",
+              "right",
+              "top",
+              "bottom",
+              "top_left",
+              "top_right",
+              "bottom_left",
+              "bottom_right",
+              "center",
+              "maximize"
+            ]
+          }
+        }
+      },
+      "example": {
+        "title": "Notepad",
+        "zone": "left"
+      },
+      "approvalPrompt": "FRIDAY wants to move or change another app's window. Allow this?",
+      "phrases": ["snap chrome to the left", "notepad ko right side karo"]
+    },
+    "move": {
+      "summary": "Move a window to another monitor",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["move", "monitor", "other screen", "display"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["monitor"],
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "The window's title, or part of it, or the program's name.",
+            "maxLength": 260
+          },
+          "hwnd": {
+            "type": "integer",
+            "description": "The window's handle, from windows.",
+            "minimum": 1
+          },
+          "monitor": {
+            "type": "integer",
+            "description": "The monitor number (1, 2, ...).",
+            "minimum": 1
+          },
+          "zone": {
+            "type": "string",
+            "description": "left, right, top, bottom, top_left, top_right, bottom_left, bottom_right, center or maximize.",
+            "enum": [
+              "left",
+              "right",
+              "top",
+              "bottom",
+              "top_left",
+              "top_right",
+              "bottom_left",
+              "bottom_right",
+              "center",
+              "maximize"
+            ]
+          }
+        }
+      },
+      "example": {
+        "title": "Notepad",
+        "monitor": 1
+      },
+      "approvalPrompt": "FRIDAY wants to move or change another app's window. Allow this?",
+      "phrases": ["move this window to monitor 2", "doosri screen par bhejo"]
+    },
+    "resize": {
+      "summary": "Resize a window",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["resize", "size", "width", "height"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["width", "height"],
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "The window's title, or part of it, or the program's name.",
+            "maxLength": 260
+          },
+          "hwnd": {
+            "type": "integer",
+            "description": "The window's handle, from windows.",
+            "minimum": 1
+          },
+          "width": {
+            "type": "integer",
+            "description": "Width in pixels.",
+            "minimum": 100,
+            "maximum": 16000
+          },
+          "height": {
+            "type": "integer",
+            "description": "Height in pixels.",
+            "minimum": 80,
+            "maximum": 16000
+          }
+        }
+      },
+      "example": {
+        "title": "Notepad",
+        "width": 1200,
+        "height": 800
+      },
+      "approvalPrompt": "FRIDAY wants to move or change another app's window. Allow this?",
+      "phrases": ["make this window 1200 by 800", "window ka size badlo"]
+    },
+    "minimize": {
+      "summary": "Minimize a window",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["minimize", "hide"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "The window's title, or part of it, or the program's name.",
+            "maxLength": 260
+          },
+          "hwnd": {
+            "type": "integer",
+            "description": "The window's handle, from windows.",
+            "minimum": 1
+          }
+        }
+      },
+      "example": {
+        "title": "Notepad"
+      },
+      "approvalPrompt": "FRIDAY wants to move or change another app's window. Allow this?",
+      "phrases": ["minimize the browser window", "window chhota karo"]
+    },
+    "restore": {
+      "summary": "Restore a minimized or maximized window",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["restore", "unminimize", "bring back"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "The window's title, or part of it, or the program's name.",
+            "maxLength": 260
+          },
+          "hwnd": {
+            "type": "integer",
+            "description": "The window's handle, from windows.",
+            "minimum": 1
+          }
+        }
+      },
+      "example": {
+        "title": "Notepad"
+      },
+      "approvalPrompt": "FRIDAY wants to move or change another app's window. Allow this?",
+      "phrases": ["restore the minimized window", "window wapas lao"]
+    },
+    "pin_on_top": {
+      "summary": "Keep a window above the others (or stop)",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["always on top", "pin", "on top", "float"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "The window's title, or part of it, or the program's name.",
+            "maxLength": 260
+          },
+          "hwnd": {
+            "type": "integer",
+            "description": "The window's handle, from windows.",
+            "minimum": 1
+          },
+          "on": {
+            "type": "boolean",
+            "description": "true pins, false unpins (default true)."
+          }
+        }
+      },
+      "example": {
+        "title": "Notepad",
+        "on": true
+      },
+      "approvalPrompt": "FRIDAY wants to move or change another app's window. Allow this?",
+      "phrases": ["keep calculator on top", "is window ko upar rakho"]
+    },
+    "save_layout": {
+      "summary": "Save where the open windows are as a named layout",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["save", "layout", "workspace", "arrangement"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The layout's name.",
+            "maxLength": 48
+          }
+        }
+      },
+      "example": {
+        "name": "Work"
+      },
+      "approvalPrompt": "FRIDAY wants to save the titles and places of your open windows as a layout. Allow this?",
+      "phrases": ["save this window layout as coding"]
+    },
+    "apply_layout": {
+      "summary": "Put windows back where a saved layout has them",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["apply", "restore", "layout", "arrange"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The layout's name.",
+            "maxLength": 48
+          }
+        }
+      },
+      "example": {
+        "name": "Work"
+      },
+      "approvalPrompt": "FRIDAY wants to move or change another app's window. Allow this?",
+      "phrases": ["apply my coding layout", "coding layout lagao"]
+    },
+    "layouts": {
+      "summary": "List the saved layouts",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["layouts", "saved", "arrangements"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": ["which window layouts are saved", "saved layouts dikhao"]
+    },
+    "delete_layout": {
+      "summary": "Delete a saved layout",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["delete", "remove", "layout"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The layout's name.",
+            "maxLength": 48
+          }
+        }
+      },
+      "example": {
+        "name": "Work"
+      },
+      "approvalPrompt": "FRIDAY wants to delete a saved window layout. Allow this?",
+      "phrases": ["delete the coding layout", "layout hata do"]
+    }
+  }
+}

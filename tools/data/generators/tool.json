@@ -1,0 +1,389 @@
+{
+  "schema": 2,
+  "name": "Generators & Codes",
+  "version": "1.0.0",
+  "category": "data",
+  "summary": "Strong passwords and passphrases, QR codes, barcodes, placeholder text and colour checks.",
+  "description": "Make a strong random password or an easy-to-say passphrase (the EFF large wordlist), check how strong a password is, make QR codes (FRIDAY's own encoder, any version, error correction L to H) and barcodes (Code 128, EAN-13, UPC-A with check digits) as SVG or PNG, placeholder text, and colour conversions with the WCAG contrast check. Passwords, passphrases and strength answers are private: they are shown to you only and never sent to a model or written to a log. Saving a code to a file asks; previews only return the picture.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.write"],
+  "risk": "write",
+  "keywords": [
+    "password",
+    "passphrase",
+    "qr",
+    "qr code",
+    "barcode",
+    "generate",
+    "lorem",
+    "colour",
+    "color",
+    "contrast"
+  ],
+  "inputs": [
+    "length",
+    "sets",
+    "avoidAmbiguous",
+    "words",
+    "separator",
+    "capitalize",
+    "password",
+    "text",
+    "ecc",
+    "format",
+    "out",
+    "overwrite",
+    "kind",
+    "paragraphs",
+    "input",
+    "background"
+  ],
+  "approvalPrompt": "FRIDAY wants to save a code image with Generators & Codes. Allow this?",
+  "actions": {
+    "password": {
+      "summary": "Make a strong random password (shown to you only)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["password", "generate password", "random password", "strong password"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "length": {
+            "type": "integer",
+            "description": "Characters (8-128, default 20).",
+            "minimum": 8,
+            "maximum": 128
+          },
+          "sets": {
+            "type": "object",
+            "description": "Which characters: { lower, upper, digits, symbols } (all on unless set to false).",
+            "properties": {
+              "lower": {
+                "type": "boolean",
+                "description": "a-z"
+              },
+              "upper": {
+                "type": "boolean",
+                "description": "A-Z"
+              },
+              "digits": {
+                "type": "boolean",
+                "description": "0-9"
+              },
+              "symbols": {
+                "type": "boolean",
+                "description": "Symbols such as !@#$%."
+              }
+            }
+          },
+          "avoidAmbiguous": {
+            "type": "boolean",
+            "description": "Leave out look-alikes such as l, 1, O and 0."
+          }
+        }
+      },
+      "example": {
+        "length": 20
+      },
+      "approvalPrompt": null,
+      "phrases": ["make me a strong password", "ek strong password banao", "मजबूत पासवर्ड बनाओ"],
+      "private": true
+    },
+    "passphrase": {
+      "summary": "Make a passphrase of random words (shown to you only)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["passphrase", "diceware", "memorable password"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "words": {
+            "type": "integer",
+            "description": "How many words (3-12, default 6).",
+            "minimum": 3,
+            "maximum": 12
+          },
+          "separator": {
+            "type": "string",
+            "description": "Between words (default -).",
+            "maxLength": 5
+          },
+          "capitalize": {
+            "type": "boolean",
+            "description": "Start each word with a capital."
+          }
+        }
+      },
+      "example": {
+        "words": 6
+      },
+      "approvalPrompt": null,
+      "phrases": ["give me a passphrase", "yaad rehne wala password banao"],
+      "private": true
+    },
+    "strength": {
+      "summary": "How strong is a password? (never logged)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["password strength", "is my password strong", "check password"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["password"],
+        "properties": {
+          "password": {
+            "type": "string",
+            "description": "The password to check.",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": {
+        "password": "Tr0ub4dor&3"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "is this password strong",
+        "mera password kitna strong hai",
+        "पासवर्ड कितना मजबूत है"
+      ],
+      "private": true,
+      "secretParams": ["password"]
+    },
+    "qr": {
+      "summary": "Save a QR code for text or a link (SVG or PNG)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["qr code", "make qr", "qr for link", "wifi qr"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The text or link (up to about 2,900 bytes).",
+            "maxLength": 3000
+          },
+          "ecc": {
+            "type": "string",
+            "enum": ["L", "M", "Q", "H"],
+            "description": "Error correction: L 7%, M 15% (default), Q 25%, H 30%."
+          },
+          "format": {
+            "type": "string",
+            "enum": ["svg", "png"],
+            "description": "File format (default svg)."
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save, ending in .svg or .png. Default: <kind>-<time>.<format> in the FRIDAY folder.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace the file if it exists."
+          }
+        }
+      },
+      "example": {
+        "text": "https://example.com",
+        "format": "svg",
+        "out": "link-qr.svg"
+      },
+      "approvalPrompt": "FRIDAY wants to save a QR code for {text}. Allow this?",
+      "phrases": ["make a QR code for {text}", "{text} ka QR code banao", "क्यूआर कोड बनाओ"]
+    },
+    "qr_preview": {
+      "summary": "Show a QR code in the chat (no file)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["show qr", "qr preview"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The text or link.",
+            "maxLength": 3000
+          },
+          "ecc": {
+            "type": "string",
+            "enum": ["L", "M", "Q", "H"],
+            "description": "Error correction (default M)."
+          }
+        }
+      },
+      "example": {
+        "text": "https://example.com"
+      },
+      "approvalPrompt": null,
+      "phrases": ["show me a QR for {text}", "QR dikhao"]
+    },
+    "barcode": {
+      "summary": "Save a barcode (Code 128, EAN-13, UPC-A)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["barcode", "ean", "upc", "code 128"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "What to encode: printable text for Code 128; 12 or 13 digits for EAN-13; 11 or 12 for UPC-A.",
+            "maxLength": 80
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["code128", "ean13", "upca"],
+            "description": "Barcode type (default code128)."
+          },
+          "format": {
+            "type": "string",
+            "enum": ["svg", "png"],
+            "description": "File format (default svg)."
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save, ending in .svg or .png. Default: <kind>-<time>.<format> in the FRIDAY folder.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace the file if it exists."
+          }
+        }
+      },
+      "example": {
+        "text": "590123412345",
+        "kind": "ean13",
+        "format": "svg",
+        "out": "product.svg"
+      },
+      "approvalPrompt": "FRIDAY wants to save a barcode for {text}. Allow this?",
+      "phrases": ["make a barcode for {text}", "{text} ka barcode banao"]
+    },
+    "barcode_preview": {
+      "summary": "Show a barcode in the chat (no file)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["show barcode", "check digit"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "What to encode.",
+            "maxLength": 80
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["code128", "ean13", "upca"],
+            "description": "Barcode type (default code128)."
+          }
+        }
+      },
+      "example": {
+        "text": "FRIDAY-123",
+        "kind": "code128"
+      },
+      "approvalPrompt": null,
+      "phrases": ["show a barcode for {text}", "EAN check digit kya hai"]
+    },
+    "lorem": {
+      "summary": "Placeholder text (lorem ipsum)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["lorem ipsum", "placeholder", "dummy text"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "paragraphs": {
+            "type": "integer",
+            "description": "How many paragraphs (1-20).",
+            "minimum": 1,
+            "maximum": 20
+          }
+        }
+      },
+      "example": {
+        "paragraphs": 2
+      },
+      "approvalPrompt": null,
+      "phrases": ["give me some lorem ipsum", "dummy text do"]
+    },
+    "color": {
+      "summary": "Convert a colour (hex, rgb, hsl) and check contrast",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["hex to rgb", "colour contrast", "wcag", "color convert"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["input"],
+        "properties": {
+          "input": {
+            "type": "string",
+            "description": "A colour: #1a2b3c, rgb(...), hsl(...) or a name.",
+            "maxLength": 100
+          },
+          "background": {
+            "type": "string",
+            "description": "A second colour for the WCAG contrast ratio.",
+            "maxLength": 100
+          }
+        }
+      },
+      "example": {
+        "input": "#1a2b3c",
+        "background": "#ffffff"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "convert {input} to rgb",
+        "is {input} readable on {background}",
+        "{input} ka rgb kya hai"
+      ]
+    }
+  }
+}

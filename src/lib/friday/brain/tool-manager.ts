@@ -18,14 +18,28 @@
 import { uninstallPack } from "../marketplace";
 import {
   maxRisk,
+  readToolHealth,
   setCapabilitiesEnabled,
   type CapabilityEnableChange,
   type ToolActionInfo,
+  type ToolkitHealth,
   type ToolRisk,
 } from "../capability-trees";
 import { defaultHost as skillHost, gateText, type GateOutcome } from "./skill-manager";
 import { forgeTool, invokeToolPack, listToolPacks, type ToolPackManifest } from "./tool-forge";
-import { describeToolValue, fenceToolOutput, extractArgs, validateArgs } from "./tool-router";
+import {
+  actionEntries,
+  candidateTools,
+  describeToolValue,
+  environmentOf,
+  extrasOf,
+  fenceToolOutput,
+  extractArgs,
+  MIN_SCORE,
+  scoreEntry,
+  validateArgs,
+  type ActionEntry,
+} from "./tool-router";
 
 export type ToolListFilter =
   "" | "on" | "off" | "asks" | "safe" | "write" | "exec" | "installed" | string;
@@ -39,7 +53,10 @@ export type ToolCommand =
   | { kind: "disable-all" }
   | { kind: "run"; target: string; rest: string }
   | { kind: "create"; goal: string }
-  | { kind: "remove"; target: string };
+  | { kind: "remove"; target: string }
+  | { kind: "can-do"; ask: string; explicit: boolean }
+  | { kind: "health" }
+  | { kind: "install-dep"; name: string };
 
 export type ManagedAction = {
   name: string;
@@ -52,6 +69,8 @@ export type ManagedAction = {
   /** The switch key: `<toolkitId>#<action>`, or the pack id for a v1 pack. */
   key: string;
   params: ToolActionInfo["params"];
+  /** The output is shown to the owner only: never to a model, never spoken. */
+  private?: boolean;
 };
 
 export type ManagedTool = {
@@ -65,7 +84,12 @@ export type ManagedTool = {
   /** Legacy ids that resolve to one action: id → action name. */
   aliases: Record<string, string>;
   keywords: string[];
+  /** The listed manifest it came from (phrases, keywords and params for scoring). */
+  source?: ToolPackManifest;
 };
+
+/** A program a toolkit needs that the Install Manager installs. */
+export type MissingDependency = { bin: string; catalogId: string | null; name: string };
 
 export type ToolManagerHost = {
   list(): Promise<ManagedTool[]>;
@@ -92,6 +116,13 @@ export type ToolManagerHost = {
     evidence: string[],
     apply: () => Promise<{ ok: boolean; detail: string }>,
   ): Promise<GateOutcome>;
+  /** The toolkit health map (`toolpacks:health`; `force` reads it again), or null when it cannot be read. */
+  health?(force?: boolean): Promise<Record<string, ToolkitHealth> | null>;
+  /**
+   * Ask the Install Manager for a program, through the same consent path as saying "install <name>" in chat; the
+   * reply line, or null when the catalogue has no such package.
+   */
+  install?(name: string): Promise<string | null>;
   /** One status line for a run result (the voice surface says this). */
   summarize?(
     label: string,
@@ -108,7 +139,24 @@ export type ToolManagementResult = {
   text: string;
   /** True when `text` carries a tool's output (untrusted data for the model). */
   toolOutput?: boolean;
+  /** A private action's output: shown to the owner in the chat bubble only, never in `text`, never spoken. */
+  privateOutput?: string;
+  /** Suggested replies the chat shows as chips ("Install qpdf"); a tap sends `prompt` as the owner's next turn. */
+  chips?: { label: string; prompt: string }[];
 };
+
+/** "can you …", "kya tum … kar sakti ho", "क्या तुम … कर सकती हो": a question about what FRIDAY can do. */
+const CAN_DO_EXPLICIT = [
+  /^(?:do you have|have you got|is there)\s+(?:a|any)\s+(?:tool|toolkit)s?\s+(?:for|to|that|which|jo)\s+(.{3,200})$/i,
+  /^(?:koi|kya koi)\s+tool\s+hai\s+(?:jo|for|ke liye)?\s*(.{3,200}?)(?:\s+kar\s*(?:sake|sakta|sakti))?$/i,
+  /^kya\s+(?:tum|aap|friday)\s+(.{3,200}?)\s+kar\s+(?:sakti|sakte|sakta)\s+ho$/i,
+  /^kya\s+(?:tum|aap)\s+(.{3,200}?)\s+(?:kar\s+)?(?:sakti|sakte)\s+ho$/i,
+];
+const CAN_DO_POLITE = /^(?:can|could)\s+you\s+(.{3,200})$/i;
+const HEALTH_ASK =
+  /^(?:(?:are|is)\s+(?:all\s+)?(?:my|your|the|all)?\s*(?:tools?|toolkits?)\s+(?:ok|okay|fine|working|healthy|ready|alright|all right)|(?:check|test)\s+(?:my|your|the|all)?\s*(?:tools?|toolkits?)(?:\s+health)?|(?:tools?|toolkits?)\s+(?:health|status)(?:\s+check)?|(?:my|your|sab|saare|sare)?\s*tools?\s+(?:theek|thik|sahi)\s+(?:hain|hai|chal rahe hain)|(?:kya\s+)?(?:sab|saare|sare|mere|tumhare)\s+tools?\s+(?:theek|thik|sahi|kaam kar rahe)\s*(?:hain|hai)?)$/i;
+const INSTALL_DEP =
+  /^(?:install|set up|setup)\s+(?:the\s+)?([\w.+-]{2,40})\s+(?:for|so)\s+(?:my|your|the)\s+tools?(?:\s+can run)?$|^(?:tools?\s+ke\s+liye\s+)([\w.+-]{2,40})\s+install\s+kar(?:o|do)$/i;
 
 const TOOL_WORD = /\b(?:tools?|toolkits?)\b/i;
 
@@ -147,6 +195,25 @@ function normalize(prompt: string): string {
   return text
     .replace(/[।]/g, ".")
     .replace(/\b(?:please|friday|can you|could you|kindly|zara|na|plz|pls)\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .replace(/^[\s,;:.-]+/, "")
+    .trim();
+}
+
+/** A capability question in Roman letters: Hindi words mapped, "please"/"friday" dropped, "can you" kept. */
+function normalizeQuestion(prompt: string): string {
+  let text = String(prompt ?? "");
+  text = text
+    .replace(/क्या/g, "kya")
+    .replace(/तुम/g, "tum")
+    .replace(/आप/g, "aap")
+    .replace(/सकती/g, "sakti")
+    .replace(/सकते/g, "sakte")
+    .replace(/कर/g, "kar")
+    .replace(/हो/g, "ho");
+  for (const [from, to] of DEVANAGARI) text = text.replace(from, to);
+  return text
+    .replace(/\b(?:please|friday|kindly|zara|plz|pls)\b/gi, " ")
     .replace(/\s+/g, " ")
     .replace(/^[\s,;:.-]+/, "")
     .trim();
@@ -199,6 +266,25 @@ function filterFrom(lower: string, word?: string): ToolListFilter {
  * or asking word next to it; anything that names no real tool is left to the conversation by `manageTools`.
  */
 export function parseToolCommand(prompt: string): ToolCommand | null {
+  const raw = String(prompt ?? "")
+    .replace(/[?.!।]+\s*$/, "")
+    .trim();
+  const romanRaw = normalizeQuestion(raw);
+  // "are my tools OK?", "tools theek hain?"
+  if (HEALTH_ASK.test(romanRaw)) return { kind: "health" };
+  const dep = INSTALL_DEP.exec(romanRaw);
+  if (dep) return { kind: "install-dep", name: (dep[1] ?? dep[2] ?? "").toLowerCase() };
+  for (const re of CAN_DO_EXPLICIT) {
+    const m = re.exec(romanRaw);
+    if (m && m[1]) return { kind: "can-do", ask: m[1].trim(), explicit: true };
+  }
+  const polite = CAN_DO_POLITE.exec(romanRaw);
+  if (
+    polite &&
+    polite[1] &&
+    !/^(?:please\s+)?(?:turn|switch|enable|disable|run|list|show|tell)\b/i.test(polite[1])
+  )
+    return { kind: "can-do", ask: polite[1].trim(), explicit: false };
   const text = normalize(prompt);
   if (!text || text.length > 400) return null;
   if (!TOOL_WORD.test(text)) return null;
@@ -467,12 +553,30 @@ function actionMatches(a: ManagedAction, filter: ToolListFilter): boolean {
   return true;
 }
 
-/** The catalogue answer: counts, then toolkits by category, narrowed by a state, tier, category or word. */
-export function describeTools(tools: ManagedTool[], filter: ToolListFilter = ""): string {
+/** Toolkits whose health check found something missing (a program, a Python module, the wrong OS). */
+export function needSetup(
+  tools: ManagedTool[],
+  health: Record<string, ToolkitHealth> | null | undefined,
+): ManagedTool[] {
+  if (!health) return [];
+  return tools.filter((t) => health[t.id] && health[t.id]!.ok === false);
+}
+
+/**
+ * The catalogue answer: counts (toolkits, actions, on, need setup), then toolkits by category with a count each,
+ * narrowed by a state, tier, category or word. It never lists every action unless one toolkit is asked about.
+ */
+export function describeTools(
+  tools: ManagedTool[],
+  filter: ToolListFilter = "",
+  health: Record<string, ToolkitHealth> | null = null,
+): string {
   const actions = tools.flatMap((t) => t.actions);
   const on = actions.filter((a) => a.enabled);
+  const setup = needSetup(tools, health);
+  const categories = new Set(tools.map((t) => t.category || "other"));
   const lines = [
-    `${tools.length} toolkit(s) with ${actions.length} action(s): ${on.filter((a) => a.risk === "safe").length} on, ${on.filter((a) => a.risk !== "safe").length} on but ask each time, ${actions.length - on.length} off. ${tools.filter((t) => t.shipped).length} ship with FRIDAY, ${tools.filter((t) => !t.shipped).length} were added.`,
+    `${tools.length} toolkit(s) in ${categories.size} categories with ${actions.length} action(s): ${on.filter((a) => a.risk === "safe").length} on, ${on.filter((a) => a.risk !== "safe").length} on but ask each time, ${actions.length - on.length} off${health ? `; ${setup.length} need setup` : ""}. ${tools.filter((t) => t.shipped).length} ship with FRIDAY, ${tools.filter((t) => !t.shipped).length} were added.`,
   ];
   const actionFilter = ["on", "off", "asks", "safe", "write", "exec"].includes(filter);
   let pool = tools;
@@ -505,7 +609,7 @@ export function describeTools(tools: ManagedTool[], filter: ToolListFilter = "")
       return `${t.name} (${t.actions.length} action(s), ${stateOf(t)})`;
     });
     lines.push(
-      `${category}: ${parts.join("; ")}${list.length > 12 ? `; and ${list.length - 12} more` : ""}`,
+      `${category} (${list.length}): ${parts.join("; ")}${list.length > 12 ? `; and ${list.length - 12} more` : ""}`,
     );
   }
   if (!filter)
@@ -611,7 +715,20 @@ export async function manageTools(
     result(out.state === "done" || out.state === "waiting", gateText(what, out));
   const tools = await host.list();
 
-  if (command.kind === "list") return result(true, describeTools(tools, command.filter));
+  if (command.kind === "health") {
+    const health = await readHealth(host, true);
+    return healthAnswer(tools, health, result);
+  }
+
+  if (command.kind === "install-dep") return installDependency(command.name, tools, host, result);
+
+  if (command.kind === "can-do") {
+    const health = await readHealth(host);
+    return canDo(command.ask, command.explicit, tools, health, result);
+  }
+
+  if (command.kind === "list")
+    return result(true, describeTools(tools, command.filter, await readHealth(host)));
 
   if (command.kind === "create") {
     const out = await host.create({ goal: command.goal });
@@ -770,6 +887,15 @@ export async function manageTools(
         rest = rest.slice(first.length).replace(/^\s*(?:on|with|for|:)?\s*/i, "");
       } else if (tool.actions.length === 1) {
         chosen = tool.actions[0]!;
+      } else {
+        // "run the weather tool will it rain in Pune": the action of that toolkit the words fit best (G6).
+        const best = bestAction(tool, rest);
+        if (best.ask)
+          return result(
+            false,
+            `Which one: ${tool.name} › ${best.ask[0]!.name.replace(/_/g, " ")} or ${best.ask[1]!.name.replace(/_/g, " ")}? Say "run the ${tool.name} tool <action> ...".`,
+          );
+        if (best.action) chosen = best.action;
       }
     } else {
       rest = rest.replace(/^\s*(?:on|with|for|:)?\s*/i, "");
@@ -804,14 +930,35 @@ export async function manageTools(
       ? { action: chosen.name, ...check.args }
       : { ...check.args };
     const out = await host.run(tool.id, input);
-    const record = (asRecord(out) ?? { ok: false, error: "no answer" }) as Record<string, unknown>;
+    const full = (asRecord(out) ?? { ok: false, error: "no answer" }) as Record<string, unknown>;
+    // A private output never reaches the status line either (the voice says that line): only whether it ran.
+    const record =
+      chosen.private || full["private"] === true
+        ? { ok: full["ok"] === true, ...(full["ok"] === true ? {} : { error: full["error"] }) }
+        : full;
     const status = host.summarize
       ? await host.summarize(`run ${label}`, record, Boolean(options.voice))
       : out.ok
         ? `Done — ${label}.`
         : `I couldn't run ${label} — ${String(out.error ?? "it failed")}.`;
-    if (!out.ok) return result(false, status);
+    if (!out.ok) {
+      const env = environmentOf(out);
+      if (env.needsInstall) {
+        const name = env.needsInstall.name || env.needsInstall.catalogId;
+        return result(
+          false,
+          `${status} ${label} needs ${name}: say "install ${name}" or press Install in the Install Manager.`,
+          { chips: [{ label: `Install ${name}`, prompt: `install ${name}` }] },
+        );
+      }
+      return result(false, status);
+    }
     const output = describeToolValue(out.value);
+    if (chosen.private || (out as { private?: boolean }).private === true)
+      // The output is for the owner's eyes: shown in the chat bubble, never in the text a model reads or the voice says.
+      return result(true, `${status} Its output is private: it is shown to the owner only.`, {
+        privateOutput: output.slice(0, 4000),
+      });
     return result(
       true,
       `${status}\n${fenceToolOutput(label, options.voice ? output.slice(0, 600) : output)}`,
@@ -831,6 +978,217 @@ export async function manageTools(
     done,
     action,
   );
+}
+
+type Answer = (
+  ok: boolean,
+  text: string,
+  extra?: Partial<ToolManagementResult>,
+) => ToolManagementResult;
+
+async function readHealth(
+  host: ToolManagerHost,
+  force = false,
+): Promise<Record<string, ToolkitHealth> | null> {
+  if (!host.health) return null;
+  try {
+    return await host.health(force);
+  } catch {
+    return null;
+  }
+}
+
+/** The entries of a managed toolkit as the router scores them (its listed manifest), or none for a bare one. */
+const entriesOf = (tool: ManagedTool): ActionEntry[] =>
+  tool.source ? actionEntries(tool.source).filter((entry) => !entry.alias && entry.action) : [];
+
+/**
+ * The action of one toolkit that the words fit best, among those that are on (G6). Two within 0.1 of each other is a
+ * question ("Which one: A or B?"); nothing that fits leaves the caller's own question.
+ */
+export function bestAction(
+  tool: ManagedTool,
+  words: string,
+): { action?: ManagedAction; ask?: [ManagedAction, ManagedAction] } {
+  const text = String(words ?? "").trim();
+  if (!text) return {};
+  const scored = entriesOf(tool)
+    .map((entry) => ({
+      action: tool.actions.find((a) => a.name === entry.action!.name),
+      score: scoreEntry(text, entry),
+    }))
+    .filter(
+      (row): row is { action: ManagedAction; score: number } =>
+        Boolean(row.action?.enabled) && row.score >= MIN_SCORE,
+    )
+    .sort((a, b) => b.score - a.score);
+  if (!scored.length) return {};
+  const [first, second] = scored;
+  if (second && first!.score - second.score < 0.1 && first!.action.name !== second.action.name)
+    return { ask: [first!.action, second.action] };
+  return { action: first!.action };
+}
+
+/** What one action's health says: the programs it is missing, or that it does not run on this PC. */
+function actionNeeds(
+  tool: ManagedTool,
+  action: ManagedAction,
+  health: Record<string, ToolkitHealth> | null,
+): { missing: MissingDependency[]; platformOk: boolean } {
+  const entry = health?.[tool.id];
+  const own = entry?.actions?.[action.name];
+  const missing = (own?.missing ?? (own ? [] : (entry?.missing ?? []))).filter(Boolean);
+  return { missing, platformOk: (own?.platformOk ?? entry?.platformOk) !== false };
+}
+
+const spokenName = (name: string) => name.replace(/_/g, " ");
+
+/** "can you …", "do you have a tool for …": the top three actions for it, in a dry run (nothing runs). */
+export function canDo(
+  ask: string,
+  explicit: boolean,
+  tools: ManagedTool[],
+  health: Record<string, ToolkitHealth> | null,
+  result: Answer,
+): ToolManagementResult | null {
+  const sources = tools.map((t) => t.source).filter((t): t is ToolPackManifest => Boolean(t));
+  const byId = new Map(tools.map((t) => [t.id, t] as const));
+  const hits = candidateTools(ask, sources)
+    .flatMap((source) => {
+      const tool = byId.get(source.id);
+      return tool
+        ? entriesOf(tool).map((entry) => ({
+            tool,
+            action: tool.actions.find((a) => a.name === entry.action!.name)!,
+            score: scoreEntry(ask, entry),
+          }))
+        : [];
+    })
+    .filter((hit) => hit.action && hit.score >= MIN_SCORE)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 3);
+  if (!hits.length) {
+    // "can you write me a poem" is a request, not a question about tools: the conversation answers it.
+    if (!explicit) return null;
+    return result(
+      true,
+      `No tool for that yet. I can write one: say "create a tool that ${ask}" (it is tested in the sandbox and waits for your OK, like Create and test on the Tools page).`,
+    );
+  }
+  const chips: { label: string; prompt: string }[] = [];
+  const lines = hits.map(({ tool, action }) => {
+    const label = `${tool.name} › ${spokenName(action.name)}`;
+    const needs = actionNeeds(tool, action, health);
+    if (!needs.platformOk) return `${label} exists, but it does not run on this PC.`;
+    if (needs.missing.length) {
+      const dep = needs.missing[0]!;
+      const name = dep.name || dep.catalogId || dep.bin;
+      if (!chips.some((chip) => chip.prompt === `install ${name}`))
+        chips.push({ label: `Install ${name}`, prompt: `install ${name}` });
+      return `Yes, ${label}${action.risk !== "safe" ? " (asks first)" : ""}. It needs ${name}: say "install ${name}" or Install it from the Install Manager.`;
+    }
+    if (action.sensitive)
+      return `${label} exists; it is sensitive, so only you run it, from the Tools page.`;
+    if (!action.enabled)
+      return `${label} can, but it's off. Say "turn on the ${tool.name} tool ${spokenName(action.name)} action".`;
+    return `Yes, ${label}${action.risk !== "safe" ? " (asks first)" : ""}: ${action.summary.replace(/[.\s]+$/, "")}.`;
+  });
+  const top = hits[0]!;
+  const topNeeds = actionNeeds(top.tool, top.action, health);
+  // "can you convert 5 km to miles" with a ready, safe action that is on: the router just does it.
+  if (
+    !explicit &&
+    top.action.enabled &&
+    top.action.risk === "safe" &&
+    !top.action.sensitive &&
+    !topNeeds.missing.length &&
+    topNeeds.platformOk
+  )
+    return null;
+  return result(true, lines.join("\n"), chips.length ? { chips: chips.slice(0, 3) } : {});
+}
+
+/** "are my tools OK?": the health of every toolkit, said briefly, with what to install. */
+export function healthAnswer(
+  tools: ManagedTool[],
+  health: Record<string, ToolkitHealth> | null,
+  result: Answer,
+): ToolManagementResult {
+  if (!health)
+    return result(
+      false,
+      `I could not read the tools' health right now. ${describeTools(tools).split("\n")[0]}`,
+    );
+  const known = tools.filter((t) => health[t.id]);
+  const broken = known.filter((t) => health[t.id]!.ok === false);
+  const wrongOs = broken.filter((t) => health[t.id]!.platformOk === false);
+  const needs = new Map<string, { name: string; tools: string[] }>();
+  for (const tool of broken) {
+    for (const dep of health[tool.id]!.missing ?? []) {
+      const name = dep.name || dep.catalogId || dep.bin;
+      const row = needs.get(name) ?? { name, tools: [] };
+      row.tools.push(tool.name);
+      needs.set(name, row);
+    }
+    for (const mod of health[tool.id]!.python ?? []) {
+      const name = `Python ${mod}`;
+      const row = needs.get(name) ?? { name, tools: [] };
+      row.tools.push(tool.name);
+      needs.set(name, row);
+    }
+  }
+  const partly = known.filter((t) => health[t.id]!.ok && health[t.id]!.partly).length;
+  const lines = [
+    broken.length
+      ? `${known.length - broken.length} of ${known.length} toolkits are ready; ${broken.length} need setup${partly ? `, ${partly} partly ready` : ""}.`
+      : `All ${known.length} toolkits are ready${partly ? ` (${partly} partly: an optional program is missing)` : ""}.`,
+  ];
+  if (needs.size)
+    lines.push(
+      `Missing: ${[...needs.values()]
+        .slice(0, 8)
+        .map((row) => `${row.name} (for ${row.tools.slice(0, 3).join(", ")})`)
+        .join("; ")}.`,
+    );
+  if (wrongOs.length)
+    lines.push(
+      `Not for this PC: ${wrongOs
+        .map((t) => t.name)
+        .slice(0, 6)
+        .join(", ")}.`,
+    );
+  if (needs.size) lines.push(`Say "install <name>", or press Install on the Tools page.`);
+  const chips = [...needs.values()]
+    .filter((row) => !row.name.startsWith("Python "))
+    .slice(0, 3)
+    .map((row) => ({ label: `Install ${row.name}`, prompt: `install ${row.name}` }));
+  return result(true, lines.join("\n"), chips.length ? { chips } : {});
+}
+
+/** "install qpdf for my tools": the same Install Manager consent path as "install qpdf" (G10). */
+async function installDependency(
+  name: string,
+  tools: ManagedTool[],
+  host: ToolManagerHost,
+  result: Answer,
+): Promise<ToolManagementResult> {
+  const health = await readHealth(host);
+  const want = name.toLowerCase();
+  const dep = Object.values(health ?? {})
+    .flatMap((row) => row.missing ?? [])
+    .find((row) =>
+      [row.bin, row.name, row.catalogId].some((v) => String(v ?? "").toLowerCase() === want),
+    );
+  const label = dep?.name || name;
+  if (!host.install)
+    return result(false, `Install ${label} from the Install Manager; I cannot queue it from here.`);
+  const out = await host.install(label);
+  if (!out)
+    return result(
+      false,
+      `The Install Manager has no package called ${label}. ${describeTools(tools).split("\n")[0]}`,
+    );
+  return result(true, out);
 }
 
 function safeJson(text: string): unknown {
@@ -948,6 +1306,7 @@ export function managedFrom(tool: ToolPackManifest): ManagedTool {
         enabled: a.enabled,
         key: `${tool.id}#${a.name}`,
         params: a.params,
+        ...(extrasOf(a).private === true ? { private: true } : {}),
       }))
     : [
         {
@@ -972,6 +1331,7 @@ export function managedFrom(tool: ToolPackManifest): ManagedTool {
       Object.entries(tool.aliases ?? {}).map(([id, target]) => [id, target.action]),
     ),
     keywords: tool.keywords ?? [],
+    source: tool,
   };
 }
 
@@ -1017,6 +1377,13 @@ export const defaultHost: ToolManagerHost = {
   },
   gate: (title, rationale, risk, evidence, apply) =>
     skillHost.gate(title, rationale, risk, evidence, apply),
+  health: (force) => readToolHealth(Boolean(force)),
+  async install(name) {
+    // The chat's own install command: the Install Manager queues it and the autonomy dial decides about consent.
+    const { handleInstallerCommand } = await import("../installer-engine");
+    const reply = handleInstallerCommand(`install ${name}`);
+    return reply && !/does not know/i.test(reply) ? reply : null;
+  },
   async summarize(label, result, voice) {
     // Loaded on use: brain-engine loads the chat brain, which loads this file.
     const { describeToolResult } = await import("../brain-engine");

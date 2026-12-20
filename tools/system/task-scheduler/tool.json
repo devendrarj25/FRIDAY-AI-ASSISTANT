@@ -1,0 +1,282 @@
+{
+  "schema": 2,
+  "name": "Task Scheduler",
+  "version": "1.0.0",
+  "category": "system",
+  "summary": "Read every scheduled task and its history; create and manage FRIDAY's own tasks in the \\FRIDAY\\ folder.",
+  "description": "Reads every scheduled task on this PC: the list, one task's triggers and actions, and its run history. Changes stay inside the \\FRIDAY\\ folder: turning a task on or off and deleting it ask first, running one now is off until you turn it on, and creating one is a sensitive action that stays off: a created task can only open a document with its default app or run a FRIDAY workflow, never a command. Windows only.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["system.read", "system.schedule"],
+  "risk": "exec",
+  "keywords": ["task scheduler", "scheduled task", "schedule", "cron", "every day", "at logon"],
+  "inputs": ["folder", "state", "name", "limit", "trigger", "at", "day", "kind", "target"],
+  "approvalPrompt": "FRIDAY wants to change a scheduled task in its \\FRIDAY\\ folder. Allow this?",
+  "requires": {
+    "platform": ["win32"]
+  },
+  "actions": {
+    "tasks": {
+      "summary": "List scheduled tasks",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["scheduled tasks", "schedule", "task scheduler", "jobs"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "description": "A task folder such as \\FRIDAY\\ or \\Microsoft\\Windows\\ (default: every folder).",
+            "maxLength": 260
+          },
+          "state": {
+            "type": "string",
+            "description": "ready, running, disabled or all (default all).",
+            "enum": ["ready", "running", "disabled", "all"]
+          }
+        }
+      },
+      "example": {
+        "folder": "\\FRIDAY\\"
+      },
+      "approvalPrompt": null,
+      "phrases": ["list my scheduled tasks", "scheduled tasks dikhao"]
+    },
+    "task": {
+      "summary": "Show one task: triggers, actions, last and next run",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["task", "trigger", "next run", "last result"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The task's name, or \\Folder\\Name.",
+            "maxLength": 300
+          },
+          "folder": {
+            "type": "string",
+            "description": "Its folder (default \\FRIDAY\\).",
+            "maxLength": 260
+          }
+        }
+      },
+      "example": {
+        "name": "\\Microsoft\\Windows\\Defrag\\ScheduledDefrag"
+      },
+      "approvalPrompt": null,
+      "phrases": ["when does the defrag task run next"]
+    },
+    "history": {
+      "summary": "Show a task's recent runs",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["history", "runs", "log", "task"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The task's name, or \\Folder\\Name.",
+            "maxLength": 300
+          },
+          "folder": {
+            "type": "string",
+            "description": "Its folder (default \\FRIDAY\\).",
+            "maxLength": 260
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many events, 1 to 200 (default 20).",
+            "minimum": 1,
+            "maximum": 200
+          }
+        }
+      },
+      "example": {
+        "name": "\\Microsoft\\Windows\\Defrag\\ScheduledDefrag",
+        "limit": 5
+      },
+      "approvalPrompt": null,
+      "phrases": ["when did the backup task last run", "task ki history dikhao"]
+    },
+    "enable": {
+      "summary": "Turn on a FRIDAY scheduled task",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["enable", "turn on", "task"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The task's name in FRIDAY's \\FRIDAY\\ folder.",
+            "maxLength": 64
+          }
+        }
+      },
+      "example": {
+        "name": "Morning brief"
+      },
+      "approvalPrompt": "FRIDAY wants to turn on one of its scheduled tasks. Allow this?",
+      "phrases": ["turn on my FRIDAY task", "task chalu karo"]
+    },
+    "disable": {
+      "summary": "Turn off a FRIDAY scheduled task",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["disable", "turn off", "pause", "task"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The task's name in FRIDAY's \\FRIDAY\\ folder.",
+            "maxLength": 64
+          }
+        }
+      },
+      "example": {
+        "name": "Morning brief"
+      },
+      "approvalPrompt": "FRIDAY wants to turn off one of its scheduled tasks. Allow this?",
+      "phrases": ["turn off my FRIDAY task", "task band karo"]
+    },
+    "run_now": {
+      "summary": "Run a FRIDAY scheduled task now",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["run", "start", "now", "task"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The task's name in FRIDAY's \\FRIDAY\\ folder.",
+            "maxLength": 64
+          }
+        }
+      },
+      "example": {
+        "name": "Morning brief"
+      },
+      "approvalPrompt": "FRIDAY wants to run one of its scheduled tasks now. Allow this?",
+      "phrases": ["run my FRIDAY task now", "task abhi chalao"]
+    },
+    "create": {
+      "summary": "Schedule a document to open, or a FRIDAY workflow to run (in \\FRIDAY\\ only)",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": true,
+      "keywords": ["create", "schedule", "every day", "at logon", "task"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "trigger", "kind", "target"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "A name for the task (letters, digits, space . _ -).",
+            "maxLength": 64
+          },
+          "trigger": {
+            "type": "string",
+            "description": "once, daily, weekly or logon.",
+            "enum": ["once", "daily", "weekly", "logon"]
+          },
+          "at": {
+            "type": "string",
+            "description": "The time, like 09:30 or 2026-12-24T09:30 (not for logon).",
+            "maxLength": 40
+          },
+          "day": {
+            "type": "string",
+            "description": "For weekly: the weekday.",
+            "enum": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+          },
+          "kind": {
+            "type": "string",
+            "description": "open_file opens a document with its default app; run_friday_workflow runs a FRIDAY workflow.",
+            "enum": ["open_file", "run_friday_workflow"]
+          },
+          "target": {
+            "type": "string",
+            "description": "The document's full path, or the workflow's id.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "name": "Morning brief",
+        "trigger": "daily",
+        "at": "08:30",
+        "kind": "run_friday_workflow",
+        "target": "morning-brief"
+      },
+      "approvalPrompt": "FRIDAY wants to create a scheduled task in its \\FRIDAY\\ folder. Allow this?",
+      "phrases": [
+        "every morning at 8:30 run my morning brief workflow",
+        "roz subah 9 baje ye file kholo"
+      ]
+    },
+    "delete": {
+      "summary": "Delete a FRIDAY scheduled task",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["delete", "remove", "task"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The task's name in FRIDAY's \\FRIDAY\\ folder.",
+            "maxLength": 64
+          }
+        }
+      },
+      "example": {
+        "name": "Morning brief"
+      },
+      "approvalPrompt": "FRIDAY wants to delete one of its scheduled tasks. Allow this?",
+      "phrases": ["delete my FRIDAY task", "task hata do"]
+    }
+  }
+}

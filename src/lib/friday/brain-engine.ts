@@ -774,7 +774,21 @@ export type BrainState = {
   schedule: ScheduledJob[];
   log: BrainLog[];
   stats: { requests: number; toolCalls: number; approvals: number; lessons: number; avgMs: number };
+  /**
+   * Per run: a private toolkit action's output for the owner's eyes in that reply's bubble only, and suggested replies
+   * ("Install qpdf") the chat shows as buttons. Kept in memory for the last few runs, never saved with the chat, never
+   * in a message's text, so no model and no voice ever gets it.
+   */
+  turnExtras: Record<string, TurnExtras>;
 };
+
+/** What a reply bubble shows beside its text (BrainState.turnExtras). */
+export type TurnExtras = {
+  ownerOnly?: { label: string; text: string }[];
+  chips?: { label: string; prompt: string }[];
+};
+/** Runs whose extras are kept. */
+const TURN_EXTRAS_KEPT = 12;
 
 /* --------------------------------------------------------------- utilities */
 
@@ -1274,9 +1288,38 @@ class BrainStore {
     schedule: [],
     log: [],
     stats: { requests: 0, toolCalls: 0, approvals: 0, lessons: 0, avgMs: 0 },
+    turnExtras: {},
   };
 
   private snapshot: BrainState = this.state;
+
+  /** Keeps a run's owner-only output and suggested replies for its bubble (the last TURN_EXTRAS_KEPT runs). */
+  private noteTurnExtras(
+    runId: string,
+    cognition: { ownerOnly?: TurnExtras["ownerOnly"]; chips?: TurnExtras["chips"] },
+  ) {
+    const ownerOnly = (cognition.ownerOnly ?? [])
+      .filter((row) => row && typeof row.text === "string" && row.text)
+      .slice(0, 4)
+      .map((row) => ({
+        label: String(row.label || "output").slice(0, 80),
+        text: row.text.slice(0, 4000),
+      }));
+    const chips = (cognition.chips ?? [])
+      .filter((chip) => chip && typeof chip.prompt === "string" && chip.prompt.trim())
+      .slice(0, 3)
+      .map((chip) => ({
+        label: String(chip.label || chip.prompt).slice(0, 60),
+        prompt: chip.prompt.slice(0, 200),
+      }));
+    if (!ownerOnly.length && !chips.length) return;
+    const kept = Object.entries(this.state.turnExtras).slice(-(TURN_EXTRAS_KEPT - 1));
+    this.state.turnExtras = Object.fromEntries([
+      ...kept,
+      [runId, { ...(ownerOnly.length ? { ownerOnly } : {}), ...(chips.length ? { chips } : {}) }],
+    ]);
+    this.emit(false);
+  }
 
   subscribe = (l: () => void) => {
     this.listeners.add(l);
@@ -2921,6 +2964,7 @@ class BrainStore {
       return;
     }
     if (this.activeRequestId !== requestId) return; // superseded by a newer run
+    this.noteTurnExtras(run.id, cognition);
 
     // SENSITIVE is a hard stop for a cloud model, also when the words sit in an attachment, the screen or a
     // recalled memory and the typed line is innocent. A hit (or the caller's flag) takes the private route.
