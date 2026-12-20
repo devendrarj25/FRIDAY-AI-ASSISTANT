@@ -179,7 +179,8 @@ describe.runIf(pwsh !== null)("run for real in PowerShell 7", () => {
         encoding: "utf8",
         timeout: 90_000,
       });
-      return `${out.stdout}${out.stderr}`;
+      // PowerShell on Windows ends lines with CRLF; the assertions read lines, so compare with LF.
+      return `${out.stdout}${out.stderr}`.replace(/\r\n/g, "\n");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

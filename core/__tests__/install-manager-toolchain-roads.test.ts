@@ -624,12 +624,12 @@ describe("one row per program", () => {
         else seen.set(key, tool.id);
       }
     }
-    // Shared on purpose: `pip` runs as `python3 -m pip`; the YAML engine is PyYAML; the two CUDA ONNX rows are one
+    // Shared on purpose: `pip` runs as `python -m pip` (python3 off Windows); the YAML engine is PyYAML; the two CUDA ONNX rows are one
     // wheel per CUDA line; Docker Compose comes with Docker; the CUDA libraries and cuDNN are one wheel set.
     expect(twins.sort()).toEqual(
       [
         "cmd:docker Docker Desktop | Docker Compose",
-        "cmd:python3 Python | pip",
+        `cmd:${process.platform === "win32" ? "python" : "python3"} Python | pip`,
         "pip:nvidia-cudnn-cu12 CUDA runtime libraries | cuDNN",
         "pip:onnxruntime-gpu ONNX Runtime (GPU) | ONNX Runtime (GPU, CUDA 12)",
         "pip:pyyaml PyYAML (YAML) | YAML workflow engine",
