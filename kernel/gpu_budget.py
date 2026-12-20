@@ -25,9 +25,10 @@ from typing import Any
 STALE_SECONDS = 120.0
 RESERVE_FLOOR_MB = 1024
 RESERVE_FRACTION = 0.15
-# Codes that describe the card without taking it away. "vram-unread" was a fallback in earlier versions (a single failed
-# nvidia-smi read right after an Optimus card woke turned chat and speech onto the CPU); an old state file or environment
-# that still carries it must not keep that trap. The engines place models on the card themselves when memory is unknown.
+# Codes that describe the card without taking it away. "vram-unread" was a fallback in earlier versions
+# (a single failed nvidia-smi read right after an Optimus card woke turned chat and speech onto the CPU);
+# an old state file or environment that still carries it must not keep that trap.
+# The engines place models on the card themselves when memory is unknown.
 NON_BLOCKING = frozenset({"", "none", "vram-unread", "vram-low", "window-on-integrated"})
 
 
