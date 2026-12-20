@@ -8,3 +8,6 @@ fc8da975f0dc631ce379d865fc7d70b1fa88e18c:core/__tests__/finetune-gate.test.ts:ge
 37c590ca1cfa70c5826d2a45d406470edeb86d85:core/__tests__/update-root.test.ts:generic-api-key:1410
 37c590ca1cfa70c5826d2a45d406470edeb86d85:core/__tests__/update-methods-matrix.test.ts:generic-api-key:349
 37c590ca1cfa70c5826d2a45d406470edeb86d85:core/__tests__/update-methods-matrix.test.ts:generic-api-key:1104
+b0662939ae48a1786992ca9a3578f9d3c446d9b5:core/__tests__/tool-result-voice-summary.test.ts:generic-api-key:101
+b0662939ae48a1786992ca9a3578f9d3c446d9b5:core/__tests__/toolkits-data-dev.test.ts:curl-auth-user:820
+b0662939ae48a1786992ca9a3578f9d3c446d9b5:core/__tests__/toolkits-data-dev.test.ts:generic-api-key:721
