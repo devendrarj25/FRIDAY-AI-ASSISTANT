@@ -16,6 +16,9 @@ const KINDS = Object.freeze([
   "download",
   "keep-awake",
   "media",
+  "setup",
+  "work",
+  "share",
 ]);
 const MAX_JOBS = 64;
 

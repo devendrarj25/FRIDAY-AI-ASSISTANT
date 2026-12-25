@@ -92,7 +92,7 @@ const typing = (target: EventTarget | null) =>
 
 function ToolsPage() {
   const navigate = useNavigate();
-  const raw = useSearch({ strict: false }) as Record<string, unknown>;
+  const raw = (useSearch({ strict: false, shouldThrow: false }) ?? {}) as Record<string, unknown>;
   const link = parseToolsSearch(raw);
   const { supported, loading, error, items, refresh } = useCapabilities("tools");
   const state = useInstaller();

@@ -67,6 +67,9 @@ SENSITIVE_NAMES = (
     "provider-keys*",
     "voiceprint.json",
     "profile.enc",
+    # The owner's contacts, snippets and UPI name kept by the desk toolkits.
+    "*.private.json",
+    "*.private.json.*",
 )
 
 
@@ -654,6 +657,22 @@ def move(source: Path, target: Path, overwrite: bool = False) -> dict:
     return {"ok": True}
 
 
+ORIGINS = "origins.jsonl"
+ORIGINS_KEEP = 2000
+
+
+def remember_origin(kept: str, source: Path, root: Path) -> None:
+    """Note where a kept copy came from, so it can be put back there. A note that cannot be written loses nothing."""
+    origin = source.relative_to(root).as_posix() if source.is_relative_to(root) else str(source)
+    file = root / TRASH / ORIGINS
+    try:
+        lines = file.read_text(encoding="utf-8").splitlines() if file.exists() else []
+        lines.append(json.dumps({"kept": kept, "from": origin}, ensure_ascii=False))
+        file.write_text("\n".join(lines[-ORIGINS_KEEP:]) + "\n", encoding="utf-8")
+    except (OSError, UnicodeError):
+        return
+
+
 def trash(path: Path, root: Path) -> dict:
     """Delete means move into <workspace>/.friday-trash, so it can be put back."""
     if not path.exists():
@@ -671,7 +690,9 @@ def trash(path: Path, root: Path) -> dict:
         counter += 1
         target = bin_dir / f"{stamp}-{counter}-{path.name}"
     shutil.move(str(path), str(target))
-    return {"ok": True, "trashedTo": target.relative_to(root).as_posix()}
+    kept = target.relative_to(root).as_posix()
+    remember_origin(kept, path, root)
+    return {"ok": True, "trashedTo": kept}
 
 
 # ------------------------------------------------------------------- archives

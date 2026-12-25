@@ -211,7 +211,7 @@ const EXEC_PATTERNS = [
   /\bvm\.(?:runIn\w*|Script|compileFunction|createContext)\b/,
   /\beval\s*\(/,
   /\bnew\s+Function\s*\(/,
-  // The ways around a plain require("x"): an alias, a bracket lookup, the loader itself, a constructor.
+  // The ways around a plain require of a name: an alias, a bracket lookup, the loader itself, a constructor.
   /(?:[=,([:?]|\breturn|=>)\s*require\s*(?=[;,)\]}:|&]|$)/m,
   /\brequire\s*(?:\?\.\s*[([]|\.\s*(?:call|apply|bind|cache|extensions|main)\b|\[)/,
   /\bmodule\s*(?:\?\.|\.)\s*(?:require|constructor|_load|parent|children)\b|\bmodule\s*\[/,

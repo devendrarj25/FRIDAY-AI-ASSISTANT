@@ -650,6 +650,8 @@ export type Message = {
   interrupted?: boolean;
   /** Milliseconds of the reply the speaker had played at the cut, when the sample player's clock said. */
   playedMs?: number;
+  /** The turn took the private route (books, PC facts, sensitive text): later turns never carry it to a cloud model. */
+  private?: true;
 };
 
 export type MemoryHit = {
@@ -2155,7 +2157,17 @@ class BrainStore {
     this.emit();
   }
 
+  /** Mark both messages of every private run, so the mark is saved with the chat and outlives `privateRuns`. */
+  private markPrivateMessages() {
+    const unmarked = (m: Message) => !m.private && !!m.runId && this.privateRuns.has(m.runId);
+    if (!this.privateRuns.size || !this.state.messages.some(unmarked)) return;
+    this.state.messages = this.state.messages.map((m) =>
+      unmarked(m) ? { ...m, private: true as const } : m,
+    );
+  }
+
   private persist() {
+    this.markPrivateMessages();
     if (typeof window === "undefined") return;
     writeState(STORAGE_KEY, {
       settings: this.state.settings,
@@ -3621,6 +3633,7 @@ class BrainStore {
     sensitive?: boolean;
   }[] {
     const failed = new Set(this.state.runs.filter((r) => r.state === "failed").map((r) => r.id));
+    this.markPrivateMessages();
     return compactHistory(
       this.state.messages
         // A run stopped by the owner's interruption keeps the part that was heard (the model sees it cut, marked).
@@ -3635,7 +3648,7 @@ class BrainStore {
           return {
             role: m.role,
             text,
-            ...(looksSensitive(m.text) ? { sensitive: true as const } : {}),
+            ...(m.private || looksSensitive(m.text) ? { sensitive: true as const } : {}),
           };
         }),
     );

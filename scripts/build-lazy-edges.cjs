@@ -49,6 +49,7 @@ const LAZY_EDGE_MODULES = [
  */
 const QUIET_BOTH_WAYS_MODULES = [
   "src/components/friday/WorkflowVisualBuilder.tsx",
+  "src/lib/friday/ask.ts",
   "src/lib/friday/brain/cognitive-baseline.ts",
   "src/lib/friday/brain/skill-manager.ts",
   "src/lib/friday/brain/tool-forge.ts",

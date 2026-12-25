@@ -8,7 +8,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { keyOf } = require("./plan.cjs");
+const { keyOf } = require("./rename-plan.cjs");
 
 const KEEP_JOURNALS = 50;
 const there = (file) => {

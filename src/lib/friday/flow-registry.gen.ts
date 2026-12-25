@@ -8419,6 +8419,12 @@ export const FLOW_REGISTRY = {
       file: "tools/data/charts/tool.json",
     },
     {
+      id: "tools/data/crypto-prices/tool",
+      kind: "tool",
+      name: "Crypto Prices",
+      file: "tools/data/crypto-prices/tool.json",
+    },
+    {
       id: "tools/data/data-toolkit/tool",
       kind: "tool",
       name: "Data Toolkit",
@@ -8443,10 +8449,22 @@ export const FLOW_REGISTRY = {
       file: "tools/data/http-client/tool.json",
     },
     {
+      id: "tools/data/mutual-funds/tool",
+      kind: "tool",
+      name: "Mutual Funds",
+      file: "tools/data/mutual-funds/tool.json",
+    },
+    {
       id: "tools/data/regex-lab/tool",
       kind: "tool",
       name: "Regex Lab",
       file: "tools/data/regex-lab/tool.json",
+    },
+    {
+      id: "tools/data/world-data/tool",
+      kind: "tool",
+      name: "World Data",
+      file: "tools/data/world-data/tool.json",
     },
     {
       id: "tools/developer/dev-env/tool",
@@ -8519,6 +8537,12 @@ export const FLOW_REGISTRY = {
       kind: "tool",
       name: "PDF Studio",
       file: "tools/documents/pdf-studio/tool.json",
+    },
+    {
+      id: "tools/documents/slides-studio/tool",
+      kind: "tool",
+      name: "Slides Studio",
+      file: "tools/documents/slides-studio/tool.json",
     },
     {
       id: "tools/documents/spreadsheets/tool",
@@ -8597,6 +8621,12 @@ export const FLOW_REGISTRY = {
       kind: "tool",
       name: "Food Facts",
       file: "tools/knowledge/food-facts/tool.json",
+    },
+    {
+      id: "tools/knowledge/india-codes/tool",
+      kind: "tool",
+      name: "India Codes",
+      file: "tools/knowledge/india-codes/tool.json",
     },
     {
       id: "tools/knowledge/knowledge/tool",
@@ -9727,8 +9757,8 @@ export const FLOW_REGISTRY = {
       total: 200,
     },
     capabilities: {
-      mapped: 1028,
-      total: 1028,
+      mapped: 1033,
+      total: 1033,
     },
     ipc: {
       mapped: 630,

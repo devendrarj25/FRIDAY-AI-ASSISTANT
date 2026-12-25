@@ -40,7 +40,7 @@ const put = (ws: string, files: Record<string, string | Buffer>) => {
 /* ------------------------------------------------------------------ Bulk Rename */
 
 const rename = require_("../../tools/filesystem/bulk-rename/index.cjs");
-const plan = require_("../../tools/filesystem/bulk-rename/lib/plan.cjs");
+const plan = require_("../../tools/filesystem/bulk-rename/lib/rename-plan.cjs");
 const renameApply = require_("../../tools/filesystem/bulk-rename/lib/apply.cjs");
 const meta = require_("../../tools/filesystem/bulk-rename/lib/meta.cjs");
 const { toLatin } = require_("../../tools/filesystem/bulk-rename/lib/hinglish.cjs");

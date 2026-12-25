@@ -146,6 +146,7 @@ import { observeInstallerState, installerLookRequested } from "./installer-obser
 import { observeLibraryState, libraryLookRequested } from "./library-observe";
 import { observeProjectWorkspaceState, projectLookRequested } from "./project-workspace-observe";
 import { observeBrowserState, browserLookRequested } from "./browser-observe";
+import { LEDGER_MARK } from "../owner-work-logic";
 import { projectWorkspaces } from "../project-workspace-engine";
 import { filterMemoriesForProject } from "../project-workspace-logic";
 import { proposeFabricLimitation } from "../self/limitation-loop";
@@ -1918,7 +1919,8 @@ class CoreBrain {
 
     // This PC's hardware, software and running apps are private facts: when a question about them reaches the
     // model, they carry the SENSITIVE header and the turn takes the local-only route (brain-engine reads privateFacts).
-    let privateFacts = selfPrivate;
+    // Text that came out of the owner's books carries its mark and stays on this PC too.
+    let privateFacts = selfPrivate || String(evidence ?? "").includes(LEDGER_MARK);
     const pcBlock = await pcFactsBlock(prompt).catch(() => "");
     if (pcBlock) {
       evidence = [evidence, pcBlock].filter(Boolean).join("\n\n");

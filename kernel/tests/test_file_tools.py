@@ -248,3 +248,22 @@ def test_docker_bind_mount_survives_a_comma_or_quote_in_the_folder(tmp_path):
     )
     plain = toolchain_gate.plan_docker("run", {"docker": "docker", "image": "alpine"}, tmp_path)
     assert plain["argv"][plain["argv"].index("--mount") + 1].startswith("type=bind,src=")
+
+
+def test_a_deleted_file_remembers_where_it_was(tmp_path):
+    import json
+
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes" / "a.txt").write_text("keep me", encoding="utf-8")
+    reg, authority = registry(tmp_path)
+    out = approved(reg, authority, "fs.delete", {"path": "notes/a.txt"})
+    lines = (tmp_path / ".friday-trash" / "origins.jsonl").read_text(encoding="utf-8").splitlines()
+    assert json.loads(lines[-1]) == {"kept": out["trashedTo"], "from": "notes/a.txt"}
+
+
+def test_the_owners_private_stores_are_never_read(tmp_path):
+    (tmp_path / "memory").mkdir()
+    for name in ("contacts.private.json", "contacts.private.json.bak"):
+        (tmp_path / "memory" / name).write_text('[{"name": "x"}]', encoding="utf-8")
+        reg, authority = registry(tmp_path)
+        assert approved(reg, authority, "fs.read", {"path": f"memory/{name}"})["ok"] is False

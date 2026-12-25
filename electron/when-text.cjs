@@ -286,7 +286,11 @@ function calendarDate(raw, today) {
     `\\b(${MONTH})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b(?!\\s*(?::|am\\b|pm\\b|baje\\b))(?:,?\\s*(\\d{4})\\b)?`,
   ).exec(raw);
   if (m) return settle(m[0], m[3] ? Number(m[3]) : null, MONTHS[m[1]], Number(m[2]));
-  m = /\b(\d{1,2})\s*tarikh\b/.exec(raw) || /\bon\s+the\s+(\d{1,2})(?:st|nd|rd|th)\b/.exec(raw);
+  m =
+    /\b(\d{1,2})\s*tarikh\b/.exec(raw) ||
+    /\bon\s+the\s+(\d{1,2})(?:st|nd|rd|th)\b(?!\s+(?:floor|page|line|row|day|time|try|attempt|place|team|level|step|one)\b)/.exec(
+      raw,
+    );
   if (m) {
     const date = Number(m[1]);
     for (let ahead = 0; ahead < 12; ahead += 1) {

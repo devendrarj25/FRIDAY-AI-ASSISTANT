@@ -1,6 +1,7 @@
 // FRIDAY · tools/productivity/money-desk · Money Desk
 //
-// UPI collect QR, expenses, who owes whom, statement import, budgets and an invoice register, on the owner's own booksn// (`ctx.services.ledger`). Every answer is private. FRIDAY never pays: there is no payment call anywhere here.
+// UPI collect QR, expenses, who owes whom, statement import, budgets and an invoice register, on the owner's own books
+// (`ctx.services.ledger`). Every answer is private. FRIDAY never pays: there is no payment call anywhere here.
 // tool.json declares each action (risk, default, params, phrases); the work is in ./lib, with `ctx.services` (the
 // desktop) or `ctx.deps` (tests) as its dependencies.
 const { create } = require("./lib/money-desk.cjs");

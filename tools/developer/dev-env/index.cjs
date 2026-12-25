@@ -420,7 +420,11 @@ async function envFileCheck(input, ctx) {
   );
   const example = exampleName ? readEnvFile(at.path, exampleName) : null;
   if (!live && !example)
-    return { ok: false, error: "That folder has no .env and no .env.example." };
+    return {
+      ok: true,
+      found: false,
+      note: "That folder has no .env and no .env.example, so there is nothing to compare.",
+    };
   const diff = live && example ? E.compare(live, example) : null;
   const git = await runtime(ctx).which("git");
   let tracked = null;

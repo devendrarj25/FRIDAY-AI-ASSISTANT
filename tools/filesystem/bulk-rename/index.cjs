@@ -9,14 +9,14 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { Worker } = require("node:worker_threads");
-const P = require("./lib/plan.cjs");
+const P = require("./lib/rename-plan.cjs");
 const J = require("./lib/apply.cjs");
 const { readMeta, localParts } = require("./lib/meta.cjs");
 const { toLatin, hasDevanagari } = require("./lib/hinglish.cjs");
 
 const TITLE = "Bulk Rename";
 const ELECTRON = path.join(__dirname, "..", "..", "..", "electron");
-const WORKER = path.join(__dirname, "lib", "regex-worker.cjs");
+const WORKER = path.join(__dirname, "lib", "rename-worker.cjs");
 const TRANSLIT = path.join(__dirname, "..", "..", "knowledge", "knowledge", "py", "translit.py");
 const MAX_FILES = 5000;
 const SHOWN = 200;

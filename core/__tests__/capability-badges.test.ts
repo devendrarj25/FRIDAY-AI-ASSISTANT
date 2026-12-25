@@ -8,6 +8,7 @@ import path from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { toolsPageSource } from "./helpers/tools-page-source";
 import {
   CapabilityBadge,
   ContentUpdateReport,
@@ -235,14 +236,14 @@ describe("the six capability lists show the badge and the reset", () => {
   const routes = ["skills", "agents", "modules", "plugins", "tools", "workflows"] as const;
 
   it.each(routes)("%s imports the shared badge and shows one per row", (route) => {
-    const source = read(`src/routes/${route}.tsx`);
+    const source = route === "tools" ? toolsPageSource() : read(`src/routes/${route}.tsx`);
     expect(source).toContain('from "@/components/friday/CapabilityBadge"');
     expect(source).toContain("<CapabilityBadge");
     expect(source).toMatch(/status=\{[^}]+\}/);
   });
 
   it.each(routes)("%s offers Reset to built-in from the shared control, and re-lists", (route) => {
-    const source = read(`src/routes/${route}.tsx`);
+    const source = route === "tools" ? toolsPageSource() : read(`src/routes/${route}.tsx`);
     expect(source).toContain("<ResetBuiltinButton");
     expect(source).toMatch(/<ResetBuiltinButton[\s\S]{0,300}refresh=\{refresh\w*\}/);
   });

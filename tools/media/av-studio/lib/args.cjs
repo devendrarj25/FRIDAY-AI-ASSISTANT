@@ -111,7 +111,8 @@ function videoCodec(to, quality = "medium") {
   }
 }
 
-const head = (overwrite) => ["-hide_banner", "-nostdin", overwrite ? "-y" : "-n"];
+/** No `-nostdin` here: a polite stop writes `q` to FFmpeg's input, and with it the file is never finished. */
+const head = (overwrite) => ["-hide_banner", overwrite ? "-y" : "-n"];
 
 /** ffprobe JSON for one file. */
 const probeArgs = (input) => [

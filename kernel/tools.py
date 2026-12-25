@@ -204,6 +204,7 @@ def _write_with_backup(path: Path, content: object, workspace: Path, asked: str)
             shutil.copy2(path, target)
             _prune_write_backups(folder, target)
             kept = target.relative_to(workspace).as_posix()
+            file_tools.remember_origin(kept, path, workspace)
             result["backup"] = kept
             result["undo"] = {"tool": "fs.copy", "from": kept, "to": asked, "overwrite": True}
     path.parent.mkdir(parents=True, exist_ok=True)

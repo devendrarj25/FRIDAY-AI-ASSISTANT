@@ -30,6 +30,9 @@ const KIND_LABEL: Record<string, string> = {
   download: "download",
   "keep-awake": "keep awake",
   media: "media",
+  setup: "work setup",
+  work: "working",
+  share: "sharing",
 };
 
 export function ToolJobsPanel({ nameOf, now }: { nameOf: (id: string) => string; now: number }) {

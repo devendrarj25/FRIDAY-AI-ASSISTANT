@@ -199,7 +199,17 @@ export interface ToolUsageReport {
 export interface ToolkitJob {
   id: string;
   toolkitId: string;
-  kind: "timer" | "alarm" | "stopwatch" | "recording" | "download" | "keep-awake" | "media";
+  kind:
+    | "timer"
+    | "alarm"
+    | "stopwatch"
+    | "recording"
+    | "download"
+    | "keep-awake"
+    | "media"
+    | "setup"
+    | "work"
+    | "share";
   label: string;
   startedAt: number;
   meta: Record<string, unknown>;

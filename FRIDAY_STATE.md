@@ -97,7 +97,7 @@ Counted from the files named in the last column. `docs:sync` rewrites the six di
 | Kind               | Count                                                                              | How counted                            |
 | ------------------ | ---------------------------------------------------------------------------------- | -------------------------------------- |
 | Skills             | 243 `skill.json` + 9 builtins                                                      | disk + `electron/skills.cjs` `BUILTIN` |
-| Tools              | 50 `tool.json` toolkits, 477 actions, 178 old ids kept as aliases                  | disk                                   |
+| Tools              | 81 `tool.json` toolkits, 477 actions, 178 old ids kept as aliases                  | disk                                   |
 | Agents             | 122 `manifest.json`                                                                | `agents/`                              |
 | Plugins            | 107 `plugin.json`                                                                  | disk                                   |
 | Workflows          | 117 `workflow.json`                                                                | disk                                   |

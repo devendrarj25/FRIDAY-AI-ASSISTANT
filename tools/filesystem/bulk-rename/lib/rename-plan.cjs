@@ -1,4 +1,4 @@
-// FRIDAY · tools/filesystem/bulk-rename · lib/plan
+// FRIDAY · tools/filesystem/bulk-rename · lib/rename-plan
 //
 // The pure half of Bulk Rename: rules turn a list of files into new names, and `check` finds everything that would go
 // wrong before a single file is touched (a name Windows refuses, two files with one name, a name already taken, a path

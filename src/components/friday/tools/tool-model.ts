@@ -1533,5 +1533,9 @@ export type ToolkitSettings = {
 export const TOOLKIT_SETTING_FIELDS: Readonly<Record<string, readonly (keyof ToolkitSettings)[]>> =
   Object.freeze({
     "tools/knowledge/weather": ["homeCity", "units"],
+    "tools/time/holidays": ["homeCity"],
+    "tools/knowledge/alerts": ["homeCity"],
+    "tools/knowledge/maps-routes": ["homeCity"],
+    "tools/knowledge/space": ["homeCity"],
     "tools/data/http-client": ["httpAllowLocal"],
   });

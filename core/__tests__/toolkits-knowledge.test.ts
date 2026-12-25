@@ -26,7 +26,7 @@ const KITS = {
   "tools/productivity/notes-memory": 7,
   "tools/productivity/language-studio": 10,
   "tools/time/timers": 9,
-  "tools/math/math-units": 13,
+  "tools/math/math-units": 14,
 } as const;
 
 const manifest = (id: string): Result =>

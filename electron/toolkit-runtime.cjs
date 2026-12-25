@@ -71,6 +71,8 @@ const SENSITIVE_NAMES = [
   "provider-keys*",
   "voiceprint.json",
   "profile.enc",
+  "*.private.json",
+  "*.private.json.*",
 ];
 const globToRegExp = (glob) =>
   new RegExp(`^${glob.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`, "i");
@@ -683,6 +685,16 @@ function createRuntime(deps = {}) {
     return path.parse(resolved).root === resolved || resolved === home;
   }
 
+  function ownFolder(f, text) {
+    const [first, ...rest] = text.split(/[\\/]+/);
+    if (!/^(?:downloads|documents|desktop|pictures|videos|music)$/i.test(first)) return null;
+    if (f.workspace && fs.existsSync(path.join(f.workspace, first))) return null;
+    const root = [...f.write, ...f.read].find(
+      (dir) => path.basename(dir).toLowerCase() === first.toLowerCase(),
+    );
+    return root ? path.resolve(root, ...rest) : null;
+  }
+
   function resolveIn(ctx, raw, mode) {
     const f = folders(ctx);
     const text = String(raw == null ? "" : raw).trim();
@@ -690,7 +702,9 @@ function createRuntime(deps = {}) {
     if (/\0/.test(text)) return { ok: false, error: "That path is not valid." };
     if (!f.workspace && !path.isAbsolute(text))
       return { ok: false, error: "No FRIDAY workspace is selected." };
-    const target = path.isAbsolute(text) ? path.resolve(text) : path.resolve(f.workspace, text);
+    const target = path.isAbsolute(text)
+      ? path.resolve(text)
+      : (ownFolder(f, text) ?? path.resolve(f.workspace, text));
     if (tooBroad(target))
       return {
         ok: false,

@@ -357,7 +357,7 @@ async function asJob(ctx, label, work) {
   let id = null;
   if (jobs && typeof jobs.start === "function") {
     try {
-      id = jobs.start({ kind: "media", label, stop: () => (stop = true) });
+      id = jobs.start({ kind: "setup", label, stop: () => (stop = true) });
     } catch (error) {
       return fail(
         String((error && error.message) || error),
