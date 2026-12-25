@@ -12,3 +12,7 @@ b0662939ae48a1786992ca9a3578f9d3c446d9b5:core/__tests__/tool-result-voice-summar
 b0662939ae48a1786992ca9a3578f9d3c446d9b5:core/__tests__/toolkits-data-dev.test.ts:curl-auth-user:820
 b0662939ae48a1786992ca9a3578f9d3c446d9b5:core/__tests__/toolkits-data-dev.test.ts:generic-api-key:721
 ab18150f2520f3f42ab62ccadb7db5c3984fd0bc:config/training-envs.json:generic-api-key:2865
+9a645aa4e7bade0a018142f855831b27e49e84d6:core/__tests__/toolkits-pccare.test.ts:generic-api-key:1339
+9a645aa4e7bade0a018142f855831b27e49e84d6:core/__tests__/toolkits-pccare.test.ts:generic-api-key:1342
+9a645aa4e7bade0a018142f855831b27e49e84d6:core/__tests__/toolkits-pccare.test.ts:generic-api-key:1351
+9a645aa4e7bade0a018142f855831b27e49e84d6:tools/filesystem/private-files/tool.json:generic-api-key:256

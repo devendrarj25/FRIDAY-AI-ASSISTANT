@@ -342,7 +342,7 @@ The same failure came back on 2026-12-04 for `tar` (18 open alerts: 16 `node-tar
 
 On 2026-12-25 three more causes were found, and each one failed every open Dependabot pull request (113, 114, 115) and the weekly Security Scan:
 
-- **The secret scan.** It read the public SHA-256 pin of `conversion/wavtokenizer.py` in `config/training-envs.json` as a key again. The file grew in commit ab18150, so the line moved to 2865 and got a new fingerprint. That fingerprint is now in `.gitleaksignore`, and `core/__tests__/model-router-max.test.ts` pins the whole list.
+- **The secret scan.** It read the public SHA-256 pin of `conversion/wavtokenizer.py` in `config/training-envs.json` as a key again. The file grew in commit ab18150, so the line moved to 2865 and got a new fingerprint. That fingerprint is now in `.gitleaksignore`, and `core/__tests__/model-router-max.test.ts` pins the whole list. The published RFC 6238 test key, used by the one-time-code tests and example of the Private Files toolkit, is listed there too (commit 9a645aa).
 - **The npm audit.** `app-builder-lib` asks for `semver` `~7.7.3`, which is below the ReDoS fix of GHSA-rfgr-cjwv-66j6 (fixed in 7.8.6). The override `semver@>=7.0.0 <7.8.6` sends every such request to the fix, and `npm audit` now reports 0.
 - **The version floors test.** `core/__tests__/floors-latest.test.ts` pinned the exact ranges of `@xyflow/react`, `nitro`, `elkjs` and `electron-builder`, so any minor or patch bump failed it. It now checks each package's major line and its old floor instead.
 
