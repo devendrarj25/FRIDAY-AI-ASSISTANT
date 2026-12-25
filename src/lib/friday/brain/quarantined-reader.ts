@@ -25,21 +25,47 @@ export type QuarantinedView = {
 
 const REMOVED = rules.removedLine;
 
-function pieces(text: string): string[] {
-  return text.split(/(?<=[.!?])\s+|\n+/).filter((part) => part.trim().length > 0);
+/** How many of the first rules also read across one line break, as in `kernel/quarantine.py`. */
+const WRAPPED = 2;
+
+/** The words as a reader sees them: no invisible characters, look-alike widths folded, spaces made even. */
+const plain = (text: string) =>
+  text
+    .normalize("NFKC")
+    .replace(/\p{Cf}/gu, "")
+    .split(/\s+/)
+    .filter(Boolean)
+    .join(" ");
+
+/** Sentences and lines, each with whether only one line break stands between it and the next. */
+function pieces(text: string): { text: string; wraps: boolean }[] {
+  const parts = text.split(/((?<=[.!?])\s+|\n+)/);
+  const out: { text: string; wraps: boolean }[] = [];
+  for (let at = 0; at < parts.length; at += 2) {
+    const piece = parts[at] ?? "";
+    if (piece.trim())
+      out.push({ text: piece, wraps: parts[at + 1] === "\n" && !/[.!?]\s*$/.test(piece) });
+  }
+  return out;
 }
 
 export function quarantine(text: string): QuarantinedView {
   const kept: string[] = [];
   let removed = 0;
-  for (const piece of pieces(String(text ?? ""))) {
-    if (ORDERS_TO_AN_AI.some((rule) => rule.test(piece))) {
-      removed += 1;
-      if (removed === 1) kept.push(REMOVED);
-      continue;
-    }
-    kept.push(piece);
-  }
+  const parts = pieces(String(text ?? ""));
+  const words = parts.map((part) => plain(part.text));
+  const orders = words.map((said) => ORDERS_TO_AN_AI.some((rule) => rule.test(said)));
+  parts.forEach((part, at) => {
+    if (!part.wraps || at + 1 >= parts.length || orders[at] || orders[at + 1]) return;
+    const both = `${words[at]} ${words[at + 1]}`;
+    if (ORDERS_TO_AN_AI.slice(0, WRAPPED).some((rule) => rule.test(both)))
+      orders[at] = orders[at + 1] = true;
+  });
+  parts.forEach((part, at) => {
+    if (!orders[at]) return void kept.push(part.text);
+    removed += 1;
+    if (removed === 1) kept.push(REMOVED);
+  });
   return { untrusted: true, text: redactRunText(kept.join(" ")), removed, hostile: removed > 0 };
 }
 

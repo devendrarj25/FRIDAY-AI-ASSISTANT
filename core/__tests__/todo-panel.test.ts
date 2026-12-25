@@ -82,6 +82,7 @@ describe("to-do store", () => {
     const { parseTaskTitle } = await import("../../src/lib/friday/personal-desk");
     expect(parseTaskTitle("todo renew the licence").title).toBe("renew the licence");
     expect(parseTaskTitle("remind me to call mom").title).toBe("call mom");
+    expect(parseTaskTitle("remind me to call mom tomorrow at 6 pm").title).toBe("call mom");
   });
 });
 

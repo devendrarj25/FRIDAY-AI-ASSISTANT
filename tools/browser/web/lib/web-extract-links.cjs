@@ -7,7 +7,9 @@ const ELECTRON = path.join(__dirname, "..", "..", "..", "..", "electron");
 
 async function run({ url } = {}, ctx = {}) {
   const browser = require(path.join(ELECTRON, "browser.cjs"));
-  const page = await readPublic(url, ctx, (target) => browser.open(target, { maxChars: 4000 }));
+  const page = await readPublic(url, ctx, (target, guard) =>
+    browser.open(target, { ...guard, maxChars: 4000 }),
+  );
   return {
     ok: Boolean(page.ok),
     url: page.url || url,

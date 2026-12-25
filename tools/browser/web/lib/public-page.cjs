@@ -33,7 +33,9 @@ async function readPublic(url, ctx, read) {
   const target = address(url);
   const before = await refusal(target, ctx);
   if (before) return before;
-  const page = await read(target);
+  const rt = (ctx && ctx.runtime) || require(path.join(ELECTRON, "toolkit-runtime.cjs"));
+  // The browser checks every redirect with the same function, before it asks the address.
+  const page = await read(target, { checkUrl: rt.checkUrl });
   const landed = page && page.url && /^https?:/i.test(page.url) ? String(page.url) : target;
   if (new URL(landed).host === new URL(target).host) return page;
   return (await refusal(landed, ctx)) || page;

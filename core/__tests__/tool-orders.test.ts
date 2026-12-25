@@ -19,6 +19,7 @@ import { commandPart, requestSteps } from "../../src/lib/friday/brain/tool-phras
 
 type Call = { id: string; input: Record<string, unknown> };
 let calls: Call[] = [];
+let fsRead = "";
 let answer: (call: Call) => unknown = () => ({ ok: true, value: "done", ms: 1 });
 let packs: ToolPackManifest[] = [];
 const g = globalThis as unknown as { window?: unknown };
@@ -76,10 +77,15 @@ describe("an order that changes something", () => {
   });
 
   it("asks for a missing argument instead of guessing it, and calls nothing", async () => {
-    const [run] = await routeTools("volume kam karo");
+    const [run] = await routeTools("set the volume");
     expect(calls).toEqual([]);
     expect(run).toMatchObject({ ok: false, skipped: true, action: "set_volume" });
     expect(run!.detail).toMatch(/needs level/);
+  });
+
+  it("turns it down from where it is when no level is said", async () => {
+    await routeTools("volume thoda kam karo");
+    expect(calls.map((call) => call.input)).toEqual([{ action: "set_volume", change: "down" }]);
   });
 
   it("names an action that is off, and never runs it", async () => {
@@ -289,4 +295,17 @@ describe("arguments read from the words", () => {
     expect(rename("copy a.txt to b.txt, overwrite")).toMatchObject({ overwrite: true });
     expect(rename("copy a.txt to b.txt but do not overwrite")).not.toHaveProperty("overwrite");
   });
+});
+
+describe("what a tool read in the turn", () => {
+  it("keeps the turn on this PC when it holds a password", async () => {
+    const { coreBrain } = await import("../../src/lib/friday/brain/core-brain");
+    answer = () => ({ ok: true, value: { text: fsRead }, ms: 1 });
+    fsRead = "wifi\npassword: hunter2xyz";
+    const held = await coreBrain.cognize("read the file notes.txt", { mode: "manual" });
+    expect(held.privateFacts).toBe(true);
+    fsRead = "buy milk";
+    const open = await coreBrain.cognize("read the file notes.txt", { mode: "manual" });
+    expect(open.privateFacts).toBeUndefined();
+  }, 60_000);
 });

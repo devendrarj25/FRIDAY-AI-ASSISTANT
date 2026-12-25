@@ -15,7 +15,9 @@ async function run({ query, depth = 3 } = {}, ctx = {}) {
   const pages = [];
   for (const hit of (search.results || []).slice(0, n)) {
     pages.push(
-      await readPublic(hit.url, ctx, (target) => browser.open(target, { maxChars: 6000 })),
+      await readPublic(hit.url, ctx, (target, guard) =>
+        browser.open(target, { ...guard, maxChars: 6000 }),
+      ),
     );
   }
   return { ok: true, query, results: search.results, pages };

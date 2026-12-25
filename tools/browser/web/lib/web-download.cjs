@@ -48,8 +48,10 @@ async function run({ url, name, root } = {}, ctx = {}) {
   const refused = await refusal(target, ctx);
   if (refused) return refused;
   const browser = require(path.join(ELECTRON, "browser.cjs"));
+  const rt = (ctx && ctx.runtime) || require(path.join(ELECTRON, "toolkit-runtime.cjs"));
   return browser.download(target, {
     root: dir,
+    checkUrl: rt.checkUrl,
     name: freeName(path.join(dir, "downloads"), target, name),
   });
 }

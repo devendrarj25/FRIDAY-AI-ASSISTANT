@@ -261,12 +261,14 @@ function confinePath(root, requestPath) {
   const raw = String(requestPath || "");
   if (!raw || raw.includes("\0"))
     return { ok: false, error: "That path is outside the workspace." };
-  const target = path.resolve(base, raw);
-  const rel = path.relative(base, target);
-  if (rel.startsWith("..") || path.isAbsolute(rel)) {
-    return { ok: false, error: "That path is outside the workspace." };
-  }
-  return { ok: true, full: target, rel: (rel || ".").replace(/\\/g, "/") };
+  // The toolkits' own rule: a link that leads out, a key file and FRIDAY's security folder and stores are refused.
+  const found = require("./workspace-file.cjs").locate(base, raw);
+  if (!found.ok)
+    return {
+      ok: false,
+      error: found.refused ? found.error : "That path is outside the workspace.",
+    };
+  return { ok: true, full: found.path, rel: found.relative };
 }
 
 function publicUrlBlock(value) {

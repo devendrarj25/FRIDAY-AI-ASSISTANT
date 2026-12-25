@@ -7,8 +7,12 @@ const ELECTRON = path.join(__dirname, "..", "..", "..", "..", "electron");
 
 async function run({ url, render = false, maxChars = 20000 } = {}, ctx = {}) {
   const browser = require(path.join(ELECTRON, "browser.cjs"));
-  return readPublic(url, ctx, (target) =>
-    browser.open(target, { render: Boolean(render), maxChars: Number(maxChars) || 20000 }),
+  return readPublic(url, ctx, (target, guard) =>
+    browser.open(target, {
+      ...guard,
+      render: Boolean(render),
+      maxChars: Number(maxChars) || 20000,
+    }),
   );
 }
 

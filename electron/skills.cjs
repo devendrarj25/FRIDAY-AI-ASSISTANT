@@ -304,7 +304,10 @@ async function loadDocument(input) {
       filename = nameHint;
       text = "";
     } else {
-      const page = await browser.open(url, { render: Boolean(input.render) });
+      const page = await browser.open(url, {
+        render: Boolean(input.render),
+        checkUrl: require("./toolkit-runtime.cjs").checkUrl,
+      });
       if (page?.ok === false) return page;
       return {
         kind: "html",
@@ -327,10 +330,12 @@ async function runBuiltin(id, input, ctx) {
       return browser.search(input.query || input.prompt, { limit: Number(input.limit) || 8 });
     case "web.read":
       return browser.open(input.url || extractUrl(input.prompt || input.text || ""), {
+        checkUrl: require("./toolkit-runtime.cjs").checkUrl,
         render: Boolean(input.render),
       });
     case "web.download":
       return browser.download(input.url || extractUrl(input.prompt || ""), {
+        checkUrl: require("./toolkit-runtime.cjs").checkUrl,
         root,
         name: input.name,
       });

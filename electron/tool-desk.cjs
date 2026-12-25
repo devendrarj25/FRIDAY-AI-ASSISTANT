@@ -17,7 +17,15 @@ const MAX_FOLDER_FILES = 5_000;
 const MAX_FOLDER_BYTES = 200 * 1024 * 1024;
 const MAX_ZIP_BYTES = 200 * 1024 * 1024;
 const MAX_PACK_JSON_BYTES = 4 * 1024 * 1024;
-const ENTRY_NAMES = ["index.cjs", "index.js", "tool.cjs", "tool.js", "main.py"];
+const ENTRY_NAMES = [
+  "index.cjs",
+  "index.js",
+  "index.mjs",
+  "tool.cjs",
+  "tool.js",
+  "tool.mjs",
+  "main.py",
+];
 const NO_SOURCE =
   "FRIDAY does not know where this tool came from, so it cannot look for an update. Import the new version instead.";
 

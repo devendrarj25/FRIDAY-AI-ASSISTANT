@@ -113,7 +113,7 @@ function entryFile(item) {
   if (!item || !item.path) return null;
   const declared = item.entry ? path.join(item.path, item.entry) : null;
   if (declared && fs.existsSync(declared) && fs.statSync(declared).isFile()) return declared;
-  for (const name of ["index.cjs", "index.js", "tool.cjs", "main.py"]) {
+  for (const name of ["index.cjs", "index.js", "index.mjs", "tool.cjs", "main.py"]) {
     const file = path.join(item.path, name);
     if (fs.existsSync(file) && fs.statSync(file).isFile()) return file;
   }
@@ -583,7 +583,10 @@ const FAILURE_CLASSES = new Set([
 ]);
 const COUNTED_FAILURES = new Set(["tool", "timeout"]);
 
-/** The failure class of a result, from what the runtime said about it; never guessed from the text of an error. */
+/**
+ * The failure class of a result, from what the runtime said about it. The text of an error is read for one thing only:
+ * a file or a thing the owner named that is not there, which is no fault of the tool.
+ */
 function failureClass(result) {
   if (!result || result.ok) return null;
   const value = result.value && typeof result.value === "object" ? result.value : {};
@@ -595,6 +598,12 @@ function failureClass(result) {
   if (says("unsupported") || result.needsKernel) return "unsupported";
   if (says("offline")) return "offline";
   if (says("timedOut")) return "timeout";
+  if (
+    /\b(?:was not found|file not found|no such file)\b/i.test(
+      String(result.error || value.error || ""),
+    )
+  )
+    return "input";
   return "tool";
 }
 
@@ -1165,7 +1174,8 @@ async function invokeCustom(item, input, workspace, ctx, timeoutMs, fetchWithSec
   const pack = lifecycle.loadPack(item.path);
   if (!pack.ok) return { ok: false, error: pack.error };
   if (pack.draft) return { ok: false, draft: true, error: lifecycle.NO_CODE };
-  if (!pack.entry) return { ok: false, error: "This tool has no index.cjs or main.py to run." };
+  if (!pack.entry)
+    return { ok: false, error: "This tool has no index.cjs, index.mjs or main.py to run." };
   const problem = lifecycle.pinProblem(pack.manifest, pack.sha256);
   if (problem) return { ok: false, changed: true, error: problem };
   const result = await lifecycle.runPack({

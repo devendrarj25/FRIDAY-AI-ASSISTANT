@@ -8,7 +8,7 @@ const ELECTRON = path.join(__dirname, "..", "..", "..", "..", "electron");
 async function run({ url } = {}, ctx = {}) {
   const browser = require(path.join(ELECTRON, "browser.cjs"));
   try {
-    return await readPublic(url, ctx, (target) => browser.screenshot(target));
+    return await readPublic(url, ctx, (target, guard) => browser.screenshot(target, guard));
   } catch (error) {
     return {
       ok: false,

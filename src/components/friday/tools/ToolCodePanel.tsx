@@ -88,7 +88,12 @@ export function ToolCodePanel({
   if (!content) return <LoadingState label="Reading the code…" rows={6} />;
 
   const editable = content.editable && content.origin === "workspace";
-  const main = content.language === "python" ? "main.py" : "index.cjs";
+  const main =
+    content.language === "python"
+      ? "main.py"
+      : content.manifest?.["entry"] === "index.mjs"
+        ? "index.mjs"
+        : "index.cjs";
   const others = content.files.filter((f) => f.path !== main && typeof f.text === "string");
   const other = others.find((f) => f.path === file);
   const code = other ? (other.text ?? "") : (unsaved ?? content.code);

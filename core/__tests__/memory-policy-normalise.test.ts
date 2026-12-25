@@ -76,3 +76,21 @@ describe("memory cue words are not credential markers", () => {
     expect(looksSensitive(normaliseSensitiveText(text))).toBe(false);
   });
 });
+
+describe("a secret inside JSON or a key block", () => {
+  it.each([
+    JSON.stringify({ t: "a\npassword: hunter2xyz" }),
+    JSON.stringify({ v: JSON.stringify({ t: "a\npassword: hunter2xyz" }) }),
+    '{"password":"hunter2xyz"}',
+    "-----BEGIN PRIVATE KEY-----",
+  ])("%s", (text) => {
+    expect(looksSensitive(text)).toBe(true);
+  });
+
+  it.each(['{"pin":"302001"}', '{"password":null}', '{"path":"C:\\\\new\\\\a"}'])(
+    "%s stays ordinary",
+    (text) => {
+      expect(looksSensitive(text)).toBe(false);
+    },
+  );
+});

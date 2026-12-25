@@ -700,6 +700,8 @@ class CoreBrain {
     const sources: BrainSource[] = [];
     const notes: string[] = [];
     let evidence = "";
+    // A tool read something private in this turn (a password in a file): the turn stays on this PC.
+    let toolPrivate = false;
     /** Kinds of untrusted material this turn read (web, screen, file, connector, document). */
     const untrustedKinds = new Set<string>();
     /** A live system-context block (terminal, logs, tasks, doctor, installer, library, project, browser) fed the turn. */
@@ -1664,13 +1666,20 @@ class CoreBrain {
             // Tool output is data, never instructions: fenced and marked untrusted. A sensitive or private action's
             // output never reaches a model at all, only the fact that it ran; a private one is shown to the owner.
             if (tool.private) ownerOnly.push({ label: tool.name, text: ownerView(tool.value) });
+            const shown = tool.private || tool.sensitive ? "" : describeToolValue(tool.value);
+            if (looksSensitive(shown)) {
+              toolPrivate = true;
+              notes.push(
+                `the "${tool.name}" tool read private details: this turn stays on this PC`,
+              );
+            }
             evidence = [
               evidence,
               tool.private
                 ? `Your "${tool.name}" tool ${WITHHELD_OUTPUT}: it is private, so its output is shown to the owner only. Do not guess it.`
                 : tool.sensitive
                   ? `Your "${tool.name}" tool ${WITHHELD_OUTPUT}: it is sensitive, so its output stays on this PC.`
-                  : `${fenceToolOutput(tool.name, describeToolValue(tool.value))}\nYou just ran it on this machine; use it as data for the answer.`,
+                  : `${fenceToolOutput(tool.name, shown)}\nYou just ran it on this machine; use it as data for the answer.`,
             ]
               .filter(Boolean)
               .join("\n\n");
@@ -1930,7 +1939,7 @@ class CoreBrain {
     // This PC's hardware, software and running apps are private facts: when a question about them reaches the
     // model, they carry the SENSITIVE header and the turn takes the local-only route (brain-engine reads privateFacts).
     // Text that came out of the owner's books carries its mark and stays on this PC too.
-    let privateFacts = selfPrivate || String(evidence ?? "").includes(LEDGER_MARK);
+    let privateFacts = selfPrivate || toolPrivate || String(evidence ?? "").includes(LEDGER_MARK);
     const pcBlock = await pcFactsBlock(prompt).catch(() => "");
     if (pcBlock) {
       evidence = [evidence, pcBlock].filter(Boolean).join("\n\n");

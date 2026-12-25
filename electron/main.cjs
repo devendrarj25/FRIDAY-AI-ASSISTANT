@@ -8551,6 +8551,7 @@ function fillApprovalPrompt(prompt, args) {
       if (Array.isArray(value) && value.length && value.every((item) => typeof item !== "object")) {
         const names = value.slice(0, 5).map((item) =>
           String(item)
+            .replace(/[\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, "")
             .replace(/[\u0000-\u001f\u007f]+/g, " ")
             .trim()
             .slice(0, 80),
@@ -8559,6 +8560,7 @@ function fillApprovalPrompt(prompt, args) {
       }
       if (value === undefined || value === null || typeof value === "object") return "…";
       const plain = String(value)
+        .replace(/[\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, "")
         .replace(/[\u0000-\u001f\u007f]+/g, " ")
         .trim();
       return plain.length > 120 ? `${plain.slice(0, 119)}…` : plain || "…";
@@ -12461,6 +12463,9 @@ ipcMain.on("autonomy:halt-sync", (event, halted) => {
   if (halted === true) stopToolkitJobs("halted");
   // And the sandbox runs going on now: an added tool in the middle of its work does not finish it.
   if (halted === true) stopSandboxRuns();
+  // And a command or a file job the kernel is running for an approved call.
+  if (halted === true && kernelReady)
+    void kernelRequest("tool.stop_running", {}, 5000).catch(() => {});
   // Stop everything closes a realtime voice session too, and drops its resumption handle (a fresh talk next time).
   if (halted === true) closeRealtimeVoice();
   // Stop everything halts every lane of the resource governor; turning it off lets them move again.
@@ -16667,7 +16672,11 @@ function mcpDeskDeps() {
     taskState: mcpTaskState,
     cancelTask: (taskId) => kernelRequest("task.cancel", { taskId: String(taskId || "") }),
     search: (query) => fridayBrowser.search(String(query || ""), { limit: 8 }),
-    browserRead: (args) => fridayBrowser.open(String(args?.url || ""), { maxChars: 20000 }),
+    browserRead: (args) =>
+      fridayBrowser.open(String(args?.url || ""), {
+        maxChars: 20000,
+        checkUrl: toolkitRuntime.checkUrl,
+      }),
     sandbox: async ({ language, source }) => {
       const root = getWorkspaceRoot();
       const outcome = await sandbox.runIsolated({

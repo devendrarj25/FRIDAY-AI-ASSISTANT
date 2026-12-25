@@ -18,7 +18,9 @@ async function run({ url } = {}, ctx = {}) {
       }
     });
   }
-  const page = await readPublic(url, ctx, (target) => browser.open(target, { render: false }));
+  const page = await readPublic(url, ctx, (target, guard) =>
+    browser.open(target, { ...guard, render: false }),
+  );
   if (page.blocked) return page;
   return {
     ...page,

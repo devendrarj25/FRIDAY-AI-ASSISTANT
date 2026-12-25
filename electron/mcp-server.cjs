@@ -423,6 +423,13 @@ async function runTool(server, client, tool, args, ctx) {
     try {
       const value = await server.deps.invokeKernel(kernel, args || {}, { clientId: client.id });
       record(server, client.id, "tool.exec", kernel);
+      // What a kernel tool read follows the same rule as friday.files.read.
+      if (sensitive(JSON.stringify(value ?? null)))
+        return textResult(
+          ctx.version,
+          { status: "ok", tool: name, withheld: true, provenance: "kernel", instruction: false },
+          "The tool ran, but its result looks sensitive and was not returned.",
+        );
       return textResult(
         ctx.version,
         { status: "ok", tool: name, value, provenance: "kernel", instruction: false },
@@ -782,8 +789,8 @@ async function callToolkit(server, client, ctx) {
   }
   const text =
     typeof result.value === "string" ? result.value : JSON.stringify(result.value ?? null);
-  // What a tool read from the owner's files or memory follows the same rule as friday.files.read.
-  if (call.scopes.some((scope) => scope === "files" || scope === "memory") && sensitive(text))
+  // The client may be a cloud model, so what a tool brought back follows the same rule as friday.files.read.
+  if (sensitive(text))
     return textResult(
       ctx.version,
       { ...base, status: "ok", withheld: true },

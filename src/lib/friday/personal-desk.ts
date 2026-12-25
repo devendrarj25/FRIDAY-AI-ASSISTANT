@@ -382,6 +382,7 @@ export function parseTaskTitle(text: string): { title: string; dueAt: number | n
   const stripped = text
     .replace(/^(please\s+)?(remind me to|add (a |the )?task|todo|remember to)\s+/i, "")
     .replace(/\s+(by|before|at|on|in)\s+.+$/i, "")
+    .replace(/\s+(?:day after tomorrow|today|tomorrow|tonight|next\s+\w+)$/i, "")
     .replace(/[.!?]+$/, "")
     .trim();
   return { title: stripped.slice(0, 200) || text.trim().slice(0, 200), dueAt: parseDueAt(text) };

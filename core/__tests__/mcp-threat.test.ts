@@ -390,6 +390,36 @@ describe("MCP threat model", () => {
     expect(text).not.toMatch(/Traceback|secret/);
   });
 
+  it("holds back a password a kernel tool read", async () => {
+    const { row, client } = boot({
+      deps: { invokeKernel: async () => ({ content: "x\npassword: hunter2xyz" }) },
+    });
+    const got = await mcp.handleMessage(
+      row,
+      rpc(1, "tools/call", client.token, { name: "kernel.git.status", arguments: {} }),
+    );
+    expect(JSON.stringify(got)).not.toContain("hunter2xyz");
+    expect(got.result.content[0].text).toMatch(/sensitive/i);
+  });
+
+  it("opens no key file, security folder or link that leads out", () => {
+    const proto = createRequire(import.meta.url)("../../electron/mcp-protocol.cjs");
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "friday-confine-"));
+    const ws = path.join(base, "ws");
+    fs.mkdirSync(ws);
+    fs.writeFileSync(path.join(ws, "a.txt"), "x");
+    expect(proto.confinePath(ws, "a.txt")).toMatchObject({ ok: true, rel: "a.txt" });
+    for (const bad of [".env", "security/credentials/secrets.json", "../b.txt"])
+      expect(proto.confinePath(ws, bad).ok, bad).toBe(false);
+    try {
+      fs.symlinkSync(base, path.join(ws, "out"), "junction");
+      expect(proto.confinePath(ws, "out/b.txt").ok).toBe(false);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EPERM") throw error;
+    }
+    fs.rmSync(base, { recursive: true, force: true });
+  });
+
   it("keeps the kernel exec flag false and redacts a secret in a result", () => {
     const yaml = fs.readFileSync(
       path.join(import.meta.dirname, "../../config/kernel.yaml"),

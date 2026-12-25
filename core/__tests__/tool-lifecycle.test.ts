@@ -773,6 +773,7 @@ describe("how far a tool can be relied on", () => {
     };
     for (const [name, result] of Object.entries(kinds))
       expect(tools.failureClass({ ok: false, ...result })).toBe(name);
+    expect(tools.failureClass({ ok: false, error: "a.pdf was not found." })).toBe("input");
     expect(tools.failureClass({ ok: true })).toBeNull();
     for (let n = 0; n < 3; n += 1)
       tools.recordRun(root, { ...row(false, T0 + n), id: ID, action: "shout" });

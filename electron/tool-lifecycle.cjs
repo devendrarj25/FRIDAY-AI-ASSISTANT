@@ -144,7 +144,8 @@ function diskState(dir) {
       source: publicSource(manifest.source),
       installedAt: Number(manifest.installedAt) || 0,
       warnings:
-        Array.isArray(check.warnings) && check.warningsCleared !== true ? check.warnings : [],
+        // Read from the words themselves, so a tool switched on without a test shows its warning too.
+        check.warningsCleared === true ? [] : toolPack.scanDescriptions(manifest),
     };
     if (stateCache.size > 500) stateCache.clear();
     stateCache.set(dir, { stamp, state });
