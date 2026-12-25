@@ -345,7 +345,8 @@
         "opposite of {word}",
         "antonym of {word}",
         "{word} ka ulta",
-        "what is the opposite of {word}"
+        "what is the opposite of {word}",
+        "{word} का उल्टा शब्द"
       ],
       "network": true
     },

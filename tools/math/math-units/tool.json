@@ -499,7 +499,8 @@
         "how many {to} in {value} {from}",
         "{value} {from} में कितने {to} होते हैं",
         "{value} {from} in {to}",
-        "{value} {from} to {to}"
+        "{value} {from} to {to}",
+        "how many {to} is {value} {from}"
       ]
     },
     "currency": {

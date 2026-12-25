@@ -30,6 +30,7 @@ import {
   isToolDetailSection,
   type ToolDetailSection,
 } from "@/lib/friday/tool-sections";
+import { smallButton } from "./tool-button";
 import {
   TOOLKIT_SETTING_FIELDS,
   healthPill,
@@ -53,7 +54,7 @@ import { ToolkitSettingsFields } from "./ToolkitSettingsFields";
 import type { ToolLifecycle } from "./use-tool-lifecycle";
 import type { ToolTest } from "./use-tool-test";
 
-const SMALL = "h-7 px-2 text-note";
+const SMALL = smallButton();
 
 /** What is wrong with the tool and the steps that settle it, in place, not only in a toast. */
 function Trouble({ children }: { children: ReactNode }) {
@@ -162,7 +163,8 @@ export function ToolDetails({
     <Sheet open onOpenChange={(next) => !next && onClose()}>
       <SheetContent
         side="right"
-        className="flex w-full flex-col gap-0 p-0 sm:max-w-3xl"
+        // Opaque: a long working panel stays readable, and its pinned column does not stand out, in light and in dark.
+        className="flex w-full flex-col gap-0 bg-card! p-0 sm:max-w-3xl"
         onOpenAutoFocus={(event) => {
           const box = shown === "test" ? document.getElementById("tool-test-input") : null;
           if (!box) return;
@@ -281,7 +283,7 @@ export function ToolDetails({
               <Button
                 size="sm"
                 variant={anyOn || failed || tool.draft ? "outline" : "default"}
-                className={SMALL}
+                className={smallButton(anyOn || failed || tool.draft ? "outline" : "default")}
                 disabled={!supported || busy || (!anyOn && own && (failed || tool.draft))}
                 title={
                   anyOn
@@ -299,7 +301,7 @@ export function ToolDetails({
                 <Button
                   size="sm"
                   variant={failed ? "default" : "outline"}
-                  className={SMALL}
+                  className={smallButton(failed ? "default" : "outline")}
                   disabled={!supported || testingAgain || tool.draft}
                   title="Run the sandbox test of the installed copy again"
                   onClick={() => lifecycle.testAgain(tool)}
@@ -332,7 +334,7 @@ export function ToolDetails({
                   <Button
                     size="sm"
                     variant="default"
-                    className={SMALL}
+                    className={smallButton("default")}
                     title={`Install ${m.name} from its official source through the Install Manager`}
                     onClick={() => onInstall(m)}
                   >
@@ -389,7 +391,7 @@ export function ToolDetails({
                   <Button
                     size="sm"
                     variant={removeAsked ? "destructive" : "ghost"}
-                    className={SMALL}
+                    className={smallButton(removeAsked ? "destructive" : "ghost")}
                     disabled={!supported}
                     title="Delete this added tool from your FRIDAY folder"
                     onClick={() => lifecycle.remove(tool)}

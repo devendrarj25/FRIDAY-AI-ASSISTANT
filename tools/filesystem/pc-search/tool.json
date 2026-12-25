@@ -316,7 +316,8 @@
         "haal hi me kaun si files kholi thi",
         "recent files dikhao",
         "हाल ही में खोली गई फ़ाइलें दिखाओ",
-        "files I changed yesterday"
+        "files I changed yesterday",
+        "which files did I change today"
       ],
       "kernelTool": null,
       "mirrors": [],

@@ -182,7 +182,8 @@
         "{path} ka graph banao",
         "make a {kind} chart from {path}",
         "{path} se chart banao",
-        "{path} ka {kind} chart banao"
+        "{path} ka {kind} chart banao",
+        "make a {kind} chart of {path}"
       ]
     },
     "dot": {

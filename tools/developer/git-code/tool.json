@@ -59,7 +59,8 @@
         "show the git status",
         "repo me kya badla hai",
         "git status dikhao",
-        "गिट स्टेटस दिखाओ"
+        "गिट स्टेटस दिखाओ",
+        "is my repo clean"
       ]
     },
     "diff": {

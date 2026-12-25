@@ -203,6 +203,11 @@ export function openDesktop(workspace: string): OwnerDesktop {
       fs.writeFileSync(inside(a.path), String(a.content ?? ""));
       return { ok: true, path: a.path, bytes: String(a.content ?? "").length };
     },
+    "fs.copy": (a) => {
+      fs.mkdirSync(path.dirname(inside(a.to)), { recursive: true });
+      fs.copyFileSync(inside(a.from), inside(a.to), fs.constants.COPYFILE_EXCL);
+      return { ok: true };
+    },
     "fs.delete": (a) => {
       fs.rmSync(inside(a.path), { recursive: true });
       return { ok: true, path: a.path };

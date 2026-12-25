@@ -118,7 +118,8 @@
         "remember that {text}",
         "yaad rakhna ki {text}",
         "याद रखना {text}",
-        "yaad rakho {text}"
+        "yaad rakho {text}",
+        "note that {text}"
       ]
     },
     "forget": {
@@ -183,7 +184,8 @@
         "add a note {text}",
         "note karo {text}",
         "make a note {text}",
-        "नोट लिखो {text}"
+        "नोट लिखो {text}",
+        "note down {text}"
       ]
     },
     "note_list": {

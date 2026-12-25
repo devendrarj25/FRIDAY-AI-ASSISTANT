@@ -193,10 +193,10 @@
       "sensitive": false,
       "keywords": ["sha256", "checksum", "verify file", "hash"],
       "phrases": [
-        "check the sha256 of {path}",
         "verify {path} against {sha256}",
         "is this download genuine {path}",
-        "{path} ka checksum milao"
+        "{path} ka checksum milao",
+        "check the sha256 of {path} against {sha256}"
       ],
       "kernelTool": null,
       "mirrors": [],

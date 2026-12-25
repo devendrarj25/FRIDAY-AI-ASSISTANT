@@ -131,7 +131,8 @@
         "make this text more {tone}",
         "rewrite this text",
         "make this email more {tone}",
-        "make this message {tone}"
+        "make this message {tone}",
+        "make this {tone}"
       ]
     },
     "proofread": {
@@ -201,11 +202,11 @@
         "translate {text} to {to}",
         "isko hindi me batao",
         "{text} ka english",
-        "translate {text} into {to}",
         "translate this text to {to}",
         "{text} ko {to} me translate karo",
         "{text} का {to} में अनुवाद करो",
-        "isko {to} me translate karo"
+        "how do you say {text} in {to}",
+        "{text} ko {to} me kaise bolte hain"
       ]
     },
     "detect_language": {

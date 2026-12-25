@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { DataTable, StatusPill } from "@/components/friday/ui";
 import { CapabilityBadge } from "@/components/friday/CapabilityBadge";
+import { smallButton } from "./tool-button";
 import {
   TIER_TONE,
   healthPill,
@@ -21,7 +22,7 @@ import {
 } from "./tool-model";
 import type { ToolLifecycle } from "./use-tool-lifecycle";
 
-const SMALL = "h-7 px-2 text-note";
+const SMALL = smallButton();
 /** Matching actions named under a toolkit. */
 const MATCHES = 3;
 
@@ -106,7 +107,7 @@ export function ToolkitTable({
           />,
           <span
             key="n"
-            className="flex min-w-[13rem] max-w-[28rem] flex-col gap-0.5 whitespace-normal"
+            className="flex min-w-[13rem] max-w-[28rem] 2xl:max-w-[42rem] flex-col gap-0.5 whitespace-normal"
           >
             <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-foreground">
               <button
@@ -151,7 +152,10 @@ export function ToolkitTable({
               </span>
             ) : null}
           </span>,
-          <span key="a" className="flex max-w-[11rem] flex-wrap items-center gap-1">
+          <span
+            key="a"
+            className="flex max-w-[11rem] flex-wrap 2xl:max-w-[18rem] items-center gap-1"
+          >
             {tiers
               .filter(([, n]) => n > 0)
               .map(([tier, n]) => (
@@ -196,7 +200,7 @@ export function ToolkitTable({
               <Button
                 size="sm"
                 variant="default"
-                className={SMALL}
+                className={smallButton("default")}
                 title={`Install ${install.name} through the Install Manager`}
                 aria-label={`Install ${install.name} for ${t.name}`}
                 onClick={() => onInstall(install)}
@@ -243,7 +247,7 @@ export function ToolkitTable({
                 <Button
                   size="sm"
                   variant={removeAsked ? "destructive" : "outline"}
-                  className={SMALL}
+                  className={smallButton(removeAsked ? "destructive" : "outline")}
                   disabled={!supported || removing}
                   aria-label={`${removeAsked ? "Confirm remove" : "Remove"} ${t.name}`}
                   title={

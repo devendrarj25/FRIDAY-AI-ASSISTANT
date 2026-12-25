@@ -265,10 +265,10 @@
         "subah {at} baje alarm lagao",
         "wake me up at {at}",
         "{at} बजे अलार्म",
-        "set an alarm at {at}",
         "{at} baje ka alarm lagao",
         "{at} बजे का अलार्म लगाओ",
-        "wake me at {at}"
+        "wake me at {at}",
+        "{at} baje jagana"
       ]
     },
     "alarms": {

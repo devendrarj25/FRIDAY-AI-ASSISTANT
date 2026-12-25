@@ -192,7 +192,7 @@ export function CustomToolDialog({
         </DialogTrigger>
       )}
       <DialogContent
-        className="max-h-[min(92vh,46rem)] max-w-3xl overflow-y-auto"
+        className="max-h-[min(92vh,46rem)] max-w-3xl overflow-y-auto bg-card!"
         onCloseAutoFocus={() => opener?.isConnected && opener.focus()}
       >
         <DialogHeader>

@@ -197,7 +197,8 @@
         "kaunsa app crash hua",
         "which apps crashed today",
         "kaunse app crash hue",
-        "कौन से ऐप क्रैश हुए"
+        "कौन से ऐप क्रैश हुए",
+        "which apps crashed recently"
       ]
     },
     "bluescreens": {
@@ -225,7 +226,13 @@
         "days": 30
       },
       "approvalPrompt": null,
-      "phrases": ["did my pc blue screen", "blue screen kab aaya", "why did my pc blue screen"]
+      "phrases": [
+        "did my pc blue screen",
+        "blue screen kab aaya",
+        "why did my pc blue screen",
+        "why did my pc crash",
+        "pc crash kyun hua"
+      ]
     },
     "updates": {
       "summary": "Show Windows Update installs and failures",

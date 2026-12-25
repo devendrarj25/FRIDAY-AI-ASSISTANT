@@ -27,6 +27,8 @@ export interface ToolTestResult {
   at: number;
   ms: number | null;
   output: string;
+  /** The answer is for the owner's eyes only: main keeps it from every model, the voice and the logs. */
+  onlyYou: boolean;
 }
 
 const outputText = (value: unknown): string => {
@@ -73,8 +75,9 @@ export function useToolTest({
   const runAction = async (t: ToolkitView, a: ToolActionView, args: Record<string, unknown>) => {
     setRunning(a.key);
     const label = t.single ? t.name : `${t.name} · ${a.name}`;
+    const onlyYou = a.private || a.sensitive;
     const done = (ok: boolean, output: string, ms: number | null = null) =>
-      setResult({ toolId: t.id, label, action: a.name, ok, at: Date.now(), ms, output });
+      setResult({ toolId: t.id, label, action: a.name, ok, at: Date.now(), ms, output, onlyYou });
     try {
       const answer = await invokeToolPack(t.id, testPayload(t, a.name, args), {
         allowDisabled: true,

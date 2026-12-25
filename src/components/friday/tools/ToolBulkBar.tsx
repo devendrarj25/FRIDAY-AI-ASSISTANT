@@ -15,6 +15,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import type { BulkKind } from "./tool-model";
+import { smallButton } from "./tool-button";
 
 export function ToolBulkBar({
   shown,
@@ -89,7 +90,7 @@ export function ToolBulkBar({
       <Button
         size="sm"
         variant={selected ? "default" : "outline"}
-        className="h-7 px-2 text-note"
+        className={smallButton(selected ? "default" : "outline")}
         disabled={off || selected === 0}
         onClick={() => onBulk("on-selected")}
       >

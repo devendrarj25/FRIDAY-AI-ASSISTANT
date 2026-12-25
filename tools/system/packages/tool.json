@@ -114,7 +114,8 @@
         "installed apps dikhao",
         "list the installed apps",
         "कौन से ऐप इंस्टॉल हैं",
-        "kya kya install hai"
+        "kya kya install hai",
+        "list everything I have installed"
       ]
     },
     "upgrades": {

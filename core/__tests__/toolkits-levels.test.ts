@@ -1,5 +1,5 @@
 /**
- * Volume and brightness as a level or a step from where they are, the time between two dates, and sheets that are
+ * Volume and brightness as a level or a step from where they are, dice and a coin, the time between two dates, and sheets that are
  * longer than FRIDAY reads: the numbers she answers with, and what she says when a number is only about a part.
  */
 import { describe, expect, it, afterAll, afterEach, vi } from "vitest";
@@ -111,6 +111,56 @@ describe("volume and brightness", () => {
         { deps: { runtime: silent, platform: "win32", electron: null } },
       ),
     ).toMatchObject({ ok: false, error: "No playback device answered" });
+  });
+});
+
+describe("dice, a coin and the plain numbers", () => {
+  const calc = kit("math/calc-time").run;
+
+  it("rolls one to ten dice, each from 1 to 6, and adds them up", async () => {
+    const seen = new Set<number>();
+    for (let i = 0; i < 60; i += 1) {
+      const got = await calc({ action: "dice", count: 10 });
+      const dice = got["dice"] as number[];
+      expect(dice).toHaveLength(10);
+      dice.forEach((side) => seen.add(side));
+      expect(got["total"]).toBe(dice.reduce((sum, side) => sum + side, 0));
+    }
+    // Six hundred throws show every side and nothing else.
+    expect([...seen].sort()).toEqual([1, 2, 3, 4, 5, 6]);
+    expect((await calc({ action: "dice" }))["dice"]).toHaveLength(1);
+    for (const count of [0, 11, 2.5, "many"])
+      expect(await calc({ action: "dice", count }), String(count)).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("1 to 10"),
+      });
+  });
+
+  it("answers heads or tails", async () => {
+    const seen = new Set<string>();
+    for (let i = 0; i < 20; i += 1) {
+      const got = await calc({ action: "coin", count: 10 });
+      const coins = got["coins"] as string[];
+      coins.forEach((side) => seen.add(side));
+      expect(got["heads"]).toBe(coins.filter((side) => side === "heads").length);
+    }
+    expect([...seen].sort()).toEqual(["heads", "tails"]);
+    expect((await calc({ action: "coin" }))["answer"]).toMatch(/^(?:heads|tails)$/);
+    expect(await calc({ action: "coin", count: 11 })).toMatchObject({ ok: false });
+  });
+
+  it("says both what 15 percent of 200 is and what part 15 is of 200", async () => {
+    expect(await calc({ action: "calc", op: "percent", part: 15, whole: 200 })).toMatchObject({
+      value: 30,
+      percent: 7.5,
+      answer: expect.stringContaining("15 percent of 200 is 30"),
+    });
+  });
+
+  it("tells the day and the date with the time", async () => {
+    const now = await calc({ action: "now" });
+    expect(now["today"]).toMatch(/^\w+day,? \d{1,2} \w+ \d{4}$/);
+    expect(String(now["time"])).toMatch(/\d/);
   });
 });
 

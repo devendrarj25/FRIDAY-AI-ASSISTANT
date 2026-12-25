@@ -22,6 +22,12 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 
 describe("Archives", () => {
+  it("puts the archive beside what it packs when no name is given", async () => {
+    expect(await run("create", { source: "bills" })).toMatchObject({ ok: true, dest: "bills.zip" });
+    expect(await run("create", { source: "bills" })).toMatchObject({ ok: false, exists: true });
+    expect((await run("create", {})).ok).toBe(false);
+  });
+
   for (const name of ["out.zip", "out.tar.gz"])
     it(`packs, lists and unpacks ${name}, and replaces a file only when told to`, async () => {
       const made = await run("create", { source: "bills", dest: name });

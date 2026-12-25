@@ -130,8 +130,8 @@
         "remind me {dueAt} to {text}",
         "add a reminder {text}",
         "mujhe yaad dilana {text}",
+        "{text} ki yaad dilana",
         "{dueAt} yaad dilana ki {text}",
-        "{dueAt} याद दिलाना कि {text}",
         "मुझे याद दिलाना {text}",
         "remind me about {text}"
       ]

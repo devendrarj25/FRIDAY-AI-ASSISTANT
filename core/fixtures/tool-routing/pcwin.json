@@ -220,6 +220,14 @@
    "args": {
     "days": 30
    }
+  },
+  {
+   "say": "setup ka matlab kya hota hai",
+   "lang": "hinglish",
+   "pick": "tools/knowledge/knowledge#define",
+   "args": {
+    "word": "setup"
+   }
   }
  ],
  "talk": [
@@ -230,7 +238,6 @@
   "what a beautiful melody",
   "my desk setup looks great",
   "work was exhausting today",
-  "setup ka matlab kya hota hai",
   "I need a better work life balance",
   "he set me up",
   "I found my keys on the table",

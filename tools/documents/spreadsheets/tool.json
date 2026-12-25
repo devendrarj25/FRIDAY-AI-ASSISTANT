@@ -55,7 +55,8 @@
       "phrases": [
         "what sheets are in {path}",
         "{path} me kaun kaun si sheet hai",
-        "list the sheets of {path}"
+        "list the sheets of {path}",
+        "{path} me kitni sheets hain"
       ]
     },
     "read": {
@@ -220,7 +221,9 @@
         "sirf Jaipur wali rows dikhao",
         "filter the rows of {path}",
         "{path} ki rows filter karo",
-        "filter this sheet"
+        "filter this sheet",
+        "{path} me jahan city Pune hai wo rows dikhao",
+        "show the rows of {path} where amount is over 500"
       ]
     },
     "pivot": {

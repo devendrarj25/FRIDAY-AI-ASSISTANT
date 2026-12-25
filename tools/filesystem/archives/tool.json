@@ -88,7 +88,8 @@
         "extract {archive} to {dest}",
         "extract the archive {archive}",
         "{archive} ko unzip karo",
-        "{archive} को अनज़िप करो"
+        "{archive} को अनज़िप करो",
+        "{archive} khol ke files nikalo"
       ]
     },
     "create": {
@@ -102,7 +103,7 @@
       "params": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["source", "dest"],
+        "required": ["source"],
         "properties": {
           "source": {
             "type": "string",
@@ -111,7 +112,7 @@
           },
           "dest": {
             "type": "string",
-            "description": "Archive to create.",
+            "description": "Archive to create (default: a .zip beside the source).",
             "maxLength": 4096
           },
           "overwrite": {
@@ -124,14 +125,16 @@
         "source": "sample.txt",
         "dest": "pack.tar.gz"
       },
-      "approvalPrompt": "FRIDAY wants to PACK “{source}” into “{dest}” inside the FRIDAY folder. Allow this?",
+      "approvalPrompt": "FRIDAY wants to PACK “{source}” into “{dest}” (no name: a .zip beside it) inside the FRIDAY folder. Allow this?",
       "phrases": [
         "zip {source} to {dest}",
         "zip the folder {source}",
         "pack {source} into {dest}",
         "{source} ka zip banao",
         "{source} ko zip karke {dest} me rakho",
-        "{source} की ज़िप बनाओ"
+        "{source} की ज़िप बनाओ",
+        "zip {source}",
+        "{source} ko zip karo"
       ]
     }
   },

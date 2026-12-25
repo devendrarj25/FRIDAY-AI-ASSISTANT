@@ -235,7 +235,7 @@ describe("everyday work, in English, Hinglish and Hindi, with no model to be rea
     ["merge a.pdf and b.pdf", /a\.pdf was not found/, { asks: /join these PDFs/ }],
     ["can you merge a.pdf and b.pdf", /a\.pdf was not found/, { asks: /join these PDFs/ }],
     ["can you download a video", /Audio & Video Studio › download.*install yt-dlp/],
-    ["find duplicate files in the data folder", /folder|sales/],
+    ["find duplicate files in the data folder", /scanned 1, duplicateGroups 0/],
     ["kya tum pdf merge kar sakti ho", /PDF Studio › merge \(asks first\)/],
   ];
   it.each(jobs)(
@@ -282,9 +282,12 @@ describe("everyday work, in English, Hinglish and Hindi, with no model to be rea
     modelUp = false;
   }, 40_000);
 
-  it("copies no file name to the clipboard when a file is to be copied", async () => {
+  it("copies the file into the folder he names, and no file name to the clipboard", async () => {
     const got = await say("copy notes.txt to data folder");
     expect(got.text).not.toMatch(/Started on the desktop/);
+    expect(fs.readFileSync(file("data/notes.txt"), "utf8")).toBe(
+      fs.readFileSync(file("notes.txt"), "utf8"),
+    );
   }, 40_000);
 });
 
@@ -335,7 +338,8 @@ describe("he asks about the tools", () => {
     ["test the slides studio tool", /not ready yet: Slides Studio needs LibreOffice/],
     ["pdf ke liye kaunsa tool hai", /PDF|pdf/],
     ["how do I add my own tool", /create a tool that/],
-    ["which tool failed last", /^PDF Studio › merge/],
+    // A file name he mistyped (the merge above) is no failure of the tool.
+    ["which tool failed last", /^No tool run failed/],
     ["run the text toolkit tool slug Hello World", /hello-world/],
   ])(
     "%s",

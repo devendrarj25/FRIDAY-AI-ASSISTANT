@@ -51,7 +51,7 @@ export function ToolsAttention({
       aria-label="Needs attention"
       className="hud-tile flex flex-wrap items-start justify-between gap-x-4 gap-y-2 rounded-surface px-3 py-2"
     >
-      <h2 className="label-xs flex items-center gap-1.5 pt-1.5 text-warning">
+      <h2 className="label-xs flex min-h-10 items-center gap-1.5 text-warning">
         <AlertTriangle className="size-3.5" aria-hidden="true" />
         To settle
         <StatusPill label={String(total)} tone="warning" />
@@ -114,7 +114,7 @@ export function ToolsAttention({
         <Button
           size="sm"
           variant="ghost"
-          className="h-7 px-2 text-note"
+          className="my-1 h-7 px-2 text-note"
           aria-expanded={all}
           onClick={() => setAll((open) => !open)}
         >

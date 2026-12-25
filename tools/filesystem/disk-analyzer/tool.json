@@ -129,7 +129,8 @@
         "सबसे बड़ी फ़ाइलें दिखाओ",
         "biggest files in {path}",
         "largest files in {path}",
-        "{path} ki sabse badi files dikhao"
+        "{path} ki sabse badi files dikhao",
+        "which files take the most space"
       ]
     },
     "old_files": {
@@ -316,7 +317,8 @@
         "temp files saaf karo",
         "टेम्प फ़ाइलें साफ़ करो",
         "clean junk files",
-        "junk files saaf karo"
+        "junk files saaf karo",
+        "delete the temp files"
       ]
     }
   }

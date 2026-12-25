@@ -191,13 +191,13 @@
       "approvalPrompt": "FRIDAY wants to NOTE “{text}” in your books. Allow this?",
       "phrases": [
         "add an expense {text}",
-        "note the expense {text}",
         "i spent {text}",
         "kharcha likho {text}",
         "{text} kharcha add karo",
         "{text} kharch hue",
         "खर्चा लिखो {text}",
-        "{text} खर्च हुए"
+        "{text} खर्च हुए",
+        "maine {text} kharch kiye"
       ],
       "private": true
     },

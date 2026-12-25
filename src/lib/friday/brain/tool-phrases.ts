@@ -87,6 +87,7 @@ const EXT_KINDS: [RegExp, string][] = [
   [/^(?:sqlite|db)$/, "database"],
   [/^(?:json|ya?ml|xml|toml|ini)$/, "json"],
   [/^md$/, "markdown"],
+  [/^pptx?$/, "slides"],
 ];
 
 /** The kind a path belongs to by its extension, or "" for a folder, a plain text file or a script. */
@@ -102,7 +103,10 @@ const JOINED: [RegExp, string][] = [
   [joined("(?:turn|switch) (?:the |my )?(\\S+(?: \\S+)?) on"), "$1 switchon"],
   [joined("(?:turn|switch) (?:the |my )?(\\S+(?: \\S+)?) off"), "$1 stop"],
   [joined(`turn on|switch on|(?:on|chalu|ऑन|चालू) ${KAR}`), "switchon"],
-  [joined(`turn off|switch off|(?:off|band|ऑफ|बंद|बन्द) ${KAR}|rok do|roko|रोको|रोक do`), "stop"],
+  [
+    joined(`turn off|switch off|(?:off|band|ऑफ|बंद|बन्द) ${KAR}|rok do|roko|रोको|रोक do|रोक दो`),
+    "stop",
+  ],
   [joined("how many|how much|how big|how long|kitna|kitni|kitne"), "howmany"],
   [
     joined(
@@ -120,7 +124,7 @@ const JOINED: [RegExp, string][] = [
   // "Left" is a side, except of something that runs out ("how much battery is left").
   [joined("(?:is|are) left|left on|remaining"), "left2"],
   [joined("back up"), "backup"],
-  [joined("unzip|अनजिप"), "unzip zip"],
+  [joined("unzip|unpack|अनजिप"), "unzip zip"],
   [joined("wi-fi|wi fi|वाईफाई|वायफाय"), "wifi"],
   [joined("cut out|cut|kaat\\S*(?: do)?|काट\\S*(?: do)?"), "trim"],
   [joined("speed up"), "faster"],
@@ -130,7 +134,15 @@ const JOINED: [RegExp, string][] = [
   [joined("(?:yaad|याद) (?:rakh\\S*|रख\\S*)|remember that"), "remember"],
   [joined("(?:yaad|याद) (?:hai|है)"), "recall"],
   [joined("(?:bhool|भूल) (?:ja\\S*|जा\\S*)"), "forget"],
+  [joined("(?:a )?while ago"), "before"],
+  // "Right now" is no side of the screen.
+  [joined("right now|right away"), "now"],
+  // "Louder" is about sound; "increase" and "badhao" are about whatever is named.
+  [joined("louder"), "volume louder"],
+  [joined("quieter|softer"), "volume smaller"],
   [joined("get rid of"), "delete"],
+  [joined("pin code|पिन कोड"), "pincode"],
+  [joined("kis (?:jagah|jageh)|किस जगह"), "where"],
   // "haal hi me" is lately; "kya haal hai" asks how someone is.
   [joined("(?:haal|हाल) (?:hi|ही|me|mein|में)(?: (?:me|mein|में))?"), "last"],
   [joined("aas (?:paas|पास)|आस (?:paas|पास)"), "nearby"],
@@ -219,7 +231,7 @@ const GROUPS: Record<string, string> = {
   big: "big biggest large largest bada bade badi huge बड़ा बड़े बड़ी बडी बडा बडे heavy",
   old: "old purana purane purani पुराना पुराने पुरानी stale",
   difference: "difference farak fark different compare फर्क फ़र्क अंतर diff",
-  who: "who kaun कौन",
+  who: "who kaun कौन whose kiska kiski किसका किसकी",
   summary: "summary summarise summarize saar saransh सारांश सार summarised",
   translate: "translate anuvad translation अनुवाद ट्रांसलेट",
   record: "record recording recordings रिकॉर्ड रिकॉर्डिंग",
@@ -246,7 +258,7 @@ const GROUPS: Record<string, string> = {
   clipboard: "clipboard copied क्लिपबोर्ड",
   history: "history हिस्ट्री इतिहास",
   chart: "chart graph plot चार्ट ग्राफ",
-  rate: "rate rates bhav रेट",
+  price: "price prices rate rates bhav daam keemat kimat रेट भाव दाम कीमत",
   dollar: "dollar dollars usd डॉलर",
   rupee: "rupee rupees rupaye rupay inr रुपये रुपए रुपया",
   percent: "percent percentage % pratishat प्रतिशत",
@@ -278,8 +290,8 @@ const GROUPS: Record<string, string> = {
   where: "where kahan kahaan kidhar कहां कहाँ किधर",
   next: "next agla agli agle upcoming अगला अगली अगले",
   days: "days day din दिन",
-  before: "before earlier previously pehle पहले",
-  expense: "expense expenses kharcha kharche kharch spent spend spending खर्चा खर्चे खर्च",
+  before: "before earlier previously ago pehle पहले",
+  expense: "expense expenses kharcha kharche kharch paid spent spend spending खर्चा खर्चे खर्च",
   holiday: "holiday holidays chhutti chhuttiyan छुट्टी छुट्टियां छुट्टियाँ",
   birthday: "birthday birthdays janamdin जन्मदिन",
   licence: "licence license licenses लाइसेंस",
@@ -296,6 +308,17 @@ const GROUPS: Record<string, string> = {
   driving: "driving",
   blank: "spaces blanks",
   use: "use using consuming eating hogging",
+  default: "default डिफॉल्ट डिफ़ॉल्ट",
+  slides: "slides slide ppt pptx powerpoint presentation presentations प्रेजेंटेशन स्लाइड",
+  words: "words shabd शब्द",
+  date: "date tareekh tarikh taarikh तारीख",
+  earthquake: "earthquake earthquakes quake quakes bhukamp bhookamp भूकंप भूकम्प",
+  moon: "moon chand chaand chandrama चांद चाँद चंद्रमा",
+  back: "back wapas vapas वापस",
+  opposite: "opposite ulta vilom antonym antonyms उल्टा उलटा विलोम",
+  dice: "dice paasa paasaa paase pasa पासा पासे",
+  coin: "coin sikka sikke सिक्का सिक्के",
+  throw: "throw toss phenko phenk feko fenko uchhalo uchalo uchhal uchal फेंको फेंक उछालो उछाल",
 };
 
 const CANON = new Map<string, string>();
@@ -329,7 +352,7 @@ const FILLER = new Set(
     "can could would will shall do does did for to of in on at from with by and or as so just now some any all every there have has had get give let " +
     "which what whats kya kaunsa kaunsi kaunse kaun-sa ka ki ke ko se me mein mei mai main par pe hai hain ho hoon hu hua hui hue kar karo karna kardo kardena karke " +
     "do dena de dijiye dedo lo le lena kijiye karein karoge doge dogi mera meri mere mujhe mujhko tum tumhara aap zara jara abhi yeh ye wo woh is us iska iski uska uski isko usko " +
-    "wala wali wale liye ek one two teen three char four paanch five kuch doing whats kab chahiye called named naam side thoda thodi haal हाल little bit  sab saare saari saara sari sare raha rahi rahe tha thi the ne bhi toh to aur up out into about want wants need wanna " +
+    "wala wali wale pada padi pade hota hoti hote पड़ा पड़ी पड़े होता होती होते liye ek one two teen three char four paanch five kuch doing whats kab chahiye called named naam side thoda thodi haal हाल little bit  sab saare saari saara sari sare raha rahi rahe tha thi the ne bhi toh to aur up out into about want wants need wanna " +
     "इसका इसकी इसके उसका उसकी उसके क्या का की के को से में मे पर है हैं हो हूं हुआ हुई करो कर करना दो दे दीजिए लो मेरा मेरी मेरे मुझे तुम आप ज़रा जरा अभी यह ये वो इस उस इसे उसे सब सारे सारी एक और भी " +
     "कौन सा सी से कौनसा कौनसी कौनसे ही तक naam नाम कि"
   )
@@ -411,6 +434,20 @@ export function meaningWords(text: string): string[] {
     const word =
       CANON.get(raw) ?? CANON.get(stem(raw)) ?? doing(raw) ?? BY_SOUND.get(sound(raw)) ?? stem(raw);
     if (!out.includes(word)) out.push(word);
+  }
+  // A volume that is made slow or fast is turned down or up.
+  if (out.includes("volume") || out.includes("brightness")) {
+    for (let i = out.length - 1; i >= 0; i -= 1)
+      if (/^(?:bahut|bohot|bahot|very|too|low|loud|high|बहुत)$/.test(out[i]!)) out.splice(i, 1);
+    for (const [said, meant] of [
+      ["slow", "smaller"],
+      ["speed", "louder"],
+    ] as const) {
+      const at = out.indexOf(said);
+      if (at < 0) continue;
+      if (out.includes(meant)) out.splice(at, 1);
+      else out[at] = meant;
+    }
   }
   // A kind the words name themselves needs no hint from the file.
   for (let i = out.length - 1; i >= 0; i -= 1)
@@ -578,7 +615,13 @@ export class PhraseBook<K> {
       const score = (2 * recall * precision) / (recall + precision || 1);
       // A phrase of one word ("mute", "ye bhool jao") says too little to be certain by that word alone.
       const worth = Math.min(row.words.length > 1 ? 1 : rare ? 0.7 : 0.55, score);
-      best = Math.max(best, worth);
+      // One word where the phrase also wants a file or a link ("zip it") is a mention, not that phrase.
+      const mention =
+        words.length === 1 &&
+        hit < want &&
+        !words[0]!.startsWith("@") &&
+        row.words.some((w) => w.startsWith("@"));
+      best = Math.max(best, mention ? Math.min(worth, 0.55) : worth);
       open ||= row.free && worth >= 0.5;
     }
     // The words no action knows are what the free slot of that phrase holds ("is the password hunter2 strong").
@@ -648,11 +691,11 @@ const ASKS_HOW = wordRe(
   "keep (?:a|my|our|this) secret|how do|how to|how can|how does|kaise|kaisi|कैसे|why|kyun|kyu|kyon|क्यों|क्यूं",
 );
 const QUESTION_LEAD =
-  /^(?:friday[\s,]+)?(?:what|who|when|where|which|how|is|are|am|was|were|does|did|do|has|have|may|kya|kaun\S*|kab|kahan|kitn\S*|क्या|कौन\S*|कब|कहां|कहाँ|कितन\S*)(?=\s|$)/iu;
+  /^(?:friday[\s,]+)?(?:what|who|when|where|which|how|is(?! \S+ (?:ka|ki|ke|ko|me|mein|se|par)\s)|are|am|was|were|does|did|do|has|have|may|kya|kaun\S*|kab|kahan|kitn\S*|क्या|कौन\S*|कब|कहां|कहाँ|कितन\S*)(?=\s|$)/iu;
 const POLITE_LEAD =
   /^(?:friday[\s,]+)?(?:(?:can|could|will|would) you|kya (?:tum|aap)|क्या (?:तुम|आप))(?=\s|$)/iu;
 const SELF_LEAD =
-  /^(?:friday[\s,]+)?(?:(?:what|who|how|where|why) are you|(?:can|could|will|would) you (?:be|stop|ever|just)|you(?:['’]?re| are| never| always)|tum (?:kya|kaun|kaise|kaisi)|i(?!['’]?(?:d| would) like (?:you to|a|an)| want (?:you to|a|an) )|i['’]\S+|we|he|she|they|(?:my|the)(?: \S+){1,3} (?:is|was|are|were|has|had|did|will)|main|maine|mein|humne|usne|unhone|मैं|मैंने|हमने|उसने)(?=\s|$)/iu;
+  /^(?:friday[\s,]+)?(?:(?:what|who|how|where|why) are you|(?:can|could|will|would) you (?:be|stop|ever|just)|you(?:['’]?re| are| never| always)|tum (?:kya|kaun|kaise|kaisi|kab|kahan|kitn\S*)|i(?!['’]?(?:d| would) like (?:you to|a|an)| want (?:you to|a|an) )|i['’]\S+|we|he|she|they|(?:my|the)(?: \S+){1,3} (?:is|was|are|were|has|had|did|will)|main|maine|mein|humne|usne|unhone|मैं|मैंने|हमने|उसने)(?=\s|$)/iu;
 
 /** What someone else said ("rahul bola ki recycle bin khali karo", "the page says: ..."): his words, no order. */
 const QUOTES_SOMEONE =
@@ -666,10 +709,23 @@ const MADE_UP =
 const TOLD =
   /(?:^|\s)\S{2,}(?:ta|ti|te|ता|ती|ते)\s+(?:hai|hain|tha|thi|the|hu|hoon|है|हैं|था|थी|थे|हूं|हूँ)\s*[.!।]*$/iu;
 const ASKS =
-  /(?:^|\s)(?:likh\S*|bhej\S*|bol\S*|note|लिख\S*|भेज\S*|kya|kaun\S*|kitn\S*|kab|kahan|kaise|kaisa|क्या|कौन\S*|कितन\S*|कब|कहां|कहाँ|कैस\S*)(?=\s|$)|[?？]/iu;
+  /(?:^|\s)(?:likh\S*|bhej\S*|bol\S*|note|लिख\S*|भेज\S*|kya|kaun\S*|kis\S*|kitn\S*|kab|kahan|kais[aei]|क्या|किस\S*|कौन\S*|कितन\S*|कब|कहां|कहाँ|कैस\S*)(?=\s|$)|[?？]/iu;
 
-/** The phrase itself refuses something ("do not let the pc sleep"), so a "not" is how the owner says it. */
-export const phraseRefuses = (phrase: string): boolean => NEGATED.test(foldScript(phrase));
+/** "Mausam suhana hai aaj": something is said to be so, and nothing is asked or wanted ("yaad dilana hai" wants). */
+const STATED =
+  /(?:^|\s)(?!(?:kar|dekh|sun|jaa?|le|de|bana|likh|padh|bhej|khel|rakh|lag[a]?|dila|hata|khol|chala|jod|nikal|ho)n[aei]\s|\S*[\u0900-\u097F]न[ाीे]\s)\S+\s+(?:hai|hain|है|हैं)(?:\s+(?:aaj|yaar|na|abhi|आज|यार))?\s*[.!।]*$/iu;
+export const statesSomething = (command: string): boolean =>
+  STATED.test(command) && !ASKS.test(command);
+
+/** The phrase itself tells what the owner did ("i spent {text}"), so that is how he orders it. */
+export const phraseTells = (phrase: string): boolean => /^(?:i|maine|मैंने)\s/iu.test(phrase);
+
+/**
+ * The phrase itself refuses something ("do not let the pc sleep") or speaks of what was said ("write down what is said
+ * in {path}"), so that is how the owner says it.
+ */
+export const phraseRefuses = (phrase: string): boolean =>
+  NEGATED.test(foldScript(phrase)) || QUOTES_SOMEONE.test(phrase);
 
 /** The phrase itself asks something ("which windows are open"), so a question is how the owner says it. */
 export const phraseAsks = (phrase: string): boolean =>
@@ -683,7 +739,15 @@ export const phraseAsks = (phrase: string): boolean =>
 export function orderShape(command: string): { order: boolean; question: boolean } {
   const text = command.replace(QUOTED_RE, " @x ").trim();
   if (!text || text.split(/\s+/).length > 40) return { order: false, question: false };
-  if (NEGATED.test(text) || UNSURE.test(text) || ASKS_HOW.test(text) || SELF_LEAD.test(text))
+  // "The sound is too low, raise it": the reason stands first, the order behind the comma.
+  const last = /,\s*([^,]+)$/.exec(text)?.[1];
+  const reason = last !== undefined && CHANGE_WORDS.has(meaningWords(last)[0] ?? "");
+  if (
+    NEGATED.test(text) ||
+    UNSURE.test(text) ||
+    ASKS_HOW.test(text) ||
+    (SELF_LEAD.test(text) && !reason)
+  )
     return { order: false, question: false };
   if (MADE_UP.test(text) || QUOTES_SOMEONE.test(text)) return { order: false, question: false };
   if (TOLD.test(text) && !ASKS.test(text)) return { order: false, question: false };
@@ -720,9 +784,29 @@ const SAME: [RegExp, string][] = [
   [/^खोजो$/, "खोजो|खोज do|ढूंढो|ढूंढ do|search karo|dhundo"],
   [/^lo$/, "lo|le lo|lena|लो|ले lo"],
   [/^do$/, "do|de do|dena|दो|दे do|dijiye|batao"],
+  [/^(?:d(?:iya|iye|i)|दिया)$/, "diya|diye|di|दिया|दिए|दिये|दी"],
+  [/^(?:l(?:iya|iye|i)|लिया)$/, "liya|liye|li|लिया|लिए|लिये|ली"],
+  [/^(?:rate|price|bhav|भाव|रेट|कीमत)$/, "rate|price|bhav|daam|keemat|kimat|भाव|रेट|दाम|कीमत"],
+  [/^(?:was|is)$/, "is|was"],
+  [/^(?:spent|paid)$/, "spent|paid"],
+  [/^jagana$/, "jagana|jaga dena|jaga do|jagao|utha dena|utha do"],
+  [/^(?:hai|hain|है|हैं)$/, "hai|hain|है|हैं"],
+  [/^(?:to|into)$/, "to|into"],
+  [/^(?:in|of)$/, "in|of|inside|from"],
+  [/^(?:matlab|arth|मतलब|अर्थ)$/, "matlab|arth|मतलब|अर्थ"],
+  [/^(?:tareekh|date)$/, "tareekh|tarikh|date|तारीख"],
+  [/^(?:roko|रोको)$/, "roko|rok do|रोको|रोक do|रोक दो"],
+  [/^(?:daalo|डालो)$/, "daalo|daal do|dalo|dal do|डालो|डाल do|डाल दो"],
+  [/^(?:rakho|रखो)$/, "rakho|rakh do|rakh dena|रखो|रख do|रख दो"],
+  [/^(?:called|named)$/, "called|named"],
+  [/^(?:make|create)$/, "make|create"],
+  [
+    /^(?:kaunsa|kaunsi|konsa|konsi)$/,
+    "kaunsa|kaunsi|konsa|konsi|kaun sa|kaun si|कौनसा|कौनसी|कौन सा|कौन सी",
+  ],
   [/^jodo$/, "jodo|jod do|जोड़ो|जोड़ do|add karo"],
   // Hindi bends with the word it goes with: "kitna door" and "kitni door", "ka mausam" and "ki hawa" are one form.
-  [/^k[aie]$/, "ka|ki|ke|का|की|के"],
+  [/^k[aie]$/, "ka|ki|ke|का|की|के|कि"],
   [/^kitn[aie]$/, "kitna|kitni|kitne|कितना|कितनी|कितने"],
   [/^kais[aie]$/, "kaisa|kaisi|kaise|कैसा|कैसी|कैसे"],
   [/^hot[aie]$/, "hota|hoti|hote|होता|होती|होते"],
@@ -737,6 +821,7 @@ const SAME: [RegExp, string][] = [
   [/^(?:photo|image|picture)s?$/, "photos?|images?|pictures?|pics?"],
   [/^folders?$/, "folders?|directory|directories"],
   [/^(?:net|internet)$/, "internet|net|wifi"],
+  [/^(?:yaad|याद)$/, "yaad|याद"],
   [/^dilana$/, "dilana|dila dena|dilao|dila do|दिलाना|दिला dena|दिला do|दिलाओ"],
   [/^दिलाना$/, "दिलाना|दिला dena|दिला do|दिलाओ|dilana"],
 ];
@@ -849,7 +934,7 @@ const TALK_WORDS = wordRe(
     "main|mai|mujhe|mera|meri|mere|tum|tumhara|tumhari|aap|hum|hai|hain|tha|thi|raha|rahi|rahe|hoon|मैं|मुझे|तुम|आप|हम|है|हैं|था|थी|रहा|रही",
 );
 const POINTERS = wordRe(
-  "it|this|that|them|these|those|isko|usko|ise|use|iska|uska|iske|uske|ye|yeh|wo|woh|इसे|उसे|इसको|उसको|यह|ये|वो|वह",
+  "it|this|that|them|these|those|is|isko|usko|ise|use|iska|uska|iske|uske|ye|yeh|wo|woh|इस|इसे|उसे|इसको|उसको|यह|ये|वो|वह",
 );
 
 /** The value reads like a piece of talk, not like a name. */
@@ -860,7 +945,7 @@ export function pointsBack(value: string): boolean {
   const rest = foldScript(value)
     .replace(new RegExp(POINTERS.source, "giu"), " ")
     .replace(
-      /(?<!\S)(?:the|result|output|text|answer|file|same|jawab|numbers?|lines?|page|query|sentence|paragraph|word|message|email|code|ka|ki|ke|ko|se|jawaab|one|all|of|in)(?!\S)/g,
+      /(?<!\S)(?:the|result|output|text|answer|टेक्स्ट|file|same|jawab|numbers?|lines?|page|link|url|query|sentence|vakya|वाक्य|paragraph|word|message|email|code|ka|ki|ke|ko|se|jawaab|one|all|of|in)(?!\S)/g,
       " ",
     )
     .trim();

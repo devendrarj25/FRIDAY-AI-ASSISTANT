@@ -272,7 +272,9 @@
         "is real-time protection on",
         "are my virus definitions up to date",
         "aakhri virus scan kab hua tha",
-        "आख़िरी वायरस स्कैन कब हुआ था"
+        "आख़िरी वायरस स्कैन कब हुआ था",
+        "is my antivirus on",
+        "antivirus chal raha hai kya"
       ]
     },
     "restore_points": {

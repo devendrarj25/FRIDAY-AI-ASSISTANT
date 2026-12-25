@@ -28,6 +28,7 @@ import {
   proposeAction,
   rankActions,
   resetToolIndex,
+  routeTools,
   writeNumbers,
 } from "../../src/lib/friday/brain/tool-router";
 import { autonomy } from "../../src/lib/friday/self/autonomy";
@@ -140,6 +141,135 @@ describe("numbers and money", () => {
     expect(read("rahul ne 500 udhaar diye")).toMatchObject({ direction: "borrowed" });
     expect(read("rahul se 500 udhaar liya")).toMatchObject({ direction: "borrowed" });
     expect(read("rahul borrowed 500 from me")).toMatchObject({ direction: "lent", amount: 500 });
+  });
+});
+
+describe("what the words stand for", () => {
+  const read = (id: string, name: string, line: string) => {
+    const tool = packs.find((pack) => pack.id === id)!;
+    const action = tool.actions!.find((item) => item.name === name)!;
+    return argsFor({ tool, action }, line).args;
+  };
+
+  it("reads a sum in words as the calculator takes it, and no sum out of talk", () => {
+    const sum = (line: string) => read("tools/math/math-units", "evaluate", line)["expression"];
+    for (const [line, expression] of [
+      ["what is the square root of 144", "sqrt(144)"],
+      ["12 plus 5 times 3", "12 + 5 * 3"],
+      ["100 divided by 8", "100 / 8"],
+      ["what is 7 squared", "7 ^ 2"],
+      ["what is 20% off 1500", "1500 - 20%"],
+      ["1200 ka 18% gst kitna hoga", "18% of 1200"],
+      ["8 ko 7 se guna karo", "8 * 7"],
+      ["25 का वर्गमूल कितना है", "sqrt(25)"],
+    ])
+      expect(sum(line!), line).toBe(expression);
+    for (const talk of ["I am available 24/7", "9/11 was a sad day", "call 98765-43210", "5-1"])
+      expect(chooseActions(talk, packs)[0]?.action?.name, talk).not.toBe("evaluate");
+  });
+
+  it("reads the one condition of a filter, and asks when it is not one it knows", () => {
+    const where = (line: string) => read("tools/documents/spreadsheets", "filter", line)["where"];
+    expect(where("filter a.csv where city is Pune")).toEqual({
+      column: "city",
+      op: "eq",
+      value: "Pune",
+    });
+    expect(where("show the rows of a.csv where amount is more than 500")).toEqual({
+      column: "amount",
+      op: "gt",
+      value: "500",
+    });
+    expect(where("a.csv me jahan amount 500 se kam hai wo rows dikhao")).toEqual({
+      column: "amount",
+      op: "lt",
+      value: "500",
+    });
+    expect(where('filter a.csv where city is not "Navi Mumbai"')).toMatchObject({
+      op: "ne",
+      value: "Navi Mumbai",
+    });
+    for (const line of [
+      "filter a.csv where amount >= 500",
+      "filter a.csv where city is Pune and amount > 5",
+      "filter a.csv",
+    ])
+      expect(where(line), line).toBeUndefined();
+  });
+
+  it("puts a file into the folder that was said, and never makes a folder out of a vague word", () => {
+    const to = (line: string) => order(line)?.args["to"];
+    expect(to("copy notes.txt to the data folder")).toBe("data/notes.txt");
+    expect(to("copy notes.txt to backup/old.txt")).toBe("backup/old.txt");
+    expect(to("copy notes.txt to D:\\stuff")).toBe("D:\\stuff");
+    for (const line of [
+      "copy notes.txt to the other folder",
+      "copy notes.txt to clipboard",
+      "move notes.txt to trash",
+    ])
+      expect(to(line), line).toBeUndefined();
+    for (const line of ["delete the old folder", "delete this folder", "delete the folder"])
+      expect(order(line)?.args["path"], line).toBeUndefined();
+  });
+
+  it("notes money he spent, not the years or the attention", () => {
+    expect(order("I spent 450 on groceries")).toMatchObject({
+      id: "tools/productivity/money-desk#add_expense",
+    });
+    for (const talk of ["I spent 3 years in Delhi", "I spent the night awake", "I paid attention"])
+      expect(order(talk), talk).toBeNull();
+  });
+
+  it("keeps the word friday inside a text and drops it where it calls her", () => {
+    const counter = {
+      name: "count_vowels",
+      summary: "Count the vowels",
+      risk: "safe",
+      effectiveRisk: "safe",
+      default: "on",
+      enabled: true,
+      keywords: ["vowels"],
+      params: { type: "object", required: ["text"], properties: { text: { type: "string" } } },
+    } as unknown as NonNullable<ToolPackManifest["actions"]>[number];
+    const tool = { ...packs[0]!, id: "tools/custom/vowels", name: "Vowels", actions: [counter] };
+    const text = (line: string) => argsFor({ tool, action: counter }, line).args["text"];
+    expect(text("count the vowels in friday assistant")).toBe("friday assistant");
+    expect(text("friday, count the vowels in banana")).toBe("banana");
+  });
+
+  it("reads the file first when the action wants its text", async () => {
+    const calls: { id: string; input: Record<string, unknown> }[] = [];
+    const desk = (g.window as { friday: Record<string, unknown> }).friday;
+    desk["invokeToolPack"] = async (id: string, input: Record<string, unknown>) => {
+      calls.push({ id, input });
+      if (id !== "tools/filesystem/files")
+        return { ok: true, value: { emails: ["a@example.com"] } };
+      return input["path"] === "gone.txt"
+        ? { ok: false, error: "gone.txt was not found." }
+        : { ok: true, value: { ok: true, text: "write to a@example.com" } };
+    };
+    try {
+      const runs = await routeTools("extract emails from notes.txt");
+      expect(runs.map((run) => run.ok)).toEqual([true, true]);
+      expect(calls).toEqual([
+        {
+          id: "tools/filesystem/files",
+          input: { action: "read", path: "notes.txt", maxChars: 2_000_000 },
+        },
+        {
+          id: "tools/text/text-toolkit",
+          input: { action: "extract", kind: "emails", text: "write to a@example.com" },
+        },
+      ]);
+      // A file that cannot be read ends it: nothing is made up from its name.
+      calls.length = 0;
+      expect((await routeTools("extract emails from gone.txt")).map((run) => run.ok)).toEqual([
+        false,
+      ]);
+      expect(calls).toHaveLength(1);
+    } finally {
+      delete desk["invokeToolPack"];
+    }
   });
 });
 

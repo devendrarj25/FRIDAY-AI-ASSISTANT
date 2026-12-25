@@ -84,7 +84,8 @@
         "list the open windows",
         "show me every open window",
         "khuli hui windows ki list dikhao",
-        "खुली हुई विंडो दिखाओ"
+        "खुली हुई विंडो दिखाओ",
+        "which programs are open"
       ]
     },
     "launch": {

@@ -152,7 +152,7 @@ describe("the example phrases of the shipped toolkits", () => {
       }
     }
     expect(wrong).toEqual([]);
-    expect(actions).toBeGreaterThanOrEqual(477);
+    expect(actions).toBeGreaterThanOrEqual(757);
   });
 
   it("every action that opens an address needs the network, so an offline PC gets a plain answer", () => {

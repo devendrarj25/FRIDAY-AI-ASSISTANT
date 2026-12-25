@@ -321,7 +321,8 @@
         "merge these pdfs {paths}",
         "join the pdf files",
         "in pdf ko jod do",
-        "ये पीडीएफ जोड़ दो"
+        "ये पीडीएफ जोड़ दो",
+        "combine {paths} into one pdf"
       ]
     },
     "split": {

@@ -1455,8 +1455,61 @@ describe("Tools page sections, links and lists", () => {
     await settle(8);
     expect(good.mock.calls.flat()).not.toContain("Tool list refreshed.");
     expect(bad).toHaveBeenCalled();
-    expect(document.body.textContent).toContain("Your tools could not be listed");
+    const alert = Array.from(document.querySelectorAll('[role="alert"]')).find((el) =>
+      el.textContent?.includes("The tool list could not be read again"),
+    );
+    expect(alert?.textContent).toContain("The rows below are the last ones read.");
     expect(rowOf("Files")).not.toBeNull();
+    broken = false;
+    await click(button("Retry", alert));
+    await settle(8);
+    expect(good.mock.calls.flat()).toContain("Tool list refreshed.");
+    expect(document.body.textContent).not.toContain("could not be read again");
+    await view.unmount();
+  });
+
+  it("says a list that was never read could not be read, with Retry and no made-up count", async () => {
+    const view = await mountTools({
+      listCapabilities: async () => {
+        throw new Error("EACCES");
+      },
+    });
+    await settle(8);
+    expect(document.body.textContent).toContain("Your tools could not be listed");
+    expect(button("Retry")).not.toBeNull();
+    expect(document.getElementById("tools-tab-tools")?.textContent).toBe("Tools");
+    await view.unmount();
+  });
+
+  it("marks the answer of a private action, and no other, as private", async () => {
+    const items = ITEMS.map((item) =>
+      item.id === "tools/text/text-toolkit"
+        ? { ...item, actions: [action("encode", "safe", "on", true, { private: true })] }
+        : item,
+    ) as unknown as CapabilityItem[];
+    for (const [list, marked] of [
+      [items, true],
+      [ITEMS, false],
+    ] as const) {
+      const view = await mountTools({}, list);
+      await click(button("Test", rowOf("Text Toolkit") ?? undefined));
+      await settle();
+      await click(button("Test selected"));
+      await settle(6);
+      const answer = document.querySelector('[aria-label="Test output"]');
+      expect(answer?.textContent).toContain("TRY ENCODE");
+      expect(Boolean(answer?.querySelector('[title*="No model, voice or log"]'))).toBe(marked);
+      await view.unmount();
+    }
+  });
+
+  it("keeps the text colour of a filled small button next to its small size", async () => {
+    const view = await mountTools();
+    await click(rowOf("Files")?.querySelector('[role="checkbox"]'));
+    const filled = button("Turn on selected")?.className.split(" ") ?? [];
+    expect(filled).toEqual(
+      expect.arrayContaining(["bg-primary", "text-note", "text-primary-foreground!"]),
+    );
     await view.unmount();
   });
 

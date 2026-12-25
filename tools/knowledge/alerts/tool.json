@@ -109,13 +109,13 @@
       "approvalPrompt": null,
       "phrases": [
         "earthquakes near {place}",
-        "was there an earthquake in {place}",
         "did an earthquake just hit {place}",
         "{place} me bhukamp aaya kya",
         "{place} ke paas bhukamp kab aaya",
         "abhi bhukamp aaya kya",
         "{place} में भूकंप आया क्या",
-        "क्या अभी भूकंप आया"
+        "क्या अभी भूकंप आया",
+        "earthquake in {place}"
       ],
       "network": true
     },

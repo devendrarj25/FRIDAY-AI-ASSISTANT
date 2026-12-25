@@ -307,10 +307,11 @@
       "approvalPrompt": null,
       "phrases": [
         "hash the file {path}",
-        "{algorithm} of file {path}",
         "{algorithm} checksum of {path}",
         "{path} file ka hash nikalo",
-        "{path} फाइल का हैश निकालो"
+        "{path} फाइल का हैश निकालो",
+        "{algorithm} of the file {path}",
+        "{algorithm} of {path}"
       ]
     },
     "find_duplicates": {
@@ -525,7 +526,8 @@
         "move {from} to {to}",
         "move the file {from} into {to}",
         "{from} ko {to} me move karo",
-        "{from} को {to} में ले जाओ"
+        "{from} को {to} में ले जाओ",
+        "{from} ko {to} me daalo"
       ]
     },
     "rename": {
@@ -562,7 +564,8 @@
         "rename {path} to {name}",
         "rename the file {path} as {name}",
         "{path} ka naam {name} karo",
-        "{path} का नाम {name} करो"
+        "{path} का नाम {name} करो",
+        "{path} ka naam {name} rakho"
       ]
     },
     "replace": {

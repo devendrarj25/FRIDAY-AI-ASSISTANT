@@ -74,6 +74,9 @@ describe("tool output in a chat turn", () => {
     );
     expect(brain).toContain('if (used.tool === "tool" && used.ok) untrustedKinds.add("tool");');
     expect(brain).toContain('tool: managedTool?.toolOutput ? "tool" : "skill"');
-    expect(brain).toContain("fenceToolOutput(tool.name, describeToolValue(tool.value))");
+    expect(brain).toContain(
+      'const shown = tool.private || tool.sensitive ? "" : describeToolValue(tool.value);',
+    );
+    expect(brain).toContain("fenceToolOutput(tool.name, shown)");
   });
 });

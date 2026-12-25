@@ -156,7 +156,7 @@
   {
    "say": "roll a dice",
    "lang": "en",
-   "pick": "tools/math/calc-time#random"
+   "pick": "tools/math/calc-time#dice"
   },
   {
    "say": "returns of parag parikh flexi cap fund",

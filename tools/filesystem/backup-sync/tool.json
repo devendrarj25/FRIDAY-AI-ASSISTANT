@@ -156,7 +156,9 @@
         "{source} ka backup {dest} me lo",
         "{source} का बैकअप {dest} में लो",
         "backup {source} to {dest}",
-        "copy new files from {source} to {dest}"
+        "copy new files from {source} to {dest}",
+        "back up {source}",
+        "{source} ka backup lo"
       ]
     },
     "snapshot_zip": {

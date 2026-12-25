@@ -229,7 +229,8 @@
         "bring back what I just deleted",
         "jo abhi delete kiya wo wapas lao",
         "aakhri delete ki hui file wapas lao",
-        "आखिरी डिलीट की हुई फ़ाइल वापस लाओ"
+        "आखिरी डिलीट की हुई फ़ाइल वापस लाओ",
+        "get back the last deleted file"
       ],
       "kernelTool": null,
       "mirrors": [],

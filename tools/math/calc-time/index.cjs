@@ -1,6 +1,6 @@
 // FRIDAY · tools/math/calc-time · Calculator & Time
 //
-// Sum, average, round, clamp and percent; random numbers and UUIDs; the time now; parse, format and shift dates; the
+// Sum, average, round, clamp and percent; dice, coins, random numbers and UUIDs; the time now; parse, format and shift dates; the
 // time between two dates.
 // One toolkit, many actions: tool.json declares each action (risk, default, params); run() dispatches on
 // `action`. The moved single-purpose tools live in ./lib; their old ids stay as aliases in tool.json.
@@ -34,7 +34,13 @@ const ACTIONS = {
     percent: "percent-of",
   }),
   random: byKey("op", { int: "random-int", uuid: "uuid-v4" }),
-  now: byKey("kind", { unix: "unix-now", local: "timezone-now", timezone: "timezone-now" }, "unix"),
+  dice: (input) => lib("chance").dice(input),
+  coin: (input) => lib("chance").coin(input),
+  now: byKey(
+    "kind",
+    { unix: "unix-now", local: "timezone-now", timezone: "timezone-now" },
+    "local",
+  ),
   date: byKey("op", {
     parse: "parse-iso",
     format: "format-local",

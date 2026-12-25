@@ -27,6 +27,11 @@ function TestAnswer({ result, onClear }: { result: ToolTestResult; onClear: () =
           label={result.ok ? "ok" : "failed"}
           tone={result.ok ? "accent" : "destructive"}
         />
+        {result.onlyYou ? (
+          <span title="This answer stays on this screen. No model, voice or log gets it.">
+            <StatusPill label="private" tone="muted" />
+          </span>
+        ) : null}
         <span className="text-foreground">{result.label}</span>
         {result.ms !== null ? <span className="font-mono">{result.ms} ms</span> : null}
         <span>{new Date(result.at).toLocaleTimeString()}</span>
@@ -87,7 +92,7 @@ export function ToolTestPanel({
             disabled={!supported || busy}
             className={`${SELECT_CLASS} max-w-[18rem]`}
           >
-            <option value="">no tool open</option>
+            <option value="">Pick a tool</option>
             {toolkits.map((t) => (
               <option key={t.id} value={t.id}>
                 {t.name}

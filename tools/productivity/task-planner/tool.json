@@ -421,13 +421,13 @@
       "approvalPrompt": null,
       "phrases": [
         "plan my day",
-        "make a plan for today from my tasks",
         "time block my day",
         "aaj ka plan banao",
         "kal ka plan banao",
         "मेरे दिन का प्लान बनाओ",
         "आज का प्लान बनाओ",
-        "what is on my plate today"
+        "what is on my plate today",
+        "aaj mujhe kya karna hai"
       ]
     },
     "week_review": {

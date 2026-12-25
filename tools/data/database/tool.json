@@ -391,7 +391,7 @@
         "sql": "UPDATE orders SET status = 'done' WHERE id = 1"
       },
       "approvalPrompt": "FRIDAY wants to change the database {path} (a backup copy is made first): {sql}. Allow this?",
-      "phrases": ["update rows in {path}", "{path} me ye change karo"]
+      "phrases": ["update rows in {path}", "{path} database me ye change karo"]
     }
   }
 }

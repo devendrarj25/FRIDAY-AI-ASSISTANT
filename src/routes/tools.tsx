@@ -480,14 +480,24 @@ function ToolsPage() {
   };
   const statusTab = (key: ToolStatus, label: string) => ({ key, label });
   const countOf = (status: ToolStatus) => toolkits.filter((t) => matches(t, status)).length;
-  const listError = error ? (
+  const listError = !error ? null : toolkits.length ? (
+    // The rows below are still the last ones read, so the reason is one line above them, not a page of its own.
+    <p
+      role="alert"
+      className="mb-3 flex flex-wrap items-center gap-2 rounded-ctl border border-destructive/40 bg-destructive/5 px-3 py-1.5 text-xs text-destructive"
+    >
+      The tool list could not be read again. The rows below are the last ones read.
+      <Button size="sm" variant="outline" disabled={refreshing} onClick={() => void onRefresh()}>
+        Retry
+      </Button>
+    </p>
+  ) : (
     <ErrorState
       title="Your tools could not be listed"
       error={error}
       onRetry={() => void onRefresh()}
-      className="mb-3"
     />
-  ) : null;
+  );
 
   return (
     <AppShell
@@ -563,7 +573,7 @@ function ToolsPage() {
           onChange={setSection}
           badges={{
             tools: {
-              count: counts.toolkits,
+              ...(listRead ? { count: counts.toolkits } : {}),
               ...(counts.attention || setupCount
                 ? { warning: `${counts.attention} need attention, ${setupCount} need setup` }
                 : {}),

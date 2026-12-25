@@ -35,6 +35,7 @@ import {
   phraseAsks,
   PhraseBook,
   phraseRefuses,
+  phraseTells,
   plainForms,
   pointsBack,
   QUOTED_RE,
@@ -44,6 +45,7 @@ import {
   REPO_RE,
   requestSteps,
   sameWord,
+  statesSomething,
   trimEdges,
   UNIX_PATH_RE,
   URL_RE,
@@ -96,6 +98,8 @@ export type ActionPick = ActionEntry & {
   gaps?: number;
   /** An enum argument (a mode, a unit) was said in the request's own words. */
   saidEnum?: boolean;
+  /** An argument is a code somebody issued (a PIN code, a CVE number). */
+  coded?: boolean;
   /** The part of a chain this action answers; its arguments are read from these words only. */
   step?: string;
   /** The part of the score an example phrase gives: an action that changes something needs it high. */
@@ -363,7 +367,15 @@ const actionKey = (tool: ToolPackManifest, action: string) => `${tool.id}#${acti
 function valueWords(action: ToolActionInfo): string {
   const properties = action.params?.properties ?? {};
   const values = Object.values(properties).flatMap((schema) =>
-    Array.isArray(schema.enum) ? schema.enum.map(String) : [],
+    Array.isArray(schema.enum)
+      ? schema.enum.flatMap((value) => [
+          String(value),
+          // "बिटकॉइन" finds the coins too.
+          ...(ENUM_SYNONYMS[String(value).toLowerCase()] ?? []).filter((word) =>
+            /[^ -~]/.test(word),
+          ),
+        ])
+      : [],
   );
   if ("value" in properties && "from" in properties) values.push("feet celsius");
   if ("amount" in properties && "from" in properties)
@@ -436,6 +448,12 @@ export function candidateTools(prompt: string, tools: ToolPackManifest[]): ToolP
         best = Math.max(best, 3 * alike + touched + (touched >= 1 ? 1.5 : 0));
       }
       if (best > 0.6) weight.set(i, (weight.get(i) ?? 0) + best);
+    });
+  // A sum shares no word with anything: what works out an expression is looked at for it.
+  if (expressionIn(text) !== undefined)
+    index.tools.forEach((tool, i) => {
+      if (tool.actions?.some((action) => action.params?.properties?.["expression"]))
+        weight.set(i, (weight.get(i) ?? 0) + 3);
     });
   const found = [...weight.keys()].sort((x, y) => x - y).map((i) => index.tools[i]!);
   if (found.length <= MAX_CANDIDATE_TOOLS) return found;
@@ -541,6 +559,12 @@ type Request = {
   raw: string;
   kinds: Set<string>;
   book: PhraseBook<string>;
+  /** A text stands after the command ("make this title case: hello world"). */
+  pasted: boolean;
+  /** The request is a sum ("what is the square root of 144"). */
+  sum: boolean;
+  /** The format a file is wanted in ("convert a.csv to xlsx"). */
+  goal: string | undefined;
   /** A story, a "how do I", an "if" or a "do not": no request unless a phrase says it that way. */
   talk: boolean;
   /** An order to change something ("restart my pc", "pc restart karo"), not a question about it. */
@@ -553,10 +577,17 @@ const plainLevel = (text: string): string =>
     ? text.replace(/(?<=(?<![\p{L}\p{N}.])\d{1,3})\s*(?:%|percent|प्रतिशत)(?=\s|$)/giu, "")
     : text;
 
+/** "Awaaz bahut kam hai, badha do": of two directions the last one said is the order, the first is why. */
+const lastDirection = (command: string, said: string[]): string[] => {
+  if (!said.includes("smaller") || !said.includes("louder")) return said;
+  const last = directionIn(command);
+  return last ? said.filter((word) => word !== (last === "up" ? "smaller" : "louder")) : said;
+};
+
 const requestOf = (prompt: string, book: PhraseBook<string>): Request => {
-  const { command } = commandPart(prompt);
+  const { command, content } = commandPart(prompt);
   const numbered = plainLevel(writeNumbers(command));
-  const said = meaningWords(numbered);
+  const said = lastDirection(command, meaningWords(numbered));
   const shape = orderShape(command);
   return {
     text: routable(command).toLowerCase(),
@@ -564,7 +595,11 @@ const requestOf = (prompt: string, book: PhraseBook<string>): Request => {
     raw: foldScript(barePercent(numbered)),
     kinds: new Set(pieces(command).paths.map(kindOfPath).filter(Boolean)),
     book,
-    talk: !shape.order,
+    pasted: content.length > 0,
+    // "18% of 45000" said so is the percent action's own phrase.
+    sum: !/(?:%|percent) of /i.test(command) && expressionIn(command) !== undefined,
+    goal: GOAL_FORMAT.exec(foldScript(command))?.slice(1).find(Boolean),
+    talk: !shape.order || statesSomething(command),
     orders: !shape.question && ordersChange(command, said),
   };
 };
@@ -598,6 +633,7 @@ function kindsOf(tool: ToolPackManifest): Set<string> {
         "database",
         "json",
         "markdown",
+        "slides",
       ].filter((kind) => own.has(kind)),
     );
     // One kind among other keywords ("print a pdf") does not make a toolkit about that kind; its name, or two, does.
@@ -640,7 +676,11 @@ function scoreEntryAt(request: Request, entry: ActionEntry): Scored {
   }
   const phrased = phraseHit(request, action);
   const { alike, covered } = request.book.likeness(request.said, actionKey(tool, action.name));
-  if ((phrased?.score ?? 0) < 0.95 && asksDaysBetween(request, action))
+  if (
+    (phrased?.score ?? 0) < 0.95 &&
+    (asksDaysBetween(request, action) ||
+      (request.sum && action.params?.properties?.["expression"] !== undefined))
+  )
     return { score: 0.95, close: 0.95, pos: 0 };
   // The action has example phrases: single words of it said in some other sentence are weak evidence, and a story,
   // a "how do I" or an "if" is no request at all unless a phrase itself says it that way.
@@ -673,13 +713,30 @@ function scoreEntryAt(request: Request, entry: ActionEntry): Scored {
     request.kinds.size > 0 &&
     kinds.size > 0 &&
     ![...request.kinds].some((kind) => kinds.has(kind) || request.book.says(key, kind));
+  // "Convert a.csv to xlsx" is not the action that makes a csv.
+  const makes = /^to_(\w+)$/.exec(action.name)?.[1];
+  const wrongGoal = makes !== undefined && request.goal !== undefined && request.goal !== makes;
+  // A text pasted under the command is what the action works on: one with no place for a text is about something else.
+  const noText =
+    request.pasted &&
+    !Object.entries(action.params?.properties ?? {}).some(
+      ([name, schema]) => FREE_TEXT_PARAM.test(name) || schema.type === "array",
+    );
+  const off = (wrongKind ? 0.3 : 0) + (wrongGoal ? 0.3 : 0) + (noText ? 0.2 : 0);
   return {
-    score: Math.max(0, best - (wrongKind ? 0.3 : 0) - (standsIn ? 0.6 : 0)),
-    close: Math.max(0, close - (wrongKind ? 0.3 : 0)),
+    score: Math.max(0, best - off - (standsIn ? 0.6 : 0)),
+    close: Math.max(0, close - off),
     pos: Number.isFinite(phrased?.pos ?? NaN) ? phrased!.pos : worded.pos,
     ...(phrased && phrased.score >= best ? { by: phrased.by! } : {}),
   };
 }
+
+/** The format said as the target: "to xlsx", "into csv", "excel me badlo". */
+const FORMATS = "xlsx|csv|pdf|ods|docx|json|markdown|html|txt";
+const GOAL_FORMAT = new RegExp(
+  `\\b(?:to|into|as)\\s+(?:an? )?(${FORMATS})\\b|\\b(${FORMATS})\\s+(?:me|mein)(?!\\S)`,
+  "i",
+);
 
 const HOW_MANY_DAYS =
   /(?<![\p{L}\p{M}])(?:how many|kitn[ei]|कितने)\s+(?:days?|weeks?|months?|din|haft[ae]|mahin[ae]|दिन|हफ़?्ते|महीने)(?![\p{L}\p{M}])/iu;
@@ -841,6 +898,10 @@ const SLOT_NUMBER = "(-?\\d+(?:[.,]\\d+)?)";
 const SLOT_TEXT = "(.+?)";
 const SLOT_TAIL = "((?:[^?!;:।\\n]|[?!:](?=\\S))+)";
 
+/** The words before and behind the name of a folder. */
+const MINE = "(?:the|my|mere|meri|mera|मेरे|मेरी|मेरा)";
+const FOLDER_NOUN = "(?:folder|directory|फोल्डर|फ़ोल्डर)";
+
 type Template = { re: RegExp; slots: string[]; literal: string[] };
 const templateCache = new Map<string, Template | null>();
 
@@ -899,7 +960,14 @@ function compileTemplate(
             .join("|")})`;
         // A path or a link is one word (or a quoted text), so what follows it stays outside.
         if (URL_PARAM.test(name)) return "(\\S+)";
-        if (pathParam(name, properties[name]!)) return `("[^"]+"|'[^']+'|“[^”]+”|\\S+)`;
+        // The small words around it ("the data folder", "my pictures folder") stand inside; "called" lets a name of
+        // several words follow.
+        if (pathParam(name, properties[name]!))
+          return NAMING.test(phrase)
+            ? last
+              ? SLOT_TAIL
+              : SLOT_TEXT
+            : `((?:${MINE}\\s+)?(?:"[^"]+"|'[^']+'|“[^”]+”|\\S+)(?:\\s+${FOLDER_NOUN})?)`;
         // The last slot of the phrase runs to the end of the clause; any other stops at the next literal word.
         return last ? SLOT_TAIL : SLOT_TEXT;
       })
@@ -939,13 +1007,42 @@ function pathParam(name: string, schema: ToolParamSchema): boolean {
   );
 }
 
+const HOME_FOLDER = "downloads?|documents|desktop|pictures|videos|music";
+
+/** "the data folder" as its name and whether the word "folder" stood behind it. */
+function folderParts(value: string): [string, boolean] {
+  const parts = new RegExp(`^(?:${MINE}\\s+)?(.+?)(\\s+${FOLDER_NOUN})?$`, "iu").exec(value.trim());
+  return [
+    parts?.[1]?.replace(/^(["'“])([\s\S]+)["'”]$/, "$2").trim() ?? value,
+    Boolean(parts?.[2]),
+  ];
+}
+const takesFolder = (name: string, schema: ToolParamSchema) =>
+  /^(?:folder|dir|directory|root)$/i.test(name) ||
+  /\bfolders?\b|^(?:Source|Destination)\.$/i.test(aboutOf(schema));
+/** Words before "folder" that say which one, not what it is called, and places that are no folder. */
+const NO_FOLDER = new RegExp(
+  `^(?:${HOME_FOLDER}|this|that|same|current|new|naya|nayi|नया|old|purana|empty|khali|big|biggest|largest|main|other|` +
+    "another|second|first|last|whole|entire|pura|poora|parent|root|shared|public|system|temp|friday|home|" +
+    "clipboard|phone|mobile|pendrive|usb|trash|bin|cloud|drive|email|mail|whatsapp|printer|notes?|text|pdf|" +
+    "zip|friend|someone|there|here|me|us|everyone|all|both|hindi|english)$",
+  "iu",
+);
+const folderWord = (value: string): string | undefined =>
+  /^[\p{L}\p{N}_][\p{L}\p{M}\p{N}_.-]{1,59}$/u.test(value) &&
+  !NO_FOLDER.test(value) &&
+  !isSmallWord(value) &&
+  !isCommandWord(value)
+    ? value
+    : undefined;
+
 /** Words that are no program, window or thing to act on, whatever verb is said with them. */
 const NOT_A_NAME =
   /^(?:(?:all|every|any|some|saari|saare|sab)(?:\s.*)?|it|this|that|them|everything|light|lights|tv|fan|ac|door|gate|window|music|song|gaana|gana|bakwas|mazak|natak|shor|baat|baatein|book|eyes|mouth|muh|aankhen|darwaza|darwaja|khidki|pankha|batti|dukaan|time|yourself|myself|himself|herself|chal|chala|chalti|chalta|screen|laptop|computer|pc|life|love|zindagi|pyar|aaj|kal|today|tomorrow|latest|new|enough|up|down|wifi|bluetooth|internet|net|by|to|all|आज|कल)$/iu;
 
 /** The same, by meaning: "गाना band karo", "timer band karo", "brightness kholo" name no program. */
 const NO_PROGRAM = new Set(
-  "audio video radio volume brightness screen timer alarm reminder record stopwatch pomodoro internet wifi bluetooth pc light mode".split(
+  "audio video radio volume brightness screen timer alarm reminder record stopwatch pomodoro internet wifi bluetooth pc light mode virus last next back".split(
     " ",
   ),
 );
@@ -991,14 +1088,18 @@ function slotValue(
   if (URL_PARAM.test(name)) return linkOf(value);
   if (HOST_PARAM.test(name)) return hostOf(value);
   if (!quoted && pathParam(name, schema) && /^[A-Za-z]:\\/.test(value)) return winPath(value);
-  if (pathParam(name, schema))
-    return looksLikePathValue(value) || (quoted && value.length <= 200)
-      ? value
-      : takesFolderName(schema)
-        ? wholeFolder(value)
-        : undefined;
+  if (pathParam(name, schema)) {
+    if (quoted) return value.length <= 200 ? value : undefined;
+    const [bare, noun] = folderParts(value);
+    if (looksLikePathValue(bare)) return bare;
+    const home = takesFolderName(schema) ? wholeFolder(bare) : undefined;
+    // "the data folder" is the folder "data".
+    return home ?? (noun && takesFolder(name, schema) ? folderWord(bare) : undefined);
+  }
   if (REPO_PARAM.test(name)) return REPO_RE.exec(value)?.[0] === value ? value : undefined;
   if (quoted) return value;
+  // "Extract emails from notes.txt": the words are in the file, not in its name.
+  if (/^(?:text|content)$/.test(name) && isFileName(value) && !/\s/.test(value)) return undefined;
   // "from" and "to" next to an amount are currencies, next to a value units.
   const side = /^(?:from|to)$/.test(name);
   if (side && namesDate(schema)) return dateWords(value);
@@ -1103,6 +1204,20 @@ function placesInOrder(
     [out["pattern"], out["text"]] = [text, pattern];
 }
 
+/** "copy notes.txt to the data folder" makes data/notes.txt: a file goes into a folder, it does not become one. */
+function intoFolder(
+  properties: Record<string, ToolParamSchema>,
+  out: Record<string, unknown>,
+): void {
+  const { from, to } = out;
+  if (typeof from !== "string" || typeof to !== "string") return;
+  if (!/^Destination\b/.test(aboutOf(properties["to"] ?? {}))) return;
+  const name = from.split(/[\\/]/).pop()!;
+  // A whole path or a name in quotes is taken as he wrote it.
+  if (!isFileName(name) || /[\\/:."\s]/.test(to)) return;
+  out["to"] = `${to}/${name}`;
+}
+
 /** Codes that show by their shape what they are, for the param that takes one. */
 const CODE_SHAPES: [RegExp, RegExp][] = [
   [/^cve$/i, CVE_RE],
@@ -1118,7 +1233,6 @@ const CODE_SHAPES: [RegExp, RegExp][] = [
  * would be read as a folder of that name inside the FRIDAY folder.
  */
 const takesFolderName = (schema: ToolParamSchema) => /\bDownloads\b/.test(aboutOf(schema));
-const HOME_FOLDER = "downloads?|documents|desktop|pictures|videos|music";
 const HOME_FOLDER_HINDI: [RegExp, string][] = (
   [
     ["डाउनलोड(?:्स|स)?", "downloads"],
@@ -1164,7 +1278,21 @@ const hostOf = (value: string): string | undefined => {
 
 /** "what's" and "what is" read alike (a phrase may use either). */
 const contract = (text: string) =>
-  text.replace(/\b(what|it|that|where|who|how)'s\b/gi, "$1 is").replace(/\s+/g, " ");
+  text
+    .replace(/\b(what|it|that|where|who|how)'s\b/gi, "$1 is")
+    .replace(/\b(all|both|some)(?: of)? (?:the|my|these|those)\b/gi, "$1")
+    .replace(/\bon the (?:web|internet|net)\b/gi, "online")
+    .replace(/\bto[- ]do(?= list\b)|\bto-do\b/gi, "todo")
+    .replace(/(?<!\S)(kya|kaun|क्या|कौन) \1(?!\S)/giu, "$1")
+    .replace(/(?<!\S)(kya|क्या) (?:hot[aie]|होत[ाीे]) (?=(?:hai|है)(?!\S))/giu, "$1 ")
+    // A price that "is running" is the price now.
+    .replace(
+      /\b(bhav|rate|price|daam|keemat|kimat) (kya|kitna|kitni) chal rah[aei] (?=hai\b)/gi,
+      "$1 $2 ",
+    )
+    // "ka naam badal kar shopping.txt karo" gives the same new name as "ka naam shopping.txt karo".
+    .replace(/(?<!\S)(naam|नाम) (?:badal ?(?:kar|ke)|बदल ?(?:कर|के)|change kar ?ke)(?!\S)/giu, "$1")
+    .replace(/\s+/g, " ");
 
 /** A space inside a Windows path, so that a slot takes the path as one word; the length of the text stays the same. */
 const PATH_SPACE = "\uE001";
@@ -1204,6 +1332,14 @@ function matchTemplate(
     // "a folder called invoices": the phrase says that a plain name follows.
     if (value === undefined && NAMING.test(phrase) && pathParam(name, properties[name]!))
       value = plainName(raw);
+    // "copy notes.txt to data": behind the file it starts from, one plain word is the folder it goes to.
+    if (
+      value === undefined &&
+      /^(?:to|dest)$/.test(name) &&
+      pathParam(name, properties[name]!) &&
+      ["from", "source"].some((from) => typeof args[from] === "string")
+    )
+      value = folderWord(folderParts(raw)[0]);
     // "Kya recording chal rahi hai": what runs there is no program of that name.
     if (
       name === "name" &&
@@ -1214,6 +1350,9 @@ function matchTemplate(
       value = undefined;
     // "Who is using port 3000" asks for whoever does it, not about somebody of that name.
     if (/^who\b/i.test(phrase) && /^\s*\p{L}+ing\s+\S/u.test(raw)) value = undefined;
+    // "Encode notes.txt in base64" says the phrase; its text is read out of the file.
+    if (value === undefined && name === "text" && TEXT_FILE.test(raw) && isFileName(raw.trim()))
+      continue;
     if (value === undefined) return null;
     if (/^\s*["“`]/.test(raw)) quoted += 1;
     args[name] = value;
@@ -1457,6 +1596,7 @@ function rankAll(prompt: string, tools: ToolPackManifest[]): ActionPick[] {
           ready: check.ok,
           given,
           saidEnum,
+          coded: Object.keys(check.args).some((name) => CODE_PARAM.test(name)),
           gaps: check.missing.length + check.errors.length,
         });
       }
@@ -1469,7 +1609,7 @@ function rankAll(prompt: string, tools: ToolPackManifest[]): ActionPick[] {
   const pathy = pieces(prompt).paths.length > 0;
   const takesPath = (pick: ActionPick) =>
     Object.keys(pick.action?.params?.properties ?? {}).some(
-      (name) => PATH_PARAM.test(name) && !/^(?:from|to)$/i.test(name),
+      (name) => (PATH_PARAM.test(name) || name === "paths") && !/^(?:from|to)$/i.test(name),
     );
   // One that has no place for the file it names is about something else ("resume.docx ka text nikalo").
   const takesNone = (pick: ActionPick) =>
@@ -1479,13 +1619,20 @@ function rankAll(prompt: string, tools: ToolPackManifest[]): ActionPick[] {
       ([name, schema]) =>
         !pathParam(name, schema) && !/^(?:paths|srt|music|csv|out|glob|query)$/.test(name),
     );
+  const quotedText = !pathy && pieces(prompt).quoted.length > 0;
   const rank = (pick: ActionPick) =>
     pick.score -
+    // 'sha256 of "hello"' is about the text in quotes, not about a file of that name.
+    (quotedText && !changesThings(pick) && takesPath(pick) ? 0.1 : 0) -
     (takesNone(pick) ? 0.25 : 0) -
     (asksForFile(pick, prompt, false) ? 0.2 : 0) +
     (pick.ready ? 0.05 : 0) +
     (pick.ready && (pick.given ?? 0) > 0 ? 0.02 : 0) +
-    (pathy && pick.ready && takesPath(pick) ? 0.03 : 0) -
+    (pathy && pick.ready && takesPath(pick) ? 0.03 : 0) +
+    // Of two that merge a pdf, the PDF toolkit stands first.
+    ([...request.kinds].some((kind) => meaningWords(pick.tool.name).includes(kind)) ? 0.02 : 0) +
+    // "302001 kis jagah ka pincode hai": a code read by its shape says what it is.
+    (pick.coded ? 0.03 : 0) -
     // A change nobody says closely enough to be ordered does not stand before an action that just answers.
     (changesThings(pick) && (pick.close ?? 0) < 0.6 ? 0.06 : 0);
   // On a tie, the action whose mode the request says in its own words wins, then the one with less left to ask, then
@@ -1638,13 +1785,21 @@ export function proposeAction(
   if (top.tool.warnings?.length) return null;
   if (top.tool.runnable === false || (top.close ?? 0) < MIN_ORDER_SCORE) return null;
   // "Do not let the pc sleep" is an order because the action's own phrase says it that way; any other "not" is none.
-  if (!shape.order && !(top.by && phraseRefuses(top.by))) return null;
+  // "I spent 450 on groceries" is one the same way, when it names an amount of money.
+  const saidSo =
+    top.by !== undefined &&
+    (phraseRefuses(top.by) || (phraseTells(top.by) && MONEY_SAID.test(writeNumbers(command))));
+  if (!shape.order && !saidSo) return null;
   // A question is an order only for an action that is asked that way ("which windows are open").
   if (shape.question && !phrasesOf(top.action).some(phraseAsks)) return null;
   const check = argsFor(top, prompt, options.previous ?? [], { strict: true });
   const missing = [...check.missing, ...check.errors, ...missingTarget(top.action, check.args)];
   return { entry: top, args: check.args, missing, off: !top.action.enabled };
 }
+
+/** An amount of money, not three years or two books: "450 on groceries", "rs 2000", "2000 rupees". */
+const MONEY_SAID =
+  /(?:₹|\brs\.?|\binr)\s*\d|\d\s*(?:₹|rs|inr|rupees?|rupay[ae]|रुपये|to|on|for|from|at|ka|ki|ke|ko|को)(?=\s|$)|\d\s*$/iu;
 
 /** An action on one window or program takes a title or a window id, a name or a process id: it needs one of them. */
 function missingTarget(action: ToolActionInfo, args: Record<string, unknown>): string[] {
@@ -1821,6 +1976,7 @@ const NUMBER_WORDS: Record<string, number> = {
   sau: 100,
   hundred: 100,
   एक: 1,
+  दो: 2,
   तीन: 3,
   चार: 4,
   पांच: 5,
@@ -1879,6 +2035,7 @@ const UNIT_WORDS: [string, RegExp][] = [
   ["pixel", /^(?:px|pixels?)$/iu],
   ["times", /^(?:x|times|guna)$/iu],
   ["row", /^(?:rows?|commits?|results?|papers?|coins?|headlines?|processes)$/iu],
+  ["die", /^(?:dice|paas[ae]|pasa|पास[ाे]|coin|sikk[ae]|सिक्क[ाे])$/iu],
   ["character", /^(?:characters?|chars?|akshar|अक्षर)$/iu],
   ["copy", /^(?:copy|copies|kaapi|कॉपी)$/iu],
   ["money", /^(?:rs\.?|rupees?|rupay[ae]|rupaiy[ae]|inr|₹|रुपये|रुपए)$/iu],
@@ -1960,7 +2117,11 @@ function quantitiesIn(text: string): Quantity[] {
     // "4k", "h264": letters glued to a number that are no unit make it part of a word.
     if (match[3] && !unit && new RegExp(`${match[2]}${match[3]}$`, "u").test(match[0].trim()))
       continue;
-    out.push({ value: Number(match[2]), unit: match[1] ? "money" : unit });
+    // "Rotate page 3" gives a page, never the angle.
+    const which = /(?<!\p{L})(?:page|slide|monitor|episode|पेज|स्लाइड)\s+$/iu.test(
+      plain.slice(0, match.index),
+    );
+    out.push({ value: Number(match[2]), unit: match[1] ? "money" : which ? "which" : unit });
   }
   return out;
 }
@@ -1981,7 +2142,7 @@ const UNIT_OF_PARAM: [RegExp, Record<string, number>][] = [
   [/^degrees$/, { degree: 1 }],
   [/^(?:width|height)$/, { pixel: 1 }],
   [/^factor$/, { times: 1 }],
-  [/^(?:limit|count)$/, { row: 1 }],
+  [/^(?:limit|count)$/, { row: 1, die: 1, times: 1 }],
   [/^length$/, { character: 1 }],
   [/^copies$/, { copy: 1 }],
   [/^(?:principal|monthly|amount)$/, { money: 1 }],
@@ -2036,6 +2197,7 @@ const withoutWhen = (text: string): string => {
   const left = text
     .replace(WHEN_WORDS, " ")
     .replace(/\s+/g, " ")
+    .replace(/^(?:(?:mujhe|mujhko|मुझे|please|friday)\s+)+/iu, "")
     .replace(/^(?:to|ki|कि|ko|for)\s+/i, "")
     .trim();
   return left.length >= 2 ? left : text;
@@ -2273,8 +2435,9 @@ const ENUM_SYNONYMS: Record<string, string[]> = {
   tomorrow: ["kal", "कल", "tmrw"],
   now: ["abhi", "अभी"],
   week: ["hafta", "hafte", "हफ्ता"],
+  parse: ["date of", "what date", "ki date", "date kya", "tareekh", "की तारीख", "तारीख"],
   weekday: ["day of the week", "which day", "what day", "kaunsa din", "kaun sa din", "कौन सा दिन"],
-  int: ["number", "dice", "नंबर", "koi number"],
+  int: ["number", "नंबर", "koi number"],
   to_json: ["json me", "to json", "into json", "json में"],
   headers: ["header"],
   email: ["ईमेल"],
@@ -2297,7 +2460,10 @@ const ENUM_SYNONYMS: Record<string, string[]> = {
   dark: ["डार्क"],
   light: ["लाइट"],
   formal: ["professional"],
-  short: ["chhota", "chota", "छोटा"],
+  lower: ["lowercase", "lower case", "small letters"],
+  upper: ["uppercase", "upper case", "capital letters", "capitals", "all caps"],
+  title: ["title case"],
+  short: ["shorter", "chhota", "chota", "छोटा"],
   merge: ["combine", "join", "jodo", "जोड़ो"],
   invoice: ["bill", "चालान"],
   horizontal: ["horizontally"],
@@ -2404,6 +2570,14 @@ export function extractArgs(
     out[name] = value;
     if (typeof value === "number") spend(value);
   }
+  if ("expression" in properties) {
+    const sum = expressionIn(said);
+    if (sum) out["expression"] = sum;
+  }
+  if (kind(properties["where"] ?? {}) === "object" && !("where" in out)) {
+    const where = conditionIn(said);
+    if (where) out["where"] = where;
+  }
   // Enums first: the request's own word for a mode ("base64", "sha1", "upper"), read outside paths and quoted text.
   for (const name of names) {
     const schema = properties[name]!;
@@ -2470,6 +2644,13 @@ export function extractArgs(
           );
         if (known) out[name] = known;
       }
+      if (!(name in out) && !options.strict && required.has(name) && takesFolder(name, schema)) {
+        const beside = new RegExp(`(\\S+)\\s+${FOLDER_NOUN}(?![\\p{L}\\p{M}])`, "iu").exec(
+          p.rest,
+        )?.[1];
+        const folder = beside && folderWord(beside);
+        if (folder) out[name] = folder;
+      }
     } else if (PLACE_PARAM.test(name)) {
       const place = placeOf(said);
       if (place) out[name] = place;
@@ -2488,6 +2669,7 @@ export function extractArgs(
     }
   }
   placesInOrder(said, properties, out);
+  intoFolder(properties, out);
   // The moment is read from the whole request ("subah 6 baje", "shaam 5 baje kal"), not from the one slot.
   if ("at" in out && moment && kind(properties["at"]!) === "string")
     out["at"] = moment.day ? moment.at : moment.clock;
@@ -2565,8 +2747,10 @@ export function extractArgs(
     const drop = new Set((options.drop ?? []).flatMap((item) => words(humanize(item))));
     const tidy = p.rest
       .split(/\s+/)
-      .filter((word) => {
+      .filter((word, index) => {
         const bare = word.toLowerCase().replace(/[^\p{L}\p{M}\p{N}+#.]/gu, "");
+        // "Friday" in front calls her; anywhere else in a text it is a word of it.
+        if (bare === "friday" && index > 0 && LONG_TEXT.test(first)) return true;
         return (
           bare &&
           !STOP.has(bare) &&
@@ -2585,10 +2769,19 @@ export function extractArgs(
     );
     const asked = QUERY_PARAM.test(first) ? meaningWords(tidy) : [];
     const echo = asked.length > 0 && asked.every((word) => own.has(word));
-    const wanted = !echo && (QUERY_PARAM.test(first) || required.has(first));
+    // "md5 of notes.txt": the text is in the file, not in the words around its name.
+    const inFile = first === "text" && p.paths.length > 0;
+    const wanted = !echo && !inFile && (QUERY_PARAM.test(first) || required.has(first));
     const value =
       content || p.afterColon || (wanted && !options.strict && !numericOnly(tidy) ? tidy : "");
     if (value && !pointsBack(value)) out[first] = value;
+    // "Is link ka qr code banao https://...": the text pointed at is the link itself.
+    else if (
+      p.urls.length === 1 &&
+      required.has(first) &&
+      /\b(?:link|url)\b/i.test(aboutOf(properties[first]!))
+    )
+      out[first] = p.urls[0];
     // A list of numbers no number param took ("the average of 3 4 5") is the text an optional `text` reads.
     else if (first === "text" && free.length >= 2) out[first] = free.join(" ");
   }
@@ -2665,12 +2858,98 @@ function lentOrBorrowed(
   }
 }
 
+/** Words of a sum and the sign each stands for, applied in this order. */
+const SUM_WORDS: [RegExp, string][] = [
+  [/\b(?:the )?(square|cube) root of (\d+(?:\.\d+)?)/g, "$1rt($2)"],
+  [/(\d+(?:\.\d+)?) (?:ka|ki|का|की) (square|cube) root\b/g, "$2rt($1)"],
+  [/(\d+(?:\.\d+)?) (?:ka|ki|का|की) (?:varg ?mool|वर्गमूल)(?!\S)/g, "squarert($1)"],
+  [/(\d+(?:\.\d+)?) (?:squared|(?:ka|का) square)\b/g, "$1 ^ 2"],
+  [/(\d+(?:\.\d+)?) (?:cubed|(?:ka|का) cube)\b/g, "$1 ^ 3"],
+  [/ (?:raised )?to the power(?: of)? /g, " ^ "],
+  [/(\d+(?:\.\d+)?) (?:ka|ki|का|की|par|pe|पर) (\d+(?:\.\d+)?) ?(?:%|percent|प्रतिशत)/g, "$2% of $1"],
+  [/(\d) (?:percent|प्रतिशत)(?!\S)/g, "$1%"],
+  [/(\d+(?:\.\d+)?%) off (?:of |on )?(\d+(?:\.\d+)?)/g, "$2 - $1"],
+  [/(\d+(?:\.\d+)?) (?:ko|को) (\d+(?:\.\d+)?) (?:se|से) (?:guna|multiply|गुना)/g, "$1 * $2"],
+  [/(\d+(?:\.\d+)?) (?:ko|को) (\d+(?:\.\d+)?) (?:se|से) (?:bhaag|divide|भाग)/g, "$1 / $2"],
+  [/ (?:plus|जमा) /g, " + "],
+  [/ minus /g, " - "],
+  [/ (?:times|multiplied by|into|guna|गुना) /g, " * "],
+  [/ (?:divided by|bhaag|भाग) /g, " / "],
+];
+const SUM_AROUND =
+  /^(?:(?:hey |ok )?friday[, ]+)?(?:please |batao |zara )*(?:(?:what is|what's|whats|how much is|calculate|compute|solve|evaluate|work out|tell me) )?|(?: (?:equals?|gst|tax|discount|tip|kitna|kitne|kitni|kya|hota|hoti|hoga|hogi|hua|hue|hai|hain|batao|please|karo|do|calculate|ka|hisab|कितना|कितने|क्या|होता|होगा|है|बताओ|रुपये|rupees|rupaye))+$/g;
+/** A sum said in words or signs, as the calculator reads it ("the square root of 144" is "sqrt(144)"), and nothing else. */
+function expressionIn(prompt: string): string | undefined {
+  if (!/\d|(?:plus|minus|times|divided|guna|into)\b/i.test(prompt) || prompt.length > 200)
+    return undefined;
+  const plain = foldScript(writeNumbers(prompt))
+    .replace(/[\s?=।!]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const core = plain.replace(SUM_AROUND, "");
+  let sum = ` ${core} `;
+  if (!/\d/.test(sum) || /\bplus\b|\bminus\b|\btimes\b|\bguna\b|\binto\b|divided/.test(sum))
+    sum = sum.replace(/(?<= )[\p{L}\p{M}]+(?= )/gu, (word) => String(NUMBER_WORDS[word] ?? word));
+  for (const [said, sign] of SUM_WORDS) sum = sum.replace(said, sign);
+  sum = sum
+    .replace(/squarert/g, "sqrt")
+    .replace(/cubert/g, "cbrt")
+    .trim();
+  if (!/^(?:\d+(?:\.\d+)?|[-+*/^%()×÷]|sqrt|cbrt|of|x|\s)+$/.test(sum)) return undefined;
+  if (!/(?:sqrt|cbrt)\(|[\d%)] ?(?:[-+*/^×÷x]|of) ?[-(\d]/.test(sum)) return undefined;
+  // "24/7", "5-1" and a phone number alone are no sum; asked for, they are.
+  return core === plain && /^[\d\s/-]+$/.test(core) ? undefined : sum;
+}
+
+/** "where city is Pune", "jahan amount 500 se zyada hai": the one condition rows are picked by. */
+const CONDITIONS: [RegExp, string][] = [
+  [/^(.+?)\s+(?:is not|isn't|not equal to|!=|<>)\s+(.+)$/iu, "ne"],
+  [/^(.+?)\s+(?:contains|includes|has)\s+(.+)$/iu, "contains"],
+  [/^(.+?)\s+(?:is )?(?:more than|greater than|bigger than|above|over)\s+(.+)$/iu, "gt"],
+  [/^(.+?)\s+(?:is )?(?:less than|smaller than|below|under)\s+(.+)$/iu, "lt"],
+  [/^(.+?)\s*>\s*([^=].*)$/u, "gt"],
+  [/^(.+?)\s*<\s*([^=].*)$/u, "lt"],
+  [/^(.+?)\s+(.+?)\s+(?:se|से) (?:zyada|jyada|upar|ज़्यादा|ज्यादा|ऊपर)$/iu, "gt"],
+  [/^(.+?)\s+(.+?)\s+(?:se|से) (?:kam|neeche|niche|कम|नीचे)$/iu, "lt"],
+  [/^(.+?)\s*(?:==?|\s(?:is|equals|equal to)\s)\s*(.+)$/iu, "eq"],
+  [/^(\S+)\s+(\S+)$/u, "eq"],
+];
+function conditionIn(text: string): Record<string, string> | undefined {
+  const hit =
+    /(?<!\S)(?:where|whose|with|jahan|jaha|jisme|jinme|जहां|जहाँ|जिसमें)\s+(?:the |ka |ki )?(.+)$/iu.exec(
+      text.trim(),
+    );
+  if (!hit || />=|<=| and | or | aur | ya /i.test(hit[1]!)) return undefined;
+  const said = hit[1]!
+    .replace(/[\s.?!।]+$/u, "")
+    .replace(
+      /\s+(?:please|wali|wale|wo|वाली|rows?|dikhao|दिखाओ|filter|karo|करो|show|me|only)(?=\s|$)/giu,
+      "",
+    )
+    .replace(/\s+(?:hai|ho|hain|है|हो|हैं)$/iu, "");
+  for (const [re, op] of CONDITIONS) {
+    const [, column, value] = re.exec(said) ?? [];
+    if (!column || !value) continue;
+    const clean = (part: string) => part.replace(/^["'“]|["'”]$/g, "").trim();
+    return column.split(/\s+/).length <= 4
+      ? { column: clean(column), op, value: clean(value) }
+      : undefined;
+  }
+  return undefined;
+}
+
 const MORE =
   "up|louder|brighter|higher|increase|raise|boost|badh\\S*|badha\\S*|tez|tej|zyada|jyada|बढ़\\S*|बढ\\S*|तेज़|तेज|ज़्यादा|ज्यादा";
 const LESS =
   "down|quieter|softer|dim|dimmer|darker|lower|decrease|reduce|less|kam|ghat\\S*|dheem\\S*|dhim\\S*|कम|घट\\S*|धीम\\S*";
 const MOVES = new RegExp(`(?<![\\p{L}\\p{M}])(?:(${MORE})|(${LESS}))(?![\\p{L}\\p{M}])`, "giu");
 const NUMBER = "(\\d{1,3})\\s*(?:%|percent|प्रतिशत)?";
+/** The last direction a text says: "awaaz kam hai, badhao" is up. */
+function directionIn(rest: string): "up" | "down" | undefined {
+  const text = foldScript(rest);
+  const move = [...text.matchAll(MOVES)].at(-1) ?? [...rest.matchAll(MOVES)].at(-1);
+  return move && (move[1] ? "up" : "down");
+}
 /** "to 60", "60 tak", "60 pe": where it ends, not how far it goes. */
 const UP_TO = new RegExp(
   `\\b(?:to|at)\\s+${NUMBER}|${NUMBER}\\s+(?:tak|pe|par|तक|पर)(?!\\S)`,
@@ -2690,7 +2969,7 @@ function levelOrChange(
 ): void {
   if (!["level", "change", "by"].every((name) => name in properties)) return;
   const text = `${foldScript(rest)} ${rest}`;
-  const move = [...foldScript(rest).matchAll(MOVES)].at(-1) ?? [...text.matchAll(MOVES)].at(-1);
+  const move = directionIn(rest);
   const amount =
     out["level"] ??
     out["by"] ??
@@ -2699,7 +2978,7 @@ function levelOrChange(
   for (const name of ["level", "change", "by"]) delete out[name];
   if (target) out["level"] = Number(target[1] ?? target[2]);
   else if (move) {
-    out["change"] = move[1] ? "up" : "down";
+    out["change"] = move;
     if (amount !== undefined) out["by"] = amount;
   } else if (amount !== undefined) out["level"] = amount;
 }
@@ -3076,6 +3355,28 @@ function heldBack(proposal: ActionProposal): ToolRun | null {
   return null;
 }
 
+const TEXT_FILE =
+  /\.(?:txt|md|csv|tsv|json|ndjson|jsonl|log|ini|toml|ya?ml|xml|html?|js|ts|py|srt|eml|tex)$/i;
+
+/**
+ * The action wants a text, the request names one text file and the action takes no file: what reads that file first.
+ * Only for an action that stays on this PC, so no file goes out with a request that did not say so.
+ */
+function readsFirst(
+  pick: ActionPick,
+  step: string,
+  tools: ToolPackManifest[],
+): { entry: ActionEntry; args: Record<string, unknown> } | null {
+  const { command, content } = commandPart(step);
+  const [file, more] = pieces(command).paths;
+  if (!pick.action || content || !file || more || !TEXT_FILE.test(file)) return null;
+  if (needsNetwork(pick.action) || !argsFor(pick, step).missing.includes("text")) return null;
+  const tool = tools.find((item) => item.id === "tools/filesystem/files");
+  const action = tool?.actions?.find((item) => item.name === "read");
+  if (!tool || !action || !routableEntry({ tool, action })) return null;
+  return { entry: { tool, action }, args: { path: file, maxChars: 2_000_000 } };
+}
+
 /**
  * The steps of a request, one after the other: each names at most one action, its arguments come from its own words
  * (or the previous step's output), and a step that did not work stops the chain. A step that changes something runs
@@ -3105,6 +3406,12 @@ async function runSteps(
       if (!first) {
         unmatched = true;
         continue;
+      }
+      const read = readsFirst(first, step, tools);
+      if (read) {
+        // "Extract emails from notes.txt": the file is read, and its text is what the action works on.
+        runs.push(await invokeWith(read.entry, read.args));
+        if (!runs.at(-1)!.ok || runs.length >= MAX_SEQUENCE) break;
       }
       runs.push(await invokeOne(first, step, runs));
     }

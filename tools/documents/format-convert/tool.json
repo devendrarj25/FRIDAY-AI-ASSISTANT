@@ -281,7 +281,8 @@
       "phrases": [
         "make a pdf of this markdown",
         "markdown ki pdf bana do",
-        "make a pdf from the markdown {path}"
+        "make a pdf from the markdown {path}",
+        "{path} markdown ko pdf me badlo"
       ]
     },
     "tex_to_pdf": {

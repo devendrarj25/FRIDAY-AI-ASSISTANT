@@ -82,7 +82,8 @@
         "encode {text} in {codec}",
         "{codec} encode {text}",
         "{text} ko {codec} me encode karo",
-        "{text} को {codec} में एनकोड करो"
+        "{text} को {codec} में एनकोड करो",
+        "encode {text} as {codec}"
       ]
     },
     "decode": {
@@ -154,13 +155,13 @@
       "approvalPrompt": null,
       "phrases": [
         "make this text uppercase",
-        "convert {text} to {mode} case",
-        "make {text} lowercase",
+        "make this {mode} case",
+        "convert {text} to {mode}",
+        "make {text} {mode}",
         "is text ko capital letters me karo",
         "{text} को बड़े अक्षरों में लिखो",
-        "{text} ko lowercase karo",
-        "{text} ko uppercase karo",
-        "convert {text} to lowercase"
+        "{text} ko {mode} karo",
+        "change {text} to {mode}"
       ]
     },
     "slug": {

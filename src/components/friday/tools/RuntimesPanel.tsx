@@ -3,6 +3,7 @@ import { Cpu, Download, ExternalLink, Loader2, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DataTable, EmptyState, HudPanel, StatusPill, toneForStatus } from "@/components/friday/ui";
 import type { Job, JobPhase } from "@/lib/friday/installer-engine";
+import { smallButton } from "./tool-button";
 
 const FINISHED: JobPhase[] = ["Done", "Failed", "Manual", "Cancelled", "Needs OK"];
 
@@ -114,7 +115,7 @@ export function RuntimesPanel({
                   <Button
                     size="sm"
                     variant={rt.installed ? "outline" : "default"}
-                    className="h-7 px-2 text-note"
+                    className={smallButton(rt.installed ? "outline" : "default")}
                     disabled={active}
                     onClick={() => onRuntime(rt)}
                   >
