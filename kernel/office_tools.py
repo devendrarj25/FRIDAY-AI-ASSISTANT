@@ -9,6 +9,7 @@ FRIDAY may read and results are written only where the write tools may write; th
 from __future__ import annotations
 
 import csv
+import io
 import re
 import zipfile
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
@@ -16,6 +17,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import doc_writer
+import file_tools
 
 MAX_ROWS = 100_000
 MAX_PDF_PAGES = 5_000
@@ -110,19 +112,19 @@ def pdf_split(source: Path, ranges_text: str, out_dir: Path) -> dict:
 # ------------------------------------------------------------------ tables
 
 
-def _col(ref: str) -> int:
-    letters = re.match(r"[A-Z]+", ref or "")
-    n = 0
-    for ch in letters.group(0) if letters else "A":
-        n = n * 26 + ord(ch) - 64
-    return n - 1
+def _delimiter(text: str) -> str:
+    """Comma, semicolon or tab: whichever splits the header line most. Excel saves ";" where "," is the decimal sign."""
+    header = next((line for line in text.splitlines() if line.strip()), "")
+    header = re.sub(r'"[^"]*"', "", header)
+    return max(",;\t", key=header.count)
 
 
 def read_rows(path: Path) -> list[list[str]]:
     suffix = path.suffix.lower()
     if suffix == ".csv":
-        with path.open("r", encoding="utf-8-sig", newline="") as handle:
-            rows = [row for _, row in zip(range(MAX_ROWS + 1), csv.reader(handle), strict=False)]
+        text = file_tools.decode_text(path.read_bytes())
+        lines = csv.reader(io.StringIO(text, newline=""), delimiter=_delimiter(text))
+        rows = [row for _, row in zip(range(MAX_ROWS + 1), lines, strict=False)]
     elif suffix == ".xlsx":
         rows = _xlsx_rows(path)
     else:
@@ -133,37 +135,14 @@ def read_rows(path: Path) -> list[list[str]]:
 
 
 def _xlsx_rows(path: Path) -> list[list[str]]:
+    """The first sheet, read by the one workbook reader (file_tools), so a date stays a date."""
     try:
-        with zipfile.ZipFile(path) as archive:
-            names = archive.namelist()
-            shared: list[str] = []
-            if "xl/sharedStrings.xml" in names:
-                for si in ET.fromstring(archive.read("xl/sharedStrings.xml")):  # noqa: S314
-                    shared.append("".join(t.text or "" for t in si.iter() if t.tag.endswith("}t") or t.tag == "t"))
-            sheets = sorted(n for n in names if re.match(r"xl/worksheets/sheet\d+\.xml$", n))
-            if not sheets:
-                raise JobError("the workbook has no sheets")
-            rows: list[list[str]] = []
-            for row in ET.fromstring(archive.read(sheets[0])).iter():  # noqa: S314
-                if not row.tag.endswith("}row"):
-                    continue
-                cells: dict[int, str] = {}
-                for cell in row:
-                    value = ""
-                    kind = cell.get("t")
-                    for part in cell:
-                        tag = part.tag.rsplit("}", 1)[-1]
-                        if tag == "v":
-                            value = part.text or ""
-                        elif tag == "is":
-                            value = "".join(t.text or "" for t in part.iter() if t.tag.endswith("}t"))
-                    if kind == "s" and value.isdigit() and int(value) < len(shared):
-                        value = shared[int(value)]
-                    cells[_col(cell.get("r", ""))] = value
-                rows.append([cells.get(i, "") for i in range(max(cells) + 1)] if cells else [])
-            return rows
-    except (zipfile.BadZipFile, ET.ParseError, KeyError) as exc:
+        sheets = file_tools.xlsx_sheets(path)
+    except (zipfile.BadZipFile, ET.ParseError, KeyError, OSError) as exc:
         raise JobError(f"the workbook could not be read ({type(exc).__name__})") from exc
+    if not sheets:
+        raise JobError("the workbook has no sheets")
+    return sheets[0][1]
 
 
 _NUMBER = re.compile(r"^[+-]?\d{1,3}(,\d{3})+(\.\d+)?$|^[+-]?\d+(\.\d+)?$")

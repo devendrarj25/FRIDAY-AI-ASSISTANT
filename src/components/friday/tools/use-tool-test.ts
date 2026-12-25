@@ -2,9 +2,10 @@
  * The Test box: one toolkit, one action, its arguments and the last answer. A run goes through the same approval gate
  * as chat and voice, and its answer belongs to the action that gave it, so it never stands beside another tool.
  */
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { invokeToolPack } from "@/lib/friday/brain/tool-forge";
+import { desktopApi, safeCall } from "@/lib/friday/desktop";
 import {
   parseArgs,
   sampleArgs,
@@ -51,6 +52,7 @@ export function useToolTest({
   /** What the owner typed; null shows the action's own example. */
   const [typed, setTyped] = useState<string | null>(null);
   const [running, setRunning] = useState<string | null>(null);
+  const shown = useRef({ id: "", action: "" });
   const [result, setResult] = useState<ToolTestResult | null>(null);
 
   const row = target ? (toolkits.find((t) => t.id === target.id) ?? null) : null;
@@ -64,6 +66,7 @@ export function useToolTest({
   const pick = (id: string, name = "") => {
     if (result && result.toolId !== id) setResult(null);
     setTarget({ id, action: name });
+    shown.current = { id, action: name };
     setTyped(null);
   };
 
@@ -112,8 +115,30 @@ export function useToolTest({
     }
   };
 
+  /** Runs an action on its own example, with the sample files that example names in place first. */
+  const runExample = async (t: ToolkitView, a: ToolActionView) => {
+    setRunning(a.key);
+    const example = { ...a.example };
+    const prepare = desktopApi()?.prepareToolExample;
+    const ready = prepare
+      ? await safeCall("toolpacks:example", () => prepare(example), { fallback: null })
+      : { ok: true, input: example };
+    if (!ready?.ok) {
+      toast.error(ready?.error || "The sample files could not be prepared.");
+      setRunning(null);
+      return;
+    }
+    const input = ready.input ?? example;
+    // The owner may have moved to another tool while the files were copied: its box is not written over.
+    if (shown.current.id === t.id && (!shown.current.action || shown.current.action === a.name))
+      setTyped(JSON.stringify(input, null, 2));
+    await runAction(t, a, input);
+  };
+
   const run = async () => {
     if (!row || !action || running) return;
+    // The untouched example runs with its sample files; anything the owner typed runs as typed.
+    if (typed === null && action.example) return runExample(row, action);
     const parsed = parseArgs(text);
     if (!parsed.ok) {
       toast.error(parsed.error);
@@ -129,7 +154,7 @@ export function useToolTest({
     setText: setTyped,
     pick,
     run,
-    runAction,
+    runExample,
     /** The action key that runs now. */
     running,
     result: result && row && result.toolId === row.id ? result : null,

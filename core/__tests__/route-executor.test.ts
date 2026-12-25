@@ -620,6 +620,35 @@ describe("ensemble", () => {
     expect(h.events.some((e) => e["replace"] === true)).toBe(true);
   });
 
+  it("only the answer the owner keeps may ask him for a change", async () => {
+    const h = harness({
+      a: { first: 100, total: 100, text: "Answer from the first model, plenty long." },
+      b: { first: 300, total: 100, text: "Answer from the second model, plenty long." },
+    });
+    const inner = h.runLeg;
+    h.runLeg = (args) => {
+      args["sink"].proposal({ id: `tools/x/y#${args["leg"].id}` });
+      return inner(args);
+    };
+    const models = [cloudModel("a"), cloudModel("b")];
+    const proposals = () => h.events.filter((e) => e["type"] === "proposal");
+    const judged = run(router.executionPlan({ models, strategy: "parallel" }), h, {
+      judge: async () => "b",
+    });
+    await advance(2000);
+    await judged;
+    expect(proposals()).toEqual([
+      { type: "proposal", modelId: "b", proposal: { id: "tools/x/y#b" } },
+    ]);
+    h.events.length = 0;
+    const raced = run(router.executionPlan({ models, strategy: "race" }), h);
+    await advance(2000);
+    const won = (await raced).modelId;
+    expect(proposals()).toEqual([
+      { type: "proposal", modelId: won, proposal: { id: `tools/x/y#${won}` } },
+    ]);
+  });
+
   it("without a judge the first accepted answer stays and nothing is cancelled", async () => {
     const h = harness({ a: { first: 100, total: 100 }, b: { first: 300, total: 100 } });
     const plan = router.executionPlan({

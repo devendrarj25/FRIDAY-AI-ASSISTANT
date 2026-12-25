@@ -750,6 +750,26 @@ describe("Timers & Alarms", () => {
     expect(removed.ok).toBe(true);
     expect(again.alarms().alarms).toEqual([]);
   });
+
+  it("stops the one timer or alarm without an id, and asks which when there are more", async () => {
+    const clock = fakeClock(Date.parse("2026-12-18T09:00:00"));
+    const ctx = { root: tmp, folders: { workspace: tmp, read: [], write: [], readOnly: [] } };
+    const api = timersLib.create({ ...clock, root: tmp, toolCtx: ctx }, timersLib.createState());
+    expect(api.cancel({})).toMatchObject({ ok: false, error: "No timer is running." });
+    expect(api.remove_alarm({})).toMatchObject({ ok: false, error: "No alarm is set." });
+    await api.timer({ minutes: 5, label: "Tea" });
+    const rice = await api.timer({ minutes: 9, label: "Rice" });
+    const which = api.cancel({});
+    expect(which).toMatchObject({ ok: false, error: expect.stringMatching(/Tea.*Rice/) });
+    expect(which.timers).toHaveLength(2);
+    expect(api.cancel({ id: rice.id }).ok).toBe(true);
+    expect(api.cancel({})).toMatchObject({ ok: true, answer: "Cancelled Tea." });
+    api.alarm({ at: "07:00", label: "Wake up" });
+    api.alarm({ at: "08:00", label: "Walk" });
+    expect(api.remove_alarm({})).toMatchObject({ error: expect.stringContaining("Walk (") });
+    expect(api.remove_alarm({ id: api.alarms().alarms[0].id }).ok).toBe(true);
+    expect(api.remove_alarm({}).answer).toBe("Alarm removed: Walk.");
+  });
 });
 
 describe("Math, Units & Currency", () => {

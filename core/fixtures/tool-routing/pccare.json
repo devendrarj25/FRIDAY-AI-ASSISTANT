@@ -1,0 +1,266 @@
+{
+ "about": "File Safety, Windows Repair, Developer Environment, Private Files and Local Share: what the owner says, the action FRIDAY must pick and the arguments she must read. \"missing\" says an argument is asked for, not guessed. The talk lines must pick nothing.",
+ "requests": [
+  {
+   "say": "is this file safe setup.exe",
+   "lang": "en",
+   "pick": "tools/system/file-safety#inspect_file",
+   "args": {
+    "path": "setup.exe"
+   }
+  },
+  {
+   "say": "ye file safe hai kya setup.exe",
+   "lang": "hinglish",
+   "pick": "tools/system/file-safety#inspect_file",
+   "args": {
+    "path": "setup.exe"
+   }
+  },
+  {
+   "say": "क्या फ़ाइल setup.exe सुरक्षित है",
+   "lang": "hi",
+   "pick": "tools/system/file-safety#inspect_file",
+   "args": {
+    "path": "setup.exe"
+   }
+  },
+  {
+   "say": "scan downloads/setup.exe for viruses",
+   "lang": "en",
+   "pick": "tools/system/file-safety#scan_path",
+   "args": {
+    "path": "downloads/setup.exe"
+   }
+  },
+  {
+   "say": "run a quick virus scan",
+   "lang": "en",
+   "pick": "tools/system/file-safety#quick_scan"
+  },
+  {
+   "say": "pc me virus scan karo",
+   "lang": "hinglish",
+   "pick": "tools/system/file-safety#quick_scan"
+  },
+  {
+   "say": "list the restore points",
+   "lang": "en",
+   "pick": "tools/system/file-safety#restore_points"
+  },
+  {
+   "say": "restore point banao",
+   "lang": "hinglish",
+   "pick": "tools/system/file-safety#make_restore_point"
+  },
+  {
+   "say": "where did setup.exe come from",
+   "lang": "en",
+   "pick": "tools/system/file-safety#where_from",
+   "args": {
+    "path": "setup.exe"
+   }
+  },
+  {
+   "say": "what is wrong with my pc",
+   "lang": "en",
+   "pick": "tools/system/windows-repair#diagnose"
+  },
+  {
+   "say": "mere pc me kya problem hai",
+   "lang": "hinglish",
+   "pick": "tools/system/windows-repair#diagnose"
+  },
+  {
+   "say": "मेरे पीसी में क्या खराबी है",
+   "lang": "hi",
+   "pick": "tools/system/windows-repair#diagnose"
+  },
+  {
+   "say": "run sfc scannow",
+   "lang": "en",
+   "pick": "tools/system/windows-repair#system_files_check"
+  },
+  {
+   "say": "flush the dns cache",
+   "lang": "en",
+   "pick": "tools/system/windows-repair#flush_dns"
+  },
+  {
+   "say": "print queue saaf karo",
+   "lang": "hinglish",
+   "pick": "tools/system/windows-repair#clear_print_queue"
+  },
+  {
+   "say": "does my pc need a restart",
+   "lang": "en",
+   "pick": "tools/system/windows-repair#pending_reboot"
+  },
+  {
+   "say": "explorer restart karo",
+   "lang": "hinglish",
+   "pick": "tools/system/windows-repair#restart_explorer"
+  },
+  {
+   "say": "repair the windows image",
+   "lang": "en",
+   "pick": "tools/system/windows-repair#image_repair"
+  },
+  {
+   "say": "why is the command npm not found",
+   "lang": "en",
+   "pick": "tools/developer/dev-env#path_doctor",
+   "args": {
+    "command": "npm"
+   }
+  },
+  {
+   "say": "npm command kyu nahi mil rahi hai",
+   "lang": "hinglish",
+   "pick": "tools/developer/dev-env#path_doctor",
+   "args": {
+    "command": "npm"
+   }
+  },
+  {
+   "say": "npm कमांड क्यों नहीं मिल रही",
+   "lang": "hi",
+   "pick": "tools/developer/dev-env#path_doctor",
+   "args": {
+    "command": "npm"
+   }
+  },
+  {
+   "say": "remove the duplicates from my path",
+   "lang": "en",
+   "pick": "tools/developer/dev-env#path_dedupe"
+  },
+  {
+   "say": "undo the last PATH change",
+   "lang": "en",
+   "pick": "tools/developer/dev-env#undo_last"
+  },
+  {
+   "say": "start a new python project called billing",
+   "lang": "en",
+   "pick": "tools/developer/dev-env#new_project",
+   "args": {
+    "name": "billing",
+    "template": "python"
+   }
+  },
+  {
+   "say": "environment profiles dikhao",
+   "lang": "hinglish",
+   "pick": "tools/developer/dev-env#profiles"
+  },
+  {
+   "say": "encrypt the file tax.pdf",
+   "lang": "en",
+   "pick": "tools/filesystem/private-files#encrypt_file",
+   "args": {
+    "path": "tax.pdf"
+   },
+   "missing": true
+  },
+  {
+   "say": "tax.pdf file ko password se lock karo",
+   "lang": "hinglish",
+   "pick": "tools/filesystem/private-files#encrypt_file",
+   "args": {
+    "path": "tax.pdf"
+   },
+   "missing": true
+  },
+  {
+   "say": "tax.pdf फ़ाइल को पासवर्ड से लॉक करो",
+   "lang": "hi",
+   "pick": "tools/filesystem/private-files#encrypt_file",
+   "args": {
+    "path": "tax.pdf"
+   },
+   "missing": true
+  },
+  {
+   "say": "is the file tax.pdf.friday encrypted",
+   "lang": "en",
+   "pick": "tools/filesystem/private-files#check_encrypted",
+   "args": {
+    "path": "tax.pdf.friday"
+   }
+  },
+  {
+   "say": "list my 2fa accounts",
+   "lang": "en",
+   "pick": "tools/filesystem/private-files#otp_list"
+  },
+  {
+   "say": "2fa code for github",
+   "lang": "en",
+   "pick": "tools/filesystem/private-files#otp_code"
+  },
+  {
+   "say": "send notes.pdf to my phone",
+   "lang": "en",
+   "pick": "tools/network/local-share#share_file",
+   "args": {
+    "path": "notes.pdf"
+   }
+  },
+  {
+   "say": "notes.pdf mere phone par bhejo",
+   "lang": "hinglish",
+   "pick": "tools/network/local-share#share_file",
+   "args": {
+    "path": "notes.pdf"
+   }
+  },
+  {
+   "say": "फ़ोन से फ़ाइल पीसी में लाओ",
+   "lang": "hi",
+   "pick": "tools/network/local-share#receive_file"
+  },
+  {
+   "say": "receive a file from my phone",
+   "lang": "en",
+   "pick": "tools/network/local-share#receive_file"
+  },
+  {
+   "say": "stop sharing the file",
+   "lang": "en",
+   "pick": "tools/network/local-share#share_stop"
+  },
+  {
+   "say": "what am I sharing right now",
+   "lang": "en",
+   "pick": "tools/network/local-share#share_status"
+  }
+ ],
+ "talk": [
+  "my dog scanned the whole park for a ball",
+  "is it safe to eat this mango",
+  "the virus kept me in bed all week",
+  "signature dish kya hai is restaurant ki",
+  "I need to restore my energy",
+  "the mechanic will repair my car tomorrow",
+  "what is wrong with people these days",
+  "mera dost udaas hai aaj",
+  "my flight was pending for hours",
+  "the image in my mind is clear",
+  "which career path should I choose",
+  "she set a good example for us",
+  "the hosts of the party were kind",
+  "my new project at school is fun",
+  "life ka rasta mushkil hai",
+  "he kept the secret from everyone",
+  "lock the door before you sleep",
+  "mujhe raat ko neend nahi aati",
+  "the password of friendship is trust",
+  "two steps forward one step back",
+  "I shared my lunch with him",
+  "my phone fell in the water",
+  "sharing is caring",
+  "usne mujhe apni kahani batai",
+  "send my love to your parents"
+ ]
+}

@@ -1,0 +1,476 @@
+{
+  "schema": 2,
+  "name": "Books & Shows",
+  "version": "1.0.0",
+  "category": "knowledge",
+  "summary": "Search books, authors and ISBNs, and TV series with their episodes, next air date and schedule, and keep a reading and watching list on this PC.",
+  "description": "Books from Open Library and TV series from TVmaze (CC BY-SA 4.0), without a key. The TV schedule is what volunteers entered, so many Indian channels are missing. Films are not covered, but a film title can go on your own list. The list is a file on this PC and is never sent anywhere.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["network", "fs.read", "fs.write"],
+  "risk": "write",
+  "keywords": [
+    "book",
+    "books",
+    "isbn",
+    "author",
+    "novel",
+    "tv show",
+    "tv series",
+    "web series",
+    "episode",
+    "episodes",
+    "reading list",
+    "watchlist"
+  ],
+  "inputs": [
+    "query",
+    "limit",
+    "isbn",
+    "author",
+    "sort",
+    "show",
+    "season",
+    "country",
+    "date",
+    "language",
+    "title",
+    "kind",
+    "by",
+    "status",
+    "note"
+  ],
+  "approvalPrompt": "FRIDAY wants to use the Books & Shows toolkit. Allow this?",
+  "limits": {
+    "timeoutMs": 180000
+  },
+  "actions": {
+    "book_search": {
+      "summary": "Find books",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["find book", "search books", "novel"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "A title, an author or a few words.",
+            "maxLength": 300
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many to show, 1 to 25 (default 6).",
+            "minimum": 1,
+            "maximum": 25
+          }
+        }
+      },
+      "example": {
+        "query": "godan premchand",
+        "limit": 3
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "find the book {query}",
+        "search books about {query}",
+        "who wrote the book {query}",
+        "{query} kitab dhundo",
+        "{query} book kisne likhi",
+        "{query} किताब खोजो",
+        "{query} किताब किसने लिखी",
+        "books on {query}"
+      ],
+      "network": true
+    },
+    "book_by_isbn": {
+      "summary": "Find a book by its ISBN",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["isbn", "barcode of book"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["isbn"],
+        "properties": {
+          "isbn": {
+            "type": "string",
+            "description": "The 10 or 13 digits, dashes allowed.",
+            "maxLength": 40
+          }
+        }
+      },
+      "example": {
+        "isbn": "9780140328721"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "which book has isbn {isbn}",
+        "look up isbn {isbn}",
+        "isbn {isbn}",
+        "isbn {isbn} kaun si kitab hai",
+        "isbn {isbn} ki kitab batao",
+        "आईएसबीएन {isbn} कौन सी किताब है"
+      ],
+      "network": true
+    },
+    "author_books": {
+      "summary": "List the books of an author",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["books by", "author books", "bibliography"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["author"],
+        "properties": {
+          "author": {
+            "type": "string",
+            "description": "The author's name.",
+            "maxLength": 160
+          },
+          "sort": {
+            "type": "string",
+            "enum": ["popular", "new", "old"],
+            "description": "popular (most printed), new or old first."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many to show, 1 to 50 (default 12).",
+            "minimum": 1,
+            "maximum": 50
+          }
+        }
+      },
+      "example": {
+        "author": "Premchand",
+        "limit": 5
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "books by {author}",
+        "books written by {author}",
+        "what has {author} written",
+        "{author} ki kitabein dikhao",
+        "{author} ki likhi kitaben",
+        "{author} की किताबें दिखाओ",
+        "list the novels of {author}",
+        "{author} ke novels batao"
+      ],
+      "network": true
+    },
+    "show_search": {
+      "summary": "Find a TV show or web series",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["tv show", "web series", "series details"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "The show's name.",
+            "maxLength": 160
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many to show, 1 to 10 (default 5).",
+            "minimum": 1,
+            "maximum": 10
+          }
+        }
+      },
+      "example": {
+        "query": "Panchayat"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "find the tv show {query}",
+        "tell me about the series {query}",
+        "what is the web series {query} about",
+        "{query} web series ke baare me batao",
+        "{query} series kis baare me hai",
+        "{query} वेब सीरीज के बारे में बताओ",
+        "look up the show {query}"
+      ],
+      "network": true
+    },
+    "show_episodes": {
+      "summary": "List the episodes of a show",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["episode list", "season episodes"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["show"],
+        "properties": {
+          "show": {
+            "type": "string",
+            "description": "The show's name.",
+            "maxLength": 160
+          },
+          "season": {
+            "type": "integer",
+            "description": "The season. Leave out for the newest.",
+            "minimum": 0,
+            "maximum": 3000
+          }
+        }
+      },
+      "example": {
+        "show": "Panchayat",
+        "season": 1
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "list the episodes of {show}",
+        "episodes of {show} season {season}",
+        "how many episodes does {show} have",
+        "{show} ke episodes dikhao",
+        "{show} season {season} ke episodes dikhao",
+        "{show} के एपिसोड दिखाओ",
+        "{show} सीजन {season} के एपिसोड दिखाओ"
+      ],
+      "network": true
+    },
+    "next_episode": {
+      "summary": "Tell when the next episode comes",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["next episode", "new episode", "air date"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["show"],
+        "properties": {
+          "show": {
+            "type": "string",
+            "description": "The show's name.",
+            "maxLength": 160
+          }
+        }
+      },
+      "example": {
+        "show": "House of the Dragon"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "when is the next episode of {show}",
+        "when does the next {show} episode air",
+        "is there a new episode of {show}",
+        "{show} ka agla episode kab aayega",
+        "{show} ka naya episode kab aayega",
+        "{show} का अगला एपिसोड कब आएगा",
+        "next episode date of {show}"
+      ],
+      "network": true
+    },
+    "tv_schedule": {
+      "summary": "Show what is on TV and streaming on a day",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["tv schedule", "on tv", "new episodes today"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "country": {
+            "type": "string",
+            "description": "Two letters, for example IN (default), US or GB.",
+            "maxLength": 2
+          },
+          "date": {
+            "type": "string",
+            "description": "today (default), tomorrow or YYYY-MM-DD.",
+            "maxLength": 10
+          },
+          "language": {
+            "type": "string",
+            "description": "Only shows in this language, for example Hindi.",
+            "maxLength": 40
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many to show, 1 to 60 (default 20).",
+            "minimum": 1,
+            "maximum": 60
+          }
+        }
+      },
+      "example": {
+        "country": "IN",
+        "date": "today"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "what is on tv today",
+        "tv schedule for {date}",
+        "which shows air today",
+        "aaj tv par kya aayega",
+        "aaj tv par kya hai",
+        "kal tv par kya aayega",
+        "आज टीवी पर क्या आएगा",
+        "which new episodes stream today"
+      ],
+      "network": true
+    },
+    "list_add": {
+      "summary": "Put a title on your reading and watching list",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["add to reading list", "add to watchlist"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title"],
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "The title.",
+            "maxLength": 300
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["book", "show", "film"],
+            "description": "book, show or film."
+          },
+          "by": {
+            "type": "string",
+            "description": "The author or channel.",
+            "maxLength": 160
+          },
+          "status": {
+            "type": "string",
+            "enum": ["want", "now", "done"],
+            "description": "want (to read or watch), now (in the middle of it) or done."
+          },
+          "note": {
+            "type": "string",
+            "description": "A short note.",
+            "maxLength": 500
+          }
+        }
+      },
+      "example": {
+        "title": "Godan",
+        "kind": "book",
+        "by": "Munshi Premchand"
+      },
+      "approvalPrompt": "FRIDAY wants to PUT “{title}” on your reading and watching list. Allow this?",
+      "phrases": [
+        "add {title} to my reading list",
+        "add {title} to my watchlist",
+        "put the book {title} on my reading list",
+        "{title} reading list me dalo",
+        "{title} ko watchlist me add karo",
+        "{title} मेरी रीडिंग लिस्ट में जोड़ो",
+        "{title} वॉचलिस्ट में जोड़ो"
+      ]
+    },
+    "list": {
+      "summary": "Show your reading and watching list",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["reading list", "watchlist", "books to read"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["book", "show", "film"],
+            "description": "book, show or film."
+          },
+          "status": {
+            "type": "string",
+            "enum": ["want", "now", "done"],
+            "description": "want (to read or watch), now (in the middle of it) or done."
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": [
+        "show my reading list",
+        "what is on my watchlist",
+        "what was I going to read",
+        "meri reading list dikhao",
+        "meri watchlist dikhao",
+        "मेरी रीडिंग लिस्ट दिखाओ",
+        "मेरी वॉचलिस्ट दिखाओ"
+      ]
+    },
+    "list_remove": {
+      "summary": "Take a title off your reading and watching list",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["remove from reading list", "remove from watchlist"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title"],
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "The title.",
+            "maxLength": 300
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["book", "show", "film"],
+            "description": "book, show or film."
+          }
+        }
+      },
+      "example": {
+        "title": "Godan"
+      },
+      "approvalPrompt": "FRIDAY wants to REMOVE “{title}” from your reading and watching list. Allow this?",
+      "phrases": [
+        "remove {title} from my reading list",
+        "take {title} off my watchlist",
+        "{title} reading list se hatao",
+        "{title} ko watchlist se hatao",
+        "{title} को रीडिंग लिस्ट से हटाओ",
+        "{title} को वॉचलिस्ट से हटाओ"
+      ]
+    }
+  }
+}

@@ -1,0 +1,502 @@
+{
+  "schema": 2,
+  "name": "Developer Environment",
+  "version": "1.0.0",
+  "category": "developer",
+  "summary": "Fix “command not found”: PATH, environment variables, profiles, .env checks, new projects and hosts entries.",
+  "description": "Finds why a command is not found and what is missing, doubled or shadowed on PATH; adds, removes and cleans your own PATH entries; sets and removes your own environment variables, one by one or as a saved profile; every change can be undone. Checks a .env file against its example without showing a value, starts a small project that runs at once, and edits FRIDAY's own block of the hosts file (administrator prompt). The machine PATH and what FRIDAY's setup keeps are never touched. PATH, variables and hosts need Windows.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.read", "fs.write", "system.read", "system.settings", "process.exec"],
+  "risk": "exec",
+  "keywords": [
+    "path",
+    "environment variable",
+    "env",
+    "command not found",
+    "hosts",
+    "new project",
+    "profile"
+  ],
+  "inputs": [
+    "command",
+    "folder",
+    "first",
+    "dropMissing",
+    "name",
+    "value",
+    "variables",
+    "remove",
+    "template",
+    "git",
+    "change",
+    "host",
+    "ip"
+  ],
+  "approvalPrompt": "FRIDAY wants to change your developer environment on this PC. Allow this?",
+  "actions": {
+    "path_doctor": {
+      "summary": "Find PATH problems and why a command is not found",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["command not found", "path problem", "not recognized"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "command": {
+            "type": "string",
+            "description": "A command that is not found, such as npm.",
+            "maxLength": 64
+          }
+        }
+      },
+      "example": {
+        "command": "npm"
+      },
+      "approvalPrompt": null,
+      "requires": {
+        "platform": ["win32"]
+      },
+      "phrases": [
+        "why is the command {command} not found",
+        "{command} is not recognized as a command",
+        "check my path for problems",
+        "{command} command kyu nahi mil rahi hai",
+        "PATH me kya gadbad hai",
+        "{command} कमांड क्यों नहीं मिल रही"
+      ]
+    },
+    "path_add": {
+      "summary": "Add a folder to your PATH",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["add to path", "path folder"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["folder"],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "description": "The full folder, such as C:\\Tools\\bin.",
+            "maxLength": 260
+          },
+          "first": {
+            "type": "boolean",
+            "description": "Put it before your other entries. Default false."
+          }
+        }
+      },
+      "example": {
+        "folder": "C:\\Tools\\bin"
+      },
+      "approvalPrompt": "FRIDAY wants to ADD “{folder}” to your PATH. Allow this?",
+      "requires": {
+        "platform": ["win32"]
+      },
+      "phrases": [
+        "add {folder} to my path",
+        "put {folder} on PATH",
+        "{folder} ko PATH me add karo",
+        "{folder} को पाथ में जोड़ो"
+      ]
+    },
+    "path_remove": {
+      "summary": "Remove a folder from your PATH",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["remove from path"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["folder"],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "description": "The entry, as path_doctor shows it.",
+            "maxLength": 260
+          }
+        }
+      },
+      "example": {
+        "folder": "C:\\Old\\bin"
+      },
+      "approvalPrompt": "FRIDAY wants to REMOVE “{folder}” from your PATH. The folder itself stays. Allow this?",
+      "requires": {
+        "platform": ["win32"]
+      },
+      "phrases": [
+        "remove {folder} from my path",
+        "take {folder} off PATH",
+        "{folder} ko PATH se hatao",
+        "{folder} को पाथ से हटाओ"
+      ]
+    },
+    "path_dedupe": {
+      "summary": "Remove doubled entries from your PATH",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["clean path", "duplicate path"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "dropMissing": {
+            "type": "boolean",
+            "description": "Also drop entries whose folder is gone. Default false."
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to CLEAN your PATH of doubled entries. undo_last brings them back. Allow this?",
+      "requires": {
+        "platform": ["win32"]
+      },
+      "phrases": [
+        "remove the duplicates from my path",
+        "clean up my PATH",
+        "PATH ke duplicate hatao",
+        "पाथ के डुप्लिकेट हटाओ"
+      ]
+    },
+    "set_var": {
+      "summary": "Set one of your environment variables",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["set environment variable", "env variable"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "value"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The variable's name.",
+            "maxLength": 128
+          },
+          "value": {
+            "type": "string",
+            "description": "Its value, one line.",
+            "maxLength": 8000
+          }
+        }
+      },
+      "example": {
+        "name": "JAVA_HOME",
+        "value": "C:\\Java\\jdk"
+      },
+      "approvalPrompt": "FRIDAY wants to SET your environment variable {name} to “{value}”. Allow this?",
+      "requires": {
+        "platform": ["win32"]
+      },
+      "phrases": [
+        "set the environment variable {name} to {value}",
+        "environment variable {name} ko {value} set karo",
+        "एनवायरनमेंट वेरिएबल {name} को {value} करो"
+      ]
+    },
+    "unset_var": {
+      "summary": "Remove one of your environment variables",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["remove environment variable", "unset"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The variable's name.",
+            "maxLength": 128
+          }
+        }
+      },
+      "example": {
+        "name": "OLD_HOME"
+      },
+      "approvalPrompt": "FRIDAY wants to REMOVE your environment variable {name}. undo_last brings it back. Allow this?",
+      "requires": {
+        "platform": ["win32"]
+      },
+      "phrases": [
+        "remove the environment variable {name}",
+        "unset the environment variable {name}",
+        "environment variable {name} hatao",
+        "एनवायरनमेंट वेरिएबल {name} हटाओ"
+      ]
+    },
+    "profiles": {
+      "summary": "Show your saved sets of environment variables",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["environment profile", "variable sets"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": [
+        "show my environment profiles",
+        "which env profile is active",
+        "environment profiles dikhao",
+        "एनवायरनमेंट प्रोफ़ाइल दिखाओ"
+      ]
+    },
+    "save_profile": {
+      "summary": "Save or delete a set of environment variables as a profile",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["save environment profile", "env profile"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The profile's name.",
+            "maxLength": 40
+          },
+          "variables": {
+            "type": "array",
+            "description": "The variables, each as NAME=value.",
+            "items": {
+              "type": "string",
+              "description": "NAME=value",
+              "maxLength": 8200
+            }
+          },
+          "remove": {
+            "type": "boolean",
+            "description": "Delete this profile instead. Your variables stay as they are."
+          }
+        }
+      },
+      "example": {
+        "name": "work",
+        "variables": ["APP_ENV=development"]
+      },
+      "approvalPrompt": "FRIDAY wants to SAVE the environment profile “{name}”. Your variables do not change yet. Allow this?",
+      "phrases": [
+        "save an environment profile called {name}",
+        "make an env profile {name}",
+        "environment profile {name} save karo",
+        "एनवायरनमेंट प्रोफ़ाइल {name} सेव करो"
+      ]
+    },
+    "apply_profile": {
+      "summary": "Apply a saved profile to your environment variables",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["switch environment profile", "apply env profile"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The profile's name.",
+            "maxLength": 40
+          }
+        }
+      },
+      "example": {
+        "name": "work"
+      },
+      "approvalPrompt": "FRIDAY wants to APPLY the profile “{name}” to your environment variables. undo_last brings the old values back. Allow this?",
+      "requires": {
+        "platform": ["win32"]
+      },
+      "phrases": [
+        "apply the environment profile {name}",
+        "switch to the env profile {name}",
+        "environment profile {name} lagao",
+        "एनवायरनमेंट प्रोफ़ाइल {name} लगाओ"
+      ]
+    },
+    "undo_last": {
+      "summary": "Undo the last PATH or variable change FRIDAY made",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["undo path", "undo environment"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to UNDO its last change to your PATH or variables. Allow this?",
+      "requires": {
+        "platform": ["win32"]
+      },
+      "phrases": [
+        "undo the last environment change",
+        "undo the last PATH change",
+        "PATH ka last change wapas karo",
+        "पाथ का आख़िरी बदलाव वापस करो"
+      ]
+    },
+    "env_file_check": {
+      "summary": "Compare a project's .env with its example, values hidden",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": [".env", "env file", "missing keys"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "description": "The project's folder (default: the FRIDAY folder).",
+            "maxLength": 1000
+          }
+        }
+      },
+      "example": {
+        "folder": "."
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "check the .env file in {folder}",
+        "which keys are missing in the .env of {folder}",
+        "{folder} ki .env file check karo",
+        "{folder} की .env फ़ाइल जाँचो"
+      ]
+    },
+    "new_project": {
+      "summary": "Start a new project from a template",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["new project", "scaffold", "starter project", "template"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The project's name (letters, digits, - and _).",
+            "maxLength": 64
+          },
+          "template": {
+            "type": "string",
+            "enum": ["node", "api", "python", "web"],
+            "description": "node (program), api (small web API), python or web (page). Default node."
+          },
+          "folder": {
+            "type": "string",
+            "description": "Where to make it (default: projects in the FRIDAY folder).",
+            "maxLength": 1000
+          },
+          "git": {
+            "type": "boolean",
+            "description": "Also start a Git repository. Default false."
+          }
+        }
+      },
+      "example": {
+        "name": "hello-app",
+        "template": "node"
+      },
+      "approvalPrompt": "FRIDAY wants to MAKE a new project folder “{name}”. Allow this?",
+      "phrases": [
+        "start a new {template} project called {name}",
+        "create a {template} project named {name}",
+        "{name} naam ka naya {template} project banao",
+        "{name} नाम का नया {template} प्रोजेक्ट बनाओ"
+      ]
+    },
+    "hosts_edit": {
+      "summary": "Point a host name to an address in the hosts file (administrator prompt)",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["hosts file", "local domain", "block site"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "change": {
+            "type": "string",
+            "enum": ["add", "remove", "clear"],
+            "description": "add, remove one, or clear all of FRIDAY's entries. Default add."
+          },
+          "host": {
+            "type": "string",
+            "description": "The host name, such as myapp.test.",
+            "maxLength": 253
+          },
+          "ip": {
+            "type": "string",
+            "description": "The address (default 127.0.0.1).",
+            "maxLength": 45
+          }
+        }
+      },
+      "example": {
+        "change": "add",
+        "host": "myapp.test",
+        "ip": "127.0.0.1"
+      },
+      "approvalPrompt": "FRIDAY wants to CHANGE the hosts file ({change} {host} {ip}). Windows asks for administrator rights. Only FRIDAY's own entries change. Allow this?",
+      "requires": {
+        "platform": ["win32"]
+      },
+      "phrases": [
+        "point {host} to {ip} in the hosts file",
+        "add {host} to the hosts file",
+        "hosts file me {host} add karo",
+        "होस्ट्स फ़ाइल में {host} जोड़ो"
+      ]
+    }
+  }
+}

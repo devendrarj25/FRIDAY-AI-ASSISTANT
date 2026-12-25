@@ -170,6 +170,7 @@ function fakeBridge(extra: Record<string, unknown> = {}, items: CapabilityItem[]
     }),
     setCapabilitiesEnabled: setMany,
     invokeToolPack: invoke,
+    prepareToolExample: async (example: Record<string, unknown>) => ({ ok: true, input: example }),
     toolRuns: async () => [],
     toolPolicy: async () => ({ policy: {} }),
     ...extra,
@@ -796,6 +797,57 @@ describe("Tools page, round 2 controls", () => {
       { text: "try list", action: "list" },
       { allowDisabled: true },
     );
+    await view.unmount();
+  });
+
+  it("runs an example on the sample files main prepared, shows them, and stops when they cannot be had", async () => {
+    let ready: unknown = { ok: true, input: { text: "samples/sample.txt" }, copied: [] };
+    const view = await mountTools({ prepareToolExample: async () => ready });
+    const tryList = async () => {
+      if (!document.querySelector('[aria-label="Details of Files"]'))
+        await click(button("Details", rowOf("Files") ?? undefined));
+      else await click(button("Actions"));
+      await settle();
+      const rows = Array.from(
+        document.querySelectorAll('[aria-label="Details of Files"] tbody tr') ?? [],
+      );
+      await click(
+        button(
+          "Try",
+          rows.find((r) => r.textContent?.includes("list things")),
+        ),
+      );
+      await settle(6);
+    };
+    await tryList();
+    expect(invoke).toHaveBeenCalledWith(
+      "tools/filesystem/files",
+      { text: "samples/sample.txt", action: "list" },
+      { allowDisabled: true },
+    );
+    const box = document.getElementById("tool-test-input") as HTMLTextAreaElement;
+    expect(JSON.parse(box.value)).toEqual({ text: "samples/sample.txt" });
+    invoke.mockClear();
+    ready = { ok: false, error: "The sample files could not be copied: disk full" };
+    await view.unmount();
+    const again = await mountTools({ prepareToolExample: async () => ready });
+    await tryList();
+    expect(invoke).not.toHaveBeenCalled();
+    await again.unmount();
+  });
+
+  it("says why an added tool stays off in main's own words", async () => {
+    const reason = "This tool was checked by an earlier FRIDAY. Test it once more to turn it on.";
+    const old = {
+      ...ITEMS[2]!,
+      changedOnDisk: true,
+      changedReason: reason,
+    } as unknown as CapabilityItem;
+    const view = await mountTools({}, [...ITEMS.slice(0, 2), old]);
+    await click(button("Details", rowOf("Shout") ?? undefined));
+    await settle();
+    expect(detailsOf("Shout")?.textContent).toContain(reason);
+    expect(detailsOf("Shout")?.textContent).not.toContain("changed since its sandbox test");
     await view.unmount();
   });
 

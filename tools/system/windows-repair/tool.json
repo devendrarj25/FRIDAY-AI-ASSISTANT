@@ -1,0 +1,351 @@
+{
+  "schema": 2,
+  "name": "Windows Repair",
+  "version": "1.0.0",
+  "category": "system",
+  "summary": "A plain checkup of this PC and Microsoft's own repairs: system files, Windows image, DNS, printing, Explorer and Store apps.",
+  "description": "Finds what looks wrong with this PC and which fix fits, from its event logs, devices, updates, free space, printing and network. Then runs Microsoft's own repairs: sfc, DISM, the DNS cache, File Explorer, the print queue, one Store app and a read-only drive scan. Each repair is one fixed operation, long ones run as a job you can stop, and administrator ones start with the Windows prompt that only you answer. No registry cleaning and no debloat scripts. Windows only.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["system.read", "process.exec"],
+  "risk": "exec",
+  "keywords": ["repair", "fix", "windows problem", "corrupt", "sfc", "dism", "troubleshoot"],
+  "inputs": ["days", "app", "reset", "drive"],
+  "approvalPrompt": "FRIDAY wants to run a Windows repair on this PC. Allow this?",
+  "requires": {
+    "platform": ["win32"]
+  },
+  "actions": {
+    "diagnose": {
+      "summary": "Check what is wrong with this PC and which fix fits",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["checkup", "what is wrong", "diagnose", "pc problem"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "description": "How many days of logs to read (1-90, default 14).",
+            "minimum": 1,
+            "maximum": 90
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": [
+        "what is wrong with my pc",
+        "do a checkup of my pc",
+        "diagnose my pc",
+        "mere pc me kya problem hai",
+        "pc ka checkup karo",
+        "मेरे पीसी में क्या खराबी है"
+      ]
+    },
+    "driver_problems": {
+      "summary": "List devices with a driver or hardware problem",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["driver problem", "device error", "yellow mark"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": [
+        "which drivers have a problem",
+        "are any devices not working",
+        "kaunse driver me problem hai",
+        "किस ड्राइवर में दिक्कत है"
+      ]
+    },
+    "pending_reboot": {
+      "summary": "Tell whether Windows is waiting for a restart",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["pending restart", "reboot needed"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": [
+        "does my pc need a restart",
+        "is a reboot pending",
+        "pc ko restart ki zarurat hai kya",
+        "क्या पीसी को रीस्टार्ट की ज़रूरत है"
+      ]
+    },
+    "repair_status": {
+      "summary": "Show the repair that runs now and the last results",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["repair progress", "repair result"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": [
+        "how far is the repair",
+        "show the last repair results",
+        "repair kitna hua batao",
+        "रिपेयर कितना हुआ"
+      ]
+    },
+    "image_check": {
+      "summary": "Check whether Windows has recorded image damage (administrator prompt)",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["dism checkhealth", "windows image", "component store"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to CHECK the Windows image for recorded damage. Windows asks for administrator rights. Nothing is changed. Allow this?",
+      "phrases": [
+        "check the windows image health",
+        "run dism checkhealth",
+        "windows image ki health check karo",
+        "विंडोज़ इमेज की जाँच करो"
+      ]
+    },
+    "image_scan": {
+      "summary": "Scan the Windows image for damage (administrator prompt, several minutes)",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["dism scanhealth", "deep scan", "component store"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to SCAN the Windows image for damage. It takes several minutes and needs administrator rights. Nothing is changed. Allow this?",
+      "phrases": [
+        "scan the windows image for damage",
+        "run dism scanhealth",
+        "windows image ka deep scan karo",
+        "विंडोज़ इमेज को स्कैन करो"
+      ]
+    },
+    "image_repair": {
+      "summary": "Repair the Windows image with DISM (administrator prompt, long)",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["dism restorehealth", "repair windows image", "corrupt windows"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to REPAIR the Windows image with DISM. It can take half an hour, downloads from Windows Update and needs administrator rights. Allow this?",
+      "network": true,
+      "phrases": [
+        "repair the windows image",
+        "run dism restorehealth",
+        "windows image repair karo",
+        "विंडोज़ इमेज को ठीक करो"
+      ]
+    },
+    "system_files_check": {
+      "summary": "Check and repair Windows system files with sfc (administrator prompt)",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["sfc", "system files", "sfc scannow", "corrupt files"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to CHECK AND REPAIR the Windows system files (sfc). It takes several minutes and needs administrator rights. Allow this?",
+      "phrases": [
+        "run sfc scannow",
+        "check the windows system files",
+        "repair the corrupted system files",
+        "windows system files check karo",
+        "विंडोज़ की सिस्टम फ़ाइलें जाँचो"
+      ]
+    },
+    "flush_dns": {
+      "summary": "Clear the DNS cache when a site does not open",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["flush dns", "dns cache", "website not opening"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to CLEAR the DNS cache, so Windows looks every site up again. Allow this?",
+      "phrases": [
+        "flush the dns cache",
+        "clear the dns cache",
+        "dns cache saaf karo",
+        "डीएनएस कैश साफ़ करो"
+      ]
+    },
+    "restart_explorer": {
+      "summary": "Restart File Explorer, the taskbar and the desktop",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["restart explorer", "taskbar stuck", "taskbar frozen", "explorer hang"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to RESTART File Explorer. The taskbar vanishes for a moment and open folder windows close. Allow this?",
+      "phrases": [
+        "restart file explorer",
+        "the taskbar is frozen, restart explorer",
+        "explorer restart karo",
+        "taskbar atak gaya hai explorer restart karo",
+        "फ़ाइल एक्सप्लोरर रीस्टार्ट करो"
+      ]
+    },
+    "clear_print_queue": {
+      "summary": "Empty a stuck print queue (administrator prompt)",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["print queue", "stuck print", "print spooler", "printer stuck"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to DELETE every waiting print job and restart the print service. Windows asks for administrator rights. Allow this?",
+      "phrases": [
+        "clear the print queue",
+        "the printer is stuck, clear the queue",
+        "print queue saaf karo",
+        "प्रिंट कतार साफ़ करो"
+      ]
+    },
+    "repair_store_app": {
+      "summary": "Repair or reset one Microsoft Store app",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["store app", "repair app", "reset app"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["app"],
+        "properties": {
+          "app": {
+            "type": "string",
+            "description": "The app, such as Photos or Microsoft Store.",
+            "maxLength": 120
+          },
+          "reset": {
+            "type": "boolean",
+            "description": "Also delete the app's data and sign-in. Default false: the data is kept."
+          }
+        }
+      },
+      "example": {
+        "app": "Photos"
+      },
+      "approvalPrompt": "FRIDAY wants to REPAIR the Store app “{app}”; it closes meanwhile. If reset is “true” (now: {reset}), its data and sign-in are deleted. Allow this?",
+      "phrases": [
+        "repair the store app {app}",
+        "reset the microsoft store app {app}",
+        "{app} store app repair karo",
+        "स्टोर ऐप {app} को रिपेयर करो"
+      ]
+    },
+    "disk_check": {
+      "summary": "Scan a drive for file system errors, without changing it (administrator prompt)",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["chkdsk", "disk errors", "drive check", "disk health"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "drive": {
+            "type": "string",
+            "description": "The drive letter (default C).",
+            "maxLength": 3
+          }
+        }
+      },
+      "example": {
+        "drive": "C"
+      },
+      "approvalPrompt": "FRIDAY wants to SCAN a drive for errors, read only. Windows asks for administrator rights. Allow this?",
+      "phrases": [
+        "check drive {drive} for errors",
+        "run a chkdsk scan of drive {drive}",
+        "{drive} drive me error check karo",
+        "{drive} ड्राइव में गड़बड़ी जाँचो"
+      ]
+    }
+  }
+}

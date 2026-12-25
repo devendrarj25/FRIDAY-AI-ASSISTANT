@@ -1,6 +1,6 @@
 // FRIDAY · tools/math/math-units · Math, Units & Currency
 //
-// A safe expression evaluator, statistics, regression, linear systems, matrices, factors, EMI and SIP, units and Frankfurter currency.
+// A safe expression evaluator, statistics, regression, linear systems, matrices, factors, EMI and SIP, units, and Frankfurter currency rates with their history.
 // One toolkit, many actions: tool.json declares each action (risk, default, params, phrases); run() dispatches on
 // `action`. The work is done in ./lib; `ctx.services` (from the desktop) and `ctx.deps` (tests) supply its dependencies.
 

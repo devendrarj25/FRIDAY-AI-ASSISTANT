@@ -1,0 +1,393 @@
+{
+  "about": "Security Advisories, Package Lookup, Papers and Books & Shows: what the owner says, the action FRIDAY must pick and the arguments she must read. The talk lines must pick nothing.",
+  "requests": [
+    {
+      "say": "what is CVE-2021-44228",
+      "lang": "en",
+      "pick": "tools/developer/security-advisories#cve",
+      "args": {
+        "cve": "CVE-2021-44228"
+      }
+    },
+    {
+      "say": "CVE-2024-3094 kitna khatarnak hai",
+      "lang": "hinglish",
+      "pick": "tools/developer/security-advisories#cve",
+      "args": {
+        "cve": "CVE-2024-3094"
+      }
+    },
+    {
+      "say": "CVE-2021-44228 क्या है",
+      "lang": "hi",
+      "pick": "tools/developer/security-advisories#cve",
+      "args": {
+        "cve": "CVE-2021-44228"
+      }
+    },
+    {
+      "say": "is lodash 4.17.20 vulnerable",
+      "lang": "en",
+      "pick": "tools/developer/security-advisories#package_vulns",
+      "args": {
+        "package": "lodash",
+        "version": "4.17.20"
+      }
+    },
+    {
+      "say": "jinja2 3.1.2 me koi vulnerability hai kya",
+      "lang": "hinglish",
+      "pick": "tools/developer/security-advisories#package_vulns",
+      "args": {
+        "package": "jinja2",
+        "version": "3.1.2"
+      }
+    },
+    {
+      "say": "scan package-lock.json for vulnerabilities",
+      "lang": "en",
+      "pick": "tools/developer/security-advisories#scan_lockfile",
+      "args": {
+        "path": "package-lock.json"
+      }
+    },
+    {
+      "say": "requirements.txt me vulnerabilities check karo",
+      "lang": "hinglish",
+      "pick": "tools/developer/security-advisories#scan_lockfile",
+      "args": {
+        "path": "requirements.txt"
+      }
+    },
+    {
+      "say": "which vulnerabilities are being exploited right now",
+      "lang": "en",
+      "pick": "tools/developer/security-advisories#exploited_list"
+    },
+    {
+      "say": "अभी किन खामियों पर हमले हो रहे हैं",
+      "lang": "hi",
+      "pick": "tools/developer/security-advisories#exploited_list"
+    },
+    {
+      "say": "how likely is CVE-2021-44228 to be exploited",
+      "lang": "en",
+      "pick": "tools/developer/security-advisories#exploit_likelihood",
+      "args": {
+        "cve": "CVE-2021-44228"
+      }
+    },
+    {
+      "say": "is Windows 10 still supported",
+      "lang": "en",
+      "pick": "tools/developer/security-advisories#end_of_life",
+      "args": {
+        "product": "Windows 10"
+      }
+    },
+    {
+      "say": "python 3.9 ka support kab khatam hoga",
+      "lang": "hinglish",
+      "pick": "tools/developer/security-advisories#end_of_life",
+      "args": {
+        "product": "python 3.9"
+      }
+    },
+    {
+      "say": "विंडोज 10 का सपोर्ट कब खत्म होगा",
+      "lang": "hi",
+      "pick": "tools/developer/security-advisories#end_of_life"
+    },
+    {
+      "say": "find a package for reading barcodes",
+      "lang": "en",
+      "pick": "tools/developer/package-lookup#search",
+      "args": {
+        "query": "reading barcodes"
+      }
+    },
+    {
+      "say": "pdf banane ke liye koi library batao",
+      "lang": "hinglish",
+      "pick": "tools/developer/package-lookup#search"
+    },
+    {
+      "say": "latest version of react on npm",
+      "lang": "en",
+      "pick": "tools/developer/package-lookup#latest",
+      "args": {
+        "package": "react",
+        "ecosystem": "npm"
+      }
+    },
+    {
+      "say": "pypi par requests ka latest version kya hai",
+      "lang": "hinglish",
+      "pick": "tools/developer/package-lookup#latest",
+      "args": {
+        "package": "requests",
+        "ecosystem": "pypi"
+      }
+    },
+    {
+      "say": "lodash पैकेज का नया वर्जन क्या है",
+      "lang": "hi",
+      "pick": "tools/developer/package-lookup#latest",
+      "args": {
+        "package": "lodash"
+      }
+    },
+    {
+      "say": "dependencies of the package express",
+      "lang": "en",
+      "pick": "tools/developer/package-lookup#info",
+      "args": {
+        "package": "express"
+      }
+    },
+    {
+      "say": "versions of numpy on pypi",
+      "lang": "en",
+      "pick": "tools/developer/package-lookup#versions",
+      "args": {
+        "package": "numpy",
+        "ecosystem": "pypi"
+      }
+    },
+    {
+      "say": "compare the npm packages react and vue",
+      "lang": "en",
+      "pick": "tools/developer/package-lookup#compare",
+      "args": {
+        "packages": "react and vue",
+        "ecosystem": "npm"
+      }
+    },
+    {
+      "say": "how many weekly downloads does react have",
+      "lang": "en",
+      "pick": "tools/developer/package-lookup#downloads",
+      "args": {
+        "package": "react"
+      }
+    },
+    {
+      "say": "lodash पैकेज का लाइसेंस क्या है",
+      "lang": "hi",
+      "pick": "tools/developer/package-lookup#licence",
+      "args": {
+        "package": "lodash"
+      }
+    },
+    {
+      "say": "what is the license of pandas on pypi",
+      "lang": "en",
+      "pick": "tools/developer/package-lookup#licence",
+      "args": {
+        "package": "pandas",
+        "ecosystem": "pypi"
+      }
+    },
+    {
+      "say": "find papers about graph neural networks",
+      "lang": "en",
+      "pick": "tools/knowledge/papers#search",
+      "args": {
+        "query": "graph neural networks"
+      }
+    },
+    {
+      "say": "quantum error correction par research papers dhundo",
+      "lang": "hinglish",
+      "pick": "tools/knowledge/papers#search",
+      "args": {
+        "query": "quantum error correction"
+      }
+    },
+    {
+      "say": "जलवायु परिवर्तन पर शोध पत्र खोजो",
+      "lang": "hi",
+      "pick": "tools/knowledge/papers#search"
+    },
+    {
+      "say": "abstract of the paper Attention Is All You Need",
+      "lang": "en",
+      "pick": "tools/knowledge/papers#paper",
+      "args": {
+        "query": "Attention Is All You Need"
+      }
+    },
+    {
+      "say": "resolve the doi 10.1038/nature14539",
+      "lang": "en",
+      "pick": "tools/knowledge/papers#by_doi",
+      "args": {
+        "doi": "10.1038/nature14539"
+      }
+    },
+    {
+      "say": "newest papers on diffusion models",
+      "lang": "en",
+      "pick": "tools/knowledge/papers#recent_in_topic",
+      "args": {
+        "topic": "diffusion models"
+      }
+    },
+    {
+      "say": "diffusion models par naye papers dikhao",
+      "lang": "hinglish",
+      "pick": "tools/knowledge/papers#recent_in_topic",
+      "args": {
+        "topic": "diffusion models"
+      }
+    },
+    {
+      "say": "cite 10.1038/nature14539 in apa",
+      "lang": "en",
+      "pick": "tools/knowledge/papers#cite",
+      "args": {
+        "query": "10.1038/nature14539",
+        "style": "apa"
+      }
+    },
+    {
+      "say": "bibtex for 1706.03762",
+      "lang": "en",
+      "pick": "tools/knowledge/papers#bibtex",
+      "args": {
+        "query": "1706.03762"
+      }
+    },
+    {
+      "say": "1706.03762 का बिबटेक्स बनाओ",
+      "lang": "hi",
+      "pick": "tools/knowledge/papers#bibtex",
+      "args": {
+        "query": "1706.03762"
+      }
+    },
+    {
+      "say": "books by Premchand",
+      "lang": "en",
+      "pick": "tools/knowledge/books-shows#author_books",
+      "args": {
+        "author": "Premchand"
+      }
+    },
+    {
+      "say": "Premchand ki kitabein dikhao",
+      "lang": "hinglish",
+      "pick": "tools/knowledge/books-shows#author_books",
+      "args": {
+        "author": "Premchand"
+      }
+    },
+    {
+      "say": "गोदान किताब किसने लिखी",
+      "lang": "hi",
+      "pick": "tools/knowledge/books-shows#book_search",
+      "args": {
+        "query": "गोदान"
+      }
+    },
+    {
+      "say": "look up isbn 9780140328721",
+      "lang": "en",
+      "pick": "tools/knowledge/books-shows#book_by_isbn",
+      "args": {
+        "isbn": "9780140328721"
+      }
+    },
+    {
+      "say": "tell me about the series Panchayat",
+      "lang": "en",
+      "pick": "tools/knowledge/books-shows#show_search",
+      "args": {
+        "query": "Panchayat"
+      }
+    },
+    {
+      "say": "when is the next episode of House of the Dragon",
+      "lang": "en",
+      "pick": "tools/knowledge/books-shows#next_episode",
+      "args": {
+        "show": "House of the Dragon"
+      }
+    },
+    {
+      "say": "Panchayat ka agla episode kab aayega",
+      "lang": "hinglish",
+      "pick": "tools/knowledge/books-shows#next_episode",
+      "args": {
+        "show": "Panchayat"
+      }
+    },
+    {
+      "say": "episodes of Panchayat season 2",
+      "lang": "en",
+      "pick": "tools/knowledge/books-shows#show_episodes",
+      "args": {
+        "show": "Panchayat",
+        "season": 2
+      }
+    },
+    {
+      "say": "आज टीवी पर क्या आएगा",
+      "lang": "hi",
+      "pick": "tools/knowledge/books-shows#tv_schedule"
+    },
+    {
+      "say": "aaj tv par kya aayega",
+      "lang": "hinglish",
+      "pick": "tools/knowledge/books-shows#tv_schedule"
+    },
+    {
+      "say": "show my reading list",
+      "lang": "en",
+      "pick": "tools/knowledge/books-shows#list"
+    },
+    {
+      "say": "meri watchlist dikhao",
+      "lang": "hinglish",
+      "pick": "tools/knowledge/books-shows#list"
+    },
+    {
+      "say": "add Godan to my reading list",
+      "lang": "en",
+      "pick": "tools/knowledge/books-shows#list_add",
+      "args": {
+        "title": "Godan"
+      }
+    },
+    {
+      "say": "Panchayat ko watchlist se hatao",
+      "lang": "hinglish",
+      "pick": "tools/knowledge/books-shows#list_remove",
+      "args": {
+        "title": "Panchayat"
+      }
+    }
+  ],
+  "talk": [
+    "I feel vulnerable today",
+    "our security guard is very friendly",
+    "why do people write malware",
+    "my contract ends next year",
+    "is it safe to walk alone at night",
+    "I got a package from the courier today",
+    "the library was closed yesterday",
+    "which version of the story do you believe",
+    "my driving licence expired last month",
+    "the holiday package was too expensive",
+    "I have to submit a paper tomorrow",
+    "the printer is out of paper",
+    "mera science ka paper kharab gaya",
+    "how do I write a good research paper",
+    "she wrote her name on a piece of paper",
+    "I love reading before bed",
+    "my book fell in the water",
+    "the last episode made me cry",
+    "tv dekhte dekhte so gaya",
+    "we booked a table for dinner"
+  ]
+}

@@ -64,6 +64,9 @@ export interface CapabilityItem {
     kind: string;
     ref: string;
     risk: "safe" | "write" | "exec";
+    /** A tool step's action and its arguments. */
+    action?: string;
+    args?: Record<string, unknown>;
   }[];
   /** Human schedule string when the pack is a workflow; empty otherwise. */
   schedule: string;

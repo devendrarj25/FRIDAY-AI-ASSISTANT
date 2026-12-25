@@ -1,0 +1,421 @@
+{
+ "about": "Requests and everyday talk for Mutual Funds, Crypto Prices, World Data, India Codes and the currency rate history.",
+ "requests": [
+  {
+   "say": "what is the nav of parag parikh flexi cap",
+   "lang": "en",
+   "pick": "tools/data/mutual-funds#nav",
+   "args": {
+    "fund": "parag parikh flexi cap"
+   }
+  },
+  {
+   "say": "hdfc mid cap ka nav kya hai",
+   "lang": "hinglish",
+   "pick": "tools/data/mutual-funds#nav",
+   "args": {
+    "fund": "hdfc mid cap"
+   }
+  },
+  {
+   "say": "एसबीआई स्मॉल कैप की नेव क्या है",
+   "lang": "hi",
+   "pick": "tools/data/mutual-funds#nav",
+   "args": {
+    "fund": "एसबीआई स्मॉल कैप"
+   }
+  },
+  {
+   "say": "search mutual funds for nifty 50 index",
+   "lang": "en",
+   "pick": "tools/data/mutual-funds#search",
+   "args": {
+    "query": "nifty 50 index"
+   }
+  },
+  {
+   "say": "small cap ke mutual fund dikhao",
+   "lang": "hinglish",
+   "pick": "tools/data/mutual-funds#search",
+   "args": {
+    "query": "small cap"
+   }
+  },
+  {
+   "say": "how much return did quant small cap give",
+   "lang": "en",
+   "pick": "tools/data/mutual-funds#returns",
+   "args": {
+    "fund": "quant small cap"
+   }
+  },
+  {
+   "say": "axis bluechip ne kitna return diya",
+   "lang": "hinglish",
+   "pick": "tools/data/mutual-funds#returns",
+   "args": {
+    "fund": "axis bluechip"
+   }
+  },
+  {
+   "say": "what would a sip of 5000 in uti nifty 50 index have become in 5 years",
+   "lang": "en",
+   "pick": "tools/data/mutual-funds#sip_backtest",
+   "args": {
+    "fund": "uti nifty 50 index",
+    "monthly": 5000,
+    "years": 5
+   }
+  },
+  {
+   "say": "compare mutual funds hdfc flexi cap and parag parikh flexi cap",
+   "lang": "en",
+   "pick": "tools/data/mutual-funds#compare",
+   "args": {
+    "fund": "hdfc flexi cap",
+    "other": "parag parikh flexi cap"
+   }
+  },
+  {
+   "say": "nav history of sbi small cap for 3 years",
+   "lang": "en",
+   "pick": "tools/data/mutual-funds#history",
+   "args": {
+    "fund": "sbi small cap",
+    "years": 3
+   }
+  },
+  {
+   "say": "what are my mutual funds worth",
+   "lang": "en",
+   "pick": "tools/data/mutual-funds#holdings_value"
+  },
+  {
+   "say": "mere mutual fund ki value kitni hai",
+   "lang": "hinglish",
+   "pick": "tools/data/mutual-funds#holdings_value"
+  },
+  {
+   "say": "मेरे म्यूचुअल फंड में कितना फायदा हुआ",
+   "lang": "hi",
+   "pick": "tools/data/mutual-funds#holdings_value"
+  },
+  {
+   "say": "which mutual funds do I have",
+   "lang": "en",
+   "pick": "tools/data/mutual-funds#holdings_list"
+  },
+  {
+   "say": "add 120 units of hdfc mid cap to my mutual funds",
+   "lang": "en",
+   "pick": "tools/data/mutual-funds#holdings_add",
+   "args": {
+    "fund": "hdfc mid cap",
+    "units": 120
+   }
+  },
+  {
+   "say": "remove hdfc mid cap from my mutual fund holdings",
+   "lang": "en",
+   "pick": "tools/data/mutual-funds#holdings_remove",
+   "args": {
+    "fund": "hdfc mid cap"
+   }
+  },
+  {
+   "say": "bitcoin price",
+   "lang": "en",
+   "pick": "tools/data/crypto-prices#price",
+   "args": {
+    "coin": "bitcoin"
+   }
+  },
+  {
+   "say": "bitcoin ka rate kya hai",
+   "lang": "hinglish",
+   "pick": "tools/data/crypto-prices#price",
+   "args": {
+    "coin": "bitcoin"
+   }
+  },
+  {
+   "say": "बिटकॉइन कॉइन की कीमत बताओ",
+   "lang": "hi",
+   "pick": "tools/data/crypto-prices#price",
+   "args": {
+    "coinName": "बिटकॉइन"
+   }
+  },
+  {
+   "say": "how much is 2 solana worth",
+   "lang": "en",
+   "pick": "tools/data/crypto-prices#price",
+   "args": {
+    "amount": 2,
+    "coin": "solana"
+   }
+  },
+  {
+   "say": "ethereum price history",
+   "lang": "en",
+   "pick": "tools/data/crypto-prices#history",
+   "args": {
+    "coin": "ethereum"
+   }
+  },
+  {
+   "say": "pichle 30 din me ethereum ka price",
+   "lang": "hinglish",
+   "pick": "tools/data/crypto-prices#history",
+   "args": {
+    "coin": "ethereum",
+    "days": 30
+   }
+  },
+  {
+   "say": "top 5 cryptocurrencies",
+   "lang": "en",
+   "pick": "tools/data/crypto-prices#top",
+   "args": {
+    "count": 5
+   }
+  },
+  {
+   "say": "crypto losers today",
+   "lang": "en",
+   "pick": "tools/data/crypto-prices#top",
+   "args": {
+    "by": "losers"
+   }
+  },
+  {
+   "say": "टॉप क्रिप्टो कॉइन दिखाओ",
+   "lang": "hi",
+   "pick": "tools/data/crypto-prices#top"
+  },
+  {
+   "say": "search crypto coins for polygon",
+   "lang": "en",
+   "pick": "tools/data/crypto-prices#search",
+   "args": {
+    "query": "polygon"
+   }
+  },
+  {
+   "say": "life expectancy of japan",
+   "lang": "en",
+   "pick": "tools/data/world-data#indicator",
+   "args": {
+    "figure": "life expectancy",
+    "country": "japan"
+   }
+  },
+  {
+   "say": "india ki jansankhya kitni hai",
+   "lang": "hinglish",
+   "pick": "tools/data/world-data#indicator",
+   "args": {
+    "country": "india",
+    "indicator": "jansankhya"
+   }
+  },
+  {
+   "say": "भारत की जनसंख्या कितनी है",
+   "lang": "hi",
+   "pick": "tools/data/world-data#indicator",
+   "args": {
+    "country": "भारत",
+    "indicator": "जनसंख्या"
+   }
+  },
+  {
+   "say": "compare the gdp of india and china",
+   "lang": "en",
+   "pick": "tools/data/world-data#compare",
+   "args": {
+    "figure": "gdp",
+    "country": "india",
+    "other": "china"
+   }
+  },
+  {
+   "say": "india aur china ka gdp compare karo",
+   "lang": "hinglish",
+   "pick": "tools/data/world-data#compare",
+   "args": {
+    "country": "india",
+    "other": "china"
+   }
+  },
+  {
+   "say": "inflation of india over the last 20 years",
+   "lang": "en",
+   "pick": "tools/data/world-data#series",
+   "args": {
+    "figure": "inflation",
+    "country": "india",
+    "years": 20
+   }
+  },
+  {
+   "say": "country profile of japan",
+   "lang": "en",
+   "pick": "tools/data/world-data#country_profile",
+   "args": {
+    "country": "japan"
+   }
+  },
+  {
+   "say": "जापान देश के आंकड़े बताओ",
+   "lang": "hi",
+   "pick": "tools/data/world-data#country_profile",
+   "args": {
+    "country": "जापान"
+   }
+  },
+  {
+   "say": "find world bank indicators for renewable energy",
+   "lang": "en",
+   "pick": "tools/data/world-data#find_indicator",
+   "args": {
+    "query": "renewable energy"
+   }
+  },
+  {
+   "say": "save the gdp of india as csv",
+   "lang": "en",
+   "pick": "tools/data/world-data#to_csv",
+   "args": {
+    "figure": "gdp",
+    "country": "india"
+   }
+  },
+  {
+   "say": "gdp growth of china",
+   "lang": "en",
+   "pick": "tools/data/world-data#indicator",
+   "args": {
+    "figure": "gdp growth",
+    "country": "china"
+   }
+  },
+  {
+   "say": "which bank branch has the ifsc SBIN0000691",
+   "lang": "en",
+   "pick": "tools/knowledge/india-codes#ifsc",
+   "args": {
+    "ifsc": "SBIN0000691"
+   }
+  },
+  {
+   "say": "HDFC0000001 kis branch ka ifsc hai",
+   "lang": "hinglish",
+   "pick": "tools/knowledge/india-codes#ifsc",
+   "args": {
+    "ifsc": "HDFC0000001"
+   }
+  },
+  {
+   "say": "ifsc of sbi branch in malviya nagar jaipur",
+   "lang": "en",
+   "pick": "tools/knowledge/india-codes#find_branch",
+   "args": {
+    "bank": "sbi",
+    "place": "Malviya Nagar Jaipur"
+   }
+  },
+  {
+   "say": "pincode 302001 kahan ka hai",
+   "lang": "hinglish",
+   "pick": "tools/knowledge/india-codes#pincode",
+   "args": {
+    "pincode": "302001"
+   }
+  },
+  {
+   "say": "पिनकोड 302001 कहां का है",
+   "lang": "hi",
+   "pick": "tools/knowledge/india-codes#pincode",
+   "args": {
+    "pincode": "302001"
+   }
+  },
+  {
+   "say": "what is the pin code of mansarovar",
+   "lang": "en",
+   "pick": "tools/knowledge/india-codes#find_pincode",
+   "args": {
+    "area": "mansarovar"
+   }
+  },
+  {
+   "say": "mansarovar ka pin code kya hai",
+   "lang": "hinglish",
+   "pick": "tools/knowledge/india-codes#find_pincode",
+   "args": {
+    "area": "mansarovar"
+   }
+  },
+  {
+   "say": "is the gstin 27AAPFU0939F1ZV valid",
+   "lang": "en",
+   "pick": "tools/knowledge/india-codes#validate",
+   "args": {
+    "value": "27AAPFU0939F1ZV"
+   }
+  },
+  {
+   "say": "download the bank branch list",
+   "lang": "en",
+   "pick": "tools/knowledge/india-codes#download_branches"
+  },
+  {
+   "say": "USD to INR rate over the last 5 years",
+   "lang": "en",
+   "pick": "tools/math/math-units#rate_history",
+   "args": {
+    "years": 5
+   }
+  },
+  {
+   "say": "pichle 5 saal me dollar ka rate",
+   "lang": "hinglish",
+   "pick": "tools/math/math-units#rate_history",
+   "args": {
+    "years": 5
+   }
+  },
+  {
+   "say": "डॉलर का पुराना रेट",
+   "lang": "hi",
+   "pick": "tools/math/math-units#rate_history"
+  }
+ ],
+ "talk": [
+  "my mutual friend is getting married",
+  "I am having fund raising trouble at school",
+  "he is worth his weight in gold",
+  "sip your tea slowly",
+  "mera dost mutual fund bechta hai",
+  "I lost all my money in crypto yaar",
+  "bitcoin people are so loud",
+  "coins are heavy in my pocket",
+  "my cousin says crypto is the future",
+  "crypto wale log ajeeb hain",
+  "the population of ants in my kitchen is scary",
+  "I love my country",
+  "mehngai ne kamar tod di yaar",
+  "japan is so beautiful",
+  "inflation is killing me",
+  "the post office was so crowded today",
+  "I went to the bank this morning",
+  "my bank branch manager is rude",
+  "dakghar me bahut bheed thi",
+  "the postman was late again",
+  "dollar store things are cute",
+  "history was my favourite subject",
+  "at any rate I am fine",
+  "purana zamana accha tha",
+  "I found a dollar on the street"
+ ]
+}

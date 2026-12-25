@@ -12,7 +12,10 @@
 import type { Run } from "../brain-engine";
 
 export type BrainLike = {
-  send: (prompt: string) => {
+  send: (
+    prompt: string,
+    options?: { promptOrigin?: "content" },
+  ) => {
     accepted: boolean;
     reason?: string;
     message?: string | null;
@@ -28,14 +31,22 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export async function askBrain(
   prompt: string,
-  options: { brain: BrainLike; timeoutMs?: number; idleWaitMs?: number },
+  options: {
+    brain: BrainLike;
+    timeoutMs?: number;
+    idleWaitMs?: number;
+    /** "content" when FRIDAY composed the prompt from a transcript, a page or a file: the turn starts no change. */
+    origin?: "content";
+  },
 ): Promise<BrainAnswer> {
   const { brain } = options;
   const timeoutMs = options.timeoutMs ?? 120_000;
   const idleUntil = Date.now() + (options.idleWaitMs ?? 30_000);
   while (brain.getSnapshot().activeRunId && Date.now() < idleUntil) await wait(100);
   const before = new Set(brain.getSnapshot().runs.map((run) => run.id));
-  const sent = brain.send(prompt);
+  const sent = options.origin
+    ? brain.send(prompt, { promptOrigin: options.origin })
+    : brain.send(prompt);
   if (!sent.accepted)
     throw new Error(
       sent.message || `the Brain did not take the request (${sent.reason ?? "busy"})`,

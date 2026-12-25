@@ -50,6 +50,10 @@ export type WhenPhrase = {
   meridiem?: "am" | "pm" | null;
   /** A time given as "in 10 minutes": minutes from now. */
   inMinutes?: number | null;
+  /** The part of the day the words name, for a day without a clock time ("kal shaam"). */
+  part?: "morning" | "noon" | "evening" | "night" | null;
+  /** "raat 12 baje", "raat 1 baje": the early hours after that evening, so the next calendar day. */
+  late?: boolean;
 };
 
 const EN_WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
@@ -79,6 +83,7 @@ export function parseWhen(text: string): WhenPhrase | null {
   let hour: number | null = null;
   let minute: number | null = null;
   let label = "";
+  const part = partOfDay(raw);
 
   if (/\bparso\b/.test(raw)) {
     dayOffset = 2;
@@ -118,8 +123,14 @@ export function parseWhen(text: string): WhenPhrase | null {
       label = label || "saade";
     }
   } else {
-    const clock = raw.match(/\b([a-z]+|\d+)\s+baje\b/);
-    if (clock?.[1]) {
+    // "5:30 baje" is one clock reading; without this the minutes would be read as the hour.
+    const exact = raw.match(/(?:^|[^\d:.])(\d{1,2})[:.]([0-5]\d)\s*baje\b/);
+    const clock = exact ? null : raw.match(/\b([a-z]+|\d+)\s+baje\b/);
+    if (exact?.[1] && Number(exact[1]) < 24) {
+      hour = Number(exact[1]);
+      minute = Number(exact[2]);
+      label = label || "baje";
+    } else if (clock?.[1]) {
       const base = hourOf(clock[1]) ?? (/^\d+$/.test(clock[1]) ? Number(clock[1]) : null);
       if (base) {
         hour = base;
@@ -168,7 +179,9 @@ export function parseWhen(text: string): WhenPhrase | null {
       const base = Number(clock24[1]);
       hour = base % 12 === 0 ? 12 : base % 12;
       minute = Number(clock24[2]);
-      meridiem = base >= 12 ? "pm" : "am";
+      // "18:30" and "05:30" say which half they mean; "9:30 raat" leaves it to the words.
+      if (!part || base === 0 || base > 12 || clock24[1].startsWith("0"))
+        meridiem = base >= 12 ? "pm" : "am";
       label = label || clock24[0];
     } else if (atHour?.[1]) {
       const base = Number(atHour[1]);
@@ -189,10 +202,10 @@ export function parseWhen(text: string): WhenPhrase | null {
     inMinutes = Math.round(count * (relative[2].startsWith("h") ? 60 : 1));
     label = label || `in ${relative[1]} ${relative[2]}`;
   }
-  if (meridiem === null && hour !== null) {
-    if (/\b(subah|morning)\b/.test(raw)) meridiem = "am";
-    else if (/\b(shaam|sham|evening|raat|night|dopahar|afternoon)\b/.test(raw)) meridiem = "pm";
-  }
+  // Night runs past midnight: twelve, one, two and three at night are the hours after it.
+  const late = part === "night" && meridiem === null && (hour === 12 || (hour ?? 9) <= 3);
+  if (meridiem === null && hour !== null && hour <= 12 && part)
+    meridiem = part === "morning" || late ? "am" : "pm";
 
   if (dayOffset === null && !weekday && hour === null && inMinutes === null) return null;
   return {
@@ -203,7 +216,67 @@ export function parseWhen(text: string): WhenPhrase | null {
     minute,
     meridiem,
     inMinutes,
+    part,
+    ...(late ? { late } : {}),
   };
+}
+
+function partOfDay(raw: string): NonNullable<WhenPhrase["part"]> | null {
+  if (/\b(subah|morning)\b/.test(raw)) return "morning";
+  if (/\b(dopahar|afternoon)\b/.test(raw)) return "noon";
+  if (/\b(shaam|sham|evening)\b/.test(raw)) return "evening";
+  if (/\b(raat|night|tonight)\b/.test(raw)) return "night";
+  return null;
+}
+
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const MONTH =
+  "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
+const DAY_MONTH = new RegExp(
+  `\\b(\\d{1,2})(?:st|nd|rd|th)?\\s*(?:of\\s+)?(${MONTH})\\b\\.?(?:,?\\s*(\\d{4})\\b)?`,
+);
+const MONTH_DAY = new RegExp(
+  `\\b(${MONTH})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b(?!\\s*(?::|am\\b|pm\\b|baje\\b))(?:,?\\s*(\\d{4})\\b)?`,
+);
+
+/** "on the 3rd" is a day of the month; "on the 3rd floor" is not. */
+const ON_THE_NTH =
+  /\bon\s+the\s+(\d{1,2})(?:st|nd|rd|th)\b(?!\s+(?:floor|page|line|row|day|time|try|attempt|place|team|level|step|one)\b)/;
+
+/**
+ * The calendar day a text names ("5 January", "Jan 5 2027", "5 tarikh"): local midnight, the next time that day comes
+ * when no year is said, "bad" for a day that does not exist (30 February), or null when no date is named.
+ */
+export function calendarDayIn(text: string, now: number): number | "bad" | null {
+  const raw = String(text || "").toLowerCase();
+  const today = new Date(now);
+  today.setHours(0, 0, 0, 0);
+  const real = (year: number, month: number, day: number) => {
+    const at = new Date(year, month, day);
+    return at.getDate() === day && at.getMonth() === ((month % 12) + 12) % 12 ? at.getTime() : null;
+  };
+  const first = (days: (number | null)[]) =>
+    days.find((at): at is number => at !== null && at >= today.getTime()) ?? "bad";
+  const dayFirst = DAY_MONTH.exec(raw);
+  const monthFirst = dayFirst ? null : MONTH_DAY.exec(raw);
+  const [day, name, year] = dayFirst
+    ? [dayFirst[1], dayFirst[2], dayFirst[3]]
+    : [monthFirst?.[2], monthFirst?.[1], monthFirst?.[3]];
+  if (day && name) {
+    const month = MONTHS.indexOf(name.slice(0, 3));
+    if (year) return real(Number(year), month, Number(day)) ?? "bad";
+    // 29 February may be a few years away.
+    return first(
+      Array.from({ length: 8 }, (_, i) => real(today.getFullYear() + i, month, Number(day))),
+    );
+  }
+  const tarikh = /\b(\d{1,2})\s*tarikh\b/.exec(raw) ?? ON_THE_NTH.exec(raw);
+  if (!tarikh?.[1]) return null;
+  return first(
+    Array.from({ length: 12 }, (_, i) =>
+      real(today.getFullYear(), today.getMonth() + i, Number(tarikh[1])),
+    ),
+  );
 }
 
 /* ------------------------------------------------------------ one due-date reading */
@@ -258,7 +331,8 @@ function clockHour(phrase: WhenPhrase, now: number, onToday: boolean): number {
 export function resolveWhen(
   phrase: WhenPhrase,
   now: number,
-  options: { defaultHour?: number } = {},
+  /** `day` is the local midnight of a calendar date the words name. */
+  options: { defaultHour?: number; day?: number } = {},
 ): number | null {
   if (typeof phrase.inMinutes === "number") return now + phrase.inMinutes * 60_000;
   const start = new Date(now);
@@ -274,20 +348,27 @@ export function resolveWhen(
     }
   }
   const hasHour = phrase.hour !== null;
-  if (dayOffset === null && !hasHour) return null;
-  const explicitDay = dayOffset !== null;
-  const day = new Date(start.getTime());
-  day.setDate(day.getDate() + (dayOffset ?? 0));
+  if (dayOffset === null && !hasHour && !phrase.part && options.day === undefined) return null;
+  const explicitDay = dayOffset !== null || options.day !== undefined;
+  const day = new Date(options.day ?? start.getTime());
+  if (options.day === undefined) day.setDate(day.getDate() + (dayOffset ?? 0));
+  const onToday = day.getTime() === start.getTime();
+  if (phrase.late && (explicitDay || new Date(now).getHours() > 3)) day.setDate(day.getDate() + 1);
   const hour = hasHour
-    ? clockHour(phrase, now, !explicitDay || dayOffset === 0)
+    ? clockHour(phrase, now, onToday)
     : tonight
       ? 21
-      : (options.defaultHour ?? 9);
+      : phrase.part && phrase.part !== "morning"
+        ? { noon: 13, evening: 18, night: 21 }[phrase.part]
+        : (options.defaultHour ?? 9);
   day.setHours(hour, hasHour ? minute : 0, 0, 0);
   let at = day.getTime();
   if (!explicitDay && at <= now) at += DAY_MS;
   return at;
 }
+
+const LOOSE_PART =
+  /\b(?:this|in the) (?:morning|afternoon|evening)\b|\b(?:subah|dopahar|shaam|sham|raat) ko\b/;
 
 /** Free text to one due moment: the Hindi, Hinglish and English shapes `parseWhen` reads, and "kal" as tomorrow. */
 export function dueFromText(
@@ -296,9 +377,36 @@ export function dueFromText(
   options: { defaultHour?: number } = {},
 ): number | null {
   const raw = String(text || "").toLowerCase();
+  const day = calendarDayIn(raw, now);
+  // A date that does not exist is asked about, never moved to another day.
+  if (day === "bad") return null;
   let phrase = parseWhen(raw);
+  if (day !== null) {
+    const none = { label: "date", dayOffset: null, weekday: null, hour: null, minute: null };
+    return resolveWhen({ part: partOfDay(raw), ...(phrase ?? none), inMinutes: null }, now, {
+      ...options,
+      day,
+    });
+  }
+  // "shaam ko", "this evening": a part of the day by itself is the next time it comes.
+  if (!phrase && LOOSE_PART.test(raw))
+    phrase = {
+      label: raw.slice(0, 40),
+      dayOffset: null,
+      weekday: null,
+      hour: null,
+      minute: null,
+      part: partOfDay(raw),
+    };
   if (!phrase && /\bkal\b/.test(raw)) {
-    phrase = { label: "kal", dayOffset: 1, weekday: null, hour: null, minute: null };
+    phrase = {
+      label: "kal",
+      dayOffset: 1,
+      weekday: null,
+      hour: null,
+      minute: null,
+      part: partOfDay(raw),
+    };
   } else if (phrase && phrase.dayOffset === null && !phrase.weekday && /\bkal\b/.test(raw)) {
     phrase = { ...phrase, dayOffset: 1 };
   }

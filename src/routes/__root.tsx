@@ -20,6 +20,8 @@ import "../lib/friday/fonts";
 import appCss from "../styles.css?url";
 import { reportRendererError } from "../lib/error-reporting";
 import { attachToolkitSignals, type ToolkitSignalBridge } from "../lib/friday/toolkit-signals";
+import type { DeskBridge } from "../lib/friday/desk-bridge";
+import type { WorkflowLaunchBridge } from "../lib/friday/self/workflow-launch";
 
 /** These pages replace the whole shell, so the frameless window has no strip: this is its way to close (Alt+F4 works too). */
 function CloseWindowButton() {
@@ -177,6 +179,27 @@ function RootComponent() {
       }),
     [],
   );
+  // Two hand-overs from the main process, loaded after the first paint: a workflow a Windows task started FRIDAY for runs
+  // through the normal workflow gate, and a toolkit reads and changes the owner's own tasks and books through this
+  // window, never a second list. The overlay takes neither.
+  useEffect(() => {
+    if (overlay) return;
+    const bridge = (window as unknown as { friday?: WorkflowLaunchBridge & DeskBridge }).friday;
+    if (!bridge) return;
+    const stops: (() => void)[] = [];
+    let live = true;
+    const keep = (stop: () => void) => (live ? stops.push(stop) : stop());
+    void import("../lib/friday/self/workflow-launch")
+      .then(({ attachWorkflowLaunch }) => live && keep(attachWorkflowLaunch(bridge)))
+      .catch((error: unknown) => reportRendererError(error, { boundary: "workflow_launch" }));
+    void import("../lib/friday/desk-bridge")
+      .then(({ attachDeskServices }) => live && keep(attachDeskServices(bridge)))
+      .catch((error: unknown) => reportRendererError(error, { boundary: "desk_bridge" }));
+    return () => {
+      live = false;
+      for (const stop of stops) stop();
+    };
+  }, [overlay]);
 
   return (
     <QueryClientProvider client={queryClient}>

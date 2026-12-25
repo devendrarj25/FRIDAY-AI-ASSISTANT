@@ -328,9 +328,12 @@ describe("the live wiring", () => {
     expect(read("src/routes/tasks.tsx")).toMatch(
       /taskGraph\.submit\([\s\S]{0,400}promptOrigin: "typed"/,
     );
-    for (const file of ["src/lib/friday/self/ask-brain.ts", "src/lib/friday/character/link.ts"]) {
-      expect(read(file)).not.toContain("promptOrigin");
-    }
+    expect(read("src/lib/friday/character/link.ts")).not.toContain("promptOrigin");
+    // The one mark an app-composed prompt may carry says that it is content: it never counts as the owner's words.
+    const askBrain = read("src/lib/friday/self/ask-brain.ts");
+    expect(askBrain).not.toMatch(/"typed"|"owner-voice"/);
+    expect(askBrain).toContain('promptOrigin?: "content"');
+    expect(promptAuthorOf("content")).toBe("unknown");
     for (const file of ["src/lib/friday/import-chat.ts", "src/lib/friday/hub-chat.ts"]) {
       expect(read(file)).toContain('promptOrigin: "typed"');
     }

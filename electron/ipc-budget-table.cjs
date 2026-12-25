@@ -171,6 +171,8 @@ const CHANNEL_CLASS = Object.freeze({
   "connectors:phone-confirm": "quick",
   "connectors:phone-send": "quick",
   "connectors:verify": "quick",
+  "desk:answer": "quick",
+  "desk:take": "quick",
   "dev:branch": "quick",
   "dev:change-sets": "quick",
   "dev:checkout-branch": "quick",
@@ -543,6 +545,7 @@ const CHANNEL_CLASS = Object.freeze({
   // A copy, a restore or an update runs the sandbox test; an update also downloads.
   "toolpacks:check-update": "long-job",
   "toolpacks:duplicate": "long-job",
+  "toolpacks:example": "quick",
   "toolpacks:export": "long-job",
   "toolpacks:health": "quick",
   "toolpacks:import-paths": "long-job",

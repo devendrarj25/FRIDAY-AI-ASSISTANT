@@ -262,6 +262,22 @@ function packRole(m) {
   return "";
 }
 
+/** What a step says beyond its ref: conditions, groups, undo, and for a tool step its action and arguments. */
+function stepExtras(rec, kind) {
+  const out = {};
+  for (const key of ["when", "parallel", "onError", "postcondition", "undo"])
+    if (typeof rec[key] === "string" && rec[key].trim()) out[key] = rec[key].trim().slice(0, 240);
+  const loopMax = Math.floor(Number(rec.loopMax));
+  if (loopMax > 1) out.loopMax = Math.min(8, loopMax);
+  if (rec.approvesSelf === true) out.approvesSelf = true;
+  if (kind === "tool") {
+    if (ACTION_NAME.test(String(rec.action || ""))) out.action = String(rec.action);
+    const args = plainCopy(rec.args);
+    if (args) out.args = args;
+  }
+  return out;
+}
+
 function packSteps(m) {
   const nested = m && m.manifest && Array.isArray(m.manifest.steps) ? m.manifest.steps : [];
   const top = Array.isArray(m && m.steps) ? m.steps : nested;
@@ -280,6 +296,7 @@ function packSteps(m) {
       kind: kind || "note",
       ref: String(rec.ref || rec.id || label),
       risk: risk === "write" || risk === "exec" ? risk : "safe",
+      ...stepExtras(rec, kind),
     };
   });
 }
@@ -2246,7 +2263,11 @@ function installTool(roots, pack, { segment: asked, slug: wanted, provenance }, 
   const from = current ? String(current.version || "1.0.0") : null;
   if (current && options.bump === true && !versionGreater(manifest.version, from))
     manifest.version = nextVersion(from);
-  const source = lifecycle.cleanSource(options.source) || lifecycle.cleanSource(current?.source);
+  // An edit keeps where the tool came from, so its source can still bring an update.
+  const source =
+    lifecycle.cleanSource(options.source) ||
+    lifecycle.cleanSource(current?.source) ||
+    lifecycle.cleanSource(options.fallbackSource);
   if (source) manifest.source = source;
   const switches = lifecycle.switchesOf(workspaceRoot, id);
   // A copy that stands in for a shipped toolkit remembers the switches of the toolkit, for when the copy is removed.

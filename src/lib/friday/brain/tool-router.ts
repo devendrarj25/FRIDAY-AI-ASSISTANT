@@ -13,7 +13,7 @@
 import type { ToolActionInfo, ToolParamSchema, ToolParamsSchema } from "../capability-trees";
 import { capabilityRegistry } from "./capability-registry";
 import { foldScript, routable } from "./lexicon";
-import { dueFromText, parseWhen } from "../speech-parse";
+import { calendarDayIn, dueFromText, parseWhen } from "../speech-parse";
 import { invokeToolPack, listToolPacks, type ToolPackManifest } from "./tool-forge";
 import {
   aligned,
@@ -23,6 +23,7 @@ import {
   FILE_RE,
   HOST_RE,
   isCommandWord,
+  isFileName,
   isSmallWord,
   kindOfPath,
   meaningWords,
@@ -34,6 +35,7 @@ import {
   pointsBack,
   QUOTED_RE,
   readsLikeTalk,
+  RELATIVE_FILE_RE,
   REPO_RE,
   requestSteps,
   sameWord,
@@ -84,6 +86,8 @@ export type ActionPick = ActionEntry & {
   ready: boolean;
   /** How many required arguments the request's own words gave. */
   given?: number;
+  /** How many arguments it would still have to ask for. */
+  gaps?: number;
   /** An enum argument (a mode, a unit) was said in the request's own words. */
   saidEnum?: boolean;
   /** The part of a chain this action answers; its arguments are read from these words only. */
@@ -419,7 +423,9 @@ export function candidateTools(prompt: string, tools: ToolPackManifest[]): ToolP
         const key = actionKey(tool, action.name);
         if (!near.has(key)) continue;
         const { alike, touched } = index.book.likeness(said, key);
-        best = Math.max(best, 3 * alike + touched);
+        // Every word of one of its phrases said ("chrome band karo" is all of "{title} band karo") says more than a
+        // part of several.
+        best = Math.max(best, 3 * alike + touched + (touched >= 1 ? 1.5 : 0));
       }
       if (best > 0.6) weight.set(i, (weight.get(i) ?? 0) + best);
     });
@@ -464,6 +470,8 @@ export function actionEntries(tool: ToolPackManifest): ActionEntry[] {
 export function routableEntry(entry: ActionEntry): boolean {
   const { tool, action } = entry;
   if (tool.runnable === false || tool.healthy === false) return false;
+  // Text in an added tool that reads like an order to FRIDAY: she does not pick it until the owner has read it.
+  if (tool.warnings?.length) return false;
   if (!action) return tool.enabled && tool.risk === "safe";
   const extras = extrasOf(action);
   // A missing program or an offline PC: the action stays listed and switchable, the router just does not pick it.
@@ -621,7 +629,7 @@ function scoreEntryAt(request: Request, entry: ActionEntry): Scored {
   const loose =
     worded.score >= 1
       ? 1 - 0.3 * (1 - alike)
-      : worded.score - 0.32 * (1 - Math.min(1, alike / 0.55)) - gap;
+      : worded.score - 0.32 * (1 - Math.min(1, alike / 0.55)) - gap - (request.talk ? 0.05 : 0);
   const close = Math.max(phrased?.score ?? 0, alike * 0.98 - gap);
   const best = Math.max(close, loose);
   // "Turn off the wifi" is not a question about the wifi: a reading action does not stand in for a change it does not
@@ -769,6 +777,8 @@ const SLOT_TEMPLATES = [
   "between {min} and {max}",
   "from {min} to {max}",
   "{min} to {max}",
+  "from {from} to {to}",
+  "between {from} and {to}",
 ];
 
 const SLOT_NUMBER = "(-?\\d+(?:[.,]\\d+)?)";
@@ -877,6 +887,10 @@ function pathParam(name: string, schema: ToolParamSchema): boolean {
 const NOT_A_NAME =
   /^(?:(?:all|every|any|some|saari|saare|sab)(?:\s.*)?|it|this|that|them|everything|light|lights|tv|fan|ac|door|gate|window|music|song|gaana|gana|bakwas|mazak|natak|shor|baat|baatein|book|eyes|mouth|muh|aankhen|darwaza|darwaja|khidki|pankha|batti|dukaan|time|screen|laptop|computer|pc|life|love|zindagi|pyar|aaj|kal|today|tomorrow|latest|new|enough|up|down|wifi|bluetooth|internet|net|by|to|all|आज|कल)$/iu;
 
+/** Params that take a number or a code somebody issued ("CVE-2021-44228", a PNR, an ISBN), never ordinary words. */
+const CODE_PARAM =
+  /^(?:cve|pnr|ifsc|isbn|issn|doi|barcode|ean|upc|gstin|pan|imei|vin|sha\d*|pincode|pin|zipcode|postcode|awb|hsn)$/i;
+
 /** Two things joined by "of" in Hindi ("serendipity ka matlab") are no single name. */
 const LINKED = /(?:^|\s)(?:ka|ki|ke|ko|का|की|के|को|with|from|at)(?=\s|$)/iu;
 
@@ -914,7 +928,11 @@ function slotValue(
   if (URL_PARAM.test(name)) return /^https?:\/\//i.test(value) ? value : undefined;
   if (HOST_PARAM.test(name)) return hostOf(value);
   if (pathParam(name, schema))
-    return looksLikePathValue(value) || (quoted && value.length <= 200) ? value : undefined;
+    return looksLikePathValue(value) || (quoted && value.length <= 200)
+      ? value
+      : takesFolderName(schema)
+        ? wholeFolder(value)
+        : undefined;
   if (REPO_PARAM.test(name)) return REPO_RE.exec(value)?.[0] === value ? value : undefined;
   if (quoted) return value;
   // "from" and "to" next to an amount are currencies, next to a value units.
@@ -922,10 +940,19 @@ function slotValue(
   if (side && "amount" in properties) return currencyOf(value);
   if (side && "value" in properties) return UNIT_NAME.test(value) ? value : undefined;
   if (name === "pages") return pageRange(value);
+  // A pattern is written in signs ("^\\d+$", "*.log"), so "what does boilerplate mean" asks about a word.
+  if (/^(?:pattern|regex)$/.test(name) && !/[\\^$*+?()[\]{}|.]/.test(value)) return undefined;
+  // "What does the name Aarav mean" is about a name, not about a word of the dictionary.
+  if (name === "word" && /^(?:the )?(?:name|song|sign|dream|number|error|file)\s/i.test(value))
+    return undefined;
+  if (CODE_PARAM.test(name)) return /\d/.test(value) && !/\s\S+\s/.test(value) ? value : undefined;
   if (TIME_PARAM.test(name)) return timeValue(name, schema, value);
   // A free slot is a name or a short phrase, never half the sentence and never a piece of talk.
   const tidy = trimEdges(value);
   const longText = LONG_TEXT.test(name);
+  // "to agra by car": how to go there is no part of the place.
+  if (name === "to" && /\sby\s\S+$|\son foot$/i.test(tidy))
+    return slotValue(name, properties, tidy.replace(/\s+(?:by\s+\S+|on foot)$/i, ""));
   if (tidy.split(/\s+/).length > (longText ? 40 : 5) || tidy.length > (longText ? 1000 : 80))
     return undefined;
   if (PLACE_PARAM.test(name)) return placeValue(tidy);
@@ -933,6 +960,23 @@ function slotValue(
   if (readsLikeTalk(tidy) || NOT_A_NAME.test(tidy) || LINKED.test(tidy)) return undefined;
   if (tidy.split(/\s+/).every(isCommandWord)) return undefined;
   return tidy;
+}
+
+/**
+ * The owner's own folders, as he says them. Only a param that says it knows them takes one: anywhere else "downloads"
+ * would be read as a folder of that name inside the FRIDAY folder.
+ */
+const takesFolderName = (schema: ToolParamSchema) => /\bDownloads\b/.test(aboutOf(schema));
+const HOME_FOLDER = "downloads?|documents|desktop|pictures|videos|music";
+const wholeFolder = (value: string): string | undefined =>
+  folderNamed(
+    value.replace(/^(?:the|my|mere|meri|mera)\s+|\s+(?:folder|directory)$/giu, ""),
+    "^",
+    "$",
+  );
+function folderNamed(text: string, before: string, after: string): string | undefined {
+  const name = new RegExp(`${before}(${HOME_FOLDER})${after}`, "iu").exec(text)?.[1]?.toLowerCase();
+  return name === "download" ? "downloads" : name;
 }
 
 const hostOf = (value: string): string | undefined => {
@@ -985,6 +1029,10 @@ function matchTemplate(
       pathParam(name, schema)
     );
   });
+  // One of the action's own modes said in full ("population of japan" → figure: population) is evidence by itself.
+  const mode = template.slots.some(
+    (name) => Array.isArray(properties[name]!.enum) && String(args[name]).length >= 6,
+  );
   const own = template.literal.filter(
     (word) => word.length >= 2 && !STOP.has(word) && !SMALL_WORD.test(word),
   );
@@ -993,7 +1041,8 @@ function matchTemplate(
     args,
     pos,
     end: match.index + match[0].length,
-    strong: ((typed || quoted === template.slots.length) && own.length > 0) || own.length >= 2,
+    strong:
+      mode || ((typed || quoted === template.slots.length) && own.length > 0) || own.length >= 2,
   };
 }
 
@@ -1051,6 +1100,24 @@ function plainPhrase(phrase: string): RegExp {
 }
 
 /**
+ * Could the request say this phrase at all? One shared word is enough to look closer; without one the phrase is not
+ * turned into a pattern, which is what costs time on a catalogue of eighty toolkits.
+ */
+function mayBeSaid(request: Request, phrase: string): boolean {
+  const words = meaningWords(phrase).filter((word) => !word.startsWith("@"));
+  return (
+    !words.length ||
+    words.some(
+      (word) =>
+        request.said.includes(word) ||
+        // The forms `sameWord` treats as one although their meanings are two words of the vocabulary.
+        (word === "put" && request.said.includes("set")) ||
+        (word === "internet" && request.said.includes("wifi")),
+    )
+  );
+}
+
+/**
  * A phrase of the action said in the request: a template with every slot filled, or a plain phrase word for word.
  * What the request says besides the phrase lowers the score, so a phrase inside a longer story counts for less.
  */
@@ -1059,6 +1126,7 @@ function phraseHit(request: Request, action: ToolActionInfo): Scored | null {
   let best: Scored | null = null;
   const text = contract(request.raw);
   for (const phrase of phrasesOf(action)) {
+    if (!mayBeSaid(request, phrase)) continue;
     let from: number;
     let to: number;
     let base: number;
@@ -1078,7 +1146,9 @@ function phraseHit(request: Request, action: ToolActionInfo): Scored | null {
     }
     const inside = weigh(request.book, meaningWords(text.slice(from, to)));
     const outside = weigh(request.book, meaningWords(`${text.slice(0, from)} , ${text.slice(to)}`));
-    const score = base - 0.45 * (outside / (outside + inside + 0.5));
+    const rest = outside / (outside + inside + 0.5);
+    // A story or a "how do I" around the phrase is no request for it; the phrase alone may be said that way itself.
+    const score = base - 0.45 * rest - (request.talk && rest > 0.2 ? 0.25 : 0);
     if (!best || score > best.score) best = { score, pos: from, by: phrase };
   }
   return best;
@@ -1155,7 +1225,14 @@ function rankAll(prompt: string, tools: ToolPackManifest[]): ActionPick[] {
               String(check.args[name]).length >= 3 &&
               new RegExp(`\\b${escape(String(check.args[name]).toLowerCase())}\\b`).test(text),
           );
-        best.set(key, { ...entry, ...scored, ready: check.ok, given, saidEnum });
+        best.set(key, {
+          ...entry,
+          ...scored,
+          ready: check.ok,
+          given,
+          saidEnum,
+          gaps: check.missing.length + check.errors.length,
+        });
       }
     }
   }
@@ -1172,12 +1249,16 @@ function rankAll(prompt: string, tools: ToolPackManifest[]): ActionPick[] {
     pick.score +
     (pick.ready ? 0.05 : 0) +
     (pick.ready && (pick.given ?? 0) > 0 ? 0.02 : 0) +
-    (pathy && pick.ready && takesPath(pick) ? 0.03 : 0);
-  // On a tie, the action whose mode the request says in its own words wins, then the one said first.
+    (pathy && pick.ready && takesPath(pick) ? 0.03 : 0) -
+    // A change nobody says closely enough to be ordered does not stand before an action that just answers.
+    (changesThings(pick) && (pick.close ?? 0) < 0.6 ? 0.06 : 0);
+  // On a tie, the action whose mode the request says in its own words wins, then the one with less left to ask, then
+  // the one said first.
   return [...best.values()].sort(
     (a, b) =>
       rank(b) - rank(a) ||
       Number(b.saidEnum ?? false) - Number(a.saidEnum ?? false) ||
+      (a.gaps ?? 0) - (b.gaps ?? 0) ||
       a.pos - b.pos,
   );
 }
@@ -1186,15 +1267,32 @@ const changesThings = (pick: ActionEntry) =>
   pick.action !== null &&
   (pick.action.risk !== "safe" || pick.action.effectiveRisk !== "safe" || pick.action.sensitive);
 
+/** The action searches for something, and the request does not say what. */
+const asksForQuery = (pick: ActionPick, prompt: string) =>
+  Boolean(pick.gaps) && argsFor(pick, prompt).missing.some((name) => QUERY_PARAM.test(name));
+
 /**
  * The routable actions this request names, best first, one per action. When the words name an action that changes
  * something more closely than any safe one, no safe look-alike is offered in its place.
  */
 export function scoredActions(prompt: string, tools: ToolPackManifest[]): ActionPick[] {
   const ranked = rankActions(prompt, tools);
-  const safe = ranked.filter(routableEntry);
+  // "Where is my file" asks for no file by name: a reader that would first have to ask what is meant is not picked by
+  // a question alone.
+  const vague = orderShape(commandPart(prompt).command).question;
+  const safe = ranked.filter(
+    (pick) => routableEntry(pick) && !(vague && asksForQuery(pick, prompt)),
+  );
   const change = ranked.find(changesThings);
-  if (change && safe[0] && ranked.indexOf(change) < ranked.indexOf(safe[0])) return [];
+  // Only a change the words really say holds the reader back: one that merely has its arguments does not ("play music"
+  // is the player's own action, not the Bluetooth command that also plays).
+  if (
+    change &&
+    safe[0] &&
+    ranked.indexOf(change) < ranked.indexOf(safe[0]) &&
+    (change.score >= safe[0].score || (change.close ?? 0) >= (safe[0].close ?? 0))
+  )
+    return [];
   return safe;
 }
 
@@ -1248,6 +1346,7 @@ export function proposeAction(
   const ranked = rankActions(prompt, tools);
   const top = ranked.find((pick) => changesThings(pick) || routableEntry(pick));
   if (!top?.action || !changesThings(top) || top.action.sensitive) return null;
+  if (top.tool.warnings?.length) return null;
   if (top.tool.runnable === false || (top.close ?? 0) < MIN_ORDER_SCORE) return null;
   // "Do not let the pc sleep" is an order because the action's own phrase says it that way; any other "not" is none.
   if (!shape.order && !(top.by && phraseRefuses(top.by))) return null;
@@ -1311,6 +1410,9 @@ const HOST_PARAM = /^(?:host|hostname|domain|server)$/i;
 const FREE_TEXT_PARAM =
   /^(?:text|content|body|message|value|code|left|right|html|query|q|search|term|name|app|title|goal|expression|sql|command|prompt_text)$/i;
 const QUERY_PARAM = /^(?:query|q|search|term|name|app|title|goal)$/i;
+/** Params that name one thing in the request: they take the words the action itself does not say. */
+const NAMED_THING =
+  /^(?:package|topic|product|author|show|station|entity|deck|category|language|book|movie|food|artist)$/;
 const PLACE_PARAM = /^(?:place|city|location|town)$/i;
 const REPO_PARAM = /^(?:repo|repository)$/i;
 const TIME_PARAM = /^(?:at|start|end|dueAt|date)$/;
@@ -1577,7 +1679,8 @@ function momentOf(prompt: string): { at: string; clock: string; day: boolean } |
     clock,
     day:
       Boolean(phrase && (phrase.dayOffset !== null || phrase.weekday || phrase.inMinutes)) ||
-      /(?<!\S)kal(?!\S)/.test(text),
+      /(?<!\S)kal(?!\S)/.test(text) ||
+      calendarDayIn(text, Date.now()) !== null,
   };
 }
 
@@ -1761,6 +1864,10 @@ function pieces(prompt: string): Pieces {
   });
   rest = rest.replace(UNIX_PATH_RE, (_m, p: string) => {
     paths.push(p.replace(/[.,;:!?)\]]+$/, ""));
+    return " ";
+  });
+  rest = rest.replace(RELATIVE_FILE_RE, (m) => {
+    paths.push(m);
     return " ";
   });
   rest = rest.replace(FILE_RE, (m) => {
@@ -1947,7 +2054,7 @@ export function extractArgs(
   const quoted = [...p.quoted];
   const take = <T>(list: T[]) => (list.length ? list.shift() : undefined);
   const urls = [...p.urls];
-  const isPath = (text: string) => /^[A-Za-z]:\\|^[~.]?\//.test(text);
+  const isPath = (text: string) => /^[A-Za-z]:\\|^[~.]?\//.test(text) || isFileName(text);
   const used = new Set(Object.values(out).filter((value) => typeof value === "string"));
   const paths = [...p.paths, ...quoted.filter(isPath)].filter((path) => !used.has(path));
   const hosts = [...p.hosts];
@@ -1981,6 +2088,12 @@ export function extractArgs(
       if (path) {
         out[name] = path;
         unquote(path);
+      } else if (takesFolderName(schema)) {
+        // "in downloads", "downloads folder", "desktop ki files": the folder by its everyday name.
+        const known =
+          folderNamed(said, "\\b(?:in|from|of|inside|on) (?:the |my )?", "\\b") ??
+          folderNamed(said, "\\b", "(?= (?:folder|directory|me|mein|ka|ki|ke|se)\\b)");
+        if (known) out[name] = known;
       }
     } else if (PLACE_PARAM.test(name)) {
       const place = placeOf(said);
@@ -2069,12 +2182,42 @@ export function extractArgs(
       })
       .join(" ")
       .replace(/^[\s,;:.-]+|[\s,;:.?!।-]+$/g, "");
-    const wanted = QUERY_PARAM.test(first) || required.has(first);
+    // Words that only repeat the action's own phrase ("where is my file") are no thing to look for.
+    const own = new Set(
+      (options.phrases ?? []).flatMap((phrase) => meaningWords(phrase).filter((w) => w[0] !== "@")),
+    );
+    const asked = QUERY_PARAM.test(first) ? meaningWords(tidy) : [];
+    const echo = asked.length > 0 && asked.every((word) => own.has(word));
+    const wanted = !echo && (QUERY_PARAM.test(first) || required.has(first));
     const value =
       content || p.afterColon || (wanted && !options.strict && !numericOnly(tidy) ? tidy : "");
     if (value && !pointsBack(value)) out[first] = value;
     // A list of numbers no number param took ("the average of 3 4 5") is the text an optional `text` reads.
     else if (first === "text" && free.length >= 2) out[first] = free.join(" ");
+  }
+  // One name is still asked for ("npm package lodash ka latest version"): what the action's own words do not say.
+  if (!options.strict) {
+    const gap = names.filter((name) => required.has(name) && !(name in out));
+    if (gap.length === 1 && NAMED_THING.test(gap[0]!) && kind(properties[gap[0]!]!) === "string") {
+      const own = new Set(
+        [
+          ...(options.phrases ?? []),
+          ...(options.drop ?? []),
+          gap[0]!,
+          // A mode the request already gave ("npm") is no part of the name.
+          ...names.filter((name) => properties[name]!.enum).map((name) => String(out[name] ?? "")),
+        ].flatMap((text) => meaningWords(text)),
+      );
+      const left = (quoted[0] ?? p.rest)
+        .split(/\s+/)
+        .map((word) => word.replace(/^[^\p{L}\p{M}\p{N}@]+|[^\p{L}\p{M}\p{N}]+$/gu, ""))
+        .filter((word) => {
+          const [meaning] = meaningWords(word);
+          return meaning !== undefined && !own.has(meaning) && !isCommandWord(word);
+        });
+      if (left.length && left.length <= 4 && !pointsBack(left.join(" ")))
+        out[gap[0]!] = left.join(" ");
+    }
   }
   return out;
 }
@@ -2361,6 +2504,7 @@ export async function routeLiveFactTool(prompt: string): Promise<ToolRun[] | nul
     return null;
   }
   noteCatalog(tools);
+  turnCatalog = { prompt, tools };
   const chosen = chooseActions(prompt, tools, { limit: MAX_SEQUENCE });
   const first = chosen[0];
   if (!first || first.score < MIN_SCORE || !LIVE_FACT_CATEGORIES.has(String(first.tool.category)))
@@ -2447,6 +2591,40 @@ export type RouteOptions = {
   origin?: RequestOrigin;
 };
 
+/** The catalogue the last routed turn read, for the hints of that same turn. */
+let turnCatalog: { prompt: string; tools: ToolPackManifest[] } | null = null;
+
+/** The most actions a request names to the model beside its own choice. */
+export const MAX_TOOL_HINTS = 8;
+/** Below the floor for running an action, an action close to the request is still worth showing to the model. */
+const MIN_HINT_SCORE = 0.3;
+
+/**
+ * The actions closest to this request, best first, as "<toolkit id>#<action>": the kernel offers them to the model
+ * before the rest of the catalogue. Only what may be offered at all, from the catalogue this turn already read.
+ */
+export function toolHintsOf(prompt: string): string[] {
+  return turnCatalog?.prompt === prompt ? hintsFor(prompt, turnCatalog.tools) : [];
+}
+
+export function hintsFor(prompt: string, tools: ToolPackManifest[]): string[] {
+  const request = requestOf(prompt, toolIndex(tools).book);
+  const near = new Map<string, number>();
+  for (const tool of candidateTools(prompt, tools)) {
+    if (tool.runnable === false || tool.healthy === false || tool.warnings?.length) continue;
+    for (const entry of actionEntries(tool)) {
+      if (!entry.action?.enabled || entry.action.sensitive) continue;
+      const { score } = scoreEntryAt(request, entry);
+      const key = entryKey(entry);
+      if (score >= MIN_HINT_SCORE && score > (near.get(key) ?? 0)) near.set(key, score);
+    }
+  }
+  return [...near.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, MAX_TOOL_HINTS)
+    .map(([key]) => key);
+}
+
 export async function routeTools(prompt: string, options: RouteOptions = {}): Promise<ToolRun[]> {
   turnMark("tool", "list");
   let tools: ToolPackManifest[];
@@ -2458,5 +2636,6 @@ export async function routeTools(prompt: string, options: RouteOptions = {}): Pr
   }
   turnDone("tool", "list", `${tools.length} tool(s)`);
   noteCatalog(tools);
+  turnCatalog = { prompt, tools };
   return runSteps(prompt, tools, options);
 }

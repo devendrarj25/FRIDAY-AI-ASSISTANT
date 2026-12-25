@@ -1,0 +1,335 @@
+{
+  "schema": 2,
+  "name": "Maps & Routes",
+  "version": "1.0.0",
+  "category": "knowledge",
+  "summary": "Find an address or PIN code, get distance, time and turns by car, bicycle or on foot, and open it on the map.",
+  "description": "OpenStreetMap on request, without a key: an address, a place or an Indian PIN code to a point on the map and back, the way between two places with its distance, usual time and turns, a comparison of car, bicycle and walking, and the straight-line distance. Opening the map in your browser asks first. The words you ask for go to OpenStreetMap's public servers, one request a second at most, and answers are kept on this PC. Times have no live traffic.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["network"],
+  "risk": "write",
+  "keywords": [
+    "map",
+    "maps",
+    "address",
+    "route",
+    "directions",
+    "distance",
+    "rasta",
+    "pin code",
+    "pincode",
+    "naksha",
+    "doori",
+    "navigation",
+    "पता",
+    "रास्ता",
+    "दूरी"
+  ],
+  "inputs": ["query", "near", "country", "limit", "lat", "lon", "from", "to", "mode", "place"],
+  "approvalPrompt": "FRIDAY wants to use the Maps & Routes toolkit. Allow this?",
+  "requires": {
+    "network": true
+  },
+  "actions": {
+    "find": {
+      "summary": "Find an address, a place or a PIN code",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": [
+        "find address",
+        "pin code",
+        "pincode",
+        "postal code",
+        "where is",
+        "address of",
+        "kahan hai"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "The place, address or PIN code.",
+            "maxLength": 200
+          },
+          "near": {
+            "type": "string",
+            "description": "A city or area that narrows it down.",
+            "maxLength": 120
+          },
+          "country": {
+            "type": "string",
+            "description": "Two-letter country code, for example in.",
+            "maxLength": 2
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many matches, 1 to 10.",
+            "minimum": 1,
+            "maximum": 10
+          }
+        }
+      },
+      "example": {
+        "query": "Hawa Mahal, Jaipur",
+        "limit": 3
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "find the address of {query}",
+        "where is {query} on the map",
+        "which area is PIN code {query}",
+        "{query} ka address batao",
+        "{query} kahan par hai",
+        "pin code {query} kahan ka hai",
+        "{query} का पता बताओ",
+        "पिन कोड {query} कहां का है"
+      ],
+      "network": true
+    },
+    "reverse": {
+      "summary": "Tell the address at coordinates",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["reverse geocode", "address from coordinates", "what is at"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["lat", "lon"],
+        "properties": {
+          "lat": {
+            "type": "number",
+            "description": "Latitude.",
+            "minimum": -90,
+            "maximum": 90
+          },
+          "lon": {
+            "type": "number",
+            "description": "Longitude.",
+            "minimum": -180,
+            "maximum": 180
+          }
+        }
+      },
+      "example": {
+        "lat": 26.9239,
+        "lon": 75.8267
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "what address is at {lat}, {lon}",
+        "what is at coordinates {lat} {lon}",
+        "{lat}, {lon} kaun si jagah hai",
+        "in coordinates ka address batao {lat} {lon}",
+        "{lat}, {lon} पर कौन सी जगह है"
+      ],
+      "network": true
+    },
+    "route": {
+      "summary": "Give the way, distance and time between two places",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": [
+        "route",
+        "directions",
+        "driving distance",
+        "how far",
+        "kitni door",
+        "rasta",
+        "travel time"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["to"],
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "Where it starts: a place, an address, a PIN code or \"lat, lon\". Leave out to use your home city (Tools, Weather, Details).",
+            "maxLength": 200
+          },
+          "to": {
+            "type": "string",
+            "description": "Where it goes: a place, an address, a PIN code or \"lat, lon\".",
+            "maxLength": 200
+          },
+          "mode": {
+            "type": "string",
+            "enum": ["car", "motorbike", "bicycle", "foot"],
+            "description": "How you travel (car when left out)."
+          }
+        }
+      },
+      "example": {
+        "from": "Jaipur",
+        "to": "Ajmer",
+        "mode": "car"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "route from {from} to {to}",
+        "how far is {to} from {from} by road",
+        "directions to {to}",
+        "how long does it take to drive from {from} to {to}",
+        "{from} se {to} kitni door hai",
+        "{from} se {to} ka rasta batao",
+        "{from} से {to} कितनी दूर है",
+        "{to} जाने का रास्ता बताओ"
+      ],
+      "network": true,
+      "limits": {
+        "timeoutMs": 120000
+      }
+    },
+    "distance_straight": {
+      "summary": "Measure the straight-line distance between two places",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["straight line distance", "as the crow flies", "air distance", "hawai doori"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["to"],
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "Where it starts: a place, an address, a PIN code or \"lat, lon\". Leave out to use your home city (Tools, Weather, Details).",
+            "maxLength": 200
+          },
+          "to": {
+            "type": "string",
+            "description": "Where it goes: a place, an address, a PIN code or \"lat, lon\".",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": {
+        "from": "26.9124, 75.7873",
+        "to": "28.6139, 77.2090"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "straight line distance from {from} to {to}",
+        "distance as the crow flies between {from} and {to}",
+        "{from} se {to} ki hawai doori kitni hai",
+        "{from} aur {to} ke beech seedhi doori",
+        "{from} से {to} की हवाई दूरी"
+      ],
+      "network": true,
+      "limits": {
+        "timeoutMs": 60000
+      }
+    },
+    "travel_compare": {
+      "summary": "Compare car, bicycle and walking between two places",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["compare travel", "car or walk", "walk or drive", "fastest way"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["to"],
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "Where it starts: a place, an address, a PIN code or \"lat, lon\". Leave out to use your home city (Tools, Weather, Details).",
+            "maxLength": 200
+          },
+          "to": {
+            "type": "string",
+            "description": "Where it goes: a place, an address, a PIN code or \"lat, lon\".",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": {
+        "from": "Hawa Mahal, Jaipur",
+        "to": "Albert Hall Museum, Jaipur"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "compare car, cycle and walking from {from} to {to}",
+        "is it faster to walk or drive from {from} to {to}",
+        "{from} se {to} car se jaun ya paidal",
+        "{to} tak cycle, car aur paidal ka time batao",
+        "{from} से {to} कार से जाऊं या पैदल"
+      ],
+      "network": true,
+      "limits": {
+        "timeoutMs": 180000
+      }
+    },
+    "open_map": {
+      "summary": "Open a place or a route on the map in your browser",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["open map", "show on map", "map kholo", "naksha"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "place": {
+            "type": "string",
+            "description": "The place to show, when it is not a route.",
+            "maxLength": 200
+          },
+          "to": {
+            "type": "string",
+            "description": "For a route: where it goes.",
+            "maxLength": 200
+          },
+          "from": {
+            "type": "string",
+            "description": "Where it starts: a place, an address, a PIN code or \"lat, lon\". Leave out to use your home city (Tools, Weather, Details).",
+            "maxLength": 200
+          },
+          "mode": {
+            "type": "string",
+            "enum": ["car", "motorbike", "bicycle", "foot"],
+            "description": "How you travel (car when left out)."
+          }
+        }
+      },
+      "example": {
+        "place": "Hawa Mahal, Jaipur"
+      },
+      "approvalPrompt": "FRIDAY wants to open openstreetmap.org in your browser (place: {place}, route to: {to}). Allow this?",
+      "phrases": [
+        "open {place} on the map",
+        "show {place} on a map in the browser",
+        "open the map route from {from} to {to}",
+        "{place} ka map kholo",
+        "{from} se {to} ka map kholo",
+        "{place} को मैप पर खोलो",
+        "{place} का नक्शा खोलो"
+      ],
+      "network": true,
+      "limits": {
+        "timeoutMs": 60000
+      }
+    }
+  },
+  "aliases": {}
+}

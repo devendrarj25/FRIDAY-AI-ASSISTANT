@@ -832,6 +832,8 @@ const toolModelBridge = lazyModule(() => require("./tool-model-bridge.cjs"));
 // The catalogue last pushed to the kernel (wire name → toolkit action) and the push debounce (see pushToolCatalog).
 let toolCatalog = { tools: [], byWire: new Map() };
 let toolCatalogTimer = null;
+// Offers an action again when the pause after its repeated failures ends (one timer, only while one is paused).
+let toolCatalogRefreshTimer = null;
 // The toolkit health owner (toolpacks:health) sets this to its cached read `{[toolkitId]: {ok}}`; null keeps the
 // manifest's own health.
 let toolCatalogHealthSource = null;
@@ -5016,7 +5018,7 @@ async function streamOnceRaw({
   // What the owner brought into the turn (an attachment's text, recalled memory, screen text) is part of what is
   // screened before anything leaves: the page sends it apart as `ownerText` so FRIDAY's own persona and tool lists
   // in the system text are not classified. The kernel reads the same text for its own check.
-  const ownerText = privacyFirewall.cleanOwnerText(request?.ownerText);
+  const ownerText = privacyFirewall.turnOwnerText(request);
   const auth = await authoriseProviderRequest({
     model,
     explicitPaid,
@@ -5140,6 +5142,18 @@ async function streamOnceRaw({
                 history: require("./chat-history.cjs").sanitiseHistory(request.history, prompt),
                 // The one retry after this model refused the turn as too long: the kernel fits it into half the window.
                 ...(request.compacted === true ? { compact: true } : {}),
+                // The page shows a change the model asks for as a button; without this the kernel proposes none.
+                ...(request.toolProposals === true && request.draft !== true
+                  ? { toolProposals: true }
+                  : {}),
+                ...(Array.isArray(request.toolHints)
+                  ? {
+                      toolHints: request.toolHints
+                        .filter((hint) => typeof hint === "string")
+                        .slice(0, 8)
+                        .map((hint) => hint.slice(0, 200)),
+                    }
+                  : {}),
                 // Desktop already ran confirmEgress for this exact model.
                 privacyConfirmed: true,
                 // A Brain draft (a speculative text-only guess) is stored nowhere and runs no tool.
@@ -5204,6 +5218,19 @@ async function streamOnceRaw({
                   name,
                 });
               }
+            }
+          }
+          const proposal = message.data?.proposal;
+          if (proposal && typeof proposal === "object") {
+            watchdog.progress();
+            if (sink) {
+              sink.proposal(proposal);
+            } else if (!collect) {
+              send("chat:tool-proposal", {
+                requestId,
+                modelId: message.data.modelId || model.id,
+                proposal,
+              });
             }
           }
           if (message.data?.delta) {
@@ -5472,7 +5499,7 @@ function walkRoute({ shape = "fallback", routingOptions, model, failures, result
  */
 function planChatRoute({ request, prompt, candidates, wanted, routeMode, routingOptions, task }) {
   try {
-    const ownerText = privacyFirewall.cleanOwnerText(request?.ownerText);
+    const ownerText = privacyFirewall.turnOwnerText(request);
     const sensitive =
       privacyFirewall.classify(privacyFirewall.egressContent(prompt, ownerText)).level ===
       "sensitive";
@@ -5550,6 +5577,12 @@ async function runPlannedChat(ctx) {
       emit: (event) => {
         if (event.type === "tool") {
           send("chat:tool", { requestId, modelId: event.modelId, name: event.name });
+        } else if (event.type === "proposal") {
+          send("chat:tool-proposal", {
+            requestId,
+            modelId: event.modelId,
+            proposal: event.proposal,
+          });
         } else {
           send("chat:delta", {
             requestId,
@@ -17297,11 +17330,30 @@ ipcMain.handle(
     }),
   ),
 );
+// Try runs a safe action on its own example: the sample files that example names are put in <workspace>/samples first.
+ipcMain.handle(
+  "toolpacks:example",
+  toolLifeHandler((example) =>
+    require("./tool-samples.cjs").prepareExample(example, { root: getWorkspaceRoot() }),
+  ),
+);
+// The page takes the desk calls of a running toolkit, each once, and answers from the owner's own tasks and books.
+ipcMain.handle(
+  "desk:take",
+  toolLifeHandler(() => ownerDesk.take()),
+);
+ipcMain.handle(
+  "desk:answer",
+  toolLifeHandler((id, answer) => ownerDesk.answer(id, answer)),
+);
 ipcMain.handle(
   "toolpacks:reliability-reset",
   toolLifeHandler((id) => {
     const done = fridayTools.resetReliability(getWorkspaceRoot(), String(id || ""));
-    if (done.ok) send("toolpacks:runs-changed", { at: Date.now() });
+    if (done.ok) {
+      send("toolpacks:runs-changed", { at: Date.now() });
+      scheduleToolCatalogPush();
+    }
     return done;
   }),
 );
@@ -17391,6 +17443,8 @@ function recordCatalogRun(entry) {
       fridayTools.recordRun(getWorkspaceRoot(), entry);
     // The Tools page's Recent runs, Used and Runs today follow runs from chat, voice and MCP live (no poll).
     send("toolpacks:runs-changed", { at: Date.now() });
+    // A failure may have paused the action, so the model's list is read again.
+    if (entry && entry.ok === false) scheduleToolCatalogPush();
   } catch (error) {
     log(`tool run journal: ${error?.message || error}`);
   }
@@ -17534,7 +17588,14 @@ function currentToolCatalog() {
   } catch {
     health = null;
   }
-  return toolModelBridge.buildToolCatalog(items, { online, health });
+  // The run journal: an action that keeps failing is paused, and what works best comes first.
+  let usage = null;
+  try {
+    usage = fridayTools.usage(getWorkspaceRoot());
+  } catch {
+    usage = null;
+  }
+  return toolModelBridge.buildToolCatalog(items, { online, health, usage });
 }
 
 async function pushToolCatalog() {
@@ -17542,7 +17603,21 @@ async function pushToolCatalog() {
   try {
     toolSync.online = isPcOnline();
     toolCatalog = currentToolCatalog();
-    const pushed = await kernelRequest("tool.sync_catalog", { tools: toolCatalog.tools }, 8000);
+    const pushed = await kernelRequest(
+      "tool.sync_catalog",
+      toolModelBridge.catalogPayload(toolCatalog),
+      8000,
+    );
+    if (toolCatalogRefreshTimer) clearTimeout(toolCatalogRefreshTimer);
+    toolCatalogRefreshTimer = null;
+    const refreshMs = toolModelBridge.catalogRefreshMs(toolCatalog, Date.now());
+    if (refreshMs !== null) {
+      toolCatalogRefreshTimer = setTimeout(() => {
+        toolCatalogRefreshTimer = null;
+        scheduleToolCatalogPush();
+      }, refreshMs);
+      if (toolCatalogRefreshTimer.unref) toolCatalogRefreshTimer.unref();
+    }
     toolSync.catalog = false;
     toolSync.tries = 0;
     return pushed;
@@ -17852,6 +17927,12 @@ async function toolkitSecretFetch(id, url, options = {}) {
   return { ...result, text: scrub(result.text), error: scrub(result.error) };
 }
 
+/** The owner's tasks and books, which live in the page (electron/desk-bridge.cjs). */
+const ownerDesk = require("./desk-bridge.cjs").createDeskBridge({
+  wake: () => send("desk:request", { at: Date.now() }),
+  hasWindow: () => Boolean(liveWin()),
+});
+
 /** The raw services main offers a shipped toolkit; tools.cjs buildServices narrows them per action. */
 async function toolkitServices() {
   wireToolkitJobs();
@@ -17863,6 +17944,7 @@ async function toolkitServices() {
     invoke: (id, args, meta = {}) =>
       invokeCatalogTool(id, args, { depth: Number(meta.depth) || 1, via: meta.caller || null }),
     notify: toolkitNotify,
+    desk: ownerDesk.request,
     // A spoken line goes to the page; Auto mode says it under its own rules, Chat and Manual stay silent.
     speak: (text, { caller = "" } = {}) => {
       send("toolpacks:speak", { text: String(text || "").slice(0, 300), caller, at: Date.now() });

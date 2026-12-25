@@ -17,6 +17,15 @@ export const WIN_PATH_RE = /\b[A-Za-z]:\\[^\s"'<>|?*]*/g;
 export const UNIX_PATH_RE = /(?:^|\s)((?:~|\.{1,2})?\/[^\s"'<>`]+)/g;
 export const FILE_RE =
   /(?<![\w.-])[\p{L}\p{M}\p{N}_][\p{L}\p{M}\p{N}_.-]*\.(?:txt|md|csv|tsv|json|ndjson|jsonl|pdf|docx?|odt|rtf|epub|xlsx?|ods|pptx?|zip|7z|rar|tar|tgz|gz|log|ini|toml|ya?ml|xml|html?|jsx?|tsx?|cjs|mjs|py|java|class|cpp|cc|c|h|exe|tex|dot|srt|opml|eml|png|jpe?g|gif|webp|bmp|tiff?|heic|ico|svg|mp3|wav|m4a|ogg|flac|mp4|mkv|mov|avi|webm|ics|sqlite|db)(?![\w-])/giu;
+/** A file below a folder, said without quotes ("bills/one.csv", "bills\\one.csv"). */
+export const RELATIVE_FILE_RE =
+  /(?<![\p{L}\p{N}\w:./\\-])(?:[\p{L}\p{N}_-][\p{L}\p{M}\p{N}_.-]*[\\/])+[\p{L}\p{N}_-][\p{L}\p{M}\p{N}_.-]*\.[a-z0-9]{1,8}(?![\w/\\-])/giu;
+/** The whole text is the name of a file ("my bills/one two.csv"), spaces and all. */
+export const isFileName = (text: string): boolean => {
+  if (text.length > 260 || /[\n<>|?*"]/.test(text)) return false;
+  const last = [...text.matchAll(FILE_RE)].pop();
+  return last !== undefined && last.index + last[0].length === text.length;
+};
 export const HOST_RE =
   /(?<![@\w.-])((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24})(?::(\d{1,5}))?(?![\w-])/gi;
 export const QUOTED_RE =
@@ -75,6 +84,8 @@ const JOINED: [RegExp, string][] = [
   [joined("(?:yaad|याद) (?:hai|है)"), "recall"],
   [joined("(?:bhool|भूल) (?:ja\\S*|जा\\S*)"), "forget"],
   [joined("get rid of"), "delete"],
+  // "haal hi me" is lately; "kya haal hai" asks how someone is.
+  [joined("(?:haal|हाल) (?:hi|ही|me|mein|में)(?: (?:me|mein|में))?"), "last"],
   [joined("aas (?:paas|पास)|आस (?:paas|पास)"), "nearby"],
   [joined("(?:chal|चल) (?:raha|rahi|rahe)"), "running"],
   [joined("naya kya|kya naya|what'?s new"), "new"],
@@ -84,7 +95,8 @@ const GROUPS: Record<string, string> = {
   show: "show dikhao dikha dikhaiye dikhana batao bata bataiye bataana display tell view see dekho list दिखाओ दिखा दिखाइए बताओ बता बताइए देखो दिखाना लिस्ट",
   make: "make create generate build banao bana banaiye banana made making बनाओ बना बनाइए बनाना draw",
   open: "open kholo khol kholna opened visit खोलो खोल खोलना ओपन",
-  run: "run start launch begin chalao chala chalana shuru execute trigger चलाओ चला शुरू",
+  distance: "distance doori far दूरी",
+  run: "run play start launch begin chalao chala chalana shuru execute trigger चलाओ चला शुरू",
   stop: "stop cancel end quit disable close kill band बंद कैंसल रद्द exit",
   switchon: "enable chalu चालू",
   delete:
@@ -156,7 +168,7 @@ const GROUPS: Record<string, string> = {
   unit: "feet foot ft inch inches cm mm km mile miles meter metre meters metres kg gram grams kilo pound pounds lb lbs ounce litre liter litres ml celsius fahrenheit",
   today: "today aaj आज",
   tomorrow: "tomorrow kal कल",
-  last: "last latest pichla pichle pichli recent recently haal आखिरी पिछला पिछले पिछली हाल newest",
+  last: "last latest pichla pichle pichli recent recently आखिरी पिछला पिछले पिछली newest",
   big: "big biggest large largest bada bade badi huge बड़ा बड़े बड़ी बडी बडा बडे heavy",
   old: "old purana purane purani पुराना पुराने पुरानी stale",
   difference: "difference farak fark different compare फर्क फ़र्क अंतर diff",
@@ -229,7 +241,7 @@ const FILLER = new Set(
     "can could would will shall do does did for to of in on at from with by and or as so just now some any all every there have has had get give let " +
     "which what whats kya kaunsa kaunsi kaunse kaun-sa ka ki ke ko se me mein mei mai main par pe hai hain ho hoon hu hua hui hue kar karo karna kardo kardena karke " +
     "do dena de dijiye dedo lo le lena kijiye karein karoge doge dogi mera meri mere mujhe mujhko tum tumhara aap zara jara abhi yeh ye wo woh is us iska iski uska uski isko usko " +
-    "wala wali wale liye ek one two teen three char four paanch five kuch doing whats kab chahiye called named naam side thoda thodi little bit  sab saare saari saara sari sare raha rahi rahe tha thi the ne bhi toh to aur up out into about want wants need wanna " +
+    "wala wali wale liye ek one two teen three char four paanch five kuch doing whats kab chahiye called named naam side thoda thodi haal हाल little bit  sab saare saari saara sari sare raha rahi rahe tha thi the ne bhi toh to aur up out into about want wants need wanna " +
     "क्या का की के को से में मे पर है हैं हो हूं हुआ हुई करो कर करना दो दे दीजिए लो मेरा मेरी मेरे मुझे तुम आप ज़रा जरा अभी यह ये वो इस उस इसे उसे सब सारे सारी एक और भी " +
     "कौन सा सी से कौनसा कौनसी कौनसे ही तक naam नाम कि"
   )
@@ -492,15 +504,17 @@ const NEGATED = wordRe(
   "don'?t|do not|never|not|without|stop asking|mat|nahi|nahin|nhi|मत|नहीं|नही|avoid|instead of|already",
 );
 const UNSURE = wordRe(
-  "if|agar|अगर|should|might|maybe|shayad|शायद|would have|supposed|someday|used to|wish|chahiye tha|yesterday|because|when i|jab",
+  "think about|think of|imagine|suppose|socho|soch lo|सोचो|if|agar|अगर|should|might|maybe|shayad|शायद|would have|supposed|someday|used to|wish|chahiye tha|yesterday|because|when i|jab",
 );
-const ASKS_HOW = wordRe("how do|how to|how can|how does|kaise|kaisi|कैसे|why|kyun|kyu|kyon|क्यों|क्यूं");
+const ASKS_HOW = wordRe(
+  "keep (?:a|my|our|this) secret|how do|how to|how can|how does|kaise|kaisi|कैसे|why|kyun|kyu|kyon|क्यों|क्यूं",
+);
 const QUESTION_LEAD =
   /^(?:friday[\s,]+)?(?:what|who|when|where|which|how|is|are|am|was|were|does|did|do|has|have|may|kya|kaun\S*|kab|kahan|kitn\S*|क्या|कौन\S*|कब|कहां|कहाँ|कितन\S*)(?=\s|$)/iu;
 const POLITE_LEAD =
   /^(?:friday[\s,]+)?(?:(?:can|could|will|would) you|kya (?:tum|aap)|क्या (?:तुम|आप))(?=\s|$)/iu;
 const SELF_LEAD =
-  /^(?:friday[\s,]+)?(?:(?:what|who|how|where|why) are you|tum (?:kya|kaun|kaise|kaisi)|i(?!['’]?(?:d| would) like (?:you to|a|an)| want (?:you to|a|an) )|i['’]\S+|we|he|she|they|my \S+ (?:is|was|has|had|did|will)|main|maine|mein|humne|usne|unhone|मैं|मैंने|हमने|उसने)(?=\s|$)/iu;
+  /^(?:friday[\s,]+)?(?:(?:what|who|how|where|why) are you|tum (?:kya|kaun|kaise|kaisi)|i(?!['’]?(?:d| would) like (?:you to|a|an)| want (?:you to|a|an) )|i['’]\S+|we|he|she|they|(?:my|the)(?: \S+){1,3} (?:is|was|are|were|has|had|did|will)|main|maine|mein|humne|usne|unhone|मैं|मैंने|हमने|उसने)(?=\s|$)/iu;
 
 /** The phrase itself refuses something ("do not let the pc sleep"), so a "not" is how the owner says it. */
 export const phraseRefuses = (phrase: string): boolean => NEGATED.test(foldScript(phrase));

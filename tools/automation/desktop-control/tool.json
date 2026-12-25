@@ -121,7 +121,7 @@
           },
           "target": {
             "type": "string",
-            "description": "Window title to focus first.",
+            "description": "Name of a control in the front window, or the title of a window to focus first.",
             "maxLength": 500
           },
           "hwnd": {
@@ -224,7 +224,7 @@
           },
           "target": {
             "type": "string",
-            "description": "Window title to focus first.",
+            "description": "Name of a control in the front window, or the title of a window to focus first. With only a window title, the pointer must already be inside that window; otherwise give x and y.",
             "maxLength": 500
           },
           "hwnd": {

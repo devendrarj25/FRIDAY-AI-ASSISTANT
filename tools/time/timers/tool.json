@@ -118,11 +118,11 @@
       "params": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id"],
+        "required": [],
         "properties": {
           "id": {
             "type": "string",
-            "description": "The timer's id.",
+            "description": "The timer's id. Not needed when only one is set.",
             "maxLength": 20
           }
         }
@@ -131,7 +131,13 @@
         "id": "t1"
       },
       "approvalPrompt": null,
-      "phrases": ["cancel the timer", "timer band karo"]
+      "phrases": [
+        "cancel the timer",
+        "stop the timer",
+        "timer band karo",
+        "timer cancel karo",
+        "टाइमर बंद करो"
+      ]
     },
     "stopwatch": {
       "summary": "Start, lap, stop or read a stopwatch",
@@ -300,11 +306,11 @@
       "params": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id"],
+        "required": [],
         "properties": {
           "id": {
             "type": "string",
-            "description": "The alarm's id.",
+            "description": "The alarm's id. Not needed when only one is set.",
             "maxLength": 60
           }
         }
@@ -312,8 +318,8 @@
       "example": {
         "id": "alarm-example"
       },
-      "approvalPrompt": "FRIDAY wants to REMOVE the alarm {id}. Allow this?",
-      "phrases": ["remove the alarm", "alarm hatao"]
+      "approvalPrompt": "FRIDAY wants to REMOVE an alarm you set. Allow this?",
+      "phrases": ["remove the alarm", "delete my alarm", "alarm hatao", "अलार्म हटाओ"]
     },
     "notify": {
       "summary": "Show a local notification",

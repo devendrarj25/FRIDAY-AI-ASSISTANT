@@ -1129,6 +1129,8 @@ class Planner:
                     )
                     if result.get("ok"):
                         break
+                    if tool_name.startswith(("input.", "android.")) or tool_name == "app.launch":
+                        break  # part of it may already have happened; a second try would do it twice
                     if attempt < MAX_STEP_ATTEMPTS:
                         if _BAD_INPUT.search(str(result.get("error") or "")):
                             # Only a read-only call may be corrected here: an approved one runs as approved.

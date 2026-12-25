@@ -1,0 +1,939 @@
+{
+  "schema": 2,
+  "name": "Money Desk",
+  "version": "1.0.0",
+  "category": "productivity",
+  "summary": "Daily expenses, udhaar, budgets, bank statement import, UPI collect QR and an invoice register, in your own books.",
+  "description": "Money on this PC, in rupees. Note an expense in plain words, see where the money went and how it compares, search and correct entries, keep who owes whom, set monthly limits, preview and import a bank statement (CSV or Excel) without counting a row twice, keep an invoice register with GST, export to CSV, and make a UPI QR code that asks to be paid. Every answer is for you only and never goes to a cloud model. FRIDAY never pays and never opens your bank.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.write"],
+  "risk": "write",
+  "keywords": [
+    "money",
+    "expense",
+    "kharcha",
+    "hisab",
+    "udhaar",
+    "budget",
+    "upi",
+    "bank statement",
+    "invoice",
+    "spending",
+    "खर्चा",
+    "हिसाब",
+    "उधार"
+  ],
+  "inputs": [
+    "amount",
+    "vpa",
+    "payeeName",
+    "note",
+    "remember",
+    "format",
+    "out",
+    "overwrite",
+    "text",
+    "category",
+    "payee",
+    "day",
+    "side",
+    "period",
+    "from",
+    "to",
+    "query",
+    "minAmount",
+    "maxAmount",
+    "limit",
+    "entry",
+    "remove",
+    "book",
+    "person",
+    "direction",
+    "dueDate",
+    "path",
+    "sheet",
+    "columns",
+    "dateOrder",
+    "anyway",
+    "month",
+    "status",
+    "customer",
+    "op",
+    "number",
+    "gstRate",
+    "gstIncluded",
+    "interstate",
+    "sent",
+    "what"
+  ],
+  "approvalPrompt": "FRIDAY wants to use the Money Desk toolkit. Allow this?",
+  "actions": {
+    "upi_request_qr": {
+      "summary": "Make a UPI QR code to receive money",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["upi qr", "collect money", "payment qr", "paise mangwane ka qr"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "amount": {
+            "type": "number",
+            "description": "Amount in rupees.",
+            "minimum": 0.01,
+            "maximum": 1000000000
+          },
+          "vpa": {
+            "type": "string",
+            "description": "Your UPI id, like name@bank; the saved one when left out.",
+            "maxLength": 255
+          },
+          "payeeName": {
+            "type": "string",
+            "description": "The name the payer sees.",
+            "maxLength": 80
+          },
+          "note": {
+            "type": "string",
+            "description": "What it is for.",
+            "maxLength": 50
+          },
+          "remember": {
+            "type": "boolean",
+            "description": "Keep this UPI id and name for next time."
+          },
+          "format": {
+            "type": "string",
+            "enum": ["png", "svg"],
+            "description": "Picture type."
+          },
+          "out": {
+            "type": "string",
+            "description": "File to write, ending in .png or .svg; exports folder when left out.",
+            "maxLength": 500
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing file."
+          }
+        }
+      },
+      "example": {
+        "amount": 250,
+        "vpa": "asha@examplebank",
+        "payeeName": "Asha Example",
+        "note": "Lunch"
+      },
+      "approvalPrompt": "FRIDAY wants to MAKE a UPI code that asks for ₹{amount}. It cannot pay anything. Allow this?",
+      "phrases": [
+        "make a upi qr for {amount} rupees",
+        "create a upi qr code to receive {amount}",
+        "make my upi qr code",
+        "{amount} rupaye ka upi qr banao",
+        "mera upi qr banao",
+        "{amount} रुपये का यूपीआई क्यूआर बनाओ"
+      ],
+      "private": true
+    },
+    "add_expense": {
+      "summary": "Note money spent (or received) in plain words",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["add expense", "kharcha likho", "note spending", "spent"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The amount and what it was for, for example “250 chai nashta” or “kal petrol 500”.",
+            "maxLength": 300
+          },
+          "category": {
+            "type": "string",
+            "description": "Category, for example food, travel, rent.",
+            "maxLength": 40
+          },
+          "payee": {
+            "type": "string",
+            "description": "Who or what it was paid for.",
+            "maxLength": 120
+          },
+          "day": {
+            "type": "string",
+            "description": "The day it was: today, kal, 5 Dec or 2026-12-05. In these books kal is yesterday.",
+            "maxLength": 40
+          },
+          "side": {
+            "type": "string",
+            "enum": ["expense", "income"],
+            "description": "Money out or money in."
+          },
+          "note": {
+            "type": "string",
+            "description": "A note.",
+            "maxLength": 300
+          }
+        }
+      },
+      "example": {
+        "text": "250 chai nashta"
+      },
+      "approvalPrompt": "FRIDAY wants to NOTE “{text}” in your books. Allow this?",
+      "phrases": [
+        "add an expense {text}",
+        "note the expense {text}",
+        "i spent {text}",
+        "kharcha likho {text}",
+        "{text} kharcha add karo",
+        "{text} kharch hue",
+        "खर्चा लिखो {text}",
+        "{text} खर्च हुए"
+      ],
+      "private": true
+    },
+    "summary": {
+      "summary": "Where the money went: today, a week, a month or a year, by category",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["spending summary", "monthly summary", "kitna kharch hua", "money summary"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "period": {
+            "type": "string",
+            "enum": [
+              "today",
+              "yesterday",
+              "week",
+              "last-week",
+              "month",
+              "last-month",
+              "year",
+              "all"
+            ],
+            "description": "Which period."
+          },
+          "from": {
+            "type": "string",
+            "description": "First day.",
+            "maxLength": 40
+          },
+          "to": {
+            "type": "string",
+            "description": "Last day.",
+            "maxLength": 40
+          },
+          "category": {
+            "type": "string",
+            "description": "Category, for example food, travel, rent.",
+            "maxLength": 40
+          }
+        }
+      },
+      "example": {
+        "period": "month"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "how much did I spend this {period}",
+        "my spending summary",
+        "where did my money go this {period}",
+        "is mahine kitna kharcha hua",
+        "aaj kitna kharch hua",
+        "is {period} ka hisab dikhao",
+        "इस महीने कितना खर्चा हुआ",
+        "मेरे खर्चे का हिसाब दिखाओ"
+      ],
+      "private": true
+    },
+    "search_entries": {
+      "summary": "Search the entries by words, amount, category and days",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["search expenses", "find payment", "entries"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Words in the name, note or category.",
+            "maxLength": 120
+          },
+          "category": {
+            "type": "string",
+            "description": "Category, for example food, travel, rent.",
+            "maxLength": 40
+          },
+          "side": {
+            "type": "string",
+            "enum": ["expense", "income"],
+            "description": "Money out or money in."
+          },
+          "period": {
+            "type": "string",
+            "enum": [
+              "today",
+              "yesterday",
+              "week",
+              "last-week",
+              "month",
+              "last-month",
+              "year",
+              "all"
+            ],
+            "description": "Which period."
+          },
+          "from": {
+            "type": "string",
+            "description": "First day.",
+            "maxLength": 40
+          },
+          "to": {
+            "type": "string",
+            "description": "Last day.",
+            "maxLength": 40
+          },
+          "minAmount": {
+            "type": "number",
+            "description": "At least this much.",
+            "minimum": 0,
+            "maximum": 1000000000
+          },
+          "maxAmount": {
+            "type": "number",
+            "description": "At most this much.",
+            "minimum": 0,
+            "maximum": 1000000000
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Most rows.",
+            "minimum": 1,
+            "maximum": 200
+          }
+        }
+      },
+      "example": {
+        "query": "chai"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "search my expenses for {query}",
+        "find the payment to {query} in my books",
+        "show my expenses on {query}",
+        "kharche me {query} dhundo",
+        "{query} ke kharche dikhao",
+        "{query} के खर्चे दिखाओ"
+      ],
+      "private": true
+    },
+    "fix_entry": {
+      "summary": "Correct or remove one entry of the books",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["edit expense", "delete expense", "wrong entry"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["entry"],
+        "properties": {
+          "entry": {
+            "type": "string",
+            "description": "The entry: its id, or words of its date, amount and name.",
+            "maxLength": 200
+          },
+          "amount": {
+            "type": "number",
+            "description": "Amount in rupees.",
+            "minimum": 0.01,
+            "maximum": 1000000000
+          },
+          "category": {
+            "type": "string",
+            "description": "Category, for example food, travel, rent.",
+            "maxLength": 40
+          },
+          "payee": {
+            "type": "string",
+            "description": "The right name.",
+            "maxLength": 120
+          },
+          "day": {
+            "type": "string",
+            "description": "The day it was: today, kal, 5 Dec or 2026-12-05. In these books kal is yesterday.",
+            "maxLength": 40
+          },
+          "side": {
+            "type": "string",
+            "enum": ["expense", "income"],
+            "description": "Money out or money in."
+          },
+          "note": {
+            "type": "string",
+            "description": "A note.",
+            "maxLength": 300
+          },
+          "remove": {
+            "type": "boolean",
+            "description": "Remove it instead."
+          },
+          "book": {
+            "type": "string",
+            "enum": ["entries", "udhaar"],
+            "description": "Which book the entry is in; an udhaar line can only be removed."
+          }
+        }
+      },
+      "example": {
+        "entry": "chai nashta",
+        "category": "food"
+      },
+      "approvalPrompt": "FRIDAY wants to CORRECT or REMOVE the entry “{entry}” in your books. Allow this?",
+      "phrases": [
+        "change the expense {entry} to {amount}",
+        "remove the expense {entry}",
+        "the expense {entry} was {amount}",
+        "{entry} wala kharcha {amount} karo",
+        "{entry} वाला खर्चा {amount} करो"
+      ],
+      "private": true
+    },
+    "udhaar_add": {
+      "summary": "Note money lent to or borrowed from someone",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["udhaar", "lent money", "borrowed money", "karz diya"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["person", "amount", "direction"],
+        "properties": {
+          "person": {
+            "type": "string",
+            "description": "The person.",
+            "maxLength": 80
+          },
+          "amount": {
+            "type": "number",
+            "description": "Amount in rupees.",
+            "minimum": 0.01,
+            "maximum": 1000000000
+          },
+          "direction": {
+            "type": "string",
+            "enum": ["lent", "borrowed"],
+            "description": "Did you lend it or borrow it?"
+          },
+          "dueDate": {
+            "type": "string",
+            "description": "When it comes back.",
+            "maxLength": 60
+          },
+          "day": {
+            "type": "string",
+            "description": "The day it was: today, kal, 5 Dec or 2026-12-05. In these books kal is yesterday.",
+            "maxLength": 40
+          },
+          "note": {
+            "type": "string",
+            "description": "A note.",
+            "maxLength": 300
+          }
+        }
+      },
+      "example": {
+        "person": "Ravi Example",
+        "amount": 500,
+        "direction": "lent"
+      },
+      "approvalPrompt": "FRIDAY wants to NOTE udhaar of ₹{amount} with {person} ({direction}). Allow this?",
+      "phrases": [
+        "i {direction} {amount} to {person}",
+        "i {direction} {amount} from {person}",
+        "note that {person} {direction} {amount}",
+        "{person} ko {amount} udhaar diya",
+        "{person} se {amount} udhaar liya",
+        "{person} को {amount} उधार दिया",
+        "{person} से {amount} उधार लिया"
+      ],
+      "private": true
+    },
+    "udhaar_balance": {
+      "summary": "Who owes whom, in all or with one person",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["who owes me", "udhaar list", "kitna udhaar hai"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "person": {
+            "type": "string",
+            "description": "The person.",
+            "maxLength": 80
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": [
+        "who owes me money",
+        "how much does {person} owe me",
+        "kis kis ka udhaar baaki hai",
+        "{person} ka kitna udhaar hai",
+        "mera udhaar dikhao",
+        "किसका उधार बाकी है",
+        "{person} का कितना उधार है"
+      ],
+      "private": true
+    },
+    "udhaar_settle": {
+      "summary": "Note that udhaar was paid back, in full or in part",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["udhaar chukaya", "paid back", "settle"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["person"],
+        "properties": {
+          "person": {
+            "type": "string",
+            "description": "The person.",
+            "maxLength": 80
+          },
+          "amount": {
+            "type": "number",
+            "description": "How much came back; all of it when left out.",
+            "minimum": 0.01,
+            "maximum": 1000000000
+          },
+          "day": {
+            "type": "string",
+            "description": "The day it was: today, kal, 5 Dec or 2026-12-05. In these books kal is yesterday.",
+            "maxLength": 40
+          },
+          "note": {
+            "type": "string",
+            "description": "A note.",
+            "maxLength": 300
+          }
+        }
+      },
+      "example": {
+        "person": "Ravi Example"
+      },
+      "approvalPrompt": "FRIDAY wants to NOTE that the udhaar with {person} was paid back (it moves no money). Allow this?",
+      "phrases": [
+        "{person} paid me back {amount}",
+        "settle the udhaar with {person}",
+        "{person} ne {amount} wapas kiye",
+        "{person} ka udhaar clear karo",
+        "{person} ने {amount} वापस किए",
+        "{person} का उधार चुकता करो"
+      ],
+      "private": true
+    },
+    "import_preview": {
+      "summary": "Read a bank statement and show how it would be imported",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["statement preview", "check statement", "bank csv"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The statement as .csv, .tsv or .xlsx.",
+            "maxLength": 500
+          },
+          "sheet": {
+            "type": "string",
+            "description": "Sheet name of a workbook.",
+            "maxLength": 100
+          },
+          "columns": {
+            "type": "object",
+            "description": "Your column names when they are unusual: date, payee, debit, credit, amount, type, balance."
+          },
+          "dateOrder": {
+            "type": "string",
+            "enum": ["dmy", "mdy"],
+            "description": "Order of 05/06/2026 in the file."
+          }
+        }
+      },
+      "example": {
+        "path": "bank-statement.csv"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "preview the bank statement {path}",
+        "read my bank statement {path}",
+        "{path} bank statement dikhao",
+        "bank statement {path} check karo",
+        "बैंक स्टेटमेंट {path} दिखाओ"
+      ],
+      "private": true
+    },
+    "import_statement": {
+      "summary": "Import a bank statement into the books, no row twice",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["import statement", "bank statement import"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The statement as .csv, .tsv or .xlsx.",
+            "maxLength": 500
+          },
+          "sheet": {
+            "type": "string",
+            "description": "Sheet name of a workbook.",
+            "maxLength": 100
+          },
+          "columns": {
+            "type": "object",
+            "description": "Your column names when they are unusual: date, payee, debit, credit, amount, type, balance."
+          },
+          "dateOrder": {
+            "type": "string",
+            "enum": ["dmy", "mdy"],
+            "description": "Order of 05/06/2026 in the file."
+          },
+          "anyway": {
+            "type": "boolean",
+            "description": "Import even when the running balance does not agree."
+          }
+        }
+      },
+      "example": {
+        "path": "bank-statement.csv"
+      },
+      "approvalPrompt": "FRIDAY wants to IMPORT {path} into your books. Allow this?",
+      "phrases": [
+        "import the bank statement {path}",
+        "add the bank statement {path} to my books",
+        "{path} bank statement import karo",
+        "बैंक स्टेटमेंट {path} इम्पोर्ट करो"
+      ],
+      "private": true
+    },
+    "budget_status": {
+      "summary": "Spent against the monthly limits",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["budget", "budget left", "kitna bacha"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "month": {
+            "type": "string",
+            "description": "Month as 2026-12; this month when left out.",
+            "maxLength": 7
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": [
+        "how is my budget",
+        "how much budget is left this month",
+        "budget status",
+        "budget kitna bacha hai",
+        "mera budget dikhao",
+        "मेरा बजट कितना बचा है"
+      ],
+      "private": true
+    },
+    "budget_set": {
+      "summary": "Set or remove the monthly limit of a category",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["set budget", "monthly limit"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["category"],
+        "properties": {
+          "category": {
+            "type": "string",
+            "description": "Category, for example food, travel, rent.",
+            "maxLength": 40
+          },
+          "amount": {
+            "type": "number",
+            "description": "Amount in rupees.",
+            "minimum": 0.01,
+            "maximum": 1000000000
+          },
+          "remove": {
+            "type": "boolean",
+            "description": "Remove the limit."
+          }
+        }
+      },
+      "example": {
+        "category": "food",
+        "amount": 5000
+      },
+      "approvalPrompt": "FRIDAY wants to SET the monthly budget for {category}. Allow this?",
+      "phrases": [
+        "set a budget of {amount} for {category}",
+        "set my {category} budget to {amount}",
+        "{category} ka budget {amount} karo",
+        "{category} का बजट {amount} करो"
+      ],
+      "private": true
+    },
+    "invoice_list": {
+      "summary": "List the invoices of the register: open, overdue or paid",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["my invoices", "unpaid invoices", "overdue invoices"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": ["draft", "sent", "paid", "cancelled", "overdue"],
+            "description": "Which invoices."
+          },
+          "customer": {
+            "type": "string",
+            "description": "Only this customer.",
+            "maxLength": 120
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Most rows.",
+            "minimum": 1,
+            "maximum": 500
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": [
+        "show my invoices",
+        "which invoices are {status}",
+        "list the {status} invoices",
+        "mere invoice dikhao",
+        "{status} invoice dikhao",
+        "मेरे इनवॉइस दिखाओ"
+      ],
+      "private": true
+    },
+    "invoice_register": {
+      "summary": "Register an invoice, or mark one sent, paid or cancelled",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["register invoice", "invoice paid", "new invoice number"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["op"],
+        "properties": {
+          "op": {
+            "type": "string",
+            "enum": ["add", "sent", "paid", "cancel"],
+            "description": "What to do."
+          },
+          "number": {
+            "type": "string",
+            "description": "Invoice number; the next free one for a new invoice.",
+            "maxLength": 40
+          },
+          "customer": {
+            "type": "string",
+            "description": "Who it is for.",
+            "maxLength": 120
+          },
+          "amount": {
+            "type": "number",
+            "description": "Amount in rupees.",
+            "minimum": 0.01,
+            "maximum": 1000000000
+          },
+          "gstRate": {
+            "type": "number",
+            "description": "GST percent, for example 18.",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "gstIncluded": {
+            "type": "boolean",
+            "description": "The amount already has GST in it."
+          },
+          "interstate": {
+            "type": "boolean",
+            "description": "Another state (IGST)."
+          },
+          "day": {
+            "type": "string",
+            "description": "The day it was: today, kal, 5 Dec or 2026-12-05. In these books kal is yesterday.",
+            "maxLength": 40
+          },
+          "dueDate": {
+            "type": "string",
+            "description": "When it is due.",
+            "maxLength": 60
+          },
+          "sent": {
+            "type": "boolean",
+            "description": "A new invoice that is already sent."
+          },
+          "note": {
+            "type": "string",
+            "description": "A note.",
+            "maxLength": 500
+          }
+        }
+      },
+      "example": {
+        "op": "add",
+        "customer": "Example Traders",
+        "amount": 10000,
+        "gstRate": 18
+      },
+      "approvalPrompt": "FRIDAY wants to UPDATE your invoice register ({op}). Allow this?",
+      "phrases": [
+        "register an invoice for {customer} of {amount}",
+        "mark the invoice {number} as {op}",
+        "{customer} ka {amount} ka invoice register karo",
+        "invoice {number} {op} mark karo",
+        "{customer} का {amount} का इनवॉइस रजिस्टर करो"
+      ],
+      "private": true
+    },
+    "export_csv": {
+      "summary": "Save entries, udhaar or invoices as a CSV file",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["export expenses", "expenses csv", "hisab excel me"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "what": {
+            "type": "string",
+            "enum": ["entries", "udhaar", "invoices"],
+            "description": "What to export."
+          },
+          "period": {
+            "type": "string",
+            "enum": [
+              "today",
+              "yesterday",
+              "week",
+              "last-week",
+              "month",
+              "last-month",
+              "year",
+              "all"
+            ],
+            "description": "Which period."
+          },
+          "from": {
+            "type": "string",
+            "description": "First day.",
+            "maxLength": 40
+          },
+          "to": {
+            "type": "string",
+            "description": "Last day.",
+            "maxLength": 40
+          },
+          "out": {
+            "type": "string",
+            "description": "File to write, ending in .csv; exports folder when left out.",
+            "maxLength": 500
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing file."
+          }
+        }
+      },
+      "example": {
+        "what": "entries",
+        "period": "month"
+      },
+      "approvalPrompt": "FRIDAY wants to SAVE your money records to a file. Allow this?",
+      "phrases": [
+        "export my expenses to csv",
+        "save my {what} as a csv file",
+        "mera hisab csv me export karo",
+        "mere kharche csv me save karo",
+        "मेरा हिसाब सीएसवी में एक्सपोर्ट करो"
+      ],
+      "private": true
+    }
+  },
+  "aliases": {}
+}

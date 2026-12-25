@@ -69,7 +69,15 @@ function chain(files: Map<string, string | null>, target: string): string {
 const ON_DEMAND = [
   "components/friday/AutoMode.tsx",
   "components/friday/ImportBar.tsx",
+  // The skill and plugin managers and the marketplace behind them: only a line that names a skill or a plugin needs them.
+  "lib/friday/brain/plugin-manager.ts",
+  "lib/friday/brain/skill-manager.ts",
+  "lib/friday/marketplace.ts",
+  "lib/friday/brain/tool-forge-engine.ts",
   "lib/friday/brain/tool-manager.ts",
+  // A change a model asked for, and the desk calls of a toolkit: loaded when one arrives.
+  "lib/friday/brain/tool-proposals.ts",
+  "lib/friday/desk-services.ts",
   // The tool router (scoring, argument reading, the live-fact lane): the chat turn imports it when it routes tools.
   "lib/friday/brain/tool-router.ts",
   "lib/friday/capability-seed.ts",
@@ -115,8 +123,12 @@ const ON_DEMAND = [
  * spoken cap in assistant-mode.ts and voice-heal.ts, the named ear and speaker lines in ear-lines.ts, the hearing rows
  * in voice-diagnostics-rows.ts and the Auto cloud fill in voice-mode.ts, all in modules the home route already read
  * statically. The Live conversation glue loads on first use through import() from the shell's voice host.
+ *
+ * Lowered to 7560 KB (measured 7542) with the Tools completion of 2026-12-25: the late-tool lane, the live tool picture
+ * and the offered changes added about 30 KB to modules this route already reads, and the skill and plugin managers with
+ * the marketplace behind them (about 110 KB) moved behind import(), pinned above.
  */
-const HOME_SOURCE_BUDGET_KB = 7600;
+const HOME_SOURCE_BUDGET_KB = 7560;
 
 describe("the home route's static imports", () => {
   const files = homeGraph();

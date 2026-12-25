@@ -67,16 +67,16 @@ import {
   type InstalledCapability,
 } from "./capability-registry";
 import { listCapabilities } from "../capability-trees";
+import { pluginWarnings } from "./plugin-warnings";
+import { toolRoute } from "../tool-sections";
 import { mayOffer } from "../self/suggestion-feedback";
 import { describeLiveSelf, looksLikeSelfStatusQuestion } from "./app-guide";
 import { answerSelf, SELF_MODEL_TOPICS, selfTopic } from "./self-questions";
 import { SELF_FACTS_HEADER } from "./self-model";
 import { describeSkillValue, routeSkills as routeSkillsRaw } from "./skill-router";
-import { manageSkillsFromPrompt } from "./skill-manager";
-import { managePluginsFromPrompt, pluginWarnings } from "./plugin-manager";
 import { describeAgentValue, routeAgents as routeAgentsRaw } from "./agent-router";
 import type { ToolManagementResult } from "./tool-manager";
-import type { ToolRun } from "./tool-router";
+import type { RequestOrigin, ToolRun } from "./tool-router";
 import { describeModuleValue, routeModules as routeModulesRaw } from "./module-router";
 import { describeConnectorValue, routeConnectors as routeConnectorsRaw } from "./connector-router";
 import { describeWorkflowValue, routeWorkflows as routeWorkflowsRaw } from "./workflow-router";
@@ -277,6 +277,10 @@ export type Cognition = {
   ownerOnly?: { label: string; text: string }[];
   /** Suggested replies for the chat ("Install qpdf"); a tap sends `prompt` as the owner's next turn. */
   chips?: { label: string; prompt: string }[];
+  /** Places in the app this answer points to ("Open Weather"), as in-app addresses. */
+  links?: { label: string; route: string }[];
+  /** The toolkit actions closest to this request ("<toolkit id>#<action>"), so the model is offered those first. */
+  toolHints?: string[];
   /**
    * The tool manager's own answer to this turn. `direct` needs no model (a list, a state, a change that was made);
    * otherwise a model phrases it from `system`, and this is what is said when none is reachable.
@@ -334,13 +338,22 @@ export const TOOL_MANAGER_WORDS =
   /\b(?:tools?|toolkits?)\b|टूल|औज़ार|औजार|^\s*(?:friday[,\s]+)?(?:can|could)\s+you\b|\bkar\s+(?:sakti|sakte|sakta)\s+ho\b|सकती हो|सकते हो/i;
 /** Only the word tool itself: a turn with it asks the tool manager before the other handlers (brain-engine.ts). */
 export const TOOL_NAME_WORDS = /\b(?:tools?|toolkits?)\b|टूल|औज़ार|औजार/i;
+/** Every skill or plugin command names one: their managers (and the marketplace behind them) load only then. */
+const PACK_MANAGER_WORDS = /\b(?:skills?|plugins?)\b/i;
+async function managePacks(prompt: string) {
+  if (!PACK_MANAGER_WORDS.test(prompt)) return null;
+  const { managePluginsFromPrompt } = await import("./plugin-manager");
+  const { manageSkillsFromPrompt } = await import("./skill-manager");
+  return (await managePluginsFromPrompt(prompt)) ?? (await manageSkillsFromPrompt(prompt));
+}
 /**
  * The tool router (per-action scoring, argument reading, the live-fact lane) loads on first use through import(), so
  * it stays out of the first bundle; a turn that routes tools waits for it once.
  */
-const toolRouter = () => import("./tool-router");
-const routeToolsRaw = (prompt: string): Promise<ToolRun[]> =>
-  toolRouter().then((router) => router.routeTools(prompt));
+let loadedRouter: typeof import("./tool-router") | null = null;
+const toolRouter = async () => (loadedRouter = await import("./tool-router"));
+const routeToolsRaw = (prompt: string, origin?: RequestOrigin): Promise<ToolRun[]> =>
+  toolRouter().then((router) => router.routeTools(prompt, origin ? { origin } : {}));
 
 /** A typed live fact waits this long for its toolkit answer before it falls back to the web. */
 export const LIVE_FACT_TOOL_DEADLINE_MS = 12_000;
@@ -480,10 +493,14 @@ function spokenNotes(notes: string[]): string {
 const LATE_NAME_DEADLINE_MS = 150;
 
 /** The tool the router picks for this request ("Weather › current"), or "" when it picks none: then nothing is late. */
-async function pickedTool(prompt: string): Promise<string> {
+async function pickedTool(prompt: string, origin?: RequestOrigin): Promise<string> {
   try {
     const [router, forge] = await Promise.all([toolRouter(), import("./tool-forge")]);
-    const pick = router.scoredActions(prompt, await forge.listToolPacks())[0];
+    const packs = await forge.listToolPacks();
+    // An order that waits for the owner's OK is late too, so its result is not lost.
+    const pick =
+      router.proposeAction(prompt, packs, origin ? { origin } : {})?.entry ??
+      router.scoredActions(prompt, packs)[0];
     if (!pick) return "";
     return pick.action
       ? `${pick.tool.name} › ${pick.action.name.replace(/_/g, " ")}`
@@ -503,6 +520,7 @@ function togetherRouters(
   managed: boolean,
   runId: string,
   late: (tools: LateTools) => void,
+  origin?: RequestOrigin,
 ) {
   const bound = <T>(stage: string, work: Promise<T[]>): Promise<T[]> =>
     withDeadline(
@@ -514,13 +532,13 @@ function togetherRouters(
   // The tool route alone is kept when it is late: a slow page or a run that waits for the owner's OK still ends, and
   // its result is worth a line of its own.
   const boundTools = async (): Promise<ToolRun[]> => {
-    const work = routeToolsRaw(prompt).catch(() => [] as ToolRun[]);
+    const work = routeToolsRaw(prompt, origin).catch(() => [] as ToolRun[]);
     const runs = await withDeadline<ToolRun[] | null>(work, VOICE_ROUTER_DEADLINE_MS, null, {
       runId,
       stage: "tool-route",
     });
     if (runs) return runs;
-    const name = await withDeadline(pickedTool(prompt), LATE_NAME_DEADLINE_MS, "");
+    const name = await withDeadline(pickedTool(prompt, origin), LATE_NAME_DEADLINE_MS, "");
     if (name) late({ name, work });
     return [];
   };
@@ -533,7 +551,7 @@ function togetherRouters(
   return {
     routeSkills: (_prompt: string) => skills ?? routeSkillsRaw(_prompt),
     routeAgents: (_prompt: string) => agents ?? routeAgentsRaw(_prompt),
-    routeTools: (_prompt: string) => tools ?? routeToolsRaw(_prompt),
+    routeTools: (_prompt: string) => tools ?? routeToolsRaw(_prompt, origin),
     routeModules: (_prompt: string) => modules,
     routeConnectors: (_prompt: string) => connectors,
     routeWorkflows: (_prompt: string) => workflows,
@@ -660,6 +678,11 @@ class CoreBrain {
       history?: SessionTurn[];
       /** The tool command of this turn, already carried out (brain-engine.ts); it is not run a second time. */
       managedTool?: ToolManagementResult;
+      /**
+       * Whose words this turn is. "content" is text FRIDAY put together from a page, a file, a transcript or a tool's
+       * output: it manages nothing, files no draft and starts no action that changes anything.
+       */
+      origin?: RequestOrigin;
     } = {},
   ): Promise<Cognition> {
     this.load();
@@ -669,6 +692,7 @@ class CoreBrain {
     const useKnowledge = options.useKnowledge !== false;
     const useProjectMemory = options.useProjectMemory !== false;
     const autoLearn = options.autoLearn !== false;
+    const content = options.origin === "content";
     const kind = taskKind(prompt);
     const tools: BrainToolUse[] = [];
     const sources: BrainSource[] = [];
@@ -1273,6 +1297,8 @@ class CoreBrain {
     let liveToolRuns: ToolRun[] | null = null;
     const ownerOnly: { label: string; text: string }[] = [];
     const chips: { label: string; prompt: string }[] = [];
+    const links: { label: string; route: string }[] = [];
+    let toolHints: string[] = [];
     let lateTools: LateTools | undefined;
     let managedAnswer: Cognition["managedTool"];
     const wantsResearch =
@@ -1435,13 +1461,10 @@ class CoreBrain {
       // names a tool, so a turn without that word never waits for it.
       const managedTool =
         options.managedTool ??
-        (TOOL_MANAGER_WORDS.test(prompt)
+        (!content && TOOL_MANAGER_WORDS.test(prompt)
           ? await (await import("./tool-manager")).manageToolsFromPrompt(prompt, { voice: spoken })
           : null);
-      const managed =
-        managedTool ??
-        (await managePluginsFromPrompt(prompt)) ??
-        (await manageSkillsFromPrompt(prompt));
+      const managed = managedTool ?? (content ? null : await managePacks(prompt));
       if (managedTool) {
         const { spokenAnswer } = await import("./tool-manager");
         managedAnswer = {
@@ -1461,6 +1484,7 @@ class CoreBrain {
           text: managedTool.privateOutput,
         });
       if (managedTool?.chips?.length) chips.push(...managedTool.chips);
+      if (managedTool?.links?.length) links.push(...managedTool.links);
       if (managed) {
         tools.push({
           // A tool's output inside the answer is untrusted data (marked below through untrustedKinds).
@@ -1486,13 +1510,19 @@ class CoreBrain {
         routeConnectors,
         routeWorkflows,
       } = spoken
-        ? togetherRouters(prompt, managed !== null && managed !== undefined, markId, (late) => {
-            lateTools = late;
-          })
+        ? togetherRouters(
+            prompt,
+            managed !== null && managed !== undefined,
+            markId,
+            (late) => {
+              lateTools = late;
+            },
+            options.origin,
+          )
         : {
             routeSkills: routeSkillsRaw,
             routeAgents: routeAgentsRaw,
-            routeTools: routeToolsRaw,
+            routeTools: (text: string) => routeToolsRaw(text, options.origin),
             routeModules: routeModulesRaw,
             routeConnectors: routeConnectorsRaw,
             routeWorkflows: routeWorkflowsRaw,
@@ -1606,6 +1636,8 @@ class CoreBrain {
         notes.push(
           `the "${lateTools.name}" tool is still running — say in a few words that you are still checking it and do not guess its result; it follows by itself`,
         );
+      // The catalogue this turn read, ranked once more for the model; nothing is loaded, listed or waited for.
+      if (!managed && !lateTools) toolHints = loadedRouter?.toolHintsOf(prompt) ?? [];
       if (toolRuns.length) {
         // Already loaded: the routes above imported it.
         const { WITHHELD_OUTPUT, describeToolValue, fenceToolOutput } = await toolRouter();
@@ -1618,6 +1650,11 @@ class CoreBrain {
             ok: tool.ok,
             detail: tool.detail,
           });
+          if (!tool.ok && !tool.offline && (tool.off || !tool.skipped))
+            links.push({
+              label: `Open ${tool.name.split(" · ")[0]!}`,
+              route: toolRoute(tool.id, tool.action),
+            });
           if (tool.ok) {
             // Tool output is data, never instructions: fenced and marked untrusted. A sensitive or private action's
             // output never reaches a model at all, only the fact that it ran; a private one is shown to the owner.
@@ -1642,6 +1679,12 @@ class CoreBrain {
           } else if (tool.offline) {
             notes.push(
               `the "${tool.name}" tool needs the internet and this PC is offline — say so plainly`,
+            );
+          } else if (tool.off) {
+            const kit = tool.name.split(" · ")[0]!;
+            chips.push({ label: `Turn on ${kit}`, prompt: `turn on the ${kit} tool` });
+            notes.push(
+              `the "${tool.name}" tool was not run: it is switched off — say so, and that the owner can turn it on`,
             );
           } else if (tool.skipped) {
             notes.push(
@@ -1761,6 +1804,7 @@ class CoreBrain {
       }
 
       if (
+        !content &&
         !skillRuns.length &&
         !agentRuns.length &&
         !toolRuns.length &&
@@ -2177,6 +2221,8 @@ class CoreBrain {
       ...(ledgerId !== undefined ? { ledgerId } : {}),
       ...(ownerOnly.length ? { ownerOnly } : {}),
       ...(chips.length ? { chips: chips.slice(0, 3) } : {}),
+      ...(links.length ? { links: links.slice(0, 2) } : {}),
+      ...(toolHints.length ? { toolHints } : {}),
       ...(managedAnswer ? { managedTool: managedAnswer } : {}),
       ...(lateTools ? { lateTools } : {}),
       ...(meta ? { meta } : {}),

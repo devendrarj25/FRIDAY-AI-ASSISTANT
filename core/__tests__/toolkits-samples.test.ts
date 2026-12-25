@@ -144,6 +144,16 @@ describe("every safe example that names a file runs on the samples", () => {
     noPython = missing === null || missing.length > 0;
   }, 60_000);
 
+  it("reaches Try through one channel of FRIDAY's own window", () => {
+    const read = (file: string) => fs.readFileSync(path.join(ROOT, file), "utf8");
+    expect(read("electron/main.cjs")).toMatch(
+      /"toolpacks:example",\s*toolLifeHandler\(\(example\) =>\s*require\("\.\/tool-samples\.cjs"\)\.prepareExample\(example, \{ root: getWorkspaceRoot\(\) \}\)/,
+    );
+    expect(read("electron/preload.cjs")).toContain(
+      'prepareToolExample: (example) => ipcRenderer.invoke("toolpacks:example", example || {})',
+    );
+  });
+
   it("covers the file toolkits", () => {
     expect(list.length).toBeGreaterThanOrEqual(35);
     const kits = new Set(list.map((row) => row.id));

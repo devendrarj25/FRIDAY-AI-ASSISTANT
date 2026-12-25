@@ -1,0 +1,154 @@
+{
+  "schema": 2,
+  "name": "Local Share",
+  "version": "1.0.0",
+  "category": "network",
+  "summary": "Send a file to your phone, or from your phone to this PC, over your own Wi-Fi with a QR code.",
+  "description": "Shares the files you name with a phone on the same home Wi-Fi: point the camera at the QR code and download, or choose files on the phone and they land in your downloads folder. No cable, no cloud, no app. Sharing opens a port, so it is off until you turn it on. A share works only on a network Windows calls private, under a random link; each file can be downloaded once, it takes 2 GB at most, and it ends after ten minutes, when you stop it, or with Stop everything. FRIDAY never opens what arrives.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["network", "fs.read", "fs.write"],
+  "risk": "exec",
+  "keywords": ["share", "phone", "qr", "wifi transfer", "send to phone", "airdrop"],
+  "inputs": ["path", "more", "showQr", "folder", "count", "id"],
+  "approvalPrompt": "FRIDAY wants to open a short share on your home Wi-Fi. Allow this?",
+  "actions": {
+    "share_file": {
+      "summary": "Send files to your phone over Wi-Fi with a QR code",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["send to phone", "share file", "pc to phone"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file, in the FRIDAY folder or a folder you allowed.",
+            "maxLength": 1000
+          },
+          "more": {
+            "type": "array",
+            "description": "More files for the same link (20 in all).",
+            "items": {
+              "type": "string",
+              "description": "A file.",
+              "maxLength": 1000
+            }
+          },
+          "showQr": {
+            "type": "boolean",
+            "description": "Show the QR code on the PC's screen. Default true."
+          }
+        }
+      },
+      "example": {
+        "path": "sample.txt"
+      },
+      "approvalPrompt": "FRIDAY wants to SHARE “{path}” on your home Wi-Fi for ten minutes, one download. Allow this?",
+      "phrases": [
+        "send {path} to my phone",
+        "share {path} with my phone over wifi",
+        "{path} mere phone par bhejo",
+        "{path} phone me transfer karo",
+        "{path} मेरे फ़ोन पर भेजो"
+      ]
+    },
+    "receive_file": {
+      "summary": "Receive files from your phone over Wi-Fi",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["receive from phone", "phone to pc", "upload from phone"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "description": "Where to save (default: downloads in the FRIDAY folder).",
+            "maxLength": 1000
+          },
+          "count": {
+            "type": "integer",
+            "description": "How many files at most (1-20, default 20).",
+            "minimum": 1,
+            "maximum": 20
+          },
+          "showQr": {
+            "type": "boolean",
+            "description": "Show the QR code on the PC's screen. Default true."
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to TAKE FILES from a phone on your home Wi-Fi for ten minutes and save them. Allow this?",
+      "phrases": [
+        "receive a file from my phone",
+        "get photos from my phone over wifi",
+        "phone se file lao",
+        "phone se pc me photo transfer karo",
+        "फ़ोन से फ़ाइल पीसी में लाओ"
+      ]
+    },
+    "share_status": {
+      "summary": "Show what is being shared right now",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["share status", "open shares"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": [
+        "what am I sharing right now",
+        "is any file share open",
+        "abhi kya share ho raha hai dikhao",
+        "अभी क्या शेयर हो रहा है"
+      ]
+    },
+    "share_stop": {
+      "summary": "Stop sharing and close the port",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["stop share", "end share"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The share's id (default: every open share).",
+            "maxLength": 80
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": [
+        "stop sharing the file",
+        "close the file share",
+        "file share band karo",
+        "फ़ाइल शेयर बंद करो"
+      ]
+    }
+  }
+}

@@ -686,11 +686,16 @@ describe("wired into the chat and voice turn", () => {
 
   it("tool management is answered first, and such a turn routes no skill, agent or tool", () => {
     const tool = brain.indexOf("manageToolsFromPrompt(prompt");
+    const packs = brain.indexOf("await managePacks(prompt)");
     const plugin = brain.indexOf("managePluginsFromPrompt(prompt)");
     const skill = brain.indexOf("manageSkillsFromPrompt(prompt)");
+    const route = brain.indexOf("await routeSkills(prompt)");
     expect(tool).toBeGreaterThan(-1);
-    expect(plugin).toBeGreaterThan(tool);
+    expect(packs).toBeGreaterThan(tool);
+    expect(route).toBeGreaterThan(packs);
+    // Plugins before skills, both loaded only when the words name one.
     expect(skill).toBeGreaterThan(plugin);
+    expect(brain).toContain("if (!PACK_MANAGER_WORDS.test(prompt)) return null;");
     expect(brain).toContain("manageToolsFromPrompt(prompt, { voice: spoken })");
     // A turn the manager answered routes no tool; the live-fact lane's runs are reused, never run twice.
     expect(brain).toContain(
@@ -728,7 +733,8 @@ describe("the chat turn loads the tool manager only for words that name a tool",
       "utf8",
     );
     expect(brain).toContain(
-      '(TOOL_MANAGER_WORDS.test(prompt)\n          ? await (await import("./tool-manager"))',
+      // Text FRIDAY composed from a page or a file ("content") manages no tool.
+      '(!content && TOOL_MANAGER_WORDS.test(prompt)\n          ? await (await import("./tool-manager"))',
     );
     expect(brain).not.toMatch(/^import (?!type )[^;]* from "\.\/tool-manager";$/m);
   });

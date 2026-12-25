@@ -51,6 +51,8 @@ const PC_CONTROL_ACTIONS = new Set([
   "tools/applications/window-layout#restore",
   "tools/applications/window-layout#pin_on_top",
   "tools/applications/window-layout#apply_layout",
+  "tools/applications/work-setups#launch_setup",
+  "tools/applications/work-setups#close_setup",
   // The PC's own settings (sound, screen, power, theme, sleep): they asked under the old name rule and still do.
   "tools/system/windows-settings#set_volume",
   "tools/system/windows-settings#mute",
@@ -64,6 +66,8 @@ const PC_CONTROL_ACTIONS = new Set([
   "tools/system/task-manager#service_start",
   "tools/system/task-manager#service_stop",
   "tools/system/task-manager#service_restart",
+  // The desktop shell itself.
+  "tools/system/windows-repair#restart_explorer",
 ]);
 
 /**
@@ -76,8 +80,23 @@ const MODEL_EXCLUDED_ACTIONS = new Set([
   "tools/network/downloads#cancel",
   "tools/network/downloads#clear_finished",
   "tools/media/screen-recorder#stop",
+  "tools/media/radio#stop",
+  // Playback is the owner's word only: a page a model read must not pause or restart his music.
+  "tools/media/media-control#play",
+  "tools/media/media-control#pause",
+  "tools/media/media-control#next",
+  "tools/media/media-control#previous",
+  "tools/media/media-control#seek",
+  "tools/media/media-control#shuffle_repeat",
+  "tools/media/media-control#speed",
+  "tools/media/media-control#pause_all",
+  // Whether words occur inside any file of this PC, far beyond the folders FRIDAY may read.
+  "tools/filesystem/pc-search#find_content",
   "tools/system/secrets-vault#list_ids",
   "tools/system/secrets-vault#has",
+  // The names of his two-step sign-in keys, and ending a share he opened.
+  "tools/filesystem/private-files#otp_list",
+  "tools/network/local-share#share_stop",
 ]);
 
 /** The old name rule, still used for everything that is not a toolkit (kernel tools, skills, modules). */
@@ -126,6 +145,8 @@ const usesNetwork = (item, action) =>
 function offerable(item, action, { online = true, health = null } = {}) {
   if (!item || !action) return false;
   if (item.enabled === false || item.runnable === false || item.healthy === false) return false;
+  // Text that reads as an order keeps an added tool out of the model's list until the owner cleared it.
+  if (Array.isArray(item.warnings) && item.warnings.length) return false;
   // Health is per action: one action missing its program (qpdf, Pandoc…) never hides the toolkit's other actions.
   const status = health && typeof health === "object" ? health[item.id] : null;
   const actionHealth =
@@ -402,6 +423,16 @@ async function desktopToolCall(request, deps) {
     return { ok: false, error: "The tool gave no answer." };
   if (result.private === true || result.sensitive === true) {
     return { ok: Boolean(result.ok), withheld: true, output: "ran, output withheld" };
+  }
+  // What came out of the owner's books is for him and a local turn (the chat's own route); which model asks here is
+  // not known, so it learns only that the tool ran.
+  if (result.ledger === true && result.ok) {
+    return {
+      ok: true,
+      withheld: true,
+      output:
+        "It ran. The owner's money records stay on this PC; tell him to ask for them in chat.",
+    };
   }
   if (!result.ok) {
     const out = { ok: false, error: String(result.error || "tool failed").slice(0, 600) };

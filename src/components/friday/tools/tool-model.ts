@@ -103,6 +103,8 @@ export interface ToolkitView {
   source: ToolSource | null;
   /** The files of an added tool are not the ones that passed the sandbox test. */
   changedOnDisk: boolean;
+  /** Why, in main's own words: the files changed, or an earlier FRIDAY checked the tool without a pin. */
+  changedReason: string;
   /** An added tool with no code yet: nothing to run. */
   draft: boolean;
   /** The language an added tool is written in. */
@@ -343,6 +345,7 @@ export function toolkitView(item: CapabilityItem): ToolkitView {
     tierPending: actions.some((a) => a.tierPending),
     source: sourceOf(extra["source"]),
     changedOnDisk: extra["changedOnDisk"] === true,
+    changedReason: text(extra["changedReason"]),
     draft: extra["draft"] === true,
     language: extra["language"] === "python" ? "python" : "js",
     warnings: (Array.isArray(extra["warnings"]) ? extra["warnings"] : [])
@@ -1122,8 +1125,10 @@ export function attentionItems(
       out.push({
         id: `changed:${t.id}`,
         toolId: t.id,
-        text: `${t.name}: its files changed since the sandbox test`,
-        detail: "It stays off until the changed files pass the test.",
+        text: t.changedReason
+          ? `${t.name}: test it again`
+          : `${t.name}: its files changed since the sandbox test`,
+        detail: t.changedReason || "It stays off until the changed files pass the test.",
         fix: "test-again",
         tone: "destructive",
       });

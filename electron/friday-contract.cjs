@@ -329,6 +329,7 @@ const SOURCE_LAYOUT = {
         "resources/icons",
         "resources/logo",
         "resources/sounds",
+        "resources/samples",
         "resources/themes",
         "resources/wake",
         "temporary/cache",

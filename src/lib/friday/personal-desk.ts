@@ -6,13 +6,15 @@
  * built from the task ledger, this desk and memory — never from invented days.
  */
 
-import { readLocalState, restoreFromDisk, writeState } from "./persist";
+import { readDiskState, readLocalState, restoreFromDisk, writeState } from "./persist";
 import { memory } from "./self/memory-engine";
 import { ledger } from "./self/task-ledger";
 import { notifications } from "./notifications";
 import { NOTE_TAG, SOCIAL_DRAFT_TAG, parseDueAt } from "./owner-work-logic";
 import { considerLifeTrigger } from "./assistant-conduct";
 import { autonomy } from "./self/autonomy";
+
+export type TaskPriority = "high" | "normal" | "low";
 
 export type DeskTask = {
   id: string;
@@ -24,7 +26,39 @@ export type DeskTask = {
   remindedAt: number | null;
   /** Set once the heads-up before the due time has been shown. Older stored tasks have none. */
   warnedAt?: number | null;
+  priority: TaskPriority;
+  /** The list it is on ("Office"); empty for none. */
+  list: string;
+  /** How long the owner thinks it takes, in minutes. */
+  estimateMin: number | null;
+  note: string;
 };
+
+/** A stored task in today's shape: a record from an older FRIDAY has no priority, list, estimate or note. */
+export function migrateTask(raw: unknown): DeskTask | null {
+  if (!raw || typeof raw !== "object") return null;
+  const task = raw as Partial<DeskTask>;
+  const text = (value: unknown) => (typeof value === "string" ? value : "");
+  const moment = (value: unknown) =>
+    typeof value === "number" && Number.isFinite(value) ? value : null;
+  return {
+    ...task,
+    id: text(task.id) || nextId(),
+    title: text(task.title),
+    dueAt: moment(task.dueAt),
+    done: task.done === true,
+    createdAt: moment(task.createdAt) ?? 0,
+    doneAt: moment(task.doneAt),
+    remindedAt: moment(task.remindedAt),
+    priority: task.priority === "high" || task.priority === "low" ? task.priority : "normal",
+    list: text(task.list),
+    estimateMin: moment(task.estimateMin),
+    note: text(task.note),
+  };
+}
+
+const migrateTasks = (rows: unknown): DeskTask[] =>
+  (Array.isArray(rows) ? rows : []).map(migrateTask).filter((task) => task !== null);
 
 /** How long before the due time the heads-up is shown. */
 export const HEADS_UP_MS = 60 * 60_000;
@@ -51,6 +85,7 @@ const nextId = () => `desk-${Date.now().toString(36)}-${(seq += 1).toString(36)}
 class PersonalDesk {
   private tasks: DeskTask[] = [];
   private loaded = false;
+  private opened: Promise<unknown> | null = null;
   private listeners = new Set<() => void>();
   private snapshot: DeskState = { tasks: [] };
 
@@ -67,14 +102,28 @@ class PersonalDesk {
     this.loaded = true;
     if (typeof window === "undefined") return;
     const local = readLocalState<DeskState>(STORAGE_KEY);
-    if (local?.tasks) this.tasks = local.tasks;
+    if (local?.tasks) this.tasks = migrateTasks(local.tasks);
     this.refresh();
     restoreFromDisk<DeskState>(STORAGE_KEY, (disk) => {
       if (disk?.tasks?.length) {
-        this.tasks = disk.tasks;
+        this.tasks = migrateTasks(disk.tasks);
         this.refresh();
       }
     });
+  }
+
+  /** The saved list is in: a change made before this could write over it. */
+  async ready(): Promise<void> {
+    this.load();
+    this.opened ??= readDiskState(STORAGE_KEY);
+    await this.opened;
+  }
+
+  /** Replaces the list with what `change` makes of it, saves it and tells the page (desk-services.ts). */
+  update(change: (tasks: DeskTask[]) => DeskTask[]): void {
+    this.load();
+    this.tasks = change(this.tasks);
+    this.emit();
   }
 
   /** A new snapshot object only when the list changed, then tell the page. */
@@ -97,7 +146,7 @@ class PersonalDesk {
 
   restore(state: DeskState) {
     this.loaded = true;
-    this.tasks = Array.isArray(state.tasks) ? state.tasks : [];
+    this.tasks = migrateTasks(state.tasks);
     this.emit();
   }
 
@@ -137,9 +186,18 @@ class PersonalDesk {
     return before - this.tasks.length;
   }
 
-  add(title: string, dueAt: number | null = null): DeskTask {
+  add(
+    title: string,
+    dueAt: number | null = null,
+    extra: Partial<Pick<DeskTask, "priority" | "list" | "estimateMin" | "note">> = {},
+  ): DeskTask {
     this.load();
     const task: DeskTask = {
+      priority: "normal",
+      list: "",
+      estimateMin: null,
+      note: "",
+      ...extra,
       id: nextId(),
       title: title.trim().slice(0, 200),
       dueAt,

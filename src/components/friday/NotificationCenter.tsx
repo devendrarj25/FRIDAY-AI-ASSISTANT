@@ -14,7 +14,6 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { askVerified, canAsk } from "@/lib/friday/ask";
 import { notifications, routeTarget, type Notification } from "@/lib/friday/notifications";
 import { stage } from "@/lib/friday/stage";
 import { useNotifications } from "@/lib/friday/use-notifications";
@@ -157,10 +156,13 @@ export function NotificationCenter() {
    * once and stays available afterwards.
    */
   const explain = useCallback(async (item: Notification) => {
-    if (item.advice || !canAsk()) return;
+    if (item.advice) return;
     setAsking(item.id);
     setExplainFailed((prev) => omitKey(prev, item.id));
     try {
+      // Loaded on the first Explain: asking a model brings the sandbox reader with it, which the first screen never needs.
+      const { askVerified, canAsk } = await import("@/lib/friday/ask");
+      if (!canAsk()) return;
       const result = await askVerified(
         [
           "One of my own subsystems raised this alert. Explain it to my owner.",

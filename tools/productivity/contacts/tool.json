@@ -1,0 +1,638 @@
+{
+  "schema": 2,
+  "name": "Contacts & Messages",
+  "version": "1.0.0",
+  "category": "productivity",
+  "summary": "Your address book on this PC: numbers, birthdays, vCard import and export, and drafts for WhatsApp, SMS and mail.",
+  "description": "A private address book kept in the FRIDAY folder. Find people by a name typed in Hindi or English, add and change them, import the .vcf export of a phone and export one, see coming birthdays, find and merge duplicates. A message opens in WhatsApp, your SMS app or your mail app with the text ready; you press Send, FRIDAY never does. The book is never given to a model.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.write"],
+  "risk": "write",
+  "keywords": [
+    "contact",
+    "contacts",
+    "phone number",
+    "address book",
+    "birthday",
+    "whatsapp",
+    "sms",
+    "vcard",
+    "sampark",
+    "कॉन्टैक्ट",
+    "नंबर",
+    "जन्मदिन"
+  ],
+  "inputs": [
+    "name",
+    "limit",
+    "phone",
+    "phoneKind",
+    "email",
+    "birthday",
+    "nickname",
+    "org",
+    "title",
+    "address",
+    "note",
+    "anyway",
+    "newName",
+    "replace",
+    "removePhone",
+    "path",
+    "out",
+    "overwrite",
+    "days",
+    "keep",
+    "other",
+    "message",
+    "subject"
+  ],
+  "approvalPrompt": "FRIDAY wants to use the Contacts & Messages toolkit. Allow this?",
+  "actions": {
+    "find": {
+      "summary": "Find people by name, number or email",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["find contact", "phone number of", "ka number"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The contact: a name in Hindi or English, a nickname, a number or an id.",
+            "maxLength": 120
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Most people.",
+            "minimum": 1,
+            "maximum": 50
+          }
+        }
+      },
+      "example": {
+        "name": "Rahul"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "find the contact {name}",
+        "what is the phone number of {name}",
+        "{name}'s phone number",
+        "{name} ka number batao",
+        "{name} ka phone number kya hai",
+        "{name} का नंबर बताओ"
+      ],
+      "private": true
+    },
+    "show": {
+      "summary": "Show everything saved about one person",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["contact details", "show contact", "contact card"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The contact: a name in Hindi or English, a nickname, a number or an id.",
+            "maxLength": 120
+          }
+        }
+      },
+      "example": {
+        "name": "Rahul"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "show the contact {name}",
+        "contact details of {name}",
+        "{name} ki contact details dikhao",
+        "{name} का कॉन्टैक्ट दिखाओ"
+      ],
+      "private": true
+    },
+    "add": {
+      "summary": "Add a contact",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["add contact", "save number", "new contact"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The person's name.",
+            "maxLength": 120
+          },
+          "phone": {
+            "type": "string",
+            "description": "Phone number; ten digits are an Indian number.",
+            "maxLength": 40
+          },
+          "phoneKind": {
+            "type": "string",
+            "enum": ["mobile", "home", "work", "main", "whatsapp", "other"],
+            "description": "Which of the numbers."
+          },
+          "email": {
+            "type": "string",
+            "description": "Email.",
+            "maxLength": 200
+          },
+          "birthday": {
+            "type": "string",
+            "description": "Birthday, for example 15 Jan 1990 or 15 Jan.",
+            "maxLength": 40
+          },
+          "nickname": {
+            "type": "string",
+            "description": "Nickname.",
+            "maxLength": 80
+          },
+          "org": {
+            "type": "string",
+            "description": "Company or school.",
+            "maxLength": 200
+          },
+          "title": {
+            "type": "string",
+            "description": "Job title.",
+            "maxLength": 120
+          },
+          "address": {
+            "type": "string",
+            "description": "Postal details.",
+            "maxLength": 400
+          },
+          "note": {
+            "type": "string",
+            "description": "A note.",
+            "maxLength": 1000
+          },
+          "anyway": {
+            "type": "boolean",
+            "description": "Save it even when the name or number is there already."
+          }
+        }
+      },
+      "example": {
+        "name": "Asha Example",
+        "phone": "98765 43210"
+      },
+      "approvalPrompt": "FRIDAY wants to ADD {name} to your contacts. Allow this?",
+      "phrases": [
+        "add a contact {name} {phone}",
+        "save the contact {name} with number {phone}",
+        "save {phone} as {name} in my contacts",
+        "{name} ka number save karo {phone}",
+        "contact {name} add karo number {phone}",
+        "{name} का नंबर सेव करो {phone}"
+      ],
+      "private": true
+    },
+    "edit": {
+      "summary": "Change a contact",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["edit contact", "change number", "update contact"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The contact: a name in Hindi or English, a nickname, a number or an id.",
+            "maxLength": 120
+          },
+          "newName": {
+            "type": "string",
+            "description": "The new name.",
+            "maxLength": 120
+          },
+          "phone": {
+            "type": "string",
+            "description": "Phone number; ten digits are an Indian number.",
+            "maxLength": 40
+          },
+          "phoneKind": {
+            "type": "string",
+            "enum": ["mobile", "home", "work", "main", "whatsapp", "other"],
+            "description": "Which of the numbers."
+          },
+          "email": {
+            "type": "string",
+            "description": "Email.",
+            "maxLength": 200
+          },
+          "birthday": {
+            "type": "string",
+            "description": "Birthday, for example 15 Jan 1990 or 15 Jan.",
+            "maxLength": 40
+          },
+          "nickname": {
+            "type": "string",
+            "description": "Nickname.",
+            "maxLength": 80
+          },
+          "org": {
+            "type": "string",
+            "description": "Company or school.",
+            "maxLength": 200
+          },
+          "title": {
+            "type": "string",
+            "description": "Job title.",
+            "maxLength": 120
+          },
+          "address": {
+            "type": "string",
+            "description": "Postal details.",
+            "maxLength": 400
+          },
+          "note": {
+            "type": "string",
+            "description": "A note.",
+            "maxLength": 1000
+          },
+          "replace": {
+            "type": "boolean",
+            "description": "The new number or email replaces the old one of its kind instead of being added."
+          },
+          "removePhone": {
+            "type": "string",
+            "description": "A number to take out.",
+            "maxLength": 40
+          }
+        }
+      },
+      "example": {
+        "name": "Asha Example",
+        "email": "asha@example.com"
+      },
+      "approvalPrompt": "FRIDAY wants to CHANGE the contact {name}. Allow this?",
+      "phrases": [
+        "change the contact {name}, birthday {birthday}",
+        "update the contact {name} with email {email}",
+        "change the number of {name} to {phone}",
+        "{name} ka number badlo {phone}",
+        "{name} के कॉन्टैक्ट में नंबर बदलो {phone}"
+      ],
+      "private": true
+    },
+    "remove": {
+      "summary": "Remove a contact",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["delete contact", "remove contact"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The contact: a name in Hindi or English, a nickname, a number or an id.",
+            "maxLength": 120
+          }
+        }
+      },
+      "example": {
+        "name": "Asha Example"
+      },
+      "approvalPrompt": "FRIDAY wants to REMOVE {name} from your contacts. Allow this?",
+      "phrases": [
+        "delete the contact {name}",
+        "remove {name} from my contacts",
+        "{name} ka contact hata do",
+        "{name} का कॉन्टैक्ट हटा दो"
+      ],
+      "private": true
+    },
+    "import_vcard": {
+      "summary": "Import contacts from a phone's .vcf file",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["import contacts", "vcf", "vcard"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The .vcf file.",
+            "maxLength": 500
+          }
+        }
+      },
+      "example": {
+        "path": "contacts/phone.vcf"
+      },
+      "approvalPrompt": "FRIDAY wants to IMPORT the contacts in {path}. Allow this?",
+      "phrases": [
+        "import contacts from {path}",
+        "import the vcard file {path}",
+        "{path} se contacts import karo",
+        "{path} से कॉन्टैक्ट इम्पोर्ट करो"
+      ],
+      "private": true
+    },
+    "export_vcard": {
+      "summary": "Save contacts to a .vcf file a phone can import",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["export contacts", "backup contacts"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "out": {
+            "type": "string",
+            "description": "File to write, ending in .vcf; exports folder when left out.",
+            "maxLength": 500
+          },
+          "name": {
+            "type": "string",
+            "description": "Only this person.",
+            "maxLength": 120
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing file."
+          }
+        }
+      },
+      "example": {
+        "out": "exports/contacts.vcf"
+      },
+      "approvalPrompt": "FRIDAY wants to SAVE your contacts to a file. Allow this?",
+      "phrases": [
+        "export my contacts",
+        "save my contacts as a vcf file",
+        "mere contacts export karo",
+        "मेरे कॉन्टैक्ट एक्सपोर्ट करो"
+      ],
+      "private": true
+    },
+    "birthdays": {
+      "summary": "Birthdays in the coming days",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["birthdays", "janamdin", "upcoming birthdays"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "description": "How many days ahead; 30 when left out.",
+            "minimum": 0,
+            "maximum": 366
+          }
+        }
+      },
+      "example": {
+        "days": 30
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "whose birthday is coming up",
+        "birthdays in the next {days} days",
+        "upcoming birthdays",
+        "kiska birthday aane wala hai",
+        "agle {days} din me kiska birthday hai",
+        "किसका जन्मदिन आने वाला है"
+      ],
+      "private": true
+    },
+    "find_duplicates": {
+      "summary": "Find contacts that look like the same person",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["duplicate contacts", "same contact twice"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": [
+        "find duplicate contacts",
+        "are any contacts saved twice",
+        "duplicate contacts dhundo",
+        "डुप्लीकेट कॉन्टैक्ट ढूंढो"
+      ],
+      "private": true
+    },
+    "merge": {
+      "summary": "Merge two contacts into one",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["merge contacts", "join contacts"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["keep", "other"],
+        "properties": {
+          "keep": {
+            "type": "string",
+            "description": "The contact that stays: name or id.",
+            "maxLength": 120
+          },
+          "other": {
+            "type": "string",
+            "description": "The contact that goes into it: name or id.",
+            "maxLength": 120
+          }
+        }
+      },
+      "example": {
+        "keep": "Asha Example",
+        "other": "Asha E"
+      },
+      "approvalPrompt": "FRIDAY wants to MERGE the contact {other} into {keep}. Allow this?",
+      "phrases": [
+        "merge the contact {other} into {keep}",
+        "merge the contacts {keep} and {other}",
+        "{keep} aur {other} contact ko merge karo",
+        "{keep} और {other} के कॉन्टैक्ट को मिला दो"
+      ],
+      "private": true
+    },
+    "draft_whatsapp": {
+      "summary": "Open a WhatsApp chat with your text ready; you press Send",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["whatsapp", "whatsapp message", "whatsapp par likho"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "message"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Who: a contact's name, or a number.",
+            "maxLength": 120
+          },
+          "message": {
+            "type": "string",
+            "description": "The message.",
+            "maxLength": 1500
+          },
+          "phoneKind": {
+            "type": "string",
+            "enum": ["mobile", "home", "work", "main", "whatsapp", "other"],
+            "description": "Which of the numbers."
+          }
+        }
+      },
+      "example": {
+        "name": "Asha Example",
+        "message": "See you tomorrow."
+      },
+      "approvalPrompt": "FRIDAY wants to OPEN a WhatsApp chat with {name}, text ready (you press Send yourself): “{message}”. Allow this?",
+      "phrases": [
+        "whatsapp {name} that {message}",
+        "write to {name} on whatsapp: {message}",
+        "send a whatsapp to {name} saying {message}",
+        "{name} ko whatsapp par likho ki {message}",
+        "{name} ko whatsapp karo {message}",
+        "{name} को व्हाट्सएप पर लिखो कि {message}"
+      ],
+      "private": true
+    },
+    "draft_sms": {
+      "summary": "Open an SMS to a person with your text ready; you press Send",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["sms", "text message"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "message"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Who: a contact's name, or a number.",
+            "maxLength": 120
+          },
+          "message": {
+            "type": "string",
+            "description": "The message.",
+            "maxLength": 1500
+          },
+          "phoneKind": {
+            "type": "string",
+            "enum": ["mobile", "home", "work", "main", "whatsapp", "other"],
+            "description": "Which of the numbers."
+          }
+        }
+      },
+      "example": {
+        "name": "Asha Example",
+        "message": "Reached home."
+      },
+      "approvalPrompt": "FRIDAY wants to OPEN an SMS to {name}, text ready (you press Send yourself): “{message}”. Allow this?",
+      "phrases": [
+        "write an sms to {name}: {message}",
+        "draft an sms to {name} saying {message}",
+        "{name} ko sms likho ki {message}",
+        "{name} को एसएमएस लिखो कि {message}"
+      ],
+      "private": true
+    },
+    "draft_mail": {
+      "summary": "Open a mail draft to a contact; you press Send",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["mail to contact", "email a person"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "subject", "message"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Who: a contact's name, or an email.",
+            "maxLength": 200
+          },
+          "subject": {
+            "type": "string",
+            "description": "The subject.",
+            "maxLength": 300
+          },
+          "message": {
+            "type": "string",
+            "description": "The mail text.",
+            "maxLength": 20000
+          }
+        }
+      },
+      "example": {
+        "name": "asha@example.com",
+        "subject": "Meeting",
+        "message": "Can we meet on Monday?"
+      },
+      "approvalPrompt": "FRIDAY wants to OPEN a mail draft to {name}, “{subject}” (you press Send yourself). Allow this?",
+      "phrases": [
+        "draft a mail to my contact {name} about {subject}: {message}",
+        "open a mail to {name} with subject {subject}: {message}",
+        "{name} ko mail ka draft kholo, subject {subject}: {message}",
+        "{name} को मेल का ड्राफ्ट खोलो, विषय {subject}: {message}"
+      ],
+      "private": true
+    }
+  },
+  "aliases": {}
+}

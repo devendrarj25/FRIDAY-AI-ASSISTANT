@@ -1056,7 +1056,8 @@ function write(rootOrRoots, pack, opts = {}) {
       replace: options.replace === true,
       bump: true,
       reason: options.reason,
-      source: options.source || { type: pack?.provenance === "forge" ? "forge" : "dialog" },
+      source: options.source,
+      fallbackSource: { type: pack?.provenance === "forge" ? "forge" : "dialog" },
     },
   );
 }
@@ -1270,6 +1271,61 @@ function firewallArgs(method, args) {
  * and a secret only when the toolkit declared it, injected into a request and never handed back. A custom (sandboxed)
  * tool never gets services; a key the owner granted it goes through the broker in tool-lifecycle.cjs.
  */
+/** The desk calls that only read; every other one needs an action that asks first. */
+const DESK_READS = Object.freeze({
+  tasks: ["list", "get"],
+  ledger: [
+    "list",
+    "udhaar.list",
+    "budgets.list",
+    "invoices.list",
+    "invoices.get",
+    "invoices.nextNumber",
+  ],
+});
+const DESK_WRITES = Object.freeze({
+  tasks: ["add", "edit", "complete", "reopen", "remove"],
+  ledger: [
+    "add",
+    "addMany",
+    "edit",
+    "remove",
+    "udhaar.add",
+    "udhaar.remove",
+    "budgets.set",
+    "budgets.remove",
+    "invoices.add",
+    "invoices.edit",
+    "invoices.markPaid",
+    "invoices.remove",
+  ],
+});
+/** The books' mark (owner-work-logic.ts LEDGER_MARK): the privacy firewall keeps text that carries it off a cloud model. */
+const LEDGER_MARK = "FRIDAY_LEDGER";
+
+/** One desk service as a toolkit sees it: `tasks.add(…)`, `ledger.udhaar.list(…)`. */
+function deskService(name, call) {
+  const service = {};
+  for (const op of [...DESK_READS[name], ...DESK_WRITES[name]]) {
+    const [group, method] = op.includes(".") ? op.split(".") : [null, op];
+    const at = group ? (service[group] ??= {}) : service;
+    at[method] = (...args) => call(name, op, args);
+  }
+  for (const value of Object.values(service)) if (typeof value === "object") Object.freeze(value);
+  return Object.freeze(service);
+}
+
+/** A result that came out of the owner's books says so first, whatever the toolkit kept of the mark. */
+function markLedger(result) {
+  const out = { ...result, ledger: true };
+  if (!out.ok || out.value === undefined || out.value === null) return out;
+  out.value =
+    typeof out.value === "object" && !Array.isArray(out.value)
+      ? Object.assign({ mark: LEDGER_MARK }, out.value, { mark: LEDGER_MARK })
+      : { mark: LEDGER_MARK, output: out.value };
+  return out;
+}
+
 function buildServices(raw, resolution, depth = 0) {
   if (!raw || typeof raw !== "object") return null;
   const toolkitId = resolution.toolkitId;
@@ -1284,9 +1340,19 @@ function buildServices(raw, resolution, depth = 0) {
     const job = jobs && typeof jobs.get === "function" ? jobs.get(id) : null;
     return Boolean(job && job.toolkitId === toolkitId);
   };
+  const desk = async (service, op, args) => {
+    if (typeof raw.desk !== "function")
+      return refuse("Your desk is not reachable.", { needsWindow: true });
+    if (!DESK_READS[service].includes(op) && rankOf(tier) < rankOf("write"))
+      return refuse("Changing your tasks or books needs an action that asks first.");
+    if (service === "ledger") resolution.usedLedger = true;
+    return raw.desk(service, op, args);
+  };
   return Object.freeze({
     caller,
     depth,
+    tasks: deskService("tasks", desk),
+    ledger: deskService("ledger", desk),
     async kernelMethod(name, args = {}) {
       const method = String(name || "");
       if (!Object.prototype.hasOwnProperty.call(KERNEL_METHODS, method))
@@ -1303,11 +1369,13 @@ function buildServices(raw, resolution, depth = 0) {
       if (depth >= MAX_NESTING)
         return refuse(`Toolkits may call each other at most ${MAX_NESTING} deep.`);
       if (typeof raw.invoke !== "function") return refuse("Another tool cannot be run from here.");
-      return raw.invoke(String(id || ""), args && typeof args === "object" ? args : {}, {
-        nested: true,
-        depth: depth + 1,
-        caller,
-      });
+      const answer = await raw.invoke(
+        String(id || ""),
+        args && typeof args === "object" ? args : {},
+        { nested: true, depth: depth + 1, caller },
+      );
+      if (answer?.ledger === true) resolution.usedLedger = true;
+      return answer;
     },
     notify(title, body) {
       if (typeof raw.notify !== "function") return false;
@@ -1469,7 +1537,7 @@ async function invoke(rootOrRoots, id, input = {}, ctx = {}) {
   const roots = normalizeRoots(rootOrRoots);
   const finish = (result, resolution) => {
     const out = {
-      ...result,
+      ...(resolution?.usedLedger ? markLedger(result) : result),
       id: resolution?.toolkitId || id,
       ...(resolution
         ? {
@@ -1641,6 +1709,8 @@ module.exports = {
   mapToolkitElectronRequires,
   TOOLKIT_SETTINGS,
   buildServices,
+  DESK_READS,
+  DESK_WRITES,
   capOutput,
   KERNEL_METHODS,
   MAX_NESTING,

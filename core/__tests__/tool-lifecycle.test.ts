@@ -579,6 +579,19 @@ describe("the owner's switches and questions", () => {
   });
 });
 
+describe("editing a tool that came from somewhere", () => {
+  it("keeps its source, and a new one of the owner's own says so", () => {
+    const git = { type: "git", url: "https://github.com/a/b.git", ref: "main" };
+    const saved = capabilities.installPack(roots, edited(CODE), "tools", { source: git });
+    expect(saved.ok).toBe(true);
+    const changed = tools.write(roots, edited(`${CODE}\n// changed\n`), { replace: true });
+    expect(changed).toMatchObject({ ok: true, replaced: true });
+    expect(listed(saved.id)["source"]).toEqual(git);
+    const own = tools.write(roots, { ...edited(CODE), id: "own-kit", slug: "own-kit" });
+    expect(listed(own.id)["source"]).toEqual({ type: "dialog" });
+  });
+});
+
 describe("a tool's own settings and keys", () => {
   const KEYED = `module.exports = { run: async (input, ctx) => {
   const first = await ctx.secrets.fetch("api", input.url, { method: "POST", body: { a: 1 }, headers: { "x-a": "1", authorization: "mine" } });

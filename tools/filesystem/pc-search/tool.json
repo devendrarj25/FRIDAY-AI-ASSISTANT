@@ -1,0 +1,671 @@
+{
+  "schema": 2,
+  "name": "Instant PC Search",
+  "version": "1.0.0",
+  "category": "filesystem",
+  "summary": "Find any file on this PC in about a second by name, words inside, type, date or size, even when the spelling is off.",
+  "description": "Asks the search index Windows already keeps, so nothing has to walk the disk: files by name, by words inside them, by kind, date and size, by a name spelled another way (typing slips, Hinglish and Hindi), and what you opened or changed lately. Credential files, browser profiles and app data are never listed. When Windows Search is off or does not cover a folder, FRIDAY looks through the folders she may read and says so. Reads only; showing a file in Explorer asks first. Everything stays on this PC.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.read"],
+  "risk": "write",
+  "keywords": [
+    "find file",
+    "search pc",
+    "windows search",
+    "index",
+    "kahan hai",
+    "dhundo",
+    "locate",
+    "file search"
+  ],
+  "inputs": [
+    "query",
+    "type",
+    "extension",
+    "folder",
+    "period",
+    "date",
+    "limit",
+    "exact",
+    "what",
+    "days",
+    "from",
+    "to",
+    "minMB",
+    "maxMB",
+    "path",
+    "name"
+  ],
+  "approvalPrompt": "FRIDAY wants to show a file's place in Explorer. Allow this?",
+  "actions": {
+    "find": {
+      "summary": "Find files anywhere on this PC by name",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["find", "name", "locate", "kahan"],
+      "phrases": [
+        "find the file named {query} on my pc",
+        "find {query} on this computer",
+        "search this pc for the file {query}",
+        "{query} file kahan hai",
+        "{query} naam ki file dhundo",
+        "पीसी में {query} फ़ाइल ढूंढो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "The name, or words from it.",
+            "maxLength": 200
+          },
+          "type": {
+            "type": "string",
+            "description": "The kind of file.",
+            "enum": [
+              "photos",
+              "videos",
+              "music",
+              "pdf",
+              "documents",
+              "spreadsheets",
+              "presentations",
+              "code",
+              "archives",
+              "installers"
+            ]
+          },
+          "extension": {
+            "type": "string",
+            "description": "One file ending, like docx.",
+            "maxLength": 20
+          },
+          "folder": {
+            "type": "string",
+            "description": "Only in this place: Downloads, Documents, Desktop, Pictures, Videos, Music, or a full folder.",
+            "maxLength": 1000
+          },
+          "period": {
+            "type": "string",
+            "description": "A time: today, last_week, this_month and so on.",
+            "enum": [
+              "today",
+              "yesterday",
+              "this_week",
+              "last_week",
+              "this_month",
+              "last_month",
+              "this_year",
+              "last_year"
+            ]
+          },
+          "date": {
+            "type": "string",
+            "description": "Which day counts: when it was changed (default) or created (arrived on this PC).",
+            "enum": ["changed", "created"]
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many to show (default 25).",
+            "minimum": 1,
+            "maximum": 200
+          }
+        }
+      },
+      "example": {
+        "query": "report"
+      },
+      "approvalPrompt": null,
+      "limits": {
+        "timeoutMs": 120000
+      }
+    },
+    "find_content": {
+      "summary": "Find files by words inside them",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["inside", "contains", "text", "content", "andar"],
+      "phrases": [
+        "find files on my pc that contain {query}",
+        "which files have the words {query} inside",
+        "kis file ke andar {query} likha hai",
+        "किस फ़ाइल के अंदर {query} लिखा है"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "The words inside the file.",
+            "maxLength": 200
+          },
+          "exact": {
+            "type": "boolean",
+            "description": "The words together, in this order."
+          },
+          "type": {
+            "type": "string",
+            "description": "The kind of file.",
+            "enum": [
+              "photos",
+              "videos",
+              "music",
+              "pdf",
+              "documents",
+              "spreadsheets",
+              "presentations",
+              "code",
+              "archives",
+              "installers"
+            ]
+          },
+          "extension": {
+            "type": "string",
+            "description": "One file ending, like docx.",
+            "maxLength": 20
+          },
+          "folder": {
+            "type": "string",
+            "description": "Only in this place: Downloads, Documents, Desktop, Pictures, Videos, Music, or a full folder.",
+            "maxLength": 1000
+          },
+          "period": {
+            "type": "string",
+            "description": "A time: today, last_week, this_month and so on.",
+            "enum": [
+              "today",
+              "yesterday",
+              "this_week",
+              "last_week",
+              "this_month",
+              "last_month",
+              "this_year",
+              "last_year"
+            ]
+          },
+          "date": {
+            "type": "string",
+            "description": "Which day counts: when it was changed (default) or created (arrived on this PC).",
+            "enum": ["changed", "created"]
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many to show (default 25).",
+            "minimum": 1,
+            "maximum": 200
+          }
+        }
+      },
+      "example": {
+        "query": "invoice total"
+      },
+      "approvalPrompt": null,
+      "limits": {
+        "timeoutMs": 120000
+      }
+    },
+    "by_type": {
+      "summary": "List files of one kind: photos, videos, PDFs, code and more",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["photos", "videos", "pdf", "type", "kind", "extension"],
+      "phrases": [
+        "show all {type} files on my pc",
+        "list the {type} in {folder}",
+        "pc ki saari {type} files dikhao",
+        "{folder} me {type} files dikhao",
+        "पीसी की सभी {type} फ़ाइलें दिखाओ"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "The kind of file.",
+            "enum": [
+              "photos",
+              "videos",
+              "music",
+              "pdf",
+              "documents",
+              "spreadsheets",
+              "presentations",
+              "code",
+              "archives",
+              "installers"
+            ]
+          },
+          "extension": {
+            "type": "string",
+            "description": "One file ending, like docx.",
+            "maxLength": 20
+          },
+          "query": {
+            "type": "string",
+            "description": "Words in the name.",
+            "maxLength": 200
+          },
+          "folder": {
+            "type": "string",
+            "description": "Only in this place: Downloads, Documents, Desktop, Pictures, Videos, Music, or a full folder.",
+            "maxLength": 1000
+          },
+          "period": {
+            "type": "string",
+            "description": "A time: today, last_week, this_month and so on.",
+            "enum": [
+              "today",
+              "yesterday",
+              "this_week",
+              "last_week",
+              "this_month",
+              "last_month",
+              "this_year",
+              "last_year"
+            ]
+          },
+          "date": {
+            "type": "string",
+            "description": "Which day counts: when it was changed (default) or created (arrived on this PC).",
+            "enum": ["changed", "created"]
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many to show (default 25).",
+            "minimum": 1,
+            "maximum": 200
+          }
+        }
+      },
+      "example": {
+        "type": "pdf"
+      },
+      "approvalPrompt": null,
+      "limits": {
+        "timeoutMs": 120000
+      }
+    },
+    "recent": {
+      "summary": "Show the files opened or changed lately",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["recent", "last opened", "latest", "haal hi me"],
+      "phrases": [
+        "which files did I open recently",
+        "show my recent files",
+        "files I {what} recently",
+        "haal hi me kaun si files kholi thi",
+        "recent files dikhao",
+        "हाल ही में खोली गई फ़ाइलें दिखाओ"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "what": {
+            "type": "string",
+            "description": "opened (default) or changed.",
+            "enum": ["opened", "changed"]
+          },
+          "type": {
+            "type": "string",
+            "description": "The kind of file.",
+            "enum": [
+              "photos",
+              "videos",
+              "music",
+              "pdf",
+              "documents",
+              "spreadsheets",
+              "presentations",
+              "code",
+              "archives",
+              "installers"
+            ]
+          },
+          "days": {
+            "type": "integer",
+            "description": "For changed: how many days back (default 7).",
+            "minimum": 1,
+            "maximum": 365
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many to show (default 25).",
+            "minimum": 1,
+            "maximum": 200
+          }
+        }
+      },
+      "example": {
+        "what": "opened"
+      },
+      "approvalPrompt": null,
+      "limits": {
+        "timeoutMs": 120000
+      }
+    },
+    "by_date": {
+      "summary": "Find files from a day, a week or a month",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["date", "yesterday", "last week", "month", "pichhle hafte"],
+      "phrases": [
+        "which files came on my pc {period}",
+        "show the files from {period}",
+        "find files changed between {from} and {to}",
+        "{period} aayi files dikhao",
+        "pichhle hafte wali files dikhao",
+        "पिछले हफ्ते की फ़ाइलें दिखाओ"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "period": {
+            "type": "string",
+            "description": "A time: today, last_week, this_month and so on.",
+            "enum": [
+              "today",
+              "yesterday",
+              "this_week",
+              "last_week",
+              "this_month",
+              "last_month",
+              "this_year",
+              "last_year"
+            ]
+          },
+          "from": {
+            "type": "string",
+            "description": "First day, like 2026-12-01.",
+            "maxLength": 10
+          },
+          "to": {
+            "type": "string",
+            "description": "Last day, like 2026-12-19.",
+            "maxLength": 10
+          },
+          "days": {
+            "type": "integer",
+            "description": "The last this many days.",
+            "minimum": 1,
+            "maximum": 3650
+          },
+          "date": {
+            "type": "string",
+            "description": "Which day counts: when it was changed (default) or created (arrived on this PC).",
+            "enum": ["changed", "created"]
+          },
+          "query": {
+            "type": "string",
+            "description": "Words in the name.",
+            "maxLength": 200
+          },
+          "type": {
+            "type": "string",
+            "description": "The kind of file.",
+            "enum": [
+              "photos",
+              "videos",
+              "music",
+              "pdf",
+              "documents",
+              "spreadsheets",
+              "presentations",
+              "code",
+              "archives",
+              "installers"
+            ]
+          },
+          "extension": {
+            "type": "string",
+            "description": "One file ending, like docx.",
+            "maxLength": 20
+          },
+          "folder": {
+            "type": "string",
+            "description": "Only in this place: Downloads, Documents, Desktop, Pictures, Videos, Music, or a full folder.",
+            "maxLength": 1000
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many to show (default 25).",
+            "minimum": 1,
+            "maximum": 200
+          }
+        }
+      },
+      "example": {
+        "period": "last_week"
+      },
+      "approvalPrompt": null,
+      "limits": {
+        "timeoutMs": 120000
+      }
+    },
+    "by_size": {
+      "summary": "Find the big files (100 MB and more unless you say a size)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["big files", "large", "size", "badi files"],
+      "phrases": [
+        "find files bigger than {minMB} mb on my pc",
+        "find large files anywhere on this pc",
+        "{minMB} mb se badi files dikhao",
+        "pc ki sabse badi files dhundo",
+        "{minMB} एमबी से बड़ी फ़ाइलें दिखाओ"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "minMB": {
+            "type": "number",
+            "description": "At least this many MB.",
+            "minimum": 0
+          },
+          "maxMB": {
+            "type": "number",
+            "description": "At most this many MB.",
+            "minimum": 0
+          },
+          "type": {
+            "type": "string",
+            "description": "The kind of file.",
+            "enum": [
+              "photos",
+              "videos",
+              "music",
+              "pdf",
+              "documents",
+              "spreadsheets",
+              "presentations",
+              "code",
+              "archives",
+              "installers"
+            ]
+          },
+          "extension": {
+            "type": "string",
+            "description": "One file ending, like docx.",
+            "maxLength": 20
+          },
+          "folder": {
+            "type": "string",
+            "description": "Only in this place: Downloads, Documents, Desktop, Pictures, Videos, Music, or a full folder.",
+            "maxLength": 1000
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many to show (default 25).",
+            "minimum": 1,
+            "maximum": 200
+          }
+        }
+      },
+      "example": {
+        "minMB": 100
+      },
+      "approvalPrompt": null,
+      "limits": {
+        "timeoutMs": 120000
+      }
+    },
+    "similar_name": {
+      "summary": "Find a file when the spelling is not sure (typing slips, Hinglish, Hindi)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["spelling", "similar", "sounds like", "milta julta", "fuzzy"],
+      "phrases": [
+        "find a file with a name like {query}",
+        "find a file spelled something like {query}",
+        "{query} se milte julte naam ki file dhundo",
+        "{query} जैसे नाम की फ़ाइल ढूंढो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "The name as it sounds.",
+            "maxLength": 200
+          },
+          "type": {
+            "type": "string",
+            "description": "The kind of file.",
+            "enum": [
+              "photos",
+              "videos",
+              "music",
+              "pdf",
+              "documents",
+              "spreadsheets",
+              "presentations",
+              "code",
+              "archives",
+              "installers"
+            ]
+          },
+          "folder": {
+            "type": "string",
+            "description": "Only in this place: Downloads, Documents, Desktop, Pictures, Videos, Music, or a full folder.",
+            "maxLength": 1000
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many to show (default 25).",
+            "minimum": 1,
+            "maximum": 200
+          }
+        }
+      },
+      "example": {
+        "query": "adhar card"
+      },
+      "approvalPrompt": null,
+      "limits": {
+        "timeoutMs": 120000
+      }
+    },
+    "index_status": {
+      "summary": "Say whether Windows Search runs and which folders it covers",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["index", "windows search service", "indexed folders", "status"],
+      "phrases": [
+        "is windows search working",
+        "which folders are indexed by windows search",
+        "windows search chal raha hai kya",
+        "kaun se folder index hote hain",
+        "विंडोज़ सर्च चल रहा है क्या"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "requires": {
+        "platform": ["win32"]
+      }
+    },
+    "open_location": {
+      "summary": "Show a file in Explorer",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["show in folder", "explorer", "open location", "reveal"],
+      "phrases": [
+        "show {path} in explorer",
+        "open the folder where {name} is",
+        "{name} file ka folder kholo",
+        "{name} फ़ाइल का फ़ोल्डर खोलो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file's full path, from a search.",
+            "maxLength": 1000
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name, when the path is not known.",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": {
+        "path": "C:\\Users\\Public\\Documents\\report.pdf"
+      },
+      "approvalPrompt": "FRIDAY wants to open Explorer at this file: {path} {name}. Allow this?",
+      "limits": {
+        "timeoutMs": 120000
+      }
+    }
+  }
+}

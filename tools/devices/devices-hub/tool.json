@@ -224,7 +224,7 @@
           },
           "text": {
             "type": "string",
-            "description": "text: what to type.",
+            "description": "text: what to type, in plain English letters only.",
             "maxLength": 2000
           },
           "x": {
@@ -436,7 +436,7 @@
           },
           "mediaUrl": {
             "type": "string",
-            "description": "Media URL to play.",
+            "description": "Media URL to play. Required unless stop is true.",
             "maxLength": 4096
           },
           "stop": {
@@ -446,7 +446,8 @@
         }
       },
       "example": {
-        "controlUrl": "http://192.168.1.20:8080/control"
+        "controlUrl": "http://192.168.1.20:8080/control",
+        "mediaUrl": "http://192.168.1.10:8000/film.mp4"
       },
       "approvalPrompt": "FRIDAY wants to CAST media to a device on your network. Allow this?",
       "phrases": [

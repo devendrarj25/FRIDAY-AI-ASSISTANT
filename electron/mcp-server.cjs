@@ -750,7 +750,7 @@ async function callToolkit(server, client, ctx) {
     return errorResult(ctx.version, "The tool gave no answer.");
   const base = { tool: call.id, risk: call.risk, provenance: "tool", instruction: false };
   // The desktop decides again after the run: an answer it marks as the owner's own never leaves.
-  if (result.private === true || result.sensitive === true)
+  if (result.private === true || result.sensitive === true || result.ledger === true)
     return textResult(
       ctx.version,
       { ...base, status: result.ok ? "ok" : "error", withheld: true },

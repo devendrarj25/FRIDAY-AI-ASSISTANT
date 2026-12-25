@@ -642,9 +642,8 @@ let orderRules = null;
 function descriptionRules() {
   if (orderRules) return orderRules;
   try {
-    const raw = JSON.parse(
-      fs.readFileSync(path.join(__dirname, "..", "config", "quarantine-rules.json"), "utf8"),
-    );
+    const file = require("./resource-paths.cjs").resolveConfigFile("quarantine-rules.json");
+    const raw = JSON.parse(fs.readFileSync(file, "utf8"));
     orderRules = raw.orders
       .map((source) => new RegExp(source, raw.flags || "i"))
       .filter((rule) => !ORDINARY.some((line) => rule.test(line)));

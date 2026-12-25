@@ -1,0 +1,572 @@
+{
+  "schema": 2,
+  "name": "Mutual Funds",
+  "version": "1.0.0",
+  "category": "data",
+  "summary": "Search Indian mutual funds, their NAV, history and returns, replay a SIP on the real NAVs, and keep your own holdings on this PC.",
+  "description": "Indian mutual funds from AMFI's daily list and MFapi.in (no key): find a scheme, its latest or a past NAV, its history, the usual period returns (yearly rates over a year, plain change below it), what a SIP would have become on the real NAVs, and a comparison of up to five funds. Your own holdings are kept only on this PC (memory/mutual-funds.private.json) and their value and yearly return never reach a model. AMFI's file is for personal use: this PC fetches it for you and it is not part of the app. Information, not advice; nothing here can buy or sell.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["network", "fs.read", "fs.write"],
+  "risk": "write",
+  "keywords": [
+    "mutual fund",
+    "mutual funds",
+    "nav",
+    "sip returns",
+    "fund returns",
+    "amfi",
+    "myuchual fund",
+    "म्यूचुअल फंड",
+    "नेव",
+    "fund ka nav"
+  ],
+  "inputs": [
+    "query",
+    "plan",
+    "option",
+    "closed",
+    "limit",
+    "fund",
+    "date",
+    "years",
+    "days",
+    "since",
+    "until",
+    "monthly",
+    "stepUpPct",
+    "other",
+    "others",
+    "units",
+    "amount",
+    "kind",
+    "id",
+    "all"
+  ],
+  "approvalPrompt": "FRIDAY wants to change your saved mutual fund holdings. Allow this?",
+  "actions": {
+    "search": {
+      "summary": "Find mutual fund schemes by name",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["find mutual fund", "mutual fund list", "fund search", "scheme code"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Words of the name or category, like nifty 50 index or hdfc small cap.",
+            "maxLength": 120
+          },
+          "plan": {
+            "type": "string",
+            "description": "Only direct or only regular plans.",
+            "enum": ["direct", "regular"]
+          },
+          "option": {
+            "type": "string",
+            "description": "Only growth or only idcw options.",
+            "enum": ["growth", "idcw"]
+          },
+          "closed": {
+            "type": "boolean",
+            "description": "Also schemes that no longer report a NAV."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many, 1 to 30 (10 when left out).",
+            "minimum": 1,
+            "maximum": 30
+          }
+        }
+      },
+      "example": {
+        "query": "nifty 50 index",
+        "limit": 5
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "search mutual funds for {query}",
+        "find the mutual fund {query}",
+        "list {query} mutual funds",
+        "{query} mutual fund dhundo",
+        "{query} ke mutual fund dikhao",
+        "{query} म्यूचुअल फंड ढूंढो",
+        "{query} के म्यूचुअल फंड दिखाओ"
+      ],
+      "network": true
+    },
+    "nav": {
+      "summary": "Tell the latest NAV of a fund, or its NAV on a past day",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["fund nav", "latest nav", "net asset value", "aaj ka nav"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["fund"],
+        "properties": {
+          "fund": {
+            "type": "string",
+            "description": "The fund: its name (parag parikh flexi cap), its AMFI code (122639) or its ISIN.",
+            "maxLength": 120
+          },
+          "date": {
+            "type": "string",
+            "description": "A past day, like 2024-03-31; leave out for the latest.",
+            "maxLength": 30
+          },
+          "plan": {
+            "type": "string",
+            "description": "direct or regular; direct when nothing is said.",
+            "enum": ["direct", "regular"]
+          },
+          "option": {
+            "type": "string",
+            "description": "growth or idcw (the payout option); growth when nothing is said.",
+            "enum": ["growth", "idcw"]
+          }
+        }
+      },
+      "example": {
+        "fund": "parag parikh flexi cap"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "nav of {fund}",
+        "what is the nav of {fund}",
+        "nav of {fund} on {date}",
+        "{fund} ka nav kya hai",
+        "{fund} ka nav",
+        "{fund} की नेव क्या है",
+        "{fund} का एनएवी बताओ"
+      ],
+      "network": true
+    },
+    "history": {
+      "summary": "Show how a fund's NAV moved over time",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["nav history", "past nav", "nav chart"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["fund"],
+        "properties": {
+          "fund": {
+            "type": "string",
+            "description": "The fund: its name (parag parikh flexi cap), its AMFI code (122639) or its ISIN.",
+            "maxLength": 120
+          },
+          "years": {
+            "type": "number",
+            "description": "How many years back (1 when nothing is said).",
+            "minimum": 0.1,
+            "maximum": 40
+          },
+          "days": {
+            "type": "integer",
+            "description": "How many days back, instead of years.",
+            "minimum": 2,
+            "maximum": 15000
+          },
+          "since": {
+            "type": "string",
+            "description": "The first day, like 2020-01-01 or 2020.",
+            "maxLength": 30
+          },
+          "until": {
+            "type": "string",
+            "description": "The last day; today when left out.",
+            "maxLength": 30
+          },
+          "plan": {
+            "type": "string",
+            "description": "direct or regular; direct when nothing is said.",
+            "enum": ["direct", "regular"]
+          },
+          "option": {
+            "type": "string",
+            "description": "growth or idcw (the payout option); growth when nothing is said.",
+            "enum": ["growth", "idcw"]
+          }
+        }
+      },
+      "example": {
+        "fund": "122639",
+        "years": 3
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "nav history of {fund}",
+        "nav history of {fund} for {years} years",
+        "{fund} ka purana nav dikhao",
+        "{fund} ki nav history",
+        "{fund} की नेव हिस्ट्री दिखाओ",
+        "{fund} का पुराना एनएवी दिखाओ"
+      ],
+      "network": true
+    },
+    "returns": {
+      "summary": "Tell what a fund returned over the usual periods",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["fund returns", "cagr of fund", "fund performance"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["fund"],
+        "properties": {
+          "fund": {
+            "type": "string",
+            "description": "The fund: its name (parag parikh flexi cap), its AMFI code (122639) or its ISIN.",
+            "maxLength": 120
+          },
+          "plan": {
+            "type": "string",
+            "description": "direct or regular; direct when nothing is said.",
+            "enum": ["direct", "regular"]
+          },
+          "option": {
+            "type": "string",
+            "description": "growth or idcw (the payout option); growth when nothing is said.",
+            "enum": ["growth", "idcw"]
+          }
+        }
+      },
+      "example": {
+        "fund": "122639"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "returns of {fund}",
+        "how much return did {fund} give",
+        "{fund} fund returns",
+        "{fund} ne kitna return diya",
+        "{fund} ka return kitna hai",
+        "{fund} ने कितना रिटर्न दिया",
+        "{fund} का रिटर्न बताओ"
+      ],
+      "network": true
+    },
+    "sip_backtest": {
+      "summary": "Show what a SIP in a real fund would have become",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["sip backtest", "sip in fund", "past sip"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["fund", "monthly"],
+        "properties": {
+          "fund": {
+            "type": "string",
+            "description": "The fund: its name (parag parikh flexi cap), its AMFI code (122639) or its ISIN.",
+            "maxLength": 120
+          },
+          "monthly": {
+            "type": "number",
+            "description": "The amount of every month, in rupees.",
+            "minimum": 1,
+            "maximum": 10000000
+          },
+          "years": {
+            "type": "number",
+            "description": "How many years back it started (5 when nothing is said).",
+            "minimum": 0.1,
+            "maximum": 40
+          },
+          "since": {
+            "type": "string",
+            "description": "The first day of the SIP, like 2018-01-05 or 2018.",
+            "maxLength": 30
+          },
+          "until": {
+            "type": "string",
+            "description": "The last day; today when left out.",
+            "maxLength": 30
+          },
+          "stepUpPct": {
+            "type": "number",
+            "description": "Raise the amount by this percent every year.",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "plan": {
+            "type": "string",
+            "description": "direct or regular; direct when nothing is said.",
+            "enum": ["direct", "regular"]
+          },
+          "option": {
+            "type": "string",
+            "description": "growth or idcw (the payout option); growth when nothing is said.",
+            "enum": ["growth", "idcw"]
+          }
+        }
+      },
+      "example": {
+        "fund": "122639",
+        "monthly": 5000,
+        "years": 5
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "what would a sip of {monthly} in {fund} have become in {years} years",
+        "sip of {monthly} in {fund} for {years} years",
+        "backtest a sip of {monthly} in {fund}",
+        "{fund} me {monthly} ki sip {years} saal me kitni hoti",
+        "{fund} me {years} saal pehle {monthly} ki sip karta to kitna hota",
+        "{fund} में {monthly} की एसआईपी {years} साल में कितनी होती"
+      ],
+      "network": true
+    },
+    "compare": {
+      "summary": "Compare the returns of two to five funds",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["compare funds", "fund comparison", "better fund"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["fund", "other"],
+        "properties": {
+          "fund": {
+            "type": "string",
+            "description": "The fund: its name (parag parikh flexi cap), its AMFI code (122639) or its ISIN.",
+            "maxLength": 120
+          },
+          "other": {
+            "type": "string",
+            "description": "The second fund: name, code or ISIN.",
+            "maxLength": 120
+          },
+          "others": {
+            "type": "array",
+            "description": "Up to three more funds.",
+            "items": {
+              "type": "string",
+              "description": "One of them.",
+              "maxLength": 120
+            }
+          },
+          "plan": {
+            "type": "string",
+            "description": "direct or regular; direct when nothing is said.",
+            "enum": ["direct", "regular"]
+          },
+          "option": {
+            "type": "string",
+            "description": "growth or idcw (the payout option); growth when nothing is said.",
+            "enum": ["growth", "idcw"]
+          }
+        }
+      },
+      "example": {
+        "fund": "122639",
+        "other": "nifty 50 index uti"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "compare the funds {fund} and {other}",
+        "compare mutual funds {fund} and {other}",
+        "which fund is better {fund} or {other}",
+        "{fund} aur {other} fund me kaun behtar hai",
+        "{fund} aur {other} fund compare karo",
+        "{fund} और {other} फंड की तुलना करो"
+      ],
+      "network": true,
+      "limits": {
+        "timeoutMs": 120000
+      }
+    },
+    "holdings_add": {
+      "summary": "Save a mutual fund purchase or sale in your own list on this PC",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["add holding", "save units", "my fund purchase"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["fund"],
+        "properties": {
+          "fund": {
+            "type": "string",
+            "description": "The fund: its name (parag parikh flexi cap), its AMFI code (122639) or its ISIN.",
+            "maxLength": 120
+          },
+          "units": {
+            "type": "number",
+            "description": "How many units.",
+            "minimum": 0.001,
+            "maximum": 1000000000
+          },
+          "amount": {
+            "type": "number",
+            "description": "The money paid or received, in rupees.",
+            "minimum": 0.01,
+            "maximum": 1000000000000
+          },
+          "date": {
+            "type": "string",
+            "description": "The day of the purchase, like 2024-03-31.",
+            "maxLength": 30
+          },
+          "kind": {
+            "type": "string",
+            "description": "buy or sell; buy when nothing is said.",
+            "enum": ["buy", "sell"]
+          },
+          "plan": {
+            "type": "string",
+            "description": "direct or regular; direct when nothing is said.",
+            "enum": ["direct", "regular"]
+          },
+          "option": {
+            "type": "string",
+            "description": "growth or idcw (the payout option); growth when nothing is said.",
+            "enum": ["growth", "idcw"]
+          }
+        }
+      },
+      "example": {
+        "fund": "122639",
+        "units": 120.5,
+        "amount": 9000,
+        "date": "2024-01-10"
+      },
+      "approvalPrompt": "FRIDAY wants to save this mutual fund entry in your private list on this PC. Allow this?",
+      "phrases": [
+        "add {units} units of {fund} to my mutual funds",
+        "save my mutual fund holding {units} units of {fund}",
+        "mere mutual fund me {units} units {fund} jodo",
+        "{fund} ke {units} units mere holdings me jodo",
+        "मेरे म्यूचुअल फंड में {fund} के {units} यूनिट जोड़ो"
+      ],
+      "network": true,
+      "private": true
+    },
+    "holdings_list": {
+      "summary": "List your saved mutual fund holdings",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["my mutual funds", "fund holdings", "fund portfolio"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": [
+        "list my mutual fund holdings",
+        "which mutual funds do I have",
+        "mere mutual fund holdings dikhao",
+        "mere paas kaun se mutual fund hain",
+        "मेरे म्यूचुअल फंड दिखाओ",
+        "मेरे पास कौन से म्यूचुअल फंड हैं"
+      ],
+      "private": true
+    },
+    "holdings_value": {
+      "summary": "Tell what your saved mutual funds are worth now",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["portfolio value", "fund profit", "holdings value"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": [
+        "what are my mutual funds worth",
+        "value of my mutual fund portfolio",
+        "how much profit on my mutual funds",
+        "mere mutual fund ki value kitni hai",
+        "mere mutual funds me kitna fayda hua",
+        "मेरे म्यूचुअल फंड की कीमत कितनी है",
+        "मेरे म्यूचुअल फंड में कितना फायदा हुआ"
+      ],
+      "network": true,
+      "private": true,
+      "limits": {
+        "timeoutMs": 120000
+      }
+    },
+    "holdings_remove": {
+      "summary": "Remove an entry from your saved mutual fund list",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["remove holding", "delete fund entry"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "fund": {
+            "type": "string",
+            "description": "The fund whose entry goes away.",
+            "maxLength": 120
+          },
+          "id": {
+            "type": "string",
+            "description": "The id of the entry, from the list.",
+            "maxLength": 40
+          },
+          "all": {
+            "type": "boolean",
+            "description": "Remove every entry of that fund."
+          }
+        }
+      },
+      "example": {
+        "id": "mf-000000000000"
+      },
+      "approvalPrompt": "FRIDAY wants to remove this entry from your private mutual fund list on this PC. Allow this?",
+      "phrases": [
+        "remove {fund} from my mutual fund holdings",
+        "delete my mutual fund holding {fund}",
+        "{fund} ko mere mutual fund holdings se hatao",
+        "{fund} ko mere mutual fund se hata do",
+        "{fund} को मेरे म्यूचुअल फंड से हटाओ"
+      ],
+      "private": true
+    }
+  },
+  "aliases": {}
+}

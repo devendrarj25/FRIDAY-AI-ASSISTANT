@@ -7,7 +7,7 @@
  * privacy firewall treats them as SENSITIVE.
  */
 
-import { readLocalState, restoreFromDisk, writeState } from "./persist";
+import { readDiskState, readLocalState, restoreFromDisk, writeState } from "./persist";
 import {
   applyTxn,
   emptyTotals,
@@ -21,7 +21,51 @@ import {
   type MoneyTxn,
 } from "./owner-work-logic";
 
-export type HisabState = {
+/** One line of the udhaar khata. `gave` I lent, `took` I borrowed, `got-back` and `paid-back` are repayments. */
+export type UdhaarEntry = {
+  id: string;
+  person: string;
+  kind: "gave" | "took" | "got-back" | "paid-back";
+  amount: number;
+  date: string;
+  dueDate: string | null;
+  note: string;
+  createdAt: number;
+};
+
+export type InvoiceStatus = "draft" | "sent" | "paid" | "cancelled";
+
+export type InvoiceRecord = {
+  id: string;
+  number: string;
+  customer: string;
+  date: string;
+  dueDate: string | null;
+  currency: string;
+  items: Record<string, unknown>[];
+  subtotal: number;
+  tax: number;
+  total: number;
+  status: InvoiceStatus;
+  paidAt: string | null;
+  note: string;
+  file: string;
+  extra: Record<string, unknown>;
+  createdAt: number;
+  /** The income row its payment wrote in the books, so it is written once. */
+  rowId?: string;
+};
+
+/** What the books hold beside the running totals. Budgets are one monthly limit per category. */
+export type Books = {
+  transactions: MoneyTxn[];
+  udhaar: UdhaarEntry[];
+  budgets: Record<string, number>;
+  invoices: InvoiceRecord[];
+};
+
+/** Books saved by an older FRIDAY have no udhaar, budgets or invoices. */
+export type HisabState = Partial<Omit<Books, "transactions">> & {
   transactions: MoneyTxn[];
   totals: LedgerTotals;
   lastImportAt: number | null;
@@ -30,14 +74,18 @@ export type HisabState = {
 
 const STORAGE_KEY = "friday.hisab.v1";
 let seq = 0;
-const nextId = () => `hk-${Date.now().toString(36)}-${(seq += 1).toString(36)}`;
+export const nextBookId = () => `hk-${Date.now().toString(36)}-${(seq += 1).toString(36)}`;
 
 class HisabKitab {
   private transactions: MoneyTxn[] = [];
+  private udhaar: UdhaarEntry[] = [];
+  private budgets: Record<string, number> = {};
+  private invoices: InvoiceRecord[] = [];
   private totals: LedgerTotals = emptyTotals();
   private lastImportAt: number | null = null;
   private lastSource = "";
   private loaded = false;
+  private opened: Promise<unknown> | null = null;
 
   private load() {
     if (this.loaded) return;
@@ -52,9 +100,43 @@ class HisabKitab {
 
   private adopt(state: HisabState) {
     if (Array.isArray(state.transactions)) this.transactions = state.transactions;
+    this.udhaar = Array.isArray(state.udhaar) ? state.udhaar : [];
+    this.budgets = state.budgets && typeof state.budgets === "object" ? { ...state.budgets } : {};
+    this.invoices = Array.isArray(state.invoices) ? state.invoices : [];
     if (state.totals && typeof state.totals.net === "number") this.totals = state.totals;
     this.lastImportAt = state.lastImportAt ?? null;
     this.lastSource = state.lastSource ?? "";
+  }
+
+  /** The saved books are in: a change made before this could write over them. */
+  async ready(): Promise<void> {
+    this.load();
+    this.opened ??= readDiskState(STORAGE_KEY);
+    await this.opened;
+  }
+
+  /** Everything the books hold, as copies of the lists. */
+  books(): Books {
+    this.load();
+    return {
+      transactions: [...this.transactions],
+      udhaar: [...this.udhaar],
+      budgets: { ...this.budgets },
+      invoices: [...this.invoices],
+    };
+  }
+
+  /** Replaces the given parts, works the totals out again and saves (desk-services.ts). */
+  update(change: Partial<Books>): void {
+    this.load();
+    if (change.transactions) {
+      this.transactions = change.transactions;
+      this.rebuildTotals();
+    }
+    if (change.udhaar) this.udhaar = change.udhaar;
+    if (change.budgets) this.budgets = change.budgets;
+    if (change.invoices) this.invoices = change.invoices;
+    this.emit();
   }
 
   private emit() {
@@ -65,6 +147,9 @@ class HisabKitab {
   reset() {
     this.loaded = true;
     this.transactions = [];
+    this.udhaar = [];
+    this.budgets = {};
+    this.invoices = [];
     this.totals = emptyTotals();
     this.lastImportAt = null;
     this.lastSource = "";
@@ -80,7 +165,7 @@ class HisabKitab {
   getSnapshot(): HisabState {
     this.load();
     return {
-      transactions: [...this.transactions],
+      ...this.books(),
       totals: { ...this.totals, byCategory: { ...this.totals.byCategory } },
       lastImportAt: this.lastImportAt,
       lastSource: this.lastSource,
@@ -109,7 +194,7 @@ class HisabKitab {
     let added = 0;
     let skipped = 0;
     for (const row of rows) {
-      const txn = rowToTxn(row, nextId(), source);
+      const txn = rowToTxn(row, nextBookId(), source);
       if (!txn) {
         skipped += 1;
         continue;
@@ -129,7 +214,7 @@ class HisabKitab {
     this.replaceLibrarySource(source);
     let added = 0;
     for (const row of rows) {
-      const txn = rowToTxn(row, nextId(), source);
+      const txn = rowToTxn(row, nextBookId(), source);
       if (!txn) continue;
       this.transactions.push(txn);
       this.totals = applyTxn(this.totals, txn);

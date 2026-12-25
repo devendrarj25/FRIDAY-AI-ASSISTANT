@@ -35,6 +35,7 @@ import {
   type ToolUsageReport,
 } from "../capability-trees";
 import { routeTarget } from "../notifications";
+import { toolRoute } from "../tool-sections";
 import { pinnedToolsOf, preferences, togglePinnedTool } from "../preferences";
 import { autonomy } from "../self/autonomy";
 import { scrubSecrets } from "../self/run-receipt";
@@ -219,6 +220,8 @@ export type ToolManagementResult = {
   privateLabel?: string;
   /** Suggested replies the chat shows as chips ("Install qpdf"); a tap sends `prompt` as the owner's next turn. */
   chips?: { label: string; prompt: string }[];
+  /** Places on the Tools page this answer is about ("Open Weather"), as in-app addresses. */
+  links?: { label: string; route: string }[];
   /** The words name no tool of FRIDAY's, so something else (an app, a program) may still be meant. */
   unknown?: boolean;
 };
@@ -426,7 +429,10 @@ export function toolProblems(tools: ManagedTool[], condition: ToolCondition): To
       worst.push({
         tool,
         kind: "changed",
-        text: `${tool.name}: its files changed since the sandbox test, so it stays off until they pass`,
+        // The exact reason from main: the files changed, or an earlier FRIDAY checked them without a pin.
+        text: tool.source.changedReason
+          ? `${tool.name}: ${oneLine(tool.source.changedReason, 200).replace(/\.$/, "")}`
+          : `${tool.name}: its files changed since the sandbox test, so it stays off until they pass`,
       });
     else if (tool.source?.draft)
       worst.push({ tool, kind: "draft", text: `${tool.name} has no code yet` });
@@ -876,14 +882,16 @@ export async function manageTools(
       `${tool.name} has no action called "${actionName}". Its actions: ${tool.actions.map((a) => a.name).join(", ")}.`,
     );
 
+  // An answer about one toolkit leads to it.
+  const about: Answer = (ok, text, extra) => result(ok, text, { ...linkTo(tool), ...extra });
   switch (command.kind) {
     case "why":
     case "check":
-      return toolState(tool, host, command.kind === "check", result);
+      return toolState(tool, host, command.kind === "check", about);
     case "history":
-      return toolHistory(tool, host, result);
+      return toolHistory(tool, host, about);
     case "test":
-      return testTool(tool, host, result);
+      return testTool(tool, host, about);
     case "repair":
       return repairTool(tool, host, turn, result);
     case "install-missing":
@@ -923,7 +931,8 @@ export async function manageTools(
       return updateTool(tool, Boolean(command.checkOnly), host, result, done);
   }
 
-  if (command.kind === "describe") return result(true, describeTool(tool, action));
+  if (command.kind === "describe")
+    return result(true, describeTool(tool, action), linkTo(tool, action?.name));
 
   if (command.kind === "remove") {
     if (tool.shipped)
@@ -977,6 +986,7 @@ export async function manageTools(
       return result(
         false,
         `${tool.name} · ${chosen.name} is sensitive: its output never goes to a model, so it does not run from chat or voice. You can run it from the Test box on the Tools page.`,
+        linkTo(tool, chosen.name),
       );
     if (!chosen.enabled)
       return result(
@@ -989,6 +999,7 @@ export async function manageTools(
               prompt: switchPrompt(tool.name, chosen.name),
             },
           ],
+          ...linkTo(tool, chosen.name),
         },
       );
     const argsText = rest.replace(/^\s*(?:on|with|for|:)\s*/i, "");
@@ -1024,10 +1035,13 @@ export async function manageTools(
         return result(
           false,
           `${status} ${label} needs ${name}: say "install ${name}" or press Install in the Install Manager.`,
-          { chips: [{ label: `Install ${name}`, prompt: `install ${name}` }] },
+          {
+            chips: [{ label: `Install ${name}`, prompt: `install ${name}` }],
+            ...linkTo(tool, chosen.name),
+          },
         );
       }
-      return result(false, status);
+      return result(false, status, linkTo(tool, chosen.name));
     }
     const output = describeToolValue(out.value);
     if (chosen.private || (out as { private?: boolean }).private === true)
@@ -1368,7 +1382,11 @@ function plainForms(ask: string): string[] {
   return [...new Set(forms)].filter((form) => form !== ask);
 }
 
-const pageRoute = (tool: ManagedTool) => `/tools?tool=${encodeURIComponent(tool.id)}`;
+const pageRoute = (tool: ManagedTool, action?: string) => toolRoute(tool.id, action);
+/** The button that opens one toolkit, or one action of it, on the Tools page. */
+const linkTo = (tool: ManagedTool, action?: string) => ({
+  links: [{ label: `Open ${tool.name}`, route: pageRoute(tool, action) }],
+});
 
 async function readCondition(host: ToolManagerHost, force = false): Promise<ToolCondition> {
   const [health, usage, facts] = await Promise.all([
@@ -1483,6 +1501,16 @@ async function problemList(
           .join(". ")}.${pick.length > 3 ? ` And ${pick.length - 3} more.` : ""}`
       : lines[0]!,
     ...(chips.length ? { chips } : {}),
+    ...(pick.length
+      ? {
+          links: [
+            {
+              label: "Open the list",
+              route: `/tools?status=${filter === "setup" ? "setup" : "attention"}`,
+            },
+          ],
+        }
+      : {}),
   });
 }
 
@@ -1597,6 +1625,7 @@ async function failedTools(
   return result(true, lines.join("\n"), {
     spoken: lines.slice(0, 2).join(" "),
     chips: [{ label: `Fix ${first}`, prompt: `fix the ${first} tool` }],
+    ...linkTo(rows[0]!.tool, rows[0]!.action.name),
   });
 }
 
@@ -2480,10 +2509,20 @@ function startForge(
     .then(
       (run) =>
         run.stage === "done"
-          ? { ok: true, text: run.summary || `${what} is installed.` }
-          : { ok: false, text: `${what} was not installed: ${oneLine(run.error, 240)}` },
+          ? {
+              ok: true,
+              text: run.summary || `${what} is installed.`,
+              route: run.toolId ? toolRoute(run.toolId) : "/tools",
+            }
+          : {
+              ok: false,
+              text: `${what} was not installed: ${oneLine(run.error, 240)}`,
+              // Its log and its last draft are there.
+              route: run.repairOf ? toolRoute(run.repairOf.id) : "/tools?section=create",
+            },
       (error: unknown) => ({
         ok: false,
+        route: "/tools?section=create",
         text: `${what} was not installed: ${oneLine((error as Error)?.message ?? error, 240)}`,
       }),
     )
@@ -2497,7 +2536,7 @@ function startForge(
       brain.followUp(out.text, {
         label: what,
         ok: out.ok,
-        route: "/tools",
+        route: out.route,
         ...(turn.runId ? { runId: turn.runId } : {}),
       });
     })

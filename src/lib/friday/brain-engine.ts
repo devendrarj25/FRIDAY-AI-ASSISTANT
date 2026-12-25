@@ -98,6 +98,7 @@ import { coreBrain, TOOL_NAME_WORDS, type Cognition, type LateTools } from "./br
 import type { ToolManagementResult } from "./brain/tool-manager";
 import { considerCollaboration, type CollaborationDecision } from "./brain/multi-model";
 import { noteUnderstanding, recordCollaboration, recordDecision } from "./brain/decision-trace";
+import type { OfferedAction } from "./brain/tool-proposals";
 import { withSettingsOrigin } from "./brain/settings-intents";
 import { baselineRespond, type BaselineReply } from "./brain/baseline-responder";
 import { everydayPlan } from "./everyday";
@@ -737,8 +738,9 @@ export type QuickAnswer = {
 };
 
 type ChatBridge = NonNullable<typeof window.friday>;
-type ChatEventOf<K extends "onChatDelta" | "onChatTool" | "onChatDone" | "onChatError"> =
-  Parameters<Parameters<NonNullable<ChatBridge[K]>>[0]>[0];
+type ChatEventOf<
+  K extends "onChatDelta" | "onChatTool" | "onChatToolProposal" | "onChatDone" | "onChatError",
+> = Parameters<Parameters<NonNullable<ChatBridge[K]>>[0]>[0];
 /** One chat stream event, as a draft keeps it until it is adopted. */
 type DraftEvent =
   | { kind: "delta"; event: ChatEventOf<"onChatDelta"> }
@@ -787,6 +789,10 @@ export type BrainState = {
 export type TurnExtras = {
   ownerOnly?: { label: string; text: string }[];
   chips?: { label: string; prompt: string }[];
+  /** Places in the app the answer points to ("Open Weather"). */
+  links?: { label: string; route: string }[];
+  /** Changes a model asked for: a press runs one through the main process's own gate. */
+  offers?: OfferedAction[];
 };
 /** Runs whose extras are kept. */
 const TURN_EXTRAS_KEPT = 12;
@@ -1313,10 +1319,16 @@ class BrainStore {
 
   private snapshot: BrainState = this.state;
 
+  /** What the last dispatch told the kernel about tools, so the one repair of that turn says the same. */
+  private lastOffers: {
+    runId: string;
+    offers: { toolProposals?: boolean; toolHints?: string[] };
+  } | null = null;
+
   /** Keeps a run's owner-only output and suggested replies for its bubble (the last TURN_EXTRAS_KEPT runs). */
   private noteTurnExtras(
     runId: string,
-    cognition: { ownerOnly?: TurnExtras["ownerOnly"]; chips?: TurnExtras["chips"] },
+    cognition: Pick<TurnExtras, "ownerOnly" | "chips" | "links">,
   ) {
     const ownerOnly = (cognition.ownerOnly ?? [])
       .filter((row) => row && typeof row.text === "string" && row.text)
@@ -1332,13 +1344,69 @@ class BrainStore {
         label: String(chip.label || chip.prompt).slice(0, 60),
         prompt: chip.prompt.slice(0, 200),
       }));
-    if (!ownerOnly.length && !chips.length) return;
-    const kept = Object.entries(this.state.turnExtras).slice(-(TURN_EXTRAS_KEPT - 1));
-    this.state.turnExtras = Object.fromEntries([
-      ...kept,
-      [runId, { ...(ownerOnly.length ? { ownerOnly } : {}), ...(chips.length ? { chips } : {}) }],
-    ]);
+    const links = (cognition.links ?? [])
+      .filter((link) => link && typeof link.route === "string" && link.route.startsWith("/"))
+      .slice(0, 2)
+      .map((link) => ({ label: String(link.label || link.route).slice(0, 60), route: link.route }));
+    if (!ownerOnly.length && !chips.length && !links.length) return;
+    const offers = this.state.turnExtras[runId]?.offers;
+    this.keepTurnExtras(runId, {
+      ...(offers ? { offers } : {}),
+      ...(ownerOnly.length ? { ownerOnly } : {}),
+      ...(chips.length ? { chips } : {}),
+      ...(links.length ? { links } : {}),
+    });
+  }
+
+  private keepTurnExtras(runId: string, extras: TurnExtras) {
+    const kept = Object.entries(this.state.turnExtras)
+      .filter(([id]) => id !== runId)
+      .slice(-(TURN_EXTRAS_KEPT - 1));
+    this.state.turnExtras = Object.fromEntries([...kept, [runId, extras]]);
     this.emit(false);
+  }
+
+  /** One offered change of a reply, in its new state. */
+  private updateOffer(runId: string, key: string, change: Partial<OfferedAction>) {
+    const extras = this.state.turnExtras[runId];
+    if (!extras?.offers) return;
+    this.state.turnExtras = {
+      ...this.state.turnExtras,
+      [runId]: {
+        ...extras,
+        offers: extras.offers.map((offer) => (offer.key === key ? { ...offer, ...change } : offer)),
+      },
+    };
+    this.emit(false);
+  }
+
+  /**
+   * The owner pressed a change a model asked for. It runs through the same call the Tools page uses, so the main
+   * process asks him first as his dial says; what is said afterwards comes from that run's own result.
+   */
+  async runOffer(runId: string, key: string): Promise<void> {
+    const offer = this.state.turnExtras[runId]?.offers?.find((item) => item.key === key);
+    if (!offer || offer.state === "running" || offer.state === "done") return;
+    if (autonomy.getSnapshot().halted) {
+      this.updateOffer(runId, key, {
+        state: "failed",
+        note: "Stop everything is on. Turn it off first.",
+      });
+      return;
+    }
+    this.updateOffer(runId, key, { state: "running" });
+    const { runOffer } = await import("./brain/tool-proposals");
+    const out = await runOffer(offer);
+    this.updateOffer(
+      runId,
+      key,
+      out.ok ? { state: "done" } : { state: "failed", note: out.text.slice(0, 300) },
+    );
+    this.followUp(`${offer.label}${out.ok ? ": " : " did not work: "}${out.text}`, {
+      label: offer.label,
+      ok: out.ok,
+      runId,
+    });
   }
 
   subscribe = (l: () => void) => {
@@ -1652,6 +1720,7 @@ class BrainStore {
     this.chatHandlers.tool = toolHandler;
     window.friday.onChatTool?.(toolHandler);
     window.friday.onChatTool?.((event) => this.noteDraftEvent({ kind: "tool", event }));
+    window.friday.onChatToolProposal?.((event) => void this.noteOffer(event));
     const doneHandler = (event: ChatEventOf<"onChatDone">) => {
       if (event.requestId !== this.activeRequestId) return;
       this.clearWatchdog();
@@ -1721,6 +1790,22 @@ class BrainStore {
     this.chatHandlers.error = errorHandler;
     window.friday.onChatError?.(errorHandler);
     window.friday.onChatError?.((event) => this.noteDraftEvent({ kind: "error", event }));
+  }
+
+  /** A model asked for a change: the reply of this turn shows it as a button. Nothing runs here. */
+  private async noteOffer(event: ChatEventOf<"onChatToolProposal">) {
+    if (event.requestId !== this.activeRequestId) return;
+    // Waiting for the model's tool call is life, as a tool step is.
+    this.armWatchdog();
+    const runId = this.state.activeRunId;
+    if (!runId) return;
+    const { offerOf, withOffer } = await import("./brain/tool-proposals");
+    const next = offerOf(event.proposal);
+    if (!next || !this.state.runs.some((run) => run.id === runId)) return;
+    const extras = this.state.turnExtras[runId] ?? {};
+    const offers = withOffer(extras.offers ?? [], next);
+    if (offers.length !== (extras.offers?.length ?? 0))
+      this.keepTurnExtras(runId, { ...extras, offers });
   }
 
   /**
@@ -1965,6 +2050,7 @@ class BrainStore {
         prompt: entry.cognition.prompt,
         modelIds: routeRefs(alternatives),
         task: resolveRoutingTask(run),
+        ...(this.lastOffers?.runId === run.id ? this.lastOffers.offers : {}),
         ...(this.privateRuns.has(run.id)
           ? {
               routeMode: "local-only",
@@ -2714,7 +2800,10 @@ class BrainStore {
       return;
     }
 
-    const planned = everydayPlan(work);
+    // Text FRIDAY composed from a transcript, a page or a file is answered and never read as a command: no plan, queue,
+    // setting, install, desktop or tool handler sees it.
+    const content = options.promptOrigin === "content";
+    const planned = content ? null : everydayPlan(work);
     if (planned) {
       stampUnderstanding("everyday plan — no model");
       void this.answerFromBaseline(run, {
@@ -2727,7 +2816,7 @@ class BrainStore {
     }
 
     // Direct control over the queue ("task status", "interrupt", "resume task").
-    const queueReply = handleQueueCommand(work);
+    const queueReply = content ? null : handleQueueCommand(work);
     if (queueReply) {
       stampUnderstanding("queue command — no model");
       void this.answerFromBaseline(run, {
@@ -2768,6 +2857,7 @@ class BrainStore {
           ...(options.ownerText ? { ownerText: options.ownerText } : {}),
           ...(options.turnSensitive ? { turnSensitive: true } : {}),
           ...(managedTool ? { managedTool } : {}),
+          ...(options.promptOrigin ? { promptOrigin: options.promptOrigin } : {}),
         });
         this.emit(false);
         return;
@@ -2926,6 +3016,10 @@ class BrainStore {
     // "what tools do you have", "weather tool chalu karo", "why is the clipboard tool off": the tool manager answers
     // before the Install Manager, the desktop and the general confirmation, which would each read the words as theirs.
     // It gates its own changes. A line that names no tool of FRIDAY's goes on to the other handlers.
+    if (content) {
+      toBrain();
+      return;
+    }
     if (TOOL_NAME_WORDS.test(work)) {
       void this.manageToolTurn(run, [text, work], surface, {
         otherwise: answerOrThink,
@@ -2990,6 +3084,7 @@ class BrainStore {
             }
           : {}),
         ...(managed.chips ? { chips: managed.chips } : {}),
+        ...(managed.links ? { links: managed.links } : {}),
       });
       if (managed.toolOutput) this.noteUntrusted(run.id);
       if (managed.toolOutput && typeof window !== "undefined" && window.friday?.sendChat) {
@@ -3123,6 +3218,8 @@ class BrainStore {
       turnSensitive?: boolean;
       /** The tool the owner ran by name in this turn; the model phrases its output. */
       managedTool?: ToolManagementResult;
+      /** Whose words these are; a "content" turn starts no change. */
+      promptOrigin?: PromptOrigin;
     },
   ) {
     const memoryStage = run.stages.find((stage) => stage.id === "memory");
@@ -3173,6 +3270,7 @@ class BrainStore {
         ...(options.extra ? { extra: options.extra } : {}),
         ...(options.modelIds ? { pinnedModelIds: options.modelIds } : {}),
         ...(options.managedTool ? { managedTool: options.managedTool } : {}),
+        ...(options.promptOrigin ? { origin: options.promptOrigin } : {}),
         onStage: (nodeId, detail) => this.noteTurn(run, nodeId, detail),
       });
     } catch (error) {
@@ -3181,6 +3279,14 @@ class BrainStore {
     }
     if (this.activeRequestId !== requestId) return; // superseded by a newer run
     this.noteTurnExtras(run.id, cognition);
+    // Only a chat on this screen shows an offered change as a button: the voice, the phone and a composed turn do not.
+    const offers = {
+      ...(surface === "chat" && !this.phoneCognizeSession && options.promptOrigin !== "content"
+        ? { toolProposals: true }
+        : {}),
+      ...(cognition.toolHints?.length ? { toolHints: cognition.toolHints } : {}),
+    };
+    this.lastOffers = { runId: run.id, offers };
     if (cognition.lateTools) void this.deliverLateTools(run, cognition.lateTools);
     const managed = cognition.managedTool;
     const sayManaged = () =>
@@ -3385,6 +3491,7 @@ class BrainStore {
         ...(effort ? { reasoningEffort: effort } : {}),
         ...(surface === "voice" ? { maxTokens: VOICE_MAX_TOKENS } : {}),
         runId: run.id,
+        ...offers,
         system: cognition.system,
         history: this.historyForModel(run.id),
       });

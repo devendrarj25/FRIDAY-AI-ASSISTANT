@@ -1,0 +1,860 @@
+{
+  "schema": 2,
+  "name": "Bulk Rename",
+  "version": "1.0.0",
+  "category": "filesystem",
+  "summary": "Rename many files at once: find and replace, numbers, dates, photo details, clean-up, Hindi names or a list. Preview first, undo any time.",
+  "description": "Rename hundreds of files in one go: find and replace (plain text or a regular expression), counters, the date a photo was taken or a file changed, names from a photo's camera details, letter case, a clean-up of download names (copy (2), %20, symbols), Hindi names in Latin letters or back, and names from a CSV list. Preview shows every old and new name and each problem first: a clash, a name Windows reserves, a trailing dot, a path that is too long. If one name has a problem, nothing is renamed. Every rename is written down before it starts and undo puts the old names back. Files stay in their folder, nothing is overwritten and no file's content is changed. Everything runs on this PC.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.read", "fs.write"],
+  "risk": "write",
+  "keywords": [
+    "bulk rename",
+    "batch rename",
+    "rename files",
+    "rename photos",
+    "file names",
+    "number files",
+    "clean file names",
+    "undo rename",
+    "naam badlo",
+    "नाम बदलो"
+  ],
+  "inputs": [
+    "folder",
+    "rule",
+    "find",
+    "replace",
+    "regex",
+    "matchCase",
+    "scope",
+    "items",
+    "text",
+    "start",
+    "step",
+    "digits",
+    "position",
+    "separator",
+    "order",
+    "reverse",
+    "source",
+    "format",
+    "pattern",
+    "style",
+    "to",
+    "list",
+    "only",
+    "types",
+    "recursive",
+    "onConflict",
+    "id",
+    "limit"
+  ],
+  "approvalPrompt": "FRIDAY wants to rename files in a folder. Nothing is overwritten and it can be undone. Allow this?",
+  "actions": {
+    "preview": {
+      "summary": "Show the old and new names of a bulk rename, with any problem, before it is done",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["preview", "dry run", "rename plan", "what would change"],
+      "phrases": [
+        "preview the rename {rule} in {folder}",
+        "show me the new names before renaming the files in {folder}",
+        "{folder} ki files ke naye naam pehle dikhao",
+        "{folder} की फाइलों के नए नाम पहले दिखाओ"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["folder", "rule"],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "description": "The folder whose files are renamed, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "rule": {
+            "type": "string",
+            "enum": [
+              "replace",
+              "number",
+              "date_prefix",
+              "from_exif",
+              "change_case",
+              "clean_names",
+              "transliterate_names",
+              "from_list"
+            ],
+            "description": "The rename to try out; give its own options too."
+          },
+          "find": {
+            "type": "string",
+            "description": "The text to find (or a pattern with regex on).",
+            "maxLength": 300
+          },
+          "replace": {
+            "type": "string",
+            "description": "What to put instead; empty removes it. With regex, $1 is the first group.",
+            "maxLength": 300
+          },
+          "regex": {
+            "type": "boolean",
+            "description": "Read find as a regular expression."
+          },
+          "matchCase": {
+            "type": "boolean",
+            "description": "Capital and small letters must match."
+          },
+          "scope": {
+            "type": "string",
+            "enum": ["name", "extension", "all"],
+            "description": "What changes: the name without its type (default), the type only, or both."
+          },
+          "items": {
+            "type": "string",
+            "enum": ["files", "folders"],
+            "description": "Rename the files (default) or the folders inside."
+          },
+          "text": {
+            "type": "string",
+            "description": "The new name before the number, for example Goa. Without it the old name is kept.",
+            "maxLength": 200
+          },
+          "start": {
+            "type": "integer",
+            "description": "The first number (default 1).",
+            "minimum": 0,
+            "maximum": 1000000
+          },
+          "step": {
+            "type": "integer",
+            "description": "The step between numbers (default 1).",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "digits": {
+            "type": "integer",
+            "description": "How many digits: 3 gives 001 (default: as many as needed, at least 2).",
+            "minimum": 1,
+            "maximum": 10
+          },
+          "position": {
+            "type": "string",
+            "enum": ["before", "after", "replace"],
+            "description": "Put the number before or after the old name, or replace it."
+          },
+          "separator": {
+            "type": "string",
+            "description": "What goes between the parts of the name; for clean_names: space, dash or underscore.",
+            "maxLength": 12
+          },
+          "order": {
+            "type": "string",
+            "enum": ["name", "modified", "taken", "size"],
+            "description": "The order that is counted: name (default), modified, taken or size."
+          },
+          "reverse": {
+            "type": "boolean",
+            "description": "Count from the other end."
+          },
+          "source": {
+            "type": "string",
+            "enum": ["auto", "taken", "modified"],
+            "description": "Which date: taken (photos and videos), modified, or auto: taken, else modified (default)."
+          },
+          "format": {
+            "type": "string",
+            "description": "How the date is written, from YYYY YY MM DD hh mm ss (default YYYY-MM-DD).",
+            "maxLength": 40
+          },
+          "pattern": {
+            "type": "string",
+            "description": "The new name from the photo's own details: {date} {time} {camera} {make} {model} {lens} {iso} {width} {height} {name}. Default {date}_{time}_{camera}.",
+            "maxLength": 200
+          },
+          "style": {
+            "type": "string",
+            "enum": ["lower", "upper", "title", "sentence"],
+            "description": "lower, upper, title (Every Word) or sentence (First word)."
+          },
+          "to": {
+            "type": "string",
+            "enum": ["latin", "devanagari"],
+            "description": "latin turns Hindi letters into Latin ones (default); devanagari goes the other way, reading long sounds as doubled letters (shaadii is शादी)."
+          },
+          "list": {
+            "type": "string",
+            "description": "A CSV file: the current name and the new name, or only new names in the files' order.",
+            "maxLength": 4096
+          },
+          "only": {
+            "type": "string",
+            "description": "Only names like this, with * and ?: \"IMG_*.jpg\".",
+            "maxLength": 255
+          },
+          "types": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "A file type without the dot.",
+              "maxLength": 16
+            },
+            "description": "Only these file types: [\"jpg\", \"png\"]."
+          },
+          "recursive": {
+            "type": "boolean",
+            "description": "Include the files in subfolders."
+          },
+          "onConflict": {
+            "type": "string",
+            "enum": ["stop", "number", "skip"],
+            "description": "When a new name is taken: \"stop\" renames nothing, \"number\" adds (2), \"skip\" leaves that file."
+          }
+        }
+      },
+      "example": {
+        "folder": ".",
+        "rule": "clean_names"
+      },
+      "approvalPrompt": null
+    },
+    "replace": {
+      "summary": "Replace text in many file names, plain or with a regular expression",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["rename files", "find and replace", "regex rename", "batch rename"],
+      "phrases": [
+        "replace {find} with {replace} in the file names of {folder}",
+        "rename every file in {folder} and replace {find} with {replace}",
+        "{folder} ki files ke naam me {find} ko {replace} se badlo",
+        "{folder} की फाइलों के नाम में {find} को {replace} से बदलो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["folder", "find"],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "description": "The folder whose files are renamed, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "find": {
+            "type": "string",
+            "description": "The text to find (or a pattern with regex on).",
+            "maxLength": 300
+          },
+          "replace": {
+            "type": "string",
+            "description": "What to put instead; empty removes it. With regex, $1 is the first group.",
+            "maxLength": 300
+          },
+          "regex": {
+            "type": "boolean",
+            "description": "Read find as a regular expression."
+          },
+          "matchCase": {
+            "type": "boolean",
+            "description": "Capital and small letters must match."
+          },
+          "scope": {
+            "type": "string",
+            "enum": ["name", "extension", "all"],
+            "description": "What changes: the name without its type (default), the type only, or both."
+          },
+          "items": {
+            "type": "string",
+            "enum": ["files", "folders"],
+            "description": "Rename the files (default) or the folders inside."
+          },
+          "only": {
+            "type": "string",
+            "description": "Only names like this, with * and ?: \"IMG_*.jpg\".",
+            "maxLength": 255
+          },
+          "types": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "A file type without the dot.",
+              "maxLength": 16
+            },
+            "description": "Only these file types: [\"jpg\", \"png\"]."
+          },
+          "recursive": {
+            "type": "boolean",
+            "description": "Include the files in subfolders."
+          },
+          "onConflict": {
+            "type": "string",
+            "enum": ["stop", "number", "skip"],
+            "description": "When a new name is taken: \"stop\" renames nothing, \"number\" adds (2), \"skip\" leaves that file."
+          }
+        }
+      },
+      "example": {
+        "folder": "photos",
+        "find": "photo",
+        "replace": "goa"
+      },
+      "approvalPrompt": "FRIDAY wants to REPLACE “{find}” in the file names of “{folder}”. Nothing is overwritten and it can be undone. Allow this?"
+    },
+    "number": {
+      "summary": "Number many files in order: Goa-01, Goa-02, Goa-03",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["number files", "counter", "sequence", "serial number"],
+      "phrases": [
+        "number the files in {folder} as {text}",
+        "rename the photos in {folder} to {text} with numbers",
+        "{folder} ki files ko {text} naam se number do",
+        "{folder} की फाइलों को {text} नाम से नंबर दो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["folder"],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "description": "The folder whose files are renamed, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "text": {
+            "type": "string",
+            "description": "The new name before the number, for example Goa. Without it the old name is kept.",
+            "maxLength": 200
+          },
+          "start": {
+            "type": "integer",
+            "description": "The first number (default 1).",
+            "minimum": 0,
+            "maximum": 1000000
+          },
+          "step": {
+            "type": "integer",
+            "description": "The step between numbers (default 1).",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "digits": {
+            "type": "integer",
+            "description": "How many digits: 3 gives 001 (default: as many as needed, at least 2).",
+            "minimum": 1,
+            "maximum": 10
+          },
+          "position": {
+            "type": "string",
+            "enum": ["before", "after", "replace"],
+            "description": "Put the number before or after the old name, or replace it."
+          },
+          "separator": {
+            "type": "string",
+            "description": "Between the name and the number (default \"-\").",
+            "maxLength": 5
+          },
+          "order": {
+            "type": "string",
+            "enum": ["name", "modified", "taken", "size"],
+            "description": "The order that is counted: name (default), modified, taken or size."
+          },
+          "reverse": {
+            "type": "boolean",
+            "description": "Count from the other end."
+          },
+          "items": {
+            "type": "string",
+            "enum": ["files", "folders"],
+            "description": "Rename the files (default) or the folders inside."
+          },
+          "only": {
+            "type": "string",
+            "description": "Only names like this, with * and ?: \"IMG_*.jpg\".",
+            "maxLength": 255
+          },
+          "types": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "A file type without the dot.",
+              "maxLength": 16
+            },
+            "description": "Only these file types: [\"jpg\", \"png\"]."
+          },
+          "recursive": {
+            "type": "boolean",
+            "description": "Include the files in subfolders."
+          },
+          "onConflict": {
+            "type": "string",
+            "enum": ["stop", "number", "skip"],
+            "description": "When a new name is taken: \"stop\" renames nothing, \"number\" adds (2), \"skip\" leaves that file."
+          }
+        }
+      },
+      "example": {
+        "folder": "photos",
+        "text": "Goa trip"
+      },
+      "approvalPrompt": "FRIDAY wants to NUMBER the files in “{folder}”. Nothing is overwritten and it can be undone. Allow this?"
+    },
+    "date_prefix": {
+      "summary": "Put the date taken or changed into many file names",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["date prefix", "add date", "taken date"],
+      "phrases": [
+        "add the date to the file names in {folder}",
+        "put the taken date before the photo names in {folder}",
+        "{folder} ki files ke naam me date lagao",
+        "{folder} की फाइलों के नाम में तारीख लगाओ"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["folder"],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "description": "The folder whose files are renamed, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "source": {
+            "type": "string",
+            "enum": ["auto", "taken", "modified"],
+            "description": "Which date: taken (photos and videos), modified, or auto: taken, else modified (default)."
+          },
+          "format": {
+            "type": "string",
+            "description": "How the date is written, from YYYY YY MM DD hh mm ss (default YYYY-MM-DD).",
+            "maxLength": 40
+          },
+          "separator": {
+            "type": "string",
+            "description": "Between the date and the name (default a space).",
+            "maxLength": 5
+          },
+          "position": {
+            "type": "string",
+            "enum": ["before", "after"],
+            "description": "Before the name (default) or after it."
+          },
+          "only": {
+            "type": "string",
+            "description": "Only names like this, with * and ?: \"IMG_*.jpg\".",
+            "maxLength": 255
+          },
+          "types": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "A file type without the dot.",
+              "maxLength": 16
+            },
+            "description": "Only these file types: [\"jpg\", \"png\"]."
+          },
+          "recursive": {
+            "type": "boolean",
+            "description": "Include the files in subfolders."
+          },
+          "onConflict": {
+            "type": "string",
+            "enum": ["stop", "number", "skip"],
+            "description": "When a new name is taken: \"stop\" renames nothing, \"number\" adds (2), \"skip\" leaves that file."
+          }
+        }
+      },
+      "example": {
+        "folder": "photos"
+      },
+      "approvalPrompt": "FRIDAY wants to add a DATE to the file names in “{folder}”. Nothing is overwritten and it can be undone. Allow this?"
+    },
+    "from_exif": {
+      "summary": "Name photos by their own details: date, time, camera, lens, size",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["exif", "camera name", "photo date", "rename photos"],
+      "phrases": [
+        "rename the photos in {folder} by date and camera",
+        "name the pictures in {folder} from their exif",
+        "{folder} ki photos ka naam camera aur date se rakho",
+        "{folder} की फोटो के नाम कैमरा और तारीख से रखो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["folder"],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "description": "The folder whose files are renamed, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "pattern": {
+            "type": "string",
+            "description": "The new name from the photo's own details: {date} {time} {camera} {make} {model} {lens} {iso} {width} {height} {name}. Default {date}_{time}_{camera}.",
+            "maxLength": 200
+          },
+          "only": {
+            "type": "string",
+            "description": "Only names like this, with * and ?: \"IMG_*.jpg\".",
+            "maxLength": 255
+          },
+          "types": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "A file type without the dot.",
+              "maxLength": 16
+            },
+            "description": "Only these file types: [\"jpg\", \"png\"]."
+          },
+          "recursive": {
+            "type": "boolean",
+            "description": "Include the files in subfolders."
+          },
+          "onConflict": {
+            "type": "string",
+            "enum": ["stop", "number", "skip"],
+            "description": "When a new name is taken: \"stop\" renames nothing, \"number\" adds (2), \"skip\" leaves that file."
+          }
+        }
+      },
+      "example": {
+        "folder": "photos"
+      },
+      "approvalPrompt": "FRIDAY wants to rename the photos in “{folder}” from their EXIF details. Nothing is overwritten and it can be undone. Allow this?"
+    },
+    "change_case": {
+      "summary": "Change many file names to lower, UPPER, Title or Sentence case",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["lowercase", "uppercase", "title case"],
+      "phrases": [
+        "make the file names in {folder} {style} case",
+        "change the names in {folder} to {style} case",
+        "{folder} ki files ke naam {style} case me karo",
+        "{folder} की फाइलों के नाम {style} केस में करो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["folder", "style"],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "description": "The folder whose files are renamed, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "style": {
+            "type": "string",
+            "enum": ["lower", "upper", "title", "sentence"],
+            "description": "lower, upper, title (Every Word) or sentence (First word)."
+          },
+          "scope": {
+            "type": "string",
+            "enum": ["name", "extension", "all"],
+            "description": "What changes: the name without its type (default), the type only, or both."
+          },
+          "items": {
+            "type": "string",
+            "enum": ["files", "folders"],
+            "description": "Rename the files (default) or the folders inside."
+          },
+          "only": {
+            "type": "string",
+            "description": "Only names like this, with * and ?: \"IMG_*.jpg\".",
+            "maxLength": 255
+          },
+          "types": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "A file type without the dot.",
+              "maxLength": 16
+            },
+            "description": "Only these file types: [\"jpg\", \"png\"]."
+          },
+          "recursive": {
+            "type": "boolean",
+            "description": "Include the files in subfolders."
+          },
+          "onConflict": {
+            "type": "string",
+            "enum": ["stop", "number", "skip"],
+            "description": "When a new name is taken: \"stop\" renames nothing, \"number\" adds (2), \"skip\" leaves that file."
+          }
+        }
+      },
+      "example": {
+        "folder": "photos",
+        "style": "lower"
+      },
+      "approvalPrompt": "FRIDAY wants to change the LETTER CASE of the file names in “{folder}”. Nothing is overwritten and it can be undone. Allow this?"
+    },
+    "clean_names": {
+      "summary": "Clean up messy file names: no copy (2), symbols, %20 or double spaces",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["clean file names", "remove spaces", "remove symbols", "copy (2)"],
+      "phrases": [
+        "clean up the file names in {folder}",
+        "remove the symbols and copies from the names in {folder}",
+        "{folder} ki files ke naam saaf karo",
+        "{folder} की फाइलों के नाम साफ करो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["folder"],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "description": "The folder whose files are renamed, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "separator": {
+            "type": "string",
+            "enum": ["space", "dash", "underscore"],
+            "description": "Between words: a space (default), a dash or an underscore."
+          },
+          "only": {
+            "type": "string",
+            "description": "Only names like this, with * and ?: \"IMG_*.jpg\".",
+            "maxLength": 255
+          },
+          "types": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "A file type without the dot.",
+              "maxLength": 16
+            },
+            "description": "Only these file types: [\"jpg\", \"png\"]."
+          },
+          "recursive": {
+            "type": "boolean",
+            "description": "Include the files in subfolders."
+          },
+          "onConflict": {
+            "type": "string",
+            "enum": ["stop", "number", "skip"],
+            "description": "When a new name is taken: \"stop\" renames nothing, \"number\" adds (2), \"skip\" leaves that file."
+          }
+        }
+      },
+      "example": {
+        "folder": "photos"
+      },
+      "approvalPrompt": "FRIDAY wants to CLEAN UP the file names in “{folder}”. Nothing is overwritten and it can be undone. Allow this?"
+    },
+    "transliterate_names": {
+      "summary": "Turn Hindi file names into Latin letters, or Latin ones into Hindi",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["hindi file names", "transliterate", "devanagari names", "hinglish names"],
+      "phrases": [
+        "change the hindi file names in {folder} to english letters",
+        "transliterate the file names in {folder}",
+        "{folder} ki hindi files ke naam english letters me karo",
+        "{folder} की हिंदी फाइलों के नाम अंग्रेज़ी अक्षरों में करो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["folder"],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "description": "The folder whose files are renamed, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "to": {
+            "type": "string",
+            "enum": ["latin", "devanagari"],
+            "description": "latin turns Hindi letters into Latin ones (default); devanagari goes the other way, reading long sounds as doubled letters (shaadii is शादी)."
+          },
+          "items": {
+            "type": "string",
+            "enum": ["files", "folders"],
+            "description": "Rename the files (default) or the folders inside."
+          },
+          "only": {
+            "type": "string",
+            "description": "Only names like this, with * and ?: \"IMG_*.jpg\".",
+            "maxLength": 255
+          },
+          "types": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "A file type without the dot.",
+              "maxLength": 16
+            },
+            "description": "Only these file types: [\"jpg\", \"png\"]."
+          },
+          "recursive": {
+            "type": "boolean",
+            "description": "Include the files in subfolders."
+          },
+          "onConflict": {
+            "type": "string",
+            "enum": ["stop", "number", "skip"],
+            "description": "When a new name is taken: \"stop\" renames nothing, \"number\" adds (2), \"skip\" leaves that file."
+          }
+        }
+      },
+      "example": {
+        "folder": "photos",
+        "to": "latin"
+      },
+      "approvalPrompt": "FRIDAY wants to change the LETTERS of the file names in “{folder}” (Hindi to Latin or back). Nothing is overwritten and it can be undone. Allow this?"
+    },
+    "from_list": {
+      "summary": "Rename files from a CSV list of old and new names",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["csv rename", "rename list", "mapping"],
+      "phrases": [
+        "rename the files in {folder} from the list {list}",
+        "use {list} to rename the files in {folder}",
+        "{list} list se {folder} ki files ke naam badlo",
+        "{list} सूची से {folder} की फाइलों के नाम बदलो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["folder", "list"],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "description": "The folder whose files are renamed, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "list": {
+            "type": "string",
+            "description": "A CSV file: the current name and the new name, or only new names in the files' order.",
+            "maxLength": 4096
+          },
+          "only": {
+            "type": "string",
+            "description": "Only names like this, with * and ?: \"IMG_*.jpg\".",
+            "maxLength": 255
+          },
+          "types": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "A file type without the dot.",
+              "maxLength": 16
+            },
+            "description": "Only these file types: [\"jpg\", \"png\"]."
+          },
+          "recursive": {
+            "type": "boolean",
+            "description": "Include the files in subfolders."
+          },
+          "onConflict": {
+            "type": "string",
+            "enum": ["stop", "number", "skip"],
+            "description": "When a new name is taken: \"stop\" renames nothing, \"number\" adds (2), \"skip\" leaves that file."
+          }
+        }
+      },
+      "example": {
+        "folder": "photos",
+        "list": "names.csv"
+      },
+      "approvalPrompt": "FRIDAY wants to rename the files in “{folder}” from the list “{list}”. Nothing is overwritten and it can be undone. Allow this?"
+    },
+    "undo_last": {
+      "summary": "Put the old names back after a bulk rename",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["undo rename", "revert names", "old names"],
+      "phrases": [
+        "undo the last rename",
+        "put the old file names back",
+        "rename wapas karo, purane naam lao",
+        "पिछला नाम बदलना वापस करो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Which rename (from history). Default: the last one.",
+            "maxLength": 60
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to UNDO the last bulk rename and put the old names back. Allow this?"
+    },
+    "history": {
+      "summary": "List the bulk renames done, newest first",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["rename history", "past renames"],
+      "phrases": [
+        "show the bulk rename history",
+        "which files did you rename",
+        "bulk rename ki history dikhao",
+        "नाम बदलने का इतिहास दिखाओ"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "description": "How many (default 10).",
+            "minimum": 1,
+            "maximum": 50
+          }
+        }
+      },
+      "example": {
+        "limit": 5
+      },
+      "approvalPrompt": null
+    }
+  }
+}

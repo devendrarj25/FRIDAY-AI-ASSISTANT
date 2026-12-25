@@ -245,7 +245,19 @@ function create(deps = {}, state = SHARED) {
   }
 
   function cancel(input) {
-    const id = String(input.id || "").trim();
+    let id = String(input.id || "").trim();
+    if (!id) {
+      const running = timers();
+      if (running.timers.length !== 1)
+        return {
+          ok: false,
+          error: running.timers.length
+            ? `More than one timer is running. Say which one: ${running.answer}`
+            : "No timer is running.",
+          timers: running.timers,
+        };
+      id = running.timers[0].id;
+    }
     const row = state.timers.get(id);
     if (!row) return { ok: false, error: `No running timer has id ${id}.` };
     if (row.handle) clearT(row.handle);
@@ -512,7 +524,21 @@ function create(deps = {}, state = SHARED) {
 
   function removeAlarm(input) {
     if (!reminders || !root) return { ok: false, error: "No FRIDAY workspace is selected." };
-    const id = String(input.id || "").trim();
+    let id = String(input.id || "").trim();
+    if (!id) {
+      const set = alarms().alarms;
+      if (set.length !== 1)
+        return {
+          ok: false,
+          error: set.length
+            ? `More than one alarm is set. Say which one: ${set
+                .map((row) => `${row.label} (${row.id}) at ${new Date(row.at).toLocaleString()}`)
+                .join("; ")}`
+            : "No alarm is set.",
+          alarms: set,
+        };
+      id = set[0].id;
+    }
     const items = loadItems();
     const item = items.find((row) => row.id === id && row.kind === "alarm");
     if (!item) return { ok: false, error: `No alarm has id ${id}.` };
@@ -536,9 +562,9 @@ function create(deps = {}, state = SHARED) {
     return {
       ok: true,
       id,
-      answer: item.synced
-        ? "Alarm removed. The personal desk already had it, so mark it done there too."
-        : "Alarm removed.",
+      answer: `Alarm removed: ${item.label}.${
+        item.synced ? " The personal desk already had it, so mark it done there too." : ""
+      }`,
     };
   }
 

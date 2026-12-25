@@ -3,14 +3,14 @@
   "name": "Archives",
   "version": "2.0.0",
   "category": "filesystem",
-  "summary": "List, extract and create zip archives inside the FRIDAY folder.",
-  "description": "Looks inside zip archives (and Office files, which are zips), extracts them and packs files into a new archive. Extracting and packing write files, so they ask first.",
+  "summary": "List, extract and create zip, tar and tar.gz archives inside the FRIDAY folder.",
+  "description": "Looks inside zip, tar and tar.gz archives (and Office files, which are zips), extracts them and packs files into a new archive. Extracting and packing write files, so they ask first; a file that is already there is replaced only when you say so.",
   "entry": "index.cjs",
   "enabled": true,
   "permissions": ["fs.read", "fs.write"],
   "risk": "write",
   "keywords": ["zip", "unzip", "archive", "compress", "extract", "tar"],
-  "inputs": ["archive", "path", "dest", "source"],
+  "inputs": ["archive", "path", "dest", "source", "overwrite"],
   "approvalPrompt": "FRIDAY wants to use the Archives toolkit inside the FRIDAY folder. Allow this?",
   "actions": {
     "list": {
@@ -71,6 +71,10 @@
             "type": "string",
             "description": "Folder to extract into.",
             "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace files that are already there."
           }
         }
       },
@@ -109,6 +113,10 @@
             "type": "string",
             "description": "Archive to create.",
             "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace files that are already there."
           }
         }
       },

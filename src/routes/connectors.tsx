@@ -328,7 +328,14 @@ function ConnectorCard({ connector, refresh }: { connector: Connector; refresh: 
 }
 
 type McpClientRow = { id: string; scopes?: string[]; label?: string };
-type McpApproval = { id: string; tool: string; risk: string; clientId: string };
+type McpApproval = {
+  id: string;
+  tool: string;
+  risk: string;
+  clientId: string;
+  /** What the client wants to run it with; secrets arrive masked. */
+  args?: Record<string, unknown> | string;
+};
 type McpSnippet = {
   id: string;
   title: string;
@@ -476,6 +483,11 @@ function McpServerPanel() {
             <p>
               {row.clientId} asks to run {row.tool} ({row.risk}).
             </p>
+            {row.args && Object.keys(row.args).length ? (
+              <p className="max-h-32 overflow-y-auto whitespace-pre-wrap break-all font-mono text-note text-muted-foreground">
+                {typeof row.args === "string" ? row.args : JSON.stringify(row.args, null, 1)}
+              </p>
+            ) : null}
             <div className="flex gap-2">
               <Button
                 size="sm"

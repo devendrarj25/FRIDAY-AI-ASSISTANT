@@ -1,0 +1,346 @@
+{
+  "schema": 2,
+  "name": "Package Lookup",
+  "version": "1.0.0",
+  "category": "developer",
+  "summary": "Find and compare software packages on npm, PyPI, NuGet, crates.io, Maven Central, Go and RubyGems: newest version, licence, dependencies and downloads.",
+  "description": "What a package's own registry says today, without a key: search by words, the newest version and its date, details and dependencies, the version list, two to five packages side by side, download counts, and what a licence asks of you. Release dates, licences and advisories come from deps.dev (CC BY 4.0). It only reads: installing stays in Dev Runner.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["network"],
+  "risk": "safe",
+  "keywords": [
+    "package",
+    "library",
+    "npm",
+    "pypi",
+    "nuget",
+    "crates",
+    "maven",
+    "rubygems",
+    "package version",
+    "dependency licence"
+  ],
+  "inputs": ["query", "ecosystem", "limit", "package", "version", "prerelease", "packages"],
+  "approvalPrompt": "FRIDAY wants to use the Package Lookup toolkit. Allow this?",
+  "requires": {
+    "network": true
+  },
+  "limits": {
+    "timeoutMs": 180000
+  },
+  "actions": {
+    "search": {
+      "summary": "Find packages by what they do",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["find package", "search npm", "library for"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "What the package should do, in a few words, or part of its name.",
+            "maxLength": 200
+          },
+          "ecosystem": {
+            "type": "string",
+            "enum": ["npm", "pypi", "nuget", "crates", "maven", "go", "rubygems"],
+            "description": "The registry. Leave out to look on the common ones."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many to show, 1 to 20 (default 8).",
+            "minimum": 1,
+            "maximum": 20
+          }
+        }
+      },
+      "example": {
+        "query": "pdf parser",
+        "ecosystem": "npm"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "find a package for {query}",
+        "search {ecosystem} for {query}",
+        "is there a library for {query}",
+        "{ecosystem} par {query} package dhundo",
+        "{query} ke liye koi library batao",
+        "{query} के लिए पैकेज खोजो",
+        "find an {ecosystem} package for {query}",
+        "{query} ke liye package dhundo"
+      ],
+      "network": true
+    },
+    "latest": {
+      "summary": "Tell the newest version of a package",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["latest version", "newest version", "package version"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["package"],
+        "properties": {
+          "package": {
+            "type": "string",
+            "description": "The package name as its registry writes it, for example react, @types/node or junit:junit.",
+            "maxLength": 214
+          },
+          "ecosystem": {
+            "type": "string",
+            "enum": ["npm", "pypi", "nuget", "crates", "maven", "go", "rubygems"],
+            "description": "The registry. Leave out to look on the common ones."
+          }
+        }
+      },
+      "example": {
+        "package": "react",
+        "ecosystem": "npm"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "latest version of {package} on {ecosystem}",
+        "what is the latest {package} version on {ecosystem}",
+        "newest version of the {package} package",
+        "{ecosystem} par {package} ka latest version kya hai",
+        "{package} package ka latest version batao",
+        "{package} पैकेज का नया वर्जन क्या है",
+        "latest {ecosystem} version of {package}",
+        "{package} library ka naya version"
+      ],
+      "network": true
+    },
+    "info": {
+      "summary": "Show the details and dependencies of a package",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["package details", "dependencies of", "package info"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["package"],
+        "properties": {
+          "package": {
+            "type": "string",
+            "description": "The package name as its registry writes it, for example react, @types/node or junit:junit.",
+            "maxLength": 214
+          },
+          "ecosystem": {
+            "type": "string",
+            "enum": ["npm", "pypi", "nuget", "crates", "maven", "go", "rubygems"],
+            "description": "The registry. Leave out to look on the common ones."
+          },
+          "version": {
+            "type": "string",
+            "description": "An exact version. Leave out for the newest.",
+            "maxLength": 80
+          }
+        }
+      },
+      "example": {
+        "package": "requests",
+        "ecosystem": "pypi"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "details of the {ecosystem} package {package}",
+        "what does the {package} package depend on",
+        "dependencies of the package {package}",
+        "{ecosystem} package {package} ki details dikhao",
+        "{package} package kya karta hai",
+        "{package} पैकेज की जानकारी दो",
+        "tell me about the {package} package on {ecosystem}",
+        "{package} library ki dependencies dikhao"
+      ],
+      "network": true
+    },
+    "versions": {
+      "summary": "List the released versions of a package",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["all versions", "release dates", "version list"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["package"],
+        "properties": {
+          "package": {
+            "type": "string",
+            "description": "The package name as its registry writes it, for example react, @types/node or junit:junit.",
+            "maxLength": 214
+          },
+          "ecosystem": {
+            "type": "string",
+            "enum": ["npm", "pypi", "nuget", "crates", "maven", "go", "rubygems"],
+            "description": "The registry. Leave out to look on the common ones."
+          },
+          "prerelease": {
+            "type": "boolean",
+            "description": "Also show test releases (beta, rc)."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many to show, 1 to 100 (default 15).",
+            "minimum": 1,
+            "maximum": 100
+          }
+        }
+      },
+      "example": {
+        "package": "serde",
+        "ecosystem": "crates"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "list all versions of the {package} package",
+        "release history of the {package} package",
+        "versions of {package} on {ecosystem}",
+        "{package} package ke saare versions dikhao",
+        "{ecosystem} par {package} ke versions dikhao",
+        "{package} पैकेज के सभी वर्जन दिखाओ"
+      ],
+      "network": true
+    },
+    "compare": {
+      "summary": "Compare two to five packages side by side",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["compare packages", "which package is better"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["packages"],
+        "properties": {
+          "packages": {
+            "type": "string",
+            "description": "Two to five package names, separated by commas or \"vs\".",
+            "maxLength": 600
+          },
+          "ecosystem": {
+            "type": "string",
+            "enum": ["npm", "pypi", "nuget", "crates", "maven", "go", "rubygems"],
+            "description": "The registry. Leave out to look on the common ones."
+          }
+        }
+      },
+      "example": {
+        "packages": "react, vue",
+        "ecosystem": "npm"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "compare the packages {packages}",
+        "compare {packages} on {ecosystem}",
+        "compare the {ecosystem} packages {packages}",
+        "{packages} packages ko compare karo",
+        "{ecosystem} par {packages} compare karo",
+        "{packages} पैकेज की तुलना करो"
+      ],
+      "network": true
+    },
+    "downloads": {
+      "summary": "Tell how often a package is downloaded",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["package downloads", "weekly downloads", "download count"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["package"],
+        "properties": {
+          "package": {
+            "type": "string",
+            "description": "The package name as its registry writes it, for example react, @types/node or junit:junit.",
+            "maxLength": 214
+          },
+          "ecosystem": {
+            "type": "string",
+            "enum": ["npm", "pypi", "nuget", "crates", "maven", "go", "rubygems"],
+            "description": "The registry. Leave out to look on the common ones."
+          }
+        }
+      },
+      "example": {
+        "package": "react",
+        "ecosystem": "npm"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "how many weekly downloads does {package} have",
+        "how popular is the {package} package",
+        "download count of the {ecosystem} package {package}",
+        "{package} package kitni baar download hua",
+        "{ecosystem} par {package} ke weekly downloads",
+        "{package} पैकेज के कितने डाउनलोड हैं"
+      ],
+      "network": true
+    },
+    "licence": {
+      "summary": "Explain the licence of a package",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["package licence", "package license", "open source licence"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["package"],
+        "properties": {
+          "package": {
+            "type": "string",
+            "description": "The package name as its registry writes it, for example react, @types/node or junit:junit.",
+            "maxLength": 214
+          },
+          "ecosystem": {
+            "type": "string",
+            "enum": ["npm", "pypi", "nuget", "crates", "maven", "go", "rubygems"],
+            "description": "The registry. Leave out to look on the common ones."
+          },
+          "version": {
+            "type": "string",
+            "description": "An exact version. Leave out for the newest.",
+            "maxLength": 80
+          }
+        }
+      },
+      "example": {
+        "package": "lodash",
+        "ecosystem": "npm"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "what licence does the {package} package have",
+        "what is the license of {package} on {ecosystem}",
+        "can I use the {package} package commercially",
+        "{package} package ka licence kya hai",
+        "{ecosystem} package {package} ka license batao",
+        "{package} पैकेज का लाइसेंस क्या है"
+      ],
+      "network": true
+    }
+  }
+}

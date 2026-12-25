@@ -322,7 +322,8 @@ describe("wired into the chat turn", () => {
       path.join(__dirname, "../../src/lib/friday/brain/core-brain.ts"),
       "utf8",
     );
-    const manage = brain.indexOf("manageSkillsFromPrompt(prompt)");
+    expect(brain).toContain("await manageSkillsFromPrompt(prompt)");
+    const manage = brain.indexOf("await managePacks(prompt)");
     const route = brain.indexOf("routeSkills(prompt)");
     const agents = brain.indexOf("routeAgents(prompt)");
     expect(manage).toBeGreaterThan(-1);

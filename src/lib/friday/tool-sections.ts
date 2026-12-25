@@ -76,3 +76,13 @@ export const toolLink = (id: string, action?: string) => ({
   to: "/tools" as const,
   search: parseToolsSearch({ tool: id, ...(action ? { action } : {}) }),
 });
+
+/** The same link as one address, for a notice or an answer that keeps a route as text. Pure. */
+export function toolRoute(id: string, action?: string): string {
+  const { search } = toolLink(id, action);
+  const query = new URLSearchParams();
+  if (search.tool) query.set("tool", search.tool);
+  if (search.action) query.set("action", search.action);
+  const text = query.toString();
+  return text ? `/tools?${text}` : "/tools";
+}

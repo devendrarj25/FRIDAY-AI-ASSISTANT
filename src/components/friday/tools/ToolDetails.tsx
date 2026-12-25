@@ -212,7 +212,8 @@ export function ToolDetails({
               <Trouble>
                 <p className="whitespace-pre-wrap break-words text-destructive">
                   {tool.changedOnDisk
-                    ? "The files of this tool changed since its sandbox test, so it stays off until they pass."
+                    ? tool.changedReason ||
+                      "The files of this tool changed since its sandbox test, so it stays off until they pass."
                     : check?.error || "The sandbox test failed."}
                 </p>
                 {check?.steps.length ? (

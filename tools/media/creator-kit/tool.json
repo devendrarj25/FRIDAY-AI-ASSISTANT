@@ -1,0 +1,703 @@
+{
+  "schema": 2,
+  "name": "Creator Kit",
+  "version": "1.0.0",
+  "category": "media",
+  "summary": "For video creators: cut silences, make 9:16 clips, YouTube chapters, clean voice, music under speech, intro and outro, styled captions, thumbnail frames, upload check.",
+  "description": "The jobs a video creator repeats, done with FFmpeg on this PC: find or cut silences, find scenes, make a vertical 1080x1920 clip (cropped or over a blurred background), draft YouTube chapters from the subtitles or check them against YouTube's rules, clean a voice and level it, keep music under speech, join an intro and outro with a crossfade, style Hindi or English captions (and burn them in), pick sharp frames for a thumbnail, split a video into parts, and check a video for YouTube, Shorts or Reels before upload. The source file is never changed, a stopped job leaves nothing behind, and long work shows its progress under Running now. Chapter titles use FRIDAY's own model, a local one first. Nothing is uploaded and nothing is played aloud.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.read", "fs.write"],
+  "risk": "write",
+  "keywords": [
+    "video creator",
+    "youtube",
+    "shorts",
+    "reels",
+    "jump cut",
+    "silence",
+    "chapters",
+    "vertical video",
+    "captions",
+    "thumbnail",
+    "intro",
+    "outro",
+    "background music",
+    "voice cleanup",
+    "upload check"
+  ],
+  "inputs": [
+    "path",
+    "level",
+    "minSeconds",
+    "keep",
+    "out",
+    "overwrite",
+    "sensitivity",
+    "start",
+    "end",
+    "style",
+    "focus",
+    "text",
+    "srt",
+    "count",
+    "strength",
+    "music",
+    "musicDb",
+    "intro",
+    "outro",
+    "fade",
+    "size",
+    "position",
+    "shape",
+    "font",
+    "folder",
+    "target",
+    "parts",
+    "minutes",
+    "at",
+    "exact"
+  ],
+  "requires": {
+    "bins": [
+      {
+        "bin": "ffmpeg",
+        "catalogId": "FFmpeg"
+      },
+      {
+        "bin": "ffprobe",
+        "catalogId": "FFmpeg"
+      }
+    ]
+  },
+  "approvalPrompt": "FRIDAY wants to edit a video or its sound and save the result as a new file. Allow this?",
+  "actions": {
+    "find_silence": {
+      "summary": "List the quiet parts of a video or recording",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["silence", "pauses", "dead air"],
+      "phrases": [
+        "find the silences in {path}",
+        "where are the quiet parts in {path}",
+        "{path} me silence kahan hai",
+        "{path} में खामोशी कहाँ है"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The video or audio file, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "level": {
+            "type": "integer",
+            "description": "How quiet counts as silence, in dB (default -35; -30 finds more).",
+            "minimum": -80,
+            "maximum": -10
+          },
+          "minSeconds": {
+            "type": "number",
+            "description": "The shortest pause that counts, in seconds (default 0.6).",
+            "minimum": 0.1,
+            "maximum": 60
+          }
+        }
+      },
+      "example": {
+        "path": "podcast.mp3"
+      },
+      "approvalPrompt": null
+    },
+    "cut_silence": {
+      "summary": "Cut the silences out of a video or recording",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["jump cut", "remove silence", "remove pauses", "dead air"],
+      "phrases": [
+        "cut the silences out of {path}",
+        "remove the pauses from {path}",
+        "{path} se silence hatao",
+        "{path} से खामोशी हटाओ"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The video or audio file, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "level": {
+            "type": "integer",
+            "description": "How quiet counts as silence, in dB (default -35; -30 finds more).",
+            "minimum": -80,
+            "maximum": -10
+          },
+          "minSeconds": {
+            "type": "number",
+            "description": "The shortest pause that counts, in seconds (default 0.6).",
+            "minimum": 0.1,
+            "maximum": 60
+          },
+          "keep": {
+            "type": "number",
+            "description": "How much of each pause stays on both sides, in seconds (default 0.15).",
+            "minimum": 0,
+            "maximum": 2
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save the result. Default: beside the source, with a suffix.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "path": "clip.mp4"
+      },
+      "approvalPrompt": "FRIDAY wants to CUT the silences out of “{path}” and save it as a new file. Allow this?"
+    },
+    "find_scenes": {
+      "summary": "Find where the scenes of a video change",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["scene detection", "cuts", "shots"],
+      "phrases": [
+        "find the scenes in {path}",
+        "where does the scene change in {path}",
+        "{path} ke scenes dhundo",
+        "{path} के सीन खोजो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The video, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "sensitivity": {
+            "type": "string",
+            "enum": ["few", "normal", "many"],
+            "description": "few: only hard cuts, normal (default), many: softer changes too."
+          }
+        }
+      },
+      "example": {
+        "path": "clip.mp4"
+      },
+      "approvalPrompt": null
+    },
+    "vertical_clip": {
+      "summary": "Make a vertical 9:16 clip for Shorts, Reels or Status",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["vertical video", "9:16", "shorts", "reels", "portrait video"],
+      "phrases": [
+        "make a vertical clip of {path} from {start} to {end}",
+        "turn {path} into a short",
+        "{path} ka vertical reel banao",
+        "{path} का वर्टिकल वीडियो बनाओ"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The video, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "start": {
+            "type": "string",
+            "description": "Where the clip starts (default: the beginning). Seconds (90) or a time like 1:30.",
+            "maxLength": 32
+          },
+          "end": {
+            "type": "string",
+            "description": "Where it ends (default: the end). Seconds (90) or a time like 1:30.",
+            "maxLength": 32
+          },
+          "style": {
+            "type": "string",
+            "enum": ["blur", "crop"],
+            "description": "blur keeps the whole picture over a blurred copy (default); crop fills the screen."
+          },
+          "focus": {
+            "type": "string",
+            "enum": ["left", "center", "right"],
+            "description": "With crop: which side stays (default center)."
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save the result. Default: beside the source, with a suffix.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "path": "clip.mp4",
+        "start": "0:00",
+        "end": "0:30"
+      },
+      "approvalPrompt": "FRIDAY wants to make a VERTICAL clip of “{path}” and save it as a new file. Allow this?"
+    },
+    "chapters": {
+      "summary": "Draft YouTube chapters from subtitles or a video, or check a chapter list",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["youtube chapters", "timestamps", "chapter list"],
+      "phrases": [
+        "make youtube chapters from {srt}",
+        "write chapters for {path}",
+        "{path} ke liye youtube chapters banao",
+        "{path} के लिए यूट्यूब चैप्टर बनाओ"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "A chapter list to check: one \"00:00 Title\" on each line.",
+            "maxLength": 20000
+          },
+          "srt": {
+            "type": "string",
+            "description": "The subtitles (SRT or VTT) to make chapters from.",
+            "maxLength": 4096
+          },
+          "path": {
+            "type": "string",
+            "description": "The video (its length is checked; without subtitles its cuts and pauses are used).",
+            "maxLength": 4096
+          },
+          "count": {
+            "type": "integer",
+            "description": "About how many chapters (default: one for each 2 to 3 minutes).",
+            "minimum": 3,
+            "maximum": 50
+          }
+        }
+      },
+      "example": {
+        "text": "00:00 Intro\n01:30 The recipe\n06:10 Tasting"
+      },
+      "approvalPrompt": null
+    },
+    "clean_voice": {
+      "summary": "Clean a voice recording: less noise and rumble, an even level",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["noise reduction", "remove background noise", "voice cleanup", "denoise"],
+      "phrases": [
+        "clean up the voice in {path}",
+        "remove the background noise from {path}",
+        "{path} ki awaaz saaf karo",
+        "{path} की आवाज़ साफ करो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The video or audio file, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "strength": {
+            "type": "string",
+            "enum": ["light", "medium", "strong"],
+            "description": "How much noise goes (default medium); strong can sound hollow."
+          },
+          "level": {
+            "type": "integer",
+            "description": "The loudness aimed for, in LUFS (default -16).",
+            "minimum": -24,
+            "maximum": -10
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save the result. Default: beside the source, with a suffix.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "path": "podcast.mp3"
+      },
+      "approvalPrompt": "FRIDAY wants to CLEAN the voice in “{path}” and save it as a new file. Allow this?"
+    },
+    "duck_music": {
+      "summary": "Put music under a voice and lower it whenever someone speaks",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["background music", "ducking", "music under voice"],
+      "phrases": [
+        "add {music} as background music to {path}",
+        "put {music} under the voice in {path}",
+        "{path} me {music} background music lagao",
+        "{path} में {music} बैकग्राउंड म्यूज़िक लगाओ"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "music"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The video or recording with the voice.",
+            "maxLength": 4096
+          },
+          "music": {
+            "type": "string",
+            "description": "The music file; it is repeated or cut to the voice's length.",
+            "maxLength": 4096
+          },
+          "musicDb": {
+            "type": "integer",
+            "description": "How loud the music is before it is lowered, in dB (default -10).",
+            "minimum": -40,
+            "maximum": 6
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save the result. Default: beside the source, with a suffix.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "path": "clip.mp4",
+        "music": "podcast.mp3"
+      },
+      "approvalPrompt": "FRIDAY wants to put the music “{music}” under “{path}” and save it as a new file. Allow this?"
+    },
+    "join_with_intro": {
+      "summary": "Add an intro and an outro to a video, with crossfades",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["intro", "outro", "join clips", "crossfade"],
+      "phrases": [
+        "add the intro {intro} to {path}",
+        "join {intro} and {path} with a crossfade",
+        "{path} me {intro} intro lagao",
+        "{path} में {intro} इंट्रो जोड़ो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The main video; the result takes its size and frame rate.",
+            "maxLength": 4096
+          },
+          "intro": {
+            "type": "string",
+            "description": "The video before it.",
+            "maxLength": 4096
+          },
+          "outro": {
+            "type": "string",
+            "description": "The video after it.",
+            "maxLength": 4096
+          },
+          "fade": {
+            "type": "number",
+            "description": "Seconds of crossfade at each join (default 0.5; 0 is a plain cut).",
+            "minimum": 0,
+            "maximum": 5
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save the result. Default: beside the source, with a suffix.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "path": "clip.mp4",
+        "intro": "intro.mp4"
+      },
+      "approvalPrompt": "FRIDAY wants to JOIN an intro or outro to “{path}” and save it as a new file. Allow this?"
+    },
+    "captions_style": {
+      "summary": "Turn subtitles into styled Hindi or English captions, and burn them into a video",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["styled subtitles", "hindi captions", "burn captions", "ass subtitles"],
+      "phrases": [
+        "style the captions {srt}",
+        "put the captions {srt} on {path} in {style} style",
+        "{srt} captions ko {path} par lagao",
+        "{srt} कैप्शन को {path} पर लगाओ"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["srt"],
+        "properties": {
+          "srt": {
+            "type": "string",
+            "description": "The subtitles: an SRT or VTT file.",
+            "maxLength": 4096
+          },
+          "path": {
+            "type": "string",
+            "description": "The video to burn them into. Without it, a styled .ass file is written.",
+            "maxLength": 4096
+          },
+          "style": {
+            "type": "string",
+            "enum": ["classic", "bold", "yellow", "box"],
+            "description": "The look (default bold)."
+          },
+          "size": {
+            "type": "string",
+            "enum": ["small", "medium", "large"],
+            "description": "The size (default medium)."
+          },
+          "position": {
+            "type": "string",
+            "enum": ["bottom", "middle", "top"],
+            "description": "Where on the picture (default bottom)."
+          },
+          "shape": {
+            "type": "string",
+            "enum": ["wide", "vertical"],
+            "description": "Without a video: the picture the captions are for (default wide)."
+          },
+          "font": {
+            "type": "string",
+            "description": "A font on this PC. Default: Nirmala UI for Hindi, Arial otherwise.",
+            "maxLength": 80
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save the result. Default: beside the source, with a suffix.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "srt": "captions.srt",
+        "style": "bold"
+      },
+      "approvalPrompt": "FRIDAY wants to STYLE the captions “{srt}” and save it as a new file. Allow this?"
+    },
+    "best_frames": {
+      "summary": "Save the sharpest, clearest frames of a video for a thumbnail",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["thumbnail", "best frame", "sharp frame", "still"],
+      "phrases": [
+        "find the best thumbnail frames in {path}",
+        "save {count} sharp frames from {path}",
+        "{path} se thumbnail ke liye photo nikalo",
+        "{path} से थंबनेल के लिए फोटो निकालो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The video, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "count": {
+            "type": "integer",
+            "description": "How many (default 5), spread over the video.",
+            "minimum": 1,
+            "maximum": 20
+          },
+          "folder": {
+            "type": "string",
+            "description": "The folder for the results.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "path": "clip.mp4",
+        "count": 3
+      },
+      "approvalPrompt": "FRIDAY wants to save still frames of “{path}” as JPG files. Allow this?"
+    },
+    "upload_check": {
+      "summary": "Check a video before upload: size, length, shape, loudness, black frames",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["upload check", "ready for youtube", "video specs", "shorts limits"],
+      "phrases": [
+        "is {path} ready for {target}",
+        "check {path} before upload",
+        "{path} upload ke liye ready hai kya",
+        "{path} अपलोड के लिए तैयार है क्या"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The video, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "target": {
+            "type": "string",
+            "enum": ["youtube", "shorts", "reels"],
+            "description": "Where it goes (default youtube)."
+          }
+        }
+      },
+      "example": {
+        "path": "clip.mp4",
+        "target": "youtube"
+      },
+      "approvalPrompt": null
+    },
+    "split_parts": {
+      "summary": "Split a video or recording into equal parts, by minutes, or at given times",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["split video", "parts", "cut into pieces"],
+      "phrases": [
+        "split {path} into {parts} parts",
+        "split {path} every {minutes} minutes",
+        "{path} ko {parts} hisso me baanto",
+        "{path} को {parts} हिस्सों में बाँटो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The video or audio file, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "parts": {
+            "type": "integer",
+            "description": "How many equal parts.",
+            "minimum": 2,
+            "maximum": 200
+          },
+          "minutes": {
+            "type": "number",
+            "description": "The length of each part, in minutes.",
+            "minimum": 0.05,
+            "maximum": 600
+          },
+          "at": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "Seconds (90) or a time like 1:30.",
+              "maxLength": 32
+            },
+            "description": "The times to cut at."
+          },
+          "exact": {
+            "type": "boolean",
+            "description": "Encode again for frame-exact cuts (slower)."
+          },
+          "folder": {
+            "type": "string",
+            "description": "The folder for the results.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "path": "clip.mp4",
+        "parts": 2
+      },
+      "approvalPrompt": "FRIDAY wants to SPLIT “{path}” and save the parts as new files. Allow this?"
+    }
+  }
+}

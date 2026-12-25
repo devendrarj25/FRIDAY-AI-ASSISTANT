@@ -55,6 +55,7 @@ describe("one due-date reading", () => {
   it("returns null when the words name no day or time", () => {
     expect(dueFromText("call the accountant", NOW)).toBeNull();
     expect(dueFromText("", NOW)).toBeNull();
+    expect(dueFromText("the office is on the 3rd floor", NOW)).toBeNull();
   });
 
   it("the desk parser delegates, keeping its older answers", () => {
@@ -89,6 +90,34 @@ describe("main-process twin agrees with the renderer reading", () => {
     "tomorrow at 5",
     "18:30",
     "call the accountant",
+    // Minutes beside baje, the hours after midnight, a part of the day without a clock, and calendar dates.
+    "5:30 baje",
+    "aaj shaam 5:30 baje",
+    "17:30 baje",
+    "raat 12 baje",
+    "raat 1 baje",
+    "kal raat 2 baje",
+    "raat 12:30",
+    "raat 9:30",
+    "raat 9 baje",
+    "kal shaam",
+    "kal raat",
+    "kal dopahar",
+    "parso shaam",
+    "shaam ko",
+    "this evening",
+    "5 January",
+    "Jan 5",
+    "5 january shaam 6 baje",
+    "Feb 3rd at 2 pm",
+    "20 tarikh ko",
+    "5 tarikh subah 8 baje",
+    "on the 3rd",
+    "10 January 2028",
+    "30 feb",
+    "29 Feb",
+    "31 tarikh",
+    "buy milk 2",
   ];
   it.each(phrases)("%s", (text) => {
     expect(reminder.dueFromText(text, NOW, 9)).toBe(dueFromText(text, NOW));

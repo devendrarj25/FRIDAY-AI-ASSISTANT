@@ -368,6 +368,23 @@ function cleanOwnerText(value) {
   return items.filter((item) => typeof item === "string" && item.trim()).join("\n");
 }
 
+/** The mark on whatever came out of the owner's books (tools.cjs markLedger, owner-work-logic.ts LEDGER_MARK). */
+const LEDGER_MARK = "FRIDAY_LEDGER";
+
+/**
+ * The owner's text of one chat turn. FRIDAY's own system text and the recent turns are not screened word by word, but
+ * a tool's answer from the books travels in them: their mark is carried over, so the turn is sensitive here and in the
+ * kernel whatever the page said about it.
+ */
+function turnOwnerText(request) {
+  const text = cleanOwnerText(request?.ownerText);
+  const history = Array.isArray(request?.history) ? request.history : [];
+  const carried = [request?.system, ...history.map((row) => row?.text)].some(
+    (part) => typeof part === "string" && part.includes(LEDGER_MARK),
+  );
+  return carried && !text.startsWith(LEDGER_MARK) ? `${LEDGER_MARK}\n${text}` : text;
+}
+
 /**
  * The text a request is classified by before it leaves: the prompt and the owner's own text. The persona and the
  * tool lists of the system text are FRIDAY's, so they are not part of it (a tool called "api key" must not block
@@ -416,5 +433,6 @@ module.exports = {
   describeEgress,
   autoSendable,
   cleanOwnerText,
+  turnOwnerText,
   egressContent,
 };

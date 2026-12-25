@@ -1,0 +1,486 @@
+{
+  "schema": 2,
+  "name": "World Data",
+  "version": "1.0.0",
+  "category": "data",
+  "summary": "Country statistics from the World Bank: GDP, population, inflation, life expectancy and 1,500 more, compared and over the years.",
+  "description": "Official country figures from the World Bank (no key): the latest or any year's figure, a ranked comparison of up to ten countries, a series over the years with its growth rate (ready for the Charts toolkit), a country profile, a search in some 1,500 indicators, and a CSV file. Countries are understood by their English or Hindi name or their code. Every figure carries its year and where the World Bank took it from; answers are kept for a week and marked when they are an old copy.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["network", "fs.write"],
+  "risk": "write",
+  "keywords": [
+    "world bank",
+    "country statistics",
+    "gdp",
+    "population",
+    "inflation",
+    "life expectancy",
+    "jansankhya",
+    "abadi",
+    "mehngai",
+    "जीडीपी",
+    "जनसंख्या",
+    "महंगाई",
+    "आबादी"
+  ],
+  "inputs": [
+    "figure",
+    "indicator",
+    "country",
+    "year",
+    "other",
+    "others",
+    "years",
+    "fromYear",
+    "toYear",
+    "query",
+    "limit",
+    "out",
+    "overwrite"
+  ],
+  "approvalPrompt": "FRIDAY wants to save a file with World Data. Allow this?",
+  "actions": {
+    "indicator": {
+      "summary": "Tell one figure of a country, like its GDP or population",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": [
+        "gdp of",
+        "population of",
+        "inflation in",
+        "life expectancy in",
+        "literacy rate"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "figure": {
+            "type": "string",
+            "description": "One of the common figures.",
+            "enum": [
+              "gdp per capita",
+              "gdp growth",
+              "gdp",
+              "population growth",
+              "population",
+              "inflation",
+              "unemployment",
+              "life expectancy",
+              "literacy rate",
+              "poverty",
+              "birth rate",
+              "death rate",
+              "infant mortality",
+              "exports",
+              "imports",
+              "forex reserves",
+              "government debt",
+              "co2 emissions",
+              "internet users",
+              "forest cover",
+              "military spending"
+            ]
+          },
+          "indicator": {
+            "type": "string",
+            "description": "Any other figure, by its everyday name in any language or its World Bank code, instead of figure.",
+            "maxLength": 160
+          },
+          "country": {
+            "type": "string",
+            "description": "The country by name or code; India when left out.",
+            "maxLength": 80
+          },
+          "year": {
+            "type": "integer",
+            "description": "One year, like 2020; leave out for the latest.",
+            "minimum": 1960,
+            "maximum": 2100
+          }
+        }
+      },
+      "example": {
+        "figure": "gdp",
+        "country": "India"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "{figure} of {country}",
+        "{figure} in {country}",
+        "{figure} of {country} in {year}",
+        "{country} ki {indicator} kitni hai",
+        "{country} ka {indicator} kitna hai",
+        "{country} me {indicator} kitni hai",
+        "{country} की {indicator} कितनी है",
+        "{country} में {indicator} कितनी है"
+      ],
+      "network": true
+    },
+    "compare": {
+      "summary": "Compare countries on one figure",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["compare countries", "country comparison", "gdp comparison"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["country", "other"],
+        "properties": {
+          "figure": {
+            "type": "string",
+            "description": "One of the common figures.",
+            "enum": [
+              "gdp per capita",
+              "gdp growth",
+              "gdp",
+              "population growth",
+              "population",
+              "inflation",
+              "unemployment",
+              "life expectancy",
+              "literacy rate",
+              "poverty",
+              "birth rate",
+              "death rate",
+              "infant mortality",
+              "exports",
+              "imports",
+              "forex reserves",
+              "government debt",
+              "co2 emissions",
+              "internet users",
+              "forest cover",
+              "military spending"
+            ]
+          },
+          "indicator": {
+            "type": "string",
+            "description": "Any other figure, by its everyday name in any language or its World Bank code, instead of figure.",
+            "maxLength": 160
+          },
+          "country": {
+            "type": "string",
+            "description": "The country by name or code.",
+            "maxLength": 80
+          },
+          "other": {
+            "type": "string",
+            "description": "The second country.",
+            "maxLength": 80
+          },
+          "others": {
+            "type": "array",
+            "description": "More countries.",
+            "items": {
+              "type": "string",
+              "description": "One of them.",
+              "maxLength": 80
+            }
+          },
+          "year": {
+            "type": "integer",
+            "description": "One year, like 2020; leave out for the latest.",
+            "minimum": 1960,
+            "maximum": 2100
+          }
+        }
+      },
+      "example": {
+        "figure": "population",
+        "country": "India",
+        "other": "China"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "compare the {figure} of {country} and {other}",
+        "compare {country} and {other} by {figure}",
+        "{country} vs {other} {figure}",
+        "{country} aur {other} ka {figure} compare karo",
+        "{country} aur {other} ki {indicator} ki tulna karo",
+        "{country} और {other} की {indicator} की तुलना करो"
+      ],
+      "network": true
+    },
+    "series": {
+      "summary": "Show a country's figure over the years",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["over the years", "gdp history", "population history", "inflation history"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "figure": {
+            "type": "string",
+            "description": "One of the common figures.",
+            "enum": [
+              "gdp per capita",
+              "gdp growth",
+              "gdp",
+              "population growth",
+              "population",
+              "inflation",
+              "unemployment",
+              "life expectancy",
+              "literacy rate",
+              "poverty",
+              "birth rate",
+              "death rate",
+              "infant mortality",
+              "exports",
+              "imports",
+              "forex reserves",
+              "government debt",
+              "co2 emissions",
+              "internet users",
+              "forest cover",
+              "military spending"
+            ]
+          },
+          "indicator": {
+            "type": "string",
+            "description": "Any other figure, by its everyday name in any language or its World Bank code, instead of figure.",
+            "maxLength": 160
+          },
+          "country": {
+            "type": "string",
+            "description": "The country by name or code; India when left out.",
+            "maxLength": 80
+          },
+          "other": {
+            "type": "string",
+            "description": "The second country.",
+            "maxLength": 80
+          },
+          "years": {
+            "type": "number",
+            "description": "How many years back (20 when nothing is said).",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "fromYear": {
+            "type": "integer",
+            "description": "The first year, like 2000.",
+            "minimum": 1960,
+            "maximum": 2100
+          },
+          "toYear": {
+            "type": "integer",
+            "description": "The last year; the latest when left out.",
+            "minimum": 1960,
+            "maximum": 2100
+          }
+        }
+      },
+      "example": {
+        "figure": "inflation",
+        "country": "India",
+        "fromYear": 2010
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "{figure} of {country} over the last {years} years",
+        "{figure} of {country} over the years",
+        "{figure} of {country} since {fromYear}",
+        "{country} ka {indicator} pichle {years} saal me",
+        "{country} ka {indicator} saal dar saal",
+        "{country} की {indicator} पिछले {years} साल में"
+      ],
+      "network": true
+    },
+    "find_indicator": {
+      "summary": "Find which figures the World Bank has",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["world bank indicator", "find statistics", "indicator code"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Words of the figure, like youth unemployment or rice.",
+            "maxLength": 120
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many, 1 to 40 (10 when left out).",
+            "minimum": 1,
+            "maximum": 40
+          }
+        }
+      },
+      "example": {
+        "query": "renewable energy"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "find world bank indicators for {query}",
+        "which statistics are there about {query}",
+        "world bank me {query} ka data dhundo",
+        "वर्ल्ड बैंक में {query} का डेटा ढूंढो"
+      ],
+      "network": true
+    },
+    "country_profile": {
+      "summary": "Give a short profile of a country in figures",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["country profile", "country facts", "economy overview"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "country": {
+            "type": "string",
+            "description": "The country by name or code; India when left out.",
+            "maxLength": 80
+          }
+        }
+      },
+      "example": {
+        "country": "Japan"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "country profile of {country}",
+        "profile of the country {country}",
+        "key facts and figures about {country}",
+        "{country} desh ki profile dikhao",
+        "{country} desh ke aankde batao",
+        "{country} देश के आंकड़े बताओ"
+      ],
+      "network": true
+    },
+    "to_csv": {
+      "summary": "Save a figure of some countries over the years as a CSV file",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["export csv", "gdp csv", "world bank csv"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "figure": {
+            "type": "string",
+            "description": "One of the common figures.",
+            "enum": [
+              "gdp per capita",
+              "gdp growth",
+              "gdp",
+              "population growth",
+              "population",
+              "inflation",
+              "unemployment",
+              "life expectancy",
+              "literacy rate",
+              "poverty",
+              "birth rate",
+              "death rate",
+              "infant mortality",
+              "exports",
+              "imports",
+              "forex reserves",
+              "government debt",
+              "co2 emissions",
+              "internet users",
+              "forest cover",
+              "military spending"
+            ]
+          },
+          "indicator": {
+            "type": "string",
+            "description": "Any other figure, by its everyday name in any language or its World Bank code, instead of figure.",
+            "maxLength": 160
+          },
+          "country": {
+            "type": "string",
+            "description": "The country by name or code; India when left out.",
+            "maxLength": 80
+          },
+          "other": {
+            "type": "string",
+            "description": "The second country.",
+            "maxLength": 80
+          },
+          "others": {
+            "type": "array",
+            "description": "More countries.",
+            "items": {
+              "type": "string",
+              "description": "One of them.",
+              "maxLength": 80
+            }
+          },
+          "years": {
+            "type": "number",
+            "description": "How many years back (20 when nothing is said).",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "fromYear": {
+            "type": "integer",
+            "description": "The first year, like 2000.",
+            "minimum": 1960,
+            "maximum": 2100
+          },
+          "toYear": {
+            "type": "integer",
+            "description": "The last year; the latest when left out.",
+            "minimum": 1960,
+            "maximum": 2100
+          },
+          "out": {
+            "type": "string",
+            "description": "The file to write, ending in .csv (exports/ when left out).",
+            "maxLength": 400
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace the file when it exists."
+          }
+        }
+      },
+      "example": {
+        "figure": "gdp",
+        "country": "India",
+        "other": "China",
+        "fromYear": 2000
+      },
+      "approvalPrompt": "FRIDAY wants to save these country figures in a CSV file. Allow this?",
+      "phrases": [
+        "save the {figure} of {country} as csv",
+        "export {figure} of {country} and {other} to csv",
+        "{country} ka {indicator} csv me save karo",
+        "{country} की {indicator} सीएसवी में सेव करो"
+      ],
+      "network": true
+    }
+  },
+  "aliases": {}
+}

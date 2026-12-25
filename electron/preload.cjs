@@ -56,6 +56,7 @@ contextBridge.exposeInMainWorld("friday", {
 
   onChatDelta: on("chat:delta"),
   onChatTool: on("chat:tool"),
+  onChatToolProposal: on("chat:tool-proposal"),
   onChatDone: on("chat:done"),
   onChatError: on("chat:error"),
 
@@ -826,6 +827,12 @@ contextBridge.exposeInMainWorld("friday", {
     ipcRenderer.invoke("skills:invoke", id, input || {}, options || {}),
 
   listToolPacks: () => ipcRenderer.invoke("toolpacks:list"),
+  // An action's example, with the sample files it names put in the FRIDAY folder: { ok, input, copied } or an error.
+  prepareToolExample: (example) => ipcRenderer.invoke("toolpacks:example", example || {}),
+  // A toolkit's calls to the owner's tasks and books: the main window takes each once and answers it.
+  takeDeskRequests: () => ipcRenderer.invoke("desk:take"),
+  answerDeskRequest: (id, answer) => ipcRenderer.invoke("desk:answer", id, answer),
+  onDeskRequest: on("desk:request"),
   // Saving over a tool that is there needs `replace`; without it the answer says the id is taken.
   writeToolPack: (pack, options) => ipcRenderer.invoke("toolpacks:write", pack, options || {}),
   verifyToolPack: (candidate) => ipcRenderer.invoke("toolpacks:verify", candidate),

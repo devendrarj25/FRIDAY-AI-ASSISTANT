@@ -532,6 +532,7 @@ function mapTools(result) {
   return tools
     .map((tool) => ({
       name: String(tool?.name || "").trim(),
+      title: String(tool?.title || ""),
       description: String(tool?.description || ""),
       inputSchema:
         tool?.inputSchema && typeof tool.inputSchema === "object" ? tool.inputSchema : null,

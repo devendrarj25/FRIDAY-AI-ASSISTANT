@@ -303,7 +303,7 @@ function ToolsPage() {
     onTestShortcut(t, a);
     setTrying(a.key);
     try {
-      await test.runAction(t, a, { ...a.example });
+      await test.runExample(t, a);
     } finally {
       setTrying(null);
     }

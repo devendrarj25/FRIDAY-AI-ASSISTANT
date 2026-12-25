@@ -904,7 +904,8 @@ const desktop = (): VoiceDesktop | null =>
  */
 function ownedBrain(taskId: string): Parameters<typeof askBrain>[1]["brain"] {
   return {
-    send: (prompt) => brain.send(prompt, { ...VOICE_SEND, owner: { kind: "task", taskId } }),
+    send: (prompt, options) =>
+      brain.send(prompt, { ...VOICE_SEND, ...options, owner: { kind: "task", taskId } }),
     subscribe: (listener) => brain.subscribe(listener),
     getSnapshot: () => brain.getSnapshot(),
   };
@@ -9686,6 +9687,7 @@ class AssistantModeStore {
         await context.checkpoint();
         const done = await askBrain(translationPrompt(heard, to), {
           brain: ownedBrain(task.id),
+          origin: "content",
           timeoutMs: 60_000,
         });
         await context.checkpoint();
@@ -9706,6 +9708,7 @@ class AssistantModeStore {
       await context.checkpoint();
       const done = await askBrain(minutesPrompt(note), {
         brain: ownedBrain(task.id),
+        origin: "content",
         timeoutMs: 300_000,
       });
       await context.checkpoint();

@@ -1,9 +1,9 @@
 /**
  * The routing table of the shipped toolkits: what the owner says in English, Hinglish and Hindi, the action FRIDAY
  * must pick for it and the arguments she must read, and everyday talk that must pick nothing. The table is
- * core/fixtures/tool-routing-golden.json; the catalogue is the real one, read the way the desktop reads it.
+ * core/fixtures/tool-routing-golden.json with every file of core/fixtures/tool-routing/; the catalogue is the real one, read the way the desktop reads it.
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -24,9 +24,23 @@ type Row = {
   args?: Record<string, unknown>;
   missing?: boolean;
 };
-const golden = JSON.parse(
-  readFileSync(path.join(__dirname, "../fixtures/tool-routing-golden.json"), "utf8"),
-) as { requests: Row[]; talk: string[] };
+type Table = { requests: Row[]; talk: string[] };
+const FIXTURES = path.join(__dirname, "../fixtures");
+const FOLDER = path.join(FIXTURES, "tool-routing");
+const files = [
+  path.join(FIXTURES, "tool-routing-golden.json"),
+  ...(existsSync(FOLDER)
+    ? readdirSync(FOLDER)
+        .filter((name) => name.endsWith(".json"))
+        .sort()
+        .map((name) => path.join(FOLDER, name))
+    : []),
+];
+const tables = files.map((file) => JSON.parse(readFileSync(file, "utf8")) as Table);
+const golden: Table = {
+  requests: tables.flatMap((table) => table.requests),
+  talk: tables.flatMap((table) => table.talk ?? []),
+};
 
 const idOf = (entry: ActionEntry | undefined | null) =>
   entry ? `${entry.tool.id}#${entry.action?.name}` : "";
@@ -61,7 +75,9 @@ describe("the routing table", () => {
       count.set(id, (count.get(id) ?? 0) + 1);
     }
     const named = packs.filter((pack) => count.has(pack.id));
-    expect(named.length).toBeGreaterThanOrEqual(50);
+    // Every toolkit FRIDAY ships is in a table, so a new one cannot come in unheard.
+    expect(packs.filter((pack) => !count.has(pack.id)).map((pack) => pack.id)).toEqual([]);
+    expect(named.length).toBeGreaterThanOrEqual(75);
     for (const pack of named) {
       expect(count.get(pack.id), pack.id).toBeGreaterThanOrEqual(3);
       expect([...spoken.get(pack.id)!].sort(), pack.id).toEqual(["en", "hi", "hinglish"]);

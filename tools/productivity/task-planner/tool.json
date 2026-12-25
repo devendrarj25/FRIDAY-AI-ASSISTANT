@@ -1,0 +1,556 @@
+{
+  "schema": 2,
+  "name": "Tasks & Day Planner",
+  "version": "1.0.0",
+  "category": "productivity",
+  "summary": "Your to-do list: add, finish, change, plan the day, review the week, split a goal, export to a calendar.",
+  "description": "The to-do list FRIDAY already keeps (the To-do panel), as tools. Add a task in plain words with a time, priority, list and length; finish, reopen, change or remove one by its words; get a time-blocked proposal for a day around your events; review what was done, what slipped and what is coming; split a goal into draft steps with FRIDAY's own brain; and save tasks as an .ics file. Changes ask first; plans and reviews change nothing.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.write"],
+  "risk": "write",
+  "keywords": [
+    "task",
+    "tasks",
+    "to-do",
+    "todo",
+    "to do list",
+    "kaam",
+    "plan my day",
+    "day planner",
+    "priority",
+    "deadline",
+    "weekly review",
+    "काम",
+    "टास्क"
+  ],
+  "inputs": [
+    "filter",
+    "list",
+    "text",
+    "priority",
+    "limit",
+    "dueAt",
+    "estimateMin",
+    "note",
+    "steps",
+    "task",
+    "title",
+    "noDue",
+    "date",
+    "workStart",
+    "workEnd",
+    "events",
+    "breakMin",
+    "defaultMin",
+    "week",
+    "goal",
+    "count",
+    "out",
+    "kind",
+    "includeDone",
+    "overwrite"
+  ],
+  "approvalPrompt": "FRIDAY wants to use the Tasks & Day Planner toolkit. Allow this?",
+  "actions": {
+    "list_tasks": {
+      "summary": "List tasks: open, for today, overdue, this week, finished or all",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["my tasks", "to-do list", "overdue tasks", "kaam ki list", "pending tasks"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "filter": {
+            "type": "string",
+            "enum": ["open", "today", "overdue", "week", "done", "all"],
+            "description": "Which tasks."
+          },
+          "list": {
+            "type": "string",
+            "description": "The list it belongs to, for example home or office.",
+            "maxLength": 60
+          },
+          "text": {
+            "type": "string",
+            "description": "Only tasks that contain these words.",
+            "maxLength": 200
+          },
+          "priority": {
+            "type": "string",
+            "enum": ["high", "normal", "low"],
+            "description": "Priority."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Most rows.",
+            "minimum": 1,
+            "maximum": 200
+          }
+        }
+      },
+      "example": {
+        "filter": "today"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "show my tasks",
+        "what is on my to-do list",
+        "{filter} tasks",
+        "mere tasks dikhao",
+        "aaj ke kaam dikhao",
+        "pending kaam batao",
+        "मेरे टास्क दिखाओ",
+        "आज के काम दिखाओ"
+      ]
+    },
+    "add_task": {
+      "summary": "Add a task to the to-do list, with its time, priority and list",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["add task", "new task", "to-do", "kaam likho", "task banao"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The task in plain words; a time, “urgent”, “#home” or “takes 30 min” inside it are read.",
+            "maxLength": 400
+          },
+          "dueAt": {
+            "type": "string",
+            "description": "When it is due: 2027-01-05 17:00, tomorrow 5 pm, kal 5 baje.",
+            "maxLength": 100
+          },
+          "priority": {
+            "type": "string",
+            "enum": ["high", "normal", "low"],
+            "description": "Priority."
+          },
+          "list": {
+            "type": "string",
+            "description": "The list it belongs to, for example home or office.",
+            "maxLength": 60
+          },
+          "estimateMin": {
+            "type": "integer",
+            "description": "How long it takes, in minutes.",
+            "minimum": 5,
+            "maximum": 1440
+          },
+          "note": {
+            "type": "string",
+            "description": "A note kept with the task.",
+            "maxLength": 1000
+          },
+          "steps": {
+            "type": "array",
+            "description": "The steps of a goal: each becomes its own task in a list named after the text.",
+            "items": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        }
+      },
+      "example": {
+        "text": "send the invoice kal 5 baje"
+      },
+      "approvalPrompt": "FRIDAY wants to ADD the task “{text}”. Allow this?",
+      "phrases": [
+        "add a task {text}",
+        "add {text} to my to-do list",
+        "new task {text}",
+        "todo me {text} add karo",
+        "task likho {text}",
+        "ek task banao {text}",
+        "टास्क जोड़ो {text}",
+        "मेरी लिस्ट में {text} जोड़ो"
+      ]
+    },
+    "complete": {
+      "summary": "Mark a task done",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["task done", "finish task", "kaam ho gaya", "tick off"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["task"],
+        "properties": {
+          "task": {
+            "type": "string",
+            "description": "The task: words of its title, or its id from list_tasks.",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": {
+        "task": "send the invoice"
+      },
+      "approvalPrompt": "FRIDAY wants to mark the task “{task}” DONE. Allow this?",
+      "phrases": [
+        "mark the task {task} done",
+        "complete the task {task}",
+        "tick off {task} from my tasks",
+        "{task} wala task ho gaya",
+        "{task} task complete karo",
+        "टास्क {task} पूरा हो गया"
+      ]
+    },
+    "reopen": {
+      "summary": "Open a finished task again",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["reopen task", "undo done", "task wapas kholo"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["task"],
+        "properties": {
+          "task": {
+            "type": "string",
+            "description": "The task: words of its title, or its id from list_tasks.",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": {
+        "task": "send the invoice"
+      },
+      "approvalPrompt": "FRIDAY wants to REOPEN the task “{task}”. Allow this?",
+      "phrases": [
+        "reopen the task {task}",
+        "mark the task {task} not done",
+        "{task} task wapas kholo",
+        "टास्क {task} फिर से खोलो"
+      ]
+    },
+    "edit": {
+      "summary": "Change a task's title, due time, priority, list, length or note",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["edit task", "reschedule task", "change priority", "task ki date badlo"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["task"],
+        "properties": {
+          "task": {
+            "type": "string",
+            "description": "The task: words of its title, or its id from list_tasks.",
+            "maxLength": 200
+          },
+          "title": {
+            "type": "string",
+            "description": "The new title.",
+            "maxLength": 200
+          },
+          "dueAt": {
+            "type": "string",
+            "description": "When it is due: 2027-01-05 17:00, tomorrow 5 pm, kal 5 baje.",
+            "maxLength": 100
+          },
+          "noDue": {
+            "type": "boolean",
+            "description": "Take the due time away."
+          },
+          "priority": {
+            "type": "string",
+            "enum": ["high", "normal", "low"],
+            "description": "Priority."
+          },
+          "list": {
+            "type": "string",
+            "description": "The list it belongs to, for example home or office.",
+            "maxLength": 60
+          },
+          "estimateMin": {
+            "type": "integer",
+            "description": "How long it takes, in minutes.",
+            "minimum": 5,
+            "maximum": 1440
+          },
+          "note": {
+            "type": "string",
+            "description": "A note kept with the task.",
+            "maxLength": 1000
+          }
+        }
+      },
+      "example": {
+        "task": "send the invoice",
+        "priority": "high"
+      },
+      "approvalPrompt": "FRIDAY wants to CHANGE the task “{task}”. Allow this?",
+      "phrases": [
+        "change the task {task} to {priority} priority",
+        "reschedule the task {task} to {dueAt}",
+        "move the task {task} to {dueAt}",
+        "{task} task ko {dueAt} par karo",
+        "{task} task ki priority {priority} karo",
+        "टास्क {task} को {dueAt} पर करो"
+      ]
+    },
+    "remove": {
+      "summary": "Remove a task from the to-do list",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["delete task", "remove task", "task hatao"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["task"],
+        "properties": {
+          "task": {
+            "type": "string",
+            "description": "The task: words of its title, or its id from list_tasks.",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": {
+        "task": "send the invoice"
+      },
+      "approvalPrompt": "FRIDAY wants to REMOVE the task “{task}” from your to-do list. Allow this?",
+      "phrases": [
+        "delete the task {task}",
+        "remove the task {task}",
+        "{task} task hata do",
+        "{task} ko todo se hatao",
+        "टास्क {task} हटा दो"
+      ]
+    },
+    "plan_day": {
+      "summary": "Propose a time-blocked plan for a day from your tasks and events",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["plan my day", "time blocking", "day plan", "schedule my tasks", "aaj ka plan"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "date": {
+            "type": "string",
+            "description": "The day as YYYY-MM-DD; today when left out.",
+            "maxLength": 40
+          },
+          "workStart": {
+            "type": "string",
+            "description": "Start of the working day, HH:MM.",
+            "maxLength": 5
+          },
+          "workEnd": {
+            "type": "string",
+            "description": "End of the working day, HH:MM.",
+            "maxLength": 5
+          },
+          "events": {
+            "type": "array",
+            "description": "Events to plan around: title, start and end as HH:MM or local ISO time.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string",
+                  "maxLength": 120
+                },
+                "start": {
+                  "type": "string",
+                  "maxLength": 40
+                },
+                "end": {
+                  "type": "string",
+                  "maxLength": 40
+                }
+              }
+            }
+          },
+          "breakMin": {
+            "type": "integer",
+            "description": "Minutes between tasks.",
+            "minimum": 0,
+            "maximum": 60
+          },
+          "defaultMin": {
+            "type": "integer",
+            "description": "Length of a task that has none, in minutes.",
+            "minimum": 5,
+            "maximum": 240
+          }
+        }
+      },
+      "example": {
+        "workStart": "10:00",
+        "workEnd": "18:00",
+        "events": [
+          {
+            "title": "Team call",
+            "start": "11:00",
+            "end": "11:30"
+          }
+        ]
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "plan my day",
+        "make a plan for today from my tasks",
+        "time block my day",
+        "aaj ka plan banao",
+        "mera din plan karo",
+        "kal ka plan banao",
+        "मेरे दिन का प्लान बनाओ",
+        "आज का प्लान बनाओ"
+      ]
+    },
+    "week_review": {
+      "summary": "Review the week: done, slipped and coming",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["weekly review", "week summary", "kya kiya is hafte", "what slipped"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "week": {
+            "type": "string",
+            "enum": ["this", "last"],
+            "description": "Which week."
+          }
+        }
+      },
+      "example": {
+        "week": "this"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "review my week",
+        "weekly review of my tasks",
+        "what did I finish this week",
+        "is hafte kya kaam hua",
+        "{week} week review",
+        "hafte ka review karo",
+        "इस हफ्ते का रिव्यू दिखाओ"
+      ]
+    },
+    "break_down": {
+      "summary": "Split a goal into steps with FRIDAY's own brain (a draft, nothing is saved)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["break down", "split goal", "steps for", "kaise karu step by step", "subtasks"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["goal"],
+        "properties": {
+          "goal": {
+            "type": "string",
+            "description": "The goal to split.",
+            "maxLength": 2000
+          },
+          "count": {
+            "type": "integer",
+            "description": "Most steps.",
+            "minimum": 2,
+            "maximum": 12
+          }
+        }
+      },
+      "example": {
+        "goal": "plan a family trip to Jaipur",
+        "count": 5
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "break down the goal {goal}",
+        "split the goal {goal} into steps",
+        "make subtasks for {goal}",
+        "{goal} ko steps me todo",
+        "{goal} ko chhote tasks me baanto",
+        "{goal} को छोटे कामों में बांटो"
+      ],
+      "limits": {
+        "timeoutMs": 120000
+      }
+    },
+    "export_ics": {
+      "summary": "Save tasks as an .ics calendar file",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["export tasks", "ics", "calendar file", "tasks calendar me"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "out": {
+            "type": "string",
+            "description": "File to write, ending in .ics; exports folder when left out.",
+            "maxLength": 500
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["events", "todos"],
+            "description": "events for Google Calendar and Outlook, todos for an app with to-dos."
+          },
+          "includeDone": {
+            "type": "boolean",
+            "description": "Finished tasks too."
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing file."
+          }
+        }
+      },
+      "example": {
+        "kind": "events"
+      },
+      "approvalPrompt": "FRIDAY wants to SAVE your tasks as a calendar file. Allow this?",
+      "phrases": [
+        "export my tasks to a calendar file",
+        "save my tasks as ics",
+        "mere tasks ka calendar file banao",
+        "tasks ko ics me export karo",
+        "मेरे टास्क की कैलेंडर फाइल बनाओ"
+      ]
+    }
+  },
+  "aliases": {}
+}

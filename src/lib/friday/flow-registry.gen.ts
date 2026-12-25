@@ -956,6 +956,14 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "desk:answer",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "desk:take",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "dev:branch",
       file: "electron/main.cjs",
     },
@@ -2412,6 +2420,10 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "toolpacks:example",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "toolpacks:export",
       file: "electron/main.cjs",
     },
@@ -2998,6 +3010,10 @@ export const FLOW_REGISTRY = {
       file: "kernel/companion.py",
     },
     {
+      kind: "b",
+      file: "kernel/file_tools.py",
+    },
+    {
       kind: "bandpass",
       file: "kernel/voice_fx.py",
     },
@@ -3198,6 +3214,10 @@ export const FLOW_REGISTRY = {
       file: "kernel/file_tools.py",
     },
     {
+      kind: "n",
+      file: "kernel/file_tools.py",
+    },
+    {
       kind: "null",
       file: "kernel/desktop_tools.py",
     },
@@ -3299,7 +3319,7 @@ export const FLOW_REGISTRY = {
     },
     {
       kind: "s",
-      file: "kernel/office_tools.py",
+      file: "kernel/file_tools.py",
     },
     {
       kind: "S",
@@ -8363,6 +8383,12 @@ export const FLOW_REGISTRY = {
       file: "tools/applications/window-layout/tool.json",
     },
     {
+      id: "tools/applications/work-setups/tool",
+      kind: "tool",
+      name: "Work Setups",
+      file: "tools/applications/work-setups/tool.json",
+    },
+    {
       id: "tools/automation/clipboard-manager/tool",
       kind: "tool",
       name: "Clipboard",
@@ -8423,6 +8449,12 @@ export const FLOW_REGISTRY = {
       file: "tools/data/regex-lab/tool.json",
     },
     {
+      id: "tools/developer/dev-env/tool",
+      kind: "tool",
+      name: "Developer Environment",
+      file: "tools/developer/dev-env/tool.json",
+    },
+    {
       id: "tools/developer/dev-runner/tool",
       kind: "tool",
       name: "Dev Runner",
@@ -8439,6 +8471,18 @@ export const FLOW_REGISTRY = {
       kind: "tool",
       name: "GitHub",
       file: "tools/developer/github/tool.json",
+    },
+    {
+      id: "tools/developer/package-lookup/tool",
+      kind: "tool",
+      name: "Package Lookup",
+      file: "tools/developer/package-lookup/tool.json",
+    },
+    {
+      id: "tools/developer/security-advisories/tool",
+      kind: "tool",
+      name: "Security Advisories",
+      file: "tools/developer/security-advisories/tool.json",
     },
     {
       id: "tools/developer/shell/tool",
@@ -8495,6 +8539,12 @@ export const FLOW_REGISTRY = {
       file: "tools/filesystem/backup-sync/tool.json",
     },
     {
+      id: "tools/filesystem/bulk-rename/tool",
+      kind: "tool",
+      name: "Bulk Rename",
+      file: "tools/filesystem/bulk-rename/tool.json",
+    },
+    {
       id: "tools/filesystem/code-search/tool",
       kind: "tool",
       name: "Code & File Search",
@@ -8513,16 +8563,76 @@ export const FLOW_REGISTRY = {
       file: "tools/filesystem/files/tool.json",
     },
     {
+      id: "tools/filesystem/pc-search/tool",
+      kind: "tool",
+      name: "Instant PC Search",
+      file: "tools/filesystem/pc-search/tool.json",
+    },
+    {
+      id: "tools/filesystem/private-files/tool",
+      kind: "tool",
+      name: "Private Files",
+      file: "tools/filesystem/private-files/tool.json",
+    },
+    {
+      id: "tools/filesystem/recycle-bin/tool",
+      kind: "tool",
+      name: "Recycle Bin",
+      file: "tools/filesystem/recycle-bin/tool.json",
+    },
+    {
+      id: "tools/knowledge/alerts/tool",
+      kind: "tool",
+      name: "Alerts & Earthquakes",
+      file: "tools/knowledge/alerts/tool.json",
+    },
+    {
+      id: "tools/knowledge/books-shows/tool",
+      kind: "tool",
+      name: "Books & Shows",
+      file: "tools/knowledge/books-shows/tool.json",
+    },
+    {
+      id: "tools/knowledge/food-facts/tool",
+      kind: "tool",
+      name: "Food Facts",
+      file: "tools/knowledge/food-facts/tool.json",
+    },
+    {
       id: "tools/knowledge/knowledge/tool",
       kind: "tool",
       name: "Knowledge & Dictionary",
       file: "tools/knowledge/knowledge/tool.json",
     },
     {
+      id: "tools/knowledge/maps-routes/tool",
+      kind: "tool",
+      name: "Maps & Routes",
+      file: "tools/knowledge/maps-routes/tool.json",
+    },
+    {
       id: "tools/knowledge/news-feeds/tool",
       kind: "tool",
       name: "News & Feeds",
       file: "tools/knowledge/news-feeds/tool.json",
+    },
+    {
+      id: "tools/knowledge/papers/tool",
+      kind: "tool",
+      name: "Papers",
+      file: "tools/knowledge/papers/tool.json",
+    },
+    {
+      id: "tools/knowledge/space/tool",
+      kind: "tool",
+      name: "Space",
+      file: "tools/knowledge/space/tool.json",
+    },
+    {
+      id: "tools/knowledge/study-cards/tool",
+      kind: "tool",
+      name: "Study Cards",
+      file: "tools/knowledge/study-cards/tool.json",
     },
     {
       id: "tools/knowledge/weather/tool",
@@ -8549,16 +8659,34 @@ export const FLOW_REGISTRY = {
       file: "tools/media/av-studio/tool.json",
     },
     {
+      id: "tools/media/creator-kit/tool",
+      kind: "tool",
+      name: "Creator Kit",
+      file: "tools/media/creator-kit/tool.json",
+    },
+    {
       id: "tools/media/image-studio/tool",
       kind: "tool",
       name: "Image Studio",
       file: "tools/media/image-studio/tool.json",
     },
     {
+      id: "tools/media/media-control/tool",
+      kind: "tool",
+      name: "Now Playing",
+      file: "tools/media/media-control/tool.json",
+    },
+    {
       id: "tools/media/media-studio/tool",
       kind: "tool",
       name: "Media Studio",
       file: "tools/media/media-studio/tool.json",
+    },
+    {
+      id: "tools/media/radio/tool",
+      kind: "tool",
+      name: "Radio",
+      file: "tools/media/radio/tool.json",
     },
     {
       id: "tools/media/screen-recorder/tool",
@@ -8573,10 +8701,22 @@ export const FLOW_REGISTRY = {
       file: "tools/network/downloads/tool.json",
     },
     {
+      id: "tools/network/local-share/tool",
+      kind: "tool",
+      name: "Local Share",
+      file: "tools/network/local-share/tool.json",
+    },
+    {
       id: "tools/network/network-doctor/tool",
       kind: "tool",
       name: "Network Doctor",
       file: "tools/network/network-doctor/tool.json",
+    },
+    {
+      id: "tools/productivity/contacts/tool",
+      kind: "tool",
+      name: "Contacts & Messages",
+      file: "tools/productivity/contacts/tool.json",
     },
     {
       id: "tools/productivity/language-studio/tool",
@@ -8585,16 +8725,40 @@ export const FLOW_REGISTRY = {
       file: "tools/productivity/language-studio/tool.json",
     },
     {
+      id: "tools/productivity/money-desk/tool",
+      kind: "tool",
+      name: "Money Desk",
+      file: "tools/productivity/money-desk/tool.json",
+    },
+    {
       id: "tools/productivity/notes-memory/tool",
       kind: "tool",
       name: "Notes & Memory",
       file: "tools/productivity/notes-memory/tool.json",
     },
     {
+      id: "tools/productivity/snippets/tool",
+      kind: "tool",
+      name: "Snippets & Quick Links",
+      file: "tools/productivity/snippets/tool.json",
+    },
+    {
+      id: "tools/productivity/task-planner/tool",
+      kind: "tool",
+      name: "Tasks & Day Planner",
+      file: "tools/productivity/task-planner/tool.json",
+    },
+    {
       id: "tools/system/event-logs/tool",
       kind: "tool",
       name: "Event Logs",
       file: "tools/system/event-logs/tool.json",
+    },
+    {
+      id: "tools/system/file-safety/tool",
+      kind: "tool",
+      name: "File Safety",
+      file: "tools/system/file-safety/tool.json",
     },
     {
       id: "tools/system/packages/tool",
@@ -8627,6 +8791,12 @@ export const FLOW_REGISTRY = {
       file: "tools/system/task-scheduler/tool.json",
     },
     {
+      id: "tools/system/windows-repair/tool",
+      kind: "tool",
+      name: "Windows Repair",
+      file: "tools/system/windows-repair/tool.json",
+    },
+    {
       id: "tools/system/windows-settings/tool",
       kind: "tool",
       name: "Windows Settings",
@@ -8637,6 +8807,12 @@ export const FLOW_REGISTRY = {
       kind: "tool",
       name: "Text Toolkit",
       file: "tools/text/text-toolkit/tool.json",
+    },
+    {
+      id: "tools/time/holidays/tool",
+      kind: "tool",
+      name: "Holidays",
+      file: "tools/time/holidays/tool.json",
     },
     {
       id: "tools/time/reminders/tool",
@@ -9551,12 +9727,12 @@ export const FLOW_REGISTRY = {
       total: 200,
     },
     capabilities: {
-      mapped: 1002,
-      total: 1002,
+      mapped: 1028,
+      total: 1028,
     },
     ipc: {
-      mapped: 627,
-      total: 627,
+      mapped: 630,
+      total: 630,
     },
     kernel: {
       mapped: 14,

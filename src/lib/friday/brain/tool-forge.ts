@@ -25,6 +25,9 @@ export type { ToolForgeHost, ToolForgeOptions, ToolForgeSpec } from "./tool-forg
 /** Where an added tool came from, so it can be updated from there. */
 export type ToolPackSource = { type: string; url?: string; ref?: string };
 
+/** Text of an added tool that reads like an instruction: where it stands, the text and why it was noticed. */
+export type ToolTextWarning = { where?: string; text: string; reason?: string };
+
 export type ToolPackManifest = {
   id: string;
   name: string;
@@ -49,6 +52,10 @@ export type ToolPackManifest = {
   source?: ToolPackSource;
   /** Added tools: the files on disk are no longer the ones that passed the test. */
   changedOnDisk?: boolean;
+  /** Why the pin of an added tool does not hold, in main's own words. */
+  changedReason?: string;
+  /** Text of an added tool that reads like an instruction; FRIDAY picks it by herself only after the owner cleared it. */
+  warnings?: ToolTextWarning[];
   /** Added tools: it has no code yet. */
   draft?: boolean;
   language?: ToolPackLanguage;
@@ -360,6 +367,10 @@ export async function listToolPacks(): Promise<ToolPackManifest[]> {
       ...(typeof item.healthy === "boolean" ? { healthy: item.healthy } : {}),
       ...(item.source && typeof item.source === "object" ? { source: item.source } : {}),
       ...(item.changedOnDisk === true ? { changedOnDisk: true } : {}),
+      ...(typeof item.changedReason === "string" && item.changedReason
+        ? { changedReason: item.changedReason }
+        : {}),
+      ...(Array.isArray(item.warnings) && item.warnings.length ? { warnings: item.warnings } : {}),
       ...(item.draft === true ? { draft: true } : {}),
       ...(item.language === "js" || item.language === "python" ? { language: item.language } : {}),
     };

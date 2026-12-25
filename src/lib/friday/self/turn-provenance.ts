@@ -10,8 +10,12 @@
 
 import { experiences, type ExperienceModel, type PromptAuthor } from "./task-ledger";
 
-/** Where the prompt text came from. Only these two count as the owner's own words. */
-export type PromptOrigin = "typed" | "owner-voice";
+/**
+ * Where the prompt text came from. "typed" and "owner-voice" alone count as the owner's own words. "content" is text
+ * FRIDAY put together from a page, a file, a transcript or a tool's output: such a turn is answered, and starts no
+ * action that changes anything.
+ */
+export type PromptOrigin = "typed" | "owner-voice" | "content";
 
 /**
  * What may sit in a model context besides the owner's prompt. "extra" is app-supplied text of unknown source;

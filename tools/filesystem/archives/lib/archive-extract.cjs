@@ -24,7 +24,7 @@ function inside(root, inputPath) {
   return contract.resolveInside(root, inputPath);
 }
 
-async function run({ archive, dest, root } = {}) {
+async function run({ archive, dest, overwrite, root } = {}) {
   const dir = workspaceRoot({ root });
   const missing = needRoot(dir);
   if (missing) return missing;
@@ -35,7 +35,9 @@ async function run({ archive, dest, root } = {}) {
   if (!src.ok) return src;
   if (!target.ok) return target;
   const importer = require(path.join(ELECTRON, "importer.cjs"));
-  const result = await importer.extractZipDetailed(src.path, target.path);
+  const result = await importer.extractZipDetailed(src.path, target.path, {
+    overwrite: overwrite === true,
+  });
   return { ...result, archive: src.relative, dest: target.relative };
 }
 

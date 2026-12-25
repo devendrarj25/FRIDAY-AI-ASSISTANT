@@ -1,0 +1,1548 @@
+{
+  "about": "Answers of the public services the maps, alerts, space and food toolkits read, trimmed from calls of 2026-12-25. USGS: public domain. NASA EONET, NOAA SWPC, JPL: US government data. GDACS: gdacs.org. Launch Library 2: The Space Devs. Nominatim and OSRM: OpenStreetMap contributors, ODbL. Open Food Facts: ODbL. The SACHET rows are invented in the shape of the service.",
+  "usgs": {
+    "type": "FeatureCollection",
+    "features": [
+      {
+        "type": "Feature",
+        "properties": {
+          "mag": 5,
+          "place": "17 km NNE of Dharamsala, India",
+          "time": 1798129433844,
+          "url": "https://earthquake.usgs.gov/earthquakes/eventpage/us7000u8c3",
+          "felt": 43,
+          "alert": null,
+          "status": "reviewed",
+          "tsunami": 0,
+          "title": "M 5.0 - 17 km NNE of Dharamsala, India"
+        },
+        "geometry": {
+          "type": "Point",
+          "coordinates": [76.39, 32.3667, 10]
+        },
+        "id": "us7000u8c3"
+      },
+      {
+        "type": "Feature",
+        "properties": {
+          "mag": 4.3,
+          "place": "9 km NNE of Dhārchula, India",
+          "time": 1796889875669,
+          "url": "https://earthquake.usgs.gov/earthquakes/eventpage/us6000uhff",
+          "felt": null,
+          "alert": null,
+          "status": "reviewed",
+          "tsunami": 0,
+          "title": "M 4.3 - 9 km NNE of Dhārchula, India"
+        },
+        "geometry": {
+          "type": "Point",
+          "coordinates": [80.5444, 29.9276, 10]
+        },
+        "id": "us6000uhff"
+      }
+    ]
+  },
+  "usgsWorld": {
+    "type": "FeatureCollection",
+    "features": [
+      {
+        "type": "Feature",
+        "properties": {
+          "mag": 5.5,
+          "place": "54 km W of Atka, Alaska",
+          "time": 1797886024311,
+          "url": "https://earthquake.usgs.gov/earthquakes/eventpage/us7000u7qu",
+          "felt": null,
+          "alert": "green",
+          "status": "reviewed",
+          "tsunami": 1,
+          "title": "M 5.5 - 54 km W of Atka, Alaska"
+        },
+        "geometry": {
+          "type": "Point",
+          "coordinates": [-174.9995, 52.2169, 118.503]
+        },
+        "id": "us7000u7qu"
+      },
+      {
+        "type": "Feature",
+        "properties": {
+          "mag": 5.8,
+          "place": "South Sandwich Islands region",
+          "time": 1797728418662,
+          "url": "https://earthquake.usgs.gov/earthquakes/eventpage/us7000u7ci",
+          "felt": null,
+          "alert": "green",
+          "status": "reviewed",
+          "tsunami": 0,
+          "title": "M 5.8 - South Sandwich Islands region"
+        },
+        "geometry": {
+          "type": "Point",
+          "coordinates": [-23.2279, -60.9289, 10]
+        },
+        "id": "us7000u7ci"
+      }
+    ]
+  },
+  "gdacs": {
+    "type": "FeatureCollection",
+    "features": [
+      {
+        "type": "Feature",
+        "geometry": {
+          "type": "Point",
+          "coordinates": [-27.7758, -56.0527]
+        },
+        "properties": {
+          "eventtype": "EQ",
+          "eventid": 1584307,
+          "name": "Earthquake in South Sandwich Islands Region",
+          "description": "Earthquake in South Sandwich Islands Region",
+          "url": {
+            "geometry": "https://www.gdacs.org/gdacsapi/api/polygons/getgeometry?eventtype=EQ&eventid=1584307&episodeid=1754396",
+            "report": "https://www.gdacs.org/report.aspx?eventid=1584307&episodeid=1754396&eventtype=EQ",
+            "details": "https://www.gdacs.org/gdacsapi/api/events/geteventdata?eventtype=EQ&eventid=1584307"
+          },
+          "alertlevel": "Green",
+          "iscurrent": "true",
+          "country": "South Sandwich Islands Region",
+          "fromdate": "2026-12-25T11:45:56",
+          "todate": "2026-12-25T11:45:56",
+          "datemodified": "2026-12-25T12:26:04",
+          "affectedcountries": [],
+          "severitydata": {
+            "severity": 5.0,
+            "severitytext": "Magnitude 5M, Depth:114.591km",
+            "severityunit": "M"
+          }
+        }
+      },
+      {
+        "type": "Feature",
+        "geometry": {
+          "type": "Point",
+          "coordinates": [110.0044, -7.3032]
+        },
+        "properties": {
+          "eventtype": "FL",
+          "eventid": 1104253,
+          "name": "Flood in Indonesia",
+          "description": "Flood in Indonesia",
+          "url": {
+            "geometry": "https://www.gdacs.org/gdacsapi/api/polygons/getgeometry?eventtype=FL&eventid=1104253&episodeid=152",
+            "report": "https://www.gdacs.org/report.aspx?eventid=1104253&episodeid=152&eventtype=FL",
+            "details": "https://www.gdacs.org/gdacsapi/api/events/geteventdata?eventtype=FL&eventid=1104253"
+          },
+          "alertlevel": "Green",
+          "iscurrent": "true",
+          "country": "Indonesia",
+          "fromdate": "2026-10-24T01:00:00",
+          "todate": "2026-12-25T01:00:00",
+          "datemodified": "2026-12-25T11:40:39",
+          "affectedcountries": [
+            {
+              "iso2": "ID",
+              "iso3": "IDN",
+              "countryname": "Indonesia"
+            }
+          ],
+          "severitydata": {
+            "severity": 0.0,
+            "severitytext": "Magnitude 0 ",
+            "severityunit": ""
+          }
+        }
+      },
+      {
+        "type": "Feature",
+        "geometry": {
+          "type": "Point",
+          "coordinates": [-148.9, -15.3]
+        },
+        "properties": {
+          "eventtype": "TC",
+          "eventid": 1001357,
+          "name": "Tropical Cyclone ZITA-26",
+          "description": "Tropical Cyclone ZITA-26",
+          "url": {
+            "geometry": "https://www.gdacs.org/gdacsapi/api/polygons/getgeometry?eventtype=TC&eventid=1001357&episodeid=7",
+            "report": "https://www.gdacs.org/report.aspx?eventid=1001357&episodeid=7&eventtype=TC",
+            "details": "https://www.gdacs.org/gdacsapi/api/events/geteventdata?eventtype=TC&eventid=1001357"
+          },
+          "alertlevel": "Green",
+          "iscurrent": "true",
+          "country": "French Polynesia",
+          "fromdate": "2026-12-22T06:00:00",
+          "todate": "2026-12-25T06:00:00",
+          "datemodified": "2026-12-25T11:05:02",
+          "affectedcountries": [
+            {
+              "iso2": "PF",
+              "iso3": "PYF",
+              "countryname": "French Polynesia"
+            }
+          ],
+          "severitydata": {
+            "severity": 120.3696,
+            "severitytext": "Tropical Storm (maximum wind speed of 120 km/h)",
+            "severityunit": "km/h"
+          }
+        }
+      },
+      {
+        "type": "Feature",
+        "geometry": {
+          "type": "Point",
+          "coordinates": [-60.5686, 1.5588]
+        },
+        "properties": {
+          "eventtype": "WF",
+          "eventid": 1034700,
+          "name": "Forest fires in Brazil",
+          "description": "Forest fires in Brazil",
+          "url": {
+            "geometry": "https://www.gdacs.org/gdacsapi/api/polygons/getgeometry?eventtype=WF&eventid=1034700&episodeid=10",
+            "report": "https://www.gdacs.org/report.aspx?eventid=1034700&episodeid=10&eventtype=WF",
+            "details": "https://www.gdacs.org/gdacsapi/api/events/geteventdata?eventtype=WF&eventid=1034700"
+          },
+          "alertlevel": "Green",
+          "iscurrent": "true",
+          "country": "Brazil",
+          "fromdate": "2026-12-10T00:00:00",
+          "todate": "2026-12-25T00:00:00",
+          "datemodified": "2026-12-25T12:16:20",
+          "affectedcountries": [
+            {
+              "iso2": "BR",
+              "iso3": "BRA",
+              "countryname": "Brazil"
+            }
+          ],
+          "severitydata": {
+            "severity": 7127.0,
+            "severitytext": "Green impact for forestfire in 7127 ha",
+            "severityunit": "ha"
+          }
+        }
+      }
+    ]
+  },
+  "eonet": {
+    "events": [
+      {
+        "id": "EONET_27376",
+        "title": "Tropical Cyclone 08P",
+        "description": null,
+        "link": "https://eonet.gsfc.nasa.gov/api/v3/events/EONET_27376",
+        "closed": null,
+        "categories": [
+          {
+            "id": "severeStorms",
+            "title": "Severe Storms"
+          }
+        ],
+        "sources": [
+          {
+            "id": "JTWC",
+            "url": "https://www.metoc.navy.mil/jtwc/products/sh0827.tcw"
+          }
+        ],
+        "geometry": [
+          {
+            "magnitudeValue": 35.0,
+            "magnitudeUnit": "kts",
+            "date": "2026-12-25T00:00:00Z",
+            "type": "Point",
+            "coordinates": [-148.7, -15.1]
+          },
+          {
+            "magnitudeValue": 35.0,
+            "magnitudeUnit": "kts",
+            "date": "2026-12-25T06:00:00Z",
+            "type": "Point",
+            "coordinates": [-148.9, -15.3]
+          }
+        ]
+      },
+      {
+        "id": "EONET_27375",
+        "title": "Prescribed Fire Rx Newton 0510, Newton, Texas",
+        "description": null,
+        "link": "https://eonet.gsfc.nasa.gov/api/v3/events/EONET_27375",
+        "closed": null,
+        "categories": [
+          {
+            "id": "wildfires",
+            "title": "Wildfires"
+          }
+        ],
+        "sources": [
+          {
+            "id": "IRWIN",
+            "url": "https://irwin.doi.gov/observer/incidents/2026-TXTXS-2610510"
+          }
+        ],
+        "geometry": [
+          {
+            "magnitudeValue": 939.0,
+            "magnitudeUnit": "acres",
+            "date": "2026-12-19T11:11:00Z",
+            "type": "Point",
+            "coordinates": [-93.79166667, 31.12416667]
+          }
+        ]
+      },
+      {
+        "id": "EONET_2736",
+        "title": "Iceberg B22A",
+        "description": null,
+        "link": "https://eonet.gsfc.nasa.gov/api/v3/events/EONET_2736",
+        "closed": null,
+        "categories": [
+          {
+            "id": "seaLakeIce",
+            "title": "Sea and Lake Ice"
+          }
+        ],
+        "sources": [
+          {
+            "id": "BYU_ICE",
+            "url": "http://www.scp.byu.edu/data/iceberg/ascat/b22a.ascat"
+          },
+          {
+            "id": "NATICE",
+            "url": "https://usicecenter.gov/pub/Iceberg_Tabular.csv"
+          }
+        ],
+        "geometry": [
+          {
+            "magnitudeValue": 725.0,
+            "magnitudeUnit": "NM^2",
+            "date": "2026-11-06T00:00:00Z",
+            "type": "Point",
+            "coordinates": [163.59, -69.59]
+          },
+          {
+            "magnitudeValue": 725.0,
+            "magnitudeUnit": "NM^2",
+            "date": "2026-12-18T00:00:00Z",
+            "type": "Point",
+            "coordinates": [161.99, -69.36]
+          }
+        ]
+      }
+    ]
+  },
+  "hawaMahal": [
+    {
+      "licence": "Data © OpenStreetMap contributors, ODbL 1.0. http://osm.org/copyright",
+      "osm_type": "node",
+      "osm_id": 542886858,
+      "lat": "26.9239320",
+      "lon": "75.8268652",
+      "category": "historic",
+      "type": "monument",
+      "addresstype": "historic",
+      "name": "Hawa Mahal",
+      "display_name": "Hawa Mahal, Amer Road, Ramganj, Jaipur, Jaipur Municipal Corporation, Jaipur Tehsil, Jaipur, Rajasthan, 302001, India",
+      "address": {
+        "historic": "Hawa Mahal",
+        "road": "Amer Road",
+        "suburb": "Ramganj",
+        "city": "Jaipur",
+        "county": "Jaipur Tehsil",
+        "state_district": "Jaipur",
+        "state": "Rajasthan",
+        "ISO3166-2-lvl4": "IN-RJ",
+        "postcode": "302001",
+        "country": "India",
+        "country_code": "in"
+      }
+    }
+  ],
+  "pin": [
+    {
+      "licence": "Data © OpenStreetMap contributors, ODbL 1.0. http://osm.org/copyright",
+      "postcode_id": "Pin:302001",
+      "lat": "26.9280874",
+      "lon": "75.7907146",
+      "category": "place",
+      "type": "postcode",
+      "addresstype": "postcode",
+      "name": "302001",
+      "display_name": "302001, Jaipur Municipal Corporation, Jaipur Tehsil, Jaipur, Rajasthan, India",
+      "address": {
+        "postcode": "302001",
+        "city": "Jaipur Municipal Corporation",
+        "county": "Jaipur Tehsil",
+        "state_district": "Jaipur",
+        "state": "Rajasthan",
+        "ISO3166-2-lvl4": "IN-RJ",
+        "country": "India",
+        "country_code": "in"
+      }
+    }
+  ],
+  "reverse": {
+    "licence": "Data © OpenStreetMap contributors, ODbL 1.0. http://osm.org/copyright",
+    "osm_type": "node",
+    "osm_id": 14058331309,
+    "lat": "26.9238014",
+    "lon": "75.8267269",
+    "category": "amenity",
+    "type": "nursing_room",
+    "addresstype": "amenity",
+    "name": "",
+    "display_name": "Amer Road, Ramganj, Jaipur, Jaipur Municipal Corporation, Jaipur Tehsil, Jaipur, Rajasthan, 302001, India",
+    "address": {
+      "road": "Amer Road",
+      "suburb": "Ramganj",
+      "city": "Jaipur",
+      "county": "Jaipur Tehsil",
+      "state_district": "Jaipur",
+      "state": "Rajasthan",
+      "ISO3166-2-lvl4": "IN-RJ",
+      "postcode": "302001",
+      "country": "India",
+      "country_code": "in"
+    }
+  },
+  "reverseSea": {
+    "error": "Unable to geocode"
+  },
+  "jaipur": [
+    {
+      "licence": "Data © OpenStreetMap contributors, ODbL 1.0. http://osm.org/copyright",
+      "lat": "26.9154576",
+      "lon": "75.8189817",
+      "addresstype": "city",
+      "name": "Jaipur",
+      "display_name": "Jaipur, Rajasthan, India",
+      "address": {
+        "city": "Jaipur",
+        "state_district": "Jaipur",
+        "state": "Rajasthan",
+        "country": "India",
+        "country_code": "in"
+      },
+      "namedetails": {
+        "name": "Jaipur",
+        "name:hi": "जयपुर"
+      }
+    }
+  ],
+  "ajmer": [
+    {
+      "licence": "Data © OpenStreetMap contributors, ODbL 1.0. http://osm.org/copyright",
+      "lat": "26.4691000",
+      "lon": "74.6390000",
+      "addresstype": "city",
+      "name": "Ajmer",
+      "display_name": "Ajmer, Rajasthan, India",
+      "address": {
+        "city": "Ajmer",
+        "state_district": "Ajmer",
+        "state": "Rajasthan",
+        "country": "India",
+        "country_code": "in"
+      },
+      "namedetails": {
+        "name": "Ajmer",
+        "name:hi": "अजमेर"
+      }
+    }
+  ],
+  "london": [
+    {
+      "licence": "Data © OpenStreetMap contributors, ODbL 1.0. http://osm.org/copyright",
+      "lat": "51.5074456",
+      "lon": "-0.1277653",
+      "addresstype": "city",
+      "name": "London",
+      "display_name": "London, Greater London, England, United Kingdom",
+      "address": {
+        "city": "London",
+        "state_district": "Greater London",
+        "state": "England",
+        "country": "United Kingdom",
+        "country_code": "gb"
+      },
+      "namedetails": {
+        "name": "London",
+        "name:hi": "लंदन"
+      }
+    }
+  ],
+  "tromso": [
+    {
+      "licence": "Data © OpenStreetMap contributors, ODbL 1.0. http://osm.org/copyright",
+      "lat": "69.6516345",
+      "lon": "18.9558585",
+      "addresstype": "city",
+      "name": "Tromsø",
+      "display_name": "Tromsø, Troms, Troms, Norway",
+      "address": {
+        "city": "Tromsø",
+        "state_district": "Troms",
+        "state": "Troms",
+        "country": "Norway",
+        "country_code": "no"
+      },
+      "namedetails": {
+        "name": "Tromsø",
+        "name:hi": "ट्रोम्सो"
+      }
+    }
+  ],
+  "route": {
+    "code": "Ok",
+    "routes": [
+      {
+        "legs": [
+          {
+            "steps": [
+              {
+                "driving_side": "right",
+                "maneuver": {
+                  "bearing_after": 14,
+                  "bearing_before": 0,
+                  "location": [75.827046, 26.923821],
+                  "modifier": "left",
+                  "type": "depart"
+                },
+                "name": "Amer Road",
+                "mode": "driving",
+                "duration": 19.2,
+                "distance": 254.5
+              },
+              {
+                "driving_side": "right",
+                "maneuver": {
+                  "bearing_after": 106,
+                  "bearing_before": 12,
+                  "location": [75.827669, 26.926049],
+                  "modifier": "uturn",
+                  "type": "continue"
+                },
+                "name": "Amer Road",
+                "mode": "driving",
+                "duration": 25.7,
+                "distance": 350.4
+              },
+              {
+                "driving_side": "right",
+                "maneuver": {
+                  "bearing_after": 158,
+                  "bearing_before": 137,
+                  "location": [75.827109, 26.923073],
+                  "modifier": "slight right",
+                  "type": "fork"
+                },
+                "name": "Badi Chaupar",
+                "mode": "driving",
+                "duration": 2.8,
+                "distance": 48.9
+              },
+              {
+                "driving_side": "right",
+                "maneuver": {
+                  "bearing_after": 286,
+                  "bearing_before": 239,
+                  "location": [75.826915, 26.922732],
+                  "modifier": "right",
+                  "type": "continue"
+                },
+                "name": "",
+                "mode": "driving",
+                "duration": 2.1,
+                "distance": 35.7
+              },
+              {
+                "driving_side": "right",
+                "maneuver": {
+                  "bearing_after": 300,
+                  "bearing_before": 320,
+                  "location": [75.826619, 26.922871],
+                  "modifier": "slight left",
+                  "type": "fork"
+                },
+                "name": "Tripolia Bazaar",
+                "mode": "driving",
+                "duration": 47.1,
+                "distance": 816.7
+              },
+              {
+                "driving_side": "right",
+                "maneuver": {
+                  "exit": 2,
+                  "bearing_after": 233,
+                  "bearing_before": 241,
+                  "location": [75.81866, 26.924448],
+                  "modifier": "straight",
+                  "type": "rotary"
+                },
+                "rotary_name": "Chhoti Chaupar",
+                "name": "Chandpol Bazaar",
+                "mode": "driving",
+                "duration": 6.5,
+                "distance": 70.3
+              },
+              {
+                "driving_side": "right",
+                "maneuver": {
+                  "exit": 2,
+                  "bearing_after": 284,
+                  "bearing_before": 352,
+                  "location": [75.818134, 26.924641],
+                  "modifier": "left",
+                  "type": "exit rotary"
+                },
+                "name": "Chandpol Bazaar",
+                "mode": "driving",
+                "duration": 53.5,
+                "distance": 964.6
+              },
+              {
+                "driving_side": "right",
+                "maneuver": {
+                  "bearing_after": 254,
+                  "bearing_before": 274,
+                  "location": [75.808669, 26.926542],
+                  "modifier": "straight",
+                  "type": "new name"
+                },
+                "name": "Sansar Chandra Road",
+                "mode": "driving",
+                "duration": 114.2,
+                "distance": 1329.3
+              },
+              {
+                "driving_side": "right",
+                "maneuver": {
+                  "bearing_after": 246,
+                  "bearing_before": 194,
+                  "location": [75.801015, 26.916952],
+                  "modifier": "right",
+                  "type": "turn"
+                },
+                "name": "",
+                "mode": "driving",
+                "duration": 1.6,
+                "distance": 37.1
+              },
+              {
+                "driving_side": "right",
+                "maneuver": {
+                  "bearing_after": 247,
+                  "bearing_before": 250,
+                  "location": [75.800666, 26.916834],
+                  "modifier": "straight",
+                  "type": "new name"
+                },
+                "name": "Ajmer Road",
+                "mode": "driving",
+                "duration": 34.3,
+                "distance": 764.4
+              },
+              {
+                "driving_side": "right",
+                "maneuver": {
+                  "bearing_after": 248,
+                  "bearing_before": 247,
+                  "location": [75.793514, 26.914299],
+                  "modifier": "straight",
+                  "type": "new name"
+                },
+                "name": "Acharya Shri Tulsi Setu",
+                "mode": "driving",
+                "duration": 14.4,
+                "distance": 338.8
+              },
+              {
+                "driving_side": "right",
+                "maneuver": {
+                  "bearing_after": 261,
+                  "bearing_before": 248,
+                  "location": [75.79031, 26.91325],
+                  "modifier": "slight right",
+                  "type": "fork"
+                },
+                "name": "Flyover",
+                "mode": "driving",
+                "duration": 12.6,
+                "distance": 300.9
+              },
+              {
+                "driving_side": "right",
+                "maneuver": {
+                  "bearing_after": 246,
+                  "bearing_before": 244,
+                  "location": [75.787474, 26.912314],
+                  "modifier": "straight",
+                  "type": "new name"
+                },
+                "name": "Ajmer Road",
+                "mode": "driving",
+                "duration": 69.5,
+                "distance": 1644.5
+              },
+              {
+                "driving_side": "right",
+                "maneuver": {
+                  "bearing_after": 229,
+                  "bearing_before": 206,
+                  "location": [75.775135, 26.903092],
+                  "modifier": "slight right",
+                  "type": "continue"
+                },
+                "name": "Ajmer Road",
+                "mode": "driving",
+                "duration": 147.9,
+                "distance": 2607.5
+              },
+              {
+                "driving_side": "right",
+                "maneuver": {
+                  "bearing_after": 246,
+                  "bearing_before": 241,
+                  "location": [75.751014, 26.895791],
+                  "modifier": "uturn",
+                  "type": "continue"
+                },
+                "name": "Ajmer Road",
+                "mode": "driving",
+                "duration": 31.8,
+                "distance": 394.1
+              },
+              {
+                "driving_side": "right",
+                "maneuver": {
+                  "bearing_after": 61,
+                  "bearing_before": 61,
+                  "location": [75.754157, 26.897489],
+                  "modifier": "slight right",
+                  "type": "fork"
+                },
+                "name": "Acharya Shri Tulsi Setu",
+                "mode": "driving",
+                "duration": 319.9,
+                "distance": 3874.1
+              },
+              {
+                "driving_side": "right",
+                "maneuver": {
+                  "bearing_after": 0,
+                  "bearing_before": 60,
+                  "location": [75.787311, 26.912383],
+                  "type": "arrive"
+                },
+                "name": "Acharya Shri Tulsi Setu",
+                "mode": "driving",
+                "duration": 0,
+                "distance": 0
+              }
+            ],
+            "weight": 903.1,
+            "summary": "Ajmer Road, Acharya Shri Tulsi Setu",
+            "duration": 903.1,
+            "distance": 13831.8
+          }
+        ],
+        "weight_name": "routability",
+        "weight": 903.1,
+        "duration": 903.1,
+        "distance": 13831.8
+      }
+    ],
+    "waypoints": [
+      {
+        "location": [75.827046, 26.923821],
+        "name": "Amer Road",
+        "distance": 35.46225107
+      },
+      {
+        "location": [75.787311, 26.912383],
+        "name": "Acharya Shri Tulsi Setu",
+        "distance": 2.177547831
+      }
+    ]
+  },
+  "routeShort": {
+    "code": "Ok",
+    "routes": [
+      {
+        "legs": [
+          {
+            "steps": [],
+            "weight": 442,
+            "summary": "",
+            "duration": 442,
+            "distance": 1312.8
+          }
+        ],
+        "weight_name": "duration",
+        "weight": 442,
+        "duration": 442,
+        "distance": 1312.8
+      }
+    ],
+    "waypoints": [
+      {
+        "location": [75.826787, 26.924205],
+        "name": "",
+        "distance": 34.88191225
+      },
+      {
+        "location": [75.81998, 26.919935],
+        "name": "",
+        "distance": 7.471066396
+      }
+    ]
+  },
+  "routeSnapped": {
+    "code": "Ok",
+    "routes": [
+      {
+        "legs": [
+          {
+            "steps": [],
+            "weight": 424280.6,
+            "summary": "",
+            "duration": 424258,
+            "distance": 10251918.8
+          }
+        ],
+        "weight_name": "routability",
+        "weight": 424280.6,
+        "duration": 424258,
+        "distance": 10251918.8
+      }
+    ],
+    "waypoints": [
+      {
+        "location": [75.827046, 26.923821],
+        "name": "Amer Road",
+        "distance": 35.46225107
+      },
+      {
+        "location": [-8.996473, 37.023233],
+        "name": "",
+        "distance": 6007197.092
+      }
+    ]
+  },
+  "launches": {
+    "count": 4,
+    "results": [
+      {
+        "name": "Long March 2C | Yaogan 51-01 to 03",
+        "status": {
+          "id": 3,
+          "name": "Launch Successful",
+          "abbrev": "Success",
+          "description": "The launch vehicle successfully inserted its payload(s) into the target orbit(s)."
+        },
+        "net": "2026-12-24T14:27:00Z",
+        "net_precision": {
+          "id": 1,
+          "name": "Minute",
+          "abbrev": "MIN",
+          "description": "The T-0 is accurate to the minute."
+        }
+      },
+      {
+        "name": "Long March 4B | Unknown Payload",
+        "status": {
+          "id": 1,
+          "name": "Go for Launch",
+          "abbrev": "Go",
+          "description": "Current T-0 confirmed by official or reliable sources."
+        },
+        "net": "2026-12-26T11:40:00Z",
+        "net_precision": {
+          "id": 2,
+          "name": "Hour",
+          "abbrev": "HR",
+          "description": "The T-0 is accurate to the hour."
+        },
+        "launch_service_provider": {
+          "name": "China Aerospace Science and Technology Corporation"
+        },
+        "rocket": {
+          "configuration": {
+            "full_name": "Long March 4B"
+          }
+        },
+        "mission": {
+          "name": "Unknown Payload",
+          "description": "Details TBD.",
+          "orbit": {
+            "name": "Unknown"
+          }
+        },
+        "pad": {
+          "name": "Launch Area 94 (SLS-2 / 603)",
+          "location": {
+            "name": "Jiuquan Satellite Launch Center, People's Republic of China"
+          }
+        }
+      },
+      {
+        "name": "Falcon 9 Block 5 | Starlink Group 15-21",
+        "status": {
+          "id": 1,
+          "name": "Go for Launch",
+          "abbrev": "Go",
+          "description": "Current T-0 confirmed by official or reliable sources."
+        },
+        "net": "2026-12-26T19:18:00Z",
+        "net_precision": {
+          "id": 1,
+          "name": "Minute",
+          "abbrev": "MIN",
+          "description": "The T-0 is accurate to the minute."
+        },
+        "launch_service_provider": {
+          "name": "SpaceX"
+        },
+        "rocket": {
+          "configuration": {
+            "full_name": "Falcon 9 Block 5"
+          }
+        },
+        "mission": {
+          "name": "Starlink Group 15-21",
+          "description": "A batch of 27 satellites for the Starlink mega-constellation - SpaceX's project for space-based Internet communication system.",
+          "orbit": {
+            "name": "Low Earth Orbit"
+          }
+        },
+        "pad": {
+          "name": "Space Launch Complex 4E",
+          "location": {
+            "name": "Vandenberg SFB, CA, USA"
+          }
+        }
+      },
+      {
+        "name": "SSLV | AayulSAT-1A & others",
+        "status": {
+          "id": 2,
+          "name": "To Be Determined",
+          "abbrev": "TBD",
+          "description": "Current date is a placeholder or rough estimation based on unreliable or interpreted sources."
+        },
+        "net": "2027-01-31T00:00:00Z",
+        "net_precision": {
+          "id": 7,
+          "name": "Month",
+          "abbrev": "M",
+          "description": "The T-0 is expected in the given month."
+        }
+      }
+    ]
+  },
+  "cad": {
+    "signature": {
+      "version": "1.5",
+      "source": "NASA/JPL SBDB Close Approach Data API"
+    },
+    "count": 4,
+    "fields": [
+      "des",
+      "orbit_id",
+      "jd",
+      "cd",
+      "dist",
+      "dist_min",
+      "dist_max",
+      "v_rel",
+      "v_inf",
+      "t_sigma_f",
+      "h",
+      "diameter",
+      "diameter_sigma",
+      "fullname"
+    ],
+    "data": [
+      [
+        "2026 XF3",
+        "7",
+        "2461400.296712966",
+        "2026-Dec-25 19:07",
+        "0.0349636635464721",
+        "0.0346240491786985",
+        "0.0353032523062841",
+        "6.21767809142187",
+        "6.20540946693531",
+        "00:01",
+        "26.107",
+        null,
+        null,
+        "       (2026 XF3)"
+      ],
+      [
+        "2026 YE1",
+        "2",
+        "2461400.701350230",
+        "2026-Dec-26 04:50",
+        "0.0479754834330064",
+        "0.0477459844157241",
+        "0.0482049725734133",
+        "4.83579931231814",
+        "4.82430080766686",
+        "00:05",
+        "25.698",
+        null,
+        null,
+        "       (2026 YE1)"
+      ],
+      [
+        "2021 PF7",
+        "1",
+        "2461401.304387460",
+        "2026-Dec-26 19:18",
+        "0.0397311205479323",
+        "0.0201820814744386",
+        "0.0613061825385761",
+        "7.67157289378591",
+        "7.66282618278709",
+        "18:19",
+        "27.81",
+        null,
+        null,
+        "       (2021 PF7)"
+      ],
+      [
+        "2026 YP",
+        "3",
+        "2461401.920323138",
+        "2026-Dec-27 10:05",
+        "0.00363128811550881",
+        "0.00361581306187975",
+        "0.00364673831420084",
+        "2.32212392172884",
+        "1.98109756583186",
+        "00:08",
+        "29.404",
+        null,
+        null,
+        "       (2026 YP)"
+      ]
+    ]
+  },
+  "cadNone": {
+    "count": 0,
+    "signature": {
+      "version": "1.5",
+      "source": "NASA/JPL SBDB Close Approach Data API"
+    }
+  },
+  "scales": {
+    "0": {
+      "DateStamp": "2026-12-25",
+      "TimeStamp": "13:16:00",
+      "R": {
+        "Scale": "0",
+        "Text": "none",
+        "MinorProb": null,
+        "MajorProb": null
+      },
+      "S": {
+        "Scale": "0",
+        "Text": "none",
+        "Prob": null
+      },
+      "G": {
+        "Scale": "0",
+        "Text": "none"
+      }
+    },
+    "1": {
+      "DateStamp": "2026-12-25",
+      "TimeStamp": "13:16:00",
+      "R": {
+        "Scale": null,
+        "Text": null,
+        "MinorProb": "5",
+        "MajorProb": "1"
+      },
+      "S": {
+        "Scale": null,
+        "Text": null,
+        "Prob": "1"
+      },
+      "G": {
+        "Scale": "0",
+        "Text": "none"
+      }
+    },
+    "2": {
+      "DateStamp": "2026-12-26",
+      "TimeStamp": "00:00:00",
+      "R": {
+        "Scale": null,
+        "Text": null,
+        "MinorProb": "5",
+        "MajorProb": "1"
+      },
+      "S": {
+        "Scale": null,
+        "Text": null,
+        "Prob": "1"
+      },
+      "G": {
+        "Scale": "0",
+        "Text": "none"
+      }
+    },
+    "3": {
+      "DateStamp": "2026-12-27",
+      "TimeStamp": "00:00:00",
+      "R": {
+        "Scale": null,
+        "Text": null,
+        "MinorProb": "10",
+        "MajorProb": "1"
+      },
+      "S": {
+        "Scale": null,
+        "Text": null,
+        "Prob": "1"
+      },
+      "G": {
+        "Scale": "0",
+        "Text": "none"
+      }
+    },
+    "-1": {
+      "DateStamp": "2026-12-24",
+      "TimeStamp": "13:16:00",
+      "R": {
+        "Scale": "0",
+        "Text": "none",
+        "MinorProb": null,
+        "MajorProb": null
+      },
+      "S": {
+        "Scale": "0",
+        "Text": "none",
+        "Prob": null
+      },
+      "G": {
+        "Scale": "2",
+        "Text": "moderate"
+      }
+    }
+  },
+  "kp": [
+    {
+      "time_tag": "2026-12-25T00:00:00",
+      "kp": 3.33,
+      "observed": "observed",
+      "noaa_scale": null
+    },
+    {
+      "time_tag": "2026-12-25T03:00:00",
+      "kp": 2.67,
+      "observed": "observed",
+      "noaa_scale": null
+    },
+    {
+      "time_tag": "2026-12-25T06:00:00",
+      "kp": 3.33,
+      "observed": "observed",
+      "noaa_scale": null
+    },
+    {
+      "time_tag": "2026-12-25T09:00:00",
+      "kp": 2.33,
+      "observed": "observed",
+      "noaa_scale": null
+    },
+    {
+      "time_tag": "2026-12-25T12:00:00",
+      "kp": 2.67,
+      "observed": "estimated",
+      "noaa_scale": null
+    },
+    {
+      "time_tag": "2026-12-25T15:00:00",
+      "kp": 2.33,
+      "observed": "estimated",
+      "noaa_scale": null
+    },
+    {
+      "time_tag": "2026-12-25T18:00:00",
+      "kp": 2.33,
+      "observed": "estimated",
+      "noaa_scale": null
+    },
+    {
+      "time_tag": "2026-12-25T21:00:00",
+      "kp": 2.33,
+      "observed": "estimated",
+      "noaa_scale": null
+    },
+    {
+      "time_tag": "2026-12-26T00:00:00",
+      "kp": 2.67,
+      "observed": "predicted",
+      "noaa_scale": null
+    },
+    {
+      "time_tag": "2026-12-26T03:00:00",
+      "kp": 3.0,
+      "observed": "predicted",
+      "noaa_scale": null
+    },
+    {
+      "time_tag": "2026-12-26T06:00:00",
+      "kp": 2.33,
+      "observed": "predicted",
+      "noaa_scale": null
+    },
+    {
+      "time_tag": "2026-12-26T09:00:00",
+      "kp": 2.0,
+      "observed": "predicted",
+      "noaa_scale": null
+    },
+    {
+      "time_tag": "2026-12-26T12:00:00",
+      "kp": 2.0,
+      "observed": "predicted",
+      "noaa_scale": null
+    },
+    {
+      "time_tag": "2026-12-26T15:00:00",
+      "kp": 2.33,
+      "observed": "predicted",
+      "noaa_scale": null
+    },
+    {
+      "time_tag": "2026-12-26T18:00:00",
+      "kp": 2.33,
+      "observed": "predicted",
+      "noaa_scale": null
+    },
+    {
+      "time_tag": "2026-12-26T21:00:00",
+      "kp": 2.33,
+      "observed": "predicted",
+      "noaa_scale": null
+    },
+    {
+      "time_tag": "2026-12-27T00:00:00",
+      "kp": 2.0,
+      "observed": "predicted",
+      "noaa_scale": null
+    },
+    {
+      "time_tag": "2026-12-27T03:00:00",
+      "kp": 3.67,
+      "observed": "predicted",
+      "noaa_scale": null
+    },
+    {
+      "time_tag": "2026-12-27T06:00:00",
+      "kp": 1.67,
+      "observed": "predicted",
+      "noaa_scale": null
+    },
+    {
+      "time_tag": "2026-12-27T09:00:00",
+      "kp": 0.67,
+      "observed": "predicted",
+      "noaa_scale": null
+    },
+    {
+      "time_tag": "2026-12-27T12:00:00",
+      "kp": 0.67,
+      "observed": "predicted",
+      "noaa_scale": null
+    },
+    {
+      "time_tag": "2026-12-27T15:00:00",
+      "kp": 1.0,
+      "observed": "predicted",
+      "noaa_scale": null
+    },
+    {
+      "time_tag": "2026-12-27T18:00:00",
+      "kp": 3.67,
+      "observed": "predicted",
+      "noaa_scale": null
+    },
+    {
+      "time_tag": "2026-12-27T21:00:00",
+      "kp": 2.67,
+      "observed": "predicted",
+      "noaa_scale": null
+    },
+    {
+      "time_tag": "2026-12-28T00:00:00",
+      "kp": 2.33,
+      "observed": "predicted",
+      "noaa_scale": null
+    }
+  ],
+  "nutella": {
+    "code": "3017620422003",
+    "product": {
+      "additives_tags": ["en:e322"],
+      "allergens_tags": ["en:milk", "en:nuts", "en:soybeans"],
+      "brands": "Ferrero, Nutella",
+      "code": "3017620422003",
+      "countries_tags": ["en:belgium", "en:france", "en:germany", "en:luxembourg"],
+      "ingredients_text": "sugar, palm oil, HAZELNUTS (13%), skimmed MILK powder (8.7%), low-fat cocoa (7.4%), emulsifiers: lecithins (SOYA), vanillin.",
+      "ingredients_text_en": "sugar, palm oil, HAZELNUTS (13%), skimmed MILK powder (8.7%), low-fat cocoa (7.4%), emulsifiers: lecithins (SOYA), vanillin.",
+      "labels_tags": ["en:vegetarian", "en:no-gluten", "fr:triman"],
+      "nova_group": 4,
+      "nutriments": {
+        "carbohydrates_100g": 57.5,
+        "energy-kcal_100g": 539,
+        "fat_100g": 30.9,
+        "fiber_100g": 0,
+        "proteins_100g": 6.3,
+        "salt_100g": 0.107,
+        "saturated-fat_100g": 10.6,
+        "sugars_100g": 56.3
+      },
+      "nutriments_estimated": {
+        "alcohol_100g": 0,
+        "alpha-linolenic-acid_100g": 0.049233,
+        "arachidonic-acid_100g": 0.0010325,
+        "beta-carotene_100g": 2.40975e-6,
+        "butyric-acid_100g": 0.003314,
+        "calcium_100g": 0.134586992,
+        "capric-acid_100g": 0.0025535,
+        "caproic-acid_100g": 0.0015395,
+        "caprylic-acid_100g": 0.001624,
+        "chloride_100g": 0.004873,
+        "cholesterol_100g": 0.0016055,
+        "copper_100g": 0.0005146569,
+        "crude-ash_100g": 1.759640122,
+        "docosahexaenoic-acid_100g": 0.0010325,
+        "eicosapentaenoic-acid_100g": 0.0010325,
+        "fructose_100g": 0.020819,
+        "galactose_100g": 0.013669,
+        "glucose_100g": 0.047819,
+        "iodine_100g": 5.68454e-6,
+        "iron_100g": 0.0039415056,
+        "lactose_100g": 4.5076,
+        "lauric-acid_100g": 0.0214355,
+        "linoleic-acid_100g": 2.514092,
+        "magnesium_100g": 0.06783572,
+        "maltose_100g": 0.020819,
+        "manganese_100g": 0.00074359584,
+        "monounsaturated-fat_100g": 13.56993,
+        "myristic-acid_100g": 0.2045245,
+        "oleic-acid_100g": 13.372635,
+        "palmitic-acid_100g": 9.168285,
+        "pantothenic-acid_100g": 0.00056733,
+        "phosphorus_100g": 0.1777915,
+        "phylloquinone_100g": 1.8789e-6,
+        "polyols_100g": 0.017875,
+        "polyunsaturated-fat_100g": 2.563325,
+        "potassium_100g": 0.5498018,
+        "selenium_100g": 6.3559e-6,
+        "starch_100g": 0.631375,
+        "stearic-acid_100g": 1.5298835,
+        "sucrose_100g": 52.210479,
+        "vitamin-a_100g": 6.23825e-7,
+        "vitamin-b12_100g": 3.38845e-7,
+        "vitamin-b1_100g": 8.7329e-5,
+        "vitamin-b2_100g": 0.0001697042,
+        "vitamin-b6_100g": 5.82825e-5,
+        "vitamin-b9_100g": 1.18755e-5,
+        "vitamin-c_100g": 0.000575525,
+        "vitamin-d2_100g": 2.1207e-7,
+        "vitamin-d3_100g": 0,
+        "vitamin-d_100g": 2.1207e-7,
+        "vitamin-e_100g": 0.00530094,
+        "vitamin-pp_100g": 0.000255815,
+        "water_100g": 1.519389,
+        "zinc_100g": 0.001137561
+      },
+      "nutriscore_grade": "e",
+      "nutrition_data": "on",
+      "nutrition_data_prepared_per": "100g",
+      "product_name": "Nutella",
+      "product_quantity": 400,
+      "product_quantity_unit": "g",
+      "quantity": "400 g e",
+      "traces_tags": []
+    },
+    "status": "success"
+  },
+  "parle": {
+    "code": "8901719134845",
+    "product": {
+      "brands": "Parle",
+      "code": "8901719134845",
+      "nutriments": {
+        "carbohydrates_100g": 78.4,
+        "energy-kcal_100g": 448,
+        "fat_100g": 11.8,
+        "fiber_100g": 0.7,
+        "proteins_100g": 7,
+        "salt_100g": 0.74,
+        "saturated-fat_100g": 6.2,
+        "sugars_100g": 25.5
+      },
+      "nutriments_estimated": {
+        "alcohol_100g": 0,
+        "alpha-linolenic-acid_100g": 0.05620658,
+        "arachidonic-acid_100g": 0.00675,
+        "beta-carotene_100g": 3.4079e-6,
+        "butyric-acid_100g": 0.00678055,
+        "capric-acid_100g": 0.00677397,
+        "caproic-acid_100g": 0.00678055,
+        "caprylic-acid_100g": 0.00676081,
+        "chloride_100g": 0.488595,
+        "crude-ash_100g": 1.483294585,
+        "docosahexaenoic-acid_100g": 0.00675,
+        "eicosapentaenoic-acid_100g": 0.00675,
+        "fructose_100g": 0.0675,
+        "galactose_100g": 0,
+        "glucose_100g": 0.0675,
+        "iodine_100g": 2.068887e-5,
+        "lactose_100g": 0.090671,
+        "lauric-acid_100g": 0.01462773,
+        "linoleic-acid_100g": 1.26787021,
+        "maltose_100g": 0.702,
+        "myristic-acid_100g": 0.0853252,
+        "oleic-acid_100g": 3.0488162,
+        "palmitic-acid_100g": 3.5769709,
+        "pantothenic-acid_100g": 0.000325692,
+        "phosphorus_100g": 0.1490245,
+        "phylloquinone_100g": 2.7e-7,
+        "polyols_100g": 0,
+        "starch_100g": 40.0275,
+        "stearic-acid_100g": 0.3578846,
+        "sucrose_100g": 20.55756,
+        "vitamin-b9_100g": 1.737053e-5,
+        "vitamin-pp_100g": 3.41824e-5,
+        "water_100g": 8.8313338
+      },
+      "nutriscore_grade": "e",
+      "nutrition_data": "on",
+      "nutrition_data_prepared_per": "100g",
+      "product_name": "Parle-G Biscuit"
+    }
+  },
+  "nutellaNew": {
+    "code": "3017620422003",
+    "product": {
+      "allergens_tags": ["en:milk", "en:nuts", "en:soybeans"],
+      "code": "3017620422003",
+      "nutriments": {},
+      "nutriscore_grade": "e",
+      "nutrition": {
+        "aggregated_set": {
+          "per": "100g",
+          "nutrients": {
+            "carbohydrates": {
+              "unit": "g",
+              "value": 57.5
+            },
+            "energy-kcal": {
+              "unit": "kcal",
+              "value": 539
+            },
+            "fat": {
+              "unit": "g",
+              "value": 30.9
+            },
+            "proteins": {
+              "unit": "g",
+              "value": 6.3
+            },
+            "salt": {
+              "unit": "g",
+              "value": 0.107
+            },
+            "saturated-fat": {
+              "unit": "g",
+              "value": 10.6
+            },
+            "sugars": {
+              "unit": "g",
+              "value": 56.3
+            }
+          }
+        }
+      },
+      "product_name": "Nutella"
+    }
+  },
+  "offMissing": {
+    "code": "8900000000005",
+    "errors": [],
+    "result": {
+      "id": "product_not_found"
+    },
+    "status": "failure"
+  },
+  "sachet": [
+    {
+      "severity": "WARNING",
+      "identifier": 1798030738276011,
+      "effective_start_time": "Fri Dec 25 06:00:00 IST 2026",
+      "effective_end_time": "Sat Dec 26 08:31:00 IST 2026",
+      "disaster_type": "Heavy Rain",
+      "area_description": "4 districts of Rajasthan",
+      "severity_level": "Observed",
+      "actual_lang": "en",
+      "warning_message": "Heavy rain is likely over 4 districts of Rajasthan.",
+      "severity_color": "red",
+      "centroid": "75.8,26.9",
+      "alert_source": "Rajasthan SDMA"
+    },
+    {
+      "severity": "WATCH",
+      "identifier": 1798202055911028,
+      "effective_start_time": "Fri Dec 25 18:03:00 IST 2026",
+      "effective_end_time": "Fri Dec 25 21:03:00 IST 2026",
+      "disaster_type": "Dense Fog",
+      "area_description": "Bikaner,Churu districts of Rajasthan",
+      "severity_level": "Possible",
+      "actual_lang": "en",
+      "warning_message": "Dense fog is possible over Bikaner, Churu in the next 3 hours.",
+      "severity_color": "yellow",
+      "centroid": "73.3,28.0",
+      "alert_source": "Rajasthan SDMA"
+    },
+    {
+      "severity": "ALERT",
+      "identifier": 1798202055911029,
+      "effective_start_time": "Fri Dec 25 10:00:00 IST 2026",
+      "effective_end_time": "Fri Dec 25 18:30:00 IST 2026",
+      "disaster_type": "Hail",
+      "area_description": "Jaipur district of Rajasthan",
+      "severity_level": "Possible",
+      "actual_lang": "en",
+      "warning_message": "This one is over.",
+      "severity_color": "orange",
+      "centroid": "75.8,26.9",
+      "alert_source": "Rajasthan SDMA"
+    },
+    {
+      "severity": "ALERT",
+      "identifier": 1798201029924013,
+      "effective_start_time": "Fri Dec 25 11:00:00 IST 2026",
+      "effective_end_time": "Sat Dec 26 11:00:00 IST 2026",
+      "disaster_type": "Dense Fog",
+      "area_description": "18 districts of Uttar Pradesh",
+      "severity_level": "Likely",
+      "actual_lang": "hi",
+      "warning_message": "अगले 24 घंटों में घना कोहरा छा सकता है।",
+      "severity_color": "orange",
+      "centroid": "80.9,26.8",
+      "alert_source": "Uttar Pradesh SDMA"
+    }
+  ]
+}

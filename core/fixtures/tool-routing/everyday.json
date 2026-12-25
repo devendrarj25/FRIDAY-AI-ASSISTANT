@@ -1,0 +1,73 @@
+{
+ "about": "Everyday wording across the whole catalogue, kept apart from the tables of single toolkits: requests that two toolkits could claim, and talk that only sounds like one.",
+ "requests": [
+  {
+   "say": "play music",
+   "lang": "en",
+   "pick": "tools/media/media-control#play"
+  },
+  {
+   "say": "npm package lodash ka latest version",
+   "lang": "hinglish",
+   "pick": "tools/developer/package-lookup#latest",
+   "args": {
+    "package": "lodash",
+    "ecosystem": "npm"
+   }
+  },
+  {
+   "say": "latest papers on graphene",
+   "lang": "en",
+   "pick": "tools/knowledge/papers#recent_in_topic",
+   "args": {
+    "topic": "graphene"
+   }
+  },
+  {
+   "say": "rahul ka phone number kya hai",
+   "lang": "hinglish",
+   "pick": "tools/productivity/contacts#find",
+   "args": {
+    "name": "rahul"
+   }
+  },
+  {
+   "say": "mera budget dikhao",
+   "lang": "hinglish",
+   "pick": "tools/productivity/money-desk#budget_status"
+  },
+  {
+   "say": "empty the recycle bin",
+   "lang": "en",
+   "pick": "tools/filesystem/recycle-bin#empty_all"
+  },
+  {
+   "say": "any earthquake today",
+   "lang": "en",
+   "pick": "tools/knowledge/alerts#earthquakes_recent"
+  },
+  {
+   "say": "is monday a holiday in india",
+   "lang": "en",
+   "pick": "tools/time/holidays#is_holiday"
+  }
+ ],
+ "talk": [
+  "what are you doing tonight",
+  "aaj raat kya kar rahe ho",
+  "kya haal hai",
+  "can you keep a secret",
+  "my friend bought a new phone",
+  "he deleted my file",
+  "the radio was loud",
+  "my budget is tight",
+  "the earthquake scared me",
+  "that password thing was funny",
+  "he shared the file already",
+  "i lost my contacts lens",
+  "mera mood off hai",
+  "paise nahi hai yaar",
+  "the printer in my office is broken again",
+  "think about the budget"
+ ]
+}

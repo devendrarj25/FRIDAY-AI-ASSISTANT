@@ -1782,6 +1782,10 @@ type DesktopApi = {
   saveToolTemplate?: (kind: "js" | "python") => Promise<ToolFileResult>;
   openToolFolder?: (id: string) => Promise<{ ok: boolean; error?: string }>;
   resetToolReliability?: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  /** Puts the sample files an example names into <workspace>/samples and answers the example with those paths. */
+  prepareToolExample?: (
+    example: Record<string, unknown>,
+  ) => Promise<{ ok: boolean; input?: Record<string, unknown>; copied?: string[]; error?: string }>;
   /** The owner read an imported tool's odd texts: FRIDAY's model may use the tool. */
   clearToolWarnings?: (id: string) => Promise<{ ok: boolean; error?: string }>;
   toolPackSettings?: (id: string) => Promise<ToolPackSettings>;

@@ -52,9 +52,38 @@ function schemaHash(tool) {
   return sha(tool?.inputSchema || null);
 }
 
+/** The same data gives the same text, whatever order the server sent its keys in. */
+const ordered = (value) =>
+  Array.isArray(value)
+    ? value.map(ordered)
+    : value && typeof value === "object"
+      ? Object.fromEntries(
+          Object.keys(value)
+            .sort()
+            .map((key) => [key, ordered(value[key])]),
+        )
+      : value;
+/** The rest of a definition: its title, the hints about its risk and the shape of its answer. */
+function metaHash(tool) {
+  return sha(
+    ordered({
+      title: String(tool?.title || ""),
+      annotations: tool?.annotations || null,
+      outputSchema: tool?.outputSchema || null,
+    }),
+  );
+}
+const pinOf = (tool) => ({
+  hash: descHash(tool),
+  schemaHash: schemaHash(tool),
+  metaHash: metaHash(tool),
+  description: String(tool?.description || ""),
+});
+
 /**
  * Compare a fresh tool list to the owner's pins. A tool seen for the first time is pinned. A tool whose description or
- * schema differs from its pin is `changed`: the pin keeps the old text and the tool stays blocked until `approve`.
+ * schema, title, hints or answer shape differs from its pin is `changed`: the pin keeps the old text and the tool stays
+ * blocked until `approve`. A pin from before the last three were pinned takes them once and is no change.
  */
 function applyPins(previous, tools) {
   const pins = {};
@@ -62,18 +91,15 @@ function applyPins(previous, tools) {
   for (const tool of tools || []) {
     const name = String(tool?.name || "");
     if (!name) continue;
-    const next = {
-      hash: descHash(tool),
-      schemaHash: schemaHash(tool),
-      description: String(tool.description || ""),
-    };
+    const next = pinOf(tool);
     const prior = previous?.[name];
     if (!prior) {
       pins[name] = next;
       continue;
     }
-    if (prior.hash === next.hash && prior.schemaHash === next.schemaHash) {
-      pins[name] = prior;
+    const metaChanged = prior.metaHash !== undefined && prior.metaHash !== next.metaHash;
+    if (prior.hash === next.hash && prior.schemaHash === next.schemaHash && !metaChanged) {
+      pins[name] = prior.metaHash === undefined ? { ...prior, metaHash: next.metaHash } : prior;
       continue;
     }
     pins[name] = prior;
@@ -83,6 +109,7 @@ function applyPins(previous, tools) {
       after: next.description,
       descriptionChanged: prior.hash !== next.hash,
       schemaChanged: prior.schemaHash !== next.schemaHash,
+      metaChanged,
     });
   }
   return { pins, changes };
@@ -94,12 +121,7 @@ function approvePin(pins, tool) {
   if (!name) return pins || {};
   return {
     ...(pins || {}),
-    [name]: {
-      hash: descHash(tool),
-      schemaHash: schemaHash(tool),
-      description: String(tool.description || ""),
-      approvedAt: Date.now(),
-    },
+    [name]: { ...pinOf(tool), approvedAt: Date.now() },
   };
 }
 
@@ -123,14 +145,28 @@ function buildCatalog({
   fetchedAt = Date.now(),
   trustReadOnly = false,
 }) {
+  // Read here: only a fresh tool list needs the scan, not every search in the catalog.
+  const { scanDescriptions } = require("./tool-pack.cjs");
   const pinned = applyPins(pins, tools);
   const changed = new Set(pinned.changes.map((c) => c.name));
   const rows = (tools || []).map((tool) => {
     const raw = String(tool.rawName || tool.name);
     const blocked = changed.has(tool.name);
+    // Text that reads as an order keeps the tool out of what a model is shown, until the owner approved this text.
+    const pin = pinned.pins[String(tool.name)];
+    const warnings =
+      pin?.approvedAt && !blocked
+        ? []
+        : scanDescriptions({
+            name: raw,
+            summary: tool.title,
+            description: tool.description,
+            actions: { tool: { params: { inputs: tool.inputSchema, about: tool.annotations } } },
+          });
     return {
       name: String(tool.name),
       rawName: raw,
+      title: String(tool.title || ""),
       description: String(tool.description || ""),
       summary: oneLine(tool.description, 140),
       inputSchema:
@@ -141,13 +177,17 @@ function buildCatalog({
       risk: riskOf(tool, { trustReadOnly }),
       descHash: descHash(tool),
       schemaHash: schemaHash(tool),
+      metaHash: metaHash(tool),
+      ...(warnings.length ? { warnings } : {}),
       blocked,
-      blockedReason: blocked ? "its description or inputs changed; approve the change first" : "",
+      blockedReason: blocked
+        ? "its description, inputs or hints changed; approve the change first"
+        : "",
     };
   });
   const catalogHash = sha(
     rows
-      .map((r) => `${r.name}:${r.descHash}:${r.schemaHash}`)
+      .map((r) => `${r.name}:${r.descHash}:${r.schemaHash}:${r.metaHash}`)
       .sort()
       .join("|"),
   );
@@ -166,6 +206,9 @@ function buildCatalog({
     changes: pinned.changes,
   };
 }
+
+/** May a model be shown this tool? Not one that waits for the owner, nor one whose text reads as an order. */
+const forModel = (tool) => !tool.blocked && !(Array.isArray(tool.warnings) && tool.warnings.length);
 
 /** A refresh that failed keeps the old catalog and says why. A good one replaces it. */
 function mergeRefresh(previous, outcome) {
@@ -214,14 +257,14 @@ function tokens(text) {
 
 /**
  * BM25 over the tools of the given catalogs. `query` is the request in the owner's words. Returns the best `topK`
- * `{serverId, tool, score}`, the best first. A blocked tool never matches.
+ * `{serverId, tool, score}`, the best first. A tool that waits for the owner never matches.
  */
 function search(catalogs, query, { topK = 8 } = {}) {
   const q = tokens(query);
   const docs = [];
   for (const catalog of catalogs || []) {
     for (const tool of catalog?.tools || []) {
-      if (tool.blocked) continue;
+      if (!forModel(tool)) continue;
       const nameTokens = tokens(tool.rawName || tool.name);
       const words = [
         ...nameTokens,
@@ -293,15 +336,15 @@ function exposure({
     (servers || []).filter((s) => s && s.enabled !== false).map((s) => [s.id, s]),
   );
   const usable = (catalogs || []).filter((c) => c && live.has(c.serverId));
-  const all = usable.flatMap((c) => c.tools.filter((t) => !t.blocked));
+  const all = usable.flatMap((c) => c.tools.filter(forModel));
   const summaries = usable.map((c) => ({
     serverId: c.serverId,
     name: live.get(c.serverId).name || c.serverName || c.serverId,
-    toolCount: c.tools.filter((t) => !t.blocked).length,
+    toolCount: c.tools.filter(forModel).length,
     blocked: c.tools.filter((t) => t.blocked).length,
     stale: Boolean(c.stale),
     tools: c.tools
-      .filter((t) => !t.blocked)
+      .filter(forModel)
       .slice(0, 40)
       .map((t) => t.name),
   }));

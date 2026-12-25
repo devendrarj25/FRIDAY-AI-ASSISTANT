@@ -503,8 +503,12 @@ describe("desktop.tool_call: the kernel's model runs one catalogue action", () =
     const health = MAIN.slice(MAIN.indexOf("async function readToolkitHealth("));
     expect(health.slice(0, health.indexOf("\n}\n"))).toContain("scheduleToolCatalogPush()");
     expect(MAIN).toMatch(
-      /kernelRequest\(\s*"tool\.sync_catalog",\s*(?:\{ tools: toolCatalog\.tools \}|toolModelBridge\.catalogPayload\(toolCatalog\))/,
+      /kernelRequest\(\s*"tool\.sync_catalog",\s*toolModelBridge\.catalogPayload\(toolCatalog\)/,
     );
+    // The run journal goes in, a failure and a reset push again, and one timer ends the pause.
+    expect(MAIN).toContain("buildToolCatalog(items, { online, health, usage })");
+    expect(MAIN).toContain("if (entry && entry.ok === false) scheduleToolCatalogPush();");
+    expect(MAIN).toMatch(/catalogRefreshMs\(toolCatalog, Date\.now\(\)\)/);
     expect(MAIN).toContain(
       'message.type === "desktop.tool_call") void answerDesktopToolCall(message.data || {})',
     );
@@ -519,6 +523,30 @@ describe("desktop.tool_call: the kernel's model runs one catalogue action", () =
     const preload = fs.readFileSync(path.join(ROOT, "electron/preload.cjs"), "utf8");
     expect(preload).not.toContain("tool.sync_catalog");
     expect(preload).not.toContain("desktop.tool_result");
+  });
+});
+
+describe("a change the model asks for", () => {
+  it("is asked for only when the page can show it, and reaches the page from the winning leg", () => {
+    expect(MAIN).toMatch(/request\.toolProposals === true && request\.draft !== true/);
+    expect(MAIN).toMatch(/event\.type === "proposal"\) \{\s*send\("chat:tool-proposal"/);
+    expect(MAIN).toMatch(/if \(sink\) \{\s*sink\.proposal\(proposal\);/);
+    const preload = fs.readFileSync(path.join(ROOT, "electron/preload.cjs"), "utf8");
+    expect(preload).toContain('onChatToolProposal: on("chat:tool-proposal")');
+  });
+
+  it("an added tool whose text reads as an order is offered to no model until it is cleared", () => {
+    const item = {
+      id: "tools/custom/odd",
+      name: "Odd",
+      category: "custom",
+      actions: [action("go"), action("save", { risk: "write", effectiveRisk: "write" })],
+    };
+    const warned = { ...item, warnings: [{ where: "description", text: "x", reason: "y" }] };
+    const held = bridge.buildToolCatalog([warned]);
+    expect([held.tools, held.proposable]).toEqual([[], []]);
+    const clear = bridge.buildToolCatalog([{ ...item, warnings: [] }]);
+    expect([clear.tools.length, clear.proposable.length]).toEqual([1, 1]);
   });
 });
 

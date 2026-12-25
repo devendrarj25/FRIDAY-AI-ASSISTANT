@@ -1,0 +1,371 @@
+{
+  "schema": 2,
+  "name": "Radio",
+  "version": "1.0.0",
+  "category": "media",
+  "summary": "Find internet radio stations by name, language, country or music, keep favourites and listen, with a sleep timer.",
+  "description": "Live radio from around the world, with no account: search about 50,000 stations by name, language, country or kind of music, see the most listened ones, and keep your favourites. Play opens the station and sends its sound to ffplay, the small player that comes with FFmpeg, with no window; it starts a program, so it is off until you turn it on. What plays is listed under Running now, and Stop, Stop everything or closing FRIDAY ends it; a sleep timer can end it too. The song title is shown when the station sends one. Nothing is recorded. The station list is radio-browser.info (public domain data); the sound comes straight from each station.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["network", "process.exec", "fs.read", "fs.write"],
+  "risk": "exec",
+  "keywords": [
+    "radio",
+    "fm",
+    "internet radio",
+    "live radio",
+    "radio station",
+    "listen",
+    "hindi radio",
+    "all india radio",
+    "play radio",
+    "रेडियो",
+    "आकाशवाणी"
+  ],
+  "inputs": ["query", "language", "country", "tag", "limit", "station", "volume", "minutes"],
+  "approvalPrompt": "FRIDAY wants to use the internet radio. Allow this?",
+  "actions": {
+    "search": {
+      "summary": "Find radio stations by name, language, country or kind of music",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["find station", "station search", "fm search"],
+      "phrases": [
+        "find the radio station {query}",
+        "search radio stations for {query}",
+        "{query} radio station dhundo",
+        "{query} रेडियो स्टेशन खोजो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "network": true,
+      "requires": {
+        "network": true
+      },
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "A station name, or part of it.",
+            "maxLength": 100
+          },
+          "language": {
+            "type": "string",
+            "description": "A language, for example Hindi or मराठी.",
+            "maxLength": 40
+          },
+          "country": {
+            "type": "string",
+            "description": "A country name or its two letters, for example IN.",
+            "maxLength": 60
+          },
+          "tag": {
+            "type": "string",
+            "description": "A kind of music or programme, for example bollywood, jazz or news.",
+            "maxLength": 60
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many stations (default 10).",
+            "minimum": 1,
+            "maximum": 50
+          }
+        }
+      },
+      "example": {
+        "query": "bollywood",
+        "country": "IN",
+        "limit": 5
+      },
+      "approvalPrompt": null
+    },
+    "top": {
+      "summary": "The most listened radio stations, in the world or in one country",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["popular stations", "most listened", "top radio"],
+      "phrases": [
+        "top radio stations in {country}",
+        "most popular radio stations",
+        "{country} ke sabse popular radio station",
+        "{country} के सबसे लोकप्रिय रेडियो स्टेशन"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "network": true,
+      "requires": {
+        "network": true
+      },
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "country": {
+            "type": "string",
+            "description": "A country name or its two letters (default: the world).",
+            "maxLength": 60
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many stations (default 10).",
+            "minimum": 1,
+            "maximum": 50
+          }
+        }
+      },
+      "example": {
+        "country": "IN",
+        "limit": 5
+      },
+      "approvalPrompt": null
+    },
+    "by_language": {
+      "summary": "Radio stations in one language, most listened first",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["hindi stations", "marathi radio", "language radio"],
+      "phrases": [
+        "radio stations in {language}",
+        "list {language} radio stations",
+        "{language} me radio station dikhao",
+        "{language} के रेडियो स्टेशन दिखाओ"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "network": true,
+      "requires": {
+        "network": true
+      },
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["language"],
+        "properties": {
+          "language": {
+            "type": "string",
+            "description": "The language, for example Hindi, Tamil or मराठी.",
+            "maxLength": 40
+          },
+          "tag": {
+            "type": "string",
+            "description": "A kind of music or programme, for example news.",
+            "maxLength": 60
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many stations (default 10).",
+            "minimum": 1,
+            "maximum": 50
+          }
+        }
+      },
+      "example": {
+        "language": "Hindi",
+        "limit": 5
+      },
+      "approvalPrompt": null
+    },
+    "play": {
+      "summary": "Play a radio station by name, by language, or your first favourite",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["play radio", "listen", "start radio", "radio chalao"],
+      "phrases": [
+        "play the radio station {station}",
+        "play {language} radio",
+        "radio chalao",
+        "{station} radio chalao",
+        "{language} रेडियो चलाओ"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "network": true,
+      "requires": {
+        "bins": [
+          {
+            "bin": "ffplay",
+            "catalogId": "FFmpeg"
+          }
+        ],
+        "network": true
+      },
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "station": {
+            "type": "string",
+            "description": "The station's name, or its id from a search. Without it: the language, else your first favourite.",
+            "maxLength": 200
+          },
+          "language": {
+            "type": "string",
+            "description": "Play the most listened station in this language.",
+            "maxLength": 40
+          },
+          "tag": {
+            "type": "string",
+            "description": "Play a station with this kind of music, for example bollywood.",
+            "maxLength": 60
+          },
+          "volume": {
+            "type": "integer",
+            "description": "0 to 100 (default 70).",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "minutes": {
+            "type": "integer",
+            "description": "Stop by itself after this many minutes.",
+            "minimum": 1,
+            "maximum": 720
+          }
+        }
+      },
+      "example": {
+        "language": "Hindi",
+        "minutes": 30
+      },
+      "approvalPrompt": "FRIDAY wants to PLAY internet radio on this PC (it starts the player ffplay). Allow this?"
+    },
+    "stop": {
+      "summary": "Stop the radio",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["stop radio", "radio off", "radio band"],
+      "phrases": ["stop the radio", "turn off the radio", "radio band karo", "रेडियो बंद करो"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "now_playing": {
+      "summary": "Which station and song the radio is playing",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["which song", "current station", "what is playing on the radio"],
+      "phrases": [
+        "what is playing on the radio",
+        "which radio station is this",
+        "radio par kya chal raha hai",
+        "रेडियो पर क्या चल रहा है"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "favourites": {
+      "summary": "List your favourite radio stations",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["favorite stations", "saved stations", "my radio"],
+      "phrases": [
+        "show my favourite radio stations",
+        "my saved radio stations",
+        "meri pasand ke radio station dikhao",
+        "मेरे पसंदीदा रेडियो स्टेशन दिखाओ"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "favourite_add": {
+      "summary": "Save a radio station as a favourite (the one playing, or one you name)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["save station", "add favourite station"],
+      "phrases": [
+        "add {station} to my favourite radio stations",
+        "save this radio station",
+        "{station} radio ko favourite me jodo",
+        "{station} रेडियो को पसंदीदा में जोड़ो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "network": true,
+      "requires": {
+        "network": true
+      },
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "station": {
+            "type": "string",
+            "description": "The station's name or id. Default: the one that is playing.",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": {
+        "station": "Vividh Bharati"
+      },
+      "approvalPrompt": "FRIDAY wants to add a radio station to your favourites. Allow this?"
+    },
+    "favourite_remove": {
+      "summary": "Take a radio station off your favourites",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["remove favourite station", "unsave station"],
+      "phrases": [
+        "remove {station} from my favourite radio stations",
+        "delete the radio favourite {station}",
+        "{station} radio ko favourite se hatao",
+        "{station} रेडियो को पसंदीदा से हटाओ"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["station"],
+        "properties": {
+          "station": {
+            "type": "string",
+            "description": "The favourite's name.",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": {
+        "station": "Vividh Bharati"
+      },
+      "approvalPrompt": "FRIDAY wants to take “{station}” off your favourite radio stations. Allow this?"
+    }
+  }
+}

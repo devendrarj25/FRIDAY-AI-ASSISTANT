@@ -347,9 +347,13 @@ function createMcpSessions({
       name: row.name,
       description: row.description,
       inputSchema: row.inputSchema,
+      title: row.title,
+      annotations: row.annotations,
+      outputSchema: row.outputSchema,
     });
     row.blocked = false;
     row.blockedReason = "";
+    delete row.warnings;
     registryStore.writeCatalog(rootNow(), serverId, catalog, pins);
     return { ok: true, catalog };
   }

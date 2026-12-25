@@ -271,6 +271,11 @@ describe("friday.tools.call", () => {
     invoke.mockResolvedValueOnce({ ok: true, private: true, value: "for his eyes" });
     const kept = await call("friday.tools.call", weather);
     expect(kept.structuredContent.withheld).toBe(true);
+    // The owner's books leave the PC on no client's call, whatever its scopes.
+    invoke.mockResolvedValueOnce({ ok: true, ledger: true, value: { rows: ["rent 9000"] } });
+    const books = await call("friday.tools.call", weather);
+    expect(books.structuredContent).toMatchObject({ status: "ok", withheld: true });
+    expect(JSON.stringify(books)).not.toContain("9000");
     expect(JSON.stringify(kept)).not.toContain("for his eyes");
     invoke.mockResolvedValueOnce({
       ok: false,
@@ -282,7 +287,7 @@ describe("friday.tools.call", () => {
     expect(failed.structuredContent).toMatchObject({ status: "error", needsInstall: "qpdf" });
     mcp.halt(row);
     expect((await call("friday.tools.call", weather)).content[0].text).toMatch(/Stop everything/);
-    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(invoke).toHaveBeenCalledTimes(3);
   });
 
   it("keeps back text from the owner's files that looks like a secret, and says the tool ran", async () => {

@@ -47,7 +47,8 @@ def probe(path: Path) -> dict:
     run = subprocess.run(  # noqa: S603 - argv form, absolute input path
         [ffprobe, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path.resolve())],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=60,
         env=child_env(),
         check=False,
@@ -176,7 +177,8 @@ def convert(
         run = subprocess.run(  # noqa: S603 - argv form, every value was checked in plan()
             [ffmpeg, *args],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=TIMEOUT,
             env=child_env(),
             check=False,
@@ -246,7 +248,8 @@ def transcribe(source: Path, language: str = "", timeout: int = TRANSCRIBE_TIMEO
         run = subprocess.run(  # noqa: S603 - argv form, fixed script, checked language code
             command,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             env=child_env(),
             check=False,
