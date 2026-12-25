@@ -43,7 +43,12 @@
       "id": "s5",
       "label": "Walk the folder tree",
       "kind": "tool",
-      "ref": "tools/filesystem/file-tree",
+      "ref": "tools/filesystem/files",
+      "action": "tree",
+      "args": {
+        "folder": ".",
+        "maxEntries": 400
+      },
       "risk": "safe"
     },
     {

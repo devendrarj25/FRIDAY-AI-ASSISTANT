@@ -112,6 +112,16 @@ async function ledger(root, entry) {
   );
 }
 
+const stopped = (rt) => typeof rt.stopped === "function" && rt.stopped();
+/** The answer after Stop everything: what was done, and that the rest was not. */
+const halted = (done) => ({
+  ok: false,
+  halted: true,
+  ...done,
+  error:
+    "Stop everything ended this before it was finished. What was already done stays done; run it again for the rest.",
+});
+
 const short = (list, n = 200) => ({ count: list.length, items: list.slice(0, n) });
 
 /* ------------------------------------------------------------------ actions */
@@ -225,6 +235,7 @@ async function backup(rt, c, p) {
           : { error: done.timedOut ? "The backup ran out of time." : done.meaning.text }),
       };
     }
+    if (stopped(rt)) return halted({ engine: "robocopy" });
   }
   const [src, dst] = await Promise.all([
     tree.list(both.source, { exclude: p.exclude }),
@@ -236,7 +247,9 @@ async function backup(rt, c, p) {
     both.dest,
     [...d.added, ...d.newer, ...d.changed],
     src.files,
+    () => stopped(rt),
   );
+  if (stopped(rt)) return halted({ engine: "node", copied: res.copied, bytes: res.bytes });
   const ok = res.failed.length === 0;
   await ledger(c.root, {
     kind: "backup",
@@ -311,12 +324,31 @@ async function snapshot(rt, c, p) {
   };
 }
 
+/** Is there any file below this folder? Stops at the first one. */
+async function hasFiles(dir) {
+  let entries = [];
+  try {
+    entries = await fs.promises.readdir(dir, { withFileTypes: true });
+  } catch {
+    return false;
+  }
+  if (entries.some((entry) => !entry.isDirectory())) return true;
+  for (const entry of entries) if (await hasFiles(path.join(dir, entry.name))) return true;
+  return false;
+}
+
 async function mirror(rt, c, p) {
   const both = await pair(rt, c, p);
   if (both.error) return fail(both.error);
   if (c.root && path.resolve(both.dest) === path.resolve(c.root))
     return fail("FRIDAY will not mirror over its own folder.");
   if (p.probe) return { ok: true, probe: true, would: "mirror", source: p.source, dest: p.dest };
+  // An empty source is a drive that is not plugged in or a mistyped folder far more often than a wish to delete all.
+  const [from, to] = await Promise.all([hasFiles(both.source), hasFiles(both.dest)]);
+  if (!from && to)
+    return fail(
+      `${p.source} has no files, so a mirror would delete everything in ${p.dest}. Nothing was changed.`,
+    );
   await fs.promises.mkdir(both.dest, { recursive: true });
   if (await robocopyReady(rt)) {
     const done = await runRobocopy(rt, "mirror", both.source, both.dest, p.exclude, 4 * 60 * 60000);
@@ -347,6 +379,7 @@ async function mirror(rt, c, p) {
         ...(done.meaning.ok ? {} : { error: done.meaning.text }),
       };
     }
+    if (stopped(rt)) return halted({ engine: "robocopy" });
   }
   const [src, dst] = await Promise.all([
     tree.list(both.source, { exclude: p.exclude }),
@@ -363,15 +396,19 @@ async function mirror(rt, c, p) {
     both.dest,
     [...d.added, ...d.newer, ...d.older, ...d.changed],
     src.files,
+    () => stopped(rt),
   );
   let removed = 0;
   for (const rel of d.extra) {
+    if (stopped(rt)) break;
     await fs.promises.rm(path.join(both.dest, rel), { force: true });
     removed += 1;
   }
   for (const rel of d.extraDirs.sort((x, y) => y.length - x.length)) {
+    if (stopped(rt)) break;
     await fs.promises.rm(path.join(both.dest, rel), { recursive: true, force: true });
   }
+  if (stopped(rt)) return halted({ engine: "node", copied: res.copied, removed });
   const ok = res.failed.length === 0;
   await ledger(c.root, {
     kind: "mirror",

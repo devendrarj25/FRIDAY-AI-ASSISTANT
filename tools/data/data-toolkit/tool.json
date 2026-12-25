@@ -54,7 +54,14 @@
         "text": "name,qty\nalpha,1\n",
         "op": "parse"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "parse this csv text",
+        "how many rows are in this csv text",
+        "turn this csv text to json",
+        "is csv text ko json me badlo",
+        "is csv ke headers dikhao"
+      ]
     },
     "tsv_preview": {
       "summary": "Preview TSV text",
@@ -85,7 +92,8 @@
       "example": {
         "text": "name\tqty\nalpha\t1\n"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": ["preview this tsv text", "show this tab separated text", "ye tsv text dikhao"]
     },
     "ndjson_preview": {
       "summary": "Preview NDJSON / JSON Lines text",
@@ -116,7 +124,8 @@
       "example": {
         "text": "{\"a\":1}\n{\"b\":2}\n"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": ["preview these json lines", "show this ndjson", "ye ndjson dikhao"]
     },
     "json": {
       "summary": "Get, list keys, flatten, validate or pretty-print JSON",
@@ -153,7 +162,16 @@
         "op": "get",
         "path": "a.b"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "validate this json",
+        "pretty print this json",
+        "flatten this json",
+        "is json ko check karo",
+        "ye json sahi hai kya",
+        "इस जेसन को चेक करो",
+        "is this json valid"
+      ]
     },
     "json_merge": {
       "summary": "Merge two JSON objects",
@@ -184,7 +202,12 @@
         "base": "{\"a\":1}",
         "patch": "{\"b\":2}"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "merge json {base} and {patch}",
+        "combine these two json objects",
+        "do json ko jodo"
+      ]
     },
     "json_file": {
       "summary": "Read a JSON file",
@@ -209,7 +232,13 @@
       "example": {
         "path": "data.json"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "read the json file {path}",
+        "open the json file {path}",
+        "{path} json file padho",
+        "{path} जेसन फाइल पढ़ो"
+      ]
     },
     "sqlite_query": {
       "summary": "Run one read-only SELECT on a SQLite file",
@@ -245,7 +274,11 @@
       "example": {
         "path": "data.sqlite"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "run a read only select on the sqlite file {path}",
+        "sqlite file {path} par select chalao"
+      ]
     }
   },
   "aliases": {

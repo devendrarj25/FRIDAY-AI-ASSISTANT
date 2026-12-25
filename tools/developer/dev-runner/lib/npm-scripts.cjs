@@ -22,7 +22,13 @@ async function run({ root } = {}) {
     const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
     return { ok: true, cwd: dir, name: pkg.name || null, scripts: pkg.scripts || {} };
   } catch (error) {
-    return { ok: false, error: String(error.message || error) };
+    return {
+      ok: false,
+      error:
+        error && error.code === "ENOENT"
+          ? "There is no package.json in the FRIDAY folder, so it has no npm scripts."
+          : `package.json could not be read: ${error.message || error}`,
+    };
   }
 }
 

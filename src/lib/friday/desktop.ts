@@ -20,6 +20,18 @@ import { toast } from "sonner";
 import { visibleInterval } from "./visibility-store";
 import { isBlockingRestartReason, reasonsHash, restartNoticeDecision } from "./notification-policy";
 import type { ModelSource as ModelDownloadSource } from "./model-sources";
+import type {
+  ToolCallFailure,
+  ToolChangeResult,
+  ToolFileResult,
+  ToolImportResult,
+  ToolPackContent,
+  ToolPackVersion,
+  ToolUpdateCheck,
+  ToolUpdateResult,
+  ToolWriteOptions,
+  ToolWriteResult,
+} from "./brain/tool-forge";
 
 /**
  * Billing safety record, owned by the main process. A stored paid API key is
@@ -1752,6 +1764,44 @@ type DesktopApi = {
   /** FRIDAY's own installed skills — listed and run straight from the brain. */
   listSkills?: () => Promise<{ skills?: unknown[] } | unknown[]>;
   invokeSkill?: (id: string, input?: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  /** Tools the owner added: read, save, versions, copies, updates from their source, and their own settings. */
+  readToolPack?: (id: string) => Promise<ToolPackContent | ToolCallFailure>;
+  writeToolPack?: (
+    pack: Record<string, unknown>,
+    options?: ToolWriteOptions,
+  ) => Promise<ToolWriteResult>;
+  toolPackVersions?: (
+    id: string,
+  ) => Promise<{ ok: true; versions: ToolPackVersion[] } | ToolCallFailure>;
+  restoreToolPack?: (id: string, stamp: string) => Promise<ToolChangeResult>;
+  exportToolPack?: (id: string) => Promise<ToolFileResult>;
+  duplicateToolPack?: (id: string, name?: string) => Promise<ToolChangeResult>;
+  checkToolUpdate?: (id: string) => Promise<ToolUpdateCheck>;
+  updateToolPackFromSource?: (id: string) => Promise<ToolUpdateResult>;
+  importToolPaths?: (paths: string[]) => Promise<ToolImportResult>;
+  saveToolTemplate?: (kind: "js" | "python") => Promise<ToolFileResult>;
+  openToolFolder?: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  resetToolReliability?: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  /** Puts the sample files an example names into <workspace>/samples and answers the example with those paths. */
+  prepareToolExample?: (
+    example: Record<string, unknown>,
+  ) => Promise<{ ok: boolean; input?: Record<string, unknown>; copied?: string[]; error?: string }>;
+  /** The owner read an imported tool's odd texts: FRIDAY's model may use the tool. */
+  clearToolWarnings?: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  toolPackSettings?: (id: string) => Promise<ToolPackSettings>;
+  setToolPackSettings?: (id: string, patch: Record<string, unknown>) => Promise<ToolPackSettings>;
+  /** Stores one key a tool declared, for that tool and its one host. An empty value removes it. Never read back. */
+  grantToolSecret?: (
+    id: string,
+    secretId: string,
+    value: string,
+  ) => Promise<{ ok: boolean; granted?: boolean; host?: string; error?: string }>;
+  /** Workflows a Windows task started FRIDAY for (`--run-workflow`); each is handed over once. */
+  takeLaunchWorkflows?: () => Promise<{
+    ok: boolean;
+    workflows?: { ok: boolean; id: string; name?: string; error?: string }[];
+  }>;
+  onLaunchWorkflow?: (cb: (payload: unknown) => void) => () => void;
   /** Background agents — plan() is read-only; run() stays dry-run unless approved. */
   listAgents?: () => Promise<{ ok?: boolean; agents?: unknown[] }>;
   planAgent?: (
@@ -1834,6 +1884,29 @@ type DesktopApi = {
   ) => () => void;
   mcpDesk?: (payload: Record<string, unknown>) => Promise<unknown>;
 };
+
+/** One setting a tool declares in tool.json, with the value the owner chose (or its default). */
+export type ToolPackSettingField = {
+  key: string;
+  type: "text" | "number" | "boolean" | "choice";
+  label: string;
+  help?: string;
+  options?: string[];
+  min?: number;
+  max?: number;
+  maxLength?: number;
+  default?: string | number | boolean;
+};
+
+/** A tool's own settings, and the keys it asks for (only whether each was given, never its value). */
+export type ToolPackSettings =
+  | {
+      ok: true;
+      fields: ToolPackSettingField[];
+      values: Record<string, string | number | boolean>;
+      secrets: { id: string; host: string; label: string; granted: boolean }[];
+    }
+  | { ok: false; error: string };
 
 export type RoutableMeta = {
   providerId: string;
@@ -2228,6 +2301,9 @@ export const desktopApi = api;
  */
 const inFlight = new Map<string, Promise<unknown>>();
 
+const TOOL_PACK_WORK =
+  /^toolpacks:(?:write|verify|restore|export|duplicate|check-update|update-from-source|import-paths|template)(?::|$)/;
+
 /** Long IPC work waits on the main-process budget, not this 20s guard. */
 function bridgeDeadline(key: string, requested?: number): number {
   if (typeof requested === "number") return requested;
@@ -2245,6 +2321,8 @@ function bridgeDeadline(key: string, requested?: number): number {
     key === "chat:parallel" ||
     key === "agents:run" ||
     key === "toolpacks:invoke" ||
+    // Saving, restoring, copying or updating a tool runs its sandbox test, and export and template wait for a dialog.
+    TOOL_PACK_WORK.test(key) ||
     key === "models:pull" ||
     key === "models:download" ||
     key === "models:test-provider" ||

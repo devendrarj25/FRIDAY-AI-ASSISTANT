@@ -28,7 +28,14 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "show my reminders",
+        "what are my reminders",
+        "mere reminders dikhao",
+        "मेरे रिमाइंडर दिखाओ",
+        "aaj ke reminders"
+      ]
     },
     "due": {
       "summary": "List reminders that are due now",
@@ -45,7 +52,13 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "which reminders are due now",
+        "any overdue reminders",
+        "abhi kaunse reminder due hain",
+        "कौन से रिमाइंडर बाकी हैं"
+      ]
     },
     "read_ics": {
       "summary": "Read the events of an .ics calendar",
@@ -76,7 +89,12 @@
       "example": {
         "text": "BEGIN:VEVENT\nSUMMARY:Meet\nDTSTART:20260906T090000\nEND:VEVENT\n"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "read the events of this ics calendar",
+        "show the events in this calendar text",
+        "is ics calendar ke events dikhao"
+      ]
     },
     "add": {
       "summary": "Add a reminder",
@@ -93,7 +111,7 @@
         "properties": {
           "text": {
             "type": "string",
-            "description": "What to remember, optionally with a time like “in 2 hours”.",
+            "description": "What to remember, optionally with a time like “in 2 hours”, “5 January 11 am” or “every day at 9 pm”.",
             "maxLength": 400
           },
           "dueAt": {
@@ -106,7 +124,17 @@
       "example": {
         "text": "call the accountant in 2 hours"
       },
-      "approvalPrompt": "FRIDAY wants to ADD the reminder “{text}”. Allow this?"
+      "approvalPrompt": "FRIDAY wants to ADD the reminder “{text}”. Allow this?",
+      "phrases": [
+        "remind me to {text}",
+        "remind me {dueAt} to {text}",
+        "add a reminder {text}",
+        "mujhe yaad dilana {text}",
+        "{text} ki yaad dilana",
+        "{dueAt} yaad dilana ki {text}",
+        "मुझे याद दिलाना {text}",
+        "remind me about {text}"
+      ]
     },
     "remove": {
       "summary": "Mark a reminder done so it stops showing",
@@ -131,7 +159,13 @@
       "example": {
         "id": "rem-unknown"
       },
-      "approvalPrompt": "FRIDAY wants to FINISH the reminder “{id}”. Allow this?"
+      "approvalPrompt": "FRIDAY wants to FINISH the reminder “{id}”. Allow this?",
+      "phrases": [
+        "mark the reminder {id} done",
+        "remove the reminder {id}",
+        "reminder {id} hata do",
+        "रिमाइंडर {id} हटा दो"
+      ]
     }
   },
   "aliases": {

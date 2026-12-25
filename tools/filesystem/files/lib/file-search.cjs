@@ -1,11 +1,12 @@
 // FRIDAY · tools/filesystem/files · lib/file-search (was tools/filesystem/file-search)
 //
-// Bounded walk + string match under friday-contract.resolveInside.
+// File names and the lines of text files inside the FRIDAY folder, from a bounded walk that says when it stopped early.
 const path = require("node:path");
 const ELECTRON = path.join(__dirname, "..", "..", "..", "..", "electron");
 
 const fs = require("node:fs");
-const contract = require(path.join(ELECTRON, "friday-contract.cjs"));
+const { locate, decodeText } = require(path.join(ELECTRON, "workspace-file.cjs"));
+const { isSensitivePath } = require(path.join(ELECTRON, "toolkit-runtime.cjs"));
 
 function workspaceRoot(input = {}) {
   const contract = require(path.join(ELECTRON, "friday-contract.cjs"));
@@ -21,7 +22,7 @@ function needRoot(root) {
 }
 
 function inside(root, inputPath) {
-  return contract.resolveInside(root, inputPath);
+  return locate(root, inputPath, { keys: true });
 }
 
 function walkFiles(dir, cap, out = []) {
@@ -42,42 +43,65 @@ function walkFiles(dir, cap, out = []) {
   return out;
 }
 
+const MAX_FILES = 5000;
+const MAX_FILE_BYTES = 5_000_000;
+
 async function run({ folder = ".", query, maxHits = 40, root } = {}) {
   const dir = workspaceRoot({ root });
   const missing = needRoot(dir);
   if (missing) return missing;
   const q = String(query || "")
+    .normalize("NFC")
     .trim()
     .toLowerCase();
   if (!q) return { ok: false, error: "A search query is required." };
   const resolved = inside(dir, folder);
   if (!resolved.ok) return resolved;
   if (!fs.existsSync(resolved.path)) return { ok: false, error: "Folder not found." };
-  const files = walkFiles(resolved.path, 800);
-  const hits = [];
+  const found = walkFiles(resolved.path, MAX_FILES + 1);
+  const files = found.slice(0, MAX_FILES);
+  const most = Number(maxHits) || 40;
+  const shown = (file) => path.relative(dir, file).replace(/\\/g, "/");
+  // A name that matches comes first: "find the file named budget" means the file, not a line that says so.
+  const hits = files
+    .filter((file) => path.basename(file).normalize("NFC").toLowerCase().includes(q))
+    .slice(0, most)
+    .map((file) => ({ path: shown(file), match: "name", text: path.basename(file) }));
+  let tooLong = 0;
+  let scanned = 0;
   for (const file of files) {
-    if (hits.length >= (Number(maxHits) || 40)) break;
-    let text = "";
+    if (hits.length >= most) break;
+    scanned += 1;
+    // The words inside a file with keys never leave it.
+    if (isSensitivePath(shown(file))) continue;
+    let read = null;
     try {
-      const buf = fs.readFileSync(file);
-      if (buf.includes(0) || buf.length > 1_000_000) continue;
-      text = buf.toString("utf8");
+      if ((await fs.promises.stat(file)).size > MAX_FILE_BYTES) {
+        tooLong += 1;
+        continue;
+      }
+      read = decodeText(await fs.promises.readFile(file));
     } catch {
       continue;
     }
-    const lines = text.split(/\r?\n/);
-    lines.forEach((line, i) => {
-      if (hits.length >= (Number(maxHits) || 40)) return;
-      if (line.toLowerCase().includes(q)) {
-        hits.push({
-          path: path.relative(dir, file).replace(/\\/g, "/"),
-          line: i + 1,
-          text: line.slice(0, 240),
-        });
-      }
-    });
+    if (!read) continue;
+    const lines = read.text.split(/\r?\n/);
+    for (let i = 0; i < lines.length && hits.length < most; i += 1)
+      if (lines[i].normalize("NFC").toLowerCase().includes(q))
+        hits.push({ path: shown(file), line: i + 1, text: lines[i].slice(0, 240) });
   }
-  return { ok: true, query: q, scanned: files.length, hits };
+  const notes = [
+    found.length > MAX_FILES ? `Only the first ${MAX_FILES} files were searched.` : "",
+    tooLong ? `${tooLong} files over 5 MB were searched by name only.` : "",
+    hits.length >= most ? "There may be more hits." : "",
+  ].filter(Boolean);
+  return {
+    ok: true,
+    query: q,
+    scanned: hits.length >= most ? Math.max(scanned, hits.length) : files.length,
+    hits,
+    ...(notes.length ? { truncated: true, note: notes.join(" ") } : {}),
+  };
 }
 
 module.exports = { run };

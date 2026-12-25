@@ -64,7 +64,8 @@
       "phrases": [
         "what would a backup of {source} copy",
         "plan a backup to {dest}",
-        "backup se pehle dikhao kya copy hoga"
+        "backup se pehle dikhao kya copy hoga",
+        "what would a backup of {source} to {dest} copy"
       ]
     },
     "compare": {
@@ -104,7 +105,11 @@
       "phrases": [
         "compare {a} with {b}",
         "what is different between {a} and {b}",
-        "dono folders me kya farak hai"
+        "dono folders me kya farak hai",
+        "compare the folders {a} and {b}",
+        "{a} aur {b} folder me kya farak hai",
+        "{a} और {b} फोल्डर में क्या फर्क है",
+        "{a} aur {b} me kya farak hai"
       ]
     },
     "backup": {
@@ -149,7 +154,11 @@
       "phrases": [
         "back up {source} to {dest}",
         "{source} ka backup {dest} me lo",
-        "{source} का बैकअप {dest} में लो"
+        "{source} का बैकअप {dest} में लो",
+        "backup {source} to {dest}",
+        "copy new files from {source} to {dest}",
+        "back up {source}",
+        "{source} ka backup lo"
       ]
     },
     "snapshot_zip": {
@@ -230,7 +239,11 @@
         "dest": "backup/documents"
       },
       "approvalPrompt": "FRIDAY wants to MIRROR “{source}” onto “{dest}”: files in “{dest}” that are not in “{source}” will be DELETED. Allow this?",
-      "phrases": ["mirror {source} to {dest}", "make {dest} an exact copy of {source}"]
+      "phrases": [
+        "mirror {source} to {dest}",
+        "make {dest} an exact copy of {source}",
+        "{dest} ko {source} ki exact copy banao"
+      ]
     },
     "history": {
       "summary": "Past backup, snapshot and mirror runs",
@@ -304,7 +317,9 @@
       "phrases": [
         "verify the backup of {source}",
         "is my backup in {dest} good",
-        "backup sahi hai kya check karo"
+        "backup sahi hai kya check karo",
+        "verify the backup of {source} in {dest}",
+        "is my backup of {source} in {dest} good"
       ]
     }
   }

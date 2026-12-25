@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type {
@@ -5,6 +6,7 @@ import type {
   WorkflowStepCatalogEntry,
   WorkflowStepKind,
 } from "@/lib/friday/brain/workflow-forge";
+import { readStepArgs, stepCatalogId, withStepRef } from "@/lib/friday/workflow-visual-model";
 
 export type WorkflowStepView = {
   id: string;
@@ -12,6 +14,7 @@ export type WorkflowStepView = {
   kind: string;
   ref: string;
   risk: string;
+  action?: string;
 };
 
 const KINDS: WorkflowStepKind[] = ["note", "skill", "tool", "agent", "module", "connector"];
@@ -52,7 +55,7 @@ export function WorkflowFlow({
               </p>
               <p className="text-meta-sm text-muted-foreground">
                 {step.kind}
-                {step.ref ? ` · ${step.ref}` : ""}
+                {step.ref ? ` · ${step.ref}${step.action ? `#${step.action}` : ""}` : ""}
                 {step.risk && step.risk !== "safe" ? ` · ${step.risk}` : ""}
               </p>
             </div>
@@ -70,6 +73,54 @@ export function WorkflowFlow({
           END — local result, no web post
         </div>
       </div>
+    </div>
+  );
+}
+
+/** The arguments of a tool step, as JSON; what cannot be read stays in the field and is not kept in the step. */
+function StepArgs({
+  step,
+  index,
+  form,
+  busy,
+  onStep,
+}: {
+  step: WorkflowStep;
+  index: number;
+  form: string;
+  busy: boolean;
+  onStep: (next: WorkflowStep) => void;
+}) {
+  const [text, setText] = useState(() => (step.args ? JSON.stringify(step.args) : ""));
+  const { error } = readStepArgs(text);
+  const hint = `workflow-step-args-${index}`;
+  return (
+    <div className="mt-1 space-y-1">
+      <Input
+        value={text}
+        onChange={(event) => {
+          setText(event.target.value);
+          const read = readStepArgs(event.target.value);
+          if (read.error) return;
+          const { args: _args, ...rest } = step;
+          onStep(read.args ? { ...rest, args: read.args } : rest);
+        }}
+        placeholder='Arguments, for example {"path": "downloads"}'
+        aria-label={`Arguments for step ${index + 1}`}
+        aria-invalid={Boolean(error)}
+        aria-describedby={hint}
+        className="h-7 text-meta"
+        disabled={busy}
+      />
+      <p
+        id={hint}
+        className={`text-meta-sm ${error ? "text-destructive" : "text-muted-foreground"}`}
+      >
+        {error ||
+          (form
+            ? `Takes ${form}. "{{file}}" is a file you name when you run it.`
+            : "This action takes no arguments.")}
+      </p>
     </div>
   );
 }
@@ -159,6 +210,8 @@ export function WorkflowEditor({
             if (!needle) return true;
             return `${entry.id} ${entry.name}`.toLowerCase().includes(needle);
           });
+          const picked =
+            step.kind === "tool" ? catalog.find((entry) => entry.id === stepCatalogId(step)) : null;
           return (
             <div
               key={step.id || index}
@@ -209,8 +262,10 @@ export function WorkflowEditor({
                   disabled={busy}
                 />
                 <Input
-                  value={step.ref}
-                  onChange={(event) => onStep(index, { ...step, ref: event.target.value })}
+                  value={stepCatalogId(step)}
+                  onChange={(event) =>
+                    onStep(index, withStepRef(step, event.target.value, catalog))
+                  }
                   placeholder="Step ref"
                   className="h-7 min-w-[10rem] flex-1 text-meta"
                   disabled={busy}
@@ -251,6 +306,16 @@ export function WorkflowEditor({
                   Remove
                 </Button>
               </div>
+              {picked?.action || step.args ? (
+                <StepArgs
+                  key={stepCatalogId(step)}
+                  step={step}
+                  index={index}
+                  form={picked?.form ?? ""}
+                  busy={busy}
+                  onStep={(next) => onStep(index, next)}
+                />
+              ) : null}
             </div>
           );
         })}

@@ -60,7 +60,14 @@
       "example": {
         "path": "rows.csv"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "get the text out of the document {path}",
+        "read the document {path}",
+        "{path} document ka text nikalo",
+        "{path} दस्तावेज का टेक्स्ट निकालो",
+        "what is inside the document {path}"
+      ]
     },
     "docx_text": {
       "summary": "Read the text of a Word file",
@@ -83,9 +90,15 @@
         }
       },
       "example": {
-        "path": "sample.txt"
+        "path": "notes.docx"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "read the word file {path}",
+        "what is written in the word file {path}",
+        "{path} word file padho",
+        "{path} वर्ड फाइल पढ़ो"
+      ]
     },
     "pdf_text": {
       "summary": "Read the text of a PDF",
@@ -108,9 +121,15 @@
         }
       },
       "example": {
-        "path": "sample.txt"
+        "path": "report.pdf"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "read the text of the pdf {path}",
+        "read the pdf {path}",
+        "{path} pdf padho",
+        "{path} पीडीएफ पढ़ो"
+      ]
     },
     "xlsx_sheets": {
       "summary": "List the sheets and cells of an Excel file",
@@ -133,9 +152,13 @@
         }
       },
       "example": {
-        "path": "sample.txt"
+        "path": "budget.xlsx"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "show the sheets and cells of the excel file {path}",
+        "{path} excel file ki sheets aur cells dikhao"
+      ]
     },
     "csv_preview": {
       "summary": "Preview a CSV file or CSV text",
@@ -165,7 +188,13 @@
       "example": {
         "path": "rows.csv"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "preview the csv file {path}",
+        "show the first rows of the csv {path}",
+        "{path} csv ka preview dikhao",
+        "{path} सीएसवी दिखाओ"
+      ]
     },
     "mime": {
       "summary": "Name a file's type from its extension",
@@ -190,7 +219,8 @@
       "example": {
         "name": "notes.docx"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": ["what mime type is {name}", "mime type of {name}", "{name} ka mime type kya hai"]
     },
     "make": {
       "summary": "Make a document (docx, xlsx, pdf, md, csv)",
@@ -229,17 +259,28 @@
         "path": "notes/plan.md",
         "spec": {
           "title": "Plan",
-          "blocks": []
+          "blocks": [
+            {
+              "type": "paragraph",
+              "text": "What to do this week."
+            }
+          ]
         }
       },
-      "approvalPrompt": "FRIDAY wants to MAKE the document “{path}” inside the FRIDAY folder. Allow this?"
+      "approvalPrompt": "FRIDAY wants to MAKE the document “{path}” inside the FRIDAY folder. Allow this?",
+      "phrases": [
+        "make a word document {path}",
+        "create a new document {path}",
+        "{path} naam ka document banao",
+        "नया दस्तावेज बनाओ {path}"
+      ]
     },
     "work": {
-      "summary": "Merge, split or clean documents, or write an invoice",
+      "summary": "Clean a document, write an invoice, or merge and split PDFs",
       "risk": "write",
       "default": "ask",
       "sensitive": false,
-      "keywords": ["merge", "split", "clean", "invoice"],
+      "keywords": ["clean", "invoice"],
       "kernelTool": "doc.work",
       "mirrors": [],
       "params": {
@@ -250,7 +291,7 @@
           "op": {
             "type": "string",
             "enum": ["merge", "split", "clean", "invoice"],
-            "description": "The job."
+            "description": "The job. merge and split need the optional PyMuPDF package; PDF Studio does both without it."
           },
           "paths": {
             "type": "array",
@@ -287,12 +328,33 @@
         }
       },
       "example": {
-        "op": "split",
-        "path": "report.pdf",
-        "pages": "1-2",
-        "out": "parts"
+        "op": "invoice",
+        "out": "invoice-1.docx",
+        "data": {
+          "number": "1",
+          "date": "2026-12-01",
+          "from": "My shop",
+          "to": "Asha Verma",
+          "currency": "INR",
+          "items": [
+            {
+              "name": "Notebook",
+              "qty": 2,
+              "price": 60
+            }
+          ]
+        }
       },
-      "approvalPrompt": "FRIDAY wants to {op} documents inside the FRIDAY folder. Allow this?"
+      "approvalPrompt": "FRIDAY wants to {op} documents inside the FRIDAY folder. Allow this?",
+      "phrases": [
+        "merge these pdf files",
+        "split the pdf {path}",
+        "make an invoice",
+        "pdf files ko jodo",
+        "invoice banao",
+        "पीडीएफ फाइलें जोड़ो",
+        "चालान बनाओ"
+      ]
     }
   },
   "aliases": {

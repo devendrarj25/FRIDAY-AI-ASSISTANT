@@ -63,7 +63,15 @@
         "limit": 10
       },
       "approvalPrompt": null,
-      "phrases": ["any errors on my pc today", "pc me kya error aaye", "event log errors"]
+      "phrases": [
+        "any errors on my pc today",
+        "pc me kya error aaye",
+        "event log errors",
+        "recent windows errors",
+        "show the recent errors of this pc",
+        "पीसी में क्या एरर आए",
+        "pc me kya dikkat aayi hai"
+      ]
     },
     "query": {
       "summary": "Search an event log by level, source and id",
@@ -119,7 +127,11 @@
         "limit": 10
       },
       "approvalPrompt": null,
-      "phrases": ["show warnings from the system log", "event log me errors dhundo"]
+      "phrases": [
+        "show warnings from the system log",
+        "event log me errors dhundo",
+        "search the event log for {level}s"
+      ]
     },
     "boot_history": {
       "summary": "Show startups, shutdowns and unexpected restarts",
@@ -146,7 +158,14 @@
         "days": 7
       },
       "approvalPrompt": null,
-      "phrases": ["when did my pc restart", "pc kab restart hua"]
+      "phrases": [
+        "when did my pc restart",
+        "pc kab restart hua",
+        "when was the pc last started",
+        "my pc restarted by itself",
+        "पीसी कब रीस्टार्ट हुआ",
+        "why did my pc restart"
+      ]
     },
     "app_crashes": {
       "summary": "Show which apps crashed or hung",
@@ -173,7 +192,14 @@
         "days": 7
       },
       "approvalPrompt": null,
-      "phrases": ["which apps crashed this week", "kaunsa app crash hua"]
+      "phrases": [
+        "which apps crashed this week",
+        "kaunsa app crash hua",
+        "which apps crashed today",
+        "kaunse app crash hue",
+        "कौन से ऐप क्रैश हुए",
+        "which apps crashed recently"
+      ]
     },
     "bluescreens": {
       "summary": "Show blue screens (bugchecks) and their codes",
@@ -200,7 +226,13 @@
         "days": 30
       },
       "approvalPrompt": null,
-      "phrases": ["did my pc blue screen", "blue screen kab aaya"]
+      "phrases": [
+        "did my pc blue screen",
+        "blue screen kab aaya",
+        "why did my pc blue screen",
+        "why did my pc crash",
+        "pc crash kyun hua"
+      ]
     },
     "updates": {
       "summary": "Show Windows Update installs and failures",
@@ -227,7 +259,11 @@
         "days": 30
       },
       "approvalPrompt": null,
-      "phrases": ["which updates installed recently", "update fail hua kya"]
+      "phrases": [
+        "which updates installed recently",
+        "update fail hua kya",
+        "show the windows update history"
+      ]
     },
     "reliability": {
       "summary": "Show Reliability Monitor records",
@@ -287,7 +323,12 @@
         "eventId": 41
       },
       "approvalPrompt": null,
-      "phrases": ["what does kernel power 41 mean", "event 41 ka matlab"]
+      "phrases": [
+        "what does kernel power 41 mean",
+        "event 41 ka matlab",
+        "what does event {eventId} from {source} mean",
+        "{source} event {eventId} ka matlab batao"
+      ]
     }
   }
 }

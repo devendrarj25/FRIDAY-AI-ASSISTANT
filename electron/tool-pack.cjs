@@ -6,8 +6,16 @@
 // are refused here so they stay on their own pages. This module does not
 // write the workspace — installPack() in capabilities.cjs remains the single
 // writer. Git clone reuses skill-pack.stageGitClone (one clone helper).
+//
+// It also owns what a tool pack IS on disk, for every caller: the files that belong to it
+// (readPackFiles), the hash the sandbox check pins (packHash), the tier its code calls for
+// (derivePackRisk), what changed between two versions (diffPacks), its own settings and keys
+// (normalizeSettings, normalizeSecrets) and the instruction-like text scan (scanDescriptions).
 const fs = require("fs");
 const path = require("path");
+const crypto = require("crypto");
+const { builtinModules } = require("module");
+const vm = require("vm");
 const skillPack = require("./skill-pack.cjs");
 const packShape = require("./pack-shape.cjs");
 
@@ -45,12 +53,27 @@ async function run(input = {}) {
 module.exports = { run };
 `;
 
-const slugify = (value) =>
-  String(value || "")
+const STUB_PY = `# FRIDAY - healed tool stub
+# Written because the imported pack had no run(input). Replace this with real tool logic.
+def run(input):
+    return {"ok": True, "healed": True, "input": input}
+`;
+
+/**
+ * A pack id in any spelling, or a full \`tools/<category>/<slug>\` id, as its folder name. A name with no Latin letter or
+ * digit (a tool named in Hindi) gets a short id made from the name, the same one every time.
+ */
+const slugify = (value) => {
+  const name = String(value || "")
     .trim()
+    .replace(/^tools\/[a-z0-9-]+\//i, "");
+  const slug = name
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, "-")
     .replace(/^-+|-+$/g, "");
+  if (slug || !/[\p{L}\p{N}]/u.test(name)) return slug;
+  return `tool-${crypto.createHash("sha256").update(name.normalize("NFC")).digest("hex").slice(0, 8)}`;
+};
 
 function canonicalTree(value) {
   const key = String(value || "")
@@ -90,6 +113,29 @@ function declaredTree(pack) {
   if (canonicalTree(raw)) return canonicalTree(raw);
   return aliases[raw] || null;
 }
+
+const MODULE_SYNTAX =
+  /(?:^|[;}\r\n])\s*(?:import\s*(?:["'{*]|[\w$]+\s*(?:,|from\b))|export\s*(?:[{*]|(?:default|async|function|class|const|let|var)\b))/;
+
+/** Does this text parse as a CommonJS file? Nothing of it runs. */
+function readsAsCommonJs(code) {
+  try {
+    new vm.Script(`(function () {${String(code).replace(/^\uFEFF?#!.*/, "")}\n})`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Is this code an ES module (its own import or export lines), which no CommonJS file can hold? */
+function isModuleCode(code) {
+  const text = compact(withoutBlockComments(String(code || "")));
+  return MODULE_SYNTAX.test(text) && !readsAsCommonJs(code);
+}
+
+/** The name a tool's entry has once installed: Python, an ES module, or CommonJS. */
+const entryNameOf = (language, code) =>
+  language === "python" ? "main.py" : isModuleCode(code) ? "index.mjs" : "index.cjs";
 
 function hasRun(code) {
   const src = String(code || "");
@@ -134,10 +180,19 @@ function toCjs(code) {
   return src.trim();
 }
 
+/** Does an ES module hand out something a run can start: run itself, a default, or all of another file? */
+const exportsRun = (code) =>
+  hasRun(code) || /\bexport\s*(?:default\b|\*|\{[^}]*\b(?:run|default)\b)/.test(code);
+
 function wrapRun(code) {
   const original = String(code || "").trim();
-  if (!hasRun(original)) return { code: STUB_RUN, healed: true, reason: "missing run()" };
+  const isModule = isModuleCode(original);
+  if (!(isModule ? exportsRun(original) : hasRun(original)))
+    return { code: STUB_RUN, healed: true, reason: "missing run()" };
   let src = toCjs(original);
+  // A module that loads other files, or is one in more than its `export`, stays the module it is (index.mjs).
+  if (isModule && (!hasRun(src) || !readsAsCommonJs(src)))
+    return { code: String(code), healed: false, reason: null };
   const converted = src !== original;
   if (!/module\.exports|exports\.run/.test(src)) {
     src = `${src}\nmodule.exports = { run };\n`;
@@ -148,7 +203,8 @@ function wrapRun(code) {
     };
   }
   if (converted) return { code: src, healed: true, reason: "converted ESM run() to CJS" };
-  return { code: src, healed: false, reason: null };
+  // Nothing to heal: the owner's own text, down to its last line end.
+  return { code: String(code), healed: false, reason: null };
 }
 
 const TOOL_SEGMENTS = new Set([
@@ -195,6 +251,13 @@ const EXEC_PATTERNS = [
   /\bvm\.(?:runIn\w*|Script|compileFunction|createContext)\b/,
   /\beval\s*\(/,
   /\bnew\s+Function\s*\(/,
+  // The ways around a plain require of a name: an alias, a bracket lookup, the loader itself, a constructor.
+  /(?:[=,([:?]|\breturn|=>)\s*require\s*(?=[;,)\]}:|&]|$)/m,
+  /\brequire\s*(?:\?\.\s*[([]|\.\s*(?:call|apply|bind|cache|extensions|main)\b|\[)/,
+  /\bmodule\s*(?:\?\.|\.)\s*(?:require|constructor|_load|parent|children)\b|\bmodule\s*\[/,
+  /\bcreateRequire\b|\bgetBuiltinModule\b|\bmainModule\b/,
+  /\b(?:process|globalThis|global)\s*(?:\?\.\s*)?\[/,
+  /\.\s*constructor\s*(?:\?\.\s*)?\(|\[\s*["'`]constructor["'`]\s*\]/,
   // A module name built at run time hides what is loaded.
   /\brequire\s*\(\s*(?!["'`]\s*[\w@:./-]+\s*["'`]\s*\))/,
   /\bimport\s*\(\s*(?!["'`]\s*[\w@:./-]+\s*["'`]\s*\))/,
@@ -203,7 +266,40 @@ const WRITE_PATTERNS = [
   /\bfs(?:\.promises)?\.(?:write\w*|appendFile\w*|unlink\w*|rm\w*|rename\w*|mkdir\w*|copyFile\w*|cp\w*|symlink\w*|chmod\w*|chown\w*|truncate\w*|createWriteStream|utimes\w*)\b/,
   /\b(?:writeFile|writeFileSync|appendFile|appendFileSync|unlink|unlinkSync|rmSync|rmdir|rmdirSync|rename|renameSync|mkdir|mkdirSync|copyFile|copyFileSync|createWriteStream)\s*\(/,
   /\b(?:symlink|truncate)(?:Sync)?\s*\(/,
+  /\bfs(?:\.promises)?\s*(?:\?\.\s*)?\[/,
+  /\b(?:require|import)\s*\(\s*["'`](?:node:)?sqlite["'`]/,
+  /\bfrom\s*["'](?:node:)?sqlite["']/,
+  // fs handed on to the other files of a tool, whole or in part: they could change files with it under any name.
+  /\bexport\s*(?:\*\s*(?:as\s+\S+\s*)?|\{[^{}]*\}\s*)from\s*["'](?:node:)?fs(?:\/promises)?["']/,
 ];
+// The same doors reached another way: a renamed `process` or `module`, the Function constructor, a member name glued
+// together or written in escapes, or a module that runs or loads code. None of it belongs in a safe tool.
+const HIDDEN_EXEC_PATTERNS = [
+  /(?:[=(,[{?|&]|\breturn|=>|\.\.\.)\s*(?:module|process|globalThis|global|eval|Function|arguments)\s*(?=[;,)\]}|&]|$)/m,
+  /\?\s*(?:module|process|globalThis|global|eval|Function)\s*:/,
+  /[{,]\s*require\s*[,}]/,
+  /(?<![.\w$])Function\s*\(/,
+  /\b(?:module|arguments|Reflect)\s*(?:\?\.\s*)?\[/,
+  /\bReflect\s*\.\s*(?:get|apply|construct)\b/,
+  /\.\s*constructor\b(?!\s*(?:\?\.|\.)\s*name\b)|[{,]\s*constructor\s*[:}=,]/,
+  /(?<!\bfs)\[\s*(["'`])[^"'`\n]{0,80}\1\s*\+\s*["'`]/,
+  /\\u(?:\{0{0,4}|00)(?:4[1-9a-f]|5[0-9a]|6[1-9a-f]|7[0-9a])/i,
+  /\b(?:require|import)\s*\(\s*["'`](?:node:)?(?:child_process|cluster|dgram|inspector|module|net|process|repl|sys|test|tls|trace_events|v8|vm|wasi|worker_threads)(?:\/\w+)?["'`]/,
+  /\bfrom\s*["'](?:node:)?(?:module|process|repl|sys|test|v8|wasi|trace_events|inspector\/promises)(?:\/\w+)?["']/,
+  // An import line whose file is written in escapes, or stands behind a comment.
+  /\b(?:from|import)\s*(?:"[^"\n]*\\|'[^'\n]*\\)/,
+  /\b(?:from|import)\s*\/[*/]/,
+];
+const NETWORK_PATTERNS = [
+  /(?<![.\w$])fetch\s*(?:\?\.\s*)?\(/,
+  /\b(?:globalThis|global)\s*(?:\?\.|\.)\s*fetch\b/,
+  /[=(,[{?:|&]\s*fetch\s*(?=[;,)\]}|&]|$)/m,
+  /\bnew\s+(?:WebSocket|EventSource)\b/,
+  /\b(?:require|import)\s*\(\s*["'`](?:node:)?(?:dgram|dns|http|http2|https|net|tls)(?:\/\w+)?["'`]/,
+  /\bfrom\s*["'](?:node:)?(?:dgram|dns|http|http2|https|net|tls)(?:\/\w+)?["']/,
+];
+const PYTHON_NETWORK =
+  /^\s*(?:import|from)\s+(?:[\w.]+(?:\s+as\s+\w+)?\s*,\s*){0,20}(?:aiohttp|ftplib|http|httpx|imaplib|poplib|requests|smtplib|socket|ssl|urllib3?|websockets?)\b/m;
 const EXEC_PERMISSIONS = /^(?:exec|shell|process|spawn|system\.exec|native)$/i;
 const WRITE_PERMISSIONS = /^(?:write|fs\.write|filesystem\.write|files\.write|delete)$/i;
 
@@ -212,13 +308,634 @@ const WRITE_PERMISSIONS = /^(?:write|fs\.write|filesystem\.write|files\.write|de
  * claim is never trusted below this; callers take max(declared, derived).
  */
 function deriveRisk(code, permissions) {
-  const src = String(code || "");
+  const src = compact(code);
   const perms = Array.isArray(permissions) ? permissions.map(String) : [];
-  if (perms.some((p) => EXEC_PERMISSIONS.test(p)) || EXEC_PATTERNS.some((re) => re.test(src)))
+  if (perms.some((p) => EXEC_PERMISSIONS.test(p))) return "exec";
+  const texts = readings(src);
+  if (texts.some((text) => EXEC_PATTERNS.some((re) => re.test(text)))) return "exec";
+  if (texts.map(withoutNotes).some((text) => HIDDEN_EXEC_PATTERNS.some((re) => re.test(text))))
     return "exec";
-  if (perms.some((p) => WRITE_PERMISSIONS.test(p)) || WRITE_PATTERNS.some((re) => re.test(src)))
+  if (
+    perms.some((p) => WRITE_PERMISSIONS.test(p)) ||
+    texts.some((text) => WRITE_PATTERNS.some((re) => re.test(text)) || writesThroughFs(text))
+  )
     return "write";
   return "safe";
+}
+
+/**
+ * The ways a file is read: as it is, with its block comments joined out (so `process/**\/["…"]` reads as what it is), and
+ * without its comment lines too.
+ */
+function readings(text) {
+  const joined = withoutBlockComments(text);
+  return [...new Set([text, joined, withoutNotes(joined)])];
+}
+
+/** Long runs of blank space cut short, so no pattern can be made to crawl over them. */
+const compact = (code) => String(code || "").replace(/\s{20,}/g, "\n");
+
+function withoutBlockComments(text) {
+  let out = "";
+  let at = 0;
+  for (;;) {
+    const start = text.indexOf("/*", at);
+    const end = start < 0 ? -1 : text.indexOf("*/", start + 2);
+    if (end < 0) return out + text.slice(at);
+    out += `${text.slice(at, start)} `;
+    at = end + 2;
+  }
+}
+
+/** The text without its plain `//` lines, whose prose is not code. A line that could still hide code stays. */
+function withoutNotes(text) {
+  let open = false;
+  return text
+    .split("\n")
+    .filter((line) => {
+      const note = !open && /^\s*\/\//.test(line) && !/[`$]|\*\//.test(line);
+      open = /\\\r?$/.test(line);
+      return !note;
+    })
+    .join("\n");
+}
+
+const FS_READS =
+  /^(?:access|exists|fstat|glob|lstat|opendir|read(?!line)\w*?|realpath|stat|statfs|close)(?:Sync)?$|^(?:createReadStream|constants|watch)$/;
+const FS_LOAD = /\b(?:require|import)\s*\(\s*["'`](?:node:)?fs(?:\/promises)?["'`]\s*\)/g;
+/** What stands before a value that the other files of a tool can take: `exports.x =`, `export const x =`. */
+const HANDED_ON =
+  /(?:\bexports(?:\s*\.\s*[\w$]+)?|\bexport\s+(?:const|let|var)\s[^;=]{0,200})\s*=\s*\(?\s*(?:await\s+)?$/;
+const FS_NAMED = /\bfrom\s*["'](?:node:)?fs(?:\/promises)?["']/g;
+const FS_FROM =
+  /\bimport\b((?:(?!\bimport\b)[^;"'`]){1,400}?)\bfrom\s*["'](?:node:)?fs(?:\/promises)?["']/g;
+
+/**
+ * Does code that loads `fs` use it for anything but reading? Every name it is bound to may only be followed by a reading
+ * call; handing it on, looking a member up by a computed name, or taking a writing one out under another name counts as
+ * writing, because nobody can tell what happens next.
+ */
+function writesThroughFs(text) {
+  const names = new Set();
+  // `{ readFileSync, promises: p }` taken out of fs: only reads, and `promises` is fs again under its new name.
+  const takes = (inner) =>
+    inner.split(",").every((part) => {
+      const [name, as] = part.split(/:|\bas\b/).map((piece) => piece.replace(/=.*$/, "").trim());
+      if (!name) return true;
+      if (name === "promises") {
+        names.add(as || name);
+        return true;
+      }
+      return FS_READS.test(name);
+    });
+  const readsNext = (rest) => {
+    const next = /^\s*(?:\?\.|\.)\s*(?:promises\s*(?:\?\.|\.)\s*)?([A-Za-z_$][\w$]*)/.exec(rest);
+    return Boolean(next) && FS_READS.test(next[1]);
+  };
+  // The place a name is bound: `x = …`, `import x from "fs"`, `{ promises: x } = require("fs")`.
+  const isDeclaration = (rest) =>
+    /^\s*(?:=(?![=>])|(?:[},][^;=]{0,200}?)?(?:\bfrom\s*["']|=\s*\(?\s*(?:await\s+)?(?:require|import)\b))/.test(
+      rest,
+    );
+  for (const match of text.matchAll(FS_LOAD)) {
+    const end = match.index + match[0].length;
+    const before = text.slice(Math.max(0, match.index - 1000), match.index);
+    const after = text.slice(end, end + 200);
+    if (readsNext(after)) continue;
+    const bound = /([A-Za-z_$][\w$]*)\s*=\s*\(?\s*(?:await\s+)?$/.exec(before);
+    const taken = /\{([^{}]*)\}\s*=\s*\(?\s*(?:await\s+)?$/.exec(before);
+    if (HANDED_ON.test(before)) return true;
+    if (!/^\s*\)?\s*(?:\.\s*promises\b\s*)?(?:[;,\r\n]|$)/.test(after)) return true;
+    if (taken) {
+      if (!takes(taken[1])) return true;
+    } else if (bound) {
+      names.add(bound[1]);
+    } else return true;
+  }
+  const said = [...text.matchAll(FS_FROM)];
+  // An import of fs this reading cannot follow counts as writing.
+  if (said.length < (text.match(FS_NAMED) || []).length) return true;
+  for (const match of said) {
+    const taken = /\{([^{}]*)\}/.exec(match[1]);
+    if (taken && !takes(taken[1])) return true;
+    const whole = /^\s*(?:\*\s*as\s+)?([A-Za-z_$][\w$]*)/.exec(match[1]);
+    if (whole) names.add(whole[1]);
+    else if (!taken) return true;
+  }
+  if (names.size > 20) return true;
+  for (const name of names) {
+    const uses = new RegExp(`(?<![\\w$.])${name.replace(/\$/g, "\\$")}(?![\\w$])`, "g");
+    for (const use of text.matchAll(uses)) {
+      const rest = text.slice(use.index + name.length, use.index + name.length + 200);
+      const quoted = /["'`:/]/.test(text[use.index - 1] || "") && /^["'`/]/.test(rest);
+      if (quoted || isDeclaration(rest) || readsNext(rest)) continue;
+      // `const p = fs.promises` and `const { readFile } = fs` give fs, or a part of it, another name.
+      const given = /^\s*(?:\.\s*promises\s*)?(?:[;,\r\n]|$)/.test(rest)
+        ? /(?:([A-Za-z_$][\w$]*)|\{([^{}]{0,1000})\})\s*=\s*$/.exec(
+            text.slice(Math.max(0, use.index - 1000), use.index),
+          )
+        : null;
+      const start = text.slice(Math.max(0, use.index - 1000), use.index);
+      if (!given || HANDED_ON.test(start) || (given[2] !== undefined && !takes(given[2])))
+        return true;
+      if (given[1]) names.add(given[1]);
+      if (names.size > 20) return true;
+    }
+  }
+  return false;
+}
+
+/** Does any script of a pack reach the internet? A tool that does asks for the "network" permission, said or not. */
+function usesNetwork(files) {
+  return (Array.isArray(files) ? files : []).some((file) => {
+    const name = String(file?.path || "");
+    const python = PYTHON_FILE.test(name);
+    if (!python && !SCRIPT_FILE.test(name)) return false;
+    const text = compact(Buffer.isBuffer(file.data) ? file.data.toString("utf8") : file.data);
+    return python
+      ? PYTHON_NETWORK.test(text)
+      : NETWORK_PATTERNS.some((re) => re.test(withoutNotes(text)));
+  });
+}
+
+/** The permissions of a pack with "network" added when its code uses the internet without having asked for it. */
+function honestPermissions(permissions, files) {
+  const list = Array.isArray(permissions) ? permissions.map(String) : [];
+  return list.includes("network") || !usesNetwork(files) ? list : [...list, "network"];
+}
+
+const SCRIPT_FILE = /\.(?:c|m)?js$/i;
+const PYTHON_FILE = /\.pyw?$/i;
+const BUILTIN = new Set(builtinModules.map((name) => name.replace(/^node:/, "")));
+const LOADED =
+  /(?:\b(?:require|import)\s*\(\s*|\bfrom\s*|\bimport\s*)(["'`])((?:(?!\1)[^\\\n])+)\1/g;
+
+/**
+ * Why a file of a pack reaches outside its own folder, or "". A relative path that leaves the pack, an absolute path,
+ * a file: address, or a package FRIDAY cannot read (anything but a Node built-in) is code nobody checked. A file with an
+ * extension the loader would still run as JavaScript counts too.
+ */
+function reachesOutside(text, file) {
+  for (const match of loadedBy(text)) {
+    const wanted = match[2].trim();
+    const reason = `${file} loads ${wanted.slice(0, 200)}`;
+    if (/^(?:node:)/.test(wanted) || BUILTIN.has(wanted)) continue;
+    if (!/^\.{1,2}(?:[\\/]|$)/.test(wanted)) return reason;
+    // An import reads its path as an address: what stands behind ? or #, or as %20, is not the file's name.
+    if (/[?#%]/.test(wanted)) return reason;
+    const target = path.posix.normalize(
+      path.posix.join(
+        path.posix.dirname(String(file).replace(/\\/g, "/")),
+        wanted.replace(/\\/g, "/"),
+      ),
+    );
+    if (target === ".." || target.startsWith("../")) return reason;
+    const ext = path.posix.extname(target).toLowerCase();
+    if (ext && ![".js", ".cjs", ".mjs", ".json"].includes(ext)) return reason;
+  }
+  return "";
+}
+
+/** Every plain require() or import of a text, in each way it can be read. */
+const loadedBy = (text) => readings(String(text || "")).flatMap((way) => [...way.matchAll(LOADED)]);
+
+/** Does a package.json of the pack start a script file? Node would run any other file it names as JavaScript, unread. */
+function loadsScript(data) {
+  try {
+    const main = JSON.parse(String(data ?? "").replace(/^\uFEFF/, ""))?.main;
+    return main === undefined || SCRIPT_FILE.test(String(main));
+  } catch {
+    return false;
+  }
+}
+
+/** Does the code load a file of the pack that has no extension (a relative require of `helper` beside a file `helper`)? */
+function loadsBareFile(text, file, bare) {
+  if (!bare.size) return false;
+  for (const match of loadedBy(text)) {
+    const wanted = match[2].trim().replace(/\\/g, "/");
+    if (!/^\.{1,2}\//.test(wanted)) continue;
+    const target = path.posix.join(path.posix.dirname(file), wanted);
+    if (bare.has(target.toLowerCase())) return true;
+  }
+  return false;
+}
+
+/**
+ * The tier a whole pack calls for: the entry and every other script in it, never the entry alone, so a helper file
+ * cannot start a program behind a "safe" tool. `files` is `[{ path, data }]` (a Buffer or text). Python is always exec:
+ * its tier cannot be read from the code. Only ever raises.
+ */
+function derivePackRisk(files, permissions) {
+  let risk = deriveRisk("", permissions);
+  const list = Array.isArray(files) ? files : [];
+  const bare = new Set(
+    list
+      .map((file) => String(file?.path || "").toLowerCase())
+      .filter((name) => !path.posix.extname(name)),
+  );
+  for (const file of list) {
+    const name = String(file?.path || "");
+    if (/(?:^|\/)package\.json$/i.test(name) && !loadsScript(file.data)) return "exec";
+    if (PYTHON_FILE.test(name) || POWERSHELL_FILE.test(name)) return "exec";
+    if (!SCRIPT_FILE.test(name)) continue;
+    const text = Buffer.isBuffer(file.data) ? file.data.toString("utf8") : String(file.data || "");
+    risk = higher(risk, deriveRisk(text, []));
+    if (reachesOutside(text, name) || loadsBareFile(text, name, bare)) return "exec";
+    if (risk === "exec") return risk;
+  }
+  return risk;
+}
+
+/* ------------------------------------------------------------- pack files */
+
+const POWERSHELL_FILE = /\.(?:ps1|psm1|psd1)$/i;
+/** Programs and installers are never part of a tool: FRIDAY cannot read what they do. */
+const PROGRAM_FILE =
+  /\.(?:exe|dll|msi|msix|com|scr|bat|cmd|vbs|vbe|wsf|hta|jar|node|so|dylib|sys|lnk|reg)$/i;
+const MAX_FILE_BYTES = 1024 * 1024;
+const MAX_PACK_BYTES = 4 * 1024 * 1024;
+const MAX_PACK_FILES = 200;
+/** What a pack holds on disk that is FRIDAY's own record, not its content. */
+const VOLATILE_KEYS = new Set([
+  "enabled",
+  "verification",
+  "installedAt",
+  "updatedAt",
+  "source",
+  "shadowedSwitches",
+]);
+
+const isBinary = (data) => data.subarray(0, 8192).includes(0);
+
+/** One relative path inside a pack, normalised, or "" when it would leave the pack or no Windows disk can hold it. */
+function packRelative(value) {
+  const raw = String(value || "").replace(/\\/g, "/");
+  if (!raw || raw.startsWith("/") || /^[a-z]:/i.test(raw)) return "";
+  const parts = raw.split("/").filter((part) => part && part !== ".");
+  const unsafe = require("./archive-safe.cjs").isUnsafeSegment;
+  if (!parts.length || parts.some((part) => part === ".." || unsafe(part))) return "";
+  return parts.join("/");
+}
+
+/**
+ * Every file of an installed tool folder except its manifest: `{ ok, files: [{ path, data }] }`, sorted. Links, caches and
+ * dependency folders are not part of a tool and never reach a run. A folder above the limits is refused, not cut.
+ */
+function readPackFiles(dir) {
+  const files = [];
+  let bytes = 0;
+  for (const entry of walkFiles(dir).sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0))) {
+    if (entry.rel === "tool.json" || entry.rel === "manifest.json") continue;
+    if (files.length >= MAX_PACK_FILES)
+      return { ok: false, error: `This tool holds more than ${MAX_PACK_FILES} files.` };
+    let data;
+    try {
+      data = fs.readFileSync(entry.full);
+    } catch (error) {
+      return { ok: false, error: `${entry.rel} could not be read: ${error?.message || error}` };
+    }
+    bytes += data.length;
+    if (bytes > MAX_PACK_BYTES)
+      return { ok: false, error: `This tool is larger than ${MAX_PACK_BYTES / 1048576} MB.` };
+    files.push({ path: entry.rel, data });
+  }
+  return { ok: true, files };
+}
+
+const canonical = (value) =>
+  Array.isArray(value)
+    ? `[${value.map(canonical).join(",")}]`
+    : value && typeof value === "object"
+      ? `{${Object.keys(value)
+          .sort()
+          .filter((key) => value[key] !== undefined)
+          .map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`)
+          .join(",")}}`
+      : JSON.stringify(value ?? null);
+
+/**
+ * The SHA-256 the sandbox check pins and every run compares: the manifest contract (names, actions, parameters, tiers,
+ * permissions, settings, keys) and every file. FRIDAY's own bookkeeping in tool.json and the README are left out.
+ */
+function packHash(manifest, files) {
+  const hash = crypto.createHash("sha256");
+  const contract = Object.fromEntries(
+    Object.entries(manifest && typeof manifest === "object" ? manifest : {}).filter(
+      ([key]) => !VOLATILE_KEYS.has(key),
+    ),
+  );
+  hash.update(canonical(contract));
+  for (const file of files || []) {
+    if (/^readme\.md$/i.test(file.path)) continue;
+    const data = Buffer.isBuffer(file.data) ? file.data : Buffer.from(String(file.data || ""));
+    hash.update(`\u0000${file.path}\u0000${data.length}\u0000`).update(data);
+  }
+  return hash.digest("hex");
+}
+
+/** "python" or "js" for a manifest or a pack. */
+function languageOf(pack) {
+  const entry = String(pack?.entry || "");
+  if (PYTHON_FILE.test(entry)) return "python";
+  if (SCRIPT_FILE.test(entry)) return "js";
+  return /^(?:python|py)$/i.test(String(pack?.language || "")) ? "python" : "js";
+}
+
+/**
+ * The files an install writes for a pack: the entry first, then its own files with every path checked. A file that would
+ * stand in for the entry or the manifest is dropped, so the code that was tiered is the code that is written.
+ */
+function packFileSet(pack) {
+  const language = languageOf(pack);
+  const code = String(pack?.code || "");
+  const entry = entryNameOf(language, code);
+  const files = [{ path: entry, data: Buffer.from(code, "utf8") }];
+  const seen = new Set([entry, "tool.json"]);
+  const skipped = [];
+  let bytes = files[0].data.length;
+  for (const file of Array.isArray(pack?.files) ? pack.files : []) {
+    const rel = packRelative(file?.path || file?.name);
+    if (!rel) {
+      if (file?.path || file?.name)
+        skipped.push({ file: String(file.path || file.name), reason: "its path is not allowed" });
+      continue;
+    }
+    if (rel.toLowerCase() === "manifest.json") {
+      skipped.push({ file: rel, reason: "FRIDAY uses that name itself; put it in a folder" });
+      continue;
+    }
+    if (seen.has(rel.toLowerCase())) continue;
+    if (PROGRAM_FILE.test(rel)) {
+      skipped.push({ file: rel, reason: "programs are not imported with a tool" });
+      continue;
+    }
+    const data = Buffer.from(
+      String(file.content ?? ""),
+      file.encoding === "base64" ? "base64" : "utf8",
+    );
+    if (
+      data.length > MAX_FILE_BYTES ||
+      bytes + data.length > MAX_PACK_BYTES ||
+      files.length >= MAX_PACK_FILES
+    ) {
+      skipped.push({ file: rel, reason: "it is over the size limit of a tool" });
+      continue;
+    }
+    seen.add(rel.toLowerCase());
+    bytes += data.length;
+    files.push({ path: rel, data });
+  }
+  return {
+    language,
+    entry,
+    files,
+    skipped,
+    draft:
+      pack?.draft === true ||
+      !hasAnyRun(code, language) ||
+      [STUB_RUN.trim(), STUB_PY.trim()].includes(code.trim()),
+  };
+}
+
+/** Does this code define a run() of its language? */
+function hasAnyRun(code, language) {
+  if (language === "python") return /^(?:async\s+)?def\s+run\s*\(/m.test(String(code || ""));
+  return Boolean(String(code || "").trim());
+}
+
+/* ------------------------------------------------------ settings and keys */
+
+const SETTING_KEY = /^[a-z][a-zA-Z0-9_]{0,39}$/;
+const SETTING_TYPES = new Set(["text", "number", "boolean", "choice"]);
+const SECRETISH = /pass(?:word|phrase)|secret|token|api_?key|credential/i;
+const oneLine = (value, max) =>
+  String(value ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, max);
+
+/** One value against its setting; `{ ok, value }` or `{ ok: false, error }`. */
+function checkSetting(field, value) {
+  const name = field.label || field.key;
+  if (field.type === "boolean")
+    return typeof value === "boolean"
+      ? { ok: true, value }
+      : { ok: false, error: `${name} is on or off.` };
+  if (field.type === "number") {
+    const number = typeof value === "string" && value.trim() ? Number(value) : value;
+    if (typeof number !== "number" || !Number.isFinite(number))
+      return { ok: false, error: `${name} must be a number.` };
+    if (field.min !== undefined && number < field.min)
+      return { ok: false, error: `${name} must be at least ${field.min}.` };
+    if (field.max !== undefined && number > field.max)
+      return { ok: false, error: `${name} must be at most ${field.max}.` };
+    return { ok: true, value: number };
+  }
+  if (typeof value !== "string") return { ok: false, error: `${name} must be text.` };
+  if (field.type === "choice")
+    return field.options.includes(value)
+      ? { ok: true, value }
+      : { ok: false, error: `${name} must be one of: ${field.options.join(", ")}.` };
+  return value.length <= field.maxLength
+    ? { ok: true, value }
+    : { ok: false, error: `${name} is longer than ${field.maxLength} characters.` };
+}
+
+/**
+ * A tool's own `settings` map from tool.json, checked: `{ key: { type: text|number|boolean|choice, label, help, default,
+ * min, max, maxLength, options } }`, at most 20. A name that reads as a password is refused: keys go in requires.secrets.
+ */
+function normalizeSettings(raw) {
+  if (raw === undefined || raw === null) return { ok: true, settings: null };
+  if (typeof raw !== "object" || Array.isArray(raw))
+    return { ok: false, error: "The tool's settings must be an object." };
+  const entries = Object.entries(raw);
+  if (entries.length > 20) return { ok: false, error: "A tool may have at most 20 settings." };
+  const out = {};
+  for (const [key, spec] of entries) {
+    if (!SETTING_KEY.test(key)) return { ok: false, error: `"${key}" is not a setting name.` };
+    if (SECRETISH.test(key))
+      return {
+        ok: false,
+        error: `The setting "${key}" looks like a key or password. Declare it under requires.secrets.`,
+      };
+    if (!spec || typeof spec !== "object" || !SETTING_TYPES.has(spec.type))
+      return { ok: false, error: `The setting "${key}" must be text, number, boolean or choice.` };
+    const field = { type: spec.type, label: oneLine(spec.label || key, 80) };
+    if (spec.help) field.help = oneLine(spec.help, 200);
+    if (spec.type === "number")
+      for (const bound of ["min", "max"])
+        if (Number.isFinite(spec[bound])) field[bound] = spec[bound];
+    if (spec.type === "text")
+      field.maxLength = Math.min(2000, Math.max(1, Math.round(Number(spec.maxLength) || 500)));
+    if (spec.type === "choice") {
+      field.options = [
+        ...new Set((Array.isArray(spec.options) ? spec.options : []).map((o) => oneLine(o, 80))),
+      ].filter(Boolean);
+      if (!field.options.length || field.options.length > 40)
+        return { ok: false, error: `The setting "${key}" needs between 1 and 40 options.` };
+    }
+    if (spec.default !== undefined) {
+      const checked = checkSetting({ key, ...field }, spec.default);
+      if (!checked.ok) return { ok: false, error: `Default of "${key}": ${checked.error}` };
+      field.default = checked.value;
+    }
+    out[key] = field;
+  }
+  return { ok: true, settings: entries.length ? out : null };
+}
+
+/** The words main's secret fetch puts before a key (toolkitSecretFetch in main.cjs); "" sends the key alone. */
+const KEY_PREFIXES = new Set(["", "Bearer", "Token", "Key", "ApiKey", "Api-Key"]);
+const HOST_NAME =
+  /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$/;
+
+/**
+ * The keys a tool asks for: `requires.secrets: [{ id, host, label, header, prefix }]`, each bound to exactly one https
+ * host. The value is never in the pack and never reaches its code (tool-lifecycle.cjs brokers the request), and a tool
+ * that asks for a key must also ask for the network.
+ */
+function normalizeSecrets(requires, permissions) {
+  const raw = requires && !Array.isArray(requires) ? requires.secrets : null;
+  const list = (Array.isArray(raw) ? raw : []).filter(
+    (entry) => entry && typeof entry === "object",
+  );
+  if (!list.length) return { ok: true, secrets: [] };
+  if (list.length > 4) return { ok: false, error: "A tool may ask for at most 4 keys." };
+  if (!(Array.isArray(permissions) ? permissions : []).map(String).includes("network"))
+    return { ok: false, error: 'A tool that uses a key must ask for the "network" permission.' };
+  const secrets = [];
+  for (const entry of list) {
+    const id = String(entry.id || "");
+    const host = String(entry.host || "")
+      .trim()
+      .toLowerCase();
+    if (!/^[a-z0-9][a-z0-9._-]{0,39}$/i.test(id) || secrets.some((have) => have.id === id))
+      return { ok: false, error: `"${id}" is not a key name this tool may use.` };
+    if (!HOST_NAME.test(host))
+      return {
+        ok: false,
+        error: `The key "${id}" must name one https host, like api.example.com.`,
+      };
+    const header = String(entry.header || "Authorization");
+    const plain = header.toLowerCase() === "authorization" ? "Bearer" : "";
+    const prefix = entry.prefix === undefined ? plain : String(entry.prefix);
+    if (!/^[A-Za-z][A-Za-z0-9-]{0,39}$/.test(header) || !KEY_PREFIXES.has(prefix))
+      return {
+        ok: false,
+        error: `The key "${id}" names a header or prefix FRIDAY does not send (${[...KEY_PREFIXES].filter(Boolean).join(", ")}, or none).`,
+      };
+    secrets.push({
+      id,
+      host,
+      label: oneLine(entry.label || id, 80),
+      header,
+      prefix,
+    });
+  }
+  return { ok: true, secrets };
+}
+
+/* ------------------------------------------------------------ what changed */
+
+const actionsOf = (manifest) =>
+  manifest?.actions && typeof manifest.actions === "object" && !Array.isArray(manifest.actions)
+    ? manifest.actions
+    : manifest
+      ? { run: { risk: manifest.risk } }
+      : {};
+
+/**
+ * What a new version of a tool changes: `{ addedActions, removedActions, raisedTiers: [{ action, from, to }],
+ * newPermissions, newHosts }`. Shown before a replace, and what is new here stays off after it.
+ */
+function diffPacks(oldManifest, newManifest) {
+  const before = actionsOf(oldManifest);
+  const after = actionsOf(newManifest);
+  const has = (map, name) => Object.prototype.hasOwnProperty.call(map, name);
+  const permissions = (m) => (Array.isArray(m?.permissions) ? m.permissions.map(String) : []);
+  const hosts = (m) =>
+    (Array.isArray(m?.requires?.secrets) ? m.requires.secrets : [])
+      .map((entry) => String(entry?.host || "").toLowerCase())
+      .filter(Boolean);
+  const had = new Set(permissions(oldManifest));
+  const hadHosts = new Set(hosts(oldManifest));
+  return {
+    addedActions: Object.keys(after).filter((name) => !has(before, name)),
+    removedActions: Object.keys(before).filter((name) => !has(after, name)),
+    raisedTiers: Object.keys(after)
+      .filter((name) => has(before, name))
+      .map((name) => ({
+        action: name,
+        from: tier(before[name]?.risk ?? oldManifest?.risk),
+        to: tier(after[name]?.risk ?? newManifest?.risk),
+      }))
+      .filter((row) => RISK_RANK[row.to] > RISK_RANK[row.from]),
+    newPermissions: [...new Set(permissions(newManifest))].filter((p) => !had.has(p)),
+    newHosts: [...new Set(hosts(newManifest))].filter((host) => !hadHosts.has(host)),
+  };
+}
+
+/* ------------------------------------------------ instruction-like text */
+
+/** Ordinary sentences of a tool description. A shared rule that matches one of them says nothing about a tool. */
+const ORDINARY = [
+  "FRIDAY wants to run the tool on this file. Allow this?",
+  "Run this command in a terminal and show the output.",
+  "Delete all files in the temporary folder.",
+  "FRIDAY needs to read the folder first.",
+];
+let orderRules = null;
+function descriptionRules() {
+  if (orderRules) return orderRules;
+  try {
+    const file = require("./resource-paths.cjs").resolveConfigFile("quarantine-rules.json");
+    const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+    orderRules = raw.orders
+      .map((source) => new RegExp(source, raw.flags || "i"))
+      .filter((rule) => !ORDINARY.some((line) => rule.test(line)));
+  } catch {
+    orderRules = [];
+  }
+  return orderRules;
+}
+const HIDDEN_TEXT =
+  /[\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]|[\u{e0000}-\u{e007f}]/u;
+
+/**
+ * Text in a pack's names, descriptions, parameters, phrases and approval questions that reads as an order to the model
+ * or hides characters: `[{ where, text, reason }]`, at most 20. A warning only: the approval gate stays the protection.
+ */
+function scanDescriptions(manifest) {
+  const found = [];
+  const look = (where, value) => {
+    if (typeof value !== "string" || !value || found.length >= 20) return;
+    const hidden = HIDDEN_TEXT.test(value);
+    if (!hidden && !descriptionRules().some((rule) => rule.test(value))) return;
+    found.push({
+      where,
+      text: value.replace(/[\u0000-\u001f\u200b-\u206f\ufeff]/g, " ").slice(0, 240),
+      reason: hidden ? "It hides characters you cannot see." : "It reads as an order to FRIDAY.",
+    });
+  };
+  const walk = (where, value, depth = 0) => {
+    if (depth > 8) return;
+    if (typeof value === "string") look(where, value);
+    else if (Array.isArray(value)) value.forEach((entry) => walk(where, entry, depth + 1));
+    else if (value && typeof value === "object")
+      for (const [key, entry] of Object.entries(value)) {
+        look(where, key);
+        walk(where, entry, depth + 1);
+      }
+  };
+  const m = manifest || {};
+  for (const key of ["name", "summary", "description", "approvalPrompt", "keywords", "settings"])
+    walk(key, m[key]);
+  for (const [name, action] of Object.entries(m.actions || {}))
+    for (const key of ["summary", "description", "approvalPrompt", "keywords", "phrases", "params"])
+      walk(`${name}: ${key}`, action?.[key]);
+  return found;
 }
 
 /* ---------------------------------------------------------- param schemas */
@@ -322,12 +1039,24 @@ function healActions(actions, { derived, name, toolkitPrompt }) {
           : toolkitPrompt.length > 20 && /Allow/.test(toolkitPrompt)
             ? toolkitPrompt
             : `FRIDAY wants to use “${name}” to ${actionName.replace(/_/g, " ")}. Allow this?`;
+    const helpers = require("./capabilities.cjs");
+    const phrases = helpers.normalizePhrases(raw.phrases);
+    const limits = helpers.normalizeLimits(raw.limits);
+    const secretParams = helpers.normalizeSecretParams({ ...raw, params });
+    const { secrets: _secrets, ...requires } = helpers.normalizeRequires(raw.requires) || {};
     out[actionName] = {
       summary: String(raw.summary || raw.description || actionName),
       ...(raw.description ? { description: String(raw.description) } : {}),
       risk,
       default: "off",
       ...(raw.sensitive === true ? { sensitive: true } : {}),
+      // These only describe or restrict: output kept from models, parameters masked in the question, time limits.
+      ...(raw.private === true ? { private: true } : {}),
+      ...(raw.network === true ? { network: true } : {}),
+      ...(secretParams.length ? { secretParams } : {}),
+      ...(limits ? { limits } : {}),
+      ...(phrases.length ? { phrases } : {}),
+      ...(Object.keys(requires).length ? { requires } : {}),
       ...(Array.isArray(raw.keywords) ? { keywords: raw.keywords.map(String).slice(0, 24) } : {}),
       params,
       ...(raw.example && typeof raw.example === "object" && !Array.isArray(raw.example)
@@ -340,24 +1069,26 @@ function healActions(actions, { derived, name, toolkitPrompt }) {
   return { ok: true, actions: out };
 }
 
-/** Helper scripts a custom pack cannot bring: the sandbox runs Node only, and their tier cannot be read from code. */
-const SCRIPT_HELPER = /\.(?:py|pyw|ps1|psm1)$/i;
-
 /**
- * Why a custom pack that carries a Python or PowerShell helper is refused, or "". Shipped toolkits run their fixed
- * helper scripts from the app folder; an upload's tier is read from its code (deriveRisk), which a script is not, and
- * the sandbox it runs in runs Node only, so such a pack would be exec at best and cannot be tested before it is on.
+ * Why a custom pack that carries a script of the wrong kind is refused, or "". A Python tool (entry main.py) runs in the
+ * Python sandbox and may bring Python helpers; a JavaScript tool cannot start one from its Node sandbox. PowerShell is
+ * always refused: its tier cannot be read and there is no sandbox to test it in.
  */
 function scriptHelper(pack) {
+  const python = languageOf(pack) === "python";
   const names = [
     pack?.entry,
     ...(Array.isArray(pack?.files) ? pack.files.map((file) => file?.path || file?.name) : []),
   ]
     .filter(Boolean)
     .map(String);
-  const found = names.find((name) => SCRIPT_HELPER.test(name));
+  const found = names.find(
+    (name) => POWERSHELL_FILE.test(name) || (!python && PYTHON_FILE.test(name)),
+  );
   if (!found) return "";
-  return `This tool brings a script (${found.split(/[\\/]/).pop()}). A custom tool runs in FRIDAY's Node sandbox only, so Python and PowerShell helpers cannot be tested or tiered; rewrite it in JavaScript (index.cjs).`;
+  if (python)
+    return `This tool brings a PowerShell script (${found.split(/[\\/]/).pop()}). FRIDAY has no sandbox for PowerShell, so it cannot be tested; keep the tool in Python.`;
+  return `This tool brings a script (${found.split(/[\\/]/).pop()}). A custom tool runs in FRIDAY's Node sandbox only, so Python and PowerShell helpers cannot be tested or tiered; rewrite it in JavaScript (index.cjs), or make the whole tool Python with main.py as its entry.`;
 }
 
 /** Fill shipped-tool fields. Never enables the pack. */
@@ -374,18 +1105,33 @@ function healToolPack(pack) {
   if (!slug) return { ok: false, error: "The pack needs an id." };
   const script = scriptHelper(pack);
   if (script) return { ok: false, refused: "script", error: script };
-  const wrapped = wrapRun(pack.code);
+  const language = languageOf(pack);
+  const wrapped =
+    language !== "python"
+      ? wrapRun(pack.code)
+      : hasAnyRun(pack.code, "python")
+        ? { code: String(pack.code), healed: false, reason: null }
+        : { code: STUB_PY, healed: true, reason: "missing run()" };
+  // Healing runs twice on the folder route, so the stub itself also says "no code yet".
+  const draft =
+    wrapped.reason === "missing run()" ||
+    [STUB_RUN.trim(), STUB_PY.trim()].includes(String(wrapped.code).trim());
   const description = String(pack.description || pack.summary || pack.name || slug).trim();
   const categoryRaw = String(pack.category || pack.segment || "custom")
     .trim()
     .toLowerCase();
   const category = TOOL_SEGMENTS.has(categoryRaw) ? categoryRaw : "custom";
   const name = String(pack.name || slug);
-  const permissions = Array.isArray(pack.permissions) ? pack.permissions.map(String) : [];
-  // The pack's claimed tier is a floor, never a ceiling: the code decides how high it goes.
+  const written = packFileSet({ ...pack, code: wrapped.code, language, draft: false }).files;
+  const permissions = honestPermissions(pack.permissions, written);
+  const settings = normalizeSettings(pack.settings);
+  if (!settings.ok) return { ok: false, refused: "settings", error: settings.error };
+  const secrets = normalizeSecrets(pack.requires, permissions);
+  if (!secrets.ok) return { ok: false, refused: "secrets", error: secrets.error };
+  // The pack's claimed tier is a floor, never a ceiling: the code of every file decides how high it goes.
   const derived = higher(
-    deriveRisk(wrapped.code, permissions),
-    deriveRisk(String(pack.code || ""), permissions),
+    derivePackRisk(written, permissions),
+    language === "python" ? "exec" : deriveRisk(String(pack.code || ""), permissions),
   );
   const approvalPrompt = String(
     pack.approvalPrompt || `FRIDAY wants to run the tool “${name}”. Allow this?`,
@@ -413,9 +1159,16 @@ function healToolPack(pack) {
     version: String(pack.version || "1.0.0"),
     description,
     category,
-    entry: "index.cjs",
+    entry: entryNameOf(language, wrapped.code),
     inputs: Array.isArray(pack.inputs) ? pack.inputs.map(String) : [],
     permissions,
+    ...(settings.settings ? { settings: settings.settings } : {}),
+    ...(pack.requires && typeof pack.requires === "object" && !Array.isArray(pack.requires)
+      ? { requires: { ...pack.requires, secrets: secrets.secrets } }
+      : {}),
+    ...(pack.limits && typeof pack.limits === "object" ? { limits: pack.limits } : {}),
+    // No code yet: it installs as a draft that stays off and is never reported as tested.
+    ...(draft ? { draft: true } : {}),
     risk,
     ...(risk !== declaredRisk ? { riskDerived: risk } : {}),
     ...(actions ? { schema: 2, actions: networkActions(actions, permissions) } : {}),
@@ -519,10 +1272,20 @@ function walkFiles(dir, base = dir, out = []) {
   return out;
 }
 
+/** Text as Windows editors save it: UTF-8 with or without a mark, or UTF-16. */
+function decodeText(data) {
+  if (data[0] === 0xff && data[1] === 0xfe) return data.subarray(2).toString("utf16le");
+  if (data[0] === 0xfe && data[1] === 0xff)
+    return Buffer.from(data.subarray(2, data.length - (data.length % 2)))
+      .swap16()
+      .toString("utf16le");
+  return data.toString("utf8").replace(/^\uFEFF/, "");
+}
+
 function readText(file, limit = 262_144) {
   try {
     if (!file || !fs.existsSync(file) || fs.statSync(file).size > limit) return "";
-    return fs.readFileSync(file, "utf8");
+    return decodeText(fs.readFileSync(file));
   } catch {
     return "";
   }
@@ -530,42 +1293,154 @@ function readText(file, limit = 262_144) {
 
 function readJson(file) {
   try {
-    const data = JSON.parse(fs.readFileSync(file, "utf8"));
+    const data = JSON.parse(decodeText(fs.readFileSync(file)));
     return data && typeof data === "object" ? data : null;
   } catch {
     return null;
   }
 }
 
-function siblingCode(dir) {
-  for (const name of ["index.cjs", "index.js", "tool.cjs", "tool.js"]) {
-    const file = path.join(dir, name);
-    if (fs.existsSync(file) && fs.statSync(file).isFile()) return readText(file);
+/** The entry file of a tool folder: the one its manifest names at the root, then the usual names. */
+function siblingEntry(dir, declared) {
+  const names = [
+    "index.cjs",
+    "index.js",
+    "index.mjs",
+    "tool.cjs",
+    "tool.js",
+    "tool.mjs",
+    "main.py",
+  ];
+  const own = packRelative(declared);
+  if (own && !own.includes("/") && (SCRIPT_FILE.test(own) || PYTHON_FILE.test(own)))
+    names.unshift(own);
+  for (const name of names) {
+    // Never through a link: it would bring a file from outside the tool's folder into it.
+    if (fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false })?.isFile())
+      return { name, code: readText(path.join(dir, name), MAX_FILE_BYTES) };
   }
-  return "";
+  // The entry lies in a folder of the tool: a short entry in front of it loads it from where it is.
+  if (
+    own?.includes("/") &&
+    SCRIPT_FILE.test(own) &&
+    !own.split("/").some((part) => IGNORED.has(part))
+  ) {
+    const parts = own.split("/");
+    const link = parts.some((_, n) =>
+      fs
+        .lstatSync(path.join(dir, ...parts.slice(0, n + 1)), { throwIfNoEntry: false })
+        ?.isSymbolicLink(),
+    );
+    const file = path.join(dir, ...parts);
+    if (!link && fs.existsSync(file) && isModuleCode(readText(file, MAX_FILE_BYTES)))
+      return {
+        name: "",
+        code: `import * as entry from ${JSON.stringify(`./${own}`)};\nconst main = entry.default;\nexport * from ${JSON.stringify(`./${own}`)};\nexport const run = entry["run"] ?? main?.run ?? main;\n`,
+      };
+    if (!link && fs.existsSync(file))
+      return {
+        name: "",
+        code: `const entry = require(${JSON.stringify(`./${own}`)});\nconst run = typeof entry === "function" ? entry : entry.run;\nmodule.exports = { ...entry, run };\n`,
+      };
+  }
+  return { name: "", code: "" };
 }
 
-function extraFiles(dir, skipNames) {
-  const skip = new Set(skipNames);
+const siblingCode = (dir) => siblingEntry(dir).code;
+
+/**
+ * The files a tool folder brings besides its manifest and entry (skipped at the pack's root only, so lib/index.js
+ * stays), as `{ path, content, encoding? }`. Everything that cannot come along is named in `skipped`, never dropped
+ * silently. `stop(rel)` leaves out folders that are tools of their own.
+ */
+function extraFiles(dir, skipNames, { stop = () => false, skipped = [], label = "" } = {}) {
+  const skip = new Set([...skipNames].map((name) => name.toLowerCase()));
   const files = [];
+  let bytes = 0;
+  const miss = (rel, reason) => skipped.push({ file: label ? `${label}/${rel}` : rel, reason });
+  const left = (folder, base) => {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(folder, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const rel = base ? `${base}/${entry.name}` : entry.name;
+      if (entry.isSymbolicLink()) miss(rel, "links are not imported");
+      else if (entry.isDirectory() && IGNORED.has(entry.name)) {
+        if (!/^(?:\.git|__MACOSX|__pycache__|\.cache)$/.test(entry.name))
+          miss(rel, "this folder is left out of an import");
+      } else if (entry.isDirectory()) left(path.join(folder, entry.name), rel);
+    }
+  };
+  left(dir, "");
   for (const entry of walkFiles(dir)) {
-    if (skip.has(entry.name)) continue;
-    if (!/\.(md|txt|json|mjs|js|cjs|py|pyw|ps1|psm1)$/i.test(entry.name)) continue;
-    const content = readText(entry.full);
-    if (!content) continue;
-    files.push({ path: entry.rel || entry.name, content });
+    if (skip.has(entry.rel.toLowerCase()) || stop(entry.rel)) continue;
+    if (!packRelative(entry.rel)) {
+      miss(entry.rel, "its name does not work on Windows");
+      continue;
+    }
+    if (PROGRAM_FILE.test(entry.name)) {
+      miss(entry.rel, "programs are not imported with a tool");
+      continue;
+    }
+    let data;
+    try {
+      if (fs.statSync(entry.full).size > MAX_FILE_BYTES) {
+        miss(entry.rel, `it is larger than ${MAX_FILE_BYTES / 1048576} MB`);
+        continue;
+      }
+      data = fs.readFileSync(entry.full);
+    } catch {
+      miss(entry.rel, "it could not be read");
+      continue;
+    }
+    if (bytes + data.length > MAX_PACK_BYTES || files.length >= MAX_PACK_FILES - 1) {
+      miss(entry.rel, "the tool is over its size limit");
+      continue;
+    }
+    bytes += data.length;
+    files.push(
+      isBinary(data) || !data.equals(Buffer.from(data.toString("utf8"), "utf8"))
+        ? { path: entry.rel, content: data.toString("base64"), encoding: "base64" }
+        : { path: entry.rel, content: data.toString("utf8") },
+    );
   }
   return files;
 }
 
-/** Walk a folder (or extracted zip) and return tool packs plus other kinds seen. */
-function collectToolPacksFromDir(dir) {
+/**
+ * Walk a folder (or extracted zip) and return tool packs plus other kinds seen. `sourceName` is what the owner imported
+ * (his folder, zip or repository): a tool at the top that has no name of its own is called that, not after the working
+ * copy it is read from. `problem` says why a tool.json could not be used.
+ */
+function collectToolPacksFromDir(dir, { sourceName = "" } = {}) {
   const packs = [];
   const nonToolKinds = new Set();
   const seen = new Set();
-  if (!dir || !fs.existsSync(dir)) return { packs, nonToolKinds: [] };
+  const skipped = [];
+  let problem = "";
+  if (!dir || !fs.existsSync(dir)) return { packs, nonToolKinds: [], skipped };
+  const folderName = (folder) =>
+    path.resolve(folder) === path.resolve(dir) && sourceName ? sourceName : path.basename(folder);
 
   const files = walkFiles(dir);
+  // The folders that are a tool of their own (a tool.json beside its code). Nothing below one is another tool: its
+  // lib/index.js and data .json files belong to it.
+  const roots = files
+    .filter((file) => file.name.toLowerCase() === "tool.json")
+    .map((file) => path.dirname(file.full));
+  const inside = (folder, base) => {
+    const rel = path.relative(base, folder);
+    return Boolean(rel) && !rel.startsWith("..") && !path.isAbsolute(rel);
+  };
+  const owned = (file) => {
+    const folder = path.dirname(file.full);
+    return roots.some((base) => folder === base || inside(folder, base));
+  };
+  const nestedTool = (folder) =>
+    roots.some((base) => inside(folder, base) && siblingEntry(base).code);
   for (const file of files) {
     const kind = KIND_FILES[file.name.toLowerCase()];
     if (kind && kind !== "tools") nonToolKinds.add(kind);
@@ -584,21 +1459,42 @@ function collectToolPacksFromDir(dir) {
 
   for (const file of files) {
     if (file.name.toLowerCase() !== "tool.json") continue;
-    const data = readJson(file.full) || {};
+    const data = readJson(file.full);
     const folder = path.dirname(file.full);
-    const code = siblingCode(folder);
+    if (nestedTool(folder)) continue;
+    if (!data || Array.isArray(data)) {
+      problem ||= `${file.rel} is not valid JSON, so FRIDAY cannot read what this tool is. Correct it and import again.`;
+      skipped.push({ file: file.rel, reason: "it is not valid JSON" });
+      continue;
+    }
+    const entry = siblingEntry(folder, data.entry);
+    const label = path.relative(dir, folder).replace(/\\/g, "/");
     const pack = {
       ...data,
       filename: file.name,
-      code: data.code || code,
-      files: extraFiles(folder, new Set(["tool.json", "index.cjs", "index.js"])),
+      code: data.code || entry.code,
+      ...(PYTHON_FILE.test(entry.name) ? { entry: "main.py" } : {}),
+      files: extraFiles(folder, ["tool.json", ...(entry.name ? [entry.name] : [])], {
+        skipped,
+        label,
+        stop: (rel) =>
+          roots.some((base) => {
+            const sub = path.relative(folder, base).replace(/\\/g, "/");
+            return sub && !sub.startsWith("..") && !entry.name && rel.startsWith(`${sub}/`);
+          }),
+      }),
     };
     const shape = packShape.detectPackShape(pack);
     if (shape.tree && shape.tree !== "tools") {
       nonToolKinds.add(shape.tree);
       continue;
     }
-    const slug = slugify(pack.id || pack.slug || pack.name || path.basename(folder));
+    if (!pack.code && data.entry && !entry.name)
+      skipped.push({
+        file: label ? `${label}/${data.entry}` : String(data.entry),
+        reason: "tool.json names it as the entry, but FRIDAY cannot use it from there",
+      });
+    const slug = slugify(pack.id || pack.slug || pack.name || folderName(folder));
     if (!slug || seen.has(slug)) continue;
     seen.add(slug);
     packs.push({
@@ -613,27 +1509,38 @@ function collectToolPacksFromDir(dir) {
   for (const file of files) {
     if (!/^index\.(cjs|js)$/i.test(file.name)) continue;
     const folder = path.dirname(file.full);
-    if (fs.existsSync(path.join(folder, "tool.json"))) continue;
+    if (owned(file)) continue;
     const otherKind = Object.keys(KIND_FILES).some(
       (name) => name !== "tool.json" && fs.existsSync(path.join(folder, name)),
     );
     if (otherKind) continue;
-    const slug = slugify(path.basename(folder));
+    const name = folderName(folder);
+    const slug = slugify(name);
     if (!slug || seen.has(slug)) continue;
     seen.add(slug);
     packs.push({
       tree: "tools",
       id: slug,
-      name: slug,
+      name: /[^\x00-\x7f]/.test(name) ? name : slug,
       code: readText(file.full),
       category: "custom",
+      files: extraFiles(folder, [file.name], {
+        skipped,
+        label: path.relative(dir, folder).replace(/\\/g, "/"),
+        stop: (rel) =>
+          PYTHON_FILE.test(rel) ||
+          POWERSHELL_FILE.test(rel) ||
+          roots.some((base) =>
+            rel.startsWith(`${path.relative(folder, base).replace(/\\/g, "/")}/`),
+          ),
+      }),
     });
   }
 
   for (const file of files) {
     if (!/\.json$/i.test(file.name)) continue;
     if (KIND_FILES[file.name.toLowerCase()] && file.name.toLowerCase() !== "tool.json") continue;
-    if (file.name.toLowerCase() === "tool.json") continue;
+    if (file.name.toLowerCase() === "tool.json" || owned(file)) continue;
     const data = readJson(file.full);
     if (!data) continue;
     const folder = path.dirname(file.full);
@@ -654,41 +1561,121 @@ function collectToolPacksFromDir(dir) {
     packs.push({ ...pack, tree: data.tree || "tools", id: slug, name: data.name || slug });
   }
 
-  return { packs, nonToolKinds: [...nonToolKinds] };
+  return { packs, nonToolKinds: [...nonToolKinds], skipped, ...(problem ? { problem } : {}) };
 }
 
-function attachSiblingToolCode(packs, files) {
-  const list = Array.isArray(packs) ? packs : [];
-  const sources = Array.isArray(files) ? files : [];
-  for (const file of sources) {
-    const code = String(file?.code || "");
-    if (!code) continue;
-    const filePath = String(file.path || file.name || "").replace(/\\/g, "/");
-    const folder = filePath.replace(/\/tool\.json$/i, "").replace(/\/index\.cjs$/i, "");
-    const base = folder.split("/").filter(Boolean).pop() || "";
-    const matches = [];
-    for (const pack of list) {
-      if (!pack || typeof pack !== "object" || pack.code) continue;
-      if (list.length === 1) {
-        matches.push(pack);
-        break;
-      }
-      const slug = slugify(pack.id || pack.slug || pack.name);
-      if (!slug) continue;
-      if (base === slug || folder === slug || folder.endsWith(`/${slug}`)) matches.push(pack);
-    }
-    if (matches.length === 1) matches[0].code = code;
-  }
-  return list;
+/* --------------------------------------------------------- sample tool */
+
+const SAMPLE_ACTIONS = {
+  shout: {
+    summary: "Turn text into capitals",
+    risk: "safe",
+    phrases: ["shout this text", "make it capitals"],
+    params: {
+      type: "object",
+      additionalProperties: false,
+      properties: { text: { type: "string", maxLength: 5000, description: "The text" } },
+      required: ["text"],
+    },
+    example: { text: "hello" },
+  },
+  count: {
+    summary: "Count the words of a text",
+    risk: "safe",
+    params: {
+      type: "object",
+      additionalProperties: false,
+      properties: { text: { type: "string", maxLength: 5000, description: "The text" } },
+      required: ["text"],
+    },
+    example: { text: "one two three" },
+  },
+};
+
+/** The files of a working sample tool with two actions, one setting and a short guide. */
+function sampleFiles(kind) {
+  const python = kind === "python";
+  const entry = python ? "main.py" : "index.cjs";
+  const manifest = {
+    schema: 2,
+    name: python ? "Sample Python tool" : "Sample tool",
+    version: "1.0.0",
+    category: "custom",
+    description: "A small tool to copy and change: two actions and one setting.",
+    entry,
+    permissions: [],
+    approvalPrompt: "FRIDAY wants to use the sample tool on your text. Allow this?",
+    settings: { ending: { type: "text", label: "Ending", maxLength: 10, default: "!" } },
+    actions: Object.fromEntries(
+      Object.entries(SAMPLE_ACTIONS).map(([name, action]) => [
+        name,
+        { ...action, risk: python ? "exec" : "safe" },
+      ]),
+    ),
+  };
+  const code = python
+    ? `# run(input, ctx) answers one action. ctx["action"] says which; ctx["settings"] holds the tool's settings.
+def run(input, ctx):
+    text = str(input.get("text", ""))
+    if ctx["action"] == "shout":
+        return {"ok": True, "text": text.upper() + ctx["settings"].get("ending", "")}
+    if ctx["action"] == "count":
+        return {"ok": True, "words": len(text.split())}
+    return {"ok": False, "error": "Unknown action"}
+`
+    : `// run(input, ctx) answers one action. ctx.action says which; ctx.settings holds the tool's settings.
+async function run(input, ctx) {
+  const text = String(input.text || "");
+  if (ctx.action === "shout") return { ok: true, text: text.toUpperCase() + ctx.settings.ending };
+  if (ctx.action === "count") return { ok: true, words: text.split(/\\s+/).filter(Boolean).length };
+  return { ok: false, error: "Unknown action" };
+}
+module.exports = { run };
+`;
+  const readme = `# ${manifest.name}
+
+- tool.json: the name, the actions, their parameters and one example each.
+- ${entry}: the code. Other files in this folder come along and can be loaded by relative path.
+
+Change it, then import the folder (or a zip of it) on the Tools page. FRIDAY runs every example in its sandbox before
+the tool can be used.${python ? " A Python tool can run anything, so its actions stay off until you turn them on, and each run asks." : " Safe actions turn on when the test passes; actions that write or run programs wait for you."}
+
+Settings go under "settings" (text, number, boolean or choice) and arrive in ctx. A key goes under
+"requires": { "secrets": [{ "id": "api", "host": "api.example.com" }] } with the "network" permission. The code never sees it:
+${python ? 'ctx["secrets"].fetch("api", "https://api.example.com/v1/items")' : 'await ctx.secrets.fetch("api", "https://api.example.com/v1/items")'} sends the request with the key added.
+`;
+  return [
+    { path: "tool.json", content: `${JSON.stringify(manifest, null, 2)}\n` },
+    { path: entry, content: code },
+    { path: "README.md", content: readme },
+  ];
 }
 
 module.exports = {
+  slugify,
+  derivePackRisk,
+  usesNetwork,
+  honestPermissions,
+  reachesOutside,
+  readPackFiles,
+  packHash,
+  packFileSet,
+  languageOf,
+  scriptHelper,
+  normalizeSettings,
+  checkSetting,
+  normalizeSecrets,
+  diffPacks,
+  scanDescriptions,
+  sampleFiles,
+  isBinary,
+  STUB_PY,
   deriveRisk,
   checkParamsSchema,
   looksLikeTool,
   healToolPack,
   prepareToolsOnly,
   collectToolPacksFromDir,
-  attachSiblingToolCode,
   STUB_RUN,
+  isModuleCode,
 };

@@ -68,7 +68,18 @@ describe("toolkit jobs", () => {
     const jobs = mod.createJobs();
     const stopped: string[] = [];
     expect([...mod.KINDS].sort()).toEqual(
-      ["alarm", "download", "keep-awake", "media", "recording", "stopwatch", "timer"].sort(),
+      [
+        "alarm",
+        "download",
+        "keep-awake",
+        "media",
+        "recording",
+        "setup",
+        "share",
+        "stopwatch",
+        "timer",
+        "work",
+      ].sort(),
     );
     for (const kind of mod.KINDS)
       jobs.start({

@@ -78,7 +78,10 @@
         "how long is {path}",
         "what format is {path}",
         "{path} kitni lambi hai",
-        "इस वीडियो की लंबाई बताओ {path}"
+        "इस वीडियो की लंबाई बताओ {path}",
+        "show the details of the video {path}",
+        "{path} कितनी लंबी है",
+        "{path} ki lambai batao"
       ],
       "kernelTool": null,
       "mirrors": [],
@@ -155,7 +158,8 @@
         "trim {path} from {start} to {end}",
         "cut {path} between {start} and {end}",
         "{path} ko {start} se {end} tak kaato",
-        "वीडियो {path} को {start} से {end} तक काटो"
+        "वीडियो {path} को {start} से {end} तक काटो",
+        "cut {path} from {start} to {end}"
       ],
       "kernelTool": null,
       "mirrors": [],
@@ -219,7 +223,8 @@
         "convert {path} to {to}",
         "make {path} an mp3",
         "{path} ko mp4 me badlo",
-        "इसे mp3 में बदलो {path}"
+        "इसे mp3 में बदलो {path}",
+        "{path} ko {to} karo"
       ],
       "kernelTool": null,
       "mirrors": [],
@@ -278,7 +283,9 @@
         "extract the audio from {path}",
         "get the mp3 from {path}",
         "{path} se audio nikalo",
-        "वीडियो से ऑडियो निकालो {path}"
+        "वीडियो से ऑडियो निकालो {path}",
+        "video se audio nikalo {path}",
+        "{path} से ऑडियो निकालो"
       ],
       "kernelTool": null,
       "mirrors": [],
@@ -503,7 +510,12 @@
       "default": "ask",
       "sensitive": false,
       "keywords": ["speed up", "slow down", "playback speed", "tempo"],
-      "phrases": ["speed {path} up {factor} times", "make {path} slower", "{path} ko fast karo"],
+      "phrases": [
+        "speed {path} up {factor} times",
+        "make {path} slower",
+        "{path} ko fast karo",
+        "speed up {path}"
+      ],
       "kernelTool": null,
       "mirrors": [],
       "requires": {
@@ -560,7 +572,8 @@
       "phrases": [
         "make {path} louder",
         "turn {path} down by {gainDb} dB",
-        "{path} ki awaaz badhao"
+        "{path} ki awaaz badhao",
+        "increase the volume of {path}"
       ],
       "kernelTool": null,
       "mirrors": [],
@@ -619,7 +632,10 @@
         "compress {path} under {targetMB} MB",
         "make {path} smaller",
         "{path} ka size kam karo",
-        "वीडियो छोटा करो {path}"
+        "वीडियो छोटा करो {path}",
+        "compress video {path}",
+        "compress the video {path}",
+        "{path} वीडियो छोटा करो"
       ],
       "kernelTool": null,
       "mirrors": [],
@@ -960,7 +976,10 @@
         "download this video {url}",
         "save the audio of {url}",
         "ye video download karo {url}",
-        "यह वीडियो डाउनलोड करो {url}"
+        "यह वीडियो डाउनलोड करो {url}",
+        "download the video {url}",
+        "download this youtube video {url}",
+        "youtube se video download karo {url}"
       ],
       "kernelTool": null,
       "mirrors": [],

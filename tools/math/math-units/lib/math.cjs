@@ -3,18 +3,17 @@
 // Exact, offline maths: the expression evaluator (lib/expr.cjs), statistics, regression, linear systems (Gaussian
 // elimination with partial pivoting), small matrix work, factors, GCD and LCM, percent change, and loan EMI and SIP
 // through the existing skills/core/in-finance-calc skill and unit conversion through skills/core/ops-convert (imported,
-// not copied). Currency comes from Frankfurter (central-bank reference rates, no key), cached for 6 hours and marked
-// "cached" when the network is down.
+// not copied). Currency rates live in lib/rates.cjs.
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { evaluate } = require("./expr.cjs");
+const { convertOwn, bytesIn, KNOWN } = require("./units.cjs");
+const { createRates, FRANKFURTER } = require("./rates.cjs");
 const { createNet } = require("../../../knowledge/knowledge/lib/net.cjs");
 
 const SKILLS = path.join(__dirname, "..", "..", "..", "..", "skills", "core");
 const FINANCE = path.join(SKILLS, "in-finance-calc", "skill.mjs");
 const CONVERT = path.join(SKILLS, "ops-convert", "skill.mjs");
-const FRANKFURTER = "https://api.frankfurter.dev/v2";
-const RATE_TTL = 6 * 60 * 60 * 1000;
 const EPS = 1e-12;
 
 const tidy = (n, places = 10) => {
@@ -320,6 +319,7 @@ function percentChange(input) {
 
 function create(deps = {}) {
   const net = deps.net || createNet({ ...deps, toolkit: "math-units" });
+  const money = createRates(net, deps);
   const importer = deps.importSkill || ((file) => import(pathToFileURL(file).href));
 
   async function finance(input) {
@@ -352,105 +352,29 @@ function create(deps = {}) {
   }
 
   async function convert(input) {
+    const value = Number(input.value);
+    const from = String(input.from || "").trim();
+    const to = String(input.to || "").trim();
+    if (input.value == null || !Number.isFinite(value) || !from || !to)
+      return { ok: false, error: "Give an amount, the unit it is in, and the unit you want." };
     const skill = await importer(CONVERT);
-    const res = await skill.run({
-      part: "ops-unit-convert",
-      value: input.value,
-      from: input.from,
-      to: input.to,
-    });
-    if (res && res.ok) {
-      const { part, ...rest } = res;
+    const ask = async (part, params) => {
+      const res = await skill.run({ part, ...params });
+      const { part: _part, also: _also, ...rest } = res || {};
       return rest;
-    }
-    // Data sizes (MB, GiB) live in the size part of the same skill.
-    const size = await skill.run({
-      part: "ops-size-convert",
-      value: input.value,
-      from: input.from,
-      to: input.to,
-    });
-    if (size && size.ok) {
-      const { part, ...rest } = size;
-      return rest;
-    }
-    return res;
-  }
-
-  const CODE = /^[A-Z]{3}$/;
-  async function currency(input) {
-    const amount = Number(input.amount);
-    if (!Number.isFinite(amount)) return { ok: false, error: "Give the amount." };
-    const from = String(input.from || "").toUpperCase();
-    const to = String(input.to || "").toUpperCase();
-    if (!CODE.test(from) || !CODE.test(to))
-      return { ok: false, error: "Use three-letter currency codes, like USD and INR." };
-    if (from === to)
-      return {
-        ok: true,
-        amount,
-        from,
-        to,
-        rate: 1,
-        result: amount,
-        answer: `${amount} ${from} = ${amount} ${to}.`,
-      };
-    const res = await net.getJson(`${FRANKFURTER}/rate/${from}/${to}`, { ttlMs: RATE_TTL });
-    if (!res.ok)
-      return res.status === 404 || res.status === 422
-        ? { ok: false, error: `Frankfurter has no rate for ${from} to ${to}.` }
-        : res;
-    const rate = Number(res.body && res.body.rate);
-    if (!Number.isFinite(rate)) return { ok: false, error: "Frankfurter did not give a rate." };
-    const result = tidy(amount * rate, 4);
-    return {
-      ok: true,
-      amount,
-      from,
-      to,
-      rate,
-      result,
-      date: (res.body && res.body.date) || null,
-      cached: Boolean(res.cached),
-      ...(res.stale ? { stale: true, note: "Offline: this is the last rate I had." } : {}),
-      source: "Frankfurter (central-bank reference rates)",
-      answer: `${amount.toLocaleString("en-IN")} ${from} ≈ ${result.toLocaleString("en-IN")} ${to} (1 ${from} = ${rate} ${to}, reference rate of ${res.body.date || "today"}${res.cached ? ", cached" : ""}).`,
     };
-  }
-
-  async function rates(input) {
-    const base = String(input.base || "EUR").toUpperCase();
-    if (!CODE.test(base)) return { ok: false, error: "Use a three-letter currency code." };
-    const symbols = Array.isArray(input.symbols)
-      ? input.symbols
-          .map((s) => String(s).toUpperCase())
-          .filter((s) => CODE.test(s))
-          .slice(0, 40)
-      : [];
-    const url = `${FRANKFURTER}/rates?base=${base}${symbols.length ? `&quotes=${symbols.join(",")}` : ""}`;
-    const res = await net.getJson(url, { ttlMs: RATE_TTL });
-    if (!res.ok) return res;
-    const rows = Array.isArray(res.body) ? res.body : [];
-    const table = {};
-    let date = null;
-    for (const row of rows) {
-      if (row && row.quote && Number.isFinite(Number(row.rate)))
-        table[row.quote] = Number(row.rate);
-      date = date || (row && row.date) || null;
+    // Data sizes live in the size part of the same skill, which reads the wanted unit from words.
+    if (bytesIn(from) && bytesIn(to)) {
+      const size = await ask("ops-size-convert", { value, unit: from, prompt: `to ${to}` });
+      return size.ok ? { ...size, result: tidy((value * bytesIn(from)) / bytesIn(to)) } : size;
     }
-    return {
-      ok: true,
-      base,
-      date,
-      rates: table,
-      cached: Boolean(res.cached),
-      ...(res.stale ? { stale: true } : {}),
-      source: "Frankfurter (central-bank reference rates)",
-      answer: `1 ${base} = ${Object.entries(table)
-        .slice(0, 8)
-        .map(([q, r]) => `${r} ${q}`)
-        .join(", ")}${date ? ` (${date})` : ""}.`,
-    };
+    const units = (amount, unitA, unitB) =>
+      ask("ops-unit-convert", { value: amount, from: unitA, to: unitB });
+    const own = await convertOwn(value, from, to, units);
+    if (own) return own;
+    const res = await units(value, from, to);
+    if (res.ok || /^Cannot convert/.test(res.error || "")) return res;
+    return { ok: false, error: `I do not know ${from} or ${to}. Units I know: ${KNOWN}.` };
   }
 
   const sync = (fn) => async (input) => {
@@ -469,6 +393,10 @@ function create(deps = {}) {
         expression: input.expression,
         value: tidy(value, 12),
         answer: `${input.expression} = ${tidy(value, 10)}`,
+        // sin(30) is a right answer to a question few people mean.
+        ...(/\b(?:sin|cos|tan)\s*\(/i.test(input.expression) && !/\bpi\b/i.test(input.expression)
+          ? { note: "Angles are in radians. For degrees write sin(30*pi/180)." }
+          : {}),
       };
     }),
     stats: sync(stats),
@@ -481,8 +409,9 @@ function create(deps = {}) {
     emi: sync(emi),
     sip: sync(sip),
     convert: sync(convert),
-    currency: sync(currency),
-    rates: sync(rates),
+    currency: sync(money.currency),
+    rates: sync(money.rates),
+    rate_history: sync(money.history),
   };
 }
 

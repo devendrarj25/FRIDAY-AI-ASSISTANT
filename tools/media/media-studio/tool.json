@@ -68,7 +68,12 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "which screens and windows can be captured",
+        "list the capture sources",
+        "kaunsi screen capture ho sakti hai"
+      ]
     },
     "state": {
       "summary": "Show the screen-vision state",
@@ -85,7 +90,12 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "is screen vision on",
+        "show the screen vision state",
+        "screen vision chalu hai kya"
+      ]
     },
     "probe": {
       "summary": "Describe a media file",
@@ -110,7 +120,12 @@
       "example": {
         "path": "clip.mp4"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "probe the media file {path}",
+        "describe the media file {path}",
+        "{path} media file ki jaankari do"
+      ]
     },
     "transcribe": {
       "summary": "Transcribe speech in an audio or video file",
@@ -138,9 +153,16 @@
         }
       },
       "example": {
-        "path": "meeting.mp3"
+        "path": "podcast.mp3"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "transcribe {path}",
+        "write down what is said in {path}",
+        "{path} me kya bola gaya hai likho",
+        "{path} ko transcribe karo",
+        "{path} को लिखित में बदलो"
+      ]
     },
     "convert": {
       "summary": "Convert, trim or extract media",
@@ -189,7 +211,12 @@
         "from": ["clip.mp4"],
         "to": "clip.mp3"
       },
-      "approvalPrompt": "FRIDAY wants to {operation} media into “{to}”. Allow this?"
+      "approvalPrompt": "FRIDAY wants to {operation} media into “{to}”. Allow this?",
+      "phrases": [
+        "make a slideshow from these pictures",
+        "take one frame out of this video",
+        "in photos ka slideshow banao"
+      ]
     },
     "frames": {
       "summary": "Sample frames from a video",
@@ -230,7 +257,12 @@
         "from": "clip.mp4",
         "count": 4
       },
-      "approvalPrompt": "FRIDAY wants to SAVE frames from “{from}”. Allow this?"
+      "approvalPrompt": "FRIDAY wants to SAVE frames from “{from}”. Allow this?",
+      "phrases": [
+        "sample {count} frames from {from}",
+        "save frames from the video {from}",
+        "{from} video se frames nikalo"
+      ]
     },
     "transcode": {
       "summary": "Transcode with FFmpeg",
@@ -261,7 +293,11 @@
               "type": "string",
               "description": "FFmpeg argument."
             },
-            "description": "Extra FFmpeg arguments."
+            "description": "Extra FFmpeg options for format, quality, size, length and filters, such as -crf 23. No other files."
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace the output file when it exists."
           }
         }
       },
@@ -269,7 +305,12 @@
         "input": "clip.wav",
         "output": "clip.mp3"
       },
-      "approvalPrompt": "FRIDAY wants to TRANSCODE “{input}” to “{output}” with FFmpeg. Allow this?"
+      "approvalPrompt": "FRIDAY wants to TRANSCODE “{input}” to “{output}” with FFmpeg. Allow this?",
+      "phrases": [
+        "transcode {input} to {output}",
+        "transcode {input} to {output} with ffmpeg",
+        "{input} ko ffmpeg se {output} me transcode karo"
+      ]
     },
     "screen_capture": {
       "summary": "Capture the screen",
@@ -298,7 +339,15 @@
         }
       },
       "example": {},
-      "approvalPrompt": "FRIDAY wants to CAPTURE your screen. Allow this?"
+      "approvalPrompt": "FRIDAY wants to CAPTURE your screen. Allow this?",
+      "phrases": [
+        "take a screenshot",
+        "take a screenshot of my screen",
+        "capture the screen",
+        "screenshot lo",
+        "screen ka screenshot le lo",
+        "स्क्रीनशॉट लो"
+      ]
     },
     "camera_capture": {
       "summary": "Save a camera photo",
@@ -323,7 +372,13 @@
       "example": {
         "dataUrl": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
       },
-      "approvalPrompt": "FRIDAY wants to SAVE a photo from your camera. Allow this?"
+      "approvalPrompt": "FRIDAY wants to SAVE a photo from your camera. Allow this?",
+      "phrases": [
+        "take a photo with the camera",
+        "take a selfie with the webcam",
+        "camera se photo lo",
+        "कैमरे से फोटो लो"
+      ]
     },
     "camera_clip": {
       "summary": "Record a short camera clip",
@@ -349,7 +404,8 @@
       "example": {
         "frames": 2
       },
-      "approvalPrompt": "FRIDAY wants to RECORD a short clip from your camera. Allow this?"
+      "approvalPrompt": "FRIDAY wants to RECORD a short clip from your camera. Allow this?",
+      "phrases": ["record a short camera clip", "camera se chhota video record karo"]
     },
     "image_generate": {
       "summary": "Generate an image with ComfyUI on this PC",
@@ -410,7 +466,15 @@
       "example": {
         "text": "a lighthouse at dusk"
       },
-      "approvalPrompt": "FRIDAY wants to GENERATE an image with ComfyUI on this PC. Allow this?"
+      "approvalPrompt": "FRIDAY wants to GENERATE an image with ComfyUI on this PC. Allow this?",
+      "phrases": [
+        "generate an image of {text}",
+        "draw a picture of {text}",
+        "{text} ki image banao",
+        "{text} की तस्वीर बनाओ",
+        "make an image of {text}",
+        "{text} ki photo banao"
+      ]
     }
   },
   "aliases": {

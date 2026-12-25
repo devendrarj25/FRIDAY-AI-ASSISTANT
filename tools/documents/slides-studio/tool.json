@@ -1,0 +1,754 @@
+{
+  "schema": 2,
+  "name": "Slides Studio",
+  "version": "1.0.0",
+  "category": "documents",
+  "summary": "Make and edit PowerPoint presentations: outline to deck, change, add, remove and order slides, replace text, speaker notes, join decks, take pictures out, PDF.",
+  "description": "Work with PowerPoint files (.pptx) without PowerPoint. Turn a topic or your notes into a slide plan and then a finished deck in a theme colour, with Hindi drawn in a Hindi font, long lists split over slides so they stay readable, pictures and speaker notes. Then really edit any deck: change a slide's words, add, remove and order slides, replace text everywhere, write speaker notes, join decks with their own designs, save the pictures and export a PDF. An edit touches only what you asked for; charts, animations and media stay as they are. Every edit is read back before it is saved, and the old version goes to the backup folder. Notes become slides on this PC with no model; a topic uses FRIDAY's own model, a local one first. PDF needs LibreOffice from the Install Manager.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.read", "fs.write"],
+  "risk": "write",
+  "keywords": [
+    "powerpoint",
+    "presentation",
+    "slides",
+    "pptx",
+    "deck",
+    "slide deck",
+    "ppt",
+    "speaker notes",
+    "pitch deck",
+    "प्रेजेंटेशन",
+    "स्लाइड"
+  ],
+  "inputs": [
+    "topic",
+    "notes",
+    "file",
+    "count",
+    "language",
+    "title",
+    "subtitle",
+    "slides",
+    "theme",
+    "out",
+    "overwrite",
+    "path",
+    "slide",
+    "bullets",
+    "speakerNotes",
+    "after",
+    "to",
+    "order",
+    "find",
+    "replace",
+    "matchCase",
+    "text",
+    "append",
+    "paths",
+    "folder"
+  ],
+  "approvalPrompt": "FRIDAY wants to make or change a PowerPoint presentation. Allow this?",
+  "actions": {
+    "outline": {
+      "summary": "Plan the slides of a presentation from a topic or your notes",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["slide outline", "presentation plan", "storyboard"],
+      "phrases": [
+        "outline a presentation about {topic}",
+        "plan {count} slides on {topic}",
+        "{topic} par presentation ka outline banao",
+        "{topic} पर प्रेजेंटेशन की रूपरेखा बनाओ"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "topic": {
+            "type": "string",
+            "description": "What the presentation is about (a model writes the slides).",
+            "maxLength": 500
+          },
+          "notes": {
+            "type": "string",
+            "description": "Your notes or a ready outline: # title, ## slide title, - points, Notes: what to say.",
+            "maxLength": 60000
+          },
+          "file": {
+            "type": "string",
+            "description": "A file with the notes instead: .md, .txt, .docx or .pdf.",
+            "maxLength": 4096
+          },
+          "count": {
+            "type": "integer",
+            "description": "How many slides.",
+            "minimum": 1,
+            "maximum": 60
+          },
+          "language": {
+            "type": "string",
+            "enum": ["en", "hi", "hinglish"],
+            "description": "The language to write in (default: the language of the input)."
+          }
+        }
+      },
+      "example": {
+        "notes": "# Trip plan\n## Day 1\n- Reach Goa\n- Beach walk\n## Day 2\n- Old Goa\n- Fly home"
+      },
+      "approvalPrompt": null
+    },
+    "make_deck": {
+      "summary": "Make a PowerPoint presentation from a topic, notes or slides",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["make presentation", "create ppt", "new deck", "pitch deck"],
+      "phrases": [
+        "make a presentation about {topic}",
+        "create a {count} slide powerpoint on {topic}",
+        "{topic} par ppt banao",
+        "{topic} पर प्रेजेंटेशन बनाओ"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "The title on the first slide.",
+            "maxLength": 200
+          },
+          "subtitle": {
+            "type": "string",
+            "description": "A line under the title: a name or a date.",
+            "maxLength": 200
+          },
+          "slides": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "One slide.",
+              "properties": {
+                "title": {
+                  "type": "string",
+                  "description": "The slide's title.",
+                  "maxLength": 300
+                },
+                "bullets": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "description": "One point.",
+                    "maxLength": 1000
+                  },
+                  "description": "The points, one line each; two spaces in front make a sub-point."
+                },
+                "notes": {
+                  "type": "string",
+                  "description": "Speaker notes.",
+                  "maxLength": 10000
+                },
+                "image": {
+                  "type": "string",
+                  "description": "A picture (PNG, JPG or GIF) for the right half.",
+                  "maxLength": 4096
+                }
+              }
+            },
+            "description": "The slides themselves, instead of notes or a topic."
+          },
+          "topic": {
+            "type": "string",
+            "description": "What the presentation is about (a model writes the slides).",
+            "maxLength": 500
+          },
+          "notes": {
+            "type": "string",
+            "description": "Your notes or a ready outline: # title, ## slide title, - points, Notes: what to say.",
+            "maxLength": 60000
+          },
+          "file": {
+            "type": "string",
+            "description": "A file with the notes instead: .md, .txt, .docx or .pdf.",
+            "maxLength": 4096
+          },
+          "count": {
+            "type": "integer",
+            "description": "How many slides.",
+            "minimum": 1,
+            "maximum": 60
+          },
+          "language": {
+            "type": "string",
+            "enum": ["en", "hi", "hinglish"],
+            "description": "The language to write in (default: the language of the input)."
+          },
+          "theme": {
+            "type": "string",
+            "description": "blue (default), green, purple, orange, red, teal, dark, or a colour such as #0F766E.",
+            "maxLength": 20
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save it (default: documents/<title>.pptx).",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing file."
+          }
+        }
+      },
+      "example": {
+        "title": "Trip plan",
+        "slides": [
+          {
+            "title": "Day 1",
+            "bullets": ["Reach Goa", "Beach walk"]
+          }
+        ]
+      },
+      "approvalPrompt": "FRIDAY wants to make a new PowerPoint presentation and save it. Allow this?"
+    },
+    "read_deck": {
+      "summary": "Read a presentation: titles, points, tables and speaker notes",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["read ppt", "slide text", "presentation contents"],
+      "phrases": [
+        "read the presentation {path}",
+        "what is on slide {slide} of {path}",
+        "{path} presentation me kya hai",
+        "{path} प्रेजेंटेशन पढ़ो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The presentation (.pptx), relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "slide": {
+            "type": "integer",
+            "description": "Only this slide.",
+            "minimum": 1,
+            "maximum": 500
+          }
+        }
+      },
+      "example": {
+        "path": "pitch.pptx"
+      },
+      "approvalPrompt": null
+    },
+    "edit_slide": {
+      "summary": "Change the title or the points of one slide",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["change slide", "edit ppt", "slide title"],
+      "phrases": [
+        "change the title of slide {slide} in {path} to {title}",
+        "edit slide {slide} of {path}",
+        "{path} ki slide {slide} ka title {title} karo",
+        "{path} की स्लाइड {slide} का शीर्षक {title} करो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "slide"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The presentation (.pptx), relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "slide": {
+            "type": "integer",
+            "description": "Which slide (1 is the first).",
+            "minimum": 1,
+            "maximum": 500
+          },
+          "title": {
+            "type": "string",
+            "description": "The new title.",
+            "maxLength": 300
+          },
+          "bullets": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "One point.",
+              "maxLength": 1000
+            },
+            "description": "The points, one line each; two spaces in front make a sub-point."
+          },
+          "out": {
+            "type": "string",
+            "description": "Save the result here instead of in the same file.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing file at out."
+          }
+        }
+      },
+      "example": {
+        "path": "pitch.pptx",
+        "slide": 2,
+        "title": "The problem"
+      },
+      "approvalPrompt": "FRIDAY wants to CHANGE slide {slide} of “{path}”. The old version is kept in the backup folder. Allow this?"
+    },
+    "add_slide": {
+      "summary": "Add a slide to a presentation, in its own design",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["new slide", "insert slide"],
+      "phrases": [
+        "add a slide called {title} to {path}",
+        "insert a slide {title} after slide {after} in {path}",
+        "{path} me {title} naam ki slide jodo",
+        "{path} में {title} नाम की स्लाइड जोड़ो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "title"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The presentation (.pptx), relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "title": {
+            "type": "string",
+            "description": "The new slide's title.",
+            "maxLength": 300
+          },
+          "bullets": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "One point.",
+              "maxLength": 1000
+            },
+            "description": "The points, one line each; two spaces in front make a sub-point."
+          },
+          "speakerNotes": {
+            "type": "string",
+            "description": "Speaker notes for it.",
+            "maxLength": 10000
+          },
+          "after": {
+            "type": "integer",
+            "description": "After which slide (default: at the end; 0 puts it first).",
+            "minimum": 0,
+            "maximum": 500
+          },
+          "out": {
+            "type": "string",
+            "description": "Save the result here instead of in the same file.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing file at out."
+          }
+        }
+      },
+      "example": {
+        "path": "pitch.pptx",
+        "title": "Next steps",
+        "bullets": ["Sign the lease", "Hire two people"]
+      },
+      "approvalPrompt": "FRIDAY wants to ADD the slide “{title}” to “{path}”. The old version is kept in the backup folder. Allow this?"
+    },
+    "remove_slide": {
+      "summary": "Remove slides from a presentation",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["delete slide", "drop slide"],
+      "phrases": [
+        "remove slide {slides} from {path}",
+        "delete slide {slides} of {path}",
+        "{path} se slide {slides} hatao",
+        "{path} से स्लाइड {slides} हटाओ"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "slides"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The presentation (.pptx), relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "slides": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "description": "A slide number.",
+              "minimum": 1,
+              "maximum": 500
+            },
+            "description": "Which slides (1 is the first)."
+          },
+          "out": {
+            "type": "string",
+            "description": "Save the result here instead of in the same file.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing file at out."
+          }
+        }
+      },
+      "example": {
+        "path": "pitch.pptx",
+        "slides": [3]
+      },
+      "approvalPrompt": "FRIDAY wants to REMOVE slides from “{path}”. The old version is kept in the backup folder. Allow this?"
+    },
+    "reorder": {
+      "summary": "Move a slide, or set the whole order",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["move slide", "slide order", "rearrange slides"],
+      "phrases": [
+        "move slide {slide} to {to} in {path}",
+        "reorder the slides of {path}",
+        "{path} me slide {slide} ko {to} number par le jao",
+        "{path} में स्लाइड {slide} को {to} नंबर पर ले जाओ"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The presentation (.pptx), relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "slide": {
+            "type": "integer",
+            "description": "The slide to move.",
+            "minimum": 1,
+            "maximum": 500
+          },
+          "to": {
+            "type": "integer",
+            "description": "Its new place.",
+            "minimum": 1,
+            "maximum": 500
+          },
+          "order": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "description": "A slide number.",
+              "minimum": 1,
+              "maximum": 500
+            },
+            "description": "The whole order instead, for example [3,1,2]; slides left out follow."
+          },
+          "out": {
+            "type": "string",
+            "description": "Save the result here instead of in the same file.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing file at out."
+          }
+        }
+      },
+      "example": {
+        "path": "pitch.pptx",
+        "slide": 4,
+        "to": 2
+      },
+      "approvalPrompt": "FRIDAY wants to change the ORDER of the slides in “{path}”. The old version is kept in the backup folder. Allow this?"
+    },
+    "replace_text": {
+      "summary": "Replace a word or phrase in the whole presentation",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["find and replace", "change text in ppt"],
+      "phrases": [
+        "replace {find} with {replace} in the presentation {path}",
+        "change {find} to {replace} on every slide of {path}",
+        "{path} presentation me {find} ko {replace} se badlo",
+        "{path} प्रेजेंटेशन में {find} को {replace} से बदलो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "find", "replace"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The presentation (.pptx), relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "find": {
+            "type": "string",
+            "description": "The text to find.",
+            "maxLength": 500
+          },
+          "replace": {
+            "type": "string",
+            "description": "What to put instead; empty removes it.",
+            "maxLength": 500
+          },
+          "matchCase": {
+            "type": "boolean",
+            "description": "Capital and small letters must match."
+          },
+          "speakerNotes": {
+            "type": "boolean",
+            "description": "Also in the speaker notes (default yes)."
+          },
+          "out": {
+            "type": "string",
+            "description": "Save the result here instead of in the same file.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing file at out."
+          }
+        }
+      },
+      "example": {
+        "path": "pitch.pptx",
+        "find": "2025",
+        "replace": "2026"
+      },
+      "approvalPrompt": "FRIDAY wants to REPLACE “{find}” with “{replace}” in “{path}”. The old version is kept in the backup folder. Allow this?"
+    },
+    "set_notes": {
+      "summary": "Write the speaker notes of a slide",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["speaker notes", "presenter notes"],
+      "phrases": [
+        "set the speaker notes of slide {slide} in {path} to {text}",
+        "add speaker notes to slide {slide} of {path}",
+        "{path} ki slide {slide} me speaker notes likho {text}",
+        "{path} की स्लाइड {slide} में स्पीकर नोट्स लिखो {text}"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "slide", "text"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The presentation (.pptx), relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "slide": {
+            "type": "integer",
+            "description": "Which slide (1 is the first).",
+            "minimum": 1,
+            "maximum": 500
+          },
+          "text": {
+            "type": "string",
+            "description": "The notes; empty clears them.",
+            "maxLength": 20000
+          },
+          "append": {
+            "type": "boolean",
+            "description": "Add to the notes that are there."
+          },
+          "out": {
+            "type": "string",
+            "description": "Save the result here instead of in the same file.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing file at out."
+          }
+        }
+      },
+      "example": {
+        "path": "pitch.pptx",
+        "slide": 1,
+        "text": "Welcome everyone and say why we are here."
+      },
+      "approvalPrompt": "FRIDAY wants to write the SPEAKER NOTES of slide {slide} in “{path}”. The old version is kept in the backup folder. Allow this?"
+    },
+    "merge_decks": {
+      "summary": "Join presentations into one, each with its own design",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["merge presentations", "combine ppt", "join decks"],
+      "phrases": [
+        "merge the presentations {paths} into {out}",
+        "join these presentations into {out}",
+        "{paths} presentations ko {out} me jodo",
+        "{paths} प्रेजेंटेशन को {out} में जोड़ो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["paths", "out"],
+        "properties": {
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "The presentation (.pptx), relative to the FRIDAY folder or a folder you allowed.",
+              "maxLength": 4096
+            },
+            "description": "The presentations, in order."
+          },
+          "out": {
+            "type": "string",
+            "description": "The joined presentation to write.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing file at out."
+          }
+        }
+      },
+      "example": {
+        "paths": ["intro.pptx", "pitch.pptx"],
+        "out": "all.pptx"
+      },
+      "approvalPrompt": "FRIDAY wants to JOIN presentations into “{out}”. Allow this?"
+    },
+    "extract_images": {
+      "summary": "Save every picture of a presentation as a file",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["ppt images", "pictures from slides"],
+      "phrases": [
+        "extract the images from {path}",
+        "save the pictures of the presentation {path}",
+        "{path} presentation se photo nikalo",
+        "{path} प्रेजेंटेशन से फोटो निकालो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The presentation (.pptx), relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "folder": {
+            "type": "string",
+            "description": "Where to save them (default: a folder beside the presentation).",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing file at out."
+          }
+        }
+      },
+      "example": {
+        "path": "pitch.pptx"
+      },
+      "approvalPrompt": "FRIDAY wants to save the pictures of “{path}” as files. Allow this?"
+    },
+    "export_pdf": {
+      "summary": "Save a presentation as a PDF",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["ppt to pdf", "slides pdf"],
+      "phrases": [
+        "export the presentation {path} to pdf",
+        "save the slides {path} as pdf",
+        "{path} presentation ko pdf me badlo",
+        "{path} प्रेजेंटेशन को पीडीएफ में बदलो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "requires": {
+        "bins": [
+          {
+            "bin": "soffice",
+            "catalogId": "LibreOffice"
+          }
+        ]
+      },
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The presentation (.pptx), relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "out": {
+            "type": "string",
+            "description": "The PDF to write (default: beside the presentation).",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing file at out."
+          }
+        }
+      },
+      "example": {
+        "path": "pitch.pptx"
+      },
+      "approvalPrompt": "FRIDAY wants to save “{path}” as a PDF. Allow this?"
+    }
+  }
+}

@@ -16,6 +16,9 @@ const KINDS = Object.freeze([
   "download",
   "keep-awake",
   "media",
+  "setup",
+  "work",
+  "share",
 ]);
 const MAX_JOBS = 64;
 
@@ -31,6 +34,7 @@ class HaltedError extends Error {
 function createJobs(options = {}) {
   const jobs = new Map();
   let seq = 0;
+  const alsoStop = new Set();
   let isHalted = typeof options.isHalted === "function" ? options.isHalted : () => false;
   let onChange = typeof options.onChange === "function" ? options.onChange : null;
   const now = typeof options.now === "function" ? options.now : () => Date.now();
@@ -138,14 +142,19 @@ function createJobs(options = {}) {
   /** Stops every job ("halted" for Stop everything, "quit" when FRIDAY closes). Returns how many were stopped. */
   function stopAll(reason = "stopped") {
     const all = [...jobs.values()];
-    if (!all.length) return 0;
     jobs.clear();
     for (const job of all) runStop(job, reason);
-    changed();
+    for (const stop of alsoStop) runStop({ stop }, reason);
+    if (all.length) changed();
     return all.length;
   }
 
-  const api = { configure, start, list, get, update, end, stop, stopAll, KINDS };
+  /** Work that is no job of its own (an action that has not answered yet) ends with `stopAll` too: `stop(reason)`. */
+  function onStopAll(stop) {
+    alsoStop.add(stop);
+  }
+
+  const api = { configure, start, list, get, update, end, stop, stopAll, onStopAll, KINDS };
   return api;
 }
 

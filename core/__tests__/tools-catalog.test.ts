@@ -1,5 +1,5 @@
 /**
- * Shipped tools catalogue: the 50 toolkits under tools/<category>/<toolkit>/tool.json (manifest v2). Every
+ * Shipped tools catalogue: the 81 toolkits under tools/<category>/<toolkit>/tool.json (manifest v2). Every
  * action has a strict schema, a risk-gated default (safe on, write ask, exec off, sensitive off) and an example
  * that validates and runs; the manifest v2 flags (requires, private, network, phrases, limits, secretParams) are
  * well formed and every program a toolkit needs names a real Install Manager row; every kernel tool is reached by
@@ -73,37 +73,68 @@ const FIRST_TOOLKIT_IDS = [
   "tools/time/reminders",
 ];
 
-/** The 30 newer toolkits: Node, fixed helper scripts, FRIDAY's own modules or Install Manager programs; no kernel tool. */
+/** The 61 newer toolkits: Node, fixed helper scripts, FRIDAY's own modules or Install Manager programs; no kernel tool. */
 const NEW_TOOLKIT_IDS = [
   "tools/applications/window-layout",
+  "tools/applications/work-setups",
   "tools/data/charts",
+  "tools/data/crypto-prices",
   "tools/data/database",
   "tools/data/generators",
   "tools/data/http-client",
+  "tools/data/mutual-funds",
   "tools/data/regex-lab",
+  "tools/data/world-data",
+  "tools/developer/dev-env",
   "tools/developer/github",
+  "tools/developer/package-lookup",
+  "tools/developer/security-advisories",
   "tools/devices/printers",
   "tools/documents/format-convert",
   "tools/documents/pdf-studio",
+  "tools/documents/slides-studio",
   "tools/documents/spreadsheets",
   "tools/filesystem/backup-sync",
+  "tools/filesystem/bulk-rename",
   "tools/filesystem/code-search",
   "tools/filesystem/disk-analyzer",
+  "tools/filesystem/pc-search",
+  "tools/filesystem/private-files",
+  "tools/filesystem/recycle-bin",
+  "tools/knowledge/alerts",
+  "tools/knowledge/books-shows",
+  "tools/knowledge/food-facts",
+  "tools/knowledge/india-codes",
   "tools/knowledge/knowledge",
+  "tools/knowledge/maps-routes",
   "tools/knowledge/news-feeds",
+  "tools/knowledge/papers",
+  "tools/knowledge/space",
+  "tools/knowledge/study-cards",
   "tools/knowledge/weather",
   "tools/math/math-units",
   "tools/media/av-studio",
+  "tools/media/creator-kit",
   "tools/media/image-studio",
+  "tools/media/media-control",
+  "tools/media/radio",
   "tools/media/screen-recorder",
   "tools/network/downloads",
+  "tools/network/local-share",
+  "tools/productivity/contacts",
   "tools/productivity/language-studio",
+  "tools/productivity/money-desk",
   "tools/productivity/notes-memory",
+  "tools/productivity/snippets",
+  "tools/productivity/task-planner",
   "tools/system/event-logs",
+  "tools/system/file-safety",
   "tools/system/packages",
   "tools/system/task-manager",
   "tools/system/task-scheduler",
+  "tools/system/windows-repair",
   "tools/system/windows-settings",
+  "tools/time/holidays",
   "tools/time/timers",
 ];
 
@@ -121,6 +152,7 @@ const SENSITIVE = [
   "tools/developer/git-code#push",
   "tools/developer/github#pr_merge",
   "tools/developer/github#run_workflow",
+  "tools/filesystem/private-files#otp_code",
   "tools/developer/shell#cmd",
   "tools/developer/shell#powershell",
   "tools/developer/shell#workspace",
@@ -484,9 +516,9 @@ const rootFor = (toolkit: Toolkit, tmp: string, repo: string) =>
       : tmp;
 
 describe("FRIDAY tools catalogue (toolkits)", () => {
-  it("ships exactly the 50 toolkits, with v2 manifests and no leftover single-purpose packs", () => {
-    expect(TOOLKIT_IDS).toHaveLength(50);
-    expect(new Set(TOOLKIT_IDS).size).toBe(50);
+  it("ships exactly the 81 toolkits, with v2 manifests and no leftover single-purpose packs", () => {
+    expect(TOOLKIT_IDS).toHaveLength(81);
+    expect(new Set(TOOLKIT_IDS).size).toBe(81);
     expect(toolkits.map((toolkit) => toolkit.id)).toEqual(TOOLKIT_IDS);
     expect(fs.readdirSync(path.join(TOOLS, "custom")).every((name) => name === "index.ts")).toBe(
       true,

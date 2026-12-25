@@ -1,6 +1,6 @@
 // FRIDAY · tools/filesystem/archives · lib/archive-list (was tools/filesystem/archive-list)
 //
-// Delegates to electron/document-extract.cjs unzip().
+// Delegates to electron/importer.cjs listArchive().
 const path = require("node:path");
 const ELECTRON = path.join(__dirname, "..", "..", "..", "..", "electron");
 
@@ -31,15 +31,20 @@ async function run({ archive, root } = {}) {
   if (!archive) return { ok: false, error: "An archive path is required." };
   const src = inside(dir, archive);
   if (!src.ok) return src;
-  if (!fs.existsSync(src.path)) return { ok: false, error: "Archive not found." };
-  const documents = require(path.join(ELECTRON, "document-extract.cjs"));
-  try {
-    const files = documents.unzip(fs.readFileSync(src.path));
-    const entries = [...files.keys()].map((name) => ({ name, bytes: files.get(name).length }));
-    return { ok: true, archive: src.relative, count: entries.length, entries };
-  } catch (error) {
-    return { ok: false, error: String(error.message || error) };
-  }
+  if (!fs.existsSync(src.path) || !fs.statSync(src.path).isFile())
+    return { ok: false, error: `There is no archive ${src.relative}.` };
+  const { listArchive } = require(path.join(ELECTRON, "importer.cjs"));
+  const listed = listArchive(src.path);
+  if (!listed.ok)
+    return /contained no files|not a zip|unsupported/i.test(String(listed.error))
+      ? { ok: false, error: `${src.relative} is not a zip, tar or tar.gz archive FRIDAY can open.` }
+      : listed;
+  return {
+    ok: true,
+    archive: src.relative,
+    count: listed.entries.length,
+    entries: listed.entries,
+  };
 }
 
 module.exports = { run };

@@ -107,8 +107,24 @@ describe("everyday intercepts", () => {
     expect(arcSnapshot()).toHaveLength(0);
   });
 
-  it("keeps the timer, calculation and forget-all behaviour", () => {
-    expect(everydayPlan("set a timer for 5 minutes")?.text).toMatch(/open loop/i);
+  it("answers no timer, alarm or reminder with a canned line: the Timers and Reminders toolkits do them", () => {
+    resetOpenLoops();
+    for (const line of [
+      "set a timer for 5 minutes",
+      "10 minute ka timer laga do",
+      "set an alarm for 6",
+      "wake me up at 6 am",
+      "remind me tomorrow at 9 to call mom",
+      "10 minute timer",
+      "resize photo.png to 800x600",
+      "draft an email to my boss",
+    ])
+      expect(everydayPlan(line), line).toBeNull();
+    // Nothing was noted down as if it had been done.
+    expect(listOpenLoops()).toEqual([]);
+  });
+
+  it("keeps the calculation and forget-all behaviour", () => {
     expect(everydayPlan("what is 12 times 8")?.text).toBe("96.");
     expect(everydayPlan("bhool jao sab")?.kind).toBe("forget");
     expect(everydayPlan("bhool jao sab")?.text).toMatch(/saved memories stay/i);

@@ -324,12 +324,15 @@ export function FilterTabs({
   value,
   onChange,
   wrap = false,
+  label,
 }: {
   tabs: { key: string; label: string }[];
   value: string;
   onChange: (key: string) => void;
   /** Many tabs: wrap onto more lines instead of scrolling sideways. */
   wrap?: boolean;
+  /** What the row filters, read out to a screen reader. */
+  label?: string;
 }) {
   const [shown, pick] = useTransitionValue(value, onChange);
   const { listRef, thumbRef } = useSlidingThumb(shown);
@@ -337,6 +340,7 @@ export function FilterTabs({
     <div
       ref={listRef}
       role="tablist"
+      {...(label ? { "aria-label": label } : {})}
       className={cn("friday-seg flex flex-wrap gap-1.5", wrap && "friday-seg-wrap")}
       onKeyDown={(e) =>
         tabKeys(

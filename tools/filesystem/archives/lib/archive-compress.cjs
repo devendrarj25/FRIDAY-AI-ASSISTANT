@@ -24,18 +24,21 @@ function inside(root, inputPath) {
   return contract.resolveInside(root, inputPath);
 }
 
-async function run({ source, dest, root } = {}) {
+async function run({ source, dest, overwrite, root } = {}) {
   const dir = workspaceRoot({ root });
   const missing = needRoot(dir);
   if (missing) return missing;
-  if (!source || !dest)
-    return { ok: false, error: "A source path and an archive destination are required." };
+  if (!source) return { ok: false, error: "Name the file or folder to pack." };
+  // Without a name the archive stands beside what it packs: "data" becomes "data.zip".
+  const wanted = dest || `${String(source).replace(/[\\/]+$/, "")}.zip`;
   const src = inside(dir, source);
-  const target = inside(dir, dest);
+  const target = inside(dir, wanted);
   if (!src.ok) return src;
   if (!target.ok) return target;
   const importer = require(path.join(ELECTRON, "importer.cjs"));
-  const result = await importer.createArchive(src.path, target.path);
+  const { file: _file, ...result } = await importer.createArchive(src.path, target.path, {
+    overwrite: overwrite === true,
+  });
   return { ...result, source: src.relative, dest: target.relative };
 }
 

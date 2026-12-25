@@ -3,8 +3,8 @@
   "name": "Calculator & Time",
   "version": "2.0.0",
   "category": "math",
-  "summary": "Sum, average, round, clamp and percent; random numbers and UUIDs; the time now; parse, format and shift dates.",
-  "description": "Small, exact maths and date work done locally: list sums and averages, rounding, clamping, percentages, random integers, UUIDs, the current time in unix, local or time-zone form, ISO date parsing and formatting, adding days, weekday names and readable durations.",
+  "summary": "Sum, average, round, clamp and percent; dice, coins, random numbers and UUIDs; the time and date now; parse, format and shift dates; days between two dates.",
+  "description": "Small, exact maths and date work done locally: list sums and averages, rounding, clamping, percentages, dice, coins, random integers, UUIDs, the current time in unix, local or time-zone form, ISO date parsing and formatting, adding days, the days, weeks and months between two dates, weekday names and readable durations.",
   "entry": "index.cjs",
   "enabled": true,
   "permissions": [],
@@ -17,6 +17,8 @@
     "percent",
     "round",
     "random",
+    "dice",
+    "coin",
     "uuid",
     "time",
     "date",
@@ -37,7 +39,10 @@
     "kind",
     "locale",
     "days",
-    "ms"
+    "from",
+    "to",
+    "ms",
+    "count"
   ],
   "approvalPrompt": "FRIDAY wants to use the Calculator & Time toolkit. Allow this?",
   "actions": {
@@ -61,7 +66,7 @@
           },
           "text": {
             "type": "string",
-            "description": "sum/average: numbers separated by commas or spaces.",
+            "description": "sum/average: the numbers, separated by commas with a space, spaces or new lines.",
             "maxLength": 100000
           },
           "value": {
@@ -96,14 +101,23 @@
         "op": "sum",
         "text": "1, 2, 3"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "{part} percent of {whole}",
+        "sum of these numbers",
+        "average of these numbers",
+        "{whole} ka {part} percent kitna hai",
+        "in numbers ka jod batao",
+        "{whole} का {part} प्रतिशत कितना है",
+        "{part}% of {whole}"
+      ]
     },
     "random": {
       "summary": "Make a random integer or a UUID",
       "risk": "safe",
       "default": "on",
       "sensitive": false,
-      "keywords": ["random", "dice", "uuid", "guid"],
+      "keywords": ["random", "uuid", "guid"],
       "kernelTool": null,
       "mirrors": [],
       "params": {
@@ -131,14 +145,91 @@
         "min": 1,
         "max": 6
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "give me a random number between {min} and {max}",
+        "generate a uuid",
+        "{min} se {max} ke beech koi number do",
+        "ek uuid banao",
+        "{min} से {max} के बीच कोई नंबर दो"
+      ]
     },
-    "now": {
-      "summary": "Tell the time now",
+    "dice": {
+      "summary": "Roll one to ten dice",
       "risk": "safe",
       "default": "on",
       "sensitive": false,
-      "keywords": ["now", "time", "timestamp", "epoch", "timezone"],
+      "keywords": ["dice", "roll dice"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "description": "How many dice (default 1).",
+            "minimum": 1,
+            "maximum": 10
+          }
+        }
+      },
+      "example": {
+        "count": 1
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "roll a dice",
+        "roll {count} dice",
+        "throw the dice",
+        "dice roll karo",
+        "paasa phenko",
+        "{count} paase phenko",
+        "पासा फेंको"
+      ]
+    },
+    "coin": {
+      "summary": "Flip a coin: heads or tails",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["coin", "heads or tails"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "description": "How many throws (default 1).",
+            "minimum": 1,
+            "maximum": 10
+          }
+        }
+      },
+      "example": {
+        "count": 1
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "flip a coin",
+        "toss a coin",
+        "flip {count} coins",
+        "heads or tails",
+        "sikka uchhalo",
+        "coin toss karo",
+        "सिक्का उछालो"
+      ]
+    },
+    "now": {
+      "summary": "Tell the time and the date now",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["now", "time", "timestamp", "epoch", "timezone", "today's date"],
       "kernelTool": null,
       "mirrors": [],
       "params": {
@@ -161,7 +252,17 @@
       "example": {
         "kind": "timezone"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "what time is it now",
+        "what is the timezone of this pc",
+        "unix timestamp now",
+        "what is today's date",
+        "abhi kitne baje hain",
+        "aaj kaunsi tareekh hai",
+        "aaj ki date kya hai",
+        "अभी कितने बजे हैं"
+      ]
     },
     "date": {
       "summary": "Parse, format, shift or name the weekday of a date",
@@ -183,7 +284,7 @@
           },
           "text": {
             "type": "string",
-            "description": "The date, ISO 8601.",
+            "description": "The date: 2027-01-05, 5/1/2027 (day first), 5 January, today, tomorrow or kal, or an ISO 8601 time stamp.",
             "maxLength": 100
           },
           "days": {
@@ -203,7 +304,65 @@
         "op": "weekday",
         "text": "2026-09-06T00:00:00Z"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "what day of the week is {text}",
+        "what date is {text}",
+        "add {days} days to {text}",
+        "{text} ko kaunsa din hai",
+        "{text} me {days} din jodo",
+        "{text} को कौन सा दिन है",
+        "what day is {text}",
+        "{text} ki date kya hai"
+      ]
+    },
+    "between": {
+      "summary": "Count the days between two dates, also in weeks and in years, months and days",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": [
+        "days between",
+        "date difference",
+        "weeks between",
+        "months between",
+        "days until",
+        "days since"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "The first date: 2027-01-05, 5/1/2027 (day first), 5 January or aaj. Leave out for today.",
+            "maxLength": 100
+          },
+          "to": {
+            "type": "string",
+            "description": "The second date, in the same forms. Leave out for today; one of the two is needed.",
+            "maxLength": 100
+          }
+        }
+      },
+      "example": {
+        "from": "2027-01-05",
+        "to": "2027-03-20"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "days between {from} and {to}",
+        "how many weeks between {from} and {to}",
+        "difference between {from} and {to}",
+        "how many days until {to}",
+        "how many days since {from}",
+        "{from} se {to} tak kitne din hain",
+        "{from} aur {to} ke beech kitne din hain",
+        "{from} से {to} तक कितने दिन हैं"
+      ]
     },
     "duration": {
       "summary": "Turn milliseconds into a readable duration",
@@ -228,7 +387,12 @@
       "example": {
         "ms": 3661000
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "how long is {ms} milliseconds",
+        "{ms} ms in hours and minutes",
+        "{ms} milliseconds kitna time hota hai"
+      ]
     }
   },
   "aliases": {

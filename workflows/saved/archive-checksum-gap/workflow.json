@@ -27,20 +27,39 @@
     },
     {
       "id": "s3",
-      "label": "Hash a named file",
+      "label": "Find zip files in the FRIDAY folder",
       "kind": "tool",
-      "ref": "tools/filesystem/file-hash",
+      "ref": "tools/filesystem/code-search",
+      "action": "files",
+      "args": {
+        "glob": "*.zip",
+        "path": ".",
+        "type": "file",
+        "maxHits": 200
+      },
       "risk": "safe"
     },
     {
       "id": "s4",
+      "label": "Hash the file you name, or the first zip found",
+      "kind": "tool",
+      "ref": "tools/filesystem/files",
+      "action": "hash",
+      "args": {
+        "path": "{{file || previous.paths.0}}",
+        "algorithm": "sha256"
+      },
+      "risk": "safe"
+    },
+    {
+      "id": "s5",
       "label": "Checksum manifest module",
       "kind": "module",
       "ref": "modules/automation/checksum-manifest",
       "risk": "safe"
     },
     {
-      "id": "s5",
+      "id": "s6",
       "label": "Keep the gap list local",
       "kind": "note",
       "ref": "checksum-gaps",

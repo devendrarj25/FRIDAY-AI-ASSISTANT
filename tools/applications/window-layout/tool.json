@@ -41,7 +41,12 @@
       },
       "example": {},
       "approvalPrompt": null,
-      "phrases": ["how many monitors do I have", "kitne monitor lage hain"]
+      "phrases": [
+        "how many monitors do I have",
+        "kitne monitor lage hain",
+        "how many screens are connected",
+        "kitni screen lagi hain"
+      ]
     },
     "windows": {
       "summary": "List the open windows (titles can be private, so this asks)",
@@ -59,7 +64,12 @@
       },
       "example": {},
       "approvalPrompt": "FRIDAY wants to read the titles of your open windows. Allow this?",
-      "phrases": ["which windows are open", "kaunsi windows khuli hain"]
+      "phrases": [
+        "which windows are open",
+        "kaunsi windows khuli hain",
+        "kaunsi window khuli hain",
+        "कौन सी विंडो खुली हैं"
+      ]
     },
     "snap": {
       "summary": "Snap a window to a half, a quarter, the centre or full screen",
@@ -107,7 +117,15 @@
         "zone": "left"
       },
       "approvalPrompt": "FRIDAY wants to move or change another app's window. Allow this?",
-      "phrases": ["snap chrome to the left", "notepad ko right side karo"]
+      "phrases": [
+        "snap chrome to the left",
+        "notepad ko right side karo",
+        "snap {title} to the {zone}",
+        "move {title} to the {zone} half of the screen",
+        "{title} ko {zone} side me lagao",
+        "{title} को {zone} साइड में लगाओ",
+        "put {title} on the {zone} half of the screen"
+      ]
     },
     "move": {
       "summary": "Move a window to another monitor",
@@ -160,7 +178,12 @@
         "monitor": 1
       },
       "approvalPrompt": "FRIDAY wants to move or change another app's window. Allow this?",
-      "phrases": ["move this window to monitor 2", "doosri screen par bhejo"]
+      "phrases": [
+        "move this window to monitor 2",
+        "doosri screen par bhejo",
+        "move {title} to monitor {monitor}",
+        "{title} ko monitor {monitor} par bhejo"
+      ]
     },
     "resize": {
       "summary": "Resize a window",
@@ -205,7 +228,11 @@
         "height": 800
       },
       "approvalPrompt": "FRIDAY wants to move or change another app's window. Allow this?",
-      "phrases": ["make this window 1200 by 800", "window ka size badlo"]
+      "phrases": [
+        "make this window 1200 by 800",
+        "window ka size badlo",
+        "resize {title} to {width} by {height}"
+      ]
     },
     "minimize": {
       "summary": "Minimize a window",
@@ -236,7 +263,12 @@
         "title": "Notepad"
       },
       "approvalPrompt": "FRIDAY wants to move or change another app's window. Allow this?",
-      "phrases": ["minimize the browser window", "window chhota karo"]
+      "phrases": [
+        "minimize the browser window",
+        "window chhota karo",
+        "minimize {title}",
+        "{title} ko minimize karo"
+      ]
     },
     "restore": {
       "summary": "Restore a minimized or maximized window",
@@ -267,7 +299,12 @@
         "title": "Notepad"
       },
       "approvalPrompt": "FRIDAY wants to move or change another app's window. Allow this?",
-      "phrases": ["restore the minimized window", "window wapas lao"]
+      "phrases": [
+        "restore the minimized window",
+        "window wapas lao",
+        "restore the {title} window",
+        "{title} window wapas lao"
+      ]
     },
     "pin_on_top": {
       "summary": "Keep a window above the others (or stop)",
@@ -303,7 +340,13 @@
         "on": true
       },
       "approvalPrompt": "FRIDAY wants to move or change another app's window. Allow this?",
-      "phrases": ["keep calculator on top", "is window ko upar rakho"]
+      "phrases": [
+        "keep calculator on top",
+        "is window ko upar rakho",
+        "keep {title} on top",
+        "pin {title} on top",
+        "{title} ko sabse upar rakho"
+      ]
     },
     "save_layout": {
       "summary": "Save where the open windows are as a named layout",
@@ -329,7 +372,12 @@
         "name": "Work"
       },
       "approvalPrompt": "FRIDAY wants to save the titles and places of your open windows as a layout. Allow this?",
-      "phrases": ["save this window layout as coding"]
+      "phrases": [
+        "save this window layout as coding",
+        "save this window layout as {name}",
+        "is window layout ko {name} naam se save karo",
+        "विंडो लेआउट सेव करो {name}"
+      ]
     },
     "apply_layout": {
       "summary": "Put windows back where a saved layout has them",
@@ -355,7 +403,13 @@
         "name": "Work"
       },
       "approvalPrompt": "FRIDAY wants to move or change another app's window. Allow this?",
-      "phrases": ["apply my coding layout", "coding layout lagao"]
+      "phrases": [
+        "apply my coding layout",
+        "coding layout lagao",
+        "apply the {name} layout",
+        "{name} layout lagao",
+        "{name} लेआउट लगाओ"
+      ]
     },
     "layouts": {
       "summary": "List the saved layouts",
@@ -373,7 +427,13 @@
       },
       "example": {},
       "approvalPrompt": null,
-      "phrases": ["which window layouts are saved", "saved layouts dikhao"]
+      "phrases": [
+        "which window layouts are saved",
+        "saved layouts dikhao",
+        "show my saved window layouts",
+        "list the saved layouts",
+        "सेव किए लेआउट दिखाओ"
+      ]
     },
     "delete_layout": {
       "summary": "Delete a saved layout",
@@ -399,7 +459,12 @@
         "name": "Work"
       },
       "approvalPrompt": "FRIDAY wants to delete a saved window layout. Allow this?",
-      "phrases": ["delete the coding layout", "layout hata do"]
+      "phrases": [
+        "delete the coding layout",
+        "layout hata do",
+        "delete the {name} layout",
+        "{name} layout hatao"
+      ]
     }
   }
 }

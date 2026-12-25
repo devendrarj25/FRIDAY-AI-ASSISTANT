@@ -19,6 +19,7 @@ import {
   type ToolParamsSchema,
   type ToolRisk,
 } from "@/lib/friday/capability-trees";
+import { meaningWords } from "@/lib/friday/brain/tool-phrases";
 import agentToolkit from "../../../../config/agent-toolkit.json";
 
 export type Tier = ToolRisk;
@@ -60,6 +61,17 @@ export interface ToolVerification {
   ok: boolean;
   error: string;
   at: number | null;
+  /** What to do by hand when the check waits for a program or a package, in order. */
+  steps: string[];
+  /** The Install Manager row that check waits for, or "". */
+  catalogId: string;
+}
+
+/** Where an added tool came from (set by main, never by the pack). */
+export interface ToolSource {
+  type: string;
+  url: string;
+  ref: string;
 }
 
 export interface ToolkitView {
@@ -88,6 +100,18 @@ export interface ToolkitView {
   kernelTiersKnown: boolean;
   /** True when a kernel-backed action still waits for the kernel's tier. */
   tierPending: boolean;
+  /** Where an added tool came from; null for a shipped toolkit or an older pack. */
+  source: ToolSource | null;
+  /** The files of an added tool are not the ones that passed the sandbox test. */
+  changedOnDisk: boolean;
+  /** Why, in main's own words: the files changed, or an earlier FRIDAY checked the tool without a pin. */
+  changedReason: string;
+  /** An added tool with no code yet: nothing to run. */
+  draft: boolean;
+  /** The language an added tool is written in. */
+  language: "js" | "python";
+  /** Text in an added tool that reads like an instruction to FRIDAY; the owner looks at it before trusting the tool. */
+  warnings: string[];
 }
 
 /** One switch change sent through `setCapabilitiesEnabled` (one batch IPC, one broadcast). */
@@ -102,6 +126,9 @@ export interface EnableChange {
 }
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
+/** Words of a tool as they are drawn: marks that turn the reading direction could make a question say something else. */
+const shownText = (value: unknown): string =>
+  text(value).replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
 const strings = (value: unknown): string[] =>
   Array.isArray(value)
     ? value.filter((v): v is string => typeof v === "string" && v.length > 0)
@@ -154,11 +181,25 @@ function verificationOf(value: unknown): ToolVerification | null {
   const v = record(value);
   if (!v || typeof v["ok"] !== "boolean") return null;
   const at = v["at"];
-  return { ok: v["ok"], error: text(v["error"]), at: typeof at === "number" ? at : null };
+  const guide = record(v["guide"]);
+  return {
+    ok: v["ok"],
+    error: text(v["error"]) || text(guide?.["reason"]),
+    at: typeof at === "number" ? at : null,
+    steps: strings(guide?.["steps"]),
+    catalogId: text(guide?.["catalogId"]),
+  };
+}
+
+function sourceOf(value: unknown): ToolSource | null {
+  const row = record(value);
+  const type = text(row?.["type"]);
+  if (!row || !type) return null;
+  return { type, url: text(row["url"]), ref: text(row["ref"]) };
 }
 
 /** The raw entry of one action as main sent it (an array entry or a map value), for the v2 flags. */
-function rawActionOf(raw: unknown, name: string): Record<string, unknown> {
+export function rawActionOf(raw: unknown, name: string): Record<string, unknown> {
   if (Array.isArray(raw)) {
     const hit = raw.find((entry) => {
       const row = record(entry);
@@ -186,7 +227,8 @@ const viewOf = (
     risk: a.effectiveRisk,
     declaredRisk: a.risk,
     kernelTool,
-    approvalPrompt: a.approvalPrompt || toolkitPrompt,
+    summary: shownText(a.summary),
+    approvalPrompt: shownText(a.approvalPrompt) || toolkitPrompt,
     private: raw["private"] === true,
     network: raw["network"] === true || requires["network"] === true,
     phrases: strings(raw["phrases"]).slice(0, 8),
@@ -214,6 +256,14 @@ export const STATE_LABEL: Record<ToolState, string> = {
   failed: "Failed check",
 };
 
+/** The words of a toolkit's state pill: a tool with no code has not failed a check, it has nothing to check. Pure. */
+export const statePill = (t: ToolkitView) =>
+  t.draft
+    ? { label: "No code yet", tone: "warning" as const }
+    : t.changedOnDisk
+      ? { label: "Changed on disk", tone: "destructive" as const }
+      : { label: STATE_LABEL[t.state], tone: STATE_TONE[t.state] };
+
 export const STATE_TONE: Record<
   ToolState,
   "accent" | "primary" | "warning" | "muted" | "destructive"
@@ -234,7 +284,7 @@ export const TIER_TONE: Record<Tier, "accent" | "warning" | "destructive"> = {
 /** One capability item of the tools tree, read as a toolkit. */
 export function toolkitView(item: CapabilityItem): ToolkitView {
   const extra = item as unknown as Record<string, unknown>;
-  const approvalPrompt = item.approvalPrompt || "";
+  const approvalPrompt = shownText(item.approvalPrompt);
   // Main says whether the kernel has reported its tiers; an older main says nothing, which reads as known.
   const kernelTiersKnown = extra["kernelTiersKnown"] !== false;
   const kit = { requires: extra["requires"], tiersKnown: kernelTiersKnown };
@@ -278,9 +328,9 @@ export function toolkitView(item: CapabilityItem): ToolkitView {
     computed !== "failed" && item.stateSummary && !single ? item.stateSummary : computed;
   return {
     id: item.id,
-    name: item.name,
-    summary: item.summary || item.description || `${item.segment} tool`,
-    description: item.description || "",
+    name: shownText(item.name) || item.id,
+    summary: shownText(item.summary || item.description) || `${item.segment} tool`,
+    description: shownText(item.description),
     category: item.category || item.segment,
     version: item.version || "",
     path: item.path || "",
@@ -298,6 +348,19 @@ export function toolkitView(item: CapabilityItem): ToolkitView {
     state,
     kernelTiersKnown,
     tierPending: actions.some((a) => a.tierPending),
+    source: sourceOf(extra["source"]),
+    changedOnDisk: extra["changedOnDisk"] === true,
+    changedReason: text(extra["changedReason"]),
+    draft: extra["draft"] === true,
+    language: extra["language"] === "python" ? "python" : "js",
+    warnings: (Array.isArray(extra["warnings"]) ? extra["warnings"] : [])
+      .map((entry) => {
+        const row = record(entry);
+        return row
+          ? [text(row["text"]), text(row["reason"])].filter(Boolean).join(" — ")
+          : text(entry);
+      })
+      .filter(Boolean),
   };
 }
 
@@ -310,7 +373,8 @@ function inputsSchema(inputs: string[] | undefined): ToolParamsSchema | null {
   };
 }
 
-export const needsAttention = (t: ToolkitView) => t.state === "failed" || !t.runnable;
+export const needsAttention = (t: ToolkitView) =>
+  t.state === "failed" || !t.runnable || t.changedOnDisk || t.draft;
 
 /** Status tabs: a toolkit can be both On (a safe action on) and Asks (a gated action on). */
 export function matchesStatus(t: ToolkitView, status: string): boolean {
@@ -332,20 +396,140 @@ export function matchesRisk(t: ToolkitView, risk: string): boolean {
   return risk === "all" || t.actions.some((a) => a.risk === risk);
 }
 
-/** Search: name, id, legacy aliases, action names, summaries and keywords. */
-export function matchesQuery(t: ToolkitView, query: string): boolean {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return true;
-  const fields = [
-    t.name,
-    t.id,
+/** The words of a search that stand for a filter, so a view is one short word away. */
+const SEARCH_FILTERS: Readonly<Record<string, (t: ToolkitView) => boolean>> = Object.freeze({
+  "@mine": (t) => t.origin === "workspace",
+  "@builtin": (t) => t.origin === "app",
+  "@on": (t) => t.actions.some((a) => a.enabled),
+  "@off": (t) => !t.actions.some((a) => a.enabled),
+  "@failed": (t) => needsAttention(t),
+});
+
+/** A search split into its `@` filters and the words left. An unknown `@word` stays a word. Pure. */
+function splitQuery(query: string): { filters: ((t: ToolkitView) => boolean)[]; needle: string } {
+  const filters: ((t: ToolkitView) => boolean)[] = [];
+  const words = query
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((word) => {
+      const filter = Object.hasOwn(SEARCH_FILTERS, word) ? SEARCH_FILTERS[word] : undefined;
+      if (filter) filters.push(filter);
+      return !filter;
+    });
+  return { filters, needle: words.join(" ") };
+}
+
+/** Letters and digits only, so "qrcode", "qr-code" and "QR code" are one name. */
+const squeeze = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, "");
+
+/** What a search is compared with: the words as written, the same names without spaces, and what they mean. */
+interface SearchText {
+  plain: string[];
+  squeezed: string;
+  meaning: ReadonlySet<string>;
+}
+
+interface SearchIndex {
+  /** The text the index was made from: a changed toolkit gets a new one. */
+  source: string;
+  kit: SearchText;
+  actions: ReadonlyMap<string, SearchText>;
+}
+
+/** One index per toolkit: reading every example phrase again on each typed letter would hold the field up. */
+const searchIndexes = new Map<string, SearchIndex>();
+
+const DEVANAGARI = /[\u0900-\u097f]/;
+
+function searchTextOf(names: string[], summary: string, phrases: string[]): SearchText {
+  return {
+    // A Devanagari phrase is there as written, so a word still being typed ("मौस") already finds it.
+    plain: [...names, summary, ...phrases.filter((phrase) => DEVANAGARI.test(phrase))].map(
+      (field) => field.toLowerCase(),
+    ),
+    squeezed: names.map(squeeze).join(" "),
+    meaning: new Set([...names, ...phrases].flatMap((field) => meaningWords(field))),
+  };
+}
+
+function searchIndexOf(t: ToolkitView): SearchIndex {
+  const kitNames = [t.name, t.id, t.category, ...t.aliases, ...t.keywords];
+  const source = JSON.stringify([
+    kitNames,
     t.summary,
-    t.category,
-    ...t.aliases,
-    ...t.keywords,
-    ...t.actions.flatMap((a) => [a.name, a.summary, ...a.keywords]),
-  ];
-  return fields.some((field) => field.toLowerCase().includes(needle));
+    t.actions.map((a) => [a.name, a.summary, a.keywords, a.phrases]),
+  ]);
+  const held = searchIndexes.get(t.id);
+  if (held?.source === source) return held;
+  const index: SearchIndex = {
+    source,
+    kit: searchTextOf(kitNames, t.summary, []),
+    actions: new Map(
+      t.actions.map((a) => [
+        a.key,
+        searchTextOf([a.name, a.name.replace(/_/g, " "), ...a.keywords], a.summary, a.phrases),
+      ]),
+    ),
+  };
+  searchIndexes.set(t.id, index);
+  return index;
+}
+
+/** Makes the indexes ahead of the first search, so the first letter typed does not wait for them. */
+export const prepareSearch = (toolkits: readonly ToolkitView[]): void => {
+  for (const t of toolkits) searchIndexOf(t);
+};
+
+/** The words of a search in the shared meaning the chat router uses ("आवाज़", "awaz" and "volume" are one word). */
+const searchWords = (needle: string) =>
+  meaningWords(needle).filter((word) => !word.startsWith("@"));
+
+const saysPlainly = (text: SearchText, needle: string) => {
+  if (text.plain.some((field) => field.includes(needle))) return true;
+  const tight = squeeze(needle);
+  return tight.length > 3 && text.squeezed.includes(tight);
+};
+
+/** Every word of the search is known here, by its meaning or as it is written. */
+const saysAll = (words: string[], ...texts: SearchText[]) =>
+  words.length > 0 &&
+  words.every((word) =>
+    texts.some(
+      (text) => text.meaning.has(word) || text.plain.some((field) => field.includes(word)),
+    ),
+  );
+
+/** The actions a search names (their name, summary, keywords or example phrases), in catalogue order. Pure. */
+export function matchingActions(t: ToolkitView, query: string): ToolActionView[] {
+  const { needle } = splitQuery(query);
+  if (!needle || t.single) return [];
+  const index = searchIndexOf(t);
+  const plain = t.actions.filter((a) => saysPlainly(index.actions.get(a.key)!, needle));
+  if (plain.length) return plain;
+  const words = searchWords(needle);
+  const said = t.actions.filter((a) => saysAll(words, index.actions.get(a.key)!));
+  if (said.length) return said;
+  // The toolkit's own name may carry one of the words ("pdf merge"), but never all of them.
+  return saysAll(words, index.kit)
+    ? []
+    : t.actions.filter((a) => saysAll(words, index.actions.get(a.key)!, index.kit));
+}
+
+/**
+ * Search in English, Hinglish or Devanagari: name, id, legacy aliases, action names, summaries, keywords and example
+ * phrases, with the words in any order, and the `@mine`-style filters.
+ */
+export function matchesQuery(t: ToolkitView, query: string): boolean {
+  const { filters, needle } = splitQuery(query);
+  if (!filters.every((filter) => filter(t))) return false;
+  if (!needle) return true;
+  const { kit } = searchIndexOf(t);
+  return (
+    saysPlainly(kit, needle) ||
+    saysAll(searchWords(needle), kit) ||
+    matchingActions(t, query).length > 0
+  );
 }
 
 export interface ToolCounts {
@@ -453,6 +637,27 @@ export function planRestore(toolkits: ToolkitView[]): EnableChange[] {
   return changes;
 }
 
+/** An added tool whose installed copy passed its sandbox test and is still the copy that passed. Pure. */
+export const isVerifiedOwn = (t: ToolkitView): boolean =>
+  t.origin === "workspace" && t.verification?.ok === true && !t.changedOnDisk && !t.draft;
+
+/**
+ * The row's own Turn on for a tool the owner added: every action of an added tool ships off, so the bulk rule leaves
+ * them all alone. When its sandbox test passed, its safe, non-sensitive actions turn on, after the owner's yes; write,
+ * exec and sensitive actions keep their own switch in Details. Null when the bulk rule applies. Pure.
+ */
+export function planOwnTurnOn(t: ToolkitView): BulkPlan | null {
+  if (!isVerifiedOwn(t)) return null;
+  const off = t.actions.filter((a) => !a.enabled);
+  const safe = off.filter((a) => a.risk === "safe" && !a.sensitive && !a.tierPending);
+  if (!safe.length) return null;
+  return {
+    changes: safe.map((a) => actionChange(a, true)),
+    confirm: safe.map((a) => gatedOf(t, a)),
+    skipped: off.filter((a) => !safe.includes(a)).map((a) => gatedOf(t, a)),
+  };
+}
+
 /** The per-action switch: turning on an off-by-default action is explicit, and only after the owner's yes. */
 export function actionChange(a: ToolActionView, next: boolean): EnableChange {
   return next && a.default === "off"
@@ -521,6 +726,8 @@ export function testInput(
 /* ----------------------------------------------------------- custom tools (CustomToolDialog) */
 
 export interface CustomActionDraft {
+  /** The name this action has in the installed tool, when the draft edits one. */
+  from?: string;
   name: string;
   summary: string;
   risk: Tier;
@@ -528,7 +735,10 @@ export interface CustomActionDraft {
   example: string;
 }
 
+export type ToolLanguage = "js" | "python";
+
 export interface CustomToolDraft {
+  language: ToolLanguage;
   name: string;
   summary: string;
   network: boolean;
@@ -565,6 +775,7 @@ export const newAction = (name = "shout"): CustomActionDraft => ({
 });
 
 export const emptyDraft = (): CustomToolDraft => ({
+  language: "js",
   name: "",
   summary: "",
   network: false,
@@ -586,12 +797,28 @@ const SCHEMA_KEYWORDS = new Set([
   "additionalProperties",
 ]);
 
-const slugOf = (name: string) =>
-  name
+/** A short, steady mark of a text (FNV-1a), so one name always gives one id. */
+const markOf = (value: string): string => {
+  let hash = 0x811c9dc5;
+  for (const ch of value) hash = Math.imul(hash ^ (ch.codePointAt(0) ?? 0), 0x01000193) >>> 0;
+  return hash.toString(36);
+};
+
+/** The folder name of a tool. A name in Devanagari (or another script) keeps its Latin part and gets a steady mark. */
+export const slugOf = (name: string) => {
+  const latin = name
+    .trim()
     .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "");
+  const slug = latin
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
-    .slice(0, 48);
+    .slice(0, 40)
+    .replace(/-+$/, "");
+  if (!/[^\p{ASCII}\p{P}\s]/u.test(latin)) return slug;
+  return `${slug || "tool"}-${markOf(latin)}`;
+};
 
 function badKeyword(schema: unknown, at: string): string | null {
   if (!schema || typeof schema !== "object" || Array.isArray(schema)) return null;
@@ -614,17 +841,35 @@ function badKeyword(schema: unknown, at: string): string | null {
 /**
  * The manifest a draft becomes, or the first thing wrong with it. Parameters must be a strict object schema
  * (`additionalProperties: false`, every required key listed), every example must parse, and every action starts off.
+ * With `base` (the installed tool's id and manifest) the draft is an edit: the id, category and version stay, and what
+ * the form does not show (private and secret flags, limits, phrases, keywords, needs) is carried over.
  */
 export function buildCustomPack(
   draft: CustomToolDraft,
+  base?: {
+    id: string;
+    manifest: Record<string, unknown>;
+    files?: { path: string; content: string }[];
+  },
 ): { ok: true; id: string; pack: Record<string, unknown> } | { ok: false; error: string } {
   const name = draft.name.trim();
-  const slug = slugOf(name);
+  const [, baseSegment = "", baseSlug = ""] = (base?.id ?? "").split("/");
+  const slug = baseSlug || slugOf(name);
+  const segment = baseSegment || "custom";
   if (!name || !slug) return { ok: false, error: "Give the tool a name." };
   if (!draft.actions.length) return { ok: false, error: "Add at least one action." };
-  if (!/\brun\b/.test(draft.code) || !/module\.exports|exports\./.test(draft.code)) {
-    return { ok: false, error: "The code must export run(input) with module.exports." };
-  }
+  const runs =
+    draft.language === "python"
+      ? /^(?:async\s+)?def\s+run\s*\(/m.test(draft.code)
+      : /\brun\b/.test(draft.code) && /module\.exports|exports\./.test(draft.code);
+  if (!runs)
+    return {
+      ok: false,
+      error:
+        draft.language === "python"
+          ? "The code must define run(input)."
+          : "The code must export run(input) with module.exports.",
+    };
   const actions: Record<string, unknown> = {};
   let risk: Tier = "safe";
   for (const action of draft.actions) {
@@ -688,39 +933,55 @@ export function buildCustomPack(
         };
     }
     risk = maxTier(risk, action.risk);
+    const kept = rawActionOf(base?.manifest["actions"], action.from ?? actionName);
     actions[actionName] = {
+      ...kept,
       summary: action.summary.trim() || actionName,
       risk: action.risk,
       default: "off",
-      sensitive: false,
+      sensitive: kept["sensitive"] === true,
       params: { ...params, type: "object", additionalProperties: false, required },
       example,
     };
   }
-  const id = `tools/custom/${slug}`;
+  const id = `tools/${segment}/${slug}`;
+  const kept = { ...base?.manifest };
+  // Main writes these itself: where the tool came from, its test result and its install time are never sent back.
+  for (const key of ["source", "provenance", "verification", "installedAt", "riskDerived", "files"])
+    delete kept[key];
+  const permissions = strings(kept["permissions"]).filter((p) => p !== "network");
   return {
     ok: true,
     id,
     pack: {
+      ...kept,
       schema: 2,
       id: slug,
       slug,
       tree: "tools",
-      segment: "custom",
-      category: "custom",
+      segment,
+      category: text(kept["category"]) || segment,
       name,
-      version: "1.0.0",
+      version: text(kept["version"]) || "1.0.0",
       summary: draft.summary.trim() || name,
-      description: draft.summary.trim() || name,
-      entry: "index.cjs",
+      description:
+        text(kept["description"]) && text(kept["description"]) !== text(kept["summary"])
+          ? text(kept["description"])
+          : draft.summary.trim() || name,
+      entry: draft.language === "python" ? "main.py" : "index.cjs",
+      language: draft.language,
       enabled: false,
-      permissions: draft.network ? ["network"] : [],
+      permissions: draft.network ? [...permissions, "network"] : permissions,
       risk,
-      keywords: name.toLowerCase().split(/\s+/).filter(Boolean),
-      approvalPrompt: `FRIDAY wants to run your tool “${name}”. Allow this?`,
+      keywords: strings(kept["keywords"]).length
+        ? strings(kept["keywords"])
+        : name.toLowerCase().split(/\s+/).filter(Boolean),
+      approvalPrompt:
+        text(kept["approvalPrompt"]) || `FRIDAY wants to run your tool “${name}”. Allow this?`,
       actions,
       code: draft.code,
-      author: "owner",
+      ...(base?.files?.length ? { files: base.files } : {}),
+      author: text(kept["author"]) || "owner",
     },
   };
 }
@@ -813,6 +1074,13 @@ export function healthPill(h: ToolHealth | undefined, online: boolean): HealthPi
 export const needsSetup = (h: ToolHealth | undefined): boolean =>
   Boolean(h && (!h.platformOk || h.missing.length > 0 || h.python.length > 0));
 
+/**
+ * Whether a runtime row has an update: the Install Manager's own verdict, and only when the newest release is known (a
+ * "—" is not a newer version). The counter, the row's button and what it queues all read this one answer. Pure.
+ */
+export const runtimeOutdated = (status: string, latest: string): boolean =>
+  status === "Update available" && Boolean(latest) && latest !== "—";
+
 /** The Install Manager rows a toolkit's missing programs name, once each. Pure. */
 export const installTargets = (h: ToolHealth | undefined): ToolMissing[] => {
   const seen = new Set<string>();
@@ -890,6 +1158,177 @@ export function normalizeUsage(raw: unknown): ToolUsage | null {
   }
   const today = outer["today"] ?? outer["runsToday"];
   return { toolkits, today: typeof today === "number" ? today : 0 };
+}
+
+export type ReliabilityState = "ready" | "cooling" | "trial" | "new";
+
+/** How one action has done lately, by its enable key (`toolpacks:usage` → `reliability`). */
+export interface ToolReliability {
+  state: ReliabilityState;
+  failures: number;
+  lastError: string;
+  until: number | null;
+}
+
+/** The reliability map of `toolpacks:usage`; empty when main does not report it. Pure. */
+export function normalizeReliability(raw: unknown): Record<string, ToolReliability> {
+  const map = record(record(raw)?.["reliability"]);
+  const out: Record<string, ToolReliability> = {};
+  for (const [key, value] of Object.entries(map ?? {})) {
+    const row = record(value);
+    const state = row?.["state"];
+    if (!row || (state !== "ready" && state !== "cooling" && state !== "trial" && state !== "new"))
+      continue;
+    const until = row["until"];
+    out[key] = {
+      state,
+      failures: typeof row["failures"] === "number" ? row["failures"] : 0,
+      lastError: text(row["lastError"]),
+      until: typeof until === "number" && until > 0 ? until : null,
+    };
+  }
+  return out;
+}
+
+/** The actions of a toolkit FRIDAY has paused after repeated failures. Pure. */
+export const pausedActions = (
+  t: ToolkitView,
+  reliability: Record<string, ToolReliability>,
+): ToolActionView[] => t.actions.filter((a) => reliability[a.key]?.state === "cooling");
+
+export type AttentionFix = "test-again" | "write-code" | "read" | "install" | "doctor" | "reset";
+
+/** One problem on the page, with the one step that settles it. */
+export interface ToolAttentionItem {
+  id: string;
+  /** The toolkit it is about; "" for a program several toolkits wait for. */
+  toolId: string;
+  text: string;
+  detail: string;
+  fix: AttentionFix;
+  tone: "destructive" | "warning";
+  /** The program to install, for `install`. */
+  missing?: ToolMissing;
+}
+
+/**
+ * Everything on the page that needs the owner, worst first: a changed or failed tool, one with no code, an action
+ * paused after failures, then each missing program once with the toolkits that wait for it. Only the wrong platform is
+ * left out: nothing on this PC settles that. Pure.
+ */
+export function attentionItems(
+  toolkits: readonly ToolkitView[],
+  health: Record<string, ToolHealth>,
+  reliability: Record<string, ToolReliability>,
+): ToolAttentionItem[] {
+  const out: ToolAttentionItem[] = [];
+  const paused: ToolAttentionItem[] = [];
+  const programs = new Map<string, { m: ToolMissing; names: string[] }>();
+  const python: string[] = [];
+  for (const t of toolkits) {
+    if (t.changedOnDisk)
+      out.push({
+        id: `changed:${t.id}`,
+        toolId: t.id,
+        text: t.changedReason
+          ? `${t.name}: test it again`
+          : `${t.name}: its files changed since the sandbox test`,
+        detail: t.changedReason || "It stays off until the changed files pass the test.",
+        fix: "test-again",
+        tone: "destructive",
+      });
+    else if (t.draft)
+      out.push({
+        id: `draft:${t.id}`,
+        toolId: t.id,
+        text: `${t.name} has no code yet`,
+        detail: "Write its code in Details, then test it.",
+        fix: "write-code",
+        tone: "warning",
+      });
+    else if (t.state === "failed" || !t.runnable)
+      out.push({
+        id: `failed:${t.id}`,
+        toolId: t.id,
+        text: `${t.name} ${t.state === "failed" ? "failed its check" : "cannot be loaded"}`,
+        detail: t.verification?.error ?? "",
+        fix: "test-again",
+        tone: "destructive",
+      });
+    if (t.warnings.length)
+      out.push({
+        id: `warning:${t.id}`,
+        toolId: t.id,
+        text: `${t.name} holds text that reads like an instruction`,
+        detail: t.warnings[0] ?? "",
+        fix: "read",
+        tone: "warning",
+      });
+    const resting = pausedActions(t, reliability);
+    if (resting.length)
+      paused.push({
+        id: `paused:${t.id}`,
+        toolId: t.id,
+        text: `${t.name}: ${resting.map((a) => a.name).join(", ")} paused after failures`,
+        detail: reliability[resting[0]!.key]?.lastError ?? "",
+        fix: "reset",
+        tone: "warning",
+      });
+    const h = health[t.id];
+    if (!h?.platformOk) continue;
+    for (const m of installTargets(h)) {
+      const row = programs.get(m.catalogId) ?? { m, names: [] };
+      row.names.push(t.name);
+      programs.set(m.catalogId, row);
+    }
+    if (h.python.length) python.push(t.name);
+  }
+  for (const { m, names } of programs.values())
+    paused.push({
+      id: `missing:${m.catalogId}`,
+      toolId: "",
+      text: `${names.length === 1 ? names[0] : `${names.length} toolkits`} need${names.length === 1 ? "s" : ""} ${m.name}`,
+      detail: names.join(", "),
+      fix: "install",
+      tone: "warning",
+      missing: m,
+    });
+  if (python.length)
+    paused.push({
+      id: "python",
+      toolId: "",
+      text: `${python.length === 1 ? `${python[0]} needs` : `${python.length} toolkits need`} Python packages`,
+      detail: `${python.join(", ")}. Doctor repairs them.`,
+      fix: "doctor",
+      tone: "warning",
+    });
+  return [...out, ...paused];
+}
+
+/** What a tool may do, in plain words, from its permissions and the tier each action is gated at. Pure. */
+export function permissionLines(tool: {
+  permissions: readonly string[];
+  actions: readonly { name: string; risk: Tier; network?: boolean; sensitive?: boolean }[];
+}): string[] {
+  const names = (tier: Tier) => tool.actions.filter((a) => a.risk === tier).map((a) => a.name);
+  const listed = (all: string[]) =>
+    all.length > 6 ? `${all.slice(0, 6).join(", ")} and ${all.length - 6} more` : all.join(", ");
+  const safe = names("safe");
+  const write = names("write");
+  const exec = names("exec");
+  const network =
+    tool.permissions.some((p) => /^(?:network|net|http|web)$/i.test(p)) ||
+    tool.actions.some((a) => a.network);
+  const secret = tool.actions.filter((a) => a.sensitive).map((a) => a.name);
+  return [
+    ...(safe.length ? [`Reads and answers without asking: ${listed(safe)}.`] : []),
+    ...(write.length ? [`Changes files or settings, and asks first: ${listed(write)}.`] : []),
+    ...(exec.length
+      ? [`Runs programs or opens connections, and asks first: ${listed(exec)}.`]
+      : []),
+    network ? "Can use the network." : "Does not use the network.",
+    ...(secret.length ? [`Private output, shown only to you: ${listed(secret)}.`] : []),
+  ];
 }
 
 /** One line of the run log (`toolpacks:runs`). */
@@ -1095,7 +1534,7 @@ export interface SettingsImportPlan {
 
 /**
  * What an imported file changes on this PC. A switch that matches today is not sent. A sensitive action, an action
- * that is off by default (exec, a pack you added), an allow on a write or exec action and a key no toolkit here has
+ * that is off by default (exec, a write action of a pack you added), an allow on a write or exec action and a key no toolkit here has
  * are skipped and listed: those need the per-action switch in Details. Pure.
  */
 export function planSettingsImport(
@@ -1116,7 +1555,9 @@ export function planSettingsImport(
       continue;
     }
     if (hit.a.enabled === on) continue;
-    if (on && (hit.a.sensitive || hit.a.default === "off")) {
+    // A verified tool of your own ships every action off, so its safe switches may come back with the file.
+    const ownSafe = isVerifiedOwn(hit.t) && hit.a.risk === "safe" && !hit.a.sensitive;
+    if (on && !ownSafe && (hit.a.sensitive || hit.a.default === "off")) {
       skipped.push({
         key,
         reason: hit.a.sensitive
@@ -1125,7 +1566,7 @@ export function planSettingsImport(
       });
       continue;
     }
-    changes.push({ id: key, enabled: on });
+    changes.push(actionChange(hit.a, on));
     lines.push(`${hit.t.name} · ${hit.a.name}: turn ${on ? "on" : "off"}`);
     if (on && hit.a.risk !== "safe") gated.push(gatedOf(hit.t, hit.a));
   }
@@ -1197,5 +1638,9 @@ export type ToolkitSettings = {
 export const TOOLKIT_SETTING_FIELDS: Readonly<Record<string, readonly (keyof ToolkitSettings)[]>> =
   Object.freeze({
     "tools/knowledge/weather": ["homeCity", "units"],
+    "tools/time/holidays": ["homeCity"],
+    "tools/knowledge/alerts": ["homeCity"],
+    "tools/knowledge/maps-routes": ["homeCity"],
+    "tools/knowledge/space": ["homeCity"],
     "tools/data/http-client": ["httpAllowLocal"],
   });

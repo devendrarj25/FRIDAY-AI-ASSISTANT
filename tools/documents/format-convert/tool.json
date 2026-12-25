@@ -73,7 +73,8 @@
       "phrases": [
         "convert this {from} to {to}",
         "{from} ko {to} me badlo",
-        "इस {from} को {to} में बदलो"
+        "इस {from} को {to} में बदलो",
+        "convert this {from} text to {to}"
       ]
     },
     "data_file": {
@@ -123,7 +124,12 @@
       "requires": {
         "python": ["yaml"]
       },
-      "phrases": ["convert {path} to {to}", "{path} ko {to} file bana do"]
+      "phrases": [
+        "convert {path} to {to}",
+        "{path} ko {to} file bana do",
+        "turn {path} into {to}",
+        "{path} ko {to} bana do"
+      ]
     },
     "to_markdown": {
       "summary": "Read a document as Markdown (PDF, Word, HTML, slides, sheets)",
@@ -211,7 +217,14 @@
           }
         ]
       },
-      "phrases": ["convert {path} to {to}", "word file ko pdf bana do", "{path} को {to} में बदलो"]
+      "phrases": [
+        "convert {path} to {to}",
+        "word file ko pdf bana do",
+        "{path} को {to} में बदलो",
+        "convert {path} into a {to}",
+        "{path} ko {to} me convert karo",
+        "{path} ko {to} banao"
+      ]
     },
     "markdown_to_pdf": {
       "summary": "Make a PDF from Markdown (file or text)",
@@ -265,7 +278,12 @@
           }
         ]
       },
-      "phrases": ["make a pdf of this markdown", "markdown ki pdf bana do"]
+      "phrases": [
+        "make a pdf of this markdown",
+        "markdown ki pdf bana do",
+        "make a pdf from the markdown {path}",
+        "{path} markdown ko pdf me badlo"
+      ]
     },
     "tex_to_pdf": {
       "summary": "Compile a LaTeX file to PDF (Tectonic)",
@@ -340,7 +358,8 @@
         "what kind of file is {path}",
         "is {path} really a pdf",
         "ye file asal me kya hai",
-        "यह फ़ाइल असल में क्या है"
+        "यह फ़ाइल असल में क्या है",
+        "detect the real type of {path}"
       ]
     }
   }

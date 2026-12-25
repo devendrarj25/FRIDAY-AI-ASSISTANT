@@ -269,6 +269,32 @@ function signals() {
   return [...textMarkers(), ...OTHER_SIGNALS];
 }
 
+/** A secret named by a key whose value is a quoted text ("password":"x", dbPassword = 'x'): the marks between the two hide it from the markers. */
+const NAMED_VALUE =
+  /(password|passwd|passcode|secret|api[_-]?key|access[_-]?token|private[_-]?key)["']?\s*[:=]\s*["'](?![<$%{([])(?=[^"'\s]{4,})/gi;
+
+const JSON_LETTERS = { n: "\n", r: "\r", t: "\t", b: " ", f: "\f" };
+
+/**
+ * The text itself, then what it says where it is JSON: a tool's answer is read as JSON, in which a line break is the
+ * two characters \\n, so "note\\npassword: x" would hide the start of the word. Up to three layers (JSON inside JSON).
+ */
+function readings(text) {
+  const out = [text];
+  for (let depth = 0; depth < 3; depth += 1) {
+    const last = out[out.length - 1];
+    if (!/\\(?:[nrtbf"]|u[0-9a-f]{4})/i.test(last)) break;
+    out.push(
+      last.replace(/\\(?:u([0-9a-f]{4})|([\s\S]))/gi, (_match, hex, letter) =>
+        hex ? String.fromCharCode(parseInt(hex, 16)) : (JSON_LETTERS[letter] ?? letter),
+      ),
+    );
+  }
+  const last = out[out.length - 1];
+  const named = last.replace(NAMED_VALUE, (_match, name) => ` ${name.replace("_", " ")}: `);
+  return named === last ? out : [...out, named];
+}
+
 function classify(content) {
   const text = typeof content === "string" ? content : safeText(content);
   if (!text.trim()) return { level: "public", reasons: [], sample: 0 };
@@ -276,9 +302,10 @@ function classify(content) {
   // The most sensitive signal that matched wins — never the average.
   let rank = LEVELS.indexOf("public");
   const all = signals();
-  const folded = normaliseText(text);
+  const plain = readings(text);
+  const every = [...new Set(plain.flatMap((form) => [form, normaliseText(form)]))];
   for (const signal of all) {
-    const forms = signal.folded && folded !== text ? [text, folded] : [text];
+    const forms = signal.folded ? every : plain;
     const hit = forms.some((form) =>
       typeof signal.test === "function" ? signal.test(form) : signal.re.test(form),
     );
@@ -368,6 +395,30 @@ function cleanOwnerText(value) {
   return items.filter((item) => typeof item === "string" && item.trim()).join("\n");
 }
 
+/** The mark on whatever came out of the owner's books (tools.cjs markLedger, owner-work-logic.ts LEDGER_MARK). */
+const LEDGER_MARK = "FRIDAY_LEDGER";
+
+/** The fence around a tool's answer (tool-router.ts fenceToolOutput, tool-model-bridge.cjs); a cut one has no end. */
+const TOOL_DATA = /<<<TOOL_DATA\n([\s\S]*?)(?:\nTOOL_DATA>>>|$)/g;
+
+/**
+ * The owner's text of one chat turn. FRIDAY's own system text and the recent turns are not screened word by word, but
+ * what a tool read travels in them. The data inside its fence is screened like an attachment (a password in a file it
+ * opened), and the mark of the books is carried over, so the turn is sensitive here and in the kernel whatever the page
+ * said about it.
+ */
+function turnOwnerText(request) {
+  const text = cleanOwnerText(request?.ownerText);
+  const history = Array.isArray(request?.history) ? request.history : [];
+  const carriers = [request?.system, ...history.map((row) => row?.text)].filter(
+    (part) => typeof part === "string",
+  );
+  const read = carriers.flatMap((part) => [...part.matchAll(TOOL_DATA)].map((match) => match[1]));
+  const whole = cleanOwnerText([...read, text]);
+  const carried = carriers.some((part) => part.includes(LEDGER_MARK));
+  return carried && !whole.startsWith(LEDGER_MARK) ? `${LEDGER_MARK}\n${whole}` : whole;
+}
+
 /**
  * The text a request is classified by before it leaves: the prompt and the owner's own text. The persona and the
  * tool lists of the system text are FRIDAY's, so they are not part of it (a tool called "api key" must not block
@@ -416,5 +467,6 @@ module.exports = {
   describeEgress,
   autoSendable,
   cleanOwnerText,
+  turnOwnerText,
   egressContent,
 };

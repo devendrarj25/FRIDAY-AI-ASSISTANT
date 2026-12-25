@@ -33,7 +33,9 @@
         "how much disk space is left",
         "which drive is full",
         "C drive me kitni jagah bachi hai",
-        "डिस्क में कितनी जगह बची है"
+        "डिस्क में कितनी जगह बची है",
+        "how much free space do I have",
+        "kitni storage bachi hai"
       ]
     },
     "folder_sizes": {
@@ -51,7 +53,7 @@
         "properties": {
           "path": {
             "type": "string",
-            "description": "Folder inside the FRIDAY folder or a folder you granted. Default: the FRIDAY folder.",
+            "description": "Folder inside the FRIDAY folder or a folder you granted. Default: the FRIDAY folder. Downloads, Documents, Desktop, Pictures, Videos and Music work by name.",
             "maxLength": 4096
           },
           "depth": {
@@ -78,7 +80,10 @@
         "which folders are biggest",
         "what is taking space in {path}",
         "kaunsa folder sabse bada hai",
-        "कौन सा फ़ोल्डर सबसे बड़ा है"
+        "कौन सा फ़ोल्डर सबसे बड़ा है",
+        "which folders take the most space",
+        "what takes the most space in {path}",
+        "drive kyun bhar gayi"
       ]
     },
     "largest_files": {
@@ -96,7 +101,7 @@
         "properties": {
           "path": {
             "type": "string",
-            "description": "Folder inside the FRIDAY folder or a folder you granted. Default: the FRIDAY folder.",
+            "description": "Folder inside the FRIDAY folder or a folder you granted. Default: the FRIDAY folder. Downloads, Documents, Desktop, Pictures, Videos and Music work by name.",
             "maxLength": 4096
           },
           "top": {
@@ -121,7 +126,11 @@
         "show the largest files",
         "find big files over {minMB} MB",
         "sabse badi files dikhao",
-        "सबसे बड़ी फ़ाइलें दिखाओ"
+        "सबसे बड़ी फ़ाइलें दिखाओ",
+        "biggest files in {path}",
+        "largest files in {path}",
+        "{path} ki sabse badi files dikhao",
+        "which files take the most space"
       ]
     },
     "old_files": {
@@ -139,7 +148,7 @@
         "properties": {
           "path": {
             "type": "string",
-            "description": "Folder inside the FRIDAY folder or a folder you granted. Default: the FRIDAY folder.",
+            "description": "Folder inside the FRIDAY folder or a folder you granted. Default: the FRIDAY folder. Downloads, Documents, Desktop, Pictures, Videos and Music work by name.",
             "maxLength": 4096
           },
           "days": {
@@ -182,7 +191,7 @@
         "properties": {
           "path": {
             "type": "string",
-            "description": "Folder inside the FRIDAY folder or a folder you granted. Default: the FRIDAY folder.",
+            "description": "Folder inside the FRIDAY folder or a folder you granted. Default: the FRIDAY folder. Downloads, Documents, Desktop, Pictures, Videos and Music work by name.",
             "maxLength": 4096
           }
         }
@@ -210,7 +219,7 @@
         "properties": {
           "path": {
             "type": "string",
-            "description": "Folder inside the FRIDAY folder or a folder you granted. Default: the FRIDAY folder.",
+            "description": "Folder inside the FRIDAY folder or a folder you granted. Default: the FRIDAY folder. Downloads, Documents, Desktop, Pictures, Videos and Music work by name.",
             "maxLength": 4096
           }
         }
@@ -269,11 +278,12 @@
       "example": {
         "paths": ["old-report.tmp"]
       },
-      "approvalPrompt": "FRIDAY wants to send {count} item(s) to the Recycle Bin (you can restore them). Allow this?",
+      "approvalPrompt": "FRIDAY wants to send to the Recycle Bin: {paths} (you can restore them). Allow this?",
       "phrases": [
         "move {paths} to the recycle bin",
         "recycle {paths}",
-        "{paths} ko recycle bin me daal do"
+        "{paths} ko recycle bin me daal do",
+        "send {paths} to the recycle bin"
       ]
     },
     "clean_temp": {
@@ -300,12 +310,15 @@
       "example": {
         "olderThanDays": 7
       },
-      "approvalPrompt": "FRIDAY wants to send temp files older than {olderThanDays} days to the Recycle Bin. Allow this?",
+      "approvalPrompt": "FRIDAY wants to send old files of the temp folder to the Recycle Bin: not changed for the days you named, or for 7 days. Allow this?",
       "phrases": [
         "clean my temp files",
         "free up space from temp",
         "temp files saaf karo",
-        "टेम्प फ़ाइलें साफ़ करो"
+        "टेम्प फ़ाइलें साफ़ करो",
+        "clean junk files",
+        "junk files saaf karo",
+        "delete the temp files"
       ]
     }
   }

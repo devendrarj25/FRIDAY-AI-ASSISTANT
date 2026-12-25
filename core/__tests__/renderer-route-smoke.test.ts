@@ -43,7 +43,7 @@ const KEEPS: Record<string, string[]> = {
   "/agents": ["Agents", "All Agents", "Create and test"],
   "/workflows": ["Workflows", "Total", "Enabled"],
   "/models": ["Models Manager", "Chat", "Voice", "Local", "Cloud", "Detect models"],
-  "/tools": ["Tools & Runtimes", "Tool permissions", "Runtimes & engines"],
+  "/tools": ["Tools & Runtimes", "Tool permissions", "Activity"],
   "/browser": ["FRIDAY Browser", "New tab", "Back"],
   "/connectors": ["Connectors", "Available", "Connected"],
   "/devices": ["Devices", "Phone by cable", "Bluetooth"],

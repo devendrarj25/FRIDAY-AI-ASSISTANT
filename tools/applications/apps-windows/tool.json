@@ -52,7 +52,17 @@
       "example": {
         "app": "node"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "where is {app} installed",
+        "is {app} installed on my pc",
+        "{app} kahan install hai",
+        "find the path of {app}",
+        "kya {app} install hai",
+        "{app} कहाँ इंस्टॉल है",
+        "where can I find {app} on this pc",
+        "{app} kahan pada hai"
+      ]
     },
     "list_windows": {
       "summary": "List the open windows",
@@ -69,7 +79,14 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": "FRIDAY wants to LIST the open windows on this PC. Allow this?"
+      "approvalPrompt": "FRIDAY wants to LIST the open windows on this PC. Allow this?",
+      "phrases": [
+        "list the open windows",
+        "show me every open window",
+        "khuli hui windows ki list dikhao",
+        "खुली हुई विंडो दिखाओ",
+        "which programs are open"
+      ]
     },
     "launch": {
       "summary": "Start an application",
@@ -107,7 +124,15 @@
       "example": {
         "app": "notepad"
       },
-      "approvalPrompt": "FRIDAY wants to START an application on this PC: “{app}”. Starting a program runs real code on your machine with your account's rights. Allow this launch?"
+      "approvalPrompt": "FRIDAY wants to START an application on this PC: “{app}”. Starting a program runs real code on your machine with your account's rights. Allow this launch?",
+      "phrases": [
+        "open the {app} app",
+        "launch {app}",
+        "start the {app} program",
+        "{app} app kholo",
+        "{app} chalu karo",
+        "{app} ऐप खोलो"
+      ]
     },
     "focus": {
       "summary": "Bring a window to the front",
@@ -136,7 +161,13 @@
       "example": {
         "title": "Notepad"
       },
-      "approvalPrompt": "FRIDAY wants to FOCUS the window “{title}”. Allow this?"
+      "approvalPrompt": "FRIDAY wants to FOCUS the window “{title}”. Allow this?",
+      "phrases": [
+        "switch to {title}",
+        "bring {title} to the front",
+        "{title} window saamne lao",
+        "{title} विंडो सामने लाओ"
+      ]
     },
     "close": {
       "summary": "Close a window",
@@ -165,7 +196,14 @@
       "example": {
         "title": "Notepad"
       },
-      "approvalPrompt": "FRIDAY wants to CLOSE the window “{title}” (unsaved work in it may be lost). Allow this?"
+      "approvalPrompt": "FRIDAY wants to CLOSE the window “{title}” (unsaved work in it may be lost). Allow this?",
+      "phrases": [
+        "close the {title} window",
+        "close {title}",
+        "{title} band karo",
+        "{title} window band karo",
+        "{title} बंद करो"
+      ]
     }
   },
   "aliases": {

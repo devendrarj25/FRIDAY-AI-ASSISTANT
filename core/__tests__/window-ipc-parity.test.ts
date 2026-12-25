@@ -49,12 +49,14 @@ describe("Bridge integrity", () => {
     const invoked = [...preload.matchAll(/ipcRenderer\.invoke\("([^"]+)"/g)].map((m) => m[1]);
     const sent = [...preload.matchAll(/ipcRenderer\.send\("([^"]+)"/g)].map((m) => m[1]);
     const missing: string[] = [];
+    // A handler written over several lines is the same handler.
+    const flat = mainSources.replace(/ipcMain\.(handle|on)\(\s+/g, "ipcMain.$1(");
 
     for (const channel of new Set(invoked)) {
-      if (!mainSources.includes(`ipcMain.handle("${channel}"`)) missing.push(`handle ${channel}`);
+      if (!flat.includes(`ipcMain.handle("${channel}"`)) missing.push(`handle ${channel}`);
     }
     for (const channel of new Set(sent)) {
-      if (!mainSources.includes(`ipcMain.on("${channel}"`)) missing.push(`on ${channel}`);
+      if (!flat.includes(`ipcMain.on("${channel}"`)) missing.push(`on ${channel}`);
     }
 
     expect(missing).toEqual([]);

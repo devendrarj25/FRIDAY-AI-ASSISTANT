@@ -27,34 +27,52 @@
     },
     {
       "id": "s3",
-      "label": "Preview a CSV",
+      "label": "Find CSV files in the FRIDAY folder",
       "kind": "tool",
-      "ref": "tools/filesystem/csv-preview",
+      "ref": "tools/filesystem/code-search",
+      "action": "files",
+      "args": {
+        "glob": "*.csv",
+        "path": ".",
+        "type": "file",
+        "maxHits": 200
+      },
       "risk": "safe"
     },
     {
       "id": "s4",
+      "label": "Preview the CSV you name, or the first one found",
+      "kind": "tool",
+      "ref": "tools/documents/documents",
+      "action": "csv_preview",
+      "args": {
+        "path": "{{file || previous.paths.0}}"
+      },
+      "risk": "safe"
+    },
+    {
+      "id": "s5",
       "label": "Roll cost line items (skill)",
       "kind": "skill",
       "ref": "skills/custom/con-cost-rollup",
       "risk": "safe"
     },
     {
-      "id": "s5",
+      "id": "s6",
       "label": "Convert units if needed",
       "kind": "skill",
       "ref": "skills/custom/con-unit-convert",
       "risk": "safe"
     },
     {
-      "id": "s6",
+      "id": "s7",
       "label": "Apply a waste factor",
       "kind": "skill",
       "ref": "skills/custom/con-waste-factor",
       "risk": "safe"
     },
     {
-      "id": "s7",
+      "id": "s8",
       "label": "Keep the BOQ note local",
       "kind": "note",
       "ref": "boq-note",

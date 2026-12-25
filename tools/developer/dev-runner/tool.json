@@ -65,7 +65,13 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "what npm scripts does this project have",
+        "list the npm scripts",
+        "npm scripts dikhao",
+        "npm स्क्रिप्ट दिखाओ"
+      ]
     },
     "paths": {
       "summary": "Show FRIDAY's folder names",
@@ -82,7 +88,13 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "where are fridays own folders",
+        "show the friday folder names",
+        "friday ke folder kahan hain",
+        "friday ka workspace folder kahan hai"
+      ]
     },
     "python_resolve": {
       "summary": "Find the Python interpreter",
@@ -99,7 +111,13 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "which python is friday using",
+        "find the python interpreter",
+        "python kahan install hai",
+        "kaunsa python use ho raha hai"
+      ]
     },
     "pip_list": {
       "summary": "List installed pip packages",
@@ -116,7 +134,14 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "list the installed pip packages",
+        "which python packages are installed",
+        "pip packages dikhao",
+        "kaunse python package install hain",
+        "kaunse python packages hain"
+      ]
     },
     "pip_show": {
       "summary": "Show one pip package",
@@ -141,7 +166,12 @@
       "example": {
         "package": "pip"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "show the pip package {package}",
+        "details of the python package {package}",
+        "{package} pip package ki details dikhao"
+      ]
     },
     "pip_freeze": {
       "summary": "Freeze pip packages",
@@ -158,7 +188,12 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "pip freeze",
+        "make a requirements list of my pip packages",
+        "pip requirements list nikalo"
+      ]
     },
     "docker_status": {
       "summary": "Check Docker",
@@ -175,7 +210,13 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "is docker running",
+        "check docker",
+        "docker chal raha hai kya",
+        "डॉकर चल रहा है क्या"
+      ]
     },
     "pip_install": {
       "summary": "Install a pip package",
@@ -205,7 +246,13 @@
         "package": "requests",
         "dryRun": true
       },
-      "approvalPrompt": "FRIDAY wants to INSTALL the Python package “{package}”. Allow this?"
+      "approvalPrompt": "FRIDAY wants to INSTALL the Python package “{package}”. Allow this?",
+      "phrases": [
+        "pip install {package}",
+        "install the python package {package}",
+        "{package} python package install karo",
+        "install {package} with pip"
+      ]
     },
     "pip_uninstall": {
       "summary": "Uninstall a pip package",
@@ -230,7 +277,12 @@
       "example": {
         "package": "requests"
       },
-      "approvalPrompt": "FRIDAY wants to UNINSTALL the Python package “{package}”. Allow this?"
+      "approvalPrompt": "FRIDAY wants to UNINSTALL the Python package “{package}”. Allow this?",
+      "phrases": [
+        "pip uninstall {package}",
+        "remove the python package {package}",
+        "{package} python package hatao"
+      ]
     },
     "npm_install": {
       "summary": "Install npm packages in the FRIDAY folder",
@@ -260,7 +312,13 @@
         "package": "left-pad",
         "dryRun": true
       },
-      "approvalPrompt": "FRIDAY wants to INSTALL npm packages in the FRIDAY folder. Allow this?"
+      "approvalPrompt": "FRIDAY wants to INSTALL npm packages in the FRIDAY folder. Allow this?",
+      "phrases": [
+        "npm install {package}",
+        "install the npm package {package}",
+        "{package} npm package install karo",
+        "npm install chalao"
+      ]
     },
     "docker_pull": {
       "summary": "Pull a container image",
@@ -285,7 +343,12 @@
       "example": {
         "image": "python:3-slim"
       },
-      "approvalPrompt": "FRIDAY wants to DOWNLOAD the container image “{image}”. Allow this?"
+      "approvalPrompt": "FRIDAY wants to DOWNLOAD the container image “{image}”. Allow this?",
+      "phrases": [
+        "docker pull {image}",
+        "pull the container image {image}",
+        "{image} docker image download karo"
+      ]
     },
     "run_tests": {
       "summary": "Run a project's tests",
@@ -311,7 +374,13 @@
         }
       },
       "example": {},
-      "approvalPrompt": "FRIDAY wants to RUN the project's tests (runs code on this PC). Allow this?"
+      "approvalPrompt": "FRIDAY wants to RUN the project's tests (runs code on this PC). Allow this?",
+      "phrases": [
+        "run the tests",
+        "run the project tests",
+        "project ke test chalao",
+        "प्रोजेक्ट के टेस्ट चलाओ"
+      ]
     },
     "lint": {
       "summary": "Lint a project",
@@ -328,7 +397,8 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": "FRIDAY wants to RUN the project's linter. Allow this?"
+      "approvalPrompt": "FRIDAY wants to RUN the project's linter. Allow this?",
+      "phrases": ["lint the project", "run lint", "project par lint chalao"]
     },
     "typecheck": {
       "summary": "Typecheck a project",
@@ -345,7 +415,8 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": "FRIDAY wants to RUN the project's typecheck. Allow this?"
+      "approvalPrompt": "FRIDAY wants to RUN the project's typecheck. Allow this?",
+      "phrases": ["typecheck the project", "run the typecheck", "project ka typecheck chalao"]
     },
     "dep_audit": {
       "summary": "Audit a project's dependencies",
@@ -362,7 +433,12 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": "FRIDAY wants to RUN a dependency audit (it contacts the package registry). Allow this?"
+      "approvalPrompt": "FRIDAY wants to RUN a dependency audit (it contacts the package registry). Allow this?",
+      "phrases": [
+        "audit the project dependencies",
+        "check my dependencies for vulnerabilities",
+        "dependencies ka audit karo"
+      ]
     },
     "dev_check": {
       "summary": "Check a proposed change against the tests",
@@ -392,7 +468,8 @@
       "example": {
         "diff": "--- a/x\n+++ b/x\n"
       },
-      "approvalPrompt": "FRIDAY wants to TEST a proposed change in a scratch copy. Allow this?"
+      "approvalPrompt": "FRIDAY wants to TEST a proposed change in a scratch copy. Allow this?",
+      "phrases": ["check this diff against the tests", "is diff ko tests se check karo"]
     },
     "sandbox_run": {
       "summary": "Run code in the sandbox",
@@ -427,7 +504,12 @@
         "code": "console.log(1)",
         "language": "node"
       },
-      "approvalPrompt": "FRIDAY wants to RUN code in the sandbox. Allow this?"
+      "approvalPrompt": "FRIDAY wants to RUN code in the sandbox. Allow this?",
+      "phrases": [
+        "run this code in the sandbox",
+        "ye code sandbox me chalao",
+        "इस कोड को सैंडबॉक्स में चलाओ"
+      ]
     },
     "python": {
       "summary": "Run Python code",
@@ -452,7 +534,8 @@
       "example": {
         "code": "print(1)"
       },
-      "approvalPrompt": "FRIDAY wants to RUN Python code on this PC. Allow this?"
+      "approvalPrompt": "FRIDAY wants to RUN Python code on this PC. Allow this?",
+      "phrases": ["run this python code", "ye python code chalao", "यह पायथन कोड चलाओ"]
     },
     "node_run": {
       "summary": "Run a Node script from the FRIDAY folder",
@@ -477,7 +560,8 @@
       "example": {
         "script": "scripts/hello.js"
       },
-      "approvalPrompt": "FRIDAY wants to RUN the Node script “{script}”. Allow this?"
+      "approvalPrompt": "FRIDAY wants to RUN the Node script “{script}”. Allow this?",
+      "phrases": ["run the node script {script}", "{script} node script chalao"]
     },
     "npm_run": {
       "summary": "Run an npm script",
@@ -502,7 +586,8 @@
       "example": {
         "script": "build"
       },
-      "approvalPrompt": "FRIDAY wants to RUN the npm script “{script}”. Allow this?"
+      "approvalPrompt": "FRIDAY wants to RUN the npm script “{script}”. Allow this?",
+      "phrases": ["npm run {script}", "run the npm script {script}", "npm script {script} chalao"]
     },
     "cpp_build": {
       "summary": "Compile a C or C++ file",
@@ -532,7 +617,12 @@
       "example": {
         "source": "hello.c"
       },
-      "approvalPrompt": "FRIDAY wants to COMPILE “{source}”. Allow this?"
+      "approvalPrompt": "FRIDAY wants to COMPILE “{source}”. Allow this?",
+      "phrases": [
+        "compile {source} with g++",
+        "compile the c++ file {source}",
+        "{source} c++ file compile karo"
+      ]
     },
     "cpp_run": {
       "summary": "Run a compiled C or C++ program",
@@ -555,7 +645,8 @@
         }
       },
       "example": {},
-      "approvalPrompt": "FRIDAY wants to RUN a compiled program. Allow this?"
+      "approvalPrompt": "FRIDAY wants to RUN a compiled program. Allow this?",
+      "phrases": ["run the compiled c++ program", "compiled c++ program chalao"]
     },
     "java_compile": {
       "summary": "Compile a Java file",
@@ -580,7 +671,12 @@
       "example": {
         "source": "Main.java"
       },
-      "approvalPrompt": "FRIDAY wants to COMPILE “{source}”. Allow this?"
+      "approvalPrompt": "FRIDAY wants to COMPILE “{source}”. Allow this?",
+      "phrases": [
+        "compile the java file {source}",
+        "javac {source}",
+        "{source} java file compile karo"
+      ]
     },
     "java_run": {
       "summary": "Run a Java program",
@@ -605,7 +701,8 @@
       "example": {
         "source": "Main.java"
       },
-      "approvalPrompt": "FRIDAY wants to RUN the Java program “{source}”. Allow this?"
+      "approvalPrompt": "FRIDAY wants to RUN the Java program “{source}”. Allow this?",
+      "phrases": ["run the java program {source}", "{source} java program chalao"]
     },
     "ci_run": {
       "summary": "Run the local CI checks",
@@ -622,7 +719,8 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": "FRIDAY wants to RUN the local validation (npm run validate:local). Allow this?"
+      "approvalPrompt": "FRIDAY wants to RUN the local validation (npm run validate:local). Allow this?",
+      "phrases": ["run the local ci checks", "local ci checks chalao"]
     },
     "docker_run": {
       "summary": "Run a container (no network unless asked)",
@@ -677,7 +775,8 @@
         "image": "python:3-slim",
         "command": ["python", "-V"]
       },
-      "approvalPrompt": "FRIDAY wants to RUN the container “{image}”. Allow this?"
+      "approvalPrompt": "FRIDAY wants to RUN the container “{image}”. Allow this?",
+      "phrases": ["docker run {image}", "run the container {image}", "{image} container chalao"]
     }
   },
   "aliases": {

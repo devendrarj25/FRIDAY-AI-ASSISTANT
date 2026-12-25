@@ -1,0 +1,322 @@
+{
+  "schema": 2,
+  "name": "Private Files",
+  "version": "1.0.0",
+  "category": "filesystem",
+  "summary": "Lock a file or folder with a password, open it again, and get two-step sign-in codes.",
+  "description": "Locks a file or a whole folder with a password (AES-256-GCM, the key made with scrypt) into one .friday file, checks the locked copy by opening it once, and opens it again later. The original stays unless you ask to move it to the Recycle Bin. A lost password cannot be recovered by anybody. Also keeps two-step sign-in keys in FRIDAY's encrypted vault and shows the current code to you only; the code action is off until you turn it on, and no code ever goes to a model or a log.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.read", "fs.write"],
+  "risk": "exec",
+  "keywords": [
+    "encrypt",
+    "decrypt",
+    "lock file",
+    "password protect",
+    "2fa",
+    "two-step code",
+    "authenticator"
+  ],
+  "inputs": [
+    "path",
+    "password",
+    "passwordAgain",
+    "out",
+    "overwrite",
+    "binOriginal",
+    "to",
+    "name",
+    "secret",
+    "replace"
+  ],
+  "approvalPrompt": "FRIDAY wants to lock or open a private file. Allow this?",
+  "actions": {
+    "encrypt_file": {
+      "summary": "Lock a file with a password",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["encrypt file", "lock file", "password on file"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "password"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file, in the FRIDAY folder or a folder you allowed.",
+            "maxLength": 1000
+          },
+          "password": {
+            "type": "string",
+            "description": "The password (at least 8 characters). It is never stored.",
+            "maxLength": 1024
+          },
+          "passwordAgain": {
+            "type": "string",
+            "description": "The same password again; needed with binOriginal.",
+            "maxLength": 1024
+          },
+          "out": {
+            "type": "string",
+            "description": "The locked file's name (default: beside it, ending in .friday).",
+            "maxLength": 1000
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing locked file."
+          },
+          "binOriginal": {
+            "type": "boolean",
+            "description": "Move the original to the Recycle Bin afterwards. Default false."
+          }
+        }
+      },
+      "example": {
+        "path": "sample.txt",
+        "password": "example long passphrase"
+      },
+      "approvalPrompt": "FRIDAY wants to LOCK a copy of “{path}” with your password. A lost password cannot be recovered. Allow this?",
+      "secretParams": ["password", "passwordAgain"],
+      "phrases": [
+        "encrypt the file {path}",
+        "lock the file {path} with a password",
+        "{path} file ko password se lock karo",
+        "{path} फ़ाइल को पासवर्ड से लॉक करो"
+      ]
+    },
+    "decrypt_file": {
+      "summary": "Open a file or folder FRIDAY locked",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["decrypt file", "unlock file", "open locked file"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "password"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file, in the FRIDAY folder or a folder you allowed.",
+            "maxLength": 1000
+          },
+          "password": {
+            "type": "string",
+            "description": "Its password. It is never stored.",
+            "maxLength": 1024
+          },
+          "to": {
+            "type": "string",
+            "description": "The folder to open it into (default: beside the locked file).",
+            "maxLength": 1000
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing file."
+          }
+        }
+      },
+      "example": {
+        "path": "sample.txt.friday",
+        "password": "example long passphrase"
+      },
+      "approvalPrompt": "FRIDAY wants to OPEN the locked file “{path}” and save it readable. Allow this?",
+      "secretParams": ["password"],
+      "phrases": [
+        "decrypt the file {path}",
+        "unlock the locked file {path}",
+        "{path} locked file ko unlock karo",
+        "लॉक फ़ाइल {path} को अनलॉक करो"
+      ]
+    },
+    "check_encrypted": {
+      "summary": "Tell whether FRIDAY locked a file, without the password",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["is it encrypted", "locked file"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file, in the FRIDAY folder or a folder you allowed.",
+            "maxLength": 1000
+          }
+        }
+      },
+      "example": {
+        "path": "sample.txt"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "is the file {path} encrypted",
+        "is {path} a locked file",
+        "{path} file encrypted hai kya",
+        "क्या {path} फ़ाइल लॉक है"
+      ]
+    },
+    "encrypt_folder": {
+      "summary": "Lock a whole folder into one file with a password",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["encrypt folder", "lock folder", "private folder"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "password"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The folder, in the FRIDAY folder or a folder you allowed.",
+            "maxLength": 1000
+          },
+          "password": {
+            "type": "string",
+            "description": "The password (at least 8 characters). It is never stored.",
+            "maxLength": 1024
+          },
+          "passwordAgain": {
+            "type": "string",
+            "description": "The same password again; needed with binOriginal.",
+            "maxLength": 1024
+          },
+          "out": {
+            "type": "string",
+            "description": "The locked file's name (default: beside the folder, ending in .friday).",
+            "maxLength": 1000
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing locked file."
+          },
+          "binOriginal": {
+            "type": "boolean",
+            "description": "Move the original folder to the Recycle Bin afterwards. Default false."
+          }
+        }
+      },
+      "example": {
+        "path": "nested",
+        "password": "example long passphrase"
+      },
+      "approvalPrompt": "FRIDAY wants to LOCK a copy of the folder “{path}” with your password. A lost password cannot be recovered. Allow this?",
+      "secretParams": ["password", "passwordAgain"],
+      "phrases": [
+        "encrypt the folder {path}",
+        "lock the folder {path} with a password",
+        "{path} folder ko password se lock karo",
+        "{path} फ़ोल्डर को पासवर्ड से लॉक करो"
+      ]
+    },
+    "otp_add": {
+      "summary": "Save a two-step sign-in key in the encrypted vault",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["add 2fa", "authenticator key", "two-step setup"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "secret"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The account, such as github.",
+            "maxLength": 60
+          },
+          "secret": {
+            "type": "string",
+            "description": "The setup key under the site's QR code, or its otpauth address.",
+            "maxLength": 2000
+          },
+          "replace": {
+            "type": "boolean",
+            "description": "Replace the key saved under this name."
+          }
+        }
+      },
+      "example": {
+        "name": "example",
+        "secret": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+      },
+      "approvalPrompt": "FRIDAY wants to SAVE the two-step key for “{name}” in the encrypted vault. Allow this?",
+      "secretParams": ["secret"],
+      "phrases": [
+        "add the two-step key for {name}",
+        "save the 2fa key for {name}",
+        "{name} ki 2fa key save karo",
+        "{name} की टू-स्टेप की सेव करो"
+      ]
+    },
+    "otp_list": {
+      "summary": "List the names of your two-step sign-in keys",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["2fa list", "saved codes"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": [
+        "which two-step keys do I have saved",
+        "list my 2fa accounts",
+        "mere 2fa accounts dikhao",
+        "मेरे टू-स्टेप खाते दिखाओ"
+      ]
+    },
+    "otp_code": {
+      "summary": "Show the current two-step code to you",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": true,
+      "keywords": ["2fa code", "authenticator code", "login code"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The account, as otp_list shows it.",
+            "maxLength": 60
+          }
+        }
+      },
+      "example": {
+        "name": "example"
+      },
+      "approvalPrompt": "FRIDAY wants to SHOW the two-step code for “{name}”. It is shown only to you and kept from every model. Allow this?",
+      "phrases": [
+        "show the two-step code for {name}",
+        "2fa code for {name}",
+        "{name} ka 2fa code dikhao",
+        "{name} का टू-स्टेप कोड दिखाओ"
+      ]
+    }
+  }
+}

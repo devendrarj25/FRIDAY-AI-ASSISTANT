@@ -7,6 +7,7 @@
  */
 const fs = require("node:fs");
 const path = require("node:path");
+const { dueFromText, nextOccurrence, readWhen } = require("./when-text.cjs");
 
 function storePath(root) {
   if (!root) return null;
@@ -32,109 +33,67 @@ function save(root, items) {
   return { ok: true, file, count: items.length };
 }
 
-const NUMBER_WORDS = {
-  ek: 1,
-  one: 1,
-  do: 2,
-  two: 2,
-  teen: 3,
-  three: 3,
-  char: 4,
-  chaar: 4,
-  four: 4,
-  paanch: 5,
-  panch: 5,
-  five: 5,
-  chhe: 6,
-  six: 6,
-  saat: 7,
-  seven: 7,
-  aath: 8,
-  eight: 8,
-  nau: 9,
-  nine: 9,
-  das: 10,
-  ten: 10,
-  gyarah: 11,
-  eleven: 11,
-  barah: 12,
-  twelve: 12,
-};
-
-/**
- * The main-process twin of `dueFromText` in src/lib/friday/speech-parse.ts: the same shapes (aaj, kal, parso,
- * tomorrow, tonight, "5pm", "shaam 5 baje", "in 2 hours") resolved the same way, so a reminder added by an
- * agent tool and one typed in chat get the same due moment. core/__tests__/due-date-parser.test.ts holds the
- * two to the same phrases. Weekday, recurrence and the half-hour Hindi forms stay in the renderer parser.
- */
-function dueFromText(text, now, defaultHour) {
-  const raw = String(text || "").toLowerCase();
-  const rel = /\bin\s+(\d+|an?|half an)\s*(min|mins|minutes?|hours?|hrs?)\b/.exec(raw);
-  let dayOffset = null;
-  if (/\bparso\b|\bday after tomorrow\b/.test(raw)) dayOffset = 2;
-  else if (/\bkal\b|\btomorrow\b/.test(raw)) dayOffset = 1;
-  else if (/\b(today|tonight|aaj)\b/.test(raw)) dayOffset = 0;
-  let hour = null;
-  let minute = 0;
-  let meridiem = null;
-  const c12 = /\b(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)/.exec(raw);
-  const baje = /\b([a-z]+|\d+)\s+baje\b/.exec(raw);
-  if (c12 && Number(c12[1]) >= 1 && Number(c12[1]) <= 12) {
-    hour = Number(c12[1]);
-    minute = c12[2] ? Number(c12[2]) : 0;
-    meridiem = c12[3].startsWith("a") ? "am" : "pm";
-  } else if (baje) {
-    const n = /^\d+$/.test(baje[1]) ? Number(baje[1]) : NUMBER_WORDS[baje[1]];
-    if (n >= 1 && n <= 12) hour = n;
-  }
-  if (rel && dayOffset === null && hour === null) {
-    const n = /^\d+$/.test(rel[1]) ? Number(rel[1]) : rel[1] === "half an" ? 0.5 : 1;
-    return now + Math.round(n * (rel[2].startsWith("h") ? 60 : 1)) * 60000;
-  }
-  if (dayOffset === null && hour === null) return null;
-  if (meridiem === null && hour !== null) {
-    if (/\b(subah|morning)\b/.test(raw)) meridiem = "am";
-    else if (/\b(shaam|sham|evening|raat|night|dopahar|afternoon)\b/.test(raw)) meridiem = "pm";
-  }
-  const start = new Date(now);
-  start.setHours(0, 0, 0, 0);
-  const explicitDay = dayOffset !== null;
-  const day = new Date(start.getTime());
-  day.setDate(day.getDate() + (dayOffset || 0));
-  let at;
-  if (hour === null) {
-    day.setHours(/tonight/.test(raw) ? 21 : defaultHour, 0, 0, 0);
-    at = day.getTime();
-  } else {
-    let h;
-    if (meridiem === "am") h = hour % 12;
-    else if (meridiem === "pm") h = (hour % 12) + 12;
-    else if (!explicitDay || dayOffset === 0) {
-      const cur = new Date(now);
-      const morning = hour % 12;
-      h =
-        morning > cur.getHours() || (morning === cur.getHours() && minute > cur.getMinutes())
-          ? morning
-          : morning + 12;
-    } else if (hour === 12) h = 12;
-    else h = hour >= 7 ? hour : hour + 12;
-    day.setHours(h, minute, 0, 0);
-    at = day.getTime();
-  }
-  if (!explicitDay && at <= now) at += 86400000;
-  return at;
-}
-
+/** A due value as a moment: a number is one already, anything else is read by when-text.cjs. Null when it says none. */
 function parseDue(value, now = Date.now()) {
   if (value == null || value === "") return null;
   if (typeof value === "number" && Number.isFinite(value)) return value;
   const text = String(value).trim();
-  if (/^\d+$/.test(text)) return Number(text);
-  const iso = Date.parse(text);
-  if (!Number.isNaN(iso)) return iso;
-  const inDays = /\bin\s+(\d+)\s+days?\b/i.exec(text);
-  if (inDays) return now + Number(inDays[1]) * 86400_000;
+  // Milliseconds since 1970 as text, never a short number from a sentence.
+  if (/^\d{12,14}$/.test(text)) return Number(text);
   return dueFromText(text, now, 9);
+}
+
+/** What `add` was told about time: `{ dueAt, repeat }` or `{ error }` when it has to be asked. */
+function dueOf(input, text, now) {
+  const given = input.dueAt ?? input.due;
+  const source = given == null || given === "" ? text : given;
+  if (typeof source === "number" || /^\d{12,14}$/.test(String(source).trim()))
+    return { dueAt: parseDue(source, now), repeat: null };
+  const read = readWhen(source, now);
+  const example =
+    "Give a date and time, for example 2027-01-05 17:00, or words like tomorrow 5 pm.";
+  if (read.unclear) return { error: `I could not tell when “${read.unclear}” is. ${example}` };
+  if (read.at == null)
+    return source === text
+      ? { dueAt: null, repeat: null }
+      : { error: `“${source}” is not a time I can read. ${example}` };
+  if (read.at <= now) return { error: `That time has already passed. ${example}` };
+  return { dueAt: read.at, repeat: read.repeat };
+}
+
+const newId = (now) => `rem-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+
+/**
+ * A repeating reminder that came due gets its next row, so the desk (which shows and fires each row once) gets it in
+ * time. The old row is closed once the desk has it. Answers whether anything changed.
+ */
+function rollRepeats(items, now) {
+  let changed = false;
+  for (const item of [...items]) {
+    // An alarm keeps its own word there ("daily") and is rolled by the Timers toolkit.
+    if (!item.repeat || typeof item.repeat !== "object" || item.done) continue;
+    if (!item.rolled && Number(item.dueAt) <= now) {
+      item.rolled = true;
+      changed = true;
+      const dueAt = nextOccurrence(item.repeat, now);
+      if (dueAt)
+        items.push({
+          id: newId(now),
+          series: item.series,
+          text: item.text,
+          dueAt,
+          repeat: item.repeat,
+          createdAt: now,
+          done: false,
+        });
+    }
+    if (item.rolled && item.synced) {
+      item.done = true;
+      item.doneAt = now;
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 function run(input = {}) {
@@ -152,40 +111,72 @@ function run(input = {}) {
   if (action === "add") {
     const text = String(input.text || input.prompt || "").trim();
     if (!text) return { ok: false, error: "Reminder text is required." };
-    const dueAt = parseDue(input.dueAt || input.due || text, now);
+    const when = dueOf(input, text, now);
+    if (when.error) return { ok: false, needsTime: true, error: when.error };
+    const id = newId(now);
     const item = {
-      id: `rem-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      id,
       text: text.slice(0, 400),
-      dueAt,
+      dueAt: when.dueAt,
       createdAt: now,
       done: false,
+      ...(when.repeat ? { repeat: when.repeat, series: id } : {}),
     };
     items.push(item);
     const saved = save(root, items);
     if (!saved.ok) return saved;
-    return { ok: true, item, count: items.length };
+    const at = when.dueAt ? new Date(when.dueAt).toLocaleString() : "";
+    return {
+      ok: true,
+      item,
+      count: items.length,
+      answer: !at
+        ? "Reminder saved without a time."
+        : when.repeat
+          ? `Reminder set. First on ${at}, then every ${repeatWords(when.repeat)}.`
+          : `Reminder set for ${at}.`,
+    };
   }
   if (action === "done") {
     const id = String(input.id || "").trim();
     const item = items.find((row) => row.id === id);
     if (!item) return { ok: false, error: "Reminder not found." };
-    item.done = true;
-    item.doneAt = now;
+    // Finishing a repeating reminder ends the series.
+    for (const row of items)
+      if (row === item || (item.series && row.series === item.series && !row.done)) {
+        row.done = true;
+        row.doneAt = now;
+      }
     const saved = save(root, items);
     if (!saved.ok) return saved;
-    return { ok: true, item };
+    return {
+      ok: true,
+      item,
+      ...(item.synced
+        ? { note: "The personal desk already has this reminder, so mark it done there too." }
+        : {}),
+    };
   }
   return { ok: false, error: `Unknown reminder action: ${action}` };
 }
 
+const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+function repeatWords(rule) {
+  if (rule.every !== "week") return rule.every;
+  const days = rule.weekdays || [1];
+  return days.join() === "1,2,3,4,5" ? "weekday" : days.map((day) => DAY_NAMES[day]).join(" and ");
+}
+
 /**
  * Reminders an agent tool added to this file become reminders on the personal desk, which is what shows them
- * and what fires them when due. Each one is handed over once: it is marked `synced` here and never offered again.
+ * and what fires them when due. Each one is handed over once: it is marked `synced` here and never offered again. A
+ * repeating one is handed over one occurrence at a time, the next as soon as the last came due.
  */
 function pull(root) {
   const items = load(root);
+  const rolled = rollRepeats(items, Date.now());
   const fresh = items.filter((item) => !item.done && !item.synced);
-  if (!fresh.length) return { ok: true, items: [] };
+  if (!fresh.length && !rolled) return { ok: true, items: [] };
   for (const item of fresh) item.synced = true;
   const saved = save(root, items);
   if (!saved.ok) return { ok: false, error: saved.error, items: [] };
@@ -195,4 +186,4 @@ function pull(root) {
   };
 }
 
-module.exports = { run, load, pull, parseDue, dueFromText, storePath };
+module.exports = { run, load, pull, parseDue, dueFromText, readWhen, storePath };

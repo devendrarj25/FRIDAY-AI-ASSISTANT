@@ -81,10 +81,27 @@ async function ps(ctx, params, timeoutMs = 60000) {
   };
 }
 
-const checkId = (id) =>
-  w.PACKAGE_ID.test(String(id || ""))
-    ? null
-    : { ok: false, error: "A package id looks like Publisher.Name (letters, digits . + _ -)." };
+const isLocal = (id) => w.LOCAL_ID.test(String(id || ""));
+/** null for an id winget takes. `local` also lets in the ARP and MSIX ids of apps winget did not install. */
+const checkId = (id, { local = false } = {}) => {
+  if (w.PACKAGE_ID.test(String(id || "")) || (local && isLocal(id))) return null;
+  if (isLocal(id))
+    return {
+      ok: false,
+      error:
+        "That app did not come from WinGet, so WinGet cannot install or update it. It can be shown and uninstalled.",
+    };
+  if (/\u2026$/.test(String(id || "")))
+    return {
+      ok: false,
+      error: "That id is cut off. Search installed with the app's name to see all of it.",
+    };
+  return {
+    ok: false,
+    error:
+      "A package id looks like Publisher.Name (letters, digits . + _ -), or the ARP or MSIX id that installed lists.",
+  };
+};
 
 /** A table answer: rows, or an honest empty list when winget says nothing matched. */
 function tableAnswer(out, extra = {}) {
@@ -93,12 +110,23 @@ function tableAnswer(out, extra = {}) {
   const rows = w.parseTable(out.text);
   if (!rows.length && !out.ok && !w.NOTHING.test(out.text))
     return { ok: false, error: (out.error || out.text || "winget failed.").trim().slice(-400) };
-  return { ok: true, count: rows.length, packages: rows.slice(0, 200), ...extra };
+  return {
+    ok: true,
+    count: rows.length,
+    packages: rows.slice(0, 200),
+    ...(rows.length > 200
+      ? {
+          truncated: true,
+          note: "Only the first 200 are listed. Give a word of the name to narrow it.",
+        }
+      : {}),
+    ...extra,
+  };
 }
 
 /** install, upgrade, uninstall: the Install Manager's own tools go to its queue; others run winget. */
 const change = (verb) => async (input, ctx) => {
-  const bad = checkId(input.id);
+  const bad = checkId(input.id, { local: verb === "uninstall" });
   if (bad) return bad;
   if (platformOf(ctx) !== "win32") return { ok: false, unsupported: true, error: "Windows only." };
   const row = w.catalogRow(catalog(ctx), input.id);
@@ -163,8 +191,25 @@ const ACTIONS = {
     return tableAnswer(await winget(ctx, args), { query });
   },
   show: async (input, ctx) => {
-    const bad = checkId(input.id);
+    const bad = checkId(input.id, { local: true });
     if (bad) return bad;
+    if (isLocal(input.id)) {
+      // winget has no page for an app it did not install; what it lists about it is all there is.
+      const listed = tableAnswer(
+        await winget(ctx, ["list", "--id", input.id, "--exact", ...AGREE]),
+      );
+      if (!listed.ok) return listed;
+      const [row] = listed.packages;
+      return row
+        ? {
+            ok: true,
+            ...row,
+            id: input.id,
+            idCut: undefined,
+            installedBy: "its own installer, not WinGet",
+          }
+        : { ok: false, error: `No installed app has the id ${input.id}.` };
+    }
     const out = await winget(ctx, ["show", "--id", input.id, "--exact", ...AGREE]);
     if (out.missing) return out;
     if (out.timedOut) return { ok: false, timedOut: true, error: out.error };

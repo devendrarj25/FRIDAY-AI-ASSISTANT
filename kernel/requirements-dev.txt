@@ -25,3 +25,5 @@ pdfplumber>=0.11.11
 pypdfium2>=5.15.2
 # Capped below 2.4 (2026-12-15): 2.5.0 to 2.7.4 ship one manylinux wheel and no Windows file, so pip would fail on Windows (cap indic-transliteration-below-2-4).
 indic-transliteration>=2.3.110,<2.4
+# tests/test_toolkit_py_holidays.py needs the holidays package; without it nine of its tests skip.
+holidays>=0.111

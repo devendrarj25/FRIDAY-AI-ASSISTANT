@@ -330,8 +330,9 @@ describe("G4-4: a spoken background task is a voice send", () => {
   it("ownedBrain.send spreads the voice surface next to the task owner", () => {
     const from = modeSource.indexOf("function ownedBrain(");
     const body = modeSource.slice(from, modeSource.indexOf("\n}\n", from));
+    // What the caller adds (a composed prompt's origin) comes before the owner, so it can never replace it.
     expect(body).toMatch(
-      /brain\.send\(prompt, \{ \.\.\.VOICE_SEND, owner: \{ kind: "task", taskId \} \}\)/,
+      /brain\.send\(prompt, \{ \.\.\.VOICE_SEND, \.\.\.options, owner: \{ kind: "task", taskId \} \}\)/,
     );
     expect(VOICE_SEND.routingSurface).toBe("voice");
   });

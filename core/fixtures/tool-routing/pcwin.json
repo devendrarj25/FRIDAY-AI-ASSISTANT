@@ -1,0 +1,254 @@
+{
+ "about": "Requests and everyday talk for Now Playing, Work Setups, Instant PC Search and Recycle Bin.",
+ "requests": [
+  {
+   "say": "what song is this",
+   "lang": "en",
+   "pick": "tools/media/media-control#now_playing"
+  },
+  {
+   "say": "ye kaunsa gaana hai",
+   "lang": "hinglish",
+   "pick": "tools/media/media-control#now_playing"
+  },
+  {
+   "say": "अभी कौन सा गाना चल रहा है",
+   "lang": "hi",
+   "pick": "tools/media/media-control#now_playing"
+  },
+  {
+   "say": "gaana rok do",
+   "lang": "hinglish",
+   "pick": "tools/media/media-control#pause"
+  },
+  {
+   "say": "pause the music",
+   "lang": "en",
+   "pick": "tools/media/media-control#pause"
+  },
+  {
+   "say": "गाना रोको",
+   "lang": "hi",
+   "pick": "tools/media/media-control#pause"
+  },
+  {
+   "say": "agla gaana chalao",
+   "lang": "hinglish",
+   "pick": "tools/media/media-control#next"
+  },
+  {
+   "say": "skip this song",
+   "lang": "en",
+   "pick": "tools/media/media-control#next"
+  },
+  {
+   "say": "पिछला गाना चलाओ",
+   "lang": "hi",
+   "pick": "tools/media/media-control#previous"
+  },
+  {
+   "say": "pause everything that is playing",
+   "lang": "en",
+   "pick": "tools/media/media-control#pause_all"
+  },
+  {
+   "say": "play the video at 1.5x speed",
+   "lang": "en",
+   "pick": "tools/media/media-control#speed",
+   "args": {
+    "rate": 1.5
+   }
+  },
+  {
+   "say": "resume the music",
+   "lang": "en",
+   "pick": "tools/media/media-control#play"
+  },
+  {
+   "say": "shuffle the playlist",
+   "lang": "en",
+   "pick": "tools/media/media-control#shuffle_repeat"
+  },
+  {
+   "say": "show my work setups",
+   "lang": "en",
+   "pick": "tools/applications/work-setups#list_setups"
+  },
+  {
+   "say": "mere work setup dikhao",
+   "lang": "hinglish",
+   "pick": "tools/applications/work-setups#list_setups"
+  },
+  {
+   "say": "मेरे वर्क सेटअप दिखाओ",
+   "lang": "hi",
+   "pick": "tools/applications/work-setups#list_setups"
+  },
+  {
+   "say": "open my editing setup",
+   "lang": "en",
+   "pick": "tools/applications/work-setups#launch_setup",
+   "args": {
+    "name": "editing"
+   }
+  },
+  {
+   "say": "video editing setup kholo",
+   "lang": "hinglish",
+   "pick": "tools/applications/work-setups#launch_setup",
+   "args": {
+    "name": "video editing"
+   }
+  },
+  {
+   "say": "close my morning setup",
+   "lang": "en",
+   "pick": "tools/applications/work-setups#close_setup",
+   "args": {
+    "name": "morning"
+   }
+  },
+  {
+   "say": "what would the morning setup open",
+   "lang": "en",
+   "pick": "tools/applications/work-setups#preview",
+   "args": {
+    "name": "morning"
+   }
+  },
+  {
+   "say": "रिसर्च सेटअप खोलो",
+   "lang": "hi",
+   "pick": "tools/applications/work-setups#launch_setup"
+  },
+  {
+   "say": "find the file named budget on my pc",
+   "lang": "en",
+   "pick": "tools/filesystem/pc-search#find",
+   "args": {
+    "query": "budget"
+   }
+  },
+  {
+   "say": "recent files dikhao",
+   "lang": "hinglish",
+   "pick": "tools/filesystem/pc-search#recent"
+  },
+  {
+   "say": "which files did I open recently",
+   "lang": "en",
+   "pick": "tools/filesystem/pc-search#recent"
+  },
+  {
+   "say": "pichhle hafte wali files dikhao",
+   "lang": "hinglish",
+   "pick": "tools/filesystem/pc-search#by_date"
+  },
+  {
+   "say": "find files bigger than 500 mb on my pc",
+   "lang": "en",
+   "pick": "tools/filesystem/pc-search#by_size",
+   "args": {
+    "minMB": 500
+   }
+  },
+  {
+   "say": "पिछले हफ्ते की फ़ाइलें दिखाओ",
+   "lang": "hi",
+   "pick": "tools/filesystem/pc-search#by_date"
+  },
+  {
+   "say": "find a file with a name like adhar card",
+   "lang": "en",
+   "pick": "tools/filesystem/pc-search#similar_name",
+   "args": {
+    "query": "adhar card"
+   }
+  },
+  {
+   "say": "is windows search working",
+   "lang": "en",
+   "pick": "tools/filesystem/pc-search#index_status"
+  },
+  {
+   "say": "what is in the recycle bin",
+   "lang": "en",
+   "pick": "tools/filesystem/recycle-bin#list"
+  },
+  {
+   "say": "recycle bin me kya kya hai",
+   "lang": "hinglish",
+   "pick": "tools/filesystem/recycle-bin#list"
+  },
+  {
+   "say": "रीसायकल बिन में क्या है",
+   "lang": "hi",
+   "pick": "tools/filesystem/recycle-bin#list"
+  },
+  {
+   "say": "how big is the recycle bin",
+   "lang": "en",
+   "pick": "tools/filesystem/recycle-bin#size"
+  },
+  {
+   "say": "restore the last deleted file",
+   "lang": "en",
+   "pick": "tools/filesystem/recycle-bin#restore_last"
+  },
+  {
+   "say": "jo abhi delete kiya wo wapas lao",
+   "lang": "hinglish",
+   "pick": "tools/filesystem/recycle-bin#restore_last"
+  },
+  {
+   "say": "recycle bin khali karo",
+   "lang": "hinglish",
+   "pick": "tools/filesystem/recycle-bin#empty_all"
+  },
+  {
+   "say": "restore plan.docx from the recycle bin",
+   "lang": "en",
+   "pick": "tools/filesystem/recycle-bin#restore",
+   "args": {
+    "name": "plan.docx"
+   }
+  },
+  {
+   "say": "remove recycle bin items older than 30 days",
+   "lang": "en",
+   "pick": "tools/filesystem/recycle-bin#empty_old",
+   "args": {
+    "days": 30
+   }
+  },
+  {
+   "say": "setup ka matlab kya hota hai",
+   "lang": "hinglish",
+   "pick": "tools/knowledge/knowledge#define",
+   "args": {
+    "word": "setup"
+   }
+  }
+ ],
+ "talk": [
+  "this song reminds me of college",
+  "I paused for a second and thought about it",
+  "mujhe gaane bahut pasand hai",
+  "music makes me happy",
+  "what a beautiful melody",
+  "my desk setup looks great",
+  "work was exhausting today",
+  "I need a better work life balance",
+  "he set me up",
+  "I found my keys on the table",
+  "mera purana dost mil gaya",
+  "I can't find the right words",
+  "last week was tough",
+  "big plans for the weekend",
+  "recycling is good for the planet",
+  "I deleted him from my life",
+  "kachra bahar rakh do",
+  "my heart needs time to recover",
+  "bring back the good old days"
+ ]
+}

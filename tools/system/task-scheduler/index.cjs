@@ -32,6 +32,23 @@ function fridayExe(ctx) {
   return null;
 }
 
+/** The installed workflow a task would start: `{ ok, id }`, or an error when it is not there or is off. */
+async function installedWorkflow(ctx, input, wanted) {
+  let items;
+  if (ctx && ctx.deps && ctx.deps.workflows) items = ctx.deps.workflows;
+  else {
+    const { resolveResourceDir } = require(path.join(ELECTRON, "resource-paths.cjs"));
+    const shipped = resolveResourceDir("workflows");
+    const listed = await require(path.join(ELECTRON, "capabilities.cjs")).listAsync({
+      appRoot: shipped ? path.dirname(shipped) : null,
+      workspaceRoot: input.root || (ctx && ctx.root) || null,
+    });
+    items = listed.items;
+  }
+  // The same lookup FRIDAY does when the task starts it, so a task that is made is one that can run.
+  return require(path.join(ELECTRON, "workflow-launch.cjs")).findWorkflow(items, wanted);
+}
+
 async function ps(ctx, params, timeoutMs = 30000) {
   const res = await runtime(ctx).runPowerShell(path.join(__dirname, "ps", "sched.ps1"), params, {
     timeoutMs,
@@ -112,6 +129,12 @@ const ACTIONS = {
       return { ok: false, unsupported: true, error: "Windows only." };
     let exe = null;
     if (checked.kind === "run_friday_workflow") {
+      const workflow = await installedWorkflow(ctx, input, checked.target);
+      if (!workflow.ok)
+        return {
+          ok: false,
+          error: `${workflow.error} The task was not created; see the Workflows page for what is installed and on.`,
+        };
       exe = fridayExe(ctx);
       if (!exe)
         return {
@@ -137,7 +160,12 @@ const ACTIONS = {
       target: checked.target,
       exe,
     });
-    return out.ok ? withResult(out) : out;
+    return out.ok
+      ? {
+          ...withResult(out),
+          note: "It also runs on battery, and as soon as possible after a missed time.",
+        }
+      : out;
   },
 };
 

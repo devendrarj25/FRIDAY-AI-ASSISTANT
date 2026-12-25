@@ -42,7 +42,9 @@ function create(deps = {}) {
   async function geocode(name, count = 5) {
     const text = String(name || "").trim();
     if (!text) return { ok: false, error: "Name the place to look up." };
-    const url = `${GEOCODE}?name=${encodeURIComponent(text)}&count=${Math.max(1, Math.min(10, Number(count) || 5))}&language=en&format=json`;
+    // A place written in Hindi is found only when the service is asked in Hindi.
+    const lang = /[\u0900-\u097f]/.test(text) ? "hi" : "en";
+    const url = `${GEOCODE}?name=${encodeURIComponent(text)}&count=${Math.max(1, Math.min(10, Number(count) || 5))}&language=${lang}&format=json`;
     const res = await net.getJson(url, { ttlMs: PLACE_TTL });
     if (!res.ok) return res;
     const rows = Array.isArray(res.body && res.body.results) ? res.body.results : [];

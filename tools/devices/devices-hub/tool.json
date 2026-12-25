@@ -64,7 +64,14 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "list my connected android phones",
+        "is my phone connected to the pc",
+        "kaunsa phone connected hai",
+        "phone pc se juda hai kya",
+        "कौन सा फोन जुड़ा है"
+      ]
     },
     "bluetooth_list": {
       "summary": "List paired Bluetooth devices",
@@ -81,7 +88,13 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "show my paired bluetooth devices",
+        "mere bluetooth devices dikhao",
+        "kaunse bluetooth device jude hain",
+        "मेरे ब्लूटूथ डिवाइस दिखाओ"
+      ]
     },
     "bluetooth_scan": {
       "summary": "Scan for Bluetooth devices",
@@ -107,7 +120,13 @@
       "example": {
         "seconds": 0.2
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "scan for bluetooth devices",
+        "find bluetooth devices nearby",
+        "aas paas ke bluetooth device dhundo",
+        "ब्लूटूथ डिवाइस खोजो"
+      ]
     },
     "network_discover": {
       "summary": "Find devices on the same WiFi",
@@ -139,7 +158,15 @@
         "kind": "mdns",
         "seconds": 0.2
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "find devices on my wifi",
+        "which devices are on my network",
+        "wifi par kaunse device hain",
+        "network ke devices dhundo",
+        "वाईफाई पर कौन से डिवाइस हैं",
+        "find the smart tv on my wifi"
+      ]
     },
     "android_open_app": {
       "summary": "Open an app on an Android phone",
@@ -169,7 +196,8 @@
       "example": {
         "app": "com.android.settings"
       },
-      "approvalPrompt": "FRIDAY wants to OPEN “{app}” on your phone. Allow this?"
+      "approvalPrompt": "FRIDAY wants to OPEN “{app}” on your phone. Allow this?",
+      "phrases": ["open {app} on my phone", "phone par {app} kholo", "फोन पर {app} खोलो"]
     },
     "android_input": {
       "summary": "Tap, swipe or type on an Android phone",
@@ -196,7 +224,7 @@
           },
           "text": {
             "type": "string",
-            "description": "text: what to type.",
+            "description": "text: what to type, in plain English letters only.",
             "maxLength": 2000
           },
           "x": {
@@ -236,7 +264,8 @@
         "x": 10,
         "y": 10
       },
-      "approvalPrompt": "FRIDAY wants to {gesture} on your phone. Allow this?"
+      "approvalPrompt": "FRIDAY wants to {gesture} on your phone. Allow this?",
+      "phrases": ["type {text} on my phone", "tap on my phone screen", "phone par {text} type karo"]
     },
     "android_transfer": {
       "summary": "Copy a file to or from an Android phone",
@@ -278,7 +307,14 @@
         "local": "photo.jpg",
         "remote": "/sdcard/DCIM/photo.jpg"
       },
-      "approvalPrompt": "FRIDAY wants to {direction} a file between this PC and your phone. Allow this?"
+      "approvalPrompt": "FRIDAY wants to {direction} a file between this PC and your phone. Allow this?",
+      "phrases": [
+        "send {local} to my phone",
+        "copy {local} from the phone",
+        "{local} phone me bhejo",
+        "{local} फोन में भेजो",
+        "send {local} to my phone at {remote}"
+      ]
     },
     "android_mirror": {
       "summary": "Mirror an Android phone's screen",
@@ -301,7 +337,13 @@
         }
       },
       "example": {},
-      "approvalPrompt": "FRIDAY wants to MIRROR your phone's screen. Allow this?"
+      "approvalPrompt": "FRIDAY wants to MIRROR your phone's screen. Allow this?",
+      "phrases": [
+        "mirror my phone screen",
+        "show my phone screen on the pc",
+        "phone ki screen pc par dikhao",
+        "फोन की स्क्रीन पीसी पर दिखाओ"
+      ]
     },
     "bluetooth_media": {
       "summary": "Play, pause or skip on Bluetooth media",
@@ -335,7 +377,13 @@
       "example": {
         "command": "pause"
       },
-      "approvalPrompt": "FRIDAY wants to {command} media on a Bluetooth device. Allow this?"
+      "approvalPrompt": "FRIDAY wants to {command} media on a Bluetooth device. Allow this?",
+      "phrases": [
+        "pause the bluetooth music",
+        "play the next song on my bluetooth speaker",
+        "bluetooth speaker par agla gaana chalao",
+        "bluetooth music roko"
+      ]
     },
     "bluetooth_send_file": {
       "summary": "Send a file over Bluetooth",
@@ -365,7 +413,8 @@
       "example": {
         "path": "photo.jpg"
       },
-      "approvalPrompt": "FRIDAY wants to SEND “{path}” over Bluetooth. Allow this?"
+      "approvalPrompt": "FRIDAY wants to SEND “{path}” over Bluetooth. Allow this?",
+      "phrases": ["send {path} over bluetooth", "{path} bluetooth se bhejo", "{path} ब्लूटूथ से भेजो"]
     },
     "cast": {
       "summary": "Cast media to a TV or speaker",
@@ -387,7 +436,7 @@
           },
           "mediaUrl": {
             "type": "string",
-            "description": "Media URL to play.",
+            "description": "Media URL to play. Required unless stop is true.",
             "maxLength": 4096
           },
           "stop": {
@@ -397,9 +446,15 @@
         }
       },
       "example": {
-        "controlUrl": "http://192.168.1.20:8080/control"
+        "controlUrl": "http://192.168.1.20:8080/control",
+        "mediaUrl": "http://192.168.1.10:8000/film.mp4"
       },
-      "approvalPrompt": "FRIDAY wants to CAST media to a device on your network. Allow this?"
+      "approvalPrompt": "FRIDAY wants to CAST media to a device on your network. Allow this?",
+      "phrases": [
+        "cast {mediaUrl} to the tv",
+        "play {mediaUrl} on the tv",
+        "{mediaUrl} tv par chalao"
+      ]
     }
   },
   "aliases": {

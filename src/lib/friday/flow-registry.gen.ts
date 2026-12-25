@@ -940,6 +940,34 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "connectors:mcp-approve",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "connectors:mcp-exposure",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "connectors:mcp-pending",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "connectors:mcp-refresh",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "connectors:mcp-remove",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "connectors:mcp-save",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "connectors:mcp-servers",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "connectors:oauth-start",
       file: "electron/main.cjs",
     },
@@ -953,6 +981,14 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "connectors:verify",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "desk:answer",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "desk:take",
       file: "electron/main.cjs",
     },
     {
@@ -2404,7 +2440,27 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "toolpacks:check-update",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "toolpacks:duplicate",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "toolpacks:example",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "toolpacks:export",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "toolpacks:health",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "toolpacks:import-paths",
       file: "electron/main.cjs",
     },
     {
@@ -2424,11 +2480,39 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "toolpacks:open-folder",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "toolpacks:pack-settings",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "toolpacks:pack-settings-set",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "toolpacks:read",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "toolpacks:reliability-reset",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "toolpacks:restore",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "toolpacks:runs",
       file: "electron/main.cjs",
     },
     {
       channel: "toolpacks:runs-clear",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "toolpacks:secret-grant",
       file: "electron/main.cjs",
     },
     {
@@ -2440,6 +2524,10 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "toolpacks:template",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "toolpacks:toolkit-settings",
       file: "electron/main.cjs",
     },
@@ -2448,11 +2536,23 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "toolpacks:update-from-source",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "toolpacks:usage",
       file: "electron/main.cjs",
     },
     {
       channel: "toolpacks:verify",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "toolpacks:versions",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "toolpacks:warnings-clear",
       file: "electron/main.cjs",
     },
     {
@@ -2812,6 +2912,10 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "workflows:launch-take",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "workspace:get",
       file: "electron/main.cjs",
     },
@@ -2927,11 +3031,15 @@ export const FLOW_REGISTRY = {
     },
     {
       kind: "array",
-      file: "kernel/tools.py",
+      file: "kernel/desktop_tools.py",
     },
     {
       kind: "audio",
       file: "kernel/companion.py",
+    },
+    {
+      kind: "b",
+      file: "kernel/file_tools.py",
     },
     {
       kind: "bandpass",
@@ -2939,7 +3047,7 @@ export const FLOW_REGISTRY = {
     },
     {
       kind: "boolean",
-      file: "kernel/tools.py",
+      file: "kernel/desktop_tools.py",
     },
     {
       kind: "bullets",
@@ -3134,8 +3242,16 @@ export const FLOW_REGISTRY = {
       file: "kernel/file_tools.py",
     },
     {
+      kind: "n",
+      file: "kernel/file_tools.py",
+    },
+    {
+      kind: "null",
+      file: "kernel/desktop_tools.py",
+    },
+    {
       kind: "number",
-      file: "kernel/tools.py",
+      file: "kernel/desktop_tools.py",
     },
     {
       kind: "numbered",
@@ -3147,7 +3263,7 @@ export const FLOW_REGISTRY = {
     },
     {
       kind: "object",
-      file: "kernel/tools.py",
+      file: "kernel/desktop_tools.py",
     },
     {
       kind: "odt",
@@ -3231,7 +3347,7 @@ export const FLOW_REGISTRY = {
     },
     {
       kind: "s",
-      file: "kernel/office_tools.py",
+      file: "kernel/file_tools.py",
     },
     {
       kind: "S",
@@ -3259,7 +3375,7 @@ export const FLOW_REGISTRY = {
     },
     {
       kind: "string",
-      file: "kernel/tools.py",
+      file: "kernel/desktop_tools.py",
     },
     {
       kind: "table",
@@ -8295,6 +8411,12 @@ export const FLOW_REGISTRY = {
       file: "tools/applications/window-layout/tool.json",
     },
     {
+      id: "tools/applications/work-setups/tool",
+      kind: "tool",
+      name: "Work Setups",
+      file: "tools/applications/work-setups/tool.json",
+    },
+    {
       id: "tools/automation/clipboard-manager/tool",
       kind: "tool",
       name: "Clipboard",
@@ -8325,6 +8447,12 @@ export const FLOW_REGISTRY = {
       file: "tools/data/charts/tool.json",
     },
     {
+      id: "tools/data/crypto-prices/tool",
+      kind: "tool",
+      name: "Crypto Prices",
+      file: "tools/data/crypto-prices/tool.json",
+    },
+    {
       id: "tools/data/data-toolkit/tool",
       kind: "tool",
       name: "Data Toolkit",
@@ -8349,10 +8477,28 @@ export const FLOW_REGISTRY = {
       file: "tools/data/http-client/tool.json",
     },
     {
+      id: "tools/data/mutual-funds/tool",
+      kind: "tool",
+      name: "Mutual Funds",
+      file: "tools/data/mutual-funds/tool.json",
+    },
+    {
       id: "tools/data/regex-lab/tool",
       kind: "tool",
       name: "Regex Lab",
       file: "tools/data/regex-lab/tool.json",
+    },
+    {
+      id: "tools/data/world-data/tool",
+      kind: "tool",
+      name: "World Data",
+      file: "tools/data/world-data/tool.json",
+    },
+    {
+      id: "tools/developer/dev-env/tool",
+      kind: "tool",
+      name: "Developer Environment",
+      file: "tools/developer/dev-env/tool.json",
     },
     {
       id: "tools/developer/dev-runner/tool",
@@ -8371,6 +8517,18 @@ export const FLOW_REGISTRY = {
       kind: "tool",
       name: "GitHub",
       file: "tools/developer/github/tool.json",
+    },
+    {
+      id: "tools/developer/package-lookup/tool",
+      kind: "tool",
+      name: "Package Lookup",
+      file: "tools/developer/package-lookup/tool.json",
+    },
+    {
+      id: "tools/developer/security-advisories/tool",
+      kind: "tool",
+      name: "Security Advisories",
+      file: "tools/developer/security-advisories/tool.json",
     },
     {
       id: "tools/developer/shell/tool",
@@ -8409,6 +8567,12 @@ export const FLOW_REGISTRY = {
       file: "tools/documents/pdf-studio/tool.json",
     },
     {
+      id: "tools/documents/slides-studio/tool",
+      kind: "tool",
+      name: "Slides Studio",
+      file: "tools/documents/slides-studio/tool.json",
+    },
+    {
       id: "tools/documents/spreadsheets/tool",
       kind: "tool",
       name: "Spreadsheets",
@@ -8425,6 +8589,12 @@ export const FLOW_REGISTRY = {
       kind: "tool",
       name: "Backup & Sync",
       file: "tools/filesystem/backup-sync/tool.json",
+    },
+    {
+      id: "tools/filesystem/bulk-rename/tool",
+      kind: "tool",
+      name: "Bulk Rename",
+      file: "tools/filesystem/bulk-rename/tool.json",
     },
     {
       id: "tools/filesystem/code-search/tool",
@@ -8445,16 +8615,82 @@ export const FLOW_REGISTRY = {
       file: "tools/filesystem/files/tool.json",
     },
     {
+      id: "tools/filesystem/pc-search/tool",
+      kind: "tool",
+      name: "Instant PC Search",
+      file: "tools/filesystem/pc-search/tool.json",
+    },
+    {
+      id: "tools/filesystem/private-files/tool",
+      kind: "tool",
+      name: "Private Files",
+      file: "tools/filesystem/private-files/tool.json",
+    },
+    {
+      id: "tools/filesystem/recycle-bin/tool",
+      kind: "tool",
+      name: "Recycle Bin",
+      file: "tools/filesystem/recycle-bin/tool.json",
+    },
+    {
+      id: "tools/knowledge/alerts/tool",
+      kind: "tool",
+      name: "Alerts & Earthquakes",
+      file: "tools/knowledge/alerts/tool.json",
+    },
+    {
+      id: "tools/knowledge/books-shows/tool",
+      kind: "tool",
+      name: "Books & Shows",
+      file: "tools/knowledge/books-shows/tool.json",
+    },
+    {
+      id: "tools/knowledge/food-facts/tool",
+      kind: "tool",
+      name: "Food Facts",
+      file: "tools/knowledge/food-facts/tool.json",
+    },
+    {
+      id: "tools/knowledge/india-codes/tool",
+      kind: "tool",
+      name: "India Codes",
+      file: "tools/knowledge/india-codes/tool.json",
+    },
+    {
       id: "tools/knowledge/knowledge/tool",
       kind: "tool",
       name: "Knowledge & Dictionary",
       file: "tools/knowledge/knowledge/tool.json",
     },
     {
+      id: "tools/knowledge/maps-routes/tool",
+      kind: "tool",
+      name: "Maps & Routes",
+      file: "tools/knowledge/maps-routes/tool.json",
+    },
+    {
       id: "tools/knowledge/news-feeds/tool",
       kind: "tool",
       name: "News & Feeds",
       file: "tools/knowledge/news-feeds/tool.json",
+    },
+    {
+      id: "tools/knowledge/papers/tool",
+      kind: "tool",
+      name: "Papers",
+      file: "tools/knowledge/papers/tool.json",
+    },
+    {
+      id: "tools/knowledge/space/tool",
+      kind: "tool",
+      name: "Space",
+      file: "tools/knowledge/space/tool.json",
+    },
+    {
+      id: "tools/knowledge/study-cards/tool",
+      kind: "tool",
+      name: "Study Cards",
+      file: "tools/knowledge/study-cards/tool.json",
     },
     {
       id: "tools/knowledge/weather/tool",
@@ -8481,16 +8717,34 @@ export const FLOW_REGISTRY = {
       file: "tools/media/av-studio/tool.json",
     },
     {
+      id: "tools/media/creator-kit/tool",
+      kind: "tool",
+      name: "Creator Kit",
+      file: "tools/media/creator-kit/tool.json",
+    },
+    {
       id: "tools/media/image-studio/tool",
       kind: "tool",
       name: "Image Studio",
       file: "tools/media/image-studio/tool.json",
     },
     {
+      id: "tools/media/media-control/tool",
+      kind: "tool",
+      name: "Now Playing",
+      file: "tools/media/media-control/tool.json",
+    },
+    {
       id: "tools/media/media-studio/tool",
       kind: "tool",
       name: "Media Studio",
       file: "tools/media/media-studio/tool.json",
+    },
+    {
+      id: "tools/media/radio/tool",
+      kind: "tool",
+      name: "Radio",
+      file: "tools/media/radio/tool.json",
     },
     {
       id: "tools/media/screen-recorder/tool",
@@ -8505,10 +8759,22 @@ export const FLOW_REGISTRY = {
       file: "tools/network/downloads/tool.json",
     },
     {
+      id: "tools/network/local-share/tool",
+      kind: "tool",
+      name: "Local Share",
+      file: "tools/network/local-share/tool.json",
+    },
+    {
       id: "tools/network/network-doctor/tool",
       kind: "tool",
       name: "Network Doctor",
       file: "tools/network/network-doctor/tool.json",
+    },
+    {
+      id: "tools/productivity/contacts/tool",
+      kind: "tool",
+      name: "Contacts & Messages",
+      file: "tools/productivity/contacts/tool.json",
     },
     {
       id: "tools/productivity/language-studio/tool",
@@ -8517,16 +8783,40 @@ export const FLOW_REGISTRY = {
       file: "tools/productivity/language-studio/tool.json",
     },
     {
+      id: "tools/productivity/money-desk/tool",
+      kind: "tool",
+      name: "Money Desk",
+      file: "tools/productivity/money-desk/tool.json",
+    },
+    {
       id: "tools/productivity/notes-memory/tool",
       kind: "tool",
       name: "Notes & Memory",
       file: "tools/productivity/notes-memory/tool.json",
     },
     {
+      id: "tools/productivity/snippets/tool",
+      kind: "tool",
+      name: "Snippets & Quick Links",
+      file: "tools/productivity/snippets/tool.json",
+    },
+    {
+      id: "tools/productivity/task-planner/tool",
+      kind: "tool",
+      name: "Tasks & Day Planner",
+      file: "tools/productivity/task-planner/tool.json",
+    },
+    {
       id: "tools/system/event-logs/tool",
       kind: "tool",
       name: "Event Logs",
       file: "tools/system/event-logs/tool.json",
+    },
+    {
+      id: "tools/system/file-safety/tool",
+      kind: "tool",
+      name: "File Safety",
+      file: "tools/system/file-safety/tool.json",
     },
     {
       id: "tools/system/packages/tool",
@@ -8559,6 +8849,12 @@ export const FLOW_REGISTRY = {
       file: "tools/system/task-scheduler/tool.json",
     },
     {
+      id: "tools/system/windows-repair/tool",
+      kind: "tool",
+      name: "Windows Repair",
+      file: "tools/system/windows-repair/tool.json",
+    },
+    {
       id: "tools/system/windows-settings/tool",
       kind: "tool",
       name: "Windows Settings",
@@ -8569,6 +8865,12 @@ export const FLOW_REGISTRY = {
       kind: "tool",
       name: "Text Toolkit",
       file: "tools/text/text-toolkit/tool.json",
+    },
+    {
+      id: "tools/time/holidays/tool",
+      kind: "tool",
+      name: "Holidays",
+      file: "tools/time/holidays/tool.json",
     },
     {
       id: "tools/time/reminders/tool",
@@ -9483,12 +9785,12 @@ export const FLOW_REGISTRY = {
       total: 200,
     },
     capabilities: {
-      mapped: 1002,
-      total: 1002,
+      mapped: 1033,
+      total: 1033,
     },
     ipc: {
-      mapped: 611,
-      total: 611,
+      mapped: 637,
+      total: 637,
     },
     kernel: {
       mapped: 14,

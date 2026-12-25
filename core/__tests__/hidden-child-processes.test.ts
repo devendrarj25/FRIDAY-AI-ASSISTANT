@@ -26,6 +26,12 @@ type Allow = { file: string; match: RegExp; reason: string };
 /** Calls whose options are built or forwarded elsewhere. The reason is the proof. */
 const ALLOW_CALLS: Allow[] = [
   {
+    file: "tools/applications/work-setups/index.cjs",
+    match: /cleanEnv\(\)/,
+    reason:
+      "Opening a work setup starts the owner's own programs, whose windows must show: windowsHide would start them hidden.",
+  },
+  {
     file: "electron/main.cjs",
     match: /launch\.options/,
     reason:

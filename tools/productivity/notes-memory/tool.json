@@ -46,7 +46,8 @@
       "phrases": [
         "what do you remember about {query}",
         "{query} ke baare me kya yaad hai",
-        "मुझे {query} के बारे में क्या बताया था"
+        "मुझे {query} के बारे में क्या बताया था",
+        "mere baare me {query} yaad hai"
       ]
     },
     "recent": {
@@ -74,7 +75,11 @@
         "limit": 5
       },
       "approvalPrompt": null,
-      "phrases": ["what did I tell you recently", "haal me kya yaad rakha"]
+      "phrases": [
+        "what did I tell you recently",
+        "haal me kya yaad rakha",
+        "show the latest memories"
+      ]
     },
     "remember": {
       "summary": "Remember a fact",
@@ -109,7 +114,13 @@
         "text": "My car service is due in March."
       },
       "approvalPrompt": "FRIDAY wants to REMEMBER: “{text}”. Allow this?",
-      "phrases": ["remember that {text}", "yaad rakhna ki {text}", "याद रखना {text}"]
+      "phrases": [
+        "remember that {text}",
+        "yaad rakhna ki {text}",
+        "याद रखना {text}",
+        "yaad rakho {text}",
+        "note that {text}"
+      ]
     },
     "forget": {
       "summary": "Forget one memory row",
@@ -167,7 +178,15 @@
         "text": "Milk, atta, dal"
       },
       "approvalPrompt": "FRIDAY wants to SAVE the note “{title}”. Allow this?",
-      "phrases": ["take a note {title}: {text}", "note likho {text}"]
+      "phrases": [
+        "take a note {title}: {text}",
+        "note likho {text}",
+        "add a note {text}",
+        "note karo {text}",
+        "make a note {text}",
+        "नोट लिखो {text}",
+        "note down {text}"
+      ]
     },
     "note_list": {
       "summary": "List or find notes",
@@ -199,7 +218,13 @@
         "query": "groceries"
       },
       "approvalPrompt": null,
-      "phrases": ["show my notes", "find my note about {query}", "meri notes dikhao"]
+      "phrases": [
+        "show my notes",
+        "find my note about {query}",
+        "meri notes dikhao",
+        "list my notes",
+        "मेरे नोट्स दिखाओ"
+      ]
     },
     "status": {
       "summary": "Tell the memory status",

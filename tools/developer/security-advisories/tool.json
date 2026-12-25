@@ -1,0 +1,304 @@
+{
+  "schema": 2,
+  "name": "Security Advisories",
+  "version": "1.0.0",
+  "category": "developer",
+  "summary": "Look up a CVE and how urgent it is, check whether a package version or a whole lock file has known vulnerabilities, and see when software goes out of support.",
+  "description": "Defensive look-ups from open sources: NVD (severity), CISA's list of flaws under attack, the EPSS forecast by FIRST, OSV.dev (which package versions are affected and what fixes them) and endoflife.date. Only package names and versions leave this PC; private packages in a lock file are left out. It never shows exploit code. This product uses the NVD API but is not endorsed or certified by the NVD. An NVD key saved in the Secrets Vault as nvd.key is used when there, and is not needed.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["network", "fs.read"],
+  "risk": "safe",
+  "keywords": [
+    "cve",
+    "vulnerability",
+    "vulnerabilities",
+    "security advisory",
+    "exploited",
+    "epss",
+    "end of life",
+    "lock file",
+    "patch"
+  ],
+  "inputs": [
+    "cve",
+    "package",
+    "version",
+    "ecosystem",
+    "limit",
+    "path",
+    "query",
+    "days",
+    "ransomware",
+    "product"
+  ],
+  "approvalPrompt": "FRIDAY wants to use the Security Advisories toolkit. Allow this?",
+  "requires": {
+    "network": true,
+    "secrets": ["nvd.key"]
+  },
+  "limits": {
+    "timeoutMs": 180000
+  },
+  "actions": {
+    "cve": {
+      "summary": "Explain a CVE and how urgent it is",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["cve", "security flaw", "vulnerability details"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["cve"],
+        "properties": {
+          "cve": {
+            "type": "string",
+            "description": "The CVE number, for example CVE-2021-44228 (a GitHub GHSA number works too).",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": {
+        "cve": "CVE-2021-44228"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "what is {cve}",
+        "explain {cve}",
+        "how bad is {cve}",
+        "{cve} kya hai",
+        "{cve} kitna khatarnak hai",
+        "{cve} क्या है",
+        "tell me about the vulnerability {cve}",
+        "{cve} ke baare me batao"
+      ],
+      "network": true
+    },
+    "package_vulns": {
+      "summary": "Check whether a package version has known vulnerabilities",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["vulnerable package", "package vulnerabilities", "is package safe"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["package"],
+        "properties": {
+          "package": {
+            "type": "string",
+            "description": "The package name as its registry writes it, for example react, @types/node or junit:junit.",
+            "maxLength": 214
+          },
+          "version": {
+            "type": "string",
+            "description": "The version you use, for example 4.17.20.",
+            "maxLength": 80
+          },
+          "ecosystem": {
+            "type": "string",
+            "enum": ["npm", "pypi", "nuget", "crates", "maven", "go", "rubygems", "packagist"],
+            "description": "The registry the package is on. Leave out to look on the common ones."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many to show, 1 to 100 (default 25).",
+            "minimum": 1,
+            "maximum": 100
+          }
+        }
+      },
+      "example": {
+        "package": "lodash",
+        "version": "4.17.20",
+        "ecosystem": "npm"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "is {package} {version} vulnerable",
+        "known vulnerabilities in the {ecosystem} package {package}",
+        "does the package {package} {version} have vulnerabilities",
+        "security issues in the {package} package",
+        "{package} {version} me koi vulnerability hai kya",
+        "{package} package safe hai kya",
+        "{package} {version} में कोई सुरक्षा खामी है क्या",
+        "{package} package ki vulnerabilities dikhao"
+      ],
+      "network": true
+    },
+    "scan_lockfile": {
+      "summary": "Check a project's lock file for known vulnerabilities",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["scan lockfile", "lock file", "package-lock.json", "requirements.txt"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The lock file, or the project folder. Leave out for the FRIDAY folder.",
+            "maxLength": 1000
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many vulnerable packages to list, 1 to 200 (default 40).",
+            "minimum": 1,
+            "maximum": 200
+          }
+        }
+      },
+      "example": {
+        "path": "."
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "scan {path} for vulnerabilities",
+        "check the lock file {path} for security problems",
+        "are the packages in {path} safe",
+        "{path} me vulnerabilities check karo",
+        "{path} lock file scan karo",
+        "{path} में सुरक्षा खामियां जांचो",
+        "scan my lockfile for vulnerabilities"
+      ],
+      "network": true
+    },
+    "exploited_list": {
+      "summary": "List flaws that are being attacked now",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["exploited vulnerabilities", "kev", "under attack", "ransomware flaws"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "A vendor, product or words, for example \"windows\". Leave out for all.",
+            "maxLength": 120
+          },
+          "days": {
+            "type": "integer",
+            "description": "Only flaws added in the last so many days.",
+            "minimum": 1,
+            "maximum": 3650
+          },
+          "ransomware": {
+            "type": "boolean",
+            "description": "Only flaws used in ransomware attacks."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many to show, 1 to 100 (default 10).",
+            "minimum": 1,
+            "maximum": 100
+          }
+        }
+      },
+      "example": {
+        "query": "windows",
+        "limit": 5
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "which vulnerabilities are being exploited right now",
+        "exploited vulnerabilities in {query}",
+        "flaws under attack in {query}",
+        "abhi kaun si vulnerabilities exploit ho rahi hain",
+        "{query} ki exploited vulnerabilities dikhao",
+        "अभी किन खामियों पर हमले हो रहे हैं",
+        "{query} की एक्सप्लॉइट हो रही खामियां दिखाओ",
+        "newly exploited vulnerabilities in the last {days} days"
+      ],
+      "network": true
+    },
+    "exploit_likelihood": {
+      "summary": "Tell how likely a CVE is to be attacked",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["epss", "exploit likelihood", "chance of attack"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["cve"],
+        "properties": {
+          "cve": {
+            "type": "string",
+            "description": "One CVE number, or several separated by commas.",
+            "maxLength": 1500
+          }
+        }
+      },
+      "example": {
+        "cve": "CVE-2021-44228, CVE-2024-3094"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "how likely is {cve} to be exploited",
+        "epss score of {cve}",
+        "which should I patch first {cve}",
+        "{cve} ka epss score batao",
+        "{cve} par attack hone ka chance kitna hai",
+        "{cve} पर हमले की संभावना कितनी है"
+      ],
+      "network": true
+    },
+    "end_of_life": {
+      "summary": "Tell when software goes out of support",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["end of life", "eol date", "out of support", "still supported"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["product"],
+        "properties": {
+          "product": {
+            "type": "string",
+            "description": "The software, with its version if you like, for example \"python 3.9\" or \"Windows 10\".",
+            "maxLength": 120
+          },
+          "version": {
+            "type": "string",
+            "description": "The version, when it is not in the name.",
+            "maxLength": 60
+          }
+        }
+      },
+      "example": {
+        "product": "python 3.9"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "is {product} still supported",
+        "when does {product} go end of life",
+        "end of life date of {product}",
+        "when does support for {product} end",
+        "{product} ka support kab khatam hoga",
+        "kya {product} abhi supported hai",
+        "{product} का सपोर्ट कब खत्म होगा",
+        "{product} ki eol date batao"
+      ],
+      "network": true
+    }
+  }
+}

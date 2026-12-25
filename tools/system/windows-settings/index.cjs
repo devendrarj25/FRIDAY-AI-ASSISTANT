@@ -59,10 +59,66 @@ async function ps(ctx, script, params, timeoutMs = 30000) {
   };
 }
 
+const wifiSaid = (text) => {
+  const said = parse.wlanSaid(text);
+  return said ? `Windows said: ${said}` : "Windows gave no Wi-Fi details.";
+};
+
 const clampLevel = (value) => {
   const n = Number(value);
   return Number.isInteger(n) && n >= 0 && n <= 100 ? n : null;
 };
+
+/** How far "louder" or "dimmer" goes when nobody says how much. */
+const STEP = 10;
+
+/**
+ * Set a level (0 to 100), or move it up or down from where it is now. The present level is read before anything
+ * changes, so "a little quieter" is never a guess, and the answer says before and after.
+ */
+async function moveLevel(input, ctx, { script, get, set, what, levelOf }) {
+  const said = (value) => value != null && value !== "";
+  if (said(input.level) === said(input.change))
+    return {
+      ok: false,
+      error: said(input.level)
+        ? "Give a level or a change, not both."
+        : "Give a level from 0 to 100, or say up or down.",
+    };
+  const fixed = said(input.level) ? clampLevel(input.level) : null;
+  const by = said(input.by) ? clampLevel(input.by) : STEP;
+  if (said(input.level)) {
+    if (fixed == null) return { ok: false, error: "level must be 0 to 100." };
+  } else {
+    if (input.change !== "up" && input.change !== "down")
+      return { ok: false, error: "change must be up or down." };
+    if (!by) return { ok: false, error: "by must be a whole number from 1 to 100." };
+  }
+  if (input.probe)
+    return {
+      ok: true,
+      probe: true,
+      would: `set ${what}`,
+      ...(fixed == null ? { change: input.change, by } : { level: fixed }),
+    };
+  const now = await ps(ctx, script, { op: get });
+  if (!now.ok) return now;
+  const before = clampLevel(now.level);
+  if (before == null) return { ok: false, error: `Windows did not say what the ${what} is now.` };
+  const level = fixed ?? Math.min(100, Math.max(0, before + (input.change === "up" ? by : -by)));
+  const muted = now.muted ? { note: "The speakers are muted, so nothing is heard yet." } : {};
+  if (level === before)
+    return {
+      ok: true,
+      before,
+      after: before,
+      unchanged: true,
+      note: [`The ${what} is already at ${before}.`, muted.note].filter(Boolean).join(" "),
+    };
+  const out = await ps(ctx, script, { op: set, level });
+  if (!out.ok) return out;
+  return { ...out, before, after: clampLevel(levelOf(out)) ?? level, ...muted };
+}
 
 /* ---------------------------------------------------------------- keep awake */
 
@@ -150,24 +206,28 @@ async function allowSleep(_input, _ctx) {
 
 const ACTIONS = {
   volume: (input, ctx) => ps(ctx, "audio.ps1", { op: "get" }),
-  set_volume: (input, ctx) => {
-    const level = clampLevel(input.level);
-    if (level == null) return { ok: false, error: "level must be 0 to 100." };
-    if (input.probe) return { ok: true, probe: true, would: "set volume", level };
-    return ps(ctx, "audio.ps1", { op: "set", level });
-  },
+  set_volume: (input, ctx) =>
+    moveLevel(input, ctx, {
+      script: "audio.ps1",
+      get: "get",
+      set: "set",
+      what: "volume",
+      levelOf: (out) => out.now && out.now.level,
+    }),
   mute: (input, ctx) => {
     const on = input.on !== false;
     if (input.probe) return { ok: true, probe: true, would: on ? "mute" : "unmute" };
     return ps(ctx, "audio.ps1", { op: "mute", on });
   },
   brightness: (input, ctx) => ps(ctx, "settings.ps1", { op: "brightness_get" }),
-  set_brightness: (input, ctx) => {
-    const level = clampLevel(input.level);
-    if (level == null) return { ok: false, error: "level must be 0 to 100." };
-    if (input.probe) return { ok: true, probe: true, would: "set brightness", level };
-    return ps(ctx, "settings.ps1", { op: "brightness_set", level });
-  },
+  set_brightness: (input, ctx) =>
+    moveLevel(input, ctx, {
+      script: "settings.ps1",
+      get: "brightness_get",
+      set: "brightness_set",
+      what: "brightness",
+      levelOf: (out) => out.level,
+    }),
   power_plans: async (input, ctx) => {
     const out = await ps(ctx, "settings.ps1", { op: "power_list" });
     if (!out.ok) return out;
@@ -269,10 +329,11 @@ const ACTIONS = {
     if (!out.ok) return out;
     if (parse.wlanNeedsLocation(out.text)) return LOCATION_OFF;
     const interfaces = parse.parseWlanInterfaces(out.text);
+    // Nothing readable is not "no adapter": the service may be off. Windows' own sentence says which.
     return {
       ok: true,
       interfaces,
-      note: interfaces.length ? undefined : "No Wi-Fi adapter found.",
+      note: interfaces.length ? undefined : wifiSaid(out.text),
     };
   },
   wifi_networks: async (input, ctx) => {
@@ -280,7 +341,12 @@ const ACTIONS = {
     if (!out.ok) return out;
     if (parse.wlanNeedsLocation(out.text)) return LOCATION_OFF;
     const networks = parse.parseWlanNetworks(out.text);
-    return { ok: true, count: networks.length, networks };
+    return {
+      ok: true,
+      count: networks.length,
+      networks,
+      note: networks.length ? undefined : wifiSaid(out.text),
+    };
   },
   keep_awake: keepAwake,
   allow_sleep: allowSleep,

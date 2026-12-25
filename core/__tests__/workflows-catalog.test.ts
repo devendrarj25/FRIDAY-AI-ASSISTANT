@@ -41,6 +41,16 @@ function walkWorkflowJson(dir: string, out: string[] = []): string[] {
 describe("shipped workflow catalog", () => {
   const files = walkWorkflowJson(path.join(ROOT, "workflows"));
 
+  it("keeps the action and arguments of a tool step", () => {
+    const { items } = capabilities.list({ appRoot: ROOT, workspaceRoot: null });
+    const pack = items.find((item) => item.id === "workflows/saved/downloads-hygiene-chain");
+    expect(pack?.steps?.find((step) => step.kind === "tool")).toMatchObject({
+      ref: "tools/filesystem/files",
+      action: "list",
+      args: { path: "downloads" },
+    });
+  });
+
   it("ships at least 80 real workflow.json packs, all disabled, with long step chains", () => {
     expect(files.length).toBeGreaterThanOrEqual(110);
     const ids = new Set<string>();

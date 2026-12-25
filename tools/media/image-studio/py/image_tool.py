@@ -17,6 +17,7 @@ import json
 import os
 import shutil
 import sys
+import unicodedata
 from pathlib import Path
 
 try:
@@ -27,6 +28,18 @@ except ImportError:  # pragma: no cover - reported to the desktop as a missing p
     HAVE_PIL = False
 
 BATCH_LIMIT = 500
+# Windows' own fonts for Indian and other scripts first, then what a Linux machine has.
+FONTS = (
+    "Nirmala.ttc",
+    "Nirmala.ttf",
+    "segoeui.ttf",
+    "mangal.ttf",
+    "seguisym.ttf",
+    "msgothic.ttc",
+    "NotoSansDevanagari-Regular.ttf",
+    "FreeSans.ttf",
+    "DejaVuSans.ttf",
+)
 FORMATS = {
     "png": "PNG",
     "jpg": "JPEG",
@@ -397,11 +410,32 @@ def op_thumbnail(req: dict) -> dict:
     return {"ok": True, **_save(thumb, req["out"])}
 
 
-def _font(size: int):
+def _has_letters(font, text: str) -> bool:
+    """Does the font draw every letter, instead of the empty box it draws for one it does not know?"""
     try:
-        return ImageFont.load_default(size)
+        box = bytes(font.getmask("\uffff"))
+        letters = [ch for ch in set(text) if unicodedata.category(ch)[0] in "LNSP"]
+        return all(bytes(font.getmask(ch)) != box for ch in letters)
+    except (OSError, UnicodeError):
+        return False
+
+
+def _font(size: int, text: str = ""):
+    """The built-in font, or the first font of this PC that has the letters (Hindi, for example)."""
+    try:
+        font = ImageFont.load_default(size)
     except TypeError:  # an older Pillow without a sized default font
         return ImageFont.load_default()
+    if not text or _has_letters(font, text):
+        return font
+    for name in FONTS:
+        try:
+            other = ImageFont.truetype(name, size)
+        except OSError:
+            continue
+        if _has_letters(other, text):
+            return other
+    return None
 
 
 def op_contact_sheet(req: dict) -> dict:
@@ -436,7 +470,9 @@ def op_watermark(req: dict) -> dict:
         raise ToolError("Give the watermark text.")
     layer = Image.new("RGBA", image.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(layer)
-    font = _font(max(12, image.size[0] // 24))
+    font = _font(max(12, image.size[0] // 24), text)
+    if font is None:
+        raise ToolError("No font on this PC has all of these letters. Write the watermark in Latin letters.")
     box = draw.textbbox((0, 0), text, font=font)
     tw, th = box[2] - box[0], box[3] - box[1]
     pad = max(8, image.size[0] // 60)

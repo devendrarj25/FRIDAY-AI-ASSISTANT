@@ -236,11 +236,11 @@ describe("speech and reply", () => {
     resetStyleCorrection();
   });
 
-  it("plans a timer, a calculation, a recall, and a named open", () => {
+  it("plans a calculation and a recall, and leaves a timer and a named open to the real tools", () => {
     resetArc();
     noteArc({ topic: "the pin", feeling: "neutral", at: 5, source: "voice" });
     expect(everydayPlan("what is 12 times 8")?.text).toBe("96.");
-    expect(everydayPlan("set a timer for 10 minutes")?.undo).toBe(true);
+    expect(everydayPlan("set a timer for 10 minutes")).toBeNull();
     expect(everydayPlan("yaad hai")?.text).toMatch(/the pin/);
     // Nothing here opens an app, so it must not say it did: the real tool path answers.
     expect(everydayPlan("open notepad")).toBeNull();

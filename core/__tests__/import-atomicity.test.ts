@@ -195,8 +195,104 @@ describe("createArchive", () => {
     },
   );
 
-  it("uses Compress-Archive only for a .zip destination", () => {
-    const src = fs.readFileSync(path.resolve(process.cwd(), "electron/importer.cjs"), "utf8");
-    expect(src).toContain('process.platform === "win32" && !/\\.zip$/i.test(to)');
+  it("writes a real zip for a .zip name, reads both formats back, and never replaces a file unasked", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-archive-"));
+    try {
+      const source = path.join(dir, "pack");
+      fs.mkdirSync(path.join(source, "sub"), { recursive: true });
+      fs.writeFileSync(path.join(source, "a.txt"), "hello ".repeat(500));
+      fs.writeFileSync(path.join(source, "sub", "ü.bin"), Buffer.from([0, 1, 2, 255]));
+      fs.writeFileSync(path.join(source, "zeros.txt"), "0".repeat(200_000));
+      const zip = path.join(dir, "out", "pack.zip");
+      expect(await importer.createArchive(source, zip)).toMatchObject({ ok: true, via: "zip" });
+      expect(fs.readFileSync(zip).subarray(0, 4).toString("latin1")).toBe("PK\x03\x04");
+      const listed = importer.listArchive(zip);
+      expect(listed.entries.map((entry: { name: string }) => entry.name).sort()).toEqual([
+        "pack/a.txt",
+        "pack/sub/ü.bin",
+        "pack/zeros.txt",
+      ]);
+      const back = path.join(dir, "back");
+      expect(await importer.extractZipDetailed(zip, back)).toMatchObject({
+        ok: true,
+        via: "archive-safe",
+      });
+      expect([...fs.readFileSync(path.join(back, "pack", "sub", "ü.bin"))]).toEqual([0, 1, 2, 255]);
+      const size = fs.statSync(zip).size;
+      expect(await importer.createArchive(path.join(source, "a.txt"), zip)).toMatchObject({
+        ok: false,
+        exists: true,
+      });
+      expect(fs.statSync(zip).size).toBe(size);
+      expect(
+        (await importer.createArchive(path.join(source, "a.txt"), zip, { overwrite: true })).ok,
+      ).toBe(true);
+      expect(importer.listArchive(zip).entries).toEqual([{ name: "a.txt", bytes: 3000 }]);
+      expect((await importer.createArchive(source, path.join(dir, "x.7z"))).ok).toBe(false);
+      expect(fs.readdirSync(path.join(dir, "out"))).toEqual(["pack.zip"]);
+      if (HAS_TAR) {
+        const tgz = path.join(dir, "pack.tar.gz");
+        expect((await importer.createArchive(source, tgz)).ok).toBe(true);
+        expect(importer.listArchive(tgz).entries).toHaveLength(3);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("extracting into a folder that already holds the owner's files", () => {
+  const setup = async () => {
+    const dir = temp();
+    const source = path.join(dir, "src");
+    fs.mkdirSync(source);
+    fs.writeFileSync(path.join(source, "sample.txt"), "old");
+    const zip = path.join(dir, "a.zip");
+    expect((await importer.createArchive(source, zip)).ok).toBe(true);
+    const dest = path.join(dir, "dest");
+    fs.mkdirSync(path.join(dest, "src"), { recursive: true });
+    fs.writeFileSync(path.join(dest, "important.txt"), "keep me");
+    return { dir, zip, dest };
+  };
+
+  it("an archive nothing can read leaves the folder exactly as it was", async () => {
+    const { dir, zip, dest } = await setup();
+    const bytes = fs.readFileSync(zip);
+    // Compression method 14 (LZMA) with no LZMA data: the guarded reader gives up, and no external tool can read it.
+    bytes.writeUInt16LE(14, bytes.indexOf("PK\x01\x02") + 10);
+    bytes.writeUInt16LE(14, 8);
+    const odd = path.join(dir, "odd.zip");
+    fs.writeFileSync(odd, bytes);
+    const result = await importer.extractZipDetailed(odd, dest);
+    expect(result.ok).toBe(false);
+    expect(fs.readFileSync(path.join(dest, "important.txt"), "utf8")).toBe("keep me");
+    expect(fs.readdirSync(dir).sort()).toEqual(["a.zip", "dest", "odd.zip", "src"]);
+  });
+
+  it("does not take an external tool's word: half a file is no unpacked archive", async () => {
+    const { dir, zip } = await setup();
+    const work = path.join(dir, "work");
+    fs.mkdirSync(path.join(work, "src"), { recursive: true });
+    fs.writeFileSync(path.join(work, "src", "sample.txt"), "");
+    expect(importer.unlikeItsList(zip, work)).toMatch(/not what the archive lists/);
+    fs.writeFileSync(path.join(work, "src", "sample.txt"), "OLD");
+    expect(importer.unlikeItsList(zip, work)).toMatch(/not what the archive lists/);
+    fs.writeFileSync(path.join(work, "src", "sample.txt"), "old");
+    expect(importer.unlikeItsList(zip, work)).toBeNull();
+  });
+
+  it("refuses to replace a file unless asked, and never touches the others", async () => {
+    const { zip, dest } = await setup();
+    const mine = path.join(dest, "src", "sample.txt");
+    fs.writeFileSync(mine, "MY EDITS");
+    const refused = await importer.extractZipDetailed(zip, dest);
+    expect(refused).toMatchObject({ ok: false, exists: true, conflicts: ["src/sample.txt"] });
+    expect(fs.readFileSync(mine, "utf8")).toBe("MY EDITS");
+    expect(await importer.extractZipDetailed(zip, dest, { overwrite: true })).toMatchObject({
+      ok: true,
+      files: 1,
+    });
+    expect(fs.readFileSync(mine, "utf8")).toBe("old");
+    expect(fs.readFileSync(path.join(dest, "important.txt"), "utf8")).toBe("keep me");
   });
 });

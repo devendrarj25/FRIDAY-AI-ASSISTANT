@@ -24,6 +24,7 @@ const path = require("path");
 const sandbox = require("./sandbox.cjs");
 const skills = require("./skills.cjs");
 const toolchain = require("./toolchain.cjs");
+const toolLifecycle = require("./tool-lifecycle.cjs");
 
 /* ------------------------------------------------------------ dependencies */
 
@@ -202,44 +203,6 @@ try {
 `;
 }
 
-/**
- * Tool-pack harness (schema 2): load the entry once, then call run() for every action with its
- * own example, the way the runtime calls it (`input.action` and `ctx.action`). A throw fails the
- * check, and so does an action that answers its own example with `{ok: false}`, unless the answer
- * is an honest one about this machine (`needsInstall`, `unsupported`, `offline`): those are kept
- * in the result as `environment` and pass.
- */
-function toolActionsHarness(entryFile, actions) {
-  return `import { createRequire } from "node:module";
-import { writeFileSync } from "node:fs";
-const require = createRequire(${JSON.stringify(entryFile)});
-const results = {};
-try {
-  const mod = require(${JSON.stringify(entryFile)});
-  const fn = mod && (typeof mod.run === "function" ? mod.run : typeof mod === "function" ? mod : null);
-  if (!fn) throw new Error("tool does not export run(input, ctx)");
-  const failed = [];
-  const environment = {};
-  for (const action of ${JSON.stringify(actions)}) {
-    const input = { ...action.example, action: action.name };
-    const value = await fn(input, { action: action.name });
-    results[action.name] = value === undefined ? null : value;
-    if (value && typeof value === "object" && value.ok === false) {
-      const honest = value.needsInstall ? "needsInstall" : value.unsupported ? "unsupported" : value.offline ? "offline" : "";
-      if (honest) environment[action.name] = honest;
-      else failed.push(action.name + ": " + String(value.error || "answered ok:false").slice(0, 200));
-    }
-  }
-  if (failed.length) throw new Error("tool actions failed their own example: " + failed.join("; "));
-  writeFileSync("result.json", JSON.stringify({ ok: true, value: results, environment }));
-  console.log("tool actions answered");
-} catch (error) {
-  console.error(String(error && error.stack || error));
-  process.exit(1);
-}
-`;
-}
-
 /** The actions of a schema-2 tool manifest the sandbox can run (not kernel-backed). */
 function runnableToolActions(manifest) {
   const actions =
@@ -259,6 +222,53 @@ function runnableToolActions(manifest) {
           ? action.example
           : {},
     }));
+}
+
+/**
+ * The check of a tool: the same copy of the whole pack, the same sandbox and the same call as a real run (tool-lifecycle.cjs
+ * runPack), so what passes here also works later. A schema-2 pack answers every action's own example; an answer of
+ * `{ok:false}` fails unless it is an honest one about this machine (`needsInstall`, `unsupported`, `offline`). `sha256`
+ * names the exact files that were tested; the owner's record pins it on a pass.
+ */
+async function toolSmokeTest({ root, dir, id }) {
+  const pack = toolLifecycle.loadPack(dir);
+  if (!pack.ok) return { ok: false, mode: "manifest", output: pack.error, value: null };
+  const { manifest, sha256 } = pack;
+  if (pack.draft)
+    return { ok: false, mode: "draft", status: "draft", output: toolLifecycle.NO_CODE, sha256 };
+  if (!pack.entry)
+    return {
+      ok: false,
+      mode: "manifest",
+      output: `entry file "${manifest.entry || "index.cjs"}" is missing on disk`,
+      sha256,
+    };
+  const actions = runnableToolActions(manifest);
+  const declared = manifest.selfTest || manifest.self_test || null;
+  const shared = toolLifecycle.runContext(manifest, root, id || "");
+  const mode = actions?.length ? "actions" : declared ? "self-test" : "load";
+  const selfTest = { export: declared?.export || "selfTest", input: declared?.input ?? {} };
+  const result = await toolLifecycle.runPack({
+    root,
+    pack,
+    mode,
+    selfTest,
+    calls: actions?.length
+      ? actions.map(({ name, example }) => ({
+          name,
+          input: { ...example, action: name },
+          ctx: { action: name, ...shared },
+        }))
+      : [{ name: "run", input: selfTest.input, ctx: { action: "run", ...shared } }],
+    timeoutMs: 45000,
+  });
+  return {
+    ok: Boolean(result.ok && result.result?.ok),
+    mode,
+    output: result.output || "",
+    value: result.result?.value ?? null,
+    sha256,
+  };
 }
 
 /** Python harness: import the module by path, then run its self-test. */
@@ -314,10 +324,11 @@ function entryOf(dir, tree) {
  * Run one installed capability through the real sandbox.
  * @returns {Promise<{ok:boolean, output:string, mode:string, value:any}>}
  */
-async function smokeTest({ root, dir, tree }) {
+async function smokeTest({ root, dir, tree, id }) {
   if (!root) return { ok: false, mode: "sandbox", output: "No FRIDAY workspace is selected." };
   if (!dir || !fs.existsSync(dir))
     return { ok: false, mode: "sandbox", output: "The installed capability folder is missing." };
+  if (tree === "tools") return toolSmokeTest({ root, dir, id });
 
   const { manifest, file, name } = entryOf(dir, tree);
   const selfTest = manifest?.selfTest || manifest?.self_test || null;
@@ -337,34 +348,11 @@ async function smokeTest({ root, dir, tree }) {
       : { ok: false, mode: "manifest", output: "no readable manifest" };
   }
 
-  // A tool pack gets the network only for the exact "network" permission; its own
-  // `allowNetwork` or capability list is not read.
-  const allowNetwork =
-    tree === "tools"
-      ? Array.isArray(manifest?.permissions) && manifest.permissions.includes("network")
-      : Boolean(
-          manifest?.allowNetwork ||
-          (Array.isArray(manifest?.capabilities) && manifest.capabilities.includes("web.access")) ||
-          (Array.isArray(manifest?.permissions) && manifest.permissions.includes("network")),
-        );
-
-  const toolActions =
-    tree === "tools" && !file.endsWith(".py") ? runnableToolActions(manifest) : null;
-  if (toolActions && toolActions.length) {
-    const result = await sandbox.runIsolated({
-      root,
-      code: toolActionsHarness(file, toolActions),
-      language: "node",
-      timeoutMs: 45000,
-      allowNetwork,
-    });
-    return {
-      ok: Boolean(result.ok && result.result?.ok),
-      mode: "actions",
-      output: result.output || "",
-      value: result.result?.value ?? null,
-    };
-  }
+  const allowNetwork = Boolean(
+    manifest?.allowNetwork ||
+    (Array.isArray(manifest?.capabilities) && manifest.capabilities.includes("web.access")) ||
+    (Array.isArray(manifest?.permissions) && manifest.permissions.includes("network")),
+  );
 
   // Skills already have a real sandbox harness — reuse it exactly.
   if (tree === "skills" && file.endsWith(".mjs")) {
@@ -451,7 +439,9 @@ function declaredDependencies(dir, tree) {
  */
 async function verifyCapability({ root }, { id, tree, dir }, options = {}) {
   const emit = typeof options.emit === "function" ? options.emit : () => {};
-  const allowInstall = options.allowInstall !== false;
+  // A tool with no code yet has nothing to test, and nothing is installed for it.
+  const draft = tree === "tools" && dir ? toolLifecycle.loadPack(dir) : null;
+  const allowInstall = options.allowInstall !== false && !draft?.draft;
   const attempts = [];
   const installed = [];
   const tried = new Set();
@@ -495,7 +485,8 @@ async function verifyCapability({ root }, { id, tree, dir }, options = {}) {
 
   for (let round = 0; round < 3; round += 1) {
     emit({ phase: round === 0 ? "Testing" : "Retesting", id });
-    const test = await smokeTest({ root, dir, tree });
+    const test = await smokeTest({ root, dir, tree, id });
+    const tested = test.sha256 ? { sha256: test.sha256 } : {};
     attempts.push({ ok: test.ok, mode: test.mode, output: String(test.output || "").slice(-2000) });
     if (test.ok)
       return {
@@ -504,6 +495,7 @@ async function verifyCapability({ root }, { id, tree, dir }, options = {}) {
         status: "verified",
         mode: test.mode,
         value: test.value ?? null,
+        ...tested,
         installed,
         attempts,
       };
@@ -513,7 +505,8 @@ async function verifyCapability({ root }, { id, tree, dir }, options = {}) {
       return {
         ok: false,
         id,
-        status: missing ? "needs-manual-step" : "failed",
+        ...tested,
+        status: test.status || (missing ? "needs-manual-step" : "failed"),
         error: String(test.output || "").slice(-1200) || "the capability failed its smoke test",
         ...(missing ? { guide: manualGuide(missing, resolveDependency(missing)) } : {}),
         attempts,
@@ -546,7 +539,6 @@ async function verifyCapability({ root }, { id, tree, dir }, options = {}) {
 }
 
 module.exports = {
-  toolActionsHarness,
   runnableToolActions,
   missingFromOutput,
   resolveDependency,

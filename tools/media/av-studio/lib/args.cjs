@@ -10,6 +10,15 @@ const VIDEO_TARGETS = ["mp4", "mkv", "webm", "gif"];
 const QUALITY = ["low", "medium", "high"];
 
 /** "90", "1:30", "01:02:03.5" or 90 → seconds; null when it is not a time. */
+/** A time that was given must be readable; one that was not given is null. */
+function givenTime(value) {
+  if (value == null || String(value).trim() === "") return null;
+  const seconds = parseTime(value);
+  if (seconds === null)
+    throw new Error(`I could not read the time "${value}". Give it like 1:30, 1:02:03 or 90.`);
+  return seconds;
+}
+
 function parseTime(value) {
   if (typeof value === "number") return Number.isFinite(value) && value >= 0 ? value : null;
   const text = String(value ?? "").trim();
@@ -20,7 +29,8 @@ function parseTime(value) {
   const hours = Number(m[1] || 0);
   const minutes = Number(m[2]);
   const seconds = Number(m[3]);
-  if (minutes >= 60 || seconds >= 60) return null;
+  // "90:00" is ninety minutes; with hours in front the minutes stay below sixty.
+  if ((m[1] && minutes >= 60) || seconds >= 60) return null;
   return hours * 3600 + minutes * 60 + seconds;
 }
 
@@ -111,7 +121,8 @@ function videoCodec(to, quality = "medium") {
   }
 }
 
-const head = (overwrite) => ["-hide_banner", "-nostdin", overwrite ? "-y" : "-n"];
+/** No `-nostdin` here: a polite stop writes `q` to FFmpeg's input, and with it the file is never finished. */
+const head = (overwrite) => ["-hide_banner", overwrite ? "-y" : "-n"];
 
 /** ffprobe JSON for one file. */
 const probeArgs = (input) => [
@@ -179,8 +190,8 @@ function extractAudioArgs(input, out, { to = "mp3", quality = "medium", overwrit
  * Otherwise it re-encodes for an exact cut.
  */
 function trimArgs(input, out, { start, end, copy = true, overwrite = false } = {}) {
-  const from = parseTime(start) ?? 0;
-  const to = parseTime(end);
+  const from = givenTime(start) ?? 0;
+  const to = givenTime(end);
   if (to !== null && to <= from) throw new Error("The end must be after the start.");
   const span = to === null ? [] : ["-t", fmtNum(to - from)];
   const codec = copy ? ["-c", "copy", "-avoid_negative_ts", "make_zero"] : [];
@@ -593,6 +604,7 @@ module.exports = {
   VIDEO_TARGETS,
   QUALITY,
   parseTime,
+  givenTime,
   formatTime,
   srtTime,
   probeArgs,

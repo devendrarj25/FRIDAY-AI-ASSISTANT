@@ -3,7 +3,10 @@
 // Table maths over a sheet grid whose first row is the header: find a column, describe it, filter, pivot and find
 // duplicate rows. Pure functions.
 
-const { colIndex } = require("./xlsx.cjs");
+const path = require("node:path");
+
+const ELECTRON = path.join(__dirname, "..", "..", "..", "..", "electron");
+const { colIndex } = require(path.join(ELECTRON, "xlsx-book.cjs"));
 
 /** A column by header name (case and spacing ignored) or by letter ("C"): its index, or -1. */
 function findColumn(header, column) {
@@ -23,18 +26,20 @@ function findColumn(header, column) {
   return -1;
 }
 
-/** A cell as a number: 1,234.50, ₹ 99, 12% and (5) all count; anything else is NaN. */
+/** A cell as a number: 1,234.50, ₹ 99, Rs. 99, 12%, १०० and (5) all count; anything else is NaN. */
 function toNumber(value) {
   if (typeof value === "number") return value;
   if (typeof value === "boolean" || value == null) return NaN;
-  let t = String(value).trim();
+  let t = String(value)
+    .replace(/[\u0966-\u096f]/g, (digit) => String(digit.charCodeAt(0) - 0x0966))
+    .trim();
   if (!t) return NaN;
   let negative = false;
   if (/^\(.*\)$/.test(t)) {
     negative = true;
     t = t.slice(1, -1);
   }
-  t = t.replace(/[,\s₹$€£¥%]/g, "");
+  t = t.replace(/^([-+]?)\s*(?:rs\.?|inr)\s*/i, "$1").replace(/[,\s₹$€£¥%]|\/-$/g, "");
   if (!/^[-+]?\d*\.?\d+(e[-+]?\d+)?$/i.test(t)) return NaN;
   const n = Number(t);
   return negative ? -n : n;
@@ -46,7 +51,18 @@ const round = (n) => (Number.isFinite(n) ? Math.round(n * 1e6) / 1e6 : null);
 function stats(values) {
   const nums = values.map(toNumber).filter(Number.isFinite);
   const empty = values.filter(isEmpty).length;
-  if (!nums.length) return { count: values.length - empty, numeric: 0, empty };
+  if (!nums.length) {
+    // A date column has no sum or mean; ISO text sorts as dates do.
+    const dates = values.filter((v) => /^\d{4}-\d{2}-\d{2}(T|$)/.test(String(v))).sort();
+    return {
+      count: values.length - empty,
+      numeric: 0,
+      empty,
+      ...(dates.length
+        ? { dates: dates.length, earliest: dates[0], latest: dates[dates.length - 1] }
+        : {}),
+    };
+  }
   const sorted = [...nums].sort((a, b) => a - b);
   const sum = nums.reduce((s, n) => s + n, 0);
   const mean = sum / nums.length;

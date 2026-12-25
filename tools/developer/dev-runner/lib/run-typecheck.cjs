@@ -32,6 +32,7 @@ async function run({ root, probe = false } = {}) {
     cwd: dir,
     code: result.code,
     output: String(result.output || "").slice(-8000),
+    ...(result.ok ? {} : { error: "The type check found problems; the output says which." }),
   };
 }
 

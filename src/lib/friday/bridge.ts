@@ -10,6 +10,20 @@ type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void };
 
 export type BridgeEvent = { type: string; data: unknown };
 
+/** A toolkit action a model asked for that changes something. The kernel ran nothing; the owner decides. */
+export type ToolProposal = {
+  /** "<toolkit id>#<action>" */
+  id: string;
+  wire: string;
+  name: string;
+  action: string;
+  summary: string;
+  risk: "write";
+  args: Record<string, unknown>;
+  /** The action's own question, with the arguments in it. */
+  prompt: string;
+};
+
 declare global {
   interface Window {
     friday?: {
@@ -102,6 +116,10 @@ declare global {
         /** A speculative text-only draft: no stored line, no phone mirror, no tool. Only `true` counts. */
         draft?: boolean;
         system?: string;
+        /** This surface shows a change the model asks for as a button; without it the kernel proposes none. */
+        toolProposals?: boolean;
+        /** The toolkit actions closest to the request ("<toolkit id>#<action>", at most 8). */
+        toolHints?: string[];
         /** Recent turns of the one shared thread, so the model answers inside the conversation. */
         history?: { role: "user" | "friday"; text: string; sensitive?: boolean }[];
       }) => string;
@@ -148,6 +166,10 @@ declare global {
       ) => () => void;
       onChatTool?: (
         cb: (event: { requestId: string; modelId?: string; name: string }) => void,
+      ) => () => void;
+      /** A change the model asked for. Nothing ran: the owner's press starts it, through main's own gate. */
+      onChatToolProposal?: (
+        cb: (event: { requestId: string; modelId?: string; proposal: ToolProposal }) => void,
       ) => () => void;
       onChatDone?: (
         cb: (event: {

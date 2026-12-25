@@ -11,8 +11,8 @@ const lib = (name) => require(`./lib/${name}.cjs`);
 /** Run a moved single-purpose tool from ./lib, with fixed inputs on top. */
 const pass =
   (name, fixed = {}) =>
-  (input) =>
-    lib(name).run({ ...input, ...fixed });
+  (input, ctx) =>
+    lib(name).run({ ...input, ...fixed }, ctx);
 
 /**
  * A kernel-backed action has no body here: the desktop runs it through the kernel's tool.exec, after the gate
@@ -42,7 +42,7 @@ const ACTIONS = {
 };
 
 /** run({ action, ...params }) — one toolkit, many actions. */
-async function run(input = {}) {
+async function run(input = {}, ctx = {}) {
   const { action, ...params } = input && typeof input === "object" ? input : {};
   const name = String(action || "");
   if (!Object.prototype.hasOwnProperty.call(ACTIONS, name)) {
@@ -52,7 +52,7 @@ async function run(input = {}) {
     };
   }
   try {
-    return await ACTIONS[name](params);
+    return await ACTIONS[name](params, ctx || {});
   } catch (error) {
     return { ok: false, action: name, error: String((error && error.message) || error) };
   }

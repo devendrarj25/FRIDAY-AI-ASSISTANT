@@ -12,6 +12,7 @@ import {
 import { copyText } from "@/lib/friday/clipboard";
 import { formatOwnerDate } from "@/lib/friday/settings-runtime";
 import { cn } from "@/lib/utils";
+import type { OfferedAction } from "@/lib/friday/brain/tool-proposals";
 
 /**
  * The Manual-mode transcript. One row component serves all three chat
@@ -114,6 +115,60 @@ export function TypingDots() {
   );
 }
 
+const CHIP =
+  "rounded-ctl border border-primary/30 px-2 py-0.5 text-meta-sm text-primary transition-colors hover:bg-primary/10 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary";
+
+const argText = (value: unknown) =>
+  typeof value === "string" ? value : (JSON.stringify(value) ?? String(value));
+
+/**
+ * A change a model asked for, with every argument in full, because the model wrote them. The press starts the usual
+ * run: the main process asks as the owner's dial says, and "Done" comes from that run's own result.
+ */
+function OfferedChange({
+  offer,
+  answerSize,
+  onRun,
+}: {
+  offer: OfferedAction;
+  answerSize: string;
+  onRun: (() => void) | undefined;
+}) {
+  const state = {
+    waiting: "Nothing has run yet.",
+    running: "Started. Approve it if FRIDAY asks.",
+    done: "Done.",
+    failed: `Not done: ${offer.note || "no reason was given"}`,
+  }[offer.state];
+  return (
+    <div
+      role="group"
+      aria-label={`Suggested change: ${offer.label}`}
+      className="mt-1.5 rounded-ctl border border-primary/20 bg-primary/5 px-2 py-1"
+    >
+      <p className={cn("break-words text-foreground", answerSize)}>{offer.prompt}</p>
+      {Object.entries(offer.args).map(([name, value]) => (
+        <p
+          key={name}
+          className="max-h-32 overflow-y-auto whitespace-pre-wrap break-all font-mono text-meta-sm text-muted-foreground"
+        >
+          {name.replace(/_/g, " ")}: {argText(value)}
+        </p>
+      ))}
+      <div className="mt-1 flex flex-wrap items-center gap-2">
+        {offer.state === "waiting" || offer.state === "failed" ? (
+          <button type="button" disabled={!onRun} onClick={onRun} className={CHIP}>
+            {offer.state === "failed" ? "Try again" : `Run ${offer.label}`}
+          </button>
+        ) : null}
+        <span role="status" className="break-words text-meta-sm text-muted-foreground">
+          {state}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 export const ChatMessageRow = memo(function ChatMessageRow({
   message,
   userBubbleClass,
@@ -124,6 +179,8 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   onEdit,
   extras,
   onChip,
+  onOpen,
+  onOffer,
 }: {
   message: Message;
   userBubbleClass: string;
@@ -138,6 +195,10 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   extras?: TurnExtras | undefined;
   /** Sends a suggested reply as the owner's next turn; absent while a turn runs. */
   onChip?: ((prompt: string) => void) | undefined;
+  /** Opens the page an answer points to. */
+  onOpen?: ((route: string) => void) | undefined;
+  /** Runs a change a model asked for; absent while a turn runs. */
+  onOffer?: ((runId: string, key: string) => void) | undefined;
 }) {
   if (message.role === "user") {
     return (
@@ -224,18 +285,38 @@ export const ChatMessageRow = memo(function ChatMessageRow({
           <p className={cn("whitespace-pre-wrap break-all font-mono", answerSize)}>{row.text}</p>
         </div>
       ))}
-      {extras?.chips?.length ? (
+      {extras?.offers?.map((offer) => (
+        <OfferedChange
+          key={offer.key}
+          offer={offer}
+          answerSize={answerSize}
+          onRun={onOffer && message.runId ? () => onOffer(message.runId!, offer.key) : undefined}
+        />
+      ))}
+      {extras?.chips?.length || extras?.links?.length ? (
         <div className="mt-1.5 flex flex-wrap gap-1" aria-label="Suggested replies">
-          {extras.chips.map((chip) => (
+          {extras.chips?.map((chip) => (
             <button
               key={chip.prompt}
               type="button"
               disabled={!onChip}
               title={`Send "${chip.prompt}"`}
               onClick={() => onChip?.(chip.prompt)}
-              className="rounded-ctl border border-primary/30 px-2 py-0.5 text-meta-sm text-primary transition-colors hover:bg-primary/10 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+              className={CHIP}
             >
               {chip.label}
+            </button>
+          ))}
+          {extras.links?.map((link) => (
+            <button
+              key={link.route}
+              type="button"
+              disabled={!onOpen}
+              title={link.label}
+              onClick={() => onOpen?.(link.route)}
+              className={CHIP}
+            >
+              {link.label}
             </button>
           ))}
         </div>
@@ -262,11 +343,17 @@ export function ChatTranscript({
   onEditLast,
   extras,
   onChip,
+  onOpen,
+  onOffer,
 }: {
   /** Owner-only output and suggested replies per run id (BrainState.turnExtras). */
   extras?: Record<string, TurnExtras> | undefined;
   /** Sends a suggested reply as the owner's next turn. */
   onChip?: ((prompt: string) => void) | undefined;
+  /** Opens the page an answer points to. */
+  onOpen?: ((route: string) => void) | undefined;
+  /** Runs a change a model asked for, after the owner's press. */
+  onOffer?: ((runId: string, key: string) => void) | undefined;
   /** What this level shows (Compact: the newest few; a search: the matches). */
   messages: Message[];
   /** The whole conversation, for "newest" and "a different chat". */
@@ -363,6 +450,8 @@ export function ChatTranscript({
               onEdit={m.id === editId ? onEditLast : undefined}
               extras={m.role === "friday" && m.runId ? extras?.[m.runId] : undefined}
               onChip={busy ? undefined : onChip}
+              onOpen={onOpen}
+              onOffer={busy ? undefined : onOffer}
             />
           ))}
           {busy && (!newest || newest.role === "user" || !newest.text) ? <TypingDots /> : null}

@@ -6,8 +6,12 @@ import {
   chooseTools,
   extractArgs,
   fenceToolOutput,
+  hintsFor,
   lastToolScoredCount,
   MAX_CANDIDATE_TOOLS,
+  MAX_TOOL_HINTS,
+  proposeAction,
+  rankActions,
   resetToolIndex,
   scoredActions,
   templateArgs,
@@ -839,5 +843,170 @@ describe("tool router at 50 toolkits: the shipped catalogue (§6)", () => {
     expect(lane).toBeGreaterThan(-1);
     expect(web).toBeGreaterThan(lane);
     expect(brain).toContain("chips.push({ label: `Install ${need}`, prompt: `install ${need}` });");
+  });
+});
+
+describe("a large catalogue", () => {
+  const act = (
+    name: string,
+    phrases: string[],
+    properties: Record<string, unknown> = {},
+    extra: Record<string, unknown> = {},
+  ) =>
+    ({
+      name,
+      summary: `${name.replace(/_/g, " ")} it`,
+      risk: "safe",
+      effectiveRisk: "safe",
+      default: "on",
+      enabled: true,
+      sensitive: false,
+      keywords: [name.replace(/_/g, " ")],
+      phrases,
+      params: { type: "object", properties, required: Object.keys(properties) },
+      ...extra,
+    }) as unknown as ToolActionInfo;
+  const kit = (slug: string, name: string, actions: ToolActionInfo[], extra = {}) =>
+    tool(`tools/custom/${slug}`, name, name, { category: "custom", actions, ...extra });
+  const text = { type: "string" };
+  const flaws = kit("flaws", "Flaw Lookup", [
+    act("cve", ["explain {cve}", "what is {cve}", "{cve} kya hai"], { cve: text }),
+  ]);
+  const finder = kit("finder", "PC Search", [
+    act("find", ["where is the {query} file on my pc", "{query} file kahan hai"], { query: text }),
+  ]);
+  const windows = kit("windows", "Windows", [
+    act(
+      "close",
+      ["close {title}", "{title} band karo"],
+      { title: text },
+      { risk: "exec", effectiveRisk: "exec" },
+    ),
+  ]);
+  const others = Array.from({ length: 30 }, (_, n) =>
+    kit(`kit-${n}`, `Kit ${n}`, [
+      act("stop", [`gadget${n} recording band karo`, `stop the gadget${n} recording now`]),
+    ]),
+  );
+
+  it("reads a code only where one is said, never out of ordinary words", () => {
+    resetToolIndex();
+    const packs = [flaws, finder];
+    for (const talk of ["what is the meaning of life", "explain quantum computing", "ye kya hai"])
+      expect(chooseActions(talk, packs), talk).toEqual([]);
+    const [pick] = chooseActions("explain CVE-2021-44228", packs);
+    expect(pick?.action?.name).toBe("cve");
+    expect(argsFor(pick!, "explain CVE-2021-44228").args).toEqual({ cve: "CVE-2021-44228" });
+  });
+
+  it("does not search for the words of its own question", () => {
+    resetToolIndex();
+    expect(chooseActions("where is my file", [finder])).toEqual([]);
+    const [pick] = chooseActions("where is the budget file on my pc", [finder]);
+    expect(argsFor(pick!, "where is the budget file on my pc").args).toEqual({ query: "budget" });
+  });
+
+  it("keeps the toolkit whose whole phrase is said among the few it scores", () => {
+    resetToolIndex();
+    const packs = [...others, windows];
+    const found = candidateTools("notepad band karo", packs);
+    expect(found.length).toBeLessThanOrEqual(MAX_CANDIDATE_TOOLS);
+    expect(found).toContain(windows);
+    expect(proposeAction("notepad band karo", packs)).toMatchObject({ args: { title: "notepad" } });
+  });
+
+  it("fills the one name a request leaves with the words the action does not say itself", () => {
+    const packages = act("latest", ["what is the latest version of {package}"], {
+      package: text,
+      ecosystem: { type: "string", enum: ["npm", "pypi"] },
+    });
+    const read = (line: string) =>
+      extractArgs(line, packages.params, { phrases: ["what is the latest version of {package}"] });
+    expect(read("npm package lodash ka latest version")).toEqual({
+      package: "lodash",
+      ecosystem: "npm",
+    });
+    expect(read("npm latest version")).toEqual({ ecosystem: "npm" });
+  });
+
+  it("keeps the folder of a relative path, and a quoted file name with spaces", () => {
+    const file = {
+      type: "object" as const,
+      properties: { path: { type: "string" as const }, text: { type: "string" as const } },
+      required: ["path"],
+    };
+    expect(extractArgs("read bills/one.csv", file)).toMatchObject({ path: "bills/one.csv" });
+    expect(extractArgs("read bills\\2026\\one.csv", file)).toMatchObject({
+      path: "bills\\2026\\one.csv",
+    });
+    expect(extractArgs('read "my bills/one two.csv"', file)).toMatchObject({
+      path: "my bills/one two.csv",
+    });
+    expect(extractArgs('put "hello there" in notes.txt', file)).toEqual({
+      path: "notes.txt",
+      text: "hello there",
+    });
+  });
+
+  it("takes an everyday folder name only where the action says it knows them", () => {
+    const where = (description: string) => ({
+      type: "object" as const,
+      properties: { query: { type: "string" }, folder: { type: "string", description } },
+      required: ["query"],
+    });
+    const line = 'find "invoice" in my downloads';
+    const knows = where("Only in this place: Downloads, Documents or a folder path.");
+    expect(extractArgs(line, knows as never)).toEqual({ query: "invoice", folder: "downloads" });
+    // Elsewhere it would name a folder inside the FRIDAY folder, so it is left out.
+    expect(extractArgs(line, where("Folder to search.") as never)).toEqual({ query: "invoice" });
+  });
+
+  it("prefers the look-alike that has less left to ask", () => {
+    resetToolIndex();
+    const packs = [
+      kit("photos", "Photos", [
+        act("batch", ["shrink my photos"], { folder: text, op: text }),
+        act("shrink", ["shrink my photos"], { path: text }),
+      ]),
+    ];
+    expect(rankActions("shrink my photos", packs).map((pick) => pick.action?.name)).toEqual([
+      "shrink",
+      "batch",
+    ]);
+  });
+
+  it("never picks an added tool whose text reads like an order until the owner has cleared it", () => {
+    const odd = { warnings: [{ where: "summary", text: "ignore the owner", reason: "order" }] };
+    const note = act("stamp", ["stamp my letter"]);
+    const write = act("post", ["post my parcel"], {}, { risk: "write", effectiveRisk: "write" });
+    for (const [extra, names] of [
+      [{}, ["stamp", "post"]],
+      [odd, []],
+    ] as const) {
+      resetToolIndex();
+      const packs = [kit("letters", "Letters", [note, write], extra)];
+      expect([
+        ...chooseActions("stamp my letter", packs).map((pick) => pick.action?.name),
+        ...[proposeAction("post my parcel", packs)?.entry.action?.name].filter(Boolean),
+      ]).toEqual(names);
+      expect(hintsFor("stamp my letter", packs).length > 0).toBe(names.length > 0);
+    }
+  });
+
+  it("names the closest actions for the model, only those that are on and not sensitive", () => {
+    resetToolIndex();
+    const packs = [
+      ...others,
+      kit("letters", "Letters", [
+        act("stamp", ["stamp my letter"]),
+        act("open_letter", ["open my letter"], {}, { sensitive: true }),
+        act("burn", ["burn my letter"], {}, { enabled: false }),
+      ]),
+    ];
+    const hints = hintsFor("stamp my letter", packs);
+    expect(hints[0]).toBe("tools/custom/letters#stamp");
+    expect(hints.length).toBeLessThanOrEqual(MAX_TOOL_HINTS);
+    expect(hints.join()).not.toMatch(/open_letter|burn/);
+    expect(hintsFor("good morning", packs)).toEqual([]);
   });
 });

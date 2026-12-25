@@ -3,8 +3,8 @@
   "name": "Browser Pilot",
   "version": "2.0.0",
   "category": "browser",
-  "summary": "Open and screenshot pages in FRIDAY's own browser, act on a page, and read browser bookmarks and history (asks first).",
-  "description": "Drives FRIDAY's built-in browser: open a page (rendered or plain), open it live, take a screenshot, click or type on a page (off until you turn it on), and read your browser bookmarks, history or how many cookies it holds. Bookmarks and history are private, so they ask. Dumping cookie values is sensitive: it is off, owner-only, and never reaches a model.",
+  "summary": "Open and screenshot pages in FRIDAY's own browser, act on a page, and read that browser's bookmarks and history (asks first).",
+  "description": "Drives FRIDAY's built-in browser: open a page (rendered or plain), open it live, take a screenshot, click or type on a page (off until you turn it on), and read that browser's bookmarks, history or how many cookies it holds. Chrome, Edge and other browsers on this PC are not read. Bookmarks and history are private, so they ask. Dumping cookie values is sensitive: it is off, owner-only, and never reaches a model.",
   "entry": "index.cjs",
   "enabled": true,
   "permissions": ["network", "fs.read"],
@@ -57,7 +57,15 @@
         "url": "https://example.com",
         "maxChars": 800
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "open the page {url}",
+        "read the web page {url}",
+        "go to {url}",
+        "{url} kholo",
+        "{url} खोलो"
+      ],
+      "network": true
     },
     "live_open": {
       "summary": "Open a page in the live browser",
@@ -82,7 +90,14 @@
       "example": {
         "url": "https://example.com"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "open {url} in the live browser",
+        "show {url} in the browser",
+        "{url} live browser me kholo",
+        "{url} ब्राउज़र में खोलो"
+      ],
+      "network": true
     },
     "screenshot": {
       "summary": "Screenshot a web page",
@@ -107,7 +122,14 @@
       "example": {
         "url": "https://example.com"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "take a screenshot of {url}",
+        "capture the page {url}",
+        "{url} ka screenshot lo",
+        "{url} का स्क्रीनशॉट लो"
+      ],
+      "network": true
     },
     "interact": {
       "summary": "Click, type or read on a web page",
@@ -153,10 +175,17 @@
         "step": "read",
         "url": "https://example.com"
       },
-      "approvalPrompt": "FRIDAY wants to {step} on the page “{url}”. Allow this?"
+      "approvalPrompt": "FRIDAY wants to {step} on the page “{url}”. Allow this?",
+      "phrases": [
+        "click a button on {url}",
+        "fill the form on {url}",
+        "{url} par form bharo",
+        "{url} पर फॉर्म भरो"
+      ],
+      "network": true
     },
     "bookmarks": {
-      "summary": "Read your browser bookmarks",
+      "summary": "Read the bookmarks of FRIDAY's own browser",
       "risk": "write",
       "default": "ask",
       "sensitive": false,
@@ -170,10 +199,16 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": "FRIDAY wants to READ your browser bookmarks (private data). Allow this?"
+      "approvalPrompt": "FRIDAY wants to READ the bookmarks of FRIDAY's own browser (private data). Allow this?",
+      "phrases": [
+        "show my browser bookmarks",
+        "what have I bookmarked",
+        "mere bookmarks dikhao",
+        "मेरे बुकमार्क दिखाओ"
+      ]
     },
     "history": {
-      "summary": "Read your browser history",
+      "summary": "Read the history of FRIDAY's own browser",
       "risk": "write",
       "default": "ask",
       "sensitive": false,
@@ -196,10 +231,16 @@
       "example": {
         "limit": 5
       },
-      "approvalPrompt": "FRIDAY wants to READ your browser history (private data). Allow this?"
+      "approvalPrompt": "FRIDAY wants to READ the history of FRIDAY's own browser (private data). Allow this?",
+      "phrases": [
+        "show my browser history",
+        "which websites did I visit",
+        "browser history dikhao",
+        "ब्राउज़र हिस्ट्री दिखाओ"
+      ]
     },
     "cookie_count": {
-      "summary": "Count the browser's cookies",
+      "summary": "Count the cookies in FRIDAY's own browser",
       "risk": "safe",
       "default": "on",
       "sensitive": false,
@@ -213,10 +254,15 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "how many cookies does the browser have",
+        "count the browser cookies",
+        "browser me kitni cookies hain"
+      ]
     },
     "cookie_dump": {
-      "summary": "Show the browser's cookie values for a site",
+      "summary": "Show the cookie values FRIDAY's own browser holds for a site",
       "risk": "exec",
       "default": "off",
       "sensitive": true,
@@ -243,7 +289,8 @@
       "example": {
         "domain": "example.com"
       },
-      "approvalPrompt": "FRIDAY wants to READ the login cookies of a site in your browser. They are kept from every model and shown only to you. Allow this?"
+      "approvalPrompt": "FRIDAY wants to READ the login cookies of a site in your browser. They are kept from every model and shown only to you. Allow this?",
+      "phrases": ["show the cookie values of {domain}", "{domain} ki cookies dikhao"]
     }
   },
   "aliases": {

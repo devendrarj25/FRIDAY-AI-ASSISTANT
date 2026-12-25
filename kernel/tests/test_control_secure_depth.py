@@ -73,6 +73,8 @@ class _Gui:
 def gui(monkeypatch):
     fake = _Gui()
     monkeypatch.setattr(control, "_pyautogui", lambda: fake)
+    # On Windows the characters go out through SendInput; here they land in the same record.
+    monkeypatch.setattr(control, "_send_text", lambda g, text, interval: g.typewrite(text) or len(text))
     return fake
 
 
@@ -155,7 +157,7 @@ class _Ocr:
             tesseract_cmd = "tesseract"
 
         self.mss = types.SimpleNamespace(mss=lambda: Sct())
-        self.py = types.SimpleNamespace(pytesseract=Tess, image_to_string=lambda _image, lang: "visible words")
+        self.py = types.SimpleNamespace(pytesseract=Tess, image_to_string=lambda _image, lang, timeout: "visible words")
 
     def run(self, fn, *args, **kwargs):
         pil: Any = types.ModuleType("PIL")

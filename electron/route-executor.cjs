@@ -21,10 +21,11 @@
  *
  * Leg contract. `runLeg({ leg, model, legId, role, sink, signal, collect, coldLoad })` resolves with
  * `{ ok, received, text, latencyMs, usage?, cancelled?, resourceRefused?, blocked?, timedOut?, firstDeltaMiss?,
- *    error?, code? }` and, while it streams, calls `sink.delta(text, { modelId })` for every piece of answer text
- * and `sink.tool(name)` for a tool notice. The executor decides when those pieces reach the owner: a leg that wins
- * has its buffered pieces flushed in order and then streams live; a loser's pieces are dropped, so tokens are
- * counted only as received. A runner that returns only `text` still works (it is delivered once, at the end).
+ *    error?, code? }` and, while it streams, calls `sink.delta(text, { modelId })` for every piece of answer text,
+ * `sink.tool(name)` for a tool notice and `sink.proposal(value)` for a change the model asks the owner for. The
+ * executor decides when those pieces reach the owner: a leg that wins has its buffered pieces flushed in order and then
+ * streams live; a loser's pieces are dropped, so tokens are counted only as received. A runner that returns only `text`
+ * still works (it is delivered once, at the end).
  */
 
 const TOOL_NOTICE = "\u001etool:";
@@ -231,6 +232,11 @@ async function executeRoute(options = {}) {
         if (st.claimed) emit({ type: "tool", modelId: leg.id, name });
         else st.buffer.push({ kind: "tool", name, modelId: leg.id });
       },
+      proposal(value) {
+        if (st.status !== "running" && st.status !== "won") return;
+        if (st.claimed) emit({ type: "proposal", modelId: leg.id, proposal: value });
+        else st.buffer.push({ kind: "proposal", proposal: value, modelId: leg.id });
+      },
     };
     st.sink = sink;
     st.promise = (async () => {
@@ -283,6 +289,8 @@ async function executeRoute(options = {}) {
     for (const item of st.buffer) {
       if (item.kind === "tool") {
         emit({ type: "tool", modelId: item.modelId, name: item.name });
+      } else if (item.kind === "proposal") {
+        emit({ type: "proposal", modelId: item.modelId, proposal: item.proposal });
       } else {
         emit({
           type: "delta",
@@ -597,7 +605,6 @@ async function executeRoute(options = {}) {
             if (item.kind === "delta")
               emit({ type: "delta", modelId: item.modelId, text: item.text });
           }
-          st.buffer = [];
         }
         await onSuccess(st);
       } else {
@@ -635,6 +642,11 @@ async function executeRoute(options = {}) {
       }
     }
     if (winner) {
+      // Only the answer the owner keeps may ask him for a change.
+      for (const item of winner.buffer)
+        if (item.kind === "proposal")
+          emit({ type: "proposal", modelId: item.modelId, proposal: item.proposal });
+      for (const st of answers) st.buffer = [];
       return {
         winner,
         alternatives: answers

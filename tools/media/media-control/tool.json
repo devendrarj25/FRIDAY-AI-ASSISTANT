@@ -1,0 +1,364 @@
+{
+  "schema": 2,
+  "name": "Now Playing",
+  "version": "1.0.0",
+  "category": "media",
+  "summary": "See what is playing in Spotify, a browser, VLC or any app, and play, pause, skip, seek, shuffle or change its speed.",
+  "description": "Reads and controls what plays on this PC through the Windows media controls: Spotify, YouTube in a browser, VLC, Media Player and every other app that takes part. Shows the title, artist, app and position; plays, pauses, skips, jumps to a time, sets shuffle, repeat and speed, and pauses everything at once for a call. Playback is changed only when you say so: a model never starts one of these by itself. When an app does not allow a command, FRIDAY says so. No account and no key. Windows 10 version 1809 or later.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["media.control"],
+  "risk": "safe",
+  "keywords": [
+    "now playing",
+    "music",
+    "song",
+    "playback",
+    "media controls",
+    "spotify",
+    "youtube",
+    "vlc",
+    "gaana",
+    "player",
+    "track"
+  ],
+  "inputs": ["app", "to", "by", "shuffle", "repeat", "rate"],
+  "requires": {
+    "platform": ["win32"]
+  },
+  "approvalPrompt": "FRIDAY wants to control what is playing on this PC. Allow this?",
+  "actions": {
+    "now_playing": {
+      "summary": "Say which song or video is playing, where, and how far along it is",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["song", "title", "artist", "playing", "kaunsa gaana"],
+      "phrases": [
+        "what song is this",
+        "what is playing right now",
+        "which song is playing",
+        "ye kaunsa gaana hai",
+        "abhi kya chal raha hai",
+        "अभी कौन सा गाना चल रहा है",
+        "ye gaana kaun sa hai"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "app": {
+            "type": "string",
+            "description": "The app, when more than one plays: Spotify, Chrome, VLC, YouTube.",
+            "maxLength": 80
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "sessions": {
+      "summary": "List every app that is playing or paused",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["players", "apps playing", "paused", "sessions"],
+      "phrases": [
+        "which apps are playing something",
+        "what is playing and paused on this pc",
+        "kaun kaun se app me gaana chal raha hai",
+        "list the media players that are playing",
+        "कौन से ऐप में मीडिया चल रहा है"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "play": {
+      "summary": "Resume what is paused, in one app or the one used last",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["resume", "continue", "play again", "chalao"],
+      "phrases": [
+        "resume the music",
+        "resume the song",
+        "continue playing the video",
+        "play {app} again",
+        "gaana wapas chalao",
+        "gaana phir se chalao",
+        "ruka hua gaana chalao",
+        "गाना फिर से चलाओ"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "app": {
+            "type": "string",
+            "description": "The app, when more than one plays: Spotify, Chrome, VLC, YouTube.",
+            "maxLength": 80
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "pause": {
+      "summary": "Pause what is playing",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["pause", "stop music", "roko", "rok do"],
+      "phrases": [
+        "pause the music",
+        "pause the song",
+        "stop the music",
+        "pause {app}",
+        "gaana rok do",
+        "gaana band karo",
+        "video pause karo",
+        "गाना रोको"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "app": {
+            "type": "string",
+            "description": "The app, when more than one plays: Spotify, Chrome, VLC, YouTube.",
+            "maxLength": 80
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "next": {
+      "summary": "Skip to the next track",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["next", "skip", "agla"],
+      "phrases": [
+        "next song",
+        "skip this song",
+        "play the next track",
+        "agla gaana chalao",
+        "agla gaana lagao",
+        "अगला गाना चलाओ"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "app": {
+            "type": "string",
+            "description": "The app, when more than one plays: Spotify, Chrome, VLC, YouTube.",
+            "maxLength": 80
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "previous": {
+      "summary": "Go back to the previous track",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["previous", "back", "last song", "pichhla"],
+      "phrases": [
+        "previous song",
+        "play the previous track",
+        "go back to the last song",
+        "pichhla gaana chalao",
+        "pichla gaana lagao",
+        "पिछला गाना चलाओ"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "app": {
+            "type": "string",
+            "description": "The app, when more than one plays: Spotify, Chrome, VLC, YouTube.",
+            "maxLength": 80
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "seek": {
+      "summary": "Go to a time in the song or video, or jump by seconds",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["seek", "forward", "rewind", "jump", "aage", "peeche"],
+      "phrases": [
+        "go to {to} in the song",
+        "jump to {to} in the video",
+        "skip forward {by} seconds in the video",
+        "gaane ko {by} second aage karo",
+        "video ko {to} par le jao",
+        "वीडियो {by} सेकंड आगे करो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "to": {
+            "type": "string",
+            "description": "The time to go to: 1:30, 1:02:03, 90 or 2 min.",
+            "maxLength": 40
+          },
+          "by": {
+            "type": "number",
+            "description": "Seconds to jump; negative goes back.",
+            "minimum": -36000,
+            "maximum": 36000
+          },
+          "app": {
+            "type": "string",
+            "description": "The app, when more than one plays: Spotify, Chrome, VLC, YouTube.",
+            "maxLength": 80
+          }
+        }
+      },
+      "example": {
+        "by": 30
+      },
+      "approvalPrompt": null
+    },
+    "shuffle_repeat": {
+      "summary": "Set shuffle or repeat",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["shuffle", "repeat", "loop", "mix"],
+      "phrases": [
+        "shuffle the music",
+        "shuffle the playlist",
+        "repeat {repeat} song",
+        "is gaane ko repeat par lagao",
+        "gaane shuffle karo",
+        "गाने शफल करो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "shuffle": {
+            "type": "boolean",
+            "description": "true shuffles, false plays in order."
+          },
+          "repeat": {
+            "type": "string",
+            "description": "off, one (this track) or all (the list).",
+            "enum": ["off", "one", "all"]
+          },
+          "app": {
+            "type": "string",
+            "description": "The app, when more than one plays: Spotify, Chrome, VLC, YouTube.",
+            "maxLength": 80
+          }
+        }
+      },
+      "example": {
+        "shuffle": true
+      },
+      "approvalPrompt": null
+    },
+    "speed": {
+      "summary": "Change the playback speed where the app allows it",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["speed", "faster", "slower", "1.5x", "tez"],
+      "phrases": [
+        "play the video at {rate}x speed",
+        "set the playback speed to {rate}",
+        "video {rate}x speed par chalao",
+        "वीडियो की स्पीड {rate} करो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["rate"],
+        "properties": {
+          "rate": {
+            "type": "number",
+            "description": "1 is normal, 1.5 faster, 0.75 slower.",
+            "minimum": 0.25,
+            "maximum": 4
+          },
+          "app": {
+            "type": "string",
+            "description": "The app, when more than one plays: Spotify, Chrome, VLC, YouTube.",
+            "maxLength": 80
+          }
+        }
+      },
+      "example": {
+        "rate": 1.5
+      },
+      "approvalPrompt": null
+    },
+    "pause_all": {
+      "summary": "Pause every app that is playing, for a call",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["pause everything", "call", "mute all", "sab roko"],
+      "phrases": [
+        "pause everything that is playing",
+        "pause all music and videos",
+        "sab gaane aur video rok do",
+        "call aa raha hai sab pause karo",
+        "सब गाने और वीडियो रोको",
+        "sab kuch pause karo"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    }
+  }
+}

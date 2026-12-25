@@ -128,6 +128,36 @@ def test_csv_query_reads_a_csv_as_table_t(tmp_path: Path) -> None:
     assert refused["ok"] is False
 
 
+def test_csv_cells_keep_codes_and_count_money(tmp_path: Path) -> None:
+    csv_file = tmp_path / "people.csv"
+    csv_file.write_text(
+        'phone,pin,due\n09812345678,001234,"₹1,50,000"\n+919812345678,302001,"2,500"\n1,2,(300)\n', encoding="utf-8"
+    )
+    both = sqlite_ro.handle({"op": "csv_query", "csvPath": str(csv_file), "sql": "SELECT phone, pin FROM t LIMIT 2"})
+    assert both["rows"] == [["09812345678", "001234"], ["+919812345678", 302001]]
+    big = sqlite_ro.handle({"op": "csv_query", "csvPath": str(csv_file), "sql": "SELECT due FROM t WHERE due > 2000"})
+    assert big["rows"] == [[150000], [2500]]
+    # What goes into a database for good keeps its zeros, and its money as it was written.
+    db = str(tmp_path / "people.db")
+    done = sqlite_ro.handle(
+        {"op": "import_csv", "csvPath": str(csv_file), "dbPath": db, "table": "people", "mode": "create"}
+    )
+    assert done["ok"] is True
+    kept = sqlite_ro.handle({"op": "query", "path": db, "sql": "SELECT phone, pin, due FROM people LIMIT 1"})
+    assert kept["rows"] == [["09812345678", "001234", "₹1,50,000"]]
+
+
+def test_csv_in_the_encodings_windows_writes(tmp_path: Path) -> None:
+    for name, raw in {
+        "ansi.csv": "n,a\ncafé,1\n".encode("cp1252"),
+        "wide.csv": "n,a\ncafé,1\n".encode("utf-16"),
+    }.items():
+        file = tmp_path / name
+        file.write_bytes(raw)
+        got = sqlite_ro.handle({"op": "csv_query", "csvPath": str(file), "sql": "SELECT n FROM t"})
+        assert got["rows"] == [["café"]], name
+
+
 def test_execute_backs_up_first_and_names_the_restore(shop: Path) -> None:
     result = sqlite_ro.handle({"op": "execute", "path": str(shop), "sql": "DELETE FROM orders WHERE status = 'new'"})
     assert result["ok"] is True and result["changes"] == 2

@@ -11,6 +11,10 @@ const { createEnv, guarded, writeAtomic, Refusal } = require("../database/lib/to
 const { chartSvg } = require("./lib/svg-chart.cjs");
 const { flowchartDot, mindmapDot, dotArgs, MAX_SOURCE } = require("./lib/dot.cjs");
 const { parseCsv } = require("./lib/chart-csv.cjs");
+const { toNumber } = require("../../documents/spreadsheets/lib/table.cjs");
+const { decodeText } = require(
+  path.join(__dirname, "..", "..", "..", "electron", "workspace-file.cjs"),
+);
 
 const TITLE = "Charts & Diagrams";
 const MAX_CSV_BYTES = 5 * 1024 * 1024;
@@ -107,7 +111,7 @@ async function renderDot(env, source, format, out, layout) {
 async function csvData(env, { path: file, x, y }) {
   const abs = await env.readPath(file);
   if (fs.statSync(abs).size > MAX_CSV_BYTES) throw new Refusal("The CSV file is capped at 5 MB.");
-  const { header, rows } = parseCsv(fs.readFileSync(abs, "utf8"));
+  const { header, rows } = parseCsv(decodeText(fs.readFileSync(abs))?.text ?? "");
   const col = (name) => {
     const index = header.findIndex((h) => h.toLowerCase() === String(name).toLowerCase());
     if (index < 0) throw new Refusal(`No column "${name}". Columns: ${header.join(", ")}.`);
@@ -120,8 +124,14 @@ async function csvData(env, { path: file, x, y }) {
     series: ys.map(([name, index]) => ({
       name: header[index] || name,
       values: rows.map((row) => {
-        const cell = String(row[index] ?? "").replace(/[,\s]/g, "");
-        return cell === "" ? null : Number(cell);
+        const cell = String(row[index] ?? "").trim();
+        if (!cell) return null;
+        const n = toNumber(cell);
+        if (!Number.isFinite(n))
+          throw new Refusal(
+            `The column "${header[index]}" holds "${cell.slice(0, 40)}", which is not a number.`,
+          );
+        return n;
       }),
     })),
   };

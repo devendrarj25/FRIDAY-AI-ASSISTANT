@@ -101,6 +101,16 @@ class PlannerControlTests(unittest.TestCase):
         self.assertTrue(steps[1]["ok"])
         self.assertIsNotNone(steps[1]["durationMs"])
 
+    def test_a_failed_action_on_the_pc_is_never_done_twice(self):
+        for name in ("input.type", "android.input", "app.launch"):
+            tools = FlakyTools(failures=99)
+            plan = f'{{"steps":[{{"title":"one","tool":"{name}","args":{{}}}}]}}'
+            tools.describe = lambda name=name: [{"name": name, "risk": "safe"}]
+            planner = Planner(FakeRouter(plan), tools, FakeMemory(), self.storage)
+            events = asyncio.run(drain(planner.run("go")))
+            self.assertEqual(tools.calls, 1, name)
+            self.assertEqual(events[-1]["type"], "failed", name)
+
     def test_retries_are_bounded_and_the_task_fails(self):
         tools = FlakyTools(failures=99)
         events = asyncio.run(drain(self._planner(tools).run("go")))

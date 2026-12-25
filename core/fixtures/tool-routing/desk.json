@@ -1,0 +1,303 @@
+{
+ "about": "The desk toolkits (tasks, snippets, money, contacts, study cards): what the owner says, the action FRIDAY must pick and the arguments she must read; the same shape as tool-routing-golden.json. The talk lines must pick nothing.",
+ "requests": [
+  {
+   "say": "show my tasks",
+   "lang": "en",
+   "pick": "tools/productivity/task-planner#list_tasks"
+  },
+  {
+   "say": "aaj ke kaam dikhao",
+   "lang": "hinglish",
+   "pick": "tools/productivity/task-planner#list_tasks"
+  },
+  {
+   "say": "मेरे टास्क दिखाओ",
+   "lang": "hi",
+   "pick": "tools/productivity/task-planner#list_tasks"
+  },
+  {
+   "say": "add a task buy printer ink",
+   "lang": "en",
+   "pick": "tools/productivity/task-planner#add_task",
+   "args": {
+    "text": "buy printer ink"
+   }
+  },
+  {
+   "say": "plan my day",
+   "lang": "en",
+   "pick": "tools/productivity/task-planner#plan_day"
+  },
+  {
+   "say": "aaj ka plan banao",
+   "lang": "hinglish",
+   "pick": "tools/productivity/task-planner#plan_day"
+  },
+  {
+   "say": "weekly review of my tasks",
+   "lang": "en",
+   "pick": "tools/productivity/task-planner#week_review"
+  },
+  {
+   "say": "delete the task buy printer ink",
+   "lang": "en",
+   "pick": "tools/productivity/task-planner#remove",
+   "args": {
+    "task": "buy printer ink"
+   }
+  },
+  {
+   "say": "mere tasks ka calendar file banao",
+   "lang": "hinglish",
+   "pick": "tools/productivity/task-planner#export_ics"
+  },
+  {
+   "say": "मेरे दिन का प्लान बनाओ",
+   "lang": "hi",
+   "pick": "tools/productivity/task-planner#plan_day"
+  },
+  {
+   "say": "show my snippets",
+   "lang": "en",
+   "pick": "tools/productivity/snippets#list"
+  },
+  {
+   "say": "mere snippets dikhao",
+   "lang": "hinglish",
+   "pick": "tools/productivity/snippets#list"
+  },
+  {
+   "say": "मेरे स्निपेट दिखाओ",
+   "lang": "hi",
+   "pick": "tools/productivity/snippets#list"
+  },
+  {
+   "say": "copy the snippet office address",
+   "lang": "en",
+   "pick": "tools/productivity/snippets#copy",
+   "args": {
+    "name": "office address"
+   }
+  },
+  {
+   "say": "show my quick links",
+   "lang": "en",
+   "pick": "tools/productivity/snippets#list_links"
+  },
+  {
+   "say": "मेरे क्विक लिंक दिखाओ",
+   "lang": "hi",
+   "pick": "tools/productivity/snippets#list_links"
+  },
+  {
+   "say": "import snippets from raycast.json",
+   "lang": "en",
+   "pick": "tools/productivity/snippets#import",
+   "args": {
+    "path": "raycast.json"
+   }
+  },
+  {
+   "say": "mere snippets export karo",
+   "lang": "hinglish",
+   "pick": "tools/productivity/snippets#export"
+  },
+  {
+   "say": "my spending summary",
+   "lang": "en",
+   "pick": "tools/productivity/money-desk#summary"
+  },
+  {
+   "say": "is mahine kitna kharcha hua",
+   "lang": "hinglish",
+   "pick": "tools/productivity/money-desk#summary"
+  },
+  {
+   "say": "इस महीने कितना खर्चा हुआ",
+   "lang": "hi",
+   "pick": "tools/productivity/money-desk#summary"
+  },
+  {
+   "say": "kharcha likho 250 chai nashta",
+   "lang": "hinglish",
+   "pick": "tools/productivity/money-desk#add_expense",
+   "args": {
+    "text": "250 chai nashta"
+   }
+  },
+  {
+   "say": "who owes me money",
+   "lang": "en",
+   "pick": "tools/productivity/money-desk#udhaar_balance"
+  },
+  {
+   "say": "mera udhaar dikhao",
+   "lang": "hinglish",
+   "pick": "tools/productivity/money-desk#udhaar_balance"
+  },
+  {
+   "say": "make a upi qr for 500 rupees",
+   "lang": "en",
+   "pick": "tools/productivity/money-desk#upi_request_qr",
+   "args": {
+    "amount": 500
+   }
+  },
+  {
+   "say": "import the bank statement december.csv",
+   "lang": "en",
+   "pick": "tools/productivity/money-desk#import_statement",
+   "args": {
+    "path": "december.csv"
+   }
+  },
+  {
+   "say": "budget kitna bacha hai",
+   "lang": "hinglish",
+   "pick": "tools/productivity/money-desk#budget_status"
+  },
+  {
+   "say": "show my invoices",
+   "lang": "en",
+   "pick": "tools/productivity/money-desk#invoice_list"
+  },
+  {
+   "say": "मेरे इनवॉइस दिखाओ",
+   "lang": "hi",
+   "pick": "tools/productivity/money-desk#invoice_list"
+  },
+  {
+   "say": "what is the phone number of Rahul",
+   "lang": "en",
+   "pick": "tools/productivity/contacts#find",
+   "args": {
+    "name": "Rahul"
+   }
+  },
+  {
+   "say": "Rahul ka number batao",
+   "lang": "hinglish",
+   "pick": "tools/productivity/contacts#find",
+   "args": {
+    "name": "Rahul"
+   }
+  },
+  {
+   "say": "राहुल का नंबर बताओ",
+   "lang": "hi",
+   "pick": "tools/productivity/contacts#find",
+   "args": {
+    "name": "राहुल"
+   }
+  },
+  {
+   "say": "upcoming birthdays",
+   "lang": "en",
+   "pick": "tools/productivity/contacts#birthdays"
+  },
+  {
+   "say": "किसका जन्मदिन आने वाला है",
+   "lang": "hi",
+   "pick": "tools/productivity/contacts#birthdays"
+  },
+  {
+   "say": "Rahul ko whatsapp par likho ki kal milte hain",
+   "lang": "hinglish",
+   "pick": "tools/productivity/contacts#draft_whatsapp",
+   "args": {
+    "name": "Rahul",
+    "message": "kal milte hain"
+   }
+  },
+  {
+   "say": "import contacts from phone.vcf",
+   "lang": "en",
+   "pick": "tools/productivity/contacts#import_vcard",
+   "args": {
+    "path": "phone.vcf"
+   }
+  },
+  {
+   "say": "find duplicate contacts",
+   "lang": "en",
+   "pick": "tools/productivity/contacts#find_duplicates"
+  },
+  {
+   "say": "which flashcards are due today",
+   "lang": "en",
+   "pick": "tools/knowledge/study-cards#due_today"
+  },
+  {
+   "say": "aaj ke flashcards dikhao",
+   "lang": "hinglish",
+   "pick": "tools/knowledge/study-cards#due_today"
+  },
+  {
+   "say": "आज के फ्लैशकार्ड दिखाओ",
+   "lang": "hi",
+   "pick": "tools/knowledge/study-cards#due_today"
+  },
+  {
+   "say": "quiz me on the deck Biology",
+   "lang": "en",
+   "pick": "tools/knowledge/study-cards#quiz",
+   "args": {
+    "deck": "Biology"
+   }
+  },
+  {
+   "say": "show my study progress",
+   "lang": "en",
+   "pick": "tools/knowledge/study-cards#progress"
+  },
+  {
+   "say": "make a flashcard deck called Biology",
+   "lang": "en",
+   "pick": "tools/knowledge/study-cards#make_deck",
+   "args": {
+    "name": "Biology"
+   }
+  },
+  {
+   "say": "notes.pdf se flashcards banao",
+   "lang": "hinglish",
+   "pick": "tools/knowledge/study-cards#make_from_text",
+   "args": {
+    "path": "notes.pdf"
+   }
+  },
+  {
+   "say": "मेरे फ्लैशकार्ड डेक दिखाओ",
+   "lang": "hi",
+   "pick": "tools/knowledge/study-cards#decks"
+  }
+ ],
+ "talk": [
+  "multitasking is hard for me",
+  "I have too much to do in life",
+  "that was not an easy task",
+  "aaj ka din bahut lamba tha",
+  "how do people stay productive",
+  "boilerplate is a funny word",
+  "I read a snippet of that novel",
+  "templates are boring",
+  "ek chhota sa hissa yaad hai",
+  "is copy paste bad for writing",
+  "money can't buy happiness",
+  "paisa hi sab kuch nahi hota",
+  "why is petrol so expensive in India",
+  "I lent my friend a book",
+  "what is inflation",
+  "my brother's birthday was fun",
+  "Rahul is a good friend",
+  "whatsapp was down yesterday",
+  "mujhe doston ki yaad aati hai",
+  "how do phone numbers work",
+  "I hate exams",
+  "quiz shows are fun to watch",
+  "padhai me mann nahi lagta",
+  "he plays cards every night",
+  "what is photosynthesis"
+ ]
+}

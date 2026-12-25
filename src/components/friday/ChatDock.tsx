@@ -96,6 +96,7 @@ import {
 import { useModelRegistry } from "@/lib/friday/use-model-registry";
 import { refreshWorkspaceScan, useWorkspaceScan } from "@/lib/friday/desktop";
 import { composer } from "@/lib/friday/composer";
+import { routeTarget } from "@/lib/friday/notifications";
 import {
   buildCapabilityGroups,
   flatten,
@@ -1092,6 +1093,8 @@ export function ChatDock() {
             onEditLast={editLast}
             extras={state.turnExtras}
             onChip={(prompt) => void brain.send(prompt)}
+            onOpen={(route) => void navigate(routeTarget(route) as never)}
+            onOffer={(runId, key) => void brain.runOffer(runId, key)}
             className={transcriptClass}
           />
 

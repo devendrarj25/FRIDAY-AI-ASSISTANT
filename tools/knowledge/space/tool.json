@@ -1,0 +1,207 @@
+{
+  "schema": 2,
+  "name": "Space",
+  "version": "1.0.0",
+  "category": "knowledge",
+  "summary": "Rocket launches, asteroids that pass near Earth, solar storms and aurora, and the moon's phase.",
+  "description": "Space facts from their source, without a key: the next rocket launches (Launch Library 2, kept an hour because it allows few requests), known asteroids that pass near Earth (NASA/JPL), the solar storm level with a plain answer on whether the aurora could be seen from your place (NOAA), and the moon's phase with the next Purnima and Amavasya, worked out on this PC without the internet.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["network"],
+  "risk": "safe",
+  "keywords": [
+    "space",
+    "rocket",
+    "launch",
+    "asteroid",
+    "solar storm",
+    "aurora",
+    "moon",
+    "chand",
+    "purnima",
+    "amavasya",
+    "isro",
+    "nasa",
+    "चांद",
+    "पूर्णिमा",
+    "अमावस्या"
+  ],
+  "inputs": ["search", "count", "days", "maxLunar", "limit", "place", "date"],
+  "approvalPrompt": "FRIDAY wants to use the Space toolkit. Allow this?",
+  "requires": {},
+  "actions": {
+    "launches": {
+      "summary": "List the next rocket launches",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["rocket launch", "next launch", "isro launch", "spacex launch", "space mission"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "search": {
+            "type": "string",
+            "description": "Only launches that match, for example ISRO, SpaceX or Falcon 9.",
+            "maxLength": 60
+          },
+          "count": {
+            "type": "integer",
+            "description": "How many, 1 to 20 (5 when left out).",
+            "minimum": 1,
+            "maximum": 20
+          }
+        }
+      },
+      "example": {
+        "count": 3
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "next rocket launch",
+        "upcoming {search} launches",
+        "when is the next {search} launch",
+        "agla rocket launch kab hai",
+        "{search} ka agla launch kab hai",
+        "अगला रॉकेट लॉन्च कब है",
+        "इसरो का अगला लॉन्च कब है",
+        "when is the next rocket launch"
+      ],
+      "network": true
+    },
+    "asteroids": {
+      "summary": "List asteroids that pass near Earth",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": [
+        "asteroid",
+        "near earth object",
+        "close approach",
+        "asteroid flyby",
+        "ulka pind"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "description": "How many days ahead, 1 to 60 (7 when left out).",
+            "minimum": 1,
+            "maximum": 60
+          },
+          "maxLunar": {
+            "type": "number",
+            "description": "The farthest pass to list, in moon distances (10 when left out).",
+            "minimum": 0.1,
+            "maximum": 50
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many to list, 1 to 50.",
+            "minimum": 1,
+            "maximum": 50
+          }
+        }
+      },
+      "example": {
+        "days": 7,
+        "maxLunar": 10
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "asteroids passing near earth this week",
+        "is an asteroid coming close to earth",
+        "near earth asteroids in the next {days} days",
+        "prithvi ke paas se koi asteroid guzar raha hai kya",
+        "agle {days} din me kaun sa asteroid aa raha hai",
+        "क्या कोई क्षुद्रग्रह पृथ्वी के पास से गुजर रहा है",
+        "इस हफ्ते कौन सा एस्टेरॉयड पास आ रहा है"
+      ],
+      "network": true
+    },
+    "solar_weather": {
+      "summary": "Tell the solar storm level and the aurora chance",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": [
+        "solar storm",
+        "space weather",
+        "aurora",
+        "northern lights",
+        "kp index",
+        "geomagnetic storm"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "place": {
+            "type": "string",
+            "description": "Where you would watch for the aurora. Leave out to use your home city (Tools, Weather, Details).",
+            "maxLength": 120
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": [
+        "is there a solar storm now",
+        "space weather today",
+        "can I see the aurora from {place}",
+        "aaj solar storm hai kya",
+        "{place} se aurora dikhega kya",
+        "क्या आज सौर तूफान है",
+        "{place} से ऑरोरा दिखेगा क्या"
+      ],
+      "network": true
+    },
+    "moon_phase": {
+      "summary": "Tell the moon's phase, the next full and new moon",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["moon phase", "full moon", "new moon", "purnima", "amavasya", "chand"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "date": {
+            "type": "string",
+            "description": "YYYY-MM-DD; leave out for now.",
+            "maxLength": 10
+          }
+        }
+      },
+      "example": {
+        "date": "2027-01-22"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "what is the moon phase today",
+        "when is the next full moon",
+        "moon phase on {date}",
+        "agli purnima kab hai",
+        "amavasya kab hai",
+        "aaj chand kaisa hai",
+        "अगली पूर्णिमा कब है",
+        "अमावस्या कब है"
+      ]
+    }
+  },
+  "aliases": {}
+}

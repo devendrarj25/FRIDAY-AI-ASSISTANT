@@ -1,0 +1,439 @@
+{
+ "about": "Requests and everyday talk for Holidays, Alerts & Earthquakes, Maps & Routes, Space and Food Facts.",
+ "requests": [
+  {
+   "say": "when is the next public holiday",
+   "lang": "en",
+   "pick": "tools/time/holidays#next"
+  },
+  {
+   "say": "agli chhutti kab hai",
+   "lang": "hinglish",
+   "pick": "tools/time/holidays#next"
+  },
+  {
+   "say": "अगली छुट्टी कब है",
+   "lang": "hi",
+   "pick": "tools/time/holidays#next"
+  },
+  {
+   "say": "list the public holidays in 2027",
+   "lang": "en",
+   "pick": "tools/time/holidays#list",
+   "args": {
+    "year": 2027
+   }
+  },
+  {
+   "say": "rajasthan ki chhuttiyon ki list dikhao",
+   "lang": "hinglish",
+   "pick": "tools/time/holidays#list"
+  },
+  {
+   "say": "2027 की छुट्टियों की लिस्ट दिखाओ",
+   "lang": "hi",
+   "pick": "tools/time/holidays#list",
+   "args": {
+    "year": 2027
+   }
+  },
+  {
+   "say": "is tomorrow a public holiday",
+   "lang": "en",
+   "pick": "tools/time/holidays#is_holiday"
+  },
+  {
+   "say": "kal sarkari chhutti hai kya",
+   "lang": "hinglish",
+   "pick": "tools/time/holidays#is_holiday"
+  },
+  {
+   "say": "क्या कल छुट्टी है",
+   "lang": "hi",
+   "pick": "tools/time/holidays#is_holiday"
+  },
+  {
+   "say": "long weekends in 2027",
+   "lang": "en",
+   "pick": "tools/time/holidays#long_weekends",
+   "args": {
+    "year": 2027
+   }
+  },
+  {
+   "say": "lamba weekend kab aa raha hai",
+   "lang": "hinglish",
+   "pick": "tools/time/holidays#long_weekends"
+  },
+  {
+   "say": "2027 के लॉन्ग वीकेंड बताओ",
+   "lang": "hi",
+   "pick": "tools/time/holidays#long_weekends"
+  },
+  {
+   "say": "NSE holidays 2027",
+   "lang": "en",
+   "pick": "tools/time/holidays#market_holidays",
+   "args": {
+    "year": 2027
+   }
+  },
+  {
+   "say": "share market kab band hai",
+   "lang": "hinglish",
+   "pick": "tools/time/holidays#market_holidays"
+  },
+  {
+   "say": "शेयर मार्केट की छुट्टियां दिखाओ",
+   "lang": "hi",
+   "pick": "tools/time/holidays#market_holidays"
+  },
+  {
+   "say": "how many working days between 2027-03-01 and 2027-03-31",
+   "lang": "en",
+   "pick": "tools/time/holidays#workdays_between",
+   "args": {
+    "from": "2027-03-01",
+    "to": "2027-03-31"
+   }
+  },
+  {
+   "say": "what date is 10 working days from today",
+   "lang": "en",
+   "pick": "tools/time/holidays#add_workdays",
+   "args": {
+    "days": 10
+   }
+  },
+  {
+   "say": "aaj se 10 working days baad kaunsi date hai",
+   "lang": "hinglish",
+   "pick": "tools/time/holidays#add_workdays",
+   "args": {
+    "days": 10
+   }
+  },
+  {
+   "say": "which countries have a holiday calendar",
+   "lang": "en",
+   "pick": "tools/time/holidays#countries"
+  },
+  {
+   "say": "was there an earthquake in Delhi",
+   "lang": "en",
+   "pick": "tools/knowledge/alerts#earthquakes_near",
+   "args": {
+    "place": "Delhi"
+   }
+  },
+  {
+   "say": "Jaipur me bhukamp aaya kya",
+   "lang": "hinglish",
+   "pick": "tools/knowledge/alerts#earthquakes_near",
+   "args": {
+    "place": "Jaipur"
+   }
+  },
+  {
+   "say": "दिल्ली में भूकंप आया क्या",
+   "lang": "hi",
+   "pick": "tools/knowledge/alerts#earthquakes_near",
+   "args": {
+    "place": "दिल्ली"
+   }
+  },
+  {
+   "say": "latest earthquakes in the world",
+   "lang": "en",
+   "pick": "tools/knowledge/alerts#earthquakes_recent"
+  },
+  {
+   "say": "duniya me kahan bhukamp aaya",
+   "lang": "hinglish",
+   "pick": "tools/knowledge/alerts#earthquakes_recent"
+  },
+  {
+   "say": "आज दुनिया में कहां भूकंप आया",
+   "lang": "hi",
+   "pick": "tools/knowledge/alerts#earthquakes_recent"
+  },
+  {
+   "say": "any weather warning for Mumbai",
+   "lang": "en",
+   "pick": "tools/knowledge/alerts#india_warnings",
+   "args": {
+    "place": "Mumbai"
+   }
+  },
+  {
+   "say": "NDMA alerts dikhao",
+   "lang": "hinglish",
+   "pick": "tools/knowledge/alerts#india_warnings"
+  },
+  {
+   "say": "मौसम विभाग की चेतावनी बताओ",
+   "lang": "hi",
+   "pick": "tools/knowledge/alerts#india_warnings"
+  },
+  {
+   "say": "current disasters in the world",
+   "lang": "en",
+   "pick": "tools/knowledge/alerts#global_disasters"
+  },
+  {
+   "say": "duniya me abhi kaun si aapda chal rahi hai",
+   "lang": "hinglish",
+   "pick": "tools/knowledge/alerts#global_disasters"
+  },
+  {
+   "say": "दुनिया में अभी कौन सी आपदाएं चल रही हैं",
+   "lang": "hi",
+   "pick": "tools/knowledge/alerts#global_disasters"
+  },
+  {
+   "say": "active volcanoes right now",
+   "lang": "en",
+   "pick": "tools/knowledge/alerts#natural_events"
+  },
+  {
+   "say": "अभी कौन से ज्वालामुखी सक्रिय हैं",
+   "lang": "hi",
+   "pick": "tools/knowledge/alerts#natural_events"
+  },
+  {
+   "say": "route from Jaipur to Ajmer",
+   "lang": "en",
+   "pick": "tools/knowledge/maps-routes#route",
+   "args": {
+    "from": "Jaipur",
+    "to": "Ajmer"
+   }
+  },
+  {
+   "say": "Jaipur se Delhi kitni door hai",
+   "lang": "hinglish",
+   "pick": "tools/knowledge/maps-routes#route",
+   "args": {
+    "from": "Jaipur",
+    "to": "Delhi"
+   }
+  },
+  {
+   "say": "जयपुर से दिल्ली कितनी दूर है",
+   "lang": "hi",
+   "pick": "tools/knowledge/maps-routes#route",
+   "args": {
+    "from": "जयपुर",
+    "to": "दिल्ली"
+   }
+  },
+  {
+   "say": "which area is PIN code 302001",
+   "lang": "en",
+   "pick": "tools/knowledge/maps-routes#find"
+  },
+  {
+   "say": "Hawa Mahal ka address batao",
+   "lang": "hinglish",
+   "pick": "tools/knowledge/maps-routes#find"
+  },
+  {
+   "say": "हवा महल का पता बताओ",
+   "lang": "hi",
+   "pick": "tools/knowledge/maps-routes#find"
+  },
+  {
+   "say": "what address is at 26.9239, 75.8267",
+   "lang": "en",
+   "pick": "tools/knowledge/maps-routes#reverse",
+   "args": {
+    "lat": 26.9239,
+    "lon": 75.8267
+   }
+  },
+  {
+   "say": "straight line distance from Jaipur to Mumbai",
+   "lang": "en",
+   "pick": "tools/knowledge/maps-routes#distance_straight",
+   "args": {
+    "from": "Jaipur",
+    "to": "Mumbai"
+   }
+  },
+  {
+   "say": "Jaipur se Mumbai ki hawai doori kitni hai",
+   "lang": "hinglish",
+   "pick": "tools/knowledge/maps-routes#distance_straight",
+   "args": {
+    "from": "Jaipur",
+    "to": "Mumbai"
+   }
+  },
+  {
+   "say": "is it faster to walk or drive from Hawa Mahal to Albert Hall",
+   "lang": "en",
+   "pick": "tools/knowledge/maps-routes#travel_compare"
+  },
+  {
+   "say": "open Hawa Mahal on the map",
+   "lang": "en",
+   "pick": "tools/knowledge/maps-routes#open_map"
+  },
+  {
+   "say": "Jaipur ka map kholo",
+   "lang": "hinglish",
+   "pick": "tools/knowledge/maps-routes#open_map"
+  },
+  {
+   "say": "जयपुर का नक्शा खोलो",
+   "lang": "hi",
+   "pick": "tools/knowledge/maps-routes#open_map"
+  },
+  {
+   "say": "when is the next rocket launch",
+   "lang": "en",
+   "pick": "tools/knowledge/space#launches"
+  },
+  {
+   "say": "agla rocket launch kab hai",
+   "lang": "hinglish",
+   "pick": "tools/knowledge/space#launches"
+  },
+  {
+   "say": "अगला रॉकेट लॉन्च कब है",
+   "lang": "hi",
+   "pick": "tools/knowledge/space#launches"
+  },
+  {
+   "say": "is an asteroid coming close to earth",
+   "lang": "en",
+   "pick": "tools/knowledge/space#asteroids"
+  },
+  {
+   "say": "prithvi ke paas se koi asteroid guzar raha hai kya",
+   "lang": "hinglish",
+   "pick": "tools/knowledge/space#asteroids"
+  },
+  {
+   "say": "is there a solar storm now",
+   "lang": "en",
+   "pick": "tools/knowledge/space#solar_weather"
+  },
+  {
+   "say": "aaj solar storm hai kya",
+   "lang": "hinglish",
+   "pick": "tools/knowledge/space#solar_weather"
+  },
+  {
+   "say": "क्या आज सौर तूफान है",
+   "lang": "hi",
+   "pick": "tools/knowledge/space#solar_weather"
+  },
+  {
+   "say": "when is the next full moon",
+   "lang": "en",
+   "pick": "tools/knowledge/space#moon_phase"
+  },
+  {
+   "say": "agli purnima kab hai",
+   "lang": "hinglish",
+   "pick": "tools/knowledge/space#moon_phase"
+  },
+  {
+   "say": "अमावस्या कब है",
+   "lang": "hi",
+   "pick": "tools/knowledge/space#moon_phase"
+  },
+  {
+   "say": "nutrition facts for barcode 3017620422003",
+   "lang": "en",
+   "pick": "tools/knowledge/food-facts#by_barcode",
+   "args": {
+    "barcode": "3017620422003"
+   }
+  },
+  {
+   "say": "barcode 3017620422003 me kitni calories hain",
+   "lang": "hinglish",
+   "pick": "tools/knowledge/food-facts#by_barcode",
+   "args": {
+    "barcode": "3017620422003"
+   }
+  },
+  {
+   "say": "बारकोड 3017620422003 की कैलोरी बताओ",
+   "lang": "hi",
+   "pick": "tools/knowledge/food-facts#by_barcode",
+   "args": {
+    "barcode": "3017620422003"
+   }
+  },
+  {
+   "say": "does barcode 3017620422003 contain peanut",
+   "lang": "en",
+   "pick": "tools/knowledge/food-facts#allergens",
+   "args": {
+    "barcode": "3017620422003"
+   }
+  },
+  {
+   "say": "barcode 3017620422003 me milk hai kya",
+   "lang": "hinglish",
+   "pick": "tools/knowledge/food-facts#allergens",
+   "args": {
+    "barcode": "3017620422003"
+   }
+  },
+  {
+   "say": "compare the foods 3017620422003 and 8901719134845",
+   "lang": "en",
+   "pick": "tools/knowledge/food-facts#compare",
+   "args": {
+    "first": "3017620422003",
+    "second": "8901719134845"
+   }
+  },
+  {
+   "say": "packaged biscuits with the least sugar",
+   "lang": "en",
+   "pick": "tools/knowledge/food-facts#search_category"
+  },
+  {
+   "say": "kam cheeni wale biscuits batao",
+   "lang": "hinglish",
+   "pick": "tools/knowledge/food-facts#search_category"
+  },
+  {
+   "say": "कम चीनी वाले बिस्कुट बताओ",
+   "lang": "hi",
+   "pick": "tools/knowledge/food-facts#search_category"
+  }
+ ],
+ "talk": [
+  "I really need a holiday from all this",
+  "chhutti pe jaane ka mann hai",
+  "last holiday was so much fun",
+  "mujhe chhutti chahiye boss se",
+  "मुझे छुट्टियां बहुत पसंद हैं",
+  "that news shook me like an earthquake",
+  "my heart was an earthquake that day",
+  "don't alarm everyone for nothing",
+  "wo meri zindagi ki sabse badi aapda thi",
+  "भूकंप से मुझे डर लगता है",
+  "we have come a long way together",
+  "life has no map",
+  "hum dono me bahut doori aa gayi hai",
+  "I lost my way in that movie",
+  "ज़िंदगी का रास्ता आसान नहीं है",
+  "I need some space right now",
+  "she is over the moon about her job",
+  "mera chand sa beta so gaya",
+  "give me space to think",
+  "चांद जैसा मुखड़ा है उसका",
+  "I love good food",
+  "khana bahut tasty tha",
+  "my grandmother makes the best biscuits",
+  "mujhe meetha khana pasand hai",
+  "आज खाना बहुत अच्छा था"
+ ]
+}

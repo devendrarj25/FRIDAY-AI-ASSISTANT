@@ -75,6 +75,7 @@ import { looksLikeLockedWiringSwitch, looksLikeWiringQuestion } from "../wiring-
 import { socialLine, type SocialContext, type SocialKind } from "../conversation-style";
 import { backgroundNotice } from "../voice-session";
 import { handleOwnerWork } from "../owner-work";
+import { personalDesk } from "../personal-desk";
 import { describeUserProfile } from "./user-profile";
 import { describeFridayBehaviour } from "./identity";
 import { PROJECT_IDENTITY } from "./project-identity";
@@ -330,7 +331,121 @@ const BYE =
 const ACK = /^(?:ok|okay|got it|theek hai|haan|ठीक|हाँ|ठीक है)[\s!.,।]*$/i;
 const SMALLTALK =
   /^(?:what(?:'| i)?s up|you there|क्या चल रहा है|aur batao|kya chal raha hai yaar)[\s!.,।]*$/i;
-const DATETIME = /\b(what(?:'s| is)? the )?(time|date|day|today|current time|aaj|abhi kya time)\b/i;
+/** What a clock question is made of: at least one word that asks for the time or the day, and nothing but small words around it. */
+const CLOCK_CORE =
+  /^(?:time|date|day|din|tarikh|taarikh|tareekh|samay|baje|समय|तारीख|दिन|बजे|टाइम)$/u;
+const CLOCK_AROUND = new Set(
+  (
+    "what whats which is it its the a now right current exact exactly today todays aaj abhi kya kitne kitna hai hain hua ho raha gaya " +
+    "batao bata bataiye do tell me please plz and aur kaun kaunsa kaunsi sa si ki ka ko friday zara jara hey you know can hota " +
+    "क्या कितने कितना है हैं हुआ हो रहा गया बताओ बता दो और कौन कौनसा सा सी की का को आज अभी ज़रा जरा"
+  ).split(" "),
+);
+
+/**
+ * The whole line asks for the clock ("what time is it", "aaj kya din hai", "आज कौन सा दिन है"). A line that only holds
+ * the word ("weather today", "aaj ki khabar", "files modified today") is about something else and is left alone.
+ */
+export function asksForClock(text: string): boolean {
+  const words = text
+    .toLowerCase()
+    .replace(/['’]s\b/g, "s")
+    .split(/[^\p{L}\p{M}\p{N}]+/u)
+    .filter(Boolean);
+  if (!words.length || words.length > 10) return false;
+  if (/^(?:friday )?what(?:s| is) today$/.test(words.join(" "))) return true;
+  return (
+    words.some((word) => CLOCK_CORE.test(word)) &&
+    words.every((word) => CLOCK_CORE.test(word) || CLOCK_AROUND.has(word))
+  );
+}
+
+const CLOCK_IN = [
+  /^(?:what(?:'s| is)?\s+)?(?:the\s+)?(?:current\s+)?time(?:\s+is\s+it)?(?:\s+now)?\s+in\s+([\p{L} .'-]{2,40}?)(?:\s+(?:now|right now|today))?$/iu,
+  /^([\p{L} .'-]{2,40}?)\s+(?:me|mein)\s+(?:abhi\s+)?(?:kya time|time kya|kitne baje)(?:\s+(?:hai|hain|hua|hua hai|ho raha hai))?$/iu,
+];
+/** Cities people name that the time zone database keeps under another city. */
+const CITY_ZONE: Record<string, string> = {
+  india: "Asia/Kolkata",
+  delhi: "Asia/Kolkata",
+  "new delhi": "Asia/Kolkata",
+  mumbai: "Asia/Kolkata",
+  bangalore: "Asia/Kolkata",
+  bengaluru: "Asia/Kolkata",
+  chennai: "Asia/Kolkata",
+  jaipur: "Asia/Kolkata",
+  japan: "Asia/Tokyo",
+  uk: "Europe/London",
+  england: "Europe/London",
+  france: "Europe/Paris",
+  germany: "Europe/Berlin",
+  uae: "Asia/Dubai",
+  beijing: "Asia/Shanghai",
+  china: "Asia/Shanghai",
+  washington: "America/New_York",
+  boston: "America/New_York",
+  "san francisco": "America/Los_Angeles",
+  seattle: "America/Los_Angeles",
+  california: "America/Los_Angeles",
+};
+
+/** The clock of another city, or null when the line does not ask for one or the city is not known here. */
+export function clockElsewhere(text: string, now = Date.now()): string | null {
+  const place = CLOCK_IN.map((re) => re.exec(text)?.[1]?.trim()).find(Boolean);
+  if (!place) return null;
+  const name = place.toLowerCase();
+  let zone = CITY_ZONE[name];
+  if (!zone) {
+    try {
+      zone = Intl.supportedValuesOf("timeZone").find(
+        (id) => id.split("/").pop()!.replace(/_/g, " ").toLowerCase() === name,
+      );
+    } catch {
+      zone = undefined;
+    }
+  }
+  if (!zone) return null;
+  const shown = new Intl.DateTimeFormat(undefined, {
+    timeZone: zone,
+    hour: "numeric",
+    minute: "2-digit",
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+  }).format(new Date(now));
+  return `In ${place} it's ${shown} (${zone}).`;
+}
+
+/** Words only a sentence has: Hinglish and Hindi grammar anywhere, or English small words after a verb a shell also has. */
+const HINDI_GRAMMAR =
+  /(?:^|\s)(?:ka|ki|ke|ko|me|mein|se|par|kya|hai|hain|karo|kar|batao|dikhao|banao|badlo|lagao|hatao|kholo|padho|nikalo|kitn[aei]|kaun|kahan|raha|rahi|[\u0900-\u097F]+)(?=\s|$|[?।])/iu;
+const SENTENCE_VERB =
+  /^(?:please\s+)?(?:copy|move|sort|make|cat|find|net|more|type|print|start|time|date|rename|ren|convert|tree|where|which)\s.*\b(?:to|for|these|this|the|my|me|with|from|into|and|please|karo)\b/i;
+const NAMES_A_SHELL =
+  /\b(?:cmd|command|commands|powershell|pwsh|terminal|shell|bash|wsl|execute)\b|^\s*(?:please\s+)?run\s/i;
+/** Two plain paths and nothing else ("move a.txt b.txt") is a command line, not a sentence. */
+const PATHS_ONLY = /^(?:\S+)(?:\s+(?:-\S+|\/\w\b|"[^"]+"|\S*[.\\/:]\S*))+$/;
+
+/**
+ * A request said in words that only begins like a command line: "C:\\work ka backup D:\\backup me lo", "copy \"hi\" to
+ * the clipboard", "net nahi chal raha". It is never handed to a shell as it stands; the tool router reads it.
+ */
+export function saidInWords(text: string): boolean {
+  const line = text.trim();
+  if (NAMES_A_SHELL.test(line)) return false;
+  const bare = line.replace(/"[^"]*"|“[^”]*”|`[^`]*`/g, " x ");
+  if (HINDI_GRAMMAR.test(bare)) return true;
+  return SENTENCE_VERB.test(bare) && !PATHS_ONLY.test(line);
+}
+
+/** The line is about one named file or link ("what is written in receipt.png"), not about what she can read. */
+const ABOUT_ONE_FILE = /https?:\/\/\S|[\p{L}\p{N}_-]\.[a-z0-9]{2,5}(?=\s|$|[?.,!])/iu;
+/** Words of this machine in a request about something else on it. */
+const NOT_THE_MACHINE = /\brecordings?\b|\blayouts?\b|\bfolder (?:tree|structure)\b|[A-Za-z]:\\\S/i;
+
+/** Things "start" and "open" name that are no program: a toolkit, a project command, a page or a folder owns them. */
+const NOT_AN_APP =
+  /\b(?:stopwatch|pomodoro|timer|countdown|alarm|recording|screen record\w*|backup|tests?|lint|typecheck|scripts?|service|container|\S+ settings?|folder|layout|query|scan|slideshow|download|downloads)\b/i;
 const OPEN_APP =
   /^(?:please\s+)?(open|launch|start|run)\s+(?:the\s+)?([a-z0-9 ._-]{2,40}?)(?:\s+(?:app|application|for me|please))?[\s.!]*$/i;
 const CLOSE_APP =
@@ -338,10 +453,11 @@ const CLOSE_APP =
 const FOCUS_APP =
   /^(?:please\s+)?(focus|switch to|bring up)\s+(?:the\s+)?([a-z0-9 ._-]{2,40})[\s.!]*$/i;
 const LIST_WINDOWS = /\b(what(?:'s| is)? open|list (my )?(open )?windows|which apps are open)\b/i;
-const LIST_PHONES = /\b(list|show|which)\b.*\b(phone|android|device)s?\b/i;
+const LIST_PHONES =
+  /^(?!.*\b(?:network|wi-?fi|bluetooth|printers?)\b).*\b(list|show|which)\b.*\b(phone|android|device)s?\b/i;
 const LIST_BT = /\b(bluetooth)\b.*\b(list|paired|devices)\b|\blist bluetooth\b/i;
 const RECALL =
-  /\b(do you remember|what do you know about|remind me|what did i (say|tell you)|my (preference|setting)s?)\b/i;
+  /\b(do you remember|what do you know about|remind me (?:what|who|where|when|which|why|how)|what did i (say|tell you)|my (preference|setting)s?)\b/i;
 const ABOUT_YOU =
   /\b(what do you know about me|what do you remember about me|who am i|mere baare me|mujhe kya (yaad|pata)|kya yaad hai mere)\b/i;
 const FRIDAY_BEHAVE =
@@ -423,6 +539,81 @@ const FIX_ASK = /\b(fix|solve|resolve|troubleshoot|what does this (error|mean))\
 /** Words that mean "generate something open-ended" — always a model's job. */
 const OPEN_ENDED =
   /\b(write|essay|poem|story|explain|summari[sz]e|translate|refactor|design|brainstorm|compare|analy[sz]e|generate|draft|why does|how does|teach me)\b/i;
+
+/**
+ * "Kya tum pdf merge kar sakti ho", "can you download a video": about work a toolkit does with a file, which the table
+ * of formats FRIDAY reads and makes knows nothing of.
+ */
+const OTHER_WORK =
+  /\b(?:merge|join|split|compress|shrink|rotate|crop|resize|trim|download|record|encrypt|lock|unlock|protect|watermark|rename|sort|jod|jodo|kaat|kato|chhota|sign|extract|clean|cut)\b/i;
+
+/* ------------------------------------------------------- the owner's own list */
+
+const LIST_NAMES = "(?:to-?do(?:s|\\s+list)?|tasks?(?:\\s+list)?)";
+/** "add buy milk to my tasks", "buy milk task list me daalo", "दूध लाना टास्क लिस्ट में डालो": the thing to write down. */
+const TASK_ORDERS = [
+  new RegExp(
+    `^(?:please\\s+)?(?:add|put|write)\\s+(.+?)\\s+(?:to|in|on|into)\\s+(?:my\\s+|the\\s+)?${LIST_NAMES}[.!]?$`,
+    "i",
+  ),
+  new RegExp(
+    `^(.+?)\\s+(?:ko\\s+)?(?:meri\\s+|mere\\s+|apni\\s+)?${LIST_NAMES}\\s+(?:me|mein|main|par|pe)\\s+(?:daa?l(?:o|\\s+do)?|add\\s*kar(?:o|\\s*do)?|likh(?:o|\\s+do)|jod(?:o|\\s+do)|rakh(?:o|\\s+do))[.!]?$`,
+    "i",
+  ),
+  /^(.+?)\s+(?:को\s+)?(?:मेरी\s+)?(?:टास्क|टू-?डू|काम(?:ों)?)(?:\s+की)?(?:\s*(?:लिस्ट|सूची))?\s+में\s+(?:डाल(?:ो|\s+दो)|जोड़(?:ो|\s+दो)|लिख(?:ो|\s+दो)|ऐड\s+कर(?:ो|\s+दो))[।.!]?$/u,
+];
+
+/** "Save a note: the wifi code is on the fridge", "note down the plumber comes on friday". */
+const NOTE_ORDER =
+  /^(?:please\s+)?(?:(?:save|make|take|add|write)\s+(?:a\s+)?(?:quick\s+)?note\s*(?:that\b|:|-)|note\s+(?:this\s+)?down\b[:,]?)\s*(\S.{2,})$/is;
+
+/** An order to add to the list in the one form the desk reads; any other line as it is. */
+function taskOrder(text: string): string {
+  for (const pattern of TASK_ORDERS) {
+    const thing = pattern.exec(text)?.[1]?.trim();
+    if (thing && !/^(?:it|this|that|these|ise|isko|usko|ye|yeh|इसे|इसको|यह)$/iu.test(thing))
+      return `add task ${thing}`;
+  }
+  const note = NOTE_ORDER.exec(text)?.[1]?.trim();
+  if (note && !/^(?:it|this|that)[.!]?$/i.test(note)) return `note that: ${note}`;
+  return text;
+}
+
+/** "Delete my tasks", "move my tasks to Office": the planner's work, not a question for the list. */
+const OWN_LIST_CHANGE =
+  /^(?:please\s+)?(?:delete|remove|clear|move|export|change|sort|plan|break|reopen|edit)\b.*\btasks?\b/i;
+/** A birthday is in the contacts. "Whose birthday is this week" names no payee of the books. */
+const BIRTHDAY = /\b(?:birthdays?|bdays?|janam\s?din|anniversary)\b|जन्मदिन|जन्म\s*दिन/iu;
+
+/** "What are my reminders", "mere reminders dikhao", "मेरे रिमाइंडर": the ones set in chat and by a toolkit are one list. */
+const REMINDER_LIST =
+  /^(?:please\s+)?(?:(?:show|list|read|tell|what(?:'s| are| is)?|which|any)\b.{0,24}\b(?:my|have|set)\b.{0,12}\breminders?|(?:mere|meri|mera|koi|kaun\s*(?:se)?|kitne)\s+(?:saare\s+|sab\s+)?reminders?\b.{0,24}|reminders?\s+(?:dikhao|batao|list)|(?:मेरे|मेरी|कोई|कितने)\s+(?:सारे\s+)?(?:रिमाइंडर|रिमाइंडर्स).{0,24})[?.!।]*$/iu;
+
+async function reminderList(): Promise<string> {
+  await personalDesk.ready();
+  await personalDesk.importToolReminders();
+  const open = personalDesk
+    .list()
+    .filter((task) => task.dueAt !== null)
+    .sort((a, b) => a.dueAt! - b.dueAt!);
+  if (!open.length) return 'No reminder is set. Say "remind me to …" with a time.';
+  return open
+    .slice(0, 20)
+    .map((task) => `• ${task.title} (${localTimes(new Date(task.dueAt!).toISOString())})`)
+    .join("\n");
+}
+
+/** A moment as the owner reads it on his clock, in place of a machine's timestamp. */
+const localTimes = (text: string): string =>
+  text.replace(/\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z\b/g, (stamp) =>
+    new Date(stamp).toLocaleString(undefined, {
+      weekday: "short",
+      day: "numeric",
+      month: "short",
+      hour: "numeric",
+      minute: "2-digit",
+    }),
+  );
 
 /* --------------------------------------------------------------- responder */
 
@@ -575,8 +766,18 @@ export function baselineRespond(prompt: string, session?: BaselineContext): Base
 
   // 2. owner-work (desk / books / tender) before generic date/math so a CSV
   // header of "Date,Amount" is not stolen as "what is the date".
-  const work = handleOwnerWork(text);
+  if (REMINDER_LIST.test(text))
+    return {
+      handled: true,
+      kind: "knowledge",
+      text: "",
+      confidence: 0.92,
+      resolve: reminderList,
+    };
+  const work =
+    OWN_LIST_CHANGE.test(text) || BIRTHDAY.test(text) ? null : handleOwnerWork(taskOrder(text));
   if (work) {
+    work.text = localTimes(work.text);
     if (work.action) {
       return {
         handled: true,
@@ -589,7 +790,9 @@ export function baselineRespond(prompt: string, session?: BaselineContext): Base
     return reply("knowledge", work.text, 0.92);
   }
 
-  if (DATETIME.test(text) && !OPEN_ENDED.test(text)) {
+  const elsewhere = clockElsewhere(chat);
+  if (elsewhere) return reply("datetime", elsewhere, 0.95);
+  if (asksForClock(chat)) {
     const ctx = readSystemContext();
     const now = new Date();
     return reply(
@@ -692,7 +895,7 @@ export function baselineRespond(prompt: string, session?: BaselineContext): Base
   // 3. real machine awareness — measured, never estimated --------------------
   if (!OPEN_ENDED.test(text)) {
     // Hardware, Windows version, installed software, running apps, ports and devices of this PC: read live, no model.
-    const pcKind = pcAwarenessKind(text);
+    const pcKind = NOT_THE_MACHINE.test(text) ? null : pcAwarenessKind(text);
     if (pcKind) return live(() => describePcAwareness(pcKind, text), 0.9);
     if (MACHINE_ASK.test(text)) return live(describeMachine, 0.9);
     if (DISK_ASK.test(text)) return live(describeDisks, 0.9);
@@ -807,7 +1010,10 @@ export function baselineRespond(prompt: string, session?: BaselineContext): Base
 
   // 6b. "can you read or make X" — answered from the format registry, not from memory
   {
-    const formats = answerFormatQuestion(text, prefersHinglish(text));
+    const formats =
+      ABOUT_ONE_FILE.test(text) || OTHER_WORK.test(text) || /^\s*where\b/i.test(text)
+        ? null
+        : answerFormatQuestion(text, prefersHinglish(text));
     if (formats) return reply("capabilities", formats, 0.9);
   }
 
@@ -838,7 +1044,12 @@ export function baselineRespond(prompt: string, session?: BaselineContext): Base
   }
 
   // 8. tools, sources, guides, language/coding knowledge --------------------
-  if ((HOWTO.test(text) || FIX_ASK.test(text)) && !OPEN_ENDED.test(text)) {
+  if (
+    (HOWTO.test(text) || FIX_ASK.test(text)) &&
+    !OPEN_ENDED.test(text) &&
+    // "download https://…" and "install numpy with pip" ask for the thing done, not for a guide.
+    !/https?:\/\/\S|^\s*install\s.+\b(?:with|using)\s+(?:pip|npm|winget)\b/i.test(text)
+  ) {
     const hits = searchExpertise(text, 2);
     if (hits.length) {
       return reply("expertise", hits.map(formatEntry).join("\n\n"), 0.8);
@@ -1080,7 +1291,7 @@ function matchAction(
     };
   }
 
-  const terminal = extractTerminalRun(text);
+  const terminal = saidInWords(text) ? null : extractTerminalRun(text);
   if (terminal) {
     return {
       tool: terminal.tool,
@@ -1094,7 +1305,7 @@ function matchAction(
   }
 
   const open = text.match(OPEN_APP);
-  if (open?.[2] && !OPEN_ENDED.test(text)) {
+  if (open?.[2] && !OPEN_ENDED.test(text) && !NOT_AN_APP.test(open[2])) {
     const target = open[2].trim();
     return { tool: "app.launch", args: { target }, risk: "exec", label: `open ${target}` };
   }

@@ -28,7 +28,9 @@ export type AndroidDevice = {
 export type BluetoothDevice = {
   address: string;
   name: string;
-  connected: boolean;
+  /** null when Windows did not say. */
+  connected: boolean | null;
+  connection?: "connected" | "not connected" | "unknown";
   kind: string;
 };
 

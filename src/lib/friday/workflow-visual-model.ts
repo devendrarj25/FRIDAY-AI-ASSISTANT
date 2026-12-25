@@ -11,6 +11,7 @@ import {
 } from "@/lib/friday/brain/capability-registry";
 import {
   blankWorkflowDraft,
+  normalizeWorkflowSteps,
   type WorkflowDraft,
   type WorkflowRunResult,
   type WorkflowStep,
@@ -50,6 +51,8 @@ export type VisualPack = {
     kind: string;
     ref: string;
     risk: string;
+    action?: string;
+    args?: Record<string, unknown>;
   }>;
 };
 
@@ -79,10 +82,14 @@ export function asWorkflowStep(
     kind: string;
     ref: string;
     risk: string;
+    action?: string;
+    args?: Record<string, unknown>;
   },
   index: number,
 ): WorkflowStep {
   return {
+    // Conditions, groups, an action and its arguments travel with the step, so a save loses none of them.
+    ...normalizeWorkflowSteps([step])[0]!,
     id: step.id || `s${index + 1}`,
     label: step.label,
     kind: asKind(step.kind),
@@ -97,9 +104,55 @@ export function catalogToStep(entry: WorkflowStepCatalogEntry, index: number): W
     id: `s${n}`,
     label: entry.name,
     kind: entry.kind,
-    ref: entry.kind === "note" ? `note-${n}` : entry.id,
+    ref: entry.kind === "note" ? `note-${n}` : stepRefOf(entry),
     risk: entry.risk,
+    ...(entry.action ? { action: entry.action } : {}),
   };
+}
+
+/** The toolkit id of a tool action's catalogue row (`toolkit#action`); any other row is its own ref. */
+const stepRefOf = (entry: WorkflowStepCatalogEntry): string =>
+  entry.action ? entry.id.split("#")[0]! : entry.id;
+
+/** The step's place in the catalogue: a tool step is one action of a toolkit. */
+export const stepCatalogId = (step: WorkflowStep): string =>
+  step.kind === "tool" && step.action ? `${step.ref}#${step.action}` : step.ref;
+
+/**
+ * A step with another ref typed or picked. A tool action from the catalogue brings its own tier, and keeps the step's
+ * arguments only when it takes every one of them.
+ */
+export function withStepRef(
+  step: WorkflowStep,
+  value: string,
+  catalog: WorkflowStepCatalogEntry[],
+): WorkflowStep {
+  const { action: _action, args, ...rest } = step;
+  const entry = catalog.find((item) => item.kind === step.kind && item.id === value);
+  // Still being typed: nothing else is decided yet.
+  if (!entry) return { ...rest, ref: value, ...(args ? { args } : {}) };
+  const taken = new Set((entry.form ?? "").match(/\w+(?=\??: )/g) ?? []);
+  const fits = args && Object.keys(args).every((name) => taken.has(name));
+  return {
+    ...rest,
+    ref: stepRefOf(entry),
+    risk: entry.risk,
+    ...(entry.action ? { action: entry.action } : {}),
+    ...(fits ? { args } : {}),
+  };
+}
+
+/** Arguments typed as JSON: an object, nothing (an empty field), or why they cannot be read. */
+export function readStepArgs(text: string): { args?: Record<string, unknown>; error?: string } {
+  if (!text.trim()) return {};
+  try {
+    const value: unknown = JSON.parse(text);
+    if (value && typeof value === "object" && !Array.isArray(value))
+      return { args: value as Record<string, unknown> };
+  } catch {
+    /* said below */
+  }
+  return { error: 'Write the arguments as JSON, for example {"path": "downloads"}.' };
 }
 
 export function packToDraft(pack: VisualPack): WorkflowDraft {
@@ -150,7 +203,10 @@ export function stepDisplay(
   run?: WorkflowRunResult | null,
 ): Pick<StepNodeData, "catalogName" | "health" | "agentWorkflows" | "runLabel"> {
   const entry = catalog.find(
-    (item) => item.id === step.ref || item.id.endsWith(`/${step.ref}`) || item.name === step.label,
+    (item) =>
+      item.id === stepCatalogId(step) ||
+      item.id.endsWith(`/${step.ref}`) ||
+      item.name === step.label,
   );
   const resource = lookupResource(step, resources);
   const result = run?.steps.find((item) => item.id === step.id);

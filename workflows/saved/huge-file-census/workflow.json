@@ -50,7 +50,11 @@
       "id": "s6",
       "label": "Stat the workspace root",
       "kind": "tool",
-      "ref": "tools/filesystem/file-stat",
+      "ref": "tools/filesystem/files",
+      "action": "stat",
+      "args": {
+        "path": "."
+      },
       "risk": "safe"
     },
     {

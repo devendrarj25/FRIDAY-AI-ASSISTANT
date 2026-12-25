@@ -88,7 +88,9 @@
         "find where {pattern} is written",
         "files me {pattern} dhundo",
         "{pattern} kahan likha hai",
-        "फ़ाइलों में {pattern} खोजो"
+        "फ़ाइलों में {pattern} खोजो",
+        "search the code for {pattern}",
+        "which files contain {pattern}"
       ]
     },
     "files": {
@@ -177,7 +179,8 @@
       "phrases": [
         "how many times does {pattern} appear",
         "count {pattern}",
-        "{pattern} kitni baar aaya hai"
+        "{pattern} kitni baar aaya hai",
+        "count {pattern} in the code"
       ]
     },
     "symbols": {
@@ -247,7 +250,9 @@
         "list the TODOs",
         "show all FIXME notes",
         "code me kitne TODO hain",
-        "सारे TODO दिखाओ"
+        "सारे TODO दिखाओ",
+        "find todos in my project",
+        "project ke TODO dhundo"
       ]
     },
     "replace_preview": {
@@ -356,7 +361,8 @@
       "phrases": [
         "replace {pattern} with {replacement} in all files",
         "{pattern} ko {replacement} se badal do",
-        "सब फ़ाइलों में {pattern} को {replacement} से बदलो"
+        "सब फ़ाइलों में {pattern} को {replacement} से बदलो",
+        "bulk replace {pattern} with {replacement} in {path}"
       ]
     }
   }

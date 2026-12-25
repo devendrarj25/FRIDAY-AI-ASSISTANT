@@ -7,6 +7,7 @@ const ELECTRON = path.join(__dirname, "..", "..", "..", "..", "electron");
 const fs = require("node:fs");
 const contract = require(path.join(ELECTRON, "friday-contract.cjs"));
 const sandbox = require(path.join(ELECTRON, "sandbox.cjs"));
+const { READ, cutNote, failed } = require("./say.cjs");
 
 function repo(input = {}) {
   return input.root || contract.rootFromEnv() || contract.CHECKOUT_ROOT;
@@ -18,9 +19,10 @@ async function git(root, args, timeoutMs = 45000) {
 
 async function run({ root } = {}) {
   const dir = repo({ root });
-  const result = await git(dir, ["status", "--porcelain=v1", "-b"]);
+  const result = await git(dir, [...READ, "status", "--porcelain=v1", "-b"]);
+  if (!result.ok && result.code !== 0) return failed(result, dir, "git status failed.");
   return {
-    ok: Boolean(result.ok) || result.code === 0,
+    ok: true,
     cwd: dir,
     branchLine:
       String(result.output || "")
@@ -29,7 +31,7 @@ async function run({ root } = {}) {
     dirty: String(result.output || "")
       .split(/\n/)
       .filter((line) => line && !line.startsWith("##")),
-    ...(result.ok ? {} : { error: result.output || "git status failed" }),
+    ...cutNote(result.output),
   };
 }
 

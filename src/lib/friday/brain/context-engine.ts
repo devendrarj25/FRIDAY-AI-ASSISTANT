@@ -26,7 +26,7 @@ import {
   sessionWritesEnabled,
   setInterpretationConfidence,
 } from "./conversation-state";
-import { resolveSessionReferences } from "./reference-resolver";
+import { referringWords, resolveSessionReferences } from "./reference-resolver";
 import { observeOpenLoops, listOpenLoops, resolveOpenLoop } from "./open-loops";
 import { topicShift } from "./topic-state";
 
@@ -203,7 +203,12 @@ export function resolveContext(
       confidence = 0.35;
       resolved = `${original}\n(No unfinished step is stored. Ask which task they mean.)`;
     }
-  } else if (original && REF.test(original) && topic && sessionRef.kind === "none") {
+  } else if (
+    original &&
+    REF.test(referringWords(original)) &&
+    topic &&
+    sessionRef.kind === "none"
+  ) {
     const target = decision?.selected || session.userGoal || topic;
     references.push("anaphora");
     resolved = `${original}\n(Context: previous request was "${target.slice(0, 240)}")`;

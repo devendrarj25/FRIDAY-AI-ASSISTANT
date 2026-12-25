@@ -132,23 +132,172 @@ function stripTags(html) {
     .trim();
 }
 
-async function request(url, { timeoutMs = 20000, headers = {} } = {}) {
+/* ------------------------------------------------- public addresses only */
+//
+// A toolkit's address comes from a sentence, a search result or a model, so it may not lead to this PC or the home
+// network. Such a caller passes `checkUrl` (electron/toolkit-runtime.cjs), and every address is checked before it is
+// asked: each redirect of a request, and everything a hidden page loads. The owner's own Browser page passes none and
+// opens what he types, a local address included.
+
+const MAX_REDIRECTS = 10;
+
+/** Why `checkUrl` refuses an address, or "". A name that is not found is left to the request (a proxy may know it). */
+async function refusalOf(checkUrl, url) {
+  if (typeof checkUrl !== "function") return "";
+  const error = await checkUrl(url);
+  return !error || /^Could not find /.test(error) ? "" : String(error);
+}
+
+const refusedError = (reason, url) => Object.assign(new Error(reason), { code: "REFUSED", url });
+/** The part of a failed answer that says the address was refused, and which one. */
+const refusedFacts = (error) =>
+  error?.code === "REFUSED" ? { blocked: true, ...(error.url ? { url: error.url } : {}) } : {};
+
+/**
+ * One request of the shared session that does not follow a redirect: a Response with its own `url`, a 3xx with its
+ * `location`. The session's fetch refuses `redirect: "manual"` ("Redirect was cancelled"), so Electron's request, which
+ * names the next address and waits, is used there.
+ */
+function requestOnce(url, { headers, signal }) {
+  let net = null;
+  let ses = null;
+  try {
+    net = require("electron").net;
+    ses = live.browserSession();
+  } catch {
+    /* not in Electron */
+  }
+  if (typeof net?.request !== "function" || !ses)
+    return live.sessionFetch(url, { redirect: "manual", signal, headers });
+  return new Promise((resolve, reject) => {
+    const req = net.request({ url, session: ses, useSessionCookies: true, redirect: "manual" });
+    for (const [name, value] of Object.entries(headers)) req.setHeader(name, value);
+    const stop = () => {
+      reject(new Error("No answer in time."));
+      req.abort();
+    };
+    if (signal.aborted) return stop();
+    signal.addEventListener("abort", stop, { once: true });
+    req.on("error", reject);
+    req.on("redirect", (status, _method, location) => {
+      resolve(new Response(null, { status, headers: { location } }));
+      req.abort();
+    });
+    req.on("response", (res) => {
+      const kept = new Headers();
+      for (const [name, value] of Object.entries(res.headers))
+        for (const one of [value].flat()) kept.append(name, String(one));
+      const bare = [204, 205, 304].includes(res.statusCode);
+      const body = bare ? null : require("node:stream").Readable.toWeb(res);
+      resolve(new Response(body, { status: res.statusCode, headers: kept }));
+    });
+    req.end();
+  });
+}
+
+/** Follows redirects by hand: every address is checked before it is asked. */
+async function requestChecked(url, checkUrl, init) {
+  let current = String(url);
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+    const refused = await refusalOf(checkUrl, current);
+    if (refused) throw refusedError(refused, current);
+    const response = await requestOnce(current, init);
+    const next =
+      response.status >= 300 && response.status < 400 ? response.headers.get("location") : null;
+    if (!next) {
+      Object.defineProperty(response, "url", { value: current });
+      return response;
+    }
+    await response.body?.cancel().catch(() => {});
+    current = new URL(next, current).toString();
+  }
+  throw new Error("Too many redirects.");
+}
+
+async function request(url, { timeoutMs = 20000, headers = {}, checkUrl } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const init = {
+    signal: controller.signal,
+    headers: {
+      "user-agent": sessionUserAgent(),
+      accept: "text/html,application/json;q=0.9,*/*;q=0.8",
+      ...headers,
+    },
+  };
   try {
-    const response = await live.sessionFetch(url, {
-      redirect: "follow",
-      signal: controller.signal,
-      headers: {
-        "user-agent": sessionUserAgent(),
-        accept: "text/html,application/json;q=0.9,*/*;q=0.8",
-        ...headers,
-      },
-    });
-    return response;
+    return checkUrl
+      ? await requestChecked(url, checkUrl, init)
+      : await live.sessionFetch(url, { redirect: "follow", ...init });
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** The hidden windows that load public addresses only, by the id of their page. */
+const guarded = new Map();
+
+/** Answers one request of a session: a guarded page's own check decides, every other page goes on untouched. */
+async function answerRequest(details, callback) {
+  const guard = guarded.get(details.webContentsId);
+  if (!guard) return callback({});
+  let reason = "";
+  try {
+    const url = new URL(details.url);
+    if (/^(?:https?|wss?):$/.test(url.protocol)) {
+      const address = details.url.replace(/^ws/i, "http");
+      const host = new URL(address).origin;
+      if (!guard.hosts.has(host)) guard.hosts.set(host, refusalOf(guard.checkUrl, address));
+      reason = await guard.hosts.get(host);
+    } else if (url.protocol === "file:") reason = "A web page may not open a file of this PC.";
+  } catch (error) {
+    reason = speakableError(error, "That address could not be checked.");
+  }
+  if (reason && details.resourceType === "mainFrame")
+    guard.refused = refusedError(reason, details.url);
+  callback({ cancel: Boolean(reason) });
+}
+
+function releaseWindow(id) {
+  const guard = guarded.get(id);
+  guarded.delete(id);
+  // The listener is there only while a guarded window is: the owner's tabs share this session.
+  if (guard && ![...guarded.values()].some((other) => other.session === guard.session))
+    guard.session.webRequest.onBeforeRequest(null);
+}
+
+/**
+ * Holds a hidden window to what `checkUrl` allows: redirects, scripts, pictures and frames included, and no second window.
+ * Without `checkUrl` the window is let go again. Answers the guard; `refused` is the error of a refused page.
+ */
+function guardWindow(win, checkUrl) {
+  const contents = win.webContents;
+  const id = contents.id;
+  if (typeof checkUrl !== "function") {
+    releaseWindow(id);
+    return { refused: null };
+  }
+  const guard = { checkUrl, session: contents.session, hosts: new Map(), refused: null };
+  if (!guarded.has(id)) {
+    contents.once("destroyed", () => releaseWindow(id));
+    contents.setWindowOpenHandler(() => ({ action: guarded.has(id) ? "deny" : "allow" }));
+  }
+  guarded.set(id, guard);
+  guard.session.webRequest.onBeforeRequest(answerRequest);
+  return guard;
+}
+
+/** Opens an address in a hidden window and waits for it; throws when it did not load or was refused. */
+async function loadHidden(win, url, checkUrl) {
+  const guard = guardWindow(win, checkUrl);
+  try {
+    await win.loadURL(String(url), { userAgent: sessionUserAgent() });
+  } catch (error) {
+    throw guard.refused || error;
+  }
+  const load = await waitForLoad(win.webContents, 8000);
+  if (guard.refused) throw guard.refused;
+  return load;
 }
 
 function parseDuckDuckGoHtml(html, limit = 8) {
@@ -479,8 +628,11 @@ async function search(query, { limit = 8, keys = {}, fetchImpl } = {}) {
   });
 }
 
-/** Fetch a page and return readable text plus discovered links. */
-async function open(url, { maxChars = 20000, render = false, session } = {}) {
+/**
+ * Fetch a page and return readable text plus discovered links. `checkUrl` (a toolkit's caller) holds it to public
+ * addresses at every step.
+ */
+async function open(url, { maxChars = 20000, render = false, session, checkUrl } = {}) {
   const target = String(url || "").trim();
   if (!/^https?:\/\//i.test(target)) {
     return { ok: false, url: target, error: "Only http(s) URLs can be opened." };
@@ -491,9 +643,11 @@ async function open(url, { maxChars = 20000, render = false, session } = {}) {
     let contentType = "text/html";
     let landed = landedUrl(target, target);
     if (render) {
-      html = await renderPage(target, session);
+      const page = await renderPage(target, session, checkUrl);
+      html = page.html;
+      landed = landedUrl(target, page.url);
     } else {
-      const response = await request(target);
+      const response = await request(target, { checkUrl });
       status = response.status;
       landed = landedUrl(target, response.url);
       contentType = response.headers.get("content-type") || "";
@@ -571,12 +725,13 @@ async function open(url, { maxChars = 20000, render = false, session } = {}) {
       url: target,
       ok: false,
       error: speakableError(error, "network"),
+      ...refusedFacts(error),
     });
   }
 }
 
-/** Render a JS-heavy page in a hidden window and return its final HTML. */
-async function renderPage(url, session) {
+/** Render a JS-heavy page in a hidden window and return its final HTML and address. */
+async function renderPage(url, session, checkUrl) {
   const { BrowserWindow } = require("electron");
   const win = new BrowserWindow({
     show: false,
@@ -592,12 +747,15 @@ async function renderPage(url, session) {
     },
   });
   try {
-    await win.loadURL(url, { userAgent: sessionUserAgent() });
-    const load = await waitForLoad(win.webContents, 8000);
+    const load = await loadHidden(win, url, checkUrl);
     if (!load.loaded) {
       throw new Error(load.timedOut ? "page load timed out" : "page failed to load");
     }
-    return await win.webContents.executeJavaScript("document.documentElement.outerHTML", true);
+    const html = await win.webContents.executeJavaScript(
+      "document.documentElement.outerHTML",
+      true,
+    );
+    return { html, url: win.webContents.getURL() };
   } finally {
     try {
       win.destroy();
@@ -608,7 +766,7 @@ async function renderPage(url, session) {
 }
 
 /** Screenshot a page — used when FRIDAY wants to show a page visually. */
-async function screenshot(url) {
+async function screenshot(url, { checkUrl } = {}) {
   const { BrowserWindow } = require("electron");
   const win = new BrowserWindow({
     show: false,
@@ -623,15 +781,20 @@ async function screenshot(url) {
     },
   });
   try {
-    await win.loadURL(String(url), { userAgent: sessionUserAgent() });
-    const load = await waitForLoad(win.webContents, 8000);
+    const load = await loadHidden(win, url, checkUrl);
     if (!load.loaded) {
       throw new Error(load.timedOut ? "page load timed out" : "page failed to load");
     }
     const image = await win.webContents.capturePage();
     return note({ kind: "screenshot", url, ok: true, dataUrl: image.toDataURL() });
   } catch (error) {
-    return note({ kind: "screenshot", url, ok: false, error: String(error.message || error) });
+    return note({
+      kind: "screenshot",
+      url,
+      ok: false,
+      error: String(error.message || error),
+      ...refusedFacts(error),
+    });
   } finally {
     try {
       win.destroy();
@@ -641,8 +804,8 @@ async function screenshot(url) {
   }
 }
 
-/** Download a file into the workspace download folder. */
-async function download(url, { root, name } = {}) {
+/** Download a file into the workspace download folder; `checkUrl` as in open(). */
+async function download(url, { root, name, checkUrl } = {}) {
   const target = String(url || "").trim();
   if (!/^https?:\/\//i.test(target))
     return { ok: false, error: "Only http(s) URLs can be downloaded." };
@@ -654,7 +817,7 @@ async function download(url, { root, name } = {}) {
   );
   const file = path.join(dir, String(name || fallback).replace(/[\\/:*?"<>|]/g, "_"));
   try {
-    const response = await request(target, { timeoutMs: 10 * 60 * 1000 });
+    const response = await request(target, { timeoutMs: 10 * 60 * 1000, checkUrl });
     if (!response.ok)
       return note({
         kind: "download",
@@ -671,6 +834,7 @@ async function download(url, { root, name } = {}) {
       url: target,
       ok: false,
       error: String(error.message || error),
+      ...refusedFacts(error),
     });
   }
 }
@@ -710,7 +874,7 @@ function interactScript(action, { selector, text, value } = {}) {
 
 let interactWin = null;
 
-async function ensureInteractWindow(url, session) {
+async function ensureInteractWindow(url, session, checkUrl) {
   const { BrowserWindow } = require("electron");
   if (!interactWin || interactWin.isDestroyed()) {
     interactWin = new BrowserWindow({
@@ -727,9 +891,13 @@ async function ensureInteractWindow(url, session) {
       },
     });
   }
-  if (url) {
-    await interactWin.loadURL(String(url), { userAgent: sessionUserAgent() });
-    await waitForLoad(interactWin.webContents, 8000);
+  if (url) await loadHidden(interactWin, url, checkUrl);
+  else {
+    guardWindow(interactWin, checkUrl);
+    // The page that is open may be one the owner opened himself, on an address this caller may not reach.
+    const here = interactWin.webContents.getURL();
+    const refused = /^https?:/i.test(here) ? await refusalOf(checkUrl, here) : "";
+    if (refused) throw refusedError(refused, here);
   }
   return interactWin;
 }
@@ -738,7 +906,7 @@ async function ensureInteractWindow(url, session) {
  * Click, scroll, fill or read a rendered page in the shared Chromium session.
  * The renderer must gate submit / login / purchase through governance first.
  */
-async function interact({ action, url, selector, text, value, session } = {}) {
+async function interact({ action, url, selector, text, value, session, checkUrl } = {}) {
   const handoff = live.handoffSelector(selector);
   if (handoff) {
     return note({
@@ -760,7 +928,7 @@ async function interact({ action, url, selector, text, value, session } = {}) {
     });
   }
   try {
-    const win = await ensureInteractWindow(url, session);
+    const win = await ensureInteractWindow(url, session, checkUrl);
     const result = await win.webContents.executeJavaScript(script, true);
     const ok = result && result.ok !== false;
     return note({
@@ -778,6 +946,7 @@ async function interact({ action, url, selector, text, value, session } = {}) {
       url,
       ok: false,
       error: String(error.message || error),
+      ...refusedFacts(error),
     });
   }
 }
@@ -798,5 +967,6 @@ module.exports = {
   interact,
   interactScript,
   waitForLoad,
+  guardWindow,
   landedUrl,
 };

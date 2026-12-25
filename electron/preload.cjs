@@ -56,6 +56,7 @@ contextBridge.exposeInMainWorld("friday", {
 
   onChatDelta: on("chat:delta"),
   onChatTool: on("chat:tool"),
+  onChatToolProposal: on("chat:tool-proposal"),
   onChatDone: on("chat:done"),
   onChatError: on("chat:error"),
 
@@ -663,7 +664,8 @@ contextBridge.exposeInMainWorld("friday", {
   resetBuiltinCapability: (id) => ipcRenderer.invoke("capabilities:reset-builtin", id),
   installCapability: (pack) => ipcRenderer.invoke("capabilities:install", pack),
   uninstallCapability: (id) => ipcRenderer.invoke("capabilities:uninstall", id),
-  installCapabilityFromUrl: (url) => ipcRenderer.invoke("capabilities:install-url", url),
+  installCapabilityFromUrl: (url, tree) =>
+    ipcRenderer.invoke("capabilities:install-url", url, tree),
   installCapabilityFromFile: (tree) => ipcRenderer.invoke("capabilities:install-file", tree),
   installCapabilityFromGithub: (tree, url) =>
     ipcRenderer.invoke("capabilities:install-github", tree, url),
@@ -702,6 +704,13 @@ contextBridge.exposeInMainWorld("friday", {
   confirmConnectorPhoneCode: (id, values) =>
     ipcRenderer.invoke("connectors:phone-confirm", id, values),
   onConnectorsChanged: on("connectors:changed"),
+  listMcpServers: () => ipcRenderer.invoke("connectors:mcp-servers"),
+  pendingMcpTools: () => ipcRenderer.invoke("connectors:mcp-pending"),
+  approveMcpTool: (id, tool, seen) => ipcRenderer.invoke("connectors:mcp-approve", id, tool, seen),
+  refreshMcpCatalog: (id) => ipcRenderer.invoke("connectors:mcp-refresh", id),
+  saveMcpServer: (server, secrets) => ipcRenderer.invoke("connectors:mcp-save", server, secrets),
+  removeMcpServer: (id) => ipcRenderer.invoke("connectors:mcp-remove", id),
+  mcpToolExposure: (options) => ipcRenderer.invoke("connectors:mcp-exposure", options),
   mcpDesk: (payload) => ipcRenderer.invoke("mcp:desk", payload || {}),
 
   // Setup & Doctor — real diagnostics and guarded repairs.
@@ -825,10 +834,43 @@ contextBridge.exposeInMainWorld("friday", {
     ipcRenderer.invoke("skills:invoke", id, input || {}, options || {}),
 
   listToolPacks: () => ipcRenderer.invoke("toolpacks:list"),
-  writeToolPack: (pack) => ipcRenderer.invoke("toolpacks:write", pack),
+  // An action's example, with the sample files it names put in the FRIDAY folder: { ok, input, copied } or an error.
+  prepareToolExample: (example) => ipcRenderer.invoke("toolpacks:example", example || {}),
+  // A toolkit's calls to the owner's tasks and books: the main window takes each once and answers it.
+  takeDeskRequests: () => ipcRenderer.invoke("desk:take"),
+  answerDeskRequest: (id, answer) => ipcRenderer.invoke("desk:answer", id, answer),
+  onDeskRequest: on("desk:request"),
+  // Saving over a tool that is there needs `replace`; without it the answer says the id is taken.
+  writeToolPack: (pack, options) => ipcRenderer.invoke("toolpacks:write", pack, options || {}),
   verifyToolPack: (candidate) => ipcRenderer.invoke("toolpacks:verify", candidate),
   invokeToolPack: (id, input, options) =>
     ipcRenderer.invoke("toolpacks:invoke", id, input || {}, options || {}),
+  // A tool the owner added: its files, its versions, a copy, a zip, an update from where it came from.
+  readToolPack: (id) => ipcRenderer.invoke("toolpacks:read", String(id || "")),
+  toolPackVersions: (id) => ipcRenderer.invoke("toolpacks:versions", String(id || "")),
+  restoreToolPack: (id, stamp) =>
+    ipcRenderer.invoke("toolpacks:restore", String(id || ""), String(stamp || "")),
+  exportToolPack: (id) => ipcRenderer.invoke("toolpacks:export", String(id || "")),
+  duplicateToolPack: (id, name) =>
+    ipcRenderer.invoke("toolpacks:duplicate", String(id || ""), name ? String(name) : ""),
+  checkToolUpdate: (id) => ipcRenderer.invoke("toolpacks:check-update", String(id || "")),
+  updateToolPackFromSource: (id) =>
+    ipcRenderer.invoke("toolpacks:update-from-source", String(id || "")),
+  // Dropped files and folders (paths from pathForFile): a zip, a tool.json or a folder each.
+  importToolPaths: (paths) =>
+    ipcRenderer.invoke("toolpacks:import-paths", Array.isArray(paths) ? paths.map(String) : []),
+  saveToolTemplate: (kind) =>
+    ipcRenderer.invoke("toolpacks:template", kind === "python" ? "python" : "js"),
+  openToolFolder: (id) => ipcRenderer.invoke("toolpacks:open-folder", String(id || "")),
+  resetToolReliability: (id) => ipcRenderer.invoke("toolpacks:reliability-reset", String(id || "")),
+  // The owner read the odd text an imported tool carries and lets FRIDAY's model use the tool.
+  clearToolWarnings: (id) => ipcRenderer.invoke("toolpacks:warnings-clear", String(id || "")),
+  // A tool's own settings, and the keys it declared: a key goes in and is never read back.
+  toolPackSettings: (id) => ipcRenderer.invoke("toolpacks:pack-settings", String(id || "")),
+  setToolPackSettings: (id, patch) =>
+    ipcRenderer.invoke("toolpacks:pack-settings-set", String(id || ""), patch || {}),
+  grantToolSecret: (id, secretId, value) =>
+    ipcRenderer.invoke("toolpacks:secret-grant", String(id || ""), String(secretId || ""), value),
   toolRuns: (id, limit) => ipcRenderer.invoke("toolpacks:runs", id, limit),
   // What each toolkit still needs on this PC, how the catalogue is used, and the run journal's "Clear history".
   toolHealth: (force) => ipcRenderer.invoke("toolpacks:health", force === true),
@@ -852,6 +894,10 @@ contextBridge.exposeInMainWorld("friday", {
   setToolkitSettings: (patch) => ipcRenderer.invoke("toolpacks:toolkit-settings-set", patch || {}),
   // A toolkit asked for a program it needs: the page queues that Install Manager row, which waits for the owner's OK.
   onInstallerEnqueueRequest: on("installer:enqueue-request"),
+
+  // Workflows a Windows task started FRIDAY for (--run-workflow): taken once, then run through the normal gate.
+  takeLaunchWorkflows: () => ipcRenderer.invoke("workflows:launch-take"),
+  onLaunchWorkflow: on("workflows:launch"),
 
   listAgents: () => ipcRenderer.invoke("agents:list"),
   planAgent: (id, input, options) =>

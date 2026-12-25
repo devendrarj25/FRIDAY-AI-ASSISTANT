@@ -32,7 +32,11 @@
         "download {url}",
         "add {url} to downloads",
         "ye file download karo {url}",
-        "यह फ़ाइल डाउनलोड करो {url}"
+        "यह फ़ाइल डाउनलोड करो {url}",
+        "download the file {url}",
+        "{url} download karo",
+        "{url} डाउनलोड करो",
+        "is file ko download karo {url}"
       ],
       "kernelTool": null,
       "mirrors": [],
@@ -84,7 +88,14 @@
       "default": "on",
       "sensitive": false,
       "keywords": ["downloads", "progress"],
-      "phrases": ["show my downloads", "how far is the download", "download kitna hua"],
+      "phrases": [
+        "show my downloads",
+        "how far is the download",
+        "download kitna hua",
+        "show my downloads progress",
+        "mere downloads dikhao",
+        "मेरे डाउनलोड दिखाओ"
+      ],
       "kernelTool": null,
       "mirrors": [],
       "params": {
@@ -102,7 +113,7 @@
       "default": "on",
       "sensitive": false,
       "keywords": ["pause download"],
-      "phrases": ["pause the download", "download rok do"],
+      "phrases": ["pause the download", "download rok do", "pause download {id}"],
       "kernelTool": null,
       "mirrors": [],
       "params": {
@@ -128,7 +139,7 @@
       "default": "on",
       "sensitive": false,
       "keywords": ["resume download", "continue download"],
-      "phrases": ["resume the download", "download phir se chalao"],
+      "phrases": ["resume the download", "download phir se chalao", "resume download {id}"],
       "kernelTool": null,
       "mirrors": [],
       "network": true,
@@ -155,7 +166,7 @@
       "default": "on",
       "sensitive": false,
       "keywords": ["cancel download"],
-      "phrases": ["cancel the download", "download cancel karo"],
+      "phrases": ["cancel the download", "download cancel karo", "cancel download {id}"],
       "kernelTool": null,
       "mirrors": [],
       "params": {
@@ -182,10 +193,10 @@
       "sensitive": false,
       "keywords": ["sha256", "checksum", "verify file", "hash"],
       "phrases": [
-        "check the sha256 of {path}",
         "verify {path} against {sha256}",
         "is this download genuine {path}",
-        "{path} ka checksum milao"
+        "{path} ka checksum milao",
+        "check the sha256 of {path} against {sha256}"
       ],
       "kernelTool": null,
       "mirrors": [],
@@ -207,8 +218,8 @@
         }
       },
       "example": {
-        "path": "downloads/setup.zip",
-        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        "path": "pack.zip",
+        "sha256": "359614f0de4982a2ede20acebfa4ae08e6b63a1e5002ef0fea1215273f8efa4b"
       },
       "approvalPrompt": null
     },
@@ -218,7 +229,13 @@
       "default": "ask",
       "sensitive": false,
       "keywords": ["open downloads folder", "show in folder"],
-      "phrases": ["open my downloads folder", "show the downloaded file", "downloads folder kholo"],
+      "phrases": [
+        "open my downloads folder",
+        "show the downloaded file",
+        "downloads folder kholo",
+        "open the downloads folder",
+        "डाउनलोड फोल्डर खोलो"
+      ],
       "kernelTool": null,
       "mirrors": [],
       "params": {

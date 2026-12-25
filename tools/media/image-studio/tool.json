@@ -70,7 +70,9 @@
         "how big is {path}",
         "what size is this image {path}",
         "{path} ka size batao",
-        "इस फ़ोटो का साइज़ बताओ {path}"
+        "इस फ़ोटो का साइज़ बताओ {path}",
+        "size of the photo {path}",
+        "dimensions of {path}"
       ],
       "kernelTool": null,
       "mirrors": [],
@@ -102,7 +104,8 @@
         "does {path} have a location",
         "is there GPS in this photo {path}",
         "{path} ki exif dikhao",
-        "इस फ़ोटो में लोकेशन है क्या {path}"
+        "इस फ़ोटो में लोकेशन है क्या {path}",
+        "read the exif of {path}"
       ],
       "kernelTool": null,
       "mirrors": [],
@@ -130,11 +133,14 @@
       "sensitive": false,
       "keywords": ["ocr", "text from image", "read text", "extract text", "text extractor"],
       "phrases": [
-        "read the text in {path}",
         "extract text from {path}",
         "what does this screenshot say {path}",
         "{path} se text nikalo",
-        "इस तस्वीर का टेक्स्ट पढ़ो {path}"
+        "read the text in the photo {path}",
+        "{path} photo ka text padho",
+        "{path} का टेक्स्ट पढ़ो",
+        "{path} me kya likha hai",
+        "kya likha hai {path} me"
       ],
       "kernelTool": null,
       "mirrors": [],
@@ -169,7 +175,8 @@
       "phrases": [
         "what colours are in {path}",
         "get the colour palette of {path}",
-        "{path} ke main colours batao"
+        "{path} ke main colours batao",
+        "main colors of {path}"
       ],
       "kernelTool": null,
       "mirrors": [],
@@ -207,7 +214,11 @@
         "resize {path} to {width} pixels wide",
         "make {path} half the size",
         "{path} ko chhota karo",
-        "इस फ़ोटो का साइज़ छोटा करो {path}"
+        "resize {path}",
+        "resize {path} to {width} by {height}",
+        "{path} ko {width} pixel ka karo",
+        "resize {path} to {percent} percent",
+        "{path} ko {width}x{height} karo"
       ],
       "kernelTool": null,
       "mirrors": [],
@@ -275,7 +286,8 @@
         "make {path} a png",
         "save {path} as pdf",
         "{path} ko jpg me badlo",
-        "इस फ़ोटो को pdf बनाओ {path}"
+        "इस फ़ोटो को pdf बनाओ {path}",
+        "convert the photo {path} to {to}"
       ],
       "kernelTool": null,
       "mirrors": [],
@@ -473,7 +485,9 @@
         "compress {path} under {maxKB} KB",
         "make {path} smaller",
         "{path} ka size kam karo",
-        "इस फ़ोटो को कंप्रेस करो {path}"
+        "इस फ़ोटो को कंप्रेस करो {path}",
+        "compress the photo {path}",
+        "{path} photo ka size kam karo"
       ],
       "kernelTool": null,
       "mirrors": [],
@@ -526,7 +540,8 @@
         "remove the location from {path}",
         "strip metadata from {path}",
         "{path} se exif hatao",
-        "फ़ोटो से लोकेशन हटाओ {path}"
+        "फ़ोटो से लोकेशन हटाओ {path}",
+        "{path} ka location hatao"
       ],
       "kernelTool": null,
       "mirrors": [],
@@ -661,8 +676,9 @@
       "keywords": ["batch", "bulk resize", "convert all", "folder of images"],
       "phrases": [
         "resize every image in {folder}",
-        "convert all photos in {folder} to {to}",
-        "{folder} ki saari photos compress karo"
+        "{folder} ki saari photos compress karo",
+        "{op} every photo in {folder}",
+        "{folder} ki saari photos {op} karo"
       ],
       "kernelTool": null,
       "mirrors": [],
@@ -714,7 +730,11 @@
       "default": "ask",
       "sensitive": false,
       "keywords": ["watermark", "copyright text", "stamp"],
-      "phrases": ["add a watermark {text} to {path}", "{path} par watermark lagao"],
+      "phrases": [
+        "add a watermark {text} to {path}",
+        "{path} par watermark lagao",
+        "watermark the photo {path} with {text}"
+      ],
       "kernelTool": null,
       "mirrors": [],
       "params": {

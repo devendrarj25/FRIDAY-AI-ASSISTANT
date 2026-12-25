@@ -1,0 +1,334 @@
+{
+  "schema": 2,
+  "name": "Papers",
+  "version": "1.0.0",
+  "category": "knowledge",
+  "summary": "Search scientific papers, read abstracts, resolve a DOI, see the newest work on a topic, and make APA, MLA and BibTeX citations.",
+  "description": "Scientific papers from arXiv and Crossref, without a key, and from OpenAlex when its free key is saved in the Secrets Vault as openalex.key. Search by words, author and year, read an abstract, resolve a DOI, follow a topic, and get citations made on this PC. The PDF of an arXiv paper can be saved through the Downloads Manager, which asks first. arXiv is asked at most once every three seconds, so a second look-up can take a moment.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["network", "fs.write"],
+  "risk": "write",
+  "keywords": [
+    "paper",
+    "papers",
+    "research paper",
+    "arxiv",
+    "doi",
+    "citation",
+    "bibtex",
+    "abstract",
+    "scientific"
+  ],
+  "inputs": [
+    "query",
+    "author",
+    "year_from",
+    "year_to",
+    "source",
+    "limit",
+    "doi",
+    "topic",
+    "days",
+    "style"
+  ],
+  "approvalPrompt": "FRIDAY wants to use the Papers toolkit. Allow this?",
+  "requires": {
+    "network": true,
+    "secrets": ["openalex.key"]
+  },
+  "limits": {
+    "timeoutMs": 180000
+  },
+  "actions": {
+    "search": {
+      "summary": "Find scientific papers",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["find papers", "research papers", "search arxiv", "scientific articles"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "What the papers are about, or part of a title.",
+            "maxLength": 400
+          },
+          "author": {
+            "type": "string",
+            "description": "Only papers by this author.",
+            "maxLength": 120
+          },
+          "year_from": {
+            "type": "integer",
+            "description": "Published in this year or later.",
+            "minimum": 1500,
+            "maximum": 2200
+          },
+          "year_to": {
+            "type": "integer",
+            "description": "Published in this year or earlier.",
+            "minimum": 1500,
+            "maximum": 2200
+          },
+          "source": {
+            "type": "string",
+            "enum": ["auto", "arxiv", "crossref", "openalex"],
+            "description": "Where to look. auto asks arXiv with Crossref, or with OpenAlex when its key is saved."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many to show, 1 to 25 (default 8).",
+            "minimum": 1,
+            "maximum": 25
+          }
+        }
+      },
+      "example": {
+        "query": "retrieval augmented generation",
+        "limit": 3
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "find papers about {query}",
+        "search {source} for {query}",
+        "research papers on {query}",
+        "scientific papers about {query}",
+        "{query} par research papers dhundo",
+        "{query} ke papers dikhao",
+        "{query} पर शोध पत्र खोजो",
+        "{source} par {query} dhundo"
+      ],
+      "network": true
+    },
+    "paper": {
+      "summary": "Read the abstract of a paper",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["abstract", "read paper", "paper summary"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "The paper's title, DOI, arXiv number or link.",
+            "maxLength": 400
+          }
+        }
+      },
+      "example": {
+        "query": "arXiv:1706.03762"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "show the abstract of {query}",
+        "abstract of the paper {query}",
+        "what is the paper {query} about",
+        "find the paper {query}",
+        "{query} paper ka abstract dikhao",
+        "{query} paper kis baare me hai",
+        "{query} पेपर का सारांश दिखाओ"
+      ],
+      "network": true
+    },
+    "by_doi": {
+      "summary": "Show the paper behind a DOI",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["doi", "resolve doi"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["doi"],
+        "properties": {
+          "doi": {
+            "type": "string",
+            "description": "The DOI or its link, for example 10.1038/nature14539.",
+            "maxLength": 300
+          }
+        }
+      },
+      "example": {
+        "doi": "10.1038/nature14539"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "which paper is doi {doi}",
+        "resolve the doi {doi}",
+        "look up doi {doi}",
+        "doi {doi} kaun sa paper hai",
+        "doi {doi} ka paper dikhao",
+        "डीओआई {doi} का पेपर दिखाओ"
+      ],
+      "network": true
+    },
+    "recent_in_topic": {
+      "summary": "Show the newest papers on a topic",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["newest papers", "latest research", "recent papers"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["topic"],
+        "properties": {
+          "topic": {
+            "type": "string",
+            "description": "A few words, or an arXiv category such as cs.CL.",
+            "maxLength": 160
+          },
+          "days": {
+            "type": "integer",
+            "description": "Only papers from the last so many days.",
+            "minimum": 1,
+            "maximum": 365
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many to show, 1 to 25 (default 8).",
+            "minimum": 1,
+            "maximum": 25
+          }
+        }
+      },
+      "example": {
+        "topic": "cs.CL",
+        "limit": 3
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "newest papers on {topic}",
+        "latest research papers about {topic}",
+        "recent papers in {topic}",
+        "{topic} par naye papers dikhao",
+        "{topic} me latest research papers",
+        "{topic} पर नए शोध पत्र दिखाओ",
+        "papers on {topic} from the last {days} days"
+      ],
+      "network": true
+    },
+    "cite": {
+      "summary": "Make a citation in APA or MLA style",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["citation", "cite", "apa", "mla", "reference"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "The paper's title, DOI, arXiv number or link.",
+            "maxLength": 400
+          },
+          "style": {
+            "type": "string",
+            "enum": ["all", "apa", "mla", "bibtex"],
+            "description": "The style. all gives APA and MLA."
+          }
+        }
+      },
+      "example": {
+        "query": "10.1038/nature14539",
+        "style": "apa"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "cite {query} in {style}",
+        "{style} citation for {query}",
+        "make a citation for the paper {query}",
+        "{query} ka {style} citation banao",
+        "{query} paper ka citation banao",
+        "{query} का साइटेशन बनाओ"
+      ],
+      "network": true
+    },
+    "bibtex": {
+      "summary": "Make BibTeX entries for papers",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["bibtex", "bib entry", "latex reference"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Papers by DOI, arXiv number or title. Up to ten, separated by \";\" or new lines.",
+            "maxLength": 4000
+          }
+        }
+      },
+      "example": {
+        "query": "arXiv:1706.03762"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "bibtex for {query}",
+        "give me the bibtex entry of {query}",
+        "make a bibtex entry for {query}",
+        "{query} ka bibtex banao",
+        "{query} ka bibtex do",
+        "{query} का बिबटेक्स बनाओ"
+      ],
+      "network": true
+    },
+    "save_pdf": {
+      "summary": "Save the PDF of an arXiv paper",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["save paper", "download paper", "paper pdf"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "The paper's title, DOI, arXiv number or link.",
+            "maxLength": 400
+          }
+        }
+      },
+      "example": {
+        "query": "arXiv:1706.03762"
+      },
+      "approvalPrompt": "FRIDAY wants to DOWNLOAD the PDF of the paper “{query}” from arXiv into the FRIDAY folder. Allow this?",
+      "phrases": [
+        "download the pdf of the paper {query}",
+        "save the paper {query} as pdf",
+        "{query} paper ka pdf download karo",
+        "{query} paper ka pdf save karo",
+        "{query} पेपर की पीडीएफ डाउनलोड करो"
+      ],
+      "network": true
+    }
+  }
+}

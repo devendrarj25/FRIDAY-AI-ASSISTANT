@@ -53,6 +53,15 @@ const exempt = new Set([
 ]);
 
 const ALLOWED: Record<string, string[]> = {
+  // The two sides of the backup example (Try on Backup & Sync compares them).
+  "agreement.txt": [
+    "resources/samples/backup/documents/agreement.txt",
+    "resources/samples/documents/agreement.txt",
+  ],
+  "plan.txt": [
+    "resources/samples/backup/documents/plan.txt",
+    "resources/samples/documents/plan.txt",
+  ],
   "bridge.ts": ["src/lib/friday/bridge.ts", "src/lib/friday/character/bridge.ts"],
   "cli.mjs": ["builder/cli.mjs", "updater/cli.mjs"],
   "environment.ts": ["core/__tests__/helpers/environment.ts", "src/lib/friday/environment.ts"],

@@ -45,7 +45,13 @@
         "query": "firefox"
       },
       "approvalPrompt": null,
-      "phrases": ["find vlc on winget", "koi pdf reader dhundo"],
+      "phrases": [
+        "find vlc on winget",
+        "koi pdf reader dhundo",
+        "search winget for {query}",
+        "find {query} on winget",
+        "winget me {query} dhundo"
+      ],
       "network": true
     },
     "show": {
@@ -63,8 +69,8 @@
         "properties": {
           "id": {
             "type": "string",
-            "description": "The winget package id, for example Mozilla.Firefox.",
-            "maxLength": 128
+            "description": "The package id, for example Mozilla.Firefox, or the ARP or MSIX id that installed lists.",
+            "maxLength": 300
           }
         }
       },
@@ -73,7 +79,11 @@
       },
       "approvalPrompt": null,
       "network": true,
-      "phrases": ["tell me about the VLC package", "is app ki details dikhao"]
+      "phrases": [
+        "tell me about the VLC package",
+        "is app ki details dikhao",
+        "show the package {id}"
+      ]
     },
     "installed": {
       "summary": "List installed apps",
@@ -99,7 +109,14 @@
         "filter": "Microsoft"
       },
       "approvalPrompt": null,
-      "phrases": ["which apps are installed", "installed apps dikhao"]
+      "phrases": [
+        "which apps are installed",
+        "installed apps dikhao",
+        "list the installed apps",
+        "कौन से ऐप इंस्टॉल हैं",
+        "kya kya install hai",
+        "list everything I have installed"
+      ]
     },
     "upgrades": {
       "summary": "List apps that have updates",
@@ -117,7 +134,14 @@
       },
       "example": {},
       "approvalPrompt": null,
-      "phrases": ["which apps need updates", "kis app ka update aaya hai"],
+      "phrases": [
+        "which apps need updates",
+        "kis app ka update aaya hai",
+        "which apps have updates",
+        "kaun se app update karne hain",
+        "किन ऐप्स का अपडेट आया है",
+        "kaun se software update hone wale hain"
+      ],
       "network": true
     },
     "health": {
@@ -154,7 +178,7 @@
           "id": {
             "type": "string",
             "description": "The winget package id, for example Mozilla.Firefox.",
-            "maxLength": 128
+            "maxLength": 300
           }
         }
       },
@@ -162,7 +186,14 @@
         "id": "VideoLAN.VLC"
       },
       "approvalPrompt": "FRIDAY wants to install an app on this PC with winget. Allow this?",
-      "phrases": ["install vlc", "vlc install karo"],
+      "phrases": [
+        "install vlc",
+        "vlc install karo",
+        "install {id}",
+        "install the app {id}",
+        "{id} install karo",
+        "{id} इंस्टॉल करो"
+      ],
       "network": true
     },
     "upgrade": {
@@ -181,7 +212,7 @@
           "id": {
             "type": "string",
             "description": "The winget package id, for example Mozilla.Firefox.",
-            "maxLength": 128
+            "maxLength": 300
           }
         }
       },
@@ -189,7 +220,14 @@
         "id": "VideoLAN.VLC"
       },
       "approvalPrompt": "FRIDAY wants to update an app on this PC with winget. Allow this?",
-      "phrases": ["update vlc"],
+      "phrases": [
+        "update vlc",
+        "update the app {id}",
+        "update {id}",
+        "{id} ko update karo",
+        "{id} app update karo",
+        "{id} अपडेट करो"
+      ],
       "network": true
     },
     "uninstall": {
@@ -207,8 +245,8 @@
         "properties": {
           "id": {
             "type": "string",
-            "description": "The winget package id, for example Mozilla.Firefox.",
-            "maxLength": 128
+            "description": "The package id, for example Mozilla.Firefox, or the ARP or MSIX id that installed lists.",
+            "maxLength": 300
           }
         }
       },
@@ -216,7 +254,14 @@
         "id": "VideoLAN.VLC"
       },
       "approvalPrompt": "FRIDAY wants to uninstall an app from this PC with winget. Allow this?",
-      "phrases": ["uninstall vlc", "vlc hatao"]
+      "phrases": [
+        "uninstall vlc",
+        "vlc hatao",
+        "uninstall {id}",
+        "{id} uninstall karo",
+        "{id} app hatao",
+        "{id} अनइंस्टॉल करो"
+      ]
     },
     "export": {
       "summary": "Save the list of installed apps to a file",
@@ -267,7 +312,12 @@
       },
       "approvalPrompt": null,
       "network": true,
-      "phrases": ["search scoop for ripgrep", "choco me dhundo"]
+      "phrases": [
+        "search scoop for ripgrep",
+        "choco me dhundo",
+        "search chocolatey for {query}",
+        "scoop me {query} dhundo"
+      ]
     }
   }
 }

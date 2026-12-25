@@ -61,7 +61,9 @@
         "start a screen recording",
         "record the {source} window",
         "screen record karo",
-        "स्क्रीन रिकॉर्ड करो"
+        "स्क्रीन रिकॉर्ड करो",
+        "record my screen for {maxMinutes} minutes",
+        "meri screen record karo"
       ],
       "kernelTool": null,
       "mirrors": [],
@@ -136,7 +138,7 @@
         "fps": 30,
         "maxMinutes": 10
       },
-      "approvalPrompt": "FRIDAY wants to START RECORDING your screen (up to {maxMinutes} minutes). Allow this?"
+      "approvalPrompt": "FRIDAY wants to START RECORDING your screen (it stops by itself after the minutes you named, or after 30). Allow this?"
     },
     "stop": {
       "summary": "Stop the recording and keep the file",
@@ -148,7 +150,9 @@
         "stop recording",
         "stop the screen recording",
         "recording band karo",
-        "रिकॉर्डिंग बंद करो"
+        "रिकॉर्डिंग बंद करो",
+        "stop the recording",
+        "screen recording band karo"
       ],
       "kernelTool": null,
       "mirrors": [],
@@ -189,7 +193,14 @@
       "default": "on",
       "sensitive": false,
       "keywords": ["recordings", "my recordings"],
-      "phrases": ["show my screen recordings", "list recent recordings", "meri recordings dikhao"],
+      "phrases": [
+        "show my screen recordings",
+        "list recent recordings",
+        "meri recordings dikhao",
+        "show my recent recordings",
+        "मेरी रिकॉर्डिंग दिखाओ",
+        "where are my recordings"
+      ],
       "kernelTool": null,
       "mirrors": [],
       "params": {

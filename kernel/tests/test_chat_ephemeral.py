@@ -227,3 +227,23 @@ async def test_the_same_model_still_runs_its_tool_in_a_normal_turn(monkeypatch):
     [p async for p in engine._stream_ollama(model, [{"role": "user", "content": "read a.txt"}])]
     assert tools.calls == [("fs_read", {"path": "a.txt"})]
     assert "tools" in client.bodies[0]
+
+
+@pytest.mark.asyncio
+async def test_a_turn_proposes_only_where_the_window_says_it_can_show_it(monkeypatch):
+    seen: list[tuple] = []
+    spy = Spy(monkeypatch)
+
+    async def stream(**kwargs):
+        seen.append((router_mod.PROPOSALS.get(), router_mod.TOOL_HINTS.get()))
+        yield {"modelId": "local-fake", "delta": "ok"}
+
+    monkeypatch.setattr(main.router, "stream", stream)
+    await _chat(spy, toolProposals=True, toolHints=["tk__weather__current", 4])
+    await _chat(spy, toolProposals="true", toolHints="all")
+    await _chat(spy)
+    # A phone turn has no button to press, whatever it asks for.
+    monkeypatch.setitem(main._PHONE_COGNIZE, "draft-1", asyncio.Queue())
+    await _chat(spy, toolProposals=True)
+    assert seen == [(True, ("tk__weather__current",)), (False, ()), (False, ()), (False, ())]
+    assert router_mod.PROPOSALS.get() is False and router_mod.TOOL_HINTS.get() == ()

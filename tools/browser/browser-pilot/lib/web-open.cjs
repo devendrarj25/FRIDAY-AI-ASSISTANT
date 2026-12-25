@@ -2,11 +2,18 @@
 //
 // Delegates to electron/browser.cjs open().
 const path = require("node:path");
+const { readPublic } = require("../../web/lib/public-page.cjs");
 const ELECTRON = path.join(__dirname, "..", "..", "..", "..", "electron");
 
-async function run({ url, render = false, maxChars = 20000 } = {}) {
+async function run({ url, render = false, maxChars = 20000 } = {}, ctx = {}) {
   const browser = require(path.join(ELECTRON, "browser.cjs"));
-  return browser.open(url, { render: Boolean(render), maxChars: Number(maxChars) || 20000 });
+  return readPublic(url, ctx, (target, guard) =>
+    browser.open(target, {
+      ...guard,
+      render: Boolean(render),
+      maxChars: Number(maxChars) || 20000,
+    }),
+  );
 }
 
 module.exports = { run };

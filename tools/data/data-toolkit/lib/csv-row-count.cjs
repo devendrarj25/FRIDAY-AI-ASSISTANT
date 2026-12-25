@@ -3,7 +3,7 @@ const ELECTRON = path.join(__dirname, "..", "..", "..", "..", "electron");
 const documents = require(path.join(ELECTRON, "document-extract.cjs"));
 async function run({ text } = {}) {
   if (text == null || text === "") return { ok: false, error: "CSV text is required." };
-  const rows = documents.parseCsv(String(text));
+  const rows = documents.parseCsv(String(text), { keepHeaders: true });
   return { ok: true, count: rows.length };
 }
 module.exports = { run };

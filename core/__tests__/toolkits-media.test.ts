@@ -89,7 +89,6 @@ describe("Audio & Video Studio: argument builders (golden)", () => {
   it("trims with a stream copy, or re-encodes for an exact cut", () => {
     expect(A.trimArgs("in.mp4", "out.mp4", { start: "0:10", end: "0:40" })).toEqual([
       "-hide_banner",
-      "-nostdin",
       "-n",
       "-ss",
       "10",
@@ -105,7 +104,6 @@ describe("Audio & Video Studio: argument builders (golden)", () => {
     ]);
     expect(A.trimArgs("in.mp4", "out.mkv", { start: 5, copy: false, overwrite: true })).toEqual([
       "-hide_banner",
-      "-nostdin",
       "-y",
       "-ss",
       "5",
@@ -121,7 +119,6 @@ describe("Audio & Video Studio: argument builders (golden)", () => {
   it("converts to audio and video targets with fixed codecs", () => {
     expect(A.convertArgs("a.wav", "a.mp3", { to: "mp3", quality: "high" })).toEqual([
       "-hide_banner",
-      "-nostdin",
       "-n",
       "-i",
       "a.wav",
@@ -134,7 +131,6 @@ describe("Audio & Video Studio: argument builders (golden)", () => {
     ]);
     expect(A.convertArgs("v.mov", "v.mp4", { to: "mp4" })).toEqual([
       "-hide_banner",
-      "-nostdin",
       "-n",
       "-i",
       "v.mov",
@@ -156,7 +152,6 @@ describe("Audio & Video Studio: argument builders (golden)", () => {
     ]);
     expect(A.extractAudioArgs("v.mp4", "v.m4a", { to: "m4a" })).toEqual([
       "-hide_banner",
-      "-nostdin",
       "-n",
       "-i",
       "v.mp4",
@@ -176,7 +171,6 @@ describe("Audio & Video Studio: argument builders (golden)", () => {
   it("makes a GIF with palettegen and paletteuse", () => {
     expect(A.gifArgs("v.mp4", "v.gif", { start: 5, seconds: 4, width: 320 })).toEqual([
       "-hide_banner",
-      "-nostdin",
       "-n",
       "-ss",
       "5",
@@ -216,7 +210,6 @@ describe("Audio & Video Studio: argument builders (golden)", () => {
     };
     expect(A.loudnormApplyArgs("p.wav", "p-n.wav", -16, measured)).toEqual([
       "-hide_banner",
-      "-nostdin",
       "-n",
       "-i",
       "p.wav",
@@ -239,7 +232,6 @@ describe("Audio & Video Studio: argument builders (golden)", () => {
     );
     expect(A.mergeArgs("list.txt", "out.mp4")).toEqual([
       "-hide_banner",
-      "-nostdin",
       "-n",
       "-f",
       "concat",
@@ -270,7 +262,6 @@ describe("Audio & Video Studio: argument builders (golden)", () => {
     expect(() => A.speedArgs("v.mp4", "f.mp4", { factor: 3 })).toThrow(/0.5 and 2/);
     expect(A.speedArgs("a.mp3", "f.mp3", { factor: 1.5 })).toEqual([
       "-hide_banner",
-      "-nostdin",
       "-n",
       "-i",
       "a.mp3",
@@ -285,7 +276,6 @@ describe("Audio & Video Studio: argument builders (golden)", () => {
   it("fades audio (and video when there is video) and refuses a fade longer than the file", () => {
     expect(A.fadeArgs("s.mp3", "f.mp3", { fadeIn: 2, fadeOut: 3, duration: 10 })).toEqual([
       "-hide_banner",
-      "-nostdin",
       "-n",
       "-i",
       "s.mp3",
@@ -484,9 +474,11 @@ describe("Audio & Video Studio: actions", () => {
       ctxFor(ws),
     );
     expect(got).toMatchObject({ ok: true, out: path.join(ws, "clip-trim.mp4") });
-    expect(runner.calls[0]!.args).toEqual([
+    // The length is read first, so a cut never begins after the end.
+    expect(runner.calls).toHaveLength(2);
+    expect(runner.calls[0]!.args).toContain("-show_format");
+    expect(runner.calls[1]!.args).toEqual([
       "-hide_banner",
-      "-nostdin",
       "-n",
       "-ss",
       "1",
@@ -500,7 +492,7 @@ describe("Audio & Video Studio: actions", () => {
       "make_zero",
       path.join(ws, "clip-trim.mp4"),
     ]);
-    expect(runner.calls[0]!.opts.politeStop).toBe(true);
+    expect(runner.calls[1]!.opts.politeStop).toBe(true);
     const started = seen.find((list) => list.length === 1)[0];
     expect(started.toolkitId).toBe("tools/media/av-studio");
     expect(["media", "recording"]).toContain(started.kind);
@@ -1296,5 +1288,14 @@ describe.skipIf(!FFMPEG)("Audio & Video Studio with the real FFmpeg on this mach
     const loud = await studio.run({ action: "loudness", path: norm.out }, ctx);
     expect(loud.ok).toBe(true);
     expect(Math.abs(loud.integratedLufs - -16)).toBeLessThan(2);
+
+    // A clip under the asked size is left alone; it never becomes a bigger "compressed" copy.
+    const small = await studio.run(
+      { action: "compress_video", path: "clip.mp4", targetMB: 25 },
+      ctx,
+    );
+    expect(small.ok).toBe(false);
+    expect(small.error).toMatch(/already .* MB, under the 25 MB/);
+    expect(fs.existsSync(path.join(ws, "clip-small.mp4"))).toBe(false);
   }, 60000);
 });

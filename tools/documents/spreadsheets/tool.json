@@ -52,7 +52,12 @@
         "path": "budget.xlsx"
       },
       "approvalPrompt": null,
-      "phrases": ["what sheets are in {path}", "{path} me kaun kaun si sheet hai"]
+      "phrases": [
+        "what sheets are in {path}",
+        "{path} me kaun kaun si sheet hai",
+        "list the sheets of {path}",
+        "{path} me kitni sheets hain"
+      ]
     },
     "read": {
       "summary": "Read rows or a cell range",
@@ -99,7 +104,9 @@
         "show me {path}",
         "read {range} from {path}",
         "{path} ki rows dikhao",
-        "{path} की पंक्तियाँ दिखाओ"
+        "{path} की पंक्तियाँ दिखाओ",
+        "show the rows of {path}",
+        "open {path} and show rows"
       ]
     },
     "stats": {
@@ -141,7 +148,11 @@
         "total of {column} in {path}",
         "average {column}",
         "{column} ka total kitna hai",
-        "{column} का कुल योग"
+        "{column} का कुल योग",
+        "stats of the {column} column in {path}",
+        "{path} me {column} ka total batao",
+        "{path} में {column} का कुल बताओ",
+        "average {column} in {path}"
       ]
     },
     "filter": {
@@ -206,7 +217,14 @@
         }
       },
       "approvalPrompt": null,
-      "phrases": ["rows in {path} where {column} is {value}", "sirf Jaipur wali rows dikhao"]
+      "phrases": [
+        "sirf Jaipur wali rows dikhao",
+        "filter the rows of {path}",
+        "{path} ki rows filter karo",
+        "filter this sheet",
+        "{path} me jahan city Pune hai wo rows dikhao",
+        "show the rows of {path} where amount is over 500"
+      ]
     },
     "pivot": {
       "summary": "Summarise one column grouped by another",
@@ -258,7 +276,8 @@
       "phrases": [
         "total {values} by {rows}",
         "pivot {path} by {rows}",
-        "{rows} ke hisaab se {values} jodo"
+        "{rows} ke hisaab se {values} jodo",
+        "pivot {path} by {rows} on {values}"
       ]
     },
     "dedupe_preview": {
@@ -300,7 +319,12 @@
         "columns": ["Email"]
       },
       "approvalPrompt": null,
-      "phrases": ["find duplicate rows in {path}", "duplicate entries dikhao"]
+      "phrases": [
+        "find duplicate rows in {path}",
+        "duplicate entries dikhao",
+        "{path} me duplicate rows dhundo",
+        "{path} में डुप्लीकेट पंक्तियाँ खोजो"
+      ]
     },
     "to_csv": {
       "summary": "Save one sheet as CSV",
@@ -340,7 +364,7 @@
         "path": "budget.xlsx"
       },
       "approvalPrompt": "FRIDAY wants to save a sheet of “{path}” as a CSV file. Allow this?",
-      "phrases": ["save {path} as csv", "excel ko csv me badlo"]
+      "phrases": ["save {path} as csv", "excel ko csv me badlo", "convert the sheet {path} to csv"]
     },
     "from_csv": {
       "summary": "Make a new Excel workbook from CSV text",
@@ -425,7 +449,12 @@
         "rows": [["2026-12-20", "Tea", 40]]
       },
       "approvalPrompt": "FRIDAY wants to ADD rows to “{path}” (a backup copy is kept for workbooks). Allow this?",
-      "phrases": ["add a row to {path}", "{path} me nayi entry jodo", "{path} में नई पंक्ति जोड़ो"]
+      "phrases": [
+        "add a row to {path}",
+        "{path} me nayi entry jodo",
+        "{path} में नई पंक्ति जोड़ो",
+        "add this row to {path}"
+      ]
     },
     "convert": {
       "summary": "Convert with LibreOffice (xlsx, csv, pdf, ods)",

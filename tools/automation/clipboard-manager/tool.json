@@ -28,7 +28,16 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": "FRIDAY wants to READ your clipboard (it may hold private text). Allow this?"
+      "approvalPrompt": "FRIDAY wants to READ your clipboard (it may hold private text). Allow this?",
+      "phrases": [
+        "what is on my clipboard",
+        "what did I copy",
+        "read the clipboard",
+        "clipboard me kya hai",
+        "maine kya copy kiya tha",
+        "क्लिपबोर्ड में क्या है",
+        "paste me what I copied last"
+      ]
     },
     "write": {
       "summary": "Put text on the clipboard",
@@ -53,7 +62,13 @@
       "example": {
         "text": "hello"
       },
-      "approvalPrompt": "FRIDAY wants to REPLACE your clipboard with new text. Allow this?"
+      "approvalPrompt": "FRIDAY wants to REPLACE your clipboard with new text. Allow this?",
+      "phrases": [
+        "copy {text} to the clipboard",
+        "put {text} on the clipboard",
+        "{text} ko clipboard me copy karo",
+        "{text} को क्लिपबोर्ड में कॉपी करो"
+      ]
     },
     "history": {
       "summary": "List the clipboard history",
@@ -70,7 +85,15 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": "FRIDAY wants to READ your clipboard history (it may hold private text). Allow this?"
+      "approvalPrompt": "FRIDAY wants to READ your clipboard history (it may hold private text). Allow this?",
+      "phrases": [
+        "show my clipboard history",
+        "clipboard history dikhao",
+        "list what I copied earlier",
+        "pehle kya kya copy kiya tha",
+        "क्लिपबोर्ड हिस्ट्री दिखाओ",
+        "what did I copy earlier"
+      ]
     },
     "history_add": {
       "summary": "Save the clipboard (or this text) to the history",
@@ -95,7 +118,12 @@
       "example": {
         "text": "hello clipboard"
       },
-      "approvalPrompt": "FRIDAY wants to SAVE clipboard text to the history in the FRIDAY folder. Allow this?"
+      "approvalPrompt": "FRIDAY wants to SAVE clipboard text to the history in the FRIDAY folder. Allow this?",
+      "phrases": [
+        "save the clipboard to history",
+        "keep this clipboard text",
+        "clipboard ko history me save karo"
+      ]
     },
     "history_clear": {
       "summary": "Clear the clipboard history",
@@ -112,7 +140,13 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": "FRIDAY wants to CLEAR the clipboard history. Allow this?"
+      "approvalPrompt": "FRIDAY wants to CLEAR the clipboard history. Allow this?",
+      "phrases": [
+        "clear the clipboard history",
+        "clipboard history saaf karo",
+        "delete my clipboard history",
+        "क्लिपबोर्ड हिस्ट्री साफ करो"
+      ]
     }
   },
   "aliases": {

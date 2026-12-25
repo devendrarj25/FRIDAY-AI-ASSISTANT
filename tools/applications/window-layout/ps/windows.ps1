@@ -46,6 +46,17 @@ public static class FridayWin {
 
   static bool Cloaked(IntPtr h) { int v; try { return DwmGetWindowAttribute(h, 14, out v, 4) == 0 && v != 0; } catch (Exception) { return false; } }
 
+  // The rectangle a person sees. GetWindowRect also counts the invisible resize borders, which Place adds back, so
+  // reporting that one would make a saved window grow each time its layout is applied.
+  static RECT Seen(IntPtr h) {
+    RECT frame;
+    try {
+      if (DwmGetWindowAttribute(h, 9, out frame, Marshal.SizeOf(typeof(RECT))) == 0 && frame.Right > frame.Left && frame.Bottom > frame.Top) return frame;
+    } catch (Exception) { }
+    RECT win; GetWindowRect(h, out win);
+    return win;
+  }
+
   public static string[] Windows() {
     List<string> rows = new List<string>();
     EnumWindows(delegate (IntPtr h, IntPtr l) {
@@ -56,7 +67,7 @@ public static class FridayWin {
       StringBuilder sb = new StringBuilder(len + 1);
       GetWindowText(h, sb, sb.Capacity);
       uint pid; GetWindowThreadProcessId(h, out pid);
-      RECT r; GetWindowRect(h, out r);
+      RECT r = Seen(h);
       bool top = (GetWindowLong(h, -20) & 0x8) != 0;
       rows.Add(h.ToInt64() + "|" + pid + "|" + (IsIconic(h) ? 1 : 0) + "|" + (IsZoomed(h) ? 1 : 0) + "|" + (top ? 1 : 0) + "|" + r.Left + "|" + r.Top + "|" + r.Right + "|" + r.Bottom + "|" + sb.ToString());
       return true;

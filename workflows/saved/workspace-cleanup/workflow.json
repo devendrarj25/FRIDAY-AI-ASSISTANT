@@ -48,9 +48,13 @@
     },
     {
       "id": "s6",
-      "label": "List duplicate filenames",
+      "label": "List files with the same content",
       "kind": "tool",
-      "ref": "tools/filesystem/find-duplicates",
+      "ref": "tools/filesystem/files",
+      "action": "find_duplicates",
+      "args": {
+        "folder": "."
+      },
       "risk": "safe"
     },
     {

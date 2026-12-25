@@ -1,0 +1,457 @@
+{
+  "schema": 2,
+  "name": "Work Setups",
+  "version": "1.0.0",
+  "category": "applications",
+  "summary": "Save the apps, folders, files and links of a task as a named setup, then open and arrange them all with one sentence.",
+  "description": "Keeps named work setups such as \"video editing\" or \"morning\": apps with their arguments, folders, files, links, and where each window goes. Capture one from what is open now, or write it as a list. Preview says what would open and where, and changes nothing. Opening a setup starts programs and moves windows, and closing one closes them politely (an app can still ask you to save), so both stay off until you turn them on, and then ask. Programs start with your own rights, never as administrator; scripts, network paths and shells with arguments are refused. Saved in FRIDAY's folder on this PC; one JSON file can carry them to another PC.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["process.exec", "apps.windows", "fs.write"],
+  "risk": "exec",
+  "keywords": [
+    "work setup",
+    "workspace",
+    "setup",
+    "open everything",
+    "apps together",
+    "context",
+    "kaam ka setup"
+  ],
+  "inputs": [
+    "name",
+    "note",
+    "replace",
+    "open",
+    "apps",
+    "remove",
+    "mode",
+    "arrange",
+    "wait",
+    "all",
+    "to",
+    "path",
+    "overwrite"
+  ],
+  "approvalPrompt": "FRIDAY wants to work with your saved work setups. Allow this?",
+  "actions": {
+    "list_setups": {
+      "summary": "List the saved work setups",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["setups", "saved", "list"],
+      "phrases": [
+        "show my work setups",
+        "which work setups are saved",
+        "mere work setup dikhao",
+        "kaun se work setup save hain",
+        "मेरे वर्क सेटअप दिखाओ"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "show_setup": {
+      "summary": "Show what is in one setup",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["inside", "contents", "details"],
+      "phrases": [
+        "what is in the {name} setup",
+        "what is inside the {name} work setup",
+        "{name} setup me kya kya hai",
+        "{name} सेटअप में क्या है"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The setup's name.",
+            "maxLength": 60
+          }
+        }
+      },
+      "example": {
+        "name": "Morning"
+      },
+      "approvalPrompt": null
+    },
+    "capture": {
+      "summary": "Save the apps, folders and window places that are open now as a setup",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["capture", "save open apps", "snapshot", "current"],
+      "phrases": [
+        "save my open apps as the {name} setup",
+        "capture this as the {name} work setup",
+        "jo apps khule hain unhe {name} setup me save karo",
+        "खुले ऐप्स को {name} सेटअप में सेव करो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The setup's name.",
+            "maxLength": 60
+          },
+          "note": {
+            "type": "string",
+            "description": "A few words about it.",
+            "maxLength": 200
+          },
+          "replace": {
+            "type": "boolean",
+            "description": "Replace a setup with this name."
+          }
+        }
+      },
+      "example": {
+        "name": "Morning"
+      },
+      "approvalPrompt": "FRIDAY wants to save which apps, folders and windows are open now (with their titles) as the setup “{name}”. Allow this?",
+      "requires": {
+        "platform": ["win32"]
+      }
+    },
+    "save_setup": {
+      "summary": "Make a setup from a list, or add to and take from one",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["create", "make", "edit", "add", "remove"],
+      "phrases": [
+        "make a work setup called {name}",
+        "create a {name} work setup with these apps",
+        "{name} naam ka work setup banao",
+        "{name} नाम का वर्क सेटअप बनाओ"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The setup's name.",
+            "maxLength": 60
+          },
+          "open": {
+            "type": "array",
+            "description": "What it opens: app names, full paths of folders or files, web links, or Downloads, Documents, Desktop.",
+            "items": {
+              "type": "string",
+              "description": "One entry.",
+              "maxLength": 1000
+            }
+          },
+          "apps": {
+            "type": "array",
+            "description": "Programs that need arguments.",
+            "items": {
+              "type": "object",
+              "description": "One program.",
+              "properties": {
+                "app": {
+                  "type": "string",
+                  "description": "Its Start menu name or full .exe path.",
+                  "maxLength": 1000
+                },
+                "args": {
+                  "type": "array",
+                  "description": "Its arguments.",
+                  "items": {
+                    "type": "string",
+                    "description": "One entry.",
+                    "maxLength": 1000
+                  }
+                }
+              }
+            }
+          },
+          "remove": {
+            "type": "array",
+            "description": "Items to take out, by name or path.",
+            "items": {
+              "type": "string",
+              "description": "One entry.",
+              "maxLength": 1000
+            }
+          },
+          "mode": {
+            "type": "string",
+            "description": "For a setup that is there: add to it, or replace it.",
+            "enum": ["add", "replace"]
+          },
+          "note": {
+            "type": "string",
+            "description": "A few words about it.",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": {
+        "name": "Research",
+        "open": ["https://example.com"]
+      },
+      "approvalPrompt": "FRIDAY wants to save the work setup “{name}” (a list of apps, folders, files and links). Nothing opens now. Allow this?"
+    },
+    "preview": {
+      "summary": "Say what a setup would open and where, without opening it",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["preview", "check", "would open", "dry run"],
+      "phrases": [
+        "what would the {name} setup open",
+        "preview the {name} setup",
+        "{name} setup kholne se kya kya khulega",
+        "{name} सेटअप से क्या क्या खुलेगा"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The setup's name.",
+            "maxLength": 60
+          }
+        }
+      },
+      "example": {
+        "name": "Morning"
+      },
+      "approvalPrompt": null
+    },
+    "launch_setup": {
+      "summary": "Open everything in a setup and put the windows in place",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["open setup", "start setup", "kholo", "begin work"],
+      "phrases": [
+        "open my {name} setup",
+        "launch the {name} setup",
+        "start the {name} work setup",
+        "{name} setup kholo",
+        "{name} ka setup chalu karo",
+        "{name} सेटअप खोलो",
+        "start my {name} setup"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The setup's name.",
+            "maxLength": 60
+          },
+          "arrange": {
+            "type": "boolean",
+            "description": "Put the windows where they were (default true)."
+          },
+          "wait": {
+            "type": "integer",
+            "description": "Seconds to wait for the windows (default 20).",
+            "minimum": 3,
+            "maximum": 60
+          }
+        }
+      },
+      "example": {
+        "name": "Morning"
+      },
+      "approvalPrompt": "FRIDAY wants to START every app, folder, file and link in the setup “{name}” and move their windows. Preview lists them. Allow this?",
+      "requires": {
+        "platform": ["win32"]
+      },
+      "limits": {
+        "timeoutMs": 240000
+      }
+    },
+    "close_setup": {
+      "summary": "Close the windows of a setup politely",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["close setup", "finish", "band karo"],
+      "phrases": [
+        "close my {name} setup",
+        "close everything in the {name} setup",
+        "{name} setup band karo",
+        "{name} सेटअप बंद करो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The setup's name.",
+            "maxLength": 60
+          },
+          "all": {
+            "type": "boolean",
+            "description": "Also close other windows of the same apps."
+          }
+        }
+      },
+      "example": {
+        "name": "Morning"
+      },
+      "approvalPrompt": "FRIDAY wants to CLOSE the windows of the setup “{name}”. An app may ask you to save first. Allow this?",
+      "requires": {
+        "platform": ["win32"]
+      },
+      "limits": {
+        "timeoutMs": 90000
+      }
+    },
+    "rename_setup": {
+      "summary": "Rename a setup",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["rename", "new name", "naam badlo"],
+      "phrases": [
+        "rename the {name} setup to {to}",
+        "{name} setup ka naam {to} karo",
+        "{name} सेटअप का नाम {to} करो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "to"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The setup's name.",
+            "maxLength": 60
+          },
+          "to": {
+            "type": "string",
+            "description": "The new name.",
+            "maxLength": 60
+          }
+        }
+      },
+      "example": {
+        "name": "Morning",
+        "to": "Start of day"
+      },
+      "approvalPrompt": "FRIDAY wants to rename the work setup “{name}” to “{to}”. Allow this?"
+    },
+    "delete_setup": {
+      "summary": "Delete a saved setup (its apps and files stay)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["delete", "remove setup", "hatao"],
+      "phrases": [
+        "delete the {name} setup",
+        "remove the {name} work setup",
+        "{name} setup hatao",
+        "{name} सेटअप हटाओ"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The setup's name.",
+            "maxLength": 60
+          }
+        }
+      },
+      "example": {
+        "name": "Morning"
+      },
+      "approvalPrompt": "FRIDAY wants to delete the saved work setup “{name}”. Its apps and files are not touched. Allow this?"
+    },
+    "export_import": {
+      "summary": "Write the setups to one JSON file, or read them from one",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["export", "import", "backup", "another pc", "transfer"],
+      "phrases": [
+        "{mode} my work setups to a file",
+        "export the work setups",
+        "import work setups from {path}",
+        "work setups ko file me export karo",
+        "वर्क सेटअप को फ़ाइल में एक्सपोर्ट करो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["mode"],
+        "properties": {
+          "mode": {
+            "type": "string",
+            "description": "export or import.",
+            "enum": ["export", "import"]
+          },
+          "path": {
+            "type": "string",
+            "description": "The JSON file (export default: work-setups.json in FRIDAY's folder).",
+            "maxLength": 1000
+          },
+          "name": {
+            "type": "string",
+            "description": "Export only this setup.",
+            "maxLength": 60
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace the file, or setups with the same name."
+          }
+        }
+      },
+      "example": {
+        "mode": "export",
+        "path": "exports/work-setups.json"
+      },
+      "approvalPrompt": "FRIDAY wants to {mode} work setups with a JSON file. Nothing opens now. Allow this?"
+    }
+  }
+}

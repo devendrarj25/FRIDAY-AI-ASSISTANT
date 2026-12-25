@@ -1,10 +1,10 @@
 {
   "schema": 2,
   "name": "Math, Units & Currency",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "category": "math",
-  "summary": "Evaluate expressions, statistics, regression, linear systems and matrices, factors, EMI and SIP, unit conversion and live currency rates.",
-  "description": "Exact maths done locally: a safe expression evaluator (no code runs), statistics, linear and exponential regression, linear systems and matrix work, prime factors, GCD and LCM, percent change, loan EMI and SIP estimates, and unit conversion through FRIDAY's own converter. Currency uses Frankfurter's central-bank reference rates (no key), cached for 6 hours and marked cached when offline.",
+  "summary": "Evaluate expressions, statistics, regression, linear systems and matrices, factors, EMI and SIP, unit conversion and currency reference rates with their history.",
+  "description": "Exact maths done locally: a safe expression evaluator (no code runs), statistics, linear and exponential regression, linear systems and matrix work, prime factors, GCD and LCM, percent change, loan EMI and SIP estimates, and unit conversion through FRIDAY's own converter. Currency uses Frankfurter v2 (daily reference rates of central banks, no key), for today, for a past day, or as a history with the highest, lowest and average rate; answers are cached for 6 hours and marked cached when offline. They are not the rate a bank or a card gives.",
   "entry": "index.cjs",
   "enabled": true,
   "permissions": ["network"],
@@ -43,7 +43,11 @@
     "value",
     "amount",
     "base",
-    "symbols"
+    "symbols",
+    "date",
+    "since",
+    "until",
+    "days"
   ],
   "approvalPrompt": "FRIDAY wants to use the Math, Units & Currency toolkit. Allow this?",
   "actions": {
@@ -75,7 +79,10 @@
         "evaluate {expression}",
         "{expression} kitna hota hai",
         "work out this expression",
-        "यह हिसाब लगाओ"
+        "यह हिसाब लगाओ",
+        "calculate {expression}",
+        "solve {expression}",
+        "{expression} ka hisab karo"
       ]
     },
     "stats": {
@@ -104,7 +111,12 @@
         "numbers": [4, 8, 15, 16, 23, 42]
       },
       "approvalPrompt": null,
-      "phrases": ["mean and median of {numbers}", "in numbers ka average"]
+      "phrases": [
+        "mean and median of {numbers}",
+        "in numbers ka average",
+        "average of {numbers}",
+        "standard deviation of these numbers"
+      ]
     },
     "regression": {
       "summary": "Fit a line or curve to points",
@@ -267,7 +279,13 @@
         "n": 360
       },
       "approvalPrompt": null,
-      "phrases": ["prime factors of {n}", "is {n} prime"]
+      "phrases": [
+        "prime factors of {n}",
+        "is {n} prime",
+        "is {n} a prime number",
+        "{n} ke prime factors batao",
+        "{n} के अभाज्य गुणनखंड"
+      ]
     },
     "gcd_lcm": {
       "summary": "Find the GCD (HCF) and LCM",
@@ -295,7 +313,12 @@
         "numbers": [12, 18, 30]
       },
       "approvalPrompt": null,
-      "phrases": ["hcf and lcm of {numbers}", "lcm nikalo"]
+      "phrases": [
+        "hcf and lcm of {numbers}",
+        "lcm nikalo",
+        "hcf of these numbers",
+        "lcm of these numbers"
+      ]
     },
     "percent_change": {
       "summary": "Percent change between two numbers",
@@ -325,7 +348,11 @@
         "to": 100
       },
       "approvalPrompt": null,
-      "phrases": ["percent change from {from} to {to}", "{from} se {to} kitna percent badha"]
+      "phrases": [
+        "percent change from {from} to {to}",
+        "{from} se {to} kitna percent badha",
+        "{from} se {to} kitne percent badla"
+      ]
     },
     "emi": {
       "summary": "Work out a loan EMI",
@@ -365,7 +392,13 @@
         "months": 60
       },
       "approvalPrompt": null,
-      "phrases": ["emi for {principal} at {ratePct}% for {months} months", "loan ki emi kitni hogi"]
+      "phrases": [
+        "emi for {principal} at {ratePct}% for {months} months",
+        "loan ki emi kitni hogi",
+        "emi of a {principal} loan at {ratePct}% for {months} months",
+        "home loan ki emi nikalo",
+        "लोन की ईएमआई कितनी होगी"
+      ]
     },
     "sip": {
       "summary": "Estimate SIP growth",
@@ -407,7 +440,9 @@
       "approvalPrompt": null,
       "phrases": [
         "sip of {monthly} a month for {years} years at {ratePct}%",
-        "sip ka return kitna hoga"
+        "sip ka return kitna hoga",
+        "how much will my sip grow",
+        "sip calculator"
       ]
     },
     "convert": {
@@ -415,7 +450,19 @@
       "risk": "safe",
       "default": "on",
       "sensitive": false,
-      "keywords": ["convert", "km to miles", "kg to pounds", "celsius", "fahrenheit", "unit"],
+      "keywords": [
+        "convert",
+        "km to miles",
+        "kg to pounds",
+        "celsius",
+        "fahrenheit",
+        "unit",
+        "tola",
+        "bigha",
+        "gaj",
+        "lakh",
+        "crore"
+      ],
       "kernelTool": null,
       "mirrors": [],
       "params": {
@@ -429,7 +476,7 @@
           },
           "from": {
             "type": "string",
-            "description": "The unit it is in, like km, kg, F, MB.",
+            "description": "The unit it is in, like km, kg, F, MB, tola, bigha, lakh.",
             "maxLength": 30
           },
           "to": {
@@ -445,10 +492,19 @@
         "to": "mi"
       },
       "approvalPrompt": null,
-      "phrases": ["convert {value} {from} to {to}", "{value} {from} kitne {to} hote hain"]
+      "phrases": [
+        "convert {value} {from} to {to}",
+        "{value} {from} kitne {to} hote hain",
+        "{value} {from} me kitne {to} hote hain",
+        "how many {to} in {value} {from}",
+        "{value} {from} में कितने {to} होते हैं",
+        "{value} {from} in {to}",
+        "{value} {from} to {to}",
+        "how many {to} is {value} {from}"
+      ]
     },
     "currency": {
-      "summary": "Convert money at today's reference rate",
+      "summary": "Convert money at today's or a past day's reference rate",
       "risk": "safe",
       "default": "on",
       "sensitive": false,
@@ -466,13 +522,18 @@
           },
           "from": {
             "type": "string",
-            "description": "Three-letter code, like USD.",
-            "maxLength": 3
+            "description": "The currency, like USD or dollar.",
+            "maxLength": 20
           },
           "to": {
             "type": "string",
-            "description": "Three-letter code, like INR.",
-            "maxLength": 3
+            "description": "The currency, like INR or rupees.",
+            "maxLength": 20
+          },
+          "date": {
+            "type": "string",
+            "description": "A past day, YYYY-MM-DD; leave out for today.",
+            "maxLength": 30
           }
         }
       },
@@ -486,7 +547,11 @@
         "convert {amount} {from} to {to}",
         "{amount} dollar kitne rupaye",
         "aaj dollar ka rate",
-        "डॉलर का रेट"
+        "डॉलर का रेट",
+        "{amount} dollar me kitne rupaye",
+        "{amount} डॉलर कितने रुपये",
+        "{amount} {from} in {to}",
+        "{amount} {from} to {to}"
       ],
       "network": true
     },
@@ -506,7 +571,7 @@
           "base": {
             "type": "string",
             "description": "Base currency, like EUR or USD.",
-            "maxLength": 3
+            "maxLength": 20
           },
           "symbols": {
             "type": "array",
@@ -514,7 +579,7 @@
             "items": {
               "type": "string",
               "description": "A three-letter code.",
-              "maxLength": 3
+              "maxLength": 20
             }
           }
         }
@@ -524,7 +589,82 @@
         "symbols": ["INR", "EUR", "GBP"]
       },
       "approvalPrompt": null,
-      "phrases": ["exchange rates for {base}", "aaj ke currency rates"],
+      "phrases": [
+        "exchange rates for {base}",
+        "aaj ke currency rates",
+        "what are the exchange rates today"
+      ],
+      "network": true
+    },
+    "rate_history": {
+      "summary": "Show how an exchange rate moved over time",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": [
+        "rate history",
+        "exchange rate history",
+        "dollar trend",
+        "currency trend",
+        "rate chart"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "The currency asked about, like USD or dollar (USD when left out).",
+            "maxLength": 20
+          },
+          "to": {
+            "type": "string",
+            "description": "The currency it is given in, like INR or rupees (INR when left out).",
+            "maxLength": 20
+          },
+          "years": {
+            "type": "number",
+            "description": "How many years back (1 when nothing is said).",
+            "minimum": 0.1,
+            "maximum": 80
+          },
+          "days": {
+            "type": "integer",
+            "description": "How many days back, instead of years.",
+            "minimum": 2,
+            "maximum": 29000
+          },
+          "since": {
+            "type": "string",
+            "description": "The first day, like 2020-01-01 or 2020.",
+            "maxLength": 30
+          },
+          "until": {
+            "type": "string",
+            "description": "The last day; today when left out.",
+            "maxLength": 30
+          }
+        }
+      },
+      "example": {
+        "from": "USD",
+        "to": "INR",
+        "years": 5
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "{from} to {to} rate history",
+        "{from} to {to} rate over the last {years} years",
+        "how did the {from} move against the {to} this year",
+        "pichle {years} saal me {from} ka rate",
+        "{from} ka purana rate",
+        "dollar rate history",
+        "पिछले {years} साल में {from} का रेट",
+        "डॉलर का पुराना रेट"
+      ],
       "network": true
     }
   },

@@ -12,6 +12,11 @@ const path = require("node:path");
 const { createNet } = require("./net.cjs");
 
 const TTL = 6 * 60 * 60 * 1000;
+/** Datamuse is an English word list; it would call every Hindi word misspelled. */
+const ENGLISH_ONLY = Object.freeze({
+  ok: false,
+  error: "This word tool knows English words only. For a Hindi word, ask for its meaning instead.",
+});
 const DATAMUSE = "https://api.datamuse.com";
 const DATAMUSE_KEY_FROM = Date.parse("2027-02-01T00:00:00Z");
 const DATAMUSE_ATTRIBUTION = "Words from the Datamuse API (datamuse.com)";
@@ -276,7 +281,7 @@ function create(deps = {}) {
 
   async function wdSearch(text, type = "item") {
     const res = await wget(
-      `${WD}?action=wbsearchentities&format=json&language=en&uselang=en&limit=1&type=${type}` +
+      `${WD}?action=wbsearchentities&format=json&language=${/[\u0900-\u097f]/.test(text) ? "hi" : "en"}&uselang=en&limit=1&type=${type}` +
         `&search=${encodeURIComponent(text)}`,
       { ttlMs: TTL },
     );
@@ -503,6 +508,7 @@ function create(deps = {}) {
   async function datamuse(query, word, label, max = 15) {
     const text = String(word || "").trim();
     if (!text) return { ok: false, error: "Give the word." };
+    if (!/[a-z]/i.test(text)) return ENGLISH_ONLY;
     const res = await datamuseGet(
       `${DATAMUSE}${query}${encodeURIComponent(text)}&max=${max}`,
       `${DATAMUSE}${query}${text.toLowerCase()}&max=${max}`,
@@ -542,6 +548,7 @@ function create(deps = {}) {
   async function spell(input) {
     const word = String(input.word || "").trim();
     if (!word) return { ok: false, error: "Give the word to check." };
+    if (!/[a-z]/i.test(word)) return ENGLISH_ONLY;
     const lower = word.toLowerCase();
     const lists = [];
     for (const query of ["sp", "sl"]) {

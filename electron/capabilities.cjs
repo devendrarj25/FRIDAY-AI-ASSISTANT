@@ -34,6 +34,7 @@ const safeWrite = require("./safe-write.cjs");
 const builtinsSync = require("./builtins-sync.cjs");
 const idx = require("./capability-index.cjs");
 const { drain, runSliced } = require("./slice.cjs");
+const { isUnsafeSegment } = require("./archive-safe.cjs");
 
 const RISKS = new Set(["safe", "write", "exec"]);
 const RISK_RANK = { safe: 0, write: 1, exec: 2 };
@@ -261,6 +262,22 @@ function packRole(m) {
   return "";
 }
 
+/** What a step says beyond its ref: conditions, groups, undo, and for a tool step its action and arguments. */
+function stepExtras(rec, kind) {
+  const out = {};
+  for (const key of ["when", "parallel", "onError", "postcondition", "undo"])
+    if (typeof rec[key] === "string" && rec[key].trim()) out[key] = rec[key].trim().slice(0, 240);
+  const loopMax = Math.floor(Number(rec.loopMax));
+  if (loopMax > 1) out.loopMax = Math.min(8, loopMax);
+  if (rec.approvesSelf === true) out.approvesSelf = true;
+  if (kind === "tool") {
+    if (ACTION_NAME.test(String(rec.action || ""))) out.action = String(rec.action);
+    const args = plainCopy(rec.args);
+    if (args) out.args = args;
+  }
+  return out;
+}
+
 function packSteps(m) {
   const nested = m && m.manifest && Array.isArray(m.manifest.steps) ? m.manifest.steps : [];
   const top = Array.isArray(m && m.steps) ? m.steps : nested;
@@ -279,6 +296,7 @@ function packSteps(m) {
       kind: kind || "note",
       ref: String(rec.ref || rec.id || label),
       risk: risk === "write" || risk === "exec" ? risk : "safe",
+      ...stepExtras(rec, kind),
     };
   });
 }
@@ -1995,6 +2013,7 @@ function packDir(workspaceRoot, tree, segment, slug) {
 }
 
 const toolPackHelpers = () => require("./tool-pack.cjs");
+const toolLifecycle = () => require("./tool-lifecycle.cjs");
 
 /**
  * The `actions` map an installed (imported, forged or written) tool pack gets: every action
@@ -2034,8 +2053,281 @@ function installedToolActions(pack, derived) {
   return Object.keys(out).length ? out : null;
 }
 
+/** Is this action turned on by a passing check alone: safe and not sensitive. */
+const quietAction = (action) => effectiveRiskOf(action) === "safe" && !action.sensitive;
+
+/** The actions of an installed tool with their tiers raised to what its code does (`derived`). */
+const checkedActions = (manifest, derived) =>
+  parseToolSpec(manifest, { trustKernel: false }).actions.map((action) => ({
+    ...action,
+    risk: maxRisk(action.risk, derived),
+  }));
+
+/**
+ * The switches the owner set himself, `{ action: boolean }`: what the record says now where it differs from what FRIDAY
+ * last wrote (`verification.applied`), over the choices already known. A check or an update never loses one.
+ */
+function ownerChoices(manifest, record, id) {
+  const check = isPlain(manifest?.verification) ? manifest.verification : {};
+  const choices = isPlain(check.choices) ? { ...check.choices } : {};
+  if (!manifest) return choices;
+  for (const action of parseToolSpec(manifest, { trustKernel: false }).actions) {
+    const ownSwitch = record[`${id}#${action.name}`];
+    const now = typeof ownSwitch === "boolean" ? ownSwitch : record[id];
+    if (typeof now !== "boolean") continue;
+    const applied = isPlain(check.applied)
+      ? check.applied[action.name] === true
+      : check.status === "verified"
+        ? quietAction(action)
+        : check.status
+          ? false
+          : null;
+    // A toolkit-wide "on" never turned a default-off action on, so it is no choice about one.
+    if (typeof ownSwitch !== "boolean" && now === true && applied !== true) continue;
+    if (now !== applied) choices[action.name] = now;
+  }
+  return choices;
+}
+
+/** The hash and tiers of the last version that passed its check: an owner's "on" of a write action holds only for it. */
+function trustedOf(manifest) {
+  const check = isPlain(manifest?.verification) ? manifest.verification : {};
+  if (check.status !== "verified" || !check.sha256)
+    return isPlain(check.trusted) ? check.trusted : null;
+  return {
+    sha256: check.sha256,
+    tiers: isPlain(check.tiers) ? check.tiers : {},
+  };
+}
+
+/**
+ * The `verification` a tool version starts with before its check: pending, with what must outlive the change (the owner's
+ * choices, the last trusted hash). `diff` (tool-pack.cjs diffPacks) names what the new version asks for on top: a new
+ * permission or host, or a raised tier, keeps the actions it touches off until the owner turns them on.
+ */
+function pendingVerification(workspaceRoot, id, current, diff, next = null) {
+  const choices = ownerChoices(current, readOverrides(workspaceRoot), id);
+  const trusted = trustedOf(current);
+  const wider = Boolean(diff && (diff.newPermissions.length || diff.newHosts.length));
+  const held = wider
+    ? parseToolSpec(next, { trustKernel: false }).actions.map((action) => action.name)
+    : (diff?.raisedTiers || []).map((row) => row.action);
+  for (const name of held) choices[name] = false;
+  return {
+    status: "pending",
+    at: Date.now(),
+    ...(Object.keys(choices).length ? { choices } : {}),
+    ...(trusted ? { trusted } : {}),
+    ...(held.length ? { held } : {}),
+  };
+}
+
+/** Turns a tool and every action of it off in the owner's record, so nothing old stays on while a new version is checked. */
+function switchOff(workspaceRoot, id, manifest) {
+  return editState(workspaceRoot, (record) => {
+    for (const key of Object.keys(record)) if (key.startsWith(`${id}#`)) delete record[key];
+    record[id] = false;
+    for (const action of parseToolSpec(manifest, { trustKernel: false }).actions)
+      record[`${id}#${action.name}`] = false;
+  });
+}
+
+/** `1.2.3` -> `1.2.4`; anything else gets a last part. */
+function nextVersion(version) {
+  const parts = /^v?(\d+(?:\.\d+)*)/.exec(String(version || ""))?.[1].split(".") || ["1", "0", "0"];
+  parts[parts.length - 1] = String(Number(parts[parts.length - 1]) + 1);
+  return parts.join(".");
+}
+
+/**
+ * Installs or replaces one added tool. A tool that is already there is never overwritten unless the caller says `replace`:
+ * the answer is `{ ok: false, exists: true, id, name, suggestedId, diff }`. A replace keeps the version in use first
+ * (with its switches), turns every switch off, and puts the new files in whole; markVerified then keeps the new version or
+ * puts the old one back. An id that ships with FRIDAY is installed beside the toolkit, in tools/custom, unless `replace`.
+ */
+function installTool(roots, pack, { segment: asked, slug: wanted, provenance }, options) {
+  const { workspaceRoot, appRoot } = roots;
+  const helpers = toolPackHelpers();
+  const lifecycle = toolLifecycle();
+  const replace = options.replace === true;
+  const shippedAt = (seg, name) =>
+    Boolean(appRoot) &&
+    path.resolve(appRoot) !== path.resolve(workspaceRoot) &&
+    fs.existsSync(path.join(appRoot, "tools", seg, name, "tool.json"));
+  let segment = asked;
+  let slug = wanted;
+  let renamedFrom = null;
+  if (
+    !replace &&
+    shippedAt(segment, slug) &&
+    !fs.existsSync(packDir(workspaceRoot, "tools", segment, slug))
+  ) {
+    renamedFrom = `tools/${segment}/${slug}`;
+    segment = "custom";
+    slug = `${slug}-custom`;
+  }
+  const refused = helpers.scriptHelper(pack);
+  if (refused) return { ok: false, error: refused };
+  const set = helpers.packFileSet(pack);
+  // A tool whose code uses the internet asks for it, said or not: its first run then asks, and it shows "network".
+  const permissions = helpers.honestPermissions(pack.permissions, set.files);
+  const network = permissions.includes("network");
+  const settings = helpers.normalizeSettings(pack.settings);
+  if (!settings.ok) return settings;
+  const secrets = helpers.normalizeSecrets(pack.requires, permissions);
+  if (!secrets.ok) return secrets;
+
+  // The tier is never lower than what the code itself does, in every file of the pack (tool-pack.cjs derivePackRisk).
+  const derived = helpers.derivePackRisk(set.files, permissions);
+  const actions = installedToolActions(network ? { ...pack, network } : pack, derived);
+  const risk = actions
+    ? Object.values(actions).reduce((tier, action) => maxRisk(tier, action.risk), "safe")
+    : maxRisk(tierOf(pack.risk), derived);
+  const name = pack.name || slug;
+  const { secrets: _secretIds, ...needs } = normalizeRequires(pack.requires) || {};
+  const requires = { ...needs, ...(secrets.secrets.length ? { secrets: secrets.secrets } : {}) };
+  const limits = normalizeLimits(pack.limits);
+  const manifest = {
+    ...(actions ? { schema: 2 } : {}),
+    name,
+    version: String(pack.version || "1.0.0"),
+    ...(pack.summary ? { summary: String(pack.summary).trim() } : {}),
+    description: String(pack.description || pack.summary || "").trim(),
+    category: segment === asked ? pack.category || segment : segment,
+    entry: set.entry,
+    inputs: Array.isArray(pack.inputs) ? pack.inputs.map(String) : [],
+    permissions,
+    ...(network ? { network } : {}),
+    risk,
+    ...(risk !== tierOf(pack.risk) ? { riskDerived: risk } : {}),
+    // Installed tools start off, every action with them, until the sandbox check passes
+    // and the owner turns on what may write or run.
+    enabled: false,
+    ...(set.draft ? { draft: true } : {}),
+    ...(actions ? { actions } : {}),
+    ...(settings.settings ? { settings: settings.settings } : {}),
+    ...(Object.keys(requires).length ? { requires } : {}),
+    ...(limits ? { limits } : {}),
+    approvalPrompt: String(
+      pack.approvalPrompt || `FRIDAY wants to run the tool “${name}”. Allow this?`,
+    ).trim(),
+    author: pack.author || "friday-marketplace",
+    provenance,
+    installedAt: Date.now(),
+    ...(Array.isArray(pack.keywords) ? { keywords: pack.keywords.map(String).slice(0, 24) } : {}),
+    ...(pack.selfTest ? { selfTest: pack.selfTest } : {}),
+  };
+  const id = `tools/${segment}/${slug}`;
+  const dir = packDir(workspaceRoot, "tools", segment, slug);
+  const answer = {
+    ok: true,
+    id,
+    tree: "tools",
+    segment,
+    slug,
+    path: dir,
+    enabled: false,
+    // The caller (main.cjs) must run capability-verify before this pack counts
+    // as working; discovery keeps it visible but disabled until then.
+    needsVerification: true,
+    ...(set.draft ? { draft: true } : {}),
+    ...(set.skipped.length ? { skippedFiles: set.skipped } : {}),
+    ...(renamedFrom ? { renamedFrom } : {}),
+  };
+
+  const existing = fs.existsSync(dir);
+  const old = existing ? lifecycle.loadPack(dir) : null;
+  const current = old?.ok
+    ? old.manifest
+    : existing
+      ? readJson(path.join(dir, "tool.json")) || readJson(path.join(dir, "manifest.json"))
+      : null;
+  const same = (value) => ({ ...value, author: null, provenance: null });
+  if (
+    old?.ok &&
+    helpers.packHash(same(old.manifest), old.files) === helpers.packHash(same(manifest), set.files)
+  )
+    return { ...answer, version: manifest.version, unchanged: true, replaced: false };
+  const diff = current ? helpers.diffPacks(current, manifest) : null;
+  if (existing && !replace) {
+    const free = `tools/${segment}/${lifecycle.freeSlug(roots, segment, slug)}`;
+    const shown = String(current?.name || slug);
+    return {
+      ok: false,
+      exists: true,
+      id,
+      name: shown,
+      version: String(current?.version || ""),
+      suggestedId: free,
+      ...(diff ? { diff } : {}),
+      error: `You already have a tool named “${shown}” (${id}). Replace it, or save this one as ${free}.`,
+    };
+  }
+  const from = current ? String(current.version || "1.0.0") : null;
+  if (current && options.bump === true && !versionGreater(manifest.version, from))
+    manifest.version = nextVersion(from);
+  // An edit keeps where the tool came from, so its source can still bring an update.
+  const source =
+    lifecycle.cleanSource(options.source) ||
+    lifecycle.cleanSource(current?.source) ||
+    lifecycle.cleanSource(options.fallbackSource);
+  if (source) manifest.source = source;
+  const switches = lifecycle.switchesOf(workspaceRoot, id);
+  // A copy that stands in for a shipped toolkit remembers the switches of the toolkit, for when the copy is removed.
+  if (current?.shadowedSwitches) manifest.shadowedSwitches = current.shadowedSwitches;
+  else if (!existing && shippedAt(segment, slug)) manifest.shadowedSwitches = switches;
+  manifest.verification = pendingVerification(workspaceRoot, id, current, diff, manifest);
+  // Text that reads as an order to the model keeps the tool out of the model's catalogue until the owner clears it.
+  const warnings = helpers.scanDescriptions(manifest);
+  if (warnings.length) manifest.verification.warnings = warnings;
+  if (existing) {
+    const kept = lifecycle.archiveVersion(
+      roots,
+      id,
+      options.reason || `Before version ${manifest.version}`,
+    );
+    if (!kept.ok) return kept;
+    const back = current ? lifecycle.fallbackStamp(current, kept.stamp) : null;
+    if (back) manifest.verification.previous = back;
+  }
+  const off = switchOff(workspaceRoot, id, manifest);
+  if (!off.ok) return { ok: false, error: off.error };
+  const placed = lifecycle.placePack(workspaceRoot, dir, (staged) => {
+    for (const file of set.files) {
+      const target = path.join(staged, ...file.path.split("/"));
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, file.data);
+    }
+    if (!set.files.some((file) => /^readme\.md$/i.test(file.path)))
+      fs.writeFileSync(
+        path.join(staged, "README.md"),
+        `# ${name}\n\n${pack.description || ""}\n\n- tree: tools/${segment}\n- installed: ${new Date().toISOString()}\n`,
+        "utf8",
+      );
+    fs.writeFileSync(path.join(staged, "tool.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+  });
+  if (!placed.ok) {
+    lifecycle.writeSwitches(workspaceRoot, id, switches);
+    return placed;
+  }
+  return {
+    ...answer,
+    version: manifest.version,
+    replaced: existing,
+    ...(existing
+      ? {
+          previousVersion: from,
+          diff,
+          ...(versionGreater(from, manifest.version) ? { downgrade: true } : {}),
+        }
+      : {}),
+    ...(warnings.length ? { warnings } : {}),
+  };
+}
+
 /** Writes one capability pack into the workspace. Returns { ok, id, path }. */
-function installPack({ workspaceRoot }, pack, hint, options = {}) {
+function installPack(roots, pack, hint, options = {}) {
+  const { workspaceRoot } = roots || {};
   invalidate(); // the tree changes in here; the index re-reads it at the next list()
   if (!workspaceRoot) return { ok: false, error: "No FRIDAY workspace is selected." };
   const gated = packShape.assertMatchesSection(pack, hint);
@@ -2068,8 +2360,14 @@ function installPack({ workspaceRoot }, pack, hint, options = {}) {
   const segment = TREES[tree].segments.includes(pack.segment)
     ? pack.segment
     : DEFAULT_SEGMENT[tree];
-  const slug = slugify(pack.slug || pack.id || pack.name);
+  const slug =
+    tree === "tools"
+      ? toolPackHelpers().slugify(pack.slug || pack.id || pack.name)
+      : slugify(pack.slug || pack.id || pack.name);
   if (!slug) return { ok: false, error: "The pack needs an id." };
+  // The id becomes a folder name: never one that points elsewhere or that Windows cannot hold.
+  if (!/^[a-z0-9_]/.test(slug) || slug.length > 100 || isUnsafeSegment(slug))
+    return { ok: false, error: `"${slug}" cannot be used as an id.` };
   // Where the pack came from. The value comes from the trusted `options` argument of an
   // internal caller; the pack body (a web or marketplace file) may claim only "forge", and
   // nobody can claim "release-content": only Update content (importer.cjs) writes that mark,
@@ -2082,6 +2380,9 @@ function installPack({ workspaceRoot }, pack, hint, options = {}) {
       : null;
   const provenance =
     trusted && trusted !== "release-content" ? trusted : hint ? "import" : "marketplace";
+
+  if (tree === "tools")
+    return installTool(roots, pack, { segment, slug, provenance }, options || {});
 
   const dir = packDir(workspaceRoot, tree, segment, slug);
   try {
@@ -2128,46 +2429,6 @@ function installPack({ workspaceRoot }, pack, hint, options = {}) {
       };
       writeJson(path.join(dir, "skill.json"), manifest);
       if (pack.code) fs.writeFileSync(path.join(dir, "skill.mjs"), String(pack.code), "utf8");
-    } else if (tree === "tools") {
-      const name = pack.name || slug;
-      const description = String(pack.description || pack.summary || "").trim();
-      const permissions = Array.isArray(pack.permissions) ? pack.permissions.map(String) : [];
-      // The tier is never lower than what the code itself does (tool-pack.cjs deriveRisk).
-      const derived = toolPackHelpers().deriveRisk(String(pack.code || ""), permissions);
-      const actions = installedToolActions(pack, derived);
-      const risk = actions
-        ? Object.values(actions).reduce((tier, action) => maxRisk(tier, action.risk), "safe")
-        : maxRisk(tierOf(pack.risk), derived);
-      const manifest = {
-        ...(actions ? { schema: 2 } : {}),
-        name,
-        version: String(pack.version || "1.0.0"),
-        ...(pack.summary ? { summary: String(pack.summary).trim() } : {}),
-        description,
-        category: pack.category || segment,
-        entry: "index.cjs",
-        inputs: Array.isArray(pack.inputs) ? pack.inputs.map(String) : [],
-        permissions,
-        risk,
-        ...(risk !== tierOf(pack.risk) ? { riskDerived: risk } : {}),
-        // Installed tools start off, every action with them, until the sandbox check passes
-        // and the owner turns on what may write or run.
-        enabled: false,
-        ...(actions ? { actions } : {}),
-        approvalPrompt: String(
-          pack.approvalPrompt || `FRIDAY wants to run the tool “${name}”. Allow this?`,
-        ).trim(),
-        author: pack.author || "friday-marketplace",
-        provenance,
-        verification: { status: "pending", at: Date.now() },
-        installedAt: Date.now(),
-        ...(Array.isArray(pack.keywords)
-          ? { keywords: pack.keywords.map(String).slice(0, 24) }
-          : {}),
-        ...(pack.selfTest ? { selfTest: pack.selfTest } : {}),
-      };
-      writeJson(path.join(dir, "tool.json"), manifest);
-      if (pack.code) fs.writeFileSync(path.join(dir, "index.cjs"), String(pack.code), "utf8");
     } else if (tree === "modules") {
       const entryName = String(pack.entry || "main.py").replace(/^[\\/]+/, "") || "main.py";
       const rawUi =
@@ -2310,19 +2571,24 @@ function installPack({ workspaceRoot }, pack, hint, options = {}) {
   };
 }
 
-/** Folder of an installed pack id (`tree/segment/slug` or shipped `modules/<name>`). */
+/**
+ * Folder of an installed pack id (`tree/segment/slug` or shipped `modules/<name>`), or null. The id comes from a page, a
+ * chat or a file, and the folder it names is written and deleted: every part must be one plain name, so an id such as
+ * `tools/custom/..` or one that spells nothing (`tools/custom/!!!`) can never name a folder above or beside the pack.
+ */
 function packPath(workspaceRoot, id) {
   const parts = String(id || "").split("/");
-  if (!workspaceRoot || !TREES[parts[0]]) return null;
-  if (parts.length === 3) {
-    const dir = packDir(workspaceRoot, parts[0], parts[1], slugify(parts[2]));
-    return contains(workspaceRoot, dir) ? dir : null;
-  }
-  if (parts.length === 2 && parts[0] === "modules") {
-    const dir = path.join(workspaceRoot, "modules", slugify(parts[1]));
-    return contains(workspaceRoot, dir) ? dir : null;
-  }
-  return null;
+  if (!workspaceRoot || !own(TREES, parts[0])) return null;
+  if (parts.length !== 3 && !(parts.length === 2 && parts[0] === "modules")) return null;
+  const plain = (part) =>
+    Boolean(part) && !/^\.+$/.test(part) && !part.includes("\\") && !isUnsafeSegment(part);
+  const name = parts.pop();
+  if (!parts.every(plain) || !plain(name)) return null;
+  const home = path.join(workspaceRoot, ...parts);
+  // A folder the owner made himself may carry capitals or spaces; a pack FRIDAY wrote has its id as its name.
+  if (fs.existsSync(path.join(home, name))) return path.join(home, name);
+  const slug = slugify(name);
+  return plain(slug) ? path.join(home, slug) : null;
 }
 
 /**
@@ -2350,6 +2616,7 @@ function markVerified({ workspaceRoot }, id, result) {
     : path.join(dir, "manifest.json");
   const manifest = readJson(file);
   if (!manifest) return { ok: false, error: "The installed pack has no readable manifest." };
+  if (tree === "tools") return markToolVerified(workspaceRoot, id, { dir, file, manifest }, result);
   const ok = Boolean(result?.ok);
   manifest.enabled = ok;
   // What the smoke test found the pack to offer is written once, and never over what the
@@ -2358,7 +2625,23 @@ function markVerified({ workspaceRoot }, id, result) {
     const found = idx.normalizeNames(result?.[field]);
     if (found.length && !Array.isArray(manifest[field])) manifest[field] = found;
   }
-  manifest.verification = {
+  manifest.verification = verificationRecord(ok, result);
+  writeJson(file, manifest);
+  const recorded = editState(workspaceRoot, (overrides) => {
+    overrides[id] = ok;
+  });
+  return {
+    ok: true,
+    id,
+    enabled: ok,
+    verification: manifest.verification,
+    ...(recorded.ok ? {} : { warning: recorded.error }),
+  };
+}
+
+/** What a smoke test found, as it is kept in the pack's manifest. */
+function verificationRecord(ok, result) {
+  return {
     status: ok ? "verified" : result?.status || "failed",
     at: Date.now(),
     mode: result?.mode || null,
@@ -2366,71 +2649,134 @@ function markVerified({ workspaceRoot }, id, result) {
     guide: ok ? null : result?.guide || null,
     installedDependencies: Array.isArray(result?.installed) ? result.installed : [],
   };
+}
+
+/**
+ * The outcome of a tool's check. A pass pins the hash of what was tested and turns on only its safe actions the owner has
+ * not switched off (by the tier FRIDAY derived from every file); an action that writes or runs stays on only when the owner
+ * turned it on for exactly these files. A failure turns everything off, or, when the version before is kept, puts that
+ * version back as it was (`restored`). A result for other files than the ones on disk changes nothing.
+ */
+function markToolVerified(workspaceRoot, id, { dir, file, manifest }, result) {
+  const lifecycle = toolLifecycle();
+  const helpers = toolPackHelpers();
+  const pack = lifecycle.loadPack(dir);
+  if (pack.ok && result?.sha256 && result.sha256 !== pack.sha256)
+    return {
+      ok: false,
+      id,
+      changed: true,
+      error: "The tool changed while it was tested. Test it again.",
+    };
+  // FRIDAY writes a switch for every tool it installs. A folder without one was put here by hand, and what its own
+  // tool.json says about a check, a choice of the owner or a cleared warning is only its author's word.
+  const record = readOverrides(workspaceRoot);
+  const known = Object.keys(record).some((key) => key === id || key.startsWith(`${id}#`));
+  if (!known) delete manifest.verification;
+  const before = isPlain(manifest.verification) ? manifest.verification : {};
+  const ok = Boolean(result?.ok) && pack.ok && !pack.draft;
+  const check = verificationRecord(ok, pack.ok ? result : { ...result, error: pack.error });
+  if (!ok && before.previous) {
+    const back = lifecycle.reinstateVersion({ workspaceRoot }, id, before.previous);
+    if (back.ok) {
+      const switches = lifecycle.switchesOf(workspaceRoot, id);
+      const names = (on) =>
+        Object.keys(switches)
+          .filter((key) => key.includes("#") && switches[key] === on)
+          .map((key) => key.split("#")[1]);
+      return {
+        ok: true,
+        id,
+        enabled: names(true).length > 0,
+        enabledActions: names(true),
+        waitingActions: names(false),
+        verification: check,
+        restored: { version: back.version },
+        ...(back.warning ? { warning: back.warning } : {}),
+      };
+    }
+    check.error = `${check.error || ""}\n${back.error}`.trim();
+  }
+  manifest.enabled = ok;
+  for (const field of ["tools", "commands"]) {
+    const found = idx.normalizeNames(result?.[field]);
+    if (found.length && !Array.isArray(manifest[field])) manifest[field] = found;
+  }
+  const derived = pack.ok ? pack.derived : "exec";
+  const actions = checkedActions(manifest, derived);
+  const choices = ownerChoices(manifest, record, id);
+  const trusted = trustedOf(manifest);
+  const sha256 = pack.ok ? helpers.packHash(manifest, pack.files) : null;
+  const applied = {};
+  for (const action of actions) {
+    const same =
+      Boolean(trusted) && trusted.sha256 === sha256 && trusted.tiers?.[action.name] === action.risk;
+    const choice = choices[action.name];
+    const on = choice === false ? false : quietAction(action) || (choice === true && same);
+    if (ok && choice === true && !on) delete choices[action.name];
+    applied[action.name] = ok && on;
+  }
+  for (const name of Object.keys(choices)) if (!own(applied, name)) delete choices[name];
+  if (ok) {
+    check.sha256 = sha256;
+    check.tiers = Object.fromEntries(actions.map((action) => [action.name, action.risk]));
+    if (Array.isArray(before.held)) check.held = before.held.filter((n) => applied[n] === false);
+  }
+  check.applied = applied;
+  if (Object.keys(choices).length) check.choices = choices;
+  if (!ok && trusted) check.trusted = trusted;
+  const warnings = helpers.scanDescriptions(manifest);
+  if (warnings.length) check.warnings = warnings;
+  if (before.warningsCleared === true) check.warningsCleared = true;
+  manifest.verification = check;
   writeJson(file, manifest);
-  // A tool pack is a toolkit of actions: a pass turns on only its safe actions (by the tier
-  // FRIDAY derived, never a lower one the pack claims); write and exec actions wait for the
-  // owner's own switch. A failure turns every action off.
-  const derived =
-    tree === "tools"
-      ? toolPackHelpers().deriveRisk(
-          (() => {
-            try {
-              const entry = path.join(dir, String(manifest.entry || "index.cjs"));
-              return contains(dir, entry) ? fs.readFileSync(entry, "utf8") : "";
-            } catch {
-              return "";
-            }
-          })(),
-          manifest.permissions,
-        )
-      : "safe";
-  const toolActions =
-    tree === "tools"
-      ? parseToolSpec(manifest, { trustKernel: false }).actions.map((action) => ({
-          name: action.name,
-          on: ok && maxRisk(effectiveRiskOf(action), derived) === "safe" && !action.sensitive,
-        }))
-      : [];
   const recorded = editState(workspaceRoot, (overrides) => {
     overrides[id] = ok;
-    for (const action of toolActions) overrides[`${id}#${action.name}`] = action.on;
+    for (const [name, on] of Object.entries(applied)) overrides[`${id}#${name}`] = on;
   });
   return {
     ok: true,
     id,
     enabled: ok,
-    ...(tree === "tools"
-      ? {
-          enabledActions: toolActions.filter((action) => action.on).map((action) => action.name),
-          waitingActions: toolActions.filter((action) => !action.on).map((action) => action.name),
-        }
-      : {}),
-    verification: manifest.verification,
+    enabledActions: Object.keys(applied).filter((name) => applied[name]),
+    waitingActions: Object.keys(applied).filter((name) => !applied[name]),
+    verification: check,
     ...(recorded.ok ? {} : { warning: recorded.error }),
   };
 }
 
 /** Removes an installed pack (workspace only — shipped capabilities stay). */
-function uninstallPack({ workspaceRoot }, id) {
+function uninstallPack({ workspaceRoot, keyRoot }, id) {
   invalidate(); // the tree changes in here; the index re-reads it at the next list()
   if (!workspaceRoot) return { ok: false, error: "No FRIDAY workspace is selected." };
   const parts = String(id || "").split("/");
-  if (!TREES[parts[0]]) return { ok: false, error: "Unknown capability tree." };
-  if (parts.length !== 3 && !(parts.length === 2 && parts[0] === "modules")) {
-    return { ok: false, error: "Unknown capability id." };
-  }
-  const dir =
-    parts.length === 3
-      ? packDir(workspaceRoot, parts[0], parts[1], slugify(parts[2]))
-      : path.join(workspaceRoot, "modules", slugify(parts[1]));
-  if (!contains(workspaceRoot, dir))
-    return { ok: false, error: "Refusing to delete outside the workspace." };
+  if (!own(TREES, parts[0])) return { ok: false, error: "Unknown capability tree." };
+  const dir = packPath(workspaceRoot, id);
+  if (!dir) return { ok: false, error: "Unknown capability id." };
   if (!fs.existsSync(dir)) return { ok: false, error: "Not installed in this workspace." };
+  // A copy that stood in for a shipped toolkit gives the toolkit its own switches back.
+  const shadowed =
+    parts[0] === "tools" ? readJson(path.join(dir, "tool.json"))?.shadowedSwitches : null;
+  // Moved away whole first: a file somebody holds open leaves the pack as it was, never half of it.
+  const { removeTree, renameWithRetry } = require("./archive-safe.cjs");
+  const gone = path.join(
+    workspaceRoot,
+    "temporary",
+    "processing",
+    `removed-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+  );
   try {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.mkdirSync(path.dirname(gone), { recursive: true });
+    const moved = renameWithRetry(dir, gone);
+    if (!moved.ok)
+      return {
+        ok: false,
+        error: `A file of it is in use, so nothing was removed. Close it and try again. (${moved.error?.message || moved.error})`,
+      };
   } catch (error) {
     return { ok: false, error: String(error?.message || error) };
   }
+  removeTree(gone);
   const recorded = editState(workspaceRoot, (overrides) => {
     const hadFork = isPlain(overrides.forks) && own(overrides.forks, id);
     if (hadFork) delete overrides.forks[id];
@@ -2438,8 +2784,13 @@ function uninstallPack({ workspaceRoot }, id) {
     if (overrides[id] === undefined && !hadFork && !actionKeys.length) return false;
     delete overrides[id];
     for (const key of actionKeys) delete overrides[key];
+    for (const [key, value] of Object.entries(isPlain(shadowed) ? shadowed : {}))
+      if ((key === id || key.startsWith(`${id}#`)) && typeof value === "boolean")
+        overrides[key] = value;
     return true;
   });
+  // The tool's settings and key grants go with it; the store entry of a key is cleared after (never awaited here).
+  if (parts[0] === "tools") void toolLifecycle().forgetTool(id, { workspaceRoot, keyRoot });
   return { ok: true, id, ...(recorded.ok ? {} : { warning: recorded.error }) };
 }
 
@@ -2661,6 +3012,9 @@ module.exports = {
   normalizeRequires,
   normalizeLimits,
   normalizePhrases,
+  normalizeSecretParams,
+  pendingVerification,
+  switchOff,
   actionState,
   effectiveRiskOf,
   kernelRiskVersion,

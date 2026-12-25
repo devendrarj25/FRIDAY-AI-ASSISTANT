@@ -81,7 +81,15 @@
         "length": "short"
       },
       "approvalPrompt": null,
-      "phrases": ["summarise this {text}", "{path} ka summary do", "iska saar batao"],
+      "phrases": [
+        "summarise this {text}",
+        "{path} ka summary do",
+        "iska saar batao",
+        "summarise the file {path}",
+        "summarize this text",
+        "iska summary banao",
+        "इसका सारांश बताओ"
+      ],
       "requires": {
         "python": ["markitdown"]
       }
@@ -116,7 +124,16 @@
         "tone": "polite"
       },
       "approvalPrompt": null,
-      "phrases": ["rewrite this more {tone}", "isko formal bana do", "make this polite"]
+      "phrases": [
+        "rewrite this more {tone}",
+        "isko formal bana do",
+        "make this polite",
+        "make this text more {tone}",
+        "rewrite this text",
+        "make this email more {tone}",
+        "make this message {tone}",
+        "make this {tone}"
+      ]
     },
     "proofread": {
       "summary": "Proofread text and list the changes",
@@ -142,7 +159,14 @@
         "text": "Their is a meeting tomorow at 5 pm."
       },
       "approvalPrompt": null,
-      "phrases": ["check grammar of {text}", "isme galtiyan theek karo", "proofread this"]
+      "phrases": [
+        "check grammar of {text}",
+        "isme galtiyan theek karo",
+        "proofread this",
+        "proofread this text",
+        "fix the grammar of this text",
+        "इसकी ग्रामर ठीक करो"
+      ]
     },
     "translate": {
       "summary": "Translate text",
@@ -174,7 +198,16 @@
         "to": "hi"
       },
       "approvalPrompt": null,
-      "phrases": ["translate {text} to {to}", "isko hindi me batao", "{text} ka english"]
+      "phrases": [
+        "translate {text} to {to}",
+        "isko hindi me batao",
+        "{text} ka english",
+        "translate this text to {to}",
+        "{text} ko {to} me translate karo",
+        "{text} का {to} में अनुवाद करो",
+        "how do you say {text} in {to}",
+        "{text} ko {to} me kaise bolte hain"
+      ]
     },
     "detect_language": {
       "summary": "Tell which language text is in",
@@ -200,7 +233,7 @@
         "text": "kal meeting hai, please yaad dilana"
       },
       "approvalPrompt": null,
-      "phrases": ["which language is {text}", "ye kaunsi bhasha hai"]
+      "phrases": ["which language is {text}", "ye kaunsi bhasha hai", "what language is this text"]
     },
     "email": {
       "summary": "Draft an email",
@@ -247,7 +280,15 @@
         "tone": "formal"
       },
       "approvalPrompt": null,
-      "phrases": ["write an email to {to} about {points}", "{to} ko mail likho", "draft an email"]
+      "phrases": [
+        "write an email to {to} about {points}",
+        "{to} ko mail likho",
+        "draft an email",
+        "write an email to my boss",
+        "draft an email to {to}",
+        "{to} ke liye email likho",
+        "ईमेल लिखो"
+      ]
     },
     "reply": {
       "summary": "Draft a reply to a message",
@@ -285,7 +326,13 @@
         "tone": "friendly"
       },
       "approvalPrompt": null,
-      "phrases": ["reply to this saying {intent}", "iska jawab likho", "draft a reply"]
+      "phrases": [
+        "reply to this saying {intent}",
+        "iska jawab likho",
+        "draft a reply",
+        "draft a reply to this mail",
+        "is mail ka reply likho"
+      ]
     },
     "letter": {
       "summary": "Write a formal letter",
@@ -326,7 +373,14 @@
         }
       },
       "approvalPrompt": null,
-      "phrases": ["write a {kind} letter", "chutti ki application likho", "complaint letter likho"]
+      "phrases": [
+        "write a {kind} letter",
+        "chutti ki application likho",
+        "complaint letter likho",
+        "write a leave application",
+        "{kind} letter likho",
+        "छुट्टी की एप्लीकेशन लिखो"
+      ]
     },
     "save_eml": {
       "summary": "Save a mail draft as an .eml file",
@@ -373,7 +427,11 @@
         "out": "exports/leave.eml"
       },
       "approvalPrompt": "FRIDAY wants to SAVE the mail draft “{subject}” as an .eml file. Allow this?",
-      "phrases": ["save this email as a draft", "mail ko file me save karo"]
+      "phrases": [
+        "save this email as a draft",
+        "mail ko file me save karo",
+        "save this mail draft as an eml file"
+      ]
     },
     "open_mail": {
       "summary": "Open a draft in your mail app",

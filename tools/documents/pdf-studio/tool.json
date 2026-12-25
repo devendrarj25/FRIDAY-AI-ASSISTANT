@@ -3,8 +3,8 @@
   "name": "PDF Studio",
   "version": "1.0.0",
   "category": "documents",
-  "summary": "Read, OCR, render, rotate, extract, compress, watermark and protect PDFs.",
-  "description": "Everything you do to a PDF besides merging and splitting (those are in Documents): page count and details, text per page, OCR of scanned pages, pages as images, rotate, extract and reorder pages, images to PDF, compress, watermark, and add or remove a password on your own file. qpdf from the Install Manager does compress and protect; the rest also works with the bundled PDF engine.",
+  "summary": "Read, OCR, merge, split, render, rotate, extract, compress, watermark and protect PDFs.",
+  "description": "Everything you do to a PDF: merge and split, page count and details, text per page, OCR of scanned pages, pages as images, rotate, extract and reorder pages, images to PDF, compress, watermark, and add or remove a password on your own file. qpdf from the Install Manager does compress and protect; the rest also works with the bundled PDF engine.",
   "entry": "index.cjs",
   "enabled": true,
   "permissions": ["fs.read", "fs.write", "process.exec"],
@@ -18,6 +18,7 @@
     "overwrite",
     "degrees",
     "order",
+    "every",
     "paths",
     "text",
     "opacity",
@@ -56,7 +57,9 @@
         "how many pages in {path}",
         "pdf details of {path}",
         "{path} me kitne page hain",
-        "{path} में कितने पेज हैं"
+        "{path} में कितने पेज हैं",
+        "how many pages does {path} have",
+        "{path} में कितने पन्ने हैं"
       ]
     },
     "page_text": {
@@ -89,7 +92,12 @@
         "pages": "1-2"
       },
       "approvalPrompt": null,
-      "phrases": ["read page {pages} of {path}", "text of {path}", "{path} ka page {pages} padho"]
+      "phrases": [
+        "read page {pages} of {path}",
+        "text of {path}",
+        "{path} ka page {pages} padho",
+        "{path} का पेज {pages} पढ़ो"
+      ]
     },
     "ocr": {
       "summary": "Read a scanned PDF with OCR (digital text is read directly)",
@@ -119,7 +127,8 @@
         "ocr {path}",
         "read the scanned pdf {path}",
         "scan wali pdf padho",
-        "स्कैन की हुई पीडीएफ़ पढ़ो"
+        "स्कैन की हुई पीडीएफ़ पढ़ो",
+        "ocr the scanned pdf {path}"
       ]
     },
     "render_pages": {
@@ -215,7 +224,13 @@
         "degrees": 90
       },
       "approvalPrompt": "FRIDAY wants to write a rotated copy of “{path}”. Allow this?",
-      "phrases": ["rotate page {pages} of {path} by {degrees}", "pdf ka page ghumao"]
+      "phrases": [
+        "rotate page {pages} of {path} by {degrees}",
+        "pdf ka page ghumao",
+        "rotate {path} by {degrees} degrees",
+        "{path} ko {degrees} degree ghumao",
+        "{path} ke pages {degrees} degree ghumao"
+      ]
     },
     "extract_pages": {
       "summary": "Copy chosen pages into a new PDF",
@@ -256,7 +271,111 @@
         "pages": "1-2"
       },
       "approvalPrompt": "FRIDAY wants to copy pages {pages} of “{path}” into a new PDF. Allow this?",
-      "phrases": ["take pages {pages} out of {path}", "{path} se page {pages} alag karo"]
+      "phrases": [
+        "take pages {pages} out of {path}",
+        "{path} se page {pages} alag karo",
+        "extract pages {pages} from {path}",
+        "{path} ke page {pages} nikalo",
+        "get pages {pages} from {path}"
+      ]
+    },
+    "merge": {
+      "summary": "Join PDFs into one, in the order given",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["merge pdf", "join pdf", "combine pdf"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["paths"],
+        "properties": {
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "A PDF file.",
+              "maxLength": 4096
+            },
+            "description": "The PDFs, in order (2 to 200)."
+          },
+          "out": {
+            "type": "string",
+            "description": "Output file (default: beside the first one as <name>-merged).",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace the output file when it already exists."
+          }
+        }
+      },
+      "example": {
+        "paths": ["report.pdf", "annexure.pdf"],
+        "out": "combined.pdf"
+      },
+      "approvalPrompt": "FRIDAY wants to join these PDFs into a new one. Allow this?",
+      "phrases": [
+        "merge these pdfs {paths}",
+        "join the pdf files",
+        "in pdf ko jod do",
+        "ये पीडीएफ जोड़ दो",
+        "combine {paths} into one pdf"
+      ]
+    },
+    "split": {
+      "summary": "Cut a PDF into several files",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["split pdf", "cut pdf", "separate pages"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The PDF file.",
+            "maxLength": 4096
+          },
+          "pages": {
+            "type": "string",
+            "description": "The parts, one file each, for example 1-3,4-6,7- (default: by page count).",
+            "maxLength": 200
+          },
+          "every": {
+            "type": "integer",
+            "description": "Pages in each file when no parts are given (default 1).",
+            "minimum": 1,
+            "maximum": 5000
+          },
+          "out": {
+            "type": "string",
+            "description": "Folder for the parts (default: <name>-parts beside the input).",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Write into a folder that already has files."
+          }
+        }
+      },
+      "example": {
+        "path": "report.pdf",
+        "every": 1
+      },
+      "approvalPrompt": "FRIDAY wants to cut “{path}” into separate PDFs. Allow this?",
+      "phrases": [
+        "split {path} into pages",
+        "split {path} every {every} pages",
+        "{path} ke page alag alag file me karo",
+        "{path} के पेज अलग करो"
+      ]
     },
     "reorder": {
       "summary": "Put pages in a new order",
@@ -345,7 +464,14 @@
       "requires": {
         "python": ["PIL"]
       },
-      "phrases": ["turn these images into a pdf", "photos ki pdf bana do", "फ़ोटो की पीडीएफ़ बनाओ"]
+      "phrases": [
+        "turn these images into a pdf",
+        "photos ki pdf bana do",
+        "फ़ोटो की पीडीएफ़ बनाओ",
+        "make a pdf from these photos",
+        "photos se pdf banao",
+        "photos ko ek pdf me daalo"
+      ]
     },
     "compress": {
       "summary": "Make a smaller copy",
@@ -392,7 +518,11 @@
         "compress {path}",
         "make {path} smaller",
         "pdf ka size kam karo",
-        "पीडीएफ़ का साइज़ कम करो"
+        "पीडीएफ़ का साइज़ कम करो",
+        "compress the pdf {path}",
+        "{path} ko compress karo",
+        "{path} ka size kam karo",
+        "{path} का साइज़ कम करो"
       ]
     },
     "watermark": {
@@ -446,7 +576,11 @@
         "opacity": 0.2
       },
       "approvalPrompt": "FRIDAY wants to write a copy of “{path}” watermarked “{text}”. Allow this?",
-      "phrases": ["watermark {path} with {text}", "{path} par {text} likh do"]
+      "phrases": [
+        "watermark {path} with {text}",
+        "{path} par {text} likh do",
+        "stamp {text} on {path}"
+      ]
     },
     "protect": {
       "summary": "Add a password (AES-256) to your PDF",
@@ -496,7 +630,13 @@
         ]
       },
       "secretParams": ["password"],
-      "phrases": ["password protect {path}", "pdf par password lagao", "पीडीएफ़ पर पासवर्ड लगाओ"]
+      "phrases": [
+        "password protect {path}",
+        "pdf par password lagao",
+        "पीडीएफ़ पर पासवर्ड लगाओ",
+        "lock {path} with a password",
+        "{path} par password lagao"
+      ]
     },
     "unlock": {
       "summary": "Remove the password from your own PDF (you give it)",
@@ -538,7 +678,12 @@
       },
       "approvalPrompt": "FRIDAY wants to write an unlocked copy of your PDF “{path}”. Allow this?",
       "secretParams": ["password"],
-      "phrases": ["remove the password from {path}", "pdf ka password hatao"]
+      "phrases": [
+        "remove the password from {path}",
+        "pdf ka password hatao",
+        "unlock {path}",
+        "{path} ka password hatao"
+      ]
     }
   }
 }

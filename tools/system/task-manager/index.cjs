@@ -101,13 +101,25 @@ async function serviceChange(input, ctx, verb) {
       name: before.name,
       error: (answer && answer.error) || `Could not ${verb} the service.`,
     };
-  await new Promise((resolve) => setTimeout(resolve, 1500));
-  const after = await ps(ctx, { op: "service", name: before.name });
+  // sc.exe only asks; the service itself takes a moment, so its state is read until it is there or 10 s have passed.
+  const wanted = verb === "stop" ? "stopped" : "running";
+  const wait =
+    (ctx && ctx.deps && ctx.deps.wait) || ((ms) => new Promise((r) => setTimeout(r, ms)));
+  let after = null;
+  for (const ms of [1000, 1500, 2500, 5000]) {
+    await wait(ms);
+    after = await ps(ctx, { op: "service", name: before.name });
+    if (after.ok && String(after.state || "").toLowerCase() === wanted) break;
+  }
+  const state = after && after.ok ? after.state : null;
+  const base = { name: before.name, previous: before.state, state };
+  if (String(state || "").toLowerCase() === wanted) return { ok: true, ...base };
   return {
-    ok: true,
-    name: before.name,
-    previous: before.state,
-    state: after.ok ? after.state : null,
+    ok: false,
+    ...base,
+    error: state
+      ? `Windows took the request, but ${before.name} is ${state.toLowerCase()}, not ${wanted}.`
+      : `Windows took the request, but ${before.name} could not be read again.`,
   };
 }
 
@@ -311,7 +323,20 @@ const ACTIONS = {
     const out = await ps(ctx, { op: "stop", pids, force: Boolean(input.force) });
     if (!out.ok) return out;
     const results = out.results || [];
-    return { ok: results.some((row) => row.stopped), results };
+    const left = results.filter((row) => !row.stopped);
+    if (results.length && !left.length) return { ok: true, results };
+    // One still open is not "ended", even when others with the same name are.
+    const why = left.map((row) => row.error).find(Boolean);
+    return {
+      ok: false,
+      results,
+      error: !results.length
+        ? "Windows did not say what happened to it."
+        : `${left.length === results.length ? "It is still running" : `${left.length} of ${results.length} are still running`}: ${
+            why ||
+            "it may be asking to save. Look at its window, or ask again with force to end it."
+          }`,
+    };
   },
   service_start: (input, ctx) => serviceChange(input, ctx, "start"),
   service_stop: (input, ctx) => serviceChange(input, ctx, "stop"),

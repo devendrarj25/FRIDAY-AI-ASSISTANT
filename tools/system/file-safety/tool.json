@@ -1,0 +1,375 @@
+{
+  "schema": 2,
+  "name": "File Safety",
+  "version": "1.0.0",
+  "category": "system",
+  "summary": "Is this file safe? Its real type, signature, origin and a Microsoft Defender scan, plus restore points.",
+  "description": "Checks a downloaded file before you open it: its real type, tricks in its name such as invoice.pdf.exe, its digital signature, where it came from, and a Microsoft Defender scan of exactly that file or folder. Shows Defender's state and what it found before, updates its definitions, and lists or makes Windows restore points (one a day; you answer the administrator prompt). It never turns protection off, never adds an exclusion and never opens the file. A long scan runs as a job you can stop. Reading a file works everywhere; the rest needs Windows.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.read", "system.read", "process.exec"],
+  "risk": "exec",
+  "keywords": [
+    "safe",
+    "virus",
+    "malware",
+    "defender",
+    "antivirus",
+    "signature",
+    "suspicious",
+    "restore point"
+  ],
+  "inputs": ["path", "days", "limit", "description"],
+  "approvalPrompt": "FRIDAY wants to run a File Safety action with Microsoft Defender or Windows. Allow this?",
+  "actions": {
+    "inspect_file": {
+      "summary": "Check whether a file looks safe to open",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["safe file", "suspicious file", "check download", "inspect file"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file, in the FRIDAY folder or a folder you allowed.",
+            "maxLength": 1000
+          }
+        }
+      },
+      "example": {
+        "path": "sample.txt"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "is this file safe {path}",
+        "check {path} before I open it",
+        "is {path} safe to open",
+        "ye file safe hai kya {path}",
+        "{path} kholna safe hai kya",
+        "क्या फ़ाइल {path} सुरक्षित है"
+      ]
+    },
+    "verify_signature": {
+      "summary": "Check a program's digital signature",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["digital signature", "signed", "publisher", "certificate"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file, in the FRIDAY folder or a folder you allowed.",
+            "maxLength": 1000
+          }
+        }
+      },
+      "example": {
+        "path": "sample.txt"
+      },
+      "approvalPrompt": null,
+      "requires": {
+        "platform": ["win32"]
+      },
+      "phrases": [
+        "who signed {path}",
+        "verify the digital signature of {path}",
+        "{path} ka digital signature check karo",
+        "{path} का डिजिटल सिग्नेचर जाँचो"
+      ]
+    },
+    "where_from": {
+      "summary": "Show where a file was downloaded from",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["downloaded from", "file origin", "source site"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file, in the FRIDAY folder or a folder you allowed.",
+            "maxLength": 1000
+          }
+        }
+      },
+      "example": {
+        "path": "sample.txt"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "where did {path} come from",
+        "which website did I download {path} from",
+        "{path} kahan se download hui hai",
+        "{path} किस वेबसाइट से डाउनलोड हुई"
+      ]
+    },
+    "scan_path": {
+      "summary": "Scan one file or folder with Microsoft Defender",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["virus scan", "scan file", "scan folder", "defender"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file or folder to scan.",
+            "maxLength": 1000
+          }
+        }
+      },
+      "example": {
+        "path": "sample.txt"
+      },
+      "approvalPrompt": "FRIDAY wants to SCAN “{path}” with Microsoft Defender. Nothing is deleted. Allow this?",
+      "requires": {
+        "platform": ["win32"]
+      },
+      "phrases": [
+        "scan {path} for viruses",
+        "virus scan {path}",
+        "{path} me virus check karo",
+        "{path} ko defender se scan karo",
+        "{path} में वायरस स्कैन करो"
+      ]
+    },
+    "quick_scan": {
+      "summary": "Run a Microsoft Defender quick scan of the PC",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["quick scan", "virus scan", "scan pc"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to start a Microsoft Defender QUICK SCAN of this PC. Defender deals with what it finds. Allow this?",
+      "requires": {
+        "platform": ["win32"]
+      },
+      "phrases": [
+        "run a quick virus scan",
+        "scan my pc for viruses",
+        "pc me virus scan karo",
+        "pc ka quick scan chalao",
+        "पीसी में वायरस स्कैन करो"
+      ]
+    },
+    "threat_history": {
+      "summary": "Show the threats Microsoft Defender found",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["virus history", "threats", "quarantine"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "description": "How far back (1-365, default 90).",
+            "minimum": 1,
+            "maximum": 365
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many (1-200, default 50).",
+            "minimum": 1,
+            "maximum": 200
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "requires": {
+        "platform": ["win32"]
+      },
+      "phrases": [
+        "which viruses were found on my pc",
+        "show the defender threat history",
+        "pc me kaunse virus mile the dikhao",
+        "पीसी में कौन से वायरस मिले थे"
+      ]
+    },
+    "update_definitions": {
+      "summary": "Update Microsoft Defender's virus definitions",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["virus definitions", "defender update", "signatures"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to UPDATE Microsoft Defender's virus definitions from Microsoft. Allow this?",
+      "requires": {
+        "platform": ["win32"]
+      },
+      "network": true,
+      "phrases": [
+        "update the virus definitions",
+        "update defender definitions",
+        "virus definitions update karo",
+        "वायरस डेफिनिशन अपडेट करो"
+      ]
+    },
+    "protection_status": {
+      "summary": "Show the antivirus state, last scan and definition age",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["protection status", "last scan", "definitions age", "real-time protection"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "requires": {
+        "platform": ["win32"]
+      },
+      "phrases": [
+        "when was the last virus scan",
+        "is real-time protection on",
+        "are my virus definitions up to date",
+        "aakhri virus scan kab hua tha",
+        "आख़िरी वायरस स्कैन कब हुआ था",
+        "is my antivirus on",
+        "antivirus chal raha hai kya"
+      ]
+    },
+    "restore_points": {
+      "summary": "List the Windows restore points",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["restore point", "system restore"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "requires": {
+        "platform": ["win32"]
+      },
+      "phrases": [
+        "list the restore points",
+        "do I have a restore point",
+        "restore points dikhao",
+        "मेरे रिस्टोर पॉइंट दिखाओ"
+      ]
+    },
+    "make_restore_point": {
+      "summary": "Make a Windows restore point (administrator prompt)",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["create restore point", "system restore", "rollback"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "description": {
+            "type": "string",
+            "description": "A name you will recognise.",
+            "maxLength": 120
+          }
+        }
+      },
+      "example": {
+        "description": "Before the repair"
+      },
+      "approvalPrompt": "FRIDAY wants to make a RESTORE POINT. Windows then asks you for administrator rights. Allow this?",
+      "requires": {
+        "platform": ["win32"]
+      },
+      "phrases": [
+        "make a restore point",
+        "create a restore point called {description}",
+        "restore point banao",
+        "नया रिस्टोर पॉइंट बनाओ"
+      ]
+    },
+    "unblock_file": {
+      "summary": "Remove Windows' download warning from a file you trust",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["unblock", "blocked file", "smartscreen"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file, in the FRIDAY folder or a folder you allowed.",
+            "maxLength": 1000
+          }
+        }
+      },
+      "example": {
+        "path": "sample.txt"
+      },
+      "approvalPrompt": "FRIDAY wants to UNBLOCK “{path}”, so Windows no longer warns before it opens. Allow this only for a file you trust.",
+      "requires": {
+        "platform": ["win32"]
+      },
+      "phrases": [
+        "unblock the file {path}",
+        "remove the download warning from {path}",
+        "{path} ko unblock karo",
+        "{path} फ़ाइल को अनब्लॉक करो"
+      ]
+    }
+  }
+}

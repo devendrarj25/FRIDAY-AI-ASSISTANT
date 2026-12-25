@@ -26,7 +26,7 @@ const KITS = {
   "tools/productivity/notes-memory": 7,
   "tools/productivity/language-studio": 10,
   "tools/time/timers": 9,
-  "tools/math/math-units": 13,
+  "tools/math/math-units": 14,
 } as const;
 
 const manifest = (id: string): Result =>
@@ -735,9 +735,40 @@ describe("Timers & Alarms", () => {
       new Date(timersLib.nextRepeat(Date.parse("2026-12-18T07:00:00"), "weekdays")).getDay(),
     ).toBe(1);
     expect(api.alarm({ at: "yesterday" }).ok).toBe(false);
+    for (const [said, hour, minute] of [
+      ["7:00 am", 7, 0],
+      ["7.30 pm", 19, 30],
+      ["18:45", 18, 45],
+    ] as const) {
+      const at = new Date(timersLib.parseAt(said, clock.now()));
+      expect([at.getHours(), at.getMinutes()], said).toEqual([hour, minute]);
+      expect(at.getTime(), said).toBeGreaterThan(clock.now());
+    }
+    for (const bad of ["5", "sample 2", "every day at 7 am"])
+      expect(timersLib.parseAt(bad, clock.now()), bad).toBeNull();
     const removed = api.remove_alarm({ id: set.id });
     expect(removed.ok).toBe(true);
     expect(again.alarms().alarms).toEqual([]);
+  });
+
+  it("stops the one timer or alarm without an id, and asks which when there are more", async () => {
+    const clock = fakeClock(Date.parse("2026-12-18T09:00:00"));
+    const ctx = { root: tmp, folders: { workspace: tmp, read: [], write: [], readOnly: [] } };
+    const api = timersLib.create({ ...clock, root: tmp, toolCtx: ctx }, timersLib.createState());
+    expect(api.cancel({})).toMatchObject({ ok: false, error: "No timer is running." });
+    expect(api.remove_alarm({})).toMatchObject({ ok: false, error: "No alarm is set." });
+    await api.timer({ minutes: 5, label: "Tea" });
+    const rice = await api.timer({ minutes: 9, label: "Rice" });
+    const which = api.cancel({});
+    expect(which).toMatchObject({ ok: false, error: expect.stringMatching(/Tea.*Rice/) });
+    expect(which.timers).toHaveLength(2);
+    expect(api.cancel({ id: rice.id }).ok).toBe(true);
+    expect(api.cancel({})).toMatchObject({ ok: true, answer: "Cancelled Tea." });
+    api.alarm({ at: "07:00", label: "Wake up" });
+    api.alarm({ at: "08:00", label: "Walk" });
+    expect(api.remove_alarm({})).toMatchObject({ error: expect.stringContaining("Walk (") });
+    expect(api.remove_alarm({ id: api.alarms().alarms[0].id }).ok).toBe(true);
+    expect(api.remove_alarm({}).answer).toBe("Alarm removed: Walk.");
   });
 });
 
@@ -845,6 +876,27 @@ describe("Math, Units & Currency", () => {
     expect(sip.answer).toMatch(/11,61,695/);
   });
 
+  it("converts data sizes, lakh and crore, Indian weights and land, and names the units it knows", async () => {
+    const convert = (value: number, from: string, to: string) =>
+      math.run({ action: "convert", value, from, to });
+    expect(await convert(2, "GB", "MB")).toMatchObject({ ok: true, result: 2000 });
+    expect(await convert(1, "GiB", "MiB")).toMatchObject({ ok: true, result: 1024 });
+    expect((await convert(5, "lakh", "crore")).answer).toBe("5 lakh = 0.05 crore.");
+    expect((await convert(1, "tola", "g")).result).toBeCloseTo(11.6638, 4);
+    expect((await convert(200, "gaj", "sq ft")).result).toBe(1800);
+    expect((await convert(5, "gaj", "m")).result).toBe(4.572);
+    expect((await convert(90, "minutes", "hours")).result).toBe(1.5);
+    const bigha = await convert(1, "bigha", "acre");
+    expect(bigha.result).toBe(0.625);
+    expect(bigha.note).toMatch(/differs by state/);
+    expect((await convert(3, "tola", "km")).error).toMatch(/do not measure the same thing/);
+    for (const [from, to] of [
+      ["foo", "km"],
+      ["tola", "foo"],
+    ])
+      expect((await convert(3, from!, to!)).error).toMatch(/Units I know: .*tola.*crore/);
+  });
+
   it("converts units through the ops-convert skill and currency from a Frankfurter fixture", async () => {
     const km = await math.run({ action: "convert", value: 5, from: "km", to: "mi" });
     expect(km.answer).toBe("5 km = 3.106856 mi.");
@@ -872,5 +924,76 @@ describe("Math, Units & Currency", () => {
     expect(
       await math.run({ action: "currency", amount: 1, from: "US", to: "INR" }, ctx),
     ).toMatchObject({ ok: false });
+  });
+});
+
+describe("Text Toolkit and calendars", () => {
+  const text = kit("tools/text/text-toolkit");
+  const reminders = kit("tools/time/reminders");
+
+  it("sees a moved and a repeated line, with line numbers", async () => {
+    const moved = await text.run({ action: "diff", left: "a\nb", right: "b\na" });
+    expect(moved).toMatchObject({ identical: false, added: ["a"], removed: ["a"], same: 1 });
+    const repeated = await text.run({ action: "diff", left: "a\nb\na\nc", right: "a\nb\nc" });
+    expect(repeated.changes).toEqual([{ op: "remove", line: 3, text: "a" }]);
+    expect(await text.run({ action: "diff", left: "x\r\ny", right: "x\ny" })).toMatchObject({
+      identical: true,
+      changes: [],
+    });
+    const long = (word: string) => Array.from({ length: 5000 }, (_, i) => `${word}${i}`).join("\n");
+    const big = await text.run({ action: "diff", left: long("a"), right: long("b") });
+    expect(big).toMatchObject({ ok: true, same: 0 });
+    expect(big.note).toMatch(/too long/);
+  });
+
+  it("counts words and writes slugs in Hindi", async () => {
+    const counted = await text.run({
+      action: "count",
+      kind: "frequency",
+      text: "नमस्ते दुनिया नमस्ते, it's café a 5",
+    });
+    expect(counted.unique).toBe(4);
+    expect(counted.ranked[0]).toEqual({ word: "नमस्ते", count: 2 });
+    expect((await text.run({ action: "slug", text: "नमस्ते राम, Café 5!" })).slug).toBe(
+      "namaste-raam-cafe-5",
+    );
+    expect((await text.run({ action: "slug", text: "你好" })).ok).toBe(false);
+  });
+
+  it("reads folded lines, times, zones and the repeat rule of an .ics file", async () => {
+    const ics = [
+      "BEGIN:VCALENDAR",
+      "BEGIN:VEVENT",
+      "SUMMARY:Long title that is",
+      "  folded\\, really",
+      "DTSTART;TZID=Asia/Kolkata:20260906T090000",
+      "DTEND;TZID=Asia/Kolkata:20260906T100000",
+      "RRULE:FREQ=WEEKLY;BYDAY=MO",
+      "BEGIN:VALARM",
+      "SUMMARY:not this one",
+      "END:VALARM",
+      "END:VEVENT",
+      "BEGIN:VEVENT",
+      "SUMMARY:Holiday",
+      "DTSTART;VALUE=DATE:20260815",
+      "END:VEVENT",
+      "BEGIN:VEVENT",
+      "SUMMARY:Call",
+      "DTSTART:20260906T090000Z",
+      "END:VEVENT",
+      "END:VCALENDAR",
+    ].join("\r\n");
+    const out = await reminders.run({ action: "read_ics", text: ics });
+    expect(out.count).toBe(3);
+    expect(out.events[0]).toEqual({
+      summary: "Long title that is folded, really",
+      start: "2026-09-06T09:00:00",
+      end: "2026-09-06T10:00:00",
+      location: "",
+      timezone: "Asia/Kolkata",
+      repeats: "FREQ=WEEKLY;BYDAY=MO",
+    });
+    expect(out.events[1]).toMatchObject({ start: "2026-08-15", allDay: true });
+    expect(out.events[2]).toMatchObject({ start: "2026-09-06T09:00:00Z" });
   });
 });

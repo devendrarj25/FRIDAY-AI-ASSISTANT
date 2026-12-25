@@ -196,8 +196,13 @@ const ACTIONS: ActionSpec[] = [
   },
 ];
 
+const ABOUT_A_REMINDER =
+  /\b(?:delete|remove|cancel|clear|stop|show|list|edit|change|hata(?:o|\s*do)|mita(?:o|\s*do)|band\s*kar\w*|dikha(?:o|\s*do))\b.*\b(?:reminders?|alarms?)\b|\b(?:reminders?|alarms?)\b.*\b(?:delete|remove|cancel|clear|hata(?:o|\s*do)|mita(?:o|\s*do)|band\s*kar\w*|dikha(?:o|\s*do))\b/i;
+
 /** True when the request names this action: the exact regex, or the lexicon group for the scripts it does not cover. */
 function names(spec: ActionSpec, text: string): boolean {
+  // "Delete the reminder to take medicine", "show my alarms": about a reminder that is there, not a new one.
+  if (spec.id === "remind" && ABOUT_A_REMINDER.test(text)) return false;
   return spec.verbs.test(text) || Boolean(spec.group && lexHas(spec.group, text, ["hi"]));
 }
 
@@ -322,8 +327,13 @@ export function readSlots(text: string, hasContextReferent = false): SlotRead {
     else if (spec.id === "send" && !slots.item) slots.item = phrase;
   }
   if ((spec.id === "open" || spec.id === "delete") && file && !slots.target) slots.target = file[0];
+  // An alarm rings at a time; it needs no subject.
+  const alarm = spec.id === "remind" && /\balarm\b|अलार्म/iu.test(value);
   const missing = spec.required.filter(
-    (name) => !slots[name] && !(referent && name !== "recipient" && name !== "when"),
+    (name) =>
+      !(alarm && name === "what") &&
+      !slots[name] &&
+      !(referent && name !== "recipient" && name !== "when"),
   );
   return { action: spec.id, verb, slots, missing, referent };
 }
@@ -382,6 +392,10 @@ function looksLikeNewRequest(text: string): boolean {
   return (
     ACTIONS.some((row) => names(row, text)) ||
     DO_VERB.test(text) ||
+    // "Pomodoro shuru karo", "stop the timer": an order of its own.
+    /^(?:start|stop|cancel|set|turn|show|add)\b|\b(?:shuru|chalu|band)\s+(?:kar|ho)\w*/i.test(
+      text,
+    ) ||
     /\b(?:banao|bana\s*do|create|make|write|prepare|draft|generate|tell|explain|likho)\b/i.test(
       text,
     ) ||

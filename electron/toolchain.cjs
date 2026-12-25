@@ -3050,7 +3050,7 @@ const TOOLS = [
     ["BeautifulSoup", "beautifulsoup4", "beautifulsoup4"],
     ["lxml (XML/HTML)", "lxml", "lxml"],
     // PyMuPDF (AGPL-3.0) is on demand, not a default capability: the default PDF path is pdfplumber with pypdfium2
-    // (kernel/pdf_text.py); the row stays so the owner can install it for PDF merge, split and the scanned-page render.
+    // (kernel/pdf_text.py); the row stays for the document jobs' own merge and split; PDF Studio needs none of it.
     ["PyMuPDF (PDF)", "pymupdf", "pymupdf"],
     ["HarfBuzz (text shaping)", "uharfbuzz", "uharfbuzz"],
     ["openpyxl (XLSX)", "openpyxl", "openpyxl"],

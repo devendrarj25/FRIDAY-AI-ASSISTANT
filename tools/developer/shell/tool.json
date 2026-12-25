@@ -36,7 +36,8 @@
       "example": {
         "command": "echo hello"
       },
-      "approvalPrompt": "FRIDAY wants to RUN this Command Prompt command: “{command}”. Allow this?"
+      "approvalPrompt": "FRIDAY wants to RUN this Command Prompt command: “{command}”. Allow this?",
+      "phrases": ["run {command} in the command prompt", "command prompt me {command} chalao"]
     },
     "powershell": {
       "summary": "Run a PowerShell command",
@@ -61,7 +62,8 @@
       "example": {
         "command": "Get-Date"
       },
-      "approvalPrompt": "FRIDAY wants to RUN this PowerShell command: “{command}”. Allow this?"
+      "approvalPrompt": "FRIDAY wants to RUN this PowerShell command: “{command}”. Allow this?",
+      "phrases": ["run {command} in powershell", "powershell me {command} chalao"]
     },
     "workspace": {
       "summary": "Run a command in the FRIDAY folder",
@@ -97,7 +99,11 @@
         "command": "console.log('workspace-shell-ok')",
         "shell": "node"
       },
-      "approvalPrompt": "FRIDAY wants to RUN “{command}” in the FRIDAY folder. Allow this?"
+      "approvalPrompt": "FRIDAY wants to RUN “{command}” in the FRIDAY folder. Allow this?",
+      "phrases": [
+        "run {command} in the friday folder terminal",
+        "friday folder ke terminal me {command} chalao"
+      ]
     }
   },
   "aliases": {

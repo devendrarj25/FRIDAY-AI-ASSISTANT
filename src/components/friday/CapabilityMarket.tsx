@@ -22,13 +22,18 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { reportVerification } from "@/components/friday/capability-verification";
 import { ConfirmDialog, type Confirm } from "@/components/friday/install/ConfirmDialog";
 import {
   setCapabilitiesEnabled,
   type CapabilityEnableChange,
   type CapabilityTree,
 } from "@/lib/friday/capability-trees";
-import { builtinPlan, type ToolkitView } from "@/components/friday/tools/tool-model";
+import {
+  builtinPlan,
+  permissionLines,
+  type ToolkitView,
+} from "@/components/friday/tools/tool-model";
 import {
   capabilityId,
   categoriesForTree,
@@ -38,6 +43,7 @@ import {
   marketplaceSupported,
   searchPacks,
   uninstallPack,
+  type CapabilityVerification,
   type MarketPack,
 } from "@/lib/friday/marketplace";
 
@@ -55,7 +61,7 @@ export interface CapabilityMarketProps {
   /** Ids already present on disk (`tree/segment/slug`). */
   installedIds: string[];
   /** Re-read the capability index after an install/uninstall. */
-  onChanged: () => void | Promise<void>;
+  onChanged: () => unknown;
   label?: string;
   /** Tools only: the listed toolkits, so a built-in entry turns on exactly what the Tools page would. */
   toolkits?: ToolkitView[];
@@ -85,12 +91,45 @@ export function CapabilityMarket({
     await onChanged();
   };
 
+  /** An install says what its sandbox test said, never a bare "installed" over a failed test. */
+  const settled = async (result: unknown, message: string) => {
+    const { verification } = result as {
+      verification?: CapabilityVerification | CapabilityVerification[];
+    };
+    await onChanged();
+    reportVerification(
+      Array.isArray(verification) ? verification : verification ? [verification] : [],
+      message,
+      onChanged,
+    );
+  };
+
   const install = async (pack: MarketPack) => {
     setBusy(pack.slug);
     const result = await installPack(pack);
     setBusy(null);
-    if (result?.ok) await finish(`${pack.name} installed`);
+    if (result?.ok) await settled(result, `${pack.name} installed`);
     else toast.error((result && "error" in result && result.error) || "Install failed.");
+  };
+
+  /** Tools: what the pack asks for, in plain words, before it is written. */
+  const askInstall = (pack: MarketPack) => {
+    if (tree !== "tools") {
+      void install(pack);
+      return;
+    }
+    setPending({
+      title: `Install ${pack.name}?`,
+      lines: [
+        ...permissionLines({
+          permissions: pack.permissions ?? [],
+          actions: [{ name: pack.name, risk: pack.risk }],
+        }),
+        "It is tested in the sandbox first and stays off if that fails.",
+      ],
+      confirmLabel: "Install",
+      run: () => void install(pack),
+    });
   };
 
   /** A built-in toolkit: nothing is written, its switches are turned on (an off-by-default action is never). */
@@ -163,19 +202,19 @@ export function CapabilityMarket({
   const fromUrl = async () => {
     if (!url.trim()) return;
     setBusy("url");
-    const result = await installFromUrl(url.trim());
+    const result = await installFromUrl(url.trim(), tree);
     setBusy(null);
     if (result?.ok) {
       setUrl("");
-      await finish("Pack installed from URL");
+      await settled(result, "Pack installed from URL");
     } else toast.error(result?.error || "Download failed.");
   };
 
   const fromFile = async () => {
     setBusy("file");
-    const result = await installFromFile();
+    const result = await installFromFile(tree);
     setBusy(null);
-    if (result?.ok) await finish("Pack imported");
+    if (result?.ok) await settled(result, "Pack imported");
     else if (result?.error !== "cancelled") toast.error(result?.error || "Import failed.");
   };
 
@@ -284,7 +323,7 @@ export function CapabilityMarket({
                       size="sm"
                       variant={isInstalled ? "outline" : "default"}
                       disabled={!supported || busy === pack.slug}
-                      onClick={() => (isInstalled ? remove(pack) : install(pack))}
+                      onClick={() => (isInstalled ? remove(pack) : askInstall(pack))}
                     >
                       {busy === pack.slug ? (
                         <Loader2 className="size-4 animate-spin" />

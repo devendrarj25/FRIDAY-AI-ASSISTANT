@@ -541,6 +541,87 @@ function seedStarterKitWhenIdle(): void {
 /** Live mirror of the desktop capability index, kept fresh by its own event. */
 let installedCapabilities: CapabilityItem[] = [];
 
+/**
+ * One listed pack as a registry resource. A toolkit that is off or held back stays in the list, marked unavailable
+ * with the reason, so "what can you do" and the self-model know it exists; any other pack is listed while it is on.
+ */
+export function installedResource(item: CapabilityItem): CapabilityResource | null {
+  const tool = item.tree === "tools";
+  const on = item.enabled && item.stateSummary !== "off";
+  if (!(item.tree !== "models" && (tool || item.enabled))) return null;
+  const type = (WORKSPACE_TYPE[item.tree as CapabilityKind] ?? "tool") as ResourceType;
+  const condition = tool ? capabilityRegistry.toolConditionOf(item.id) : undefined;
+  const why = condition?.blocked
+    ? condition.blocked
+    : condition?.needs?.length
+      ? `needs ${condition.needs.join(", ")}`
+      : "";
+  const available = !tool || (on && !condition?.blocked);
+  return {
+    id: `${type}:${item.id}`,
+    type,
+    name: item.name,
+    ref: item.id,
+    capabilities: [
+      item.tree,
+      item.category,
+      item.role,
+      item.name.toLowerCase(),
+      ...(item.skills ?? []),
+    ].filter(Boolean),
+    skills: item.skills ?? [],
+    workflows: item.workflows ?? [],
+    role: item.role || "",
+    available,
+    // Switched off by the owner is not a fault: only something missing or held back reads as degraded.
+    health: why ? "degraded" : available ? "ready" : "unknown",
+    reliability: null,
+    latencyMs: null,
+    cost: "free",
+    permission: item.risk === "safe" ? "open" : "ask",
+    detail: [
+      tool && !on ? "switched off" : "",
+      why,
+      item.description || `${item.tree}/${item.segment}`,
+    ]
+      .filter(Boolean)
+      .join("; "),
+  };
+}
+
+let readingTools: Promise<void> | null = null;
+let toolsChangedAgain = false;
+
+/**
+ * The live tool catalogue with its condition (programs it waits for, a failed test, changed files), for the registry
+ * and the self-model. Runs on the main process's own events, one read at a time; a change during a read reads again.
+ */
+export function refreshToolPicture(): Promise<void> {
+  if (readingTools) {
+    toolsChangedAgain = true;
+    return readingTools;
+  }
+  readingTools = readToolPicture()
+    .catch(() => {
+      /* the registry keeps its previous view */
+    })
+    .finally(() => {
+      readingTools = null;
+      if (toolsChangedAgain) {
+        toolsChangedAgain = false;
+        void refreshToolPicture();
+      }
+    });
+  return readingTools;
+}
+
+async function readToolPicture(): Promise<void> {
+  // Loaded on use: the tool manager is not part of the first bundle.
+  const { readToolConditions } = await import("./brain/tool-manager");
+  const read = await readToolConditions(installedCapabilities);
+  if (read) capabilityRegistry.noteToolCatalog(read.tools, read.condition);
+}
+
 async function reloadInstalledCapabilities(): Promise<void> {
   try {
     const index = await listCapabilities();
@@ -682,43 +763,23 @@ export function bootRuntime(): void {
     // companion immediately, with no restart and no per-surface wiring.
     capabilityRegistry.registerProvider(() =>
       installedCapabilities
-        .filter((item) => item.enabled && item.tree !== "models")
-        .map((item) => {
-          const type = (WORKSPACE_TYPE[item.tree as CapabilityKind] ?? "tool") as ResourceType;
-          return {
-            id: `${type}:${item.id}`,
-            type,
-            name: item.name,
-            ref: item.id,
-            capabilities: [
-              item.tree,
-              item.category,
-              item.role,
-              item.name.toLowerCase(),
-              ...(item.skills ?? []),
-            ].filter(Boolean),
-            skills: item.skills ?? [],
-            workflows: item.workflows ?? [],
-            role: item.role || "",
-            available: true,
-            health: "ready" as const,
-            reliability: null,
-            latencyMs: null,
-            cost: "free" as const,
-            permission: item.risk === "safe" ? ("open" as const) : ("ask" as const),
-            detail: item.description || `${item.tree}/${item.segment}`,
-          };
-        }),
+        .map(installedResource)
+        .filter((row): row is CapabilityResource => row !== null),
     );
     // The capability index broadcasts a change the instant an install, a
     // verification result or a removal lands — the same event every section
     // page listens to — so the registry never lags behind the UI.
     void reloadInstalledCapabilities();
-    (
-      desktopApi() as unknown as {
-        onCapabilitiesChanged?: (cb: () => void) => () => void;
-      } | null
-    )?.onCapabilitiesChanged?.(() => void reloadInstalledCapabilities());
+    const events = desktopApi() as unknown as {
+      onCapabilitiesChanged?: (cb: () => void) => () => void;
+      onToolHealthChanged?: (cb: () => void) => () => void;
+    } | null;
+    events?.onCapabilitiesChanged?.(
+      () => void reloadInstalledCapabilities().then(refreshToolPicture),
+    );
+    // A program that was installed, or a tool that broke, changes what she can do as much as a switch does.
+    events?.onToolHealthChanged?.(() => void refreshToolPicture());
+    whenBootDone(() => void refreshToolPicture());
     // Connected services are the same list the Connectors page renders.
     // Load them at boot so chat, capability chips and companion live see
     // them without waiting for the owner to open /connectors.

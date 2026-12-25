@@ -21,7 +21,7 @@ import kernelApi from "../kernel-api";
 import { isDesktopApp } from "../desktop";
 import { listCapabilities } from "../capability-trees";
 import { invokeSkill } from "./skill-forge";
-import { invokeToolPack } from "./tool-forge";
+import { invokeToolPack, listToolPacks, type ToolPackManifest } from "./tool-forge";
 import { invokeModulePack } from "./module-forge";
 import { planAgent, runAgent } from "../agent-runtime";
 import {
@@ -52,6 +52,10 @@ export type WorkflowStep = {
   postcondition?: string;
   /** How a reversible step is undone. A move always has one. */
   undo?: string;
+  /** Tool steps: the toolkit's action. Without it a legacy id or the label says which one. */
+  action?: string;
+  /** Tool steps: its arguments; `{{file}}`, `{{prompt}}` and `{{previous.…}}` are filled when it runs. */
+  args?: Record<string, unknown>;
 };
 
 export type WorkflowForgeRun = {
@@ -136,6 +140,8 @@ export type WorkflowForgeHost = {
   installPack: (pack: WorkflowPackWrite) => Promise<WorkflowInstallResult>;
   sandboxVerify: (pack: WorkflowPackWrite) => Promise<WorkflowSandboxResult>;
   submit?: (action: GovAction) => Promise<GovItem>;
+  /** The tool catalogue the writer may use and the draft is checked against. */
+  listTools?: () => Promise<ToolPackManifest[]>;
 };
 
 export type WorkflowRunHost = {
@@ -145,6 +151,7 @@ export type WorkflowRunHost = {
     input?: Record<string, unknown>,
     options?: { allowDisabled?: boolean },
   ) => Promise<{ ok?: boolean; error?: string; value?: unknown; ms?: number }>;
+  listTools?: () => Promise<ToolPackManifest[]>;
   invokeTool?: (
     id: string,
     input?: unknown,
@@ -225,6 +232,10 @@ export type WorkflowStepCatalogEntry = {
   id: string;
   name: string;
   risk: "safe" | "write" | "exec";
+  /** Tools: `id` is `toolkit#action`, and this is the action. */
+  action?: string;
+  /** Tools: the action's arguments on one line (`path: text, depth?: whole number 1-6`). */
+  form?: string;
 };
 
 const TREE_KIND: Partial<Record<string, WorkflowStepKind>> = {
@@ -263,6 +274,29 @@ function slugId(value: string): string {
   );
 }
 
+/**
+ * How a tool step finds its action and arguments, and the router's scoring behind it: loaded when a workflow with
+ * tools is run, written, saved or edited, not with the first bundle.
+ */
+const stepTools = () => import("./workflow-tools");
+type StepTools = Awaited<ReturnType<typeof stepTools>>;
+
+/** `tools/x/kit#action` as its two parts. */
+export function splitToolRef(ref: string): { id: string; action?: string } {
+  const [id = "", action = ""] = String(ref).split("#");
+  return action ? { id: id.trim(), action: action.trim() } : { id: id.trim() };
+}
+
+/** A step's arguments as plain JSON, or null when it gives none. */
+function stepArgs(raw: unknown): Record<string, unknown> | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  try {
+    return JSON.parse(JSON.stringify(raw)) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
 export function normalizeWorkflowSteps(raw: unknown): WorkflowStep[] {
   if (!Array.isArray(raw) || !raw.length) return [];
   return raw.map((item, index) => {
@@ -290,12 +324,18 @@ export function normalizeWorkflowSteps(raw: unknown): WorkflowStep[] {
         ? whenRaw
         : undefined;
     const loopMax = Number(rec["loopMax"]);
+    const ref = String(rec["ref"] || rec["id"] || label).trim();
+    const tool = kind === "tool" ? splitToolRef(ref) : null;
+    const action = tool ? String(rec["action"] || tool.action || "").trim() : "";
+    const args = tool ? stepArgs(rec["args"]) : null;
     return {
       id: String(rec["id"] || `s${index + 1}`).trim() || `s${index + 1}`,
       label,
       kind,
-      ref: String(rec["ref"] || rec["id"] || label).trim(),
+      ref: tool ? tool.id : ref,
       risk,
+      ...(/^[a-z][a-z0-9_]{0,47}$/.test(action) ? { action } : {}),
+      ...(args ? { args } : {}),
       ...(when ? { when } : {}),
       ...(typeof rec["parallel"] === "string" && rec["parallel"]
         ? { parallel: String(rec["parallel"]).slice(0, 40) }
@@ -360,7 +400,12 @@ export function playbookMayRun(
   return "ask";
 }
 
-const FORGE_PROMPT = (goal: string, previousError?: string) =>
+const FORGE_PROMPT = (
+  goal: string,
+  toolLines: string[],
+  fence: StepTools["fenceToolOutput"],
+  previousError?: string,
+) =>
   [
     identity.compile(),
     "",
@@ -371,9 +416,16 @@ const FORGE_PROMPT = (goal: string, previousError?: string) =>
     "Prefer 6 to 10 steps. Use real FRIDAY capability ids when you know them (skills/custom/..., agents/core/..., tools/filesystem/..., modules/developer/...).",
     "WordPress publish/edit is connector.wordpress.publish / connector.wordpress.edit. Shopify pages are connector.shopify.publish-page / connector.shopify.edit-page. X/Twitter, Instagram, Facebook and LinkedIn posting use those connectors' post actions. Write/exec steps must set risk write or exec.",
     "Write/exec steps must set risk write or exec. Default risk is safe.",
+    'A tool step names its action and args: {"id":"s2","label":"List the downloads folder","kind":"tool","ref":"tools/filesystem/files","action":"list","args":{"path":"downloads"},"risk":"safe"}. A path is inside the FRIDAY folder.',
+    'In args, "{{file}}" is a file the owner names when he runs it and "{{previous.paths.0}}" a value the step before answered; "{{file || previous.paths.0}}" tries both.',
+    toolLines.length
+      ? `Use only these tool actions, with these args (a ? marks an optional one):\n${fence("tool catalogue", toolLines.join("\n"))}`
+      : "",
     "",
     `Goal: ${goal}`,
-    previousError ? `\nThe previous attempt failed:\n${previousError}\nFix the JSON.` : "",
+    previousError
+      ? `\nThe previous attempt failed:\n${fence("draft", previousError)}\nFix the JSON.`
+      : "",
   ]
     .filter(Boolean)
     .join("\n");
@@ -429,7 +481,36 @@ type ManifestWrite =
   | { generated: true; pack: WorkflowPackWrite }
   | { generated: false; error: string; terminal?: boolean };
 
-function packFromDraft(data: unknown, goal: string, options: WorkflowForgeOptions): ManifestWrite {
+/**
+ * The steps with each tool step's tier raised to its action's own, and what is wrong with them. An action that changes
+ * things is never written down as safe, whatever the draft says. Without a catalogue nothing can be checked.
+ */
+async function checkedSteps(
+  steps: WorkflowStep[],
+  tools: ToolPackManifest[],
+): Promise<{ steps: WorkflowStep[]; problems: string[]; unknown: string[] }> {
+  const problems: string[] = [];
+  const unknown: string[] = [];
+  if (!tools.length || !steps.some((step) => step.kind === "tool"))
+    return { steps, problems, unknown };
+  const { checkToolStep } = await stepTools();
+  const checked = steps.map((step, index) => {
+    if (step.kind !== "tool") return step;
+    const result = checkToolStep(step, tools);
+    (result.entry ? problems : unknown).push(
+      ...result.problems.map((why) => `Step ${index + 1} (${step.label}): ${why}`),
+    );
+    return { ...step, risk: result.risk };
+  });
+  return { steps: checked, problems, unknown };
+}
+
+async function packFromDraft(
+  data: unknown,
+  goal: string,
+  options: WorkflowForgeOptions,
+  tools: ToolPackManifest[],
+): Promise<ManifestWrite> {
   if (!data || typeof data !== "object" || Array.isArray(data)) {
     return { generated: false, error: "the coder model did not return a workflow manifest object" };
   }
@@ -446,7 +527,10 @@ function packFromDraft(data: unknown, goal: string, options: WorkflowForgeOption
   const id = slugId(options.id || String(rec.slug || name || goal));
   const description = String(rec.description || goal).trim() || goal;
   const steps = normalizeWorkflowSteps(rec.steps);
-  const used = steps.length >= 3 ? steps : fallbackSteps(goal);
+  const checked = await checkedSteps(steps.length >= 3 ? steps : fallbackSteps(goal), tools);
+  const wrong = [...checked.unknown, ...checked.problems];
+  if (wrong.length) return { generated: false, error: wrong.join("\n") };
+  const used = checked.steps;
   const risk = used.some((step) => step.risk === "exec")
     ? "exec"
     : used.some((step) => step.risk === "write")
@@ -479,13 +563,16 @@ async function writeManifest(
   pipeline: Pipeline,
   options: WorkflowForgeOptions,
   complete: NonNullable<WorkflowForgeHost["complete"]>,
+  tools: ToolPackManifest[],
   previousError?: string,
 ): Promise<ManifestWrite> {
   const coder = pipeline.steps.find((step) => step.role === "coder") ?? pipeline.steps[0];
   const modelIds = coder?.modelId ? [coder.modelId] : [];
   try {
+    const { fenceToolOutput, toolCatalogLines } = await stepTools();
+    const lines = toolCatalogLines(goal, tools);
     const response = await complete(
-      [{ role: "user", content: FORGE_PROMPT(goal, previousError) }],
+      [{ role: "user", content: FORGE_PROMPT(goal, lines, fenceToolOutput, previousError) }],
       modelIds,
     );
     if (!response?.ok || !response.text) {
@@ -494,7 +581,7 @@ async function writeManifest(
         error: response?.error || "the coder model did not produce a workflow",
       };
     }
-    return packFromDraft(extractJson(response.text), goal, options);
+    return await packFromDraft(extractJson(response.text), goal, options, tools);
   } catch (error) {
     return { generated: false, error: String((error as Error)?.message || error) };
   }
@@ -543,6 +630,7 @@ function resolveHost(
       sandboxVerify,
       complete,
       submit: injected.submit ?? ((action) => governance.submit(action)),
+      listTools: injected.listTools ?? listToolPacks,
     },
   };
 }
@@ -599,6 +687,7 @@ export async function forgeWorkflow(
   run.pipeline = planPipeline({ prompt: goal, needsCode: true });
   step(`Planned with ${run.pipeline.steps.map((s) => `${s.role}:${s.modelLabel}`).join(", ")}`);
 
+  const tools = await host.listTools!().catch(() => [] as ToolPackManifest[]);
   const maxAttempts = options.maxAttempts ?? 3;
   let lastError: string | undefined;
   let pack: WorkflowPackWrite | null = null;
@@ -608,7 +697,7 @@ export async function forgeWorkflow(
     run.stage = "writing";
     step(`Writing the workflow (attempt ${attempt})`);
     const started = Date.now();
-    const written = await writeManifest(goal, run.pipeline, options, complete, lastError);
+    const written = await writeManifest(goal, run.pipeline, options, complete, tools, lastError);
     if (!written.generated) {
       lastError = written.error || "the coder model did not produce a workflow";
       step(lastError, false);
@@ -800,6 +889,73 @@ function preview(value: unknown): string {
   }
 }
 
+/**
+ * One tool step: its action and arguments worked out and checked first, then one call through the main process, which
+ * gates it again. The tier is the action's own, so a step that calls itself safe cannot change anything in a dry run.
+ */
+async function runToolStep(
+  step: WorkflowStep,
+  options: {
+    allowDisabled?: boolean;
+    dryRun?: boolean;
+    prompt?: string;
+    previous?: WorkflowStepResult | undefined;
+  },
+  host: WorkflowRunHost,
+  toolCatalog: () => Promise<ToolPackManifest[]>,
+): Promise<WorkflowStepResult> {
+  const base = { id: step.id, label: step.label, kind: step.kind, ref: step.ref };
+  const [tools, { planToolCall, resolveToolStep, stepRisk, stepWithheld, WITHHELD_OUTPUT }] =
+    await Promise.all([toolCatalog(), stepTools()]);
+  const found = tools.length ? resolveToolStep(step, tools) : null;
+  if (found && "error" in found) return { ...base, ok: false, detail: `not run: ${found.error}` };
+  const entry = found?.entry;
+  const risk = entry ? stepRisk(step, entry) : step.risk;
+  if (step.approvesSelf && risk === "exec")
+    return { ...base, ok: false, detail: "An exec step cannot approve itself." };
+  const prompt = String(options.prompt ?? "").trim();
+  const call = entry
+    ? planToolCall(step, entry, { prompt, previous: options.previous })
+    : // No catalogue to check against: the main process reads and checks the step itself.
+      {
+        ok: true as const,
+        id: step.ref,
+        input: step.action
+          ? { action: step.action, ...step.args }
+          : { prompt: prompt || step.label, ...step.args },
+      };
+  if (risk !== "safe" && options.dryRun !== false) {
+    return {
+      ...base,
+      ok: true,
+      skipped: true,
+      detail: `dry-run — ${risk} step “${step.label}” was not executed${call.ok ? "" : ` (${call.detail})`}`,
+    };
+  }
+  if (!call.ok)
+    return {
+      ...base,
+      ok: call.idle,
+      ...(call.idle ? { skipped: true } : {}),
+      detail: call.detail,
+    };
+  try {
+    const invoke = host.invokeTool ?? invokeToolPack;
+    const result = await invoke(
+      call.id,
+      call.input,
+      options.allowDisabled ? { allowDisabled: true } : {},
+    );
+    if (!result?.ok) return { ...base, ok: false, detail: String(result?.error || "tool failed") };
+    const marks = result as { private?: boolean; sensitive?: boolean };
+    if ((entry && stepWithheld(entry)) || marks.private === true || marks.sensitive === true)
+      return { ...base, ok: true, detail: WITHHELD_OUTPUT };
+    return { ...base, ok: true, detail: preview(result.value), value: result.value };
+  } catch (error) {
+    return { ...base, ok: false, detail: String((error as Error)?.message || error) };
+  }
+}
+
 async function runOneStep(
   step: WorkflowStep,
   options: {
@@ -809,11 +965,13 @@ async function runOneStep(
     previous?: WorkflowStepResult | undefined;
   },
   host: WorkflowRunHost,
+  toolCatalog: () => Promise<ToolPackManifest[]>,
 ): Promise<WorkflowStepResult> {
   const base = { id: step.id, label: step.label, kind: step.kind, ref: step.ref };
   if (step.approvesSelf && step.risk === "exec") {
     return { ...base, ok: false, detail: "An exec step cannot approve itself." };
   }
+  if (step.kind === "tool") return runToolStep(step, options, host, toolCatalog);
   if (step.kind === "note") {
     return {
       ...base,
@@ -844,16 +1002,6 @@ async function runOneStep(
         ...base,
         ok: Boolean(result?.ok),
         detail: result?.ok ? preview(result.value) : String(result?.error || "skill failed"),
-        value: result?.value,
-      };
-    }
-    if (step.kind === "tool") {
-      const invoke = host.invokeTool ?? invokeToolPack;
-      const result = await invoke(step.ref, { prompt }, disabledOpts);
-      return {
-        ...base,
-        ok: Boolean(result?.ok),
-        detail: result?.ok ? preview(result.value) : String(result?.error || "tool failed"),
         value: result?.value,
       };
     }
@@ -980,6 +1128,9 @@ export async function runWorkflowPack(
       error: "This workflow declares no steps.",
     };
   }
+  let catalog: Promise<ToolPackManifest[]> | null = null;
+  const toolCatalog = () =>
+    (catalog ??= (host.listTools ?? listToolPacks)().catch(() => [] as ToolPackManifest[]));
   const steps: WorkflowStepResult[] = [];
   let previous: WorkflowStepResult | undefined;
   let index = 0;
@@ -1003,7 +1154,7 @@ export async function runWorkflowPack(
         index += 1;
       }
       const results = await Promise.all(
-        group.map((item) => runOneStep(item, { ...options, previous }, host)),
+        group.map((item) => runOneStep(item, { ...options, previous }, host, toolCatalog)),
       );
       steps.push(...results);
       previous = results[results.length - 1];
@@ -1012,7 +1163,7 @@ export async function runWorkflowPack(
     const cap = step.loopMax && step.loopMax > 1 ? step.loopMax : 1;
     let result: WorkflowStepResult | undefined;
     for (let attempt = 0; attempt < cap; attempt += 1) {
-      result = await runOneStep(step, { ...options, previous }, host);
+      result = await runOneStep(step, { ...options, previous }, host, toolCatalog);
       if (result.ok) break;
     }
     if (result && !result.ok && step.onError === "continue") {
@@ -1038,8 +1189,28 @@ export async function listWorkflowStepCatalog(): Promise<WorkflowStepCatalogEntr
   const note: WorkflowStepCatalogEntry[] = [
     { kind: "note", id: "note", name: "Local note — no publish", risk: "safe" },
   ];
-  const index = await listCapabilities().catch(() => null);
+  const [index, tools, { paramsForm, toolStepName }] = await Promise.all([
+    listCapabilities().catch(() => null),
+    listToolPacks().catch(() => [] as ToolPackManifest[]),
+    stepTools(),
+  ]);
+  // A toolkit does nothing by itself: each of its actions that is on is one step, with its arguments.
+  const fromTools: WorkflowStepCatalogEntry[] = tools.flatMap((tool) =>
+    tool.actions?.length
+      ? tool.actions
+          .filter((action) => action.enabled)
+          .map((action) => ({
+            kind: "tool" as const,
+            id: `${tool.id}#${action.name}`,
+            name: toolStepName({ tool, action }),
+            risk: action.risk,
+            action: action.name,
+            form: paramsForm(action.params),
+          }))
+      : [{ kind: "tool" as const, id: tool.id, name: tool.name, risk: tool.risk }],
+  );
   const fromPacks: WorkflowStepCatalogEntry[] = (index?.items ?? [])
+    .filter((item) => item.tree !== "tools" || !tools.length)
     .map((item) => {
       const kind = TREE_KIND[item.tree];
       if (!kind) return null;
@@ -1058,7 +1229,7 @@ export async function listWorkflowStepCatalog(): Promise<WorkflowStepCatalogEntr
     name: item.name,
     risk: "safe" as const,
   }));
-  return [...note, ...fromPacks, ...fromConnectors];
+  return [...note, ...fromTools, ...fromPacks, ...fromConnectors];
 }
 
 export type WorkflowDraft = {
@@ -1098,6 +1269,7 @@ function resolveSaveHost(options: WorkflowForgeOptions):
         installPack: WorkflowForgeHost["installPack"];
         submit: NonNullable<WorkflowForgeHost["submit"]>;
         sandboxVerify?: WorkflowForgeHost["sandboxVerify"];
+        listTools: NonNullable<WorkflowForgeHost["listTools"]>;
       };
     }
   | { error: string } {
@@ -1113,6 +1285,7 @@ function resolveSaveHost(options: WorkflowForgeOptions):
     host: {
       installPack,
       submit: injected.submit ?? ((action) => governance.submit(action)),
+      listTools: injected.listTools ?? listToolPacks,
       ...(injected.sandboxVerify ? { sandboxVerify: injected.sandboxVerify } : {}),
     },
   };
@@ -1148,7 +1321,19 @@ export async function saveWorkflowPack(
   const name = String(draft.name || "").trim() || "New local workflow";
   const parsed = parseWorkflowId(draft.id || slugId(name));
   const steps = normalizeWorkflowSteps(draft.steps);
-  const used = steps.length ? steps : BLANK_WORKFLOW_STEPS.map((item) => ({ ...item }));
+  const checked = await checkedSteps(
+    steps.length ? steps : BLANK_WORKFLOW_STEPS.map((item) => ({ ...item })),
+    await host.listTools().catch(() => [] as ToolPackManifest[]),
+  );
+  if (checked.problems.length) {
+    run.stage = "failed";
+    run.error = checked.problems.join(" ");
+    step(run.error, false);
+    return run;
+  }
+  // A tool that is not installed now is the owner's to add later: the step is kept, and the log says so.
+  for (const why of checked.unknown) step(why, false);
+  const used = checked.steps;
   const risk = used.some((item) => item.risk === "exec")
     ? "exec"
     : used.some((item) => item.risk === "write")

@@ -1,0 +1,387 @@
+{
+  "schema": 2,
+  "name": "Alerts & Earthquakes",
+  "version": "1.0.0",
+  "category": "knowledge",
+  "summary": "Earthquakes near you, official Indian disaster warnings, disasters worldwide and open natural events.",
+  "description": "Reads the official services when you ask, without a key: earthquakes from the U.S. Geological Survey, warnings in force in India from NDMA SACHET (IMD and the state authorities), disasters worldwide from GDACS, and open natural events from NASA EONET. Nothing runs in the background. A place you name is looked up with OpenStreetMap. This is information, not a replacement for official warnings; in an emergency in India call 112.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["network"],
+  "risk": "safe",
+  "keywords": [
+    "earthquake",
+    "bhukamp",
+    "alert",
+    "warning",
+    "chetavni",
+    "disaster",
+    "aapda",
+    "cyclone",
+    "flood",
+    "tsunami",
+    "wildfire",
+    "volcano",
+    "भूकंप",
+    "चेतावनी"
+  ],
+  "inputs": [
+    "place",
+    "lat",
+    "lon",
+    "radiusKm",
+    "days",
+    "minMagnitude",
+    "limit",
+    "area",
+    "sort",
+    "scope",
+    "type",
+    "level",
+    "country"
+  ],
+  "approvalPrompt": "FRIDAY wants to use the Alerts & Earthquakes toolkit. Allow this?",
+  "requires": {
+    "network": true
+  },
+  "actions": {
+    "earthquakes_near": {
+      "summary": "List recent earthquakes near a place",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["earthquake near", "bhukamp", "earthquake in", "tremor", "seismic"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "place": {
+            "type": "string",
+            "description": "A city, district or state. Leave out to use your home city (Tools, Weather, Details).",
+            "maxLength": 120
+          },
+          "lat": {
+            "type": "number",
+            "description": "Latitude, instead of a place.",
+            "minimum": -90,
+            "maximum": 90
+          },
+          "lon": {
+            "type": "number",
+            "description": "Longitude, instead of a place.",
+            "minimum": -180,
+            "maximum": 180
+          },
+          "radiusKm": {
+            "type": "number",
+            "description": "How far around, 10 to 5000 km (500 when left out).",
+            "minimum": 10,
+            "maximum": 5000
+          },
+          "days": {
+            "type": "integer",
+            "description": "How many days back, 1 to 365 (30 when left out).",
+            "minimum": 1,
+            "maximum": 365
+          },
+          "minMagnitude": {
+            "type": "number",
+            "description": "The smallest magnitude to list (3 when left out).",
+            "minimum": 0,
+            "maximum": 9
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many to list, 1 to 50.",
+            "minimum": 1,
+            "maximum": 50
+          }
+        }
+      },
+      "example": {
+        "place": "Delhi",
+        "radiusKm": 500,
+        "days": 30
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "earthquakes near {place}",
+        "did an earthquake just hit {place}",
+        "{place} me bhukamp aaya kya",
+        "{place} ke paas bhukamp kab aaya",
+        "abhi bhukamp aaya kya",
+        "{place} में भूकंप आया क्या",
+        "क्या अभी भूकंप आया",
+        "earthquake in {place}"
+      ],
+      "network": true
+    },
+    "earthquakes_recent": {
+      "summary": "List the latest earthquakes, worldwide or in India",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": [
+        "latest earthquakes",
+        "recent earthquakes",
+        "world earthquakes",
+        "bhukamp ki khabar"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "area": {
+            "type": "string",
+            "enum": ["world", "india"],
+            "description": "world, or india for in and around India."
+          },
+          "days": {
+            "type": "integer",
+            "description": "How many days back, 1 to 30.",
+            "minimum": 1,
+            "maximum": 30
+          },
+          "minMagnitude": {
+            "type": "number",
+            "description": "The smallest magnitude (4.5 worldwide, 3 for India when left out).",
+            "minimum": 1,
+            "maximum": 9
+          },
+          "sort": {
+            "type": "string",
+            "enum": ["newest", "strongest"],
+            "description": "Newest or strongest first."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many to list, 1 to 50.",
+            "minimum": 1,
+            "maximum": 50
+          }
+        }
+      },
+      "example": {
+        "days": 1,
+        "minMagnitude": 5
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "latest earthquakes in the world",
+        "recent earthquakes today",
+        "strongest earthquakes in the last {days} days",
+        "duniya me kahan bhukamp aaya",
+        "aaj ke bhukamp dikhao",
+        "आज दुनिया में कहां भूकंप आया",
+        "हाल के भूकंप दिखाओ"
+      ],
+      "network": true
+    },
+    "india_warnings": {
+      "summary": "Show the official disaster warnings in force in India",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": [
+        "weather warning",
+        "disaster warning",
+        "red alert",
+        "orange alert",
+        "imd alert",
+        "ndma",
+        "sachet",
+        "chetavni",
+        "cyclone warning",
+        "flood warning"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "place": {
+            "type": "string",
+            "description": "A city, district or state in India. Leave out to use your home city (Tools, Weather, Details).",
+            "maxLength": 120
+          },
+          "scope": {
+            "type": "string",
+            "enum": ["place", "india"],
+            "description": "india lists the whole country, whatever your home city is."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many to list, 1 to 50.",
+            "minimum": 1,
+            "maximum": 50
+          }
+        }
+      },
+      "example": {
+        "place": "Rajasthan"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "any weather warning for {place}",
+        "official disaster warnings in {place}",
+        "is there a red alert in {place}",
+        "{place} me koi alert hai kya",
+        "{place} ke liye mausam ki chetavni",
+        "NDMA alerts dikhao",
+        "{place} में कोई चेतावनी है क्या",
+        "मौसम विभाग की चेतावनी बताओ"
+      ],
+      "network": true,
+      "limits": {
+        "timeoutMs": 120000
+      }
+    },
+    "global_disasters": {
+      "summary": "List current disasters worldwide",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": [
+        "global disasters",
+        "world disasters",
+        "cyclone now",
+        "flood now",
+        "aapda",
+        "natural disaster"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["earthquake", "flood", "cyclone", "volcano", "wildfire", "drought", "tsunami"],
+            "description": "One kind only."
+          },
+          "level": {
+            "type": "string",
+            "enum": ["green", "orange", "red"],
+            "description": "The lowest level to list; green is everything."
+          },
+          "country": {
+            "type": "string",
+            "description": "One country only, by its English name.",
+            "maxLength": 80
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many to list, 1 to 50.",
+            "minimum": 1,
+            "maximum": 50
+          }
+        }
+      },
+      "example": {
+        "level": "green",
+        "limit": 5
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "current disasters in the world",
+        "any {type} in {country} right now",
+        "global disaster alerts",
+        "duniya me abhi kaun si aapda chal rahi hai",
+        "{country} me koi disaster alert hai kya",
+        "दुनिया में अभी कौन सी आपदाएं चल रही हैं",
+        "{country} में कोई आपदा आई है क्या"
+      ],
+      "network": true
+    },
+    "natural_events": {
+      "summary": "List open natural events seen from space",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": [
+        "natural events",
+        "wildfires now",
+        "active volcano",
+        "iceberg",
+        "storm tracker",
+        "nasa events"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "wildfire",
+              "storm",
+              "volcano",
+              "flood",
+              "landslide",
+              "drought",
+              "dust",
+              "ice",
+              "snow",
+              "heat",
+              "water_colour",
+              "manmade"
+            ],
+            "description": "One kind only."
+          },
+          "place": {
+            "type": "string",
+            "description": "Only near this place.",
+            "maxLength": 120
+          },
+          "radiusKm": {
+            "type": "number",
+            "description": "How far around the place, 50 to 10000 km (1500 when left out).",
+            "minimum": 50,
+            "maximum": 10000
+          },
+          "days": {
+            "type": "integer",
+            "description": "How many days back, 1 to 365 (20 when left out).",
+            "minimum": 1,
+            "maximum": 365
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many to list, 1 to 50.",
+            "minimum": 1,
+            "maximum": 50
+          }
+        }
+      },
+      "example": {
+        "type": "volcano",
+        "days": 20
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "active volcanoes right now",
+        "open natural events from NASA",
+        "wildfires near {place}",
+        "kahan jungle me aag lagi hai",
+        "kaun sa jwalamukhi phata hai",
+        "अभी कौन से ज्वालामुखी सक्रिय हैं",
+        "{place} के पास जंगल की आग"
+      ],
+      "network": true
+    }
+  },
+  "aliases": {}
+}

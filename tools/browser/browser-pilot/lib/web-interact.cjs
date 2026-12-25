@@ -4,10 +4,11 @@
 const path = require("node:path");
 const ELECTRON = path.join(__dirname, "..", "..", "..", "..", "electron");
 
-async function run({ action, url, selector, text, value } = {}) {
+async function run({ action, url, selector, text, value } = {}, ctx = {}) {
   const browser = require(path.join(ELECTRON, "browser.cjs"));
+  const rt = (ctx && ctx.runtime) || require(path.join(ELECTRON, "toolkit-runtime.cjs"));
   try {
-    return await browser.interact({ action, url, selector, text, value });
+    return await browser.interact({ action, url, selector, text, value, checkUrl: rt.checkUrl });
   } catch (error) {
     return { ok: false, action, error: String(error.message || error) };
   }

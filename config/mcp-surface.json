@@ -332,6 +332,32 @@
       }
     },
     {
+      "name": "friday.tools.call",
+      "risk": "exec",
+      "scopes": [
+        "read"
+      ],
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "friday.tools.search",
+      "risk": "safe",
+      "scopes": [
+        "read"
+      ],
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
       "name": "friday.web.search",
       "risk": "safe",
       "scopes": [

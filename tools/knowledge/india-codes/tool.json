@@ -1,0 +1,285 @@
+{
+  "schema": 2,
+  "name": "India Codes",
+  "version": "1.0.0",
+  "category": "knowledge",
+  "summary": "Bank branches by IFSC or place, post offices by PIN code or name, and a private format check of IFSC, PAN, GSTIN, UPI ids and PIN codes.",
+  "description": "Everyday Indian codes. A bank branch by its IFSC, from the branch list on this PC when you have downloaded it (about 180,000 branches, works offline) or from ifsc.razorpay.com; a branch found by bank and place in that list; the post offices of a PIN code and the PIN code of a place, from api.postalpincode.in with OpenStreetMap as a stand-in; and a check whether an IFSC, PAN, GSTIN, UPI id or PIN code is written correctly. The check runs only on this PC, keeps nothing, never repeats the code and never says whose it is. Account, card and Aadhaar numbers are refused. None of the services is run by the government.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["network", "fs.read", "fs.write"],
+  "risk": "write",
+  "keywords": [
+    "ifsc",
+    "pincode",
+    "pin code",
+    "bank branch",
+    "gstin",
+    "dakghar",
+    "पिनकोड",
+    "पिन कोड",
+    "आईएफएससी",
+    "डाकघर"
+  ],
+  "inputs": [
+    "ifsc",
+    "bank",
+    "place",
+    "limit",
+    "pincode",
+    "area",
+    "district",
+    "state",
+    "value",
+    "kind"
+  ],
+  "approvalPrompt": "FRIDAY wants to download the bank branch list with India Codes. Allow this?",
+  "actions": {
+    "ifsc": {
+      "summary": "Tell which bank branch an IFSC belongs to",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["ifsc code", "bank branch code", "ifsc lookup"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ifsc"],
+        "properties": {
+          "ifsc": {
+            "type": "string",
+            "description": "The 11-character code, like SBIN0000691.",
+            "maxLength": 20
+          }
+        }
+      },
+      "example": {
+        "ifsc": "SBIN0000691"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "which bank branch has the ifsc {ifsc}",
+        "ifsc code {ifsc}",
+        "ifsc {ifsc}",
+        "{ifsc} kis branch ka ifsc hai",
+        "ifsc {ifsc} kaun si branch hai",
+        "आईएफएससी {ifsc} किस ब्रांच का है",
+        "{ifsc} किस ब्रांच का कोड है"
+      ],
+      "network": true
+    },
+    "find_branch": {
+      "summary": "Find a bank branch and its IFSC by bank and place",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["find ifsc", "branch ifsc", "bank branch in"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["place"],
+        "properties": {
+          "bank": {
+            "type": "string",
+            "description": "The bank, like SBI or HDFC; every bank when left out.",
+            "maxLength": 80
+          },
+          "place": {
+            "type": "string",
+            "description": "The town, area or branch name, like Malviya Nagar Jaipur.",
+            "maxLength": 120
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many, 1 to 30 (10 when left out).",
+            "minimum": 1,
+            "maximum": 30
+          }
+        }
+      },
+      "example": {
+        "bank": "SBI",
+        "place": "Jaipur"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "ifsc of {bank} branch in {place}",
+        "find the {bank} branch in {place}",
+        "{bank} {place} branch ka ifsc",
+        "{place} me {bank} ki branch dhundo",
+        "{place} में {bank} की ब्रांच ढूंढो",
+        "{bank} की {place} ब्रांच का आईएफएससी"
+      ],
+      "limits": {
+        "timeoutMs": 60000
+      }
+    },
+    "download_branches": {
+      "summary": "Download the bank branch list to this PC (about 36 MB)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["branch list", "ifsc list", "offline ifsc"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to download the open list of bank branches (about 36 MB) and keep it on this PC. Allow this?",
+      "phrases": [
+        "download the bank branch list",
+        "update the ifsc list",
+        "bank branch list download karo",
+        "ifsc list update karo",
+        "बैंक ब्रांच लिस्ट डाउनलोड करो"
+      ],
+      "network": true,
+      "limits": {
+        "timeoutMs": 900000
+      }
+    },
+    "pincode": {
+      "summary": "Tell the place and post offices of a PIN code",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["pin code lookup", "pincode of", "area of pincode"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["pincode"],
+        "properties": {
+          "pincode": {
+            "type": "string",
+            "description": "The 6-digit PIN code.",
+            "maxLength": 10
+          }
+        }
+      },
+      "example": {
+        "pincode": "302001"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "which place has the pin code {pincode}",
+        "pincode {pincode}",
+        "pin code {pincode} details",
+        "pincode {pincode} kahan ka hai",
+        "{pincode} kahan ka pin code hai",
+        "पिनकोड {pincode} कहां का है",
+        "पिन कोड {pincode} कहाँ का है"
+      ],
+      "network": true
+    },
+    "find_pincode": {
+      "summary": "Find a post office and its PIN code by name",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["find pincode", "post office pin code", "area pin code"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["area"],
+        "properties": {
+          "area": {
+            "type": "string",
+            "description": "The post office or area, like Malviya Nagar.",
+            "maxLength": 80
+          },
+          "district": {
+            "type": "string",
+            "description": "Only in this district.",
+            "maxLength": 60
+          },
+          "state": {
+            "type": "string",
+            "description": "Only in this state.",
+            "maxLength": 60
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many, 1 to 50 (10 when left out).",
+            "minimum": 1,
+            "maximum": 50
+          }
+        }
+      },
+      "example": {
+        "area": "Mansarovar",
+        "state": "Rajasthan"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "pin code of {area}",
+        "what is the pin code of {area}",
+        "find the post office of {area}",
+        "{area} ka pin code kya hai",
+        "{area} ka pincode batao",
+        "{area} का पिन कोड क्या है",
+        "{area} का पिनकोड बताओ"
+      ],
+      "network": true
+    },
+    "validate": {
+      "summary": "Check on this PC whether an IFSC, PAN, GSTIN, UPI id or PIN code is written correctly",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": [
+        "validate gstin",
+        "validate pan",
+        "gstin check",
+        "upi id check",
+        "check ifsc format"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["value"],
+        "properties": {
+          "value": {
+            "type": "string",
+            "description": "The code to check. Never an account, card or Aadhaar number.",
+            "maxLength": 80
+          },
+          "kind": {
+            "type": "string",
+            "description": "What it is; found from its form when left out.",
+            "enum": ["ifsc", "pan", "gstin", "upi", "pincode"]
+          }
+        }
+      },
+      "example": {
+        "value": "27AAPFU0939F1ZV"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "is the gstin {value} valid",
+        "is this pan valid {value}",
+        "check if the upi id {value} is correct",
+        "validate gstin {value}",
+        "gstin {value} sahi hai kya",
+        "{value} sahi pan hai kya",
+        "जीएसटीआईएन {value} सही है क्या"
+      ],
+      "private": true,
+      "secretParams": ["value"]
+    }
+  },
+  "aliases": {}
+}

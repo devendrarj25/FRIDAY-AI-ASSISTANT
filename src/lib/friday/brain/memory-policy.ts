@@ -158,12 +158,34 @@ function luhnOk(digits: string): boolean {
   return sum % 10 === 0;
 }
 
+/** A secret named by a key whose value is a quoted text ("password":"x"), as in electron/privacy-firewall.cjs. */
+const NAMED_VALUE =
+  /(password|passwd|passcode|secret|api[_-]?key|access[_-]?token|private[_-]?key)["']?\s*[:=]\s*["'](?![<$%{([])(?=[^"'\s]{4,})/gi;
+const JSON_LETTERS: Record<string, string> = { n: "\n", r: "\r", t: "\t", b: " ", f: "\f" };
+
+/** The text itself, then what it says where it is JSON (up to three layers); the same steps as the main process. */
+function readings(text: string): string[] {
+  const out = [text];
+  let last = text;
+  for (let depth = 0; depth < 3; depth += 1) {
+    if (!/\\(?:[nrtbf"]|u[0-9a-f]{4})/i.test(last)) break;
+    last = last.replace(
+      /\\(?:u([0-9a-f]{4})|([\s\S]))/gi,
+      (_match, hex: string | undefined, letter: string) =>
+        hex ? String.fromCharCode(parseInt(hex, 16)) : (JSON_LETTERS[letter] ?? letter),
+    );
+    out.push(last);
+  }
+  const named = last.replace(NAMED_VALUE, (_match, name: string) => ` ${name.replace("_", " ")}: `);
+  return named === last ? out : [...out, named];
+}
+
 /** True when the text would be classified SENSITIVE by the privacy firewall. */
 export function looksSensitive(text: string): boolean {
-  const value = String(text || "");
-  const folded = normaliseSensitiveText(value);
-  const seen = [value, ...(folded === value ? [] : [folded])];
-  return seen.some(
+  const seen = new Set(
+    readings(String(text || "")).flatMap((form) => [form, normaliseSensitiveText(form)]),
+  );
+  return [...seen].some(
     (form) => financialIdentityHit(form) || SENSITIVE_MARKERS.some((re) => re.test(form)),
   );
 }

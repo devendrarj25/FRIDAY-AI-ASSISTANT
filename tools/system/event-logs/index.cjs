@@ -100,11 +100,22 @@ const ACTIONS = {
       limit: 200,
     });
     if (!out.ok) return out;
-    const events = out.events.map((ev) => ({ ...ev, what: e.BOOT_IDS[ev.id] || null }));
+    const kernel = await query(ctx, {
+      logs: ["System"],
+      providers: [...e.KERNEL_BOOT.providers],
+      ids: [...e.KERNEL_BOOT.ids],
+      sinceHours: days * 24,
+      limit: 200,
+    });
+    if (!kernel.ok) return kernel;
+    const events = [...out.events, ...kernel.events]
+      .map((ev) => ({ ...ev, what: e.bootWhat(ev) }))
+      .filter((ev) => ev.what)
+      .sort((a, b) => String(b.time).localeCompare(String(a.time)));
     return {
       ok: true,
       days,
-      boots: events.filter((ev) => ev.id === 6005).length,
+      boots: e.countBoots(events),
       unexpected: events.filter((ev) => ev.id === 6008 || ev.id === 41).length,
       events,
       untrusted: true,
@@ -120,18 +131,15 @@ const ACTIONS = {
       limit: 200,
     });
     if (!out.ok) return out;
-    const crashes = out.events.filter(
-      (ev) => ev.id !== 1001 || /APPCRASH|AppHang/i.test(ev.message),
-    );
+    const crashes = e.crashEntries(out.events);
     const byApp = {};
-    for (const ev of crashes) {
-      const app = e.crashedApp(ev.message);
-      if (app) byApp[app] = (byApp[app] || 0) + 1;
-    }
+    for (const row of crashes) if (row.app) byApp[row.app] = (byApp[row.app] || 0) + 1;
     return {
       ok: true,
       days,
       count: crashes.length,
+      crashed: crashes.filter((row) => row.kind === "crash").length,
+      hung: crashes.filter((row) => row.kind === "hang").length,
       byApp,
       events: crashes.slice(0, 50),
       untrusted: true,

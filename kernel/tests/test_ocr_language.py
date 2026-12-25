@@ -164,7 +164,7 @@ class ReadTextTests(unittest.TestCase):
         class Tess:
             tesseract_cmd = "tesseract"
 
-        def image_to_string(_image, lang):
+        def image_to_string(_image, lang, timeout):
             outer.langs.append(lang)
             return "नमस्ते hello"
 

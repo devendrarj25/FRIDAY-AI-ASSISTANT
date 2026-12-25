@@ -304,7 +304,10 @@ async function loadDocument(input) {
       filename = nameHint;
       text = "";
     } else {
-      const page = await browser.open(url, { render: Boolean(input.render) });
+      const page = await browser.open(url, {
+        render: Boolean(input.render),
+        checkUrl: require("./toolkit-runtime.cjs").checkUrl,
+      });
       if (page?.ok === false) return page;
       return {
         kind: "html",
@@ -327,10 +330,12 @@ async function runBuiltin(id, input, ctx) {
       return browser.search(input.query || input.prompt, { limit: Number(input.limit) || 8 });
     case "web.read":
       return browser.open(input.url || extractUrl(input.prompt || input.text || ""), {
+        checkUrl: require("./toolkit-runtime.cjs").checkUrl,
         render: Boolean(input.render),
       });
     case "web.download":
       return browser.download(input.url || extractUrl(input.prompt || ""), {
+        checkUrl: require("./toolkit-runtime.cjs").checkUrl,
         root,
         name: input.name,
       });
@@ -359,23 +364,32 @@ async function runBuiltin(id, input, ctx) {
       if (!folder || !fs.existsSync(folder)) return { ok: false, error: "Folder not found." };
       const dryRun = input.dryRun !== false;
       const moved = [];
+      const skipped = [];
       for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
         if (!entry.isFile()) continue;
         const ext = path.extname(entry.name).toLowerCase();
         const bucket =
           Object.keys(TYPE_FOLDERS).find((key) => TYPE_FOLDERS[key].includes(ext)) || "other";
         const to = path.join(folder, bucket, entry.name);
-        moved.push({ from: entry.name, to: path.join(bucket, entry.name) });
-        if (!dryRun) {
+        const row = { from: entry.name, to: path.join(bucket, entry.name) };
+        if (dryRun) {
+          moved.push(row);
+          continue;
+        }
+        // Never over a file that is there, and only what really moved is reported.
+        if (fs.existsSync(to)) {
+          skipped.push({ ...row, reason: "exists" });
+          continue;
+        }
+        try {
           fs.mkdirSync(path.join(folder, bucket), { recursive: true });
-          try {
-            fs.renameSync(path.join(folder, entry.name), to);
-          } catch {
-            /* locked file — reported as planned, not moved */
-          }
+          fs.renameSync(path.join(folder, entry.name), to);
+          moved.push(row);
+        } catch {
+          skipped.push({ ...row, reason: "in use" });
         }
       }
-      return { ok: true, dryRun, moved };
+      return { ok: true, dryRun, moved, ...(skipped.length ? { skipped } : {}) };
     }
     case "system.report": {
       const os = require("node:os");

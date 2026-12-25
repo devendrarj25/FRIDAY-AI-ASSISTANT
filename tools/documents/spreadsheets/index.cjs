@@ -9,12 +9,13 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
-const csv = require("./lib/csv.cjs");
-const xlsx = require("./lib/xlsx.cjs");
 const table = require("./lib/table.cjs");
 
 const TITLE = "Spreadsheets";
 const ELECTRON = path.join(__dirname, "..", "..", "..", "electron");
+const csv = require(path.join(ELECTRON, "csv-table.cjs"));
+const { decodeText, encodeText } = require(path.join(ELECTRON, "workspace-file.cjs"));
+const xlsx = require(path.join(ELECTRON, "xlsx-book.cjs"));
 const runtime = () => require(path.join(ELECTRON, "toolkit-runtime.cjs"));
 const MAX_BYTES = 50 * 1024 * 1024;
 const XLSX = /\.(xlsx|xlsm)$/i;
@@ -97,15 +98,20 @@ async function load(rt, c, p) {
   if (at.error) return at;
   const { abs } = at;
   if (CSV.test(abs)) {
-    const parsed = csv.parse(
-      fs.readFileSync(abs, "utf8"),
-      /\.tsv$/i.test(abs) ? { delimiter: "\t" } : {},
-    );
+    const read = decodeText(fs.readFileSync(abs));
+    if (!read) return { error: `${p.path} is not a text file, so it cannot be read as CSV.` };
+    const parsed = csv.parse(read.text, /\.tsv$/i.test(abs) ? { delimiter: "\t" } : {});
     return {
       abs,
       kind: "csv",
       delimiter: parsed.delimiter,
-      sheets: [{ name: path.basename(abs, path.extname(abs)), rows: parsed.rows }],
+      sheets: [
+        {
+          name: path.basename(abs, path.extname(abs)),
+          rows: parsed.rows,
+          truncated: parsed.truncated,
+        },
+      ],
     };
   }
   if (XLSX.test(abs)) return { abs, kind: "xlsx", sheets: xlsx.readWorkbook(fs.readFileSync(abs)) };
@@ -133,6 +139,18 @@ function pick(book, sheet) {
     (/^\d+$/.test(want) ? book.sheets[Number(want) - 1] : null) ||
     null
   );
+}
+
+/** `{ note }` when a sheet is longer than FRIDAY reads, so a total of a part is never taken for the whole. */
+function cutNote(...sheets) {
+  const cut = sheets.filter((sheet) => sheet.truncated);
+  if (!cut.length) return {};
+  const parts = cut.map(
+    (sheet) => `the first ${sheet.rows.length.toLocaleString("en-IN")} rows of “${sheet.name}”`,
+  );
+  return {
+    note: `Only ${parts.join(" and ")} were read; the rows below them are not in this answer.`,
+  };
 }
 
 /** Load and pick the sheet: { book, sheet, header, data } or an answer to return. */
@@ -193,7 +211,9 @@ async function sheets(rt, c, p) {
       rows: s.rows.length,
       columns: s.rows.reduce((m, r) => Math.max(m, r.length), 0),
       header: (s.rows[0] || []).slice(0, 50),
+      ...(s.truncated ? { truncated: true } : {}),
     })),
+    ...cutNote(...book.sheets),
   };
 }
 
@@ -222,6 +242,7 @@ async function read(rt, c, p) {
       range: String(p.range).toUpperCase(),
       rows: cells,
       count: cells.length,
+      ...cutNote(got.sheet),
     };
   }
   return {
@@ -231,7 +252,8 @@ async function read(rt, c, p) {
     rows: got.data.slice(0, limit),
     count: Math.min(limit, got.data.length),
     totalRows: got.data.length,
-    truncated: got.data.length > limit,
+    truncated: got.data.length > limit || Boolean(got.sheet.truncated),
+    ...cutNote(got.sheet),
   };
 }
 
@@ -245,6 +267,7 @@ async function stats(rt, c, p) {
     sheet: got.sheet.name,
     column: got.header[col.index],
     ...table.stats(got.data.map((r) => r[col.index])),
+    ...cutNote(got.sheet),
   };
 }
 
@@ -262,7 +285,8 @@ async function filter(rt, c, p) {
     columns: got.header,
     matched: hits.length,
     rows: hits.slice(0, limit),
-    truncated: hits.length > limit,
+    truncated: hits.length > limit || Boolean(got.sheet.truncated),
+    ...cutNote(got.sheet),
   };
 }
 
@@ -283,6 +307,7 @@ async function pivotAction(rt, c, p) {
     agg,
     groups: out.length,
     table: out.slice(0, 1000),
+    ...cutNote(got.sheet),
   };
 }
 
@@ -303,7 +328,7 @@ async function dedupePreview(rt, c, p) {
     duplicateGroups: res.groups.length,
     extraRows: res.extraRows,
     groups: res.groups.slice(0, 100),
-    note: "Preview only: nothing was removed.",
+    note: ["Preview only: nothing was removed.", cutNote(got.sheet).note].filter(Boolean).join(" "),
   };
 }
 
@@ -319,7 +344,13 @@ async function toCsv(rt, c, p) {
   if (out.error) return fail(out.error);
   if (p.probe) return { ok: true, probe: true, would: "to_csv", out: shown(c, out.abs) };
   await save(out.abs, `\uFEFF${csv.stringify(got.sheet.rows)}\r\n`);
-  return { ok: true, file: shown(c, out.abs), rows: got.sheet.rows.length, sheet: got.sheet.name };
+  return {
+    ok: true,
+    file: shown(c, out.abs),
+    rows: got.sheet.rows.length,
+    sheet: got.sheet.name,
+    ...cutNote(got.sheet),
+  };
 }
 
 async function fromCsv(rt, c, p) {
@@ -333,7 +364,10 @@ async function fromCsv(rt, c, p) {
   const parsed = csv.parse(text);
   const rows = parsed.rows.map((row, r) => (r === 0 ? row : row.map(xlsx.typed)));
   if (p.probe) return { ok: true, probe: true, would: "from_csv", rows: rows.length };
-  await save(out.path, xlsx.writeWorkbook([{ name: p.sheet || "Sheet1", rows }]));
+  await save(
+    out.path,
+    xlsx.writeWorkbook([{ name: p.sheet || "Sheet1", rows, dates: xlsx.markDates(rows) }]),
+  );
   return { ok: true, file: shown(c, out.path), rows: rows.length, columns: (rows[0] || []).length };
 }
 
@@ -352,12 +386,19 @@ async function appendRows(rt, c, p) {
     return fail("Rows can be added to .csv, .tsv and .xlsx files.");
   if (p.probe) return { ok: true, probe: true, would: "append_rows", rows: rows.length };
   if (CSV.test(at.abs)) {
-    const before = fs.readFileSync(at.abs, "utf8");
+    const read = decodeText(fs.readFileSync(at.abs));
+    if (!read) return fail("That file is not a text file, so rows cannot be added to it.");
+    const before = read.text;
     const delimiter = /\.tsv$/i.test(at.abs) ? "\t" : csv.sniff(before);
     const eol = before.includes("\r\n") ? "\r\n" : "\n";
     const lead = before && !/\r?\n$/.test(before) ? eol : "";
     const body = csv.stringify(rows, { delimiter }).split("\r\n").join(eol);
-    await save(at.abs, `${before}${lead}${body}${eol}`);
+    const next = encodeText(`${before}${lead}${body}${eol}`, read.encoding);
+    if (!next)
+      return fail(
+        "This CSV is saved in an old Windows encoding that has no such letters. Save it as CSV UTF-8 in Excel first.",
+      );
+    await save(at.abs, next);
     return { ok: true, file: shown(c, at.abs), added: rows.length };
   }
   if (!c.root) return fail("No FRIDAY folder is selected, so there is nowhere to keep the backup.");
@@ -365,11 +406,19 @@ async function appendRows(rt, c, p) {
   if (book.error) return fail(book.error);
   const sheet = pick(book, p.sheet);
   if (!sheet) return fail(`No sheet "${p.sheet}".`);
+  // The workbook is written again from what was read, so a sheet read in part would lose the rest.
+  const long = book.sheets.find((s) => s.truncated);
+  if (long)
+    return fail(
+      `The sheet “${long.name}” has more than ${long.rows.length.toLocaleString("en-IN")} rows, so FRIDAY cannot read it whole and adding rows would lose the rest. Nothing was changed; add them in Excel.`,
+    );
   const backupDir = path.join(c.root, "backup", "toolkits", "spreadsheets", stamp());
   fs.mkdirSync(backupDir, { recursive: true });
   const backup = path.join(backupDir, path.basename(at.abs));
   fs.copyFileSync(at.abs, backup);
+  const from = sheet.rows.length;
   sheet.rows.push(...rows);
+  sheet.dates = xlsx.markDates(sheet.rows, { from, like: sheet.dates });
   await save(at.abs, xlsx.writeWorkbook(book.sheets));
   return {
     ok: true,
@@ -377,7 +426,7 @@ async function appendRows(rt, c, p) {
     sheet: sheet.name,
     added: rows.length,
     backup: shown(c, backup),
-    note: "Values were kept; cell formatting, formulas and charts were not. The original is in the backup.",
+    note: "Values and dates were kept; other cell formatting, formulas and charts were not. The original is in the backup.",
   };
 }
 

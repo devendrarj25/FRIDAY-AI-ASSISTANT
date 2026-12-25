@@ -48,7 +48,14 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "how is my pc doing",
+        "show the pc health",
+        "pc ki health dikhao",
+        "mera pc kaisa chal raha hai",
+        "मेरा पीसी कैसा चल रहा है"
+      ]
     },
     "hardware": {
       "summary": "Show the hardware",
@@ -65,7 +72,16 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "what gpu do I have",
+        "show my hardware",
+        "which processor does this pc have",
+        "pc ka hardware batao",
+        "mere pc me kaunsa gpu hai",
+        "मेरे पीसी में कौन सा प्रोसेसर है",
+        "how much ram do I have"
+      ]
     },
     "os": {
       "summary": "Show the operating system, uptime, load and memory",
@@ -82,7 +98,14 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "which windows version am I on",
+        "how long has the pc been on",
+        "pc kab se chalu hai",
+        "kaunsa windows version hai",
+        "कौन सा विंडोज वर्जन है"
+      ]
     },
     "disk": {
       "summary": "Show free disk space",
@@ -105,7 +128,12 @@
         }
       },
       "example": {},
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "free disk space of this pc",
+        "check the free space on the disk",
+        "disk me kitni free space hai"
+      ]
     },
     "processes": {
       "summary": "List running programs",
@@ -128,7 +156,13 @@
         }
       },
       "example": {},
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "list the running programs",
+        "which programs are running",
+        "kaunse program chal rahe hain",
+        "कौन से प्रोग्राम चल रहे हैं"
+      ]
     },
     "sensors": {
       "summary": "Read temperature and fan sensors",
@@ -145,7 +179,14 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "what is the cpu temperature",
+        "how hot is my pc",
+        "pc kitna garam hai",
+        "cpu ka temperature batao",
+        "पीसी कितना गर्म है"
+      ]
     },
     "security": {
       "summary": "Show the security posture",
@@ -170,7 +211,16 @@
       "example": {
         "kind": "posture"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "is my antivirus on",
+        "is the firewall on",
+        "is my pc secure",
+        "antivirus chalu hai kya",
+        "mera pc safe hai kya",
+        "एंटीवायरस चालू है क्या",
+        "is my pc safe from viruses"
+      ]
     },
     "env_report": {
       "summary": "Show the user, home and temp folders and locale",
@@ -187,7 +237,12 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "show my user home and temp folders",
+        "where is my home folder",
+        "mera home folder kahan hai"
+      ]
     },
     "env_var": {
       "summary": "Read one environment variable that is not a secret",
@@ -212,7 +267,12 @@
       "example": {
         "name": "PATH"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "read the environment variable {name}",
+        "value of the environment variable {name}",
+        "environment variable {name} dikhao"
+      ]
     },
     "versions": {
       "summary": "Show installed tool versions",
@@ -229,7 +289,12 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "which versions of node python and git are installed",
+        "show the installed tool versions",
+        "node aur python ka version batao"
+      ]
     },
     "friday_inventory": {
       "summary": "Show what FRIDAY has installed where",
@@ -268,7 +333,12 @@
         }
       },
       "example": {},
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "what has friday installed on this pc",
+        "where did friday install its models",
+        "friday ne kya kya install kiya hai"
+      ]
     }
   },
   "aliases": {

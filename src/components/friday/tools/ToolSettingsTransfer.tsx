@@ -80,19 +80,22 @@ export function ToolSettingsTransfer({
   const [busy, setBusy] = useState<"export" | "import" | null>(null);
   const picker = useRef<HTMLInputElement | null>(null);
 
-  const readPolicy = async (): Promise<Record<string, string>> => {
-    const api = bridge();
-    if (!api?.toolPolicy) return {};
-    const result = await safeCall("permissions:tool-policy", () => api.toolPolicy?.(), {
+  /** The stored permissions, or null (said once) when they cannot be read: a file without them would be a lie. */
+  const readPolicy = async (): Promise<Record<string, string> | null> => {
+    const result = await safeCall("permissions:tool-policy", () => bridge()?.toolPolicy?.(), {
       fallback: null,
     });
-    return result?.policy ?? {};
+    if (result?.policy) return result.policy;
+    toast.error("Your stored permissions could not be read. Nothing was exported or imported.");
+    return null;
   };
 
   const onExport = async () => {
     setBusy("export");
     try {
-      const file = buildSettingsExport(toolkits, await readPolicy(), pinned, Date.now());
+      const policy = await readPolicy();
+      if (!policy) return;
+      const file = buildSettingsExport(toolkits, policy, pinned, Date.now());
       const api = bridge();
       if (api?.exportToolSettings) {
         const result = await safeCall(
@@ -119,9 +122,12 @@ export function ToolSettingsTransfer({
       toast.error(parsed.error);
       return;
     }
-    const plan = planSettingsImport(parsed.file, toolkits, await readPolicy());
+    const policy = await readPolicy();
+    if (!policy) return;
+    const plan = planSettingsImport(parsed.file, toolkits, policy);
     const pinsChange =
-      parsed.file.pinned.length > 0 &&
+      // Pins of toolkits this PC does not have never clear the pins it has.
+      plan.pinned.length > 0 &&
       (plan.pinned.length !== pinned.length || plan.pinned.some((id) => !pinned.includes(id)));
     if (!plan.changes.length && !plan.policy.length && !pinsChange) {
       toast.info(

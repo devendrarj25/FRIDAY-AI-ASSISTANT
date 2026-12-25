@@ -28,7 +28,13 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "list my stored secrets",
+        "which secrets are saved in the vault",
+        "vault me kaunse secrets hain",
+        "वॉल्ट में कौन से सीक्रेट हैं"
+      ]
     },
     "has": {
       "summary": "Check whether a secret is stored",
@@ -53,7 +59,13 @@
       "example": {
         "id": "probe"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "is there a secret called {id}",
+        "do I have a secret for {id}",
+        "vault me {id} ka secret hai kya",
+        "is my {id} key saved"
+      ]
     },
     "set": {
       "summary": "Save a secret",
@@ -84,7 +96,14 @@
         "id": "probe",
         "value": "secret-probe"
       },
-      "approvalPrompt": "FRIDAY wants to SAVE the secret “{id}” in the vault. Allow this?"
+      "approvalPrompt": "FRIDAY wants to SAVE the secret “{id}” in the vault. Allow this?",
+      "phrases": [
+        "save a secret called {id}",
+        "store the api key {id} in the vault",
+        "vault me {id} secret save karo",
+        "वॉल्ट में {id} सीक्रेट सेव करो",
+        "save my api key as {id}"
+      ]
     },
     "delete": {
       "summary": "Delete a secret",
@@ -109,7 +128,13 @@
       "example": {
         "id": "probe"
       },
-      "approvalPrompt": "FRIDAY wants to DELETE the secret “{id}” from the vault. Allow this?"
+      "approvalPrompt": "FRIDAY wants to DELETE the secret “{id}” from the vault. Allow this?",
+      "phrases": [
+        "delete the secret {id}",
+        "remove {id} from the vault",
+        "vault se {id} secret hatao",
+        "वॉल्ट से {id} सीक्रेट हटाओ"
+      ]
     },
     "get_value": {
       "summary": "Show a secret's value to you",
@@ -134,7 +159,8 @@
       "example": {
         "id": "probe"
       },
-      "approvalPrompt": "FRIDAY wants to READ the value of the secret “{id}”. It is shown only to you and kept from every model. Allow this?"
+      "approvalPrompt": "FRIDAY wants to READ the value of the secret “{id}”. It is shown only to you and kept from every model. Allow this?",
+      "phrases": ["show me the value of the secret {id}", "{id} secret ki value dikhao"]
     }
   },
   "aliases": {

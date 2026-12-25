@@ -114,7 +114,10 @@
         "make a bar chart of these numbers",
         "draw a line chart",
         "in numbers ka chart banao",
-        "इसका पाई चार्ट बनाओ"
+        "इसका पाई चार्ट बनाओ",
+        "make a {kind} chart",
+        "draw a {kind} chart of {title}",
+        "in numbers ka {kind} chart banao"
       ]
     },
     "chart_from_csv": {
@@ -174,7 +177,14 @@
         "out": "rows-chart.svg"
       },
       "approvalPrompt": null,
-      "phrases": ["chart {path} by {x}", "{path} ka graph banao"]
+      "phrases": [
+        "chart {path} by {x}",
+        "{path} ka graph banao",
+        "make a {kind} chart from {path}",
+        "{path} se chart banao",
+        "{path} ka {kind} chart banao",
+        "make a {kind} chart of {path}"
+      ]
     },
     "dot": {
       "summary": "Render a Graphviz DOT source to SVG, PNG or PDF",
@@ -298,7 +308,12 @@
         "out": "flow.svg"
       },
       "approvalPrompt": null,
-      "phrases": ["make a flowchart of these steps", "process ka flowchart banao", "फ्लोचार्ट बनाओ"],
+      "phrases": [
+        "make a flowchart of these steps",
+        "process ka flowchart banao",
+        "फ्लोचार्ट बनाओ",
+        "draw a flowchart"
+      ],
       "requires": {
         "bins": [
           {
@@ -354,7 +369,12 @@
         "out": "mind.svg"
       },
       "approvalPrompt": null,
-      "phrases": ["make a mind map of {topic}", "{topic} ka mind map banao"],
+      "phrases": [
+        "make a mind map of {topic}",
+        "{topic} ka mind map banao",
+        "draw a mind map about {topic}",
+        "{topic} का माइंड मैप बनाओ"
+      ],
       "requires": {
         "bins": [
           {

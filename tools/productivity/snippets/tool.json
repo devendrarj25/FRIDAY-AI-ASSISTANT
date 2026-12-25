@@ -1,0 +1,486 @@
+{
+  "schema": 2,
+  "name": "Snippets & Quick Links",
+  "version": "1.0.0",
+  "category": "productivity",
+  "summary": "Saved texts with fields and dates to fill, copied to the clipboard, and saved links or folders with a search slot.",
+  "description": "Your library of texts you type again and again, with {date}, {time}, {clipboard}, {uuid}, {field:name} and {calculator:2*3} filled in when you use one, and quick links such as a shop search with a {query} slot or a folder. Imports a Raycast export or an espanso file (shell and script parts are left out) and exports everything as JSON. What a snippet says is shown to you only. A text that looks like a password is refused: that belongs in the Secrets Vault. FRIDAY does not watch your keyboard.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.write"],
+  "risk": "write",
+  "keywords": [
+    "snippet",
+    "snippets",
+    "template",
+    "saved text",
+    "canned reply",
+    "quick link",
+    "shortcut link",
+    "boilerplate",
+    "स्निपेट"
+  ],
+  "inputs": [
+    "tag",
+    "limit",
+    "query",
+    "name",
+    "fields",
+    "value",
+    "text",
+    "keyword",
+    "tags",
+    "overwrite",
+    "kind",
+    "url",
+    "path",
+    "out"
+  ],
+  "approvalPrompt": "FRIDAY wants to use the Snippets & Quick Links toolkit. Allow this?",
+  "actions": {
+    "list": {
+      "summary": "List the saved snippets by name",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["my snippets", "list snippets", "saved texts"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "tag": {
+            "type": "string",
+            "description": "Only snippets with this tag.",
+            "maxLength": 40
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Most rows.",
+            "minimum": 1,
+            "maximum": 500
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": [
+        "show my snippets",
+        "list my saved snippets",
+        "mere snippets dikhao",
+        "saved snippets ki list dikhao",
+        "मेरे स्निपेट दिखाओ"
+      ]
+    },
+    "find": {
+      "summary": "Find a snippet by its name, keyword or words",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["find snippet", "search snippets", "kaunsa snippet"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "What to look for.",
+            "maxLength": 200
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Most rows.",
+            "minimum": 1,
+            "maximum": 50
+          }
+        }
+      },
+      "example": {
+        "query": "address"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "find the snippet about {query}",
+        "search my snippets for {query}",
+        "{query} wala snippet dhundo",
+        "snippets me {query} dhundo",
+        "{query} वाला स्निपेट ढूंढो"
+      ],
+      "private": true
+    },
+    "expand": {
+      "summary": "Fill a snippet's date, fields and sums and show the text",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["expand snippet", "use snippet", "fill template"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The snippet: its name, keyword or id.",
+            "maxLength": 120
+          },
+          "fields": {
+            "type": "object",
+            "description": "Values for the fields of the snippet, by field name."
+          },
+          "value": {
+            "type": "string",
+            "description": "The value when the snippet asks for just one field.",
+            "maxLength": 2000
+          }
+        }
+      },
+      "example": {
+        "name": "meeting",
+        "fields": {
+          "topic": "budget"
+        }
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "expand the snippet {name}",
+        "show the snippet {name}",
+        "use my snippet {name}",
+        "{name} snippet bharo",
+        "{name} snippet dikhao",
+        "{name} स्निपेट दिखाओ",
+        "insert my {name} snippet"
+      ],
+      "private": true
+    },
+    "copy": {
+      "summary": "Put a filled snippet on the clipboard",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["copy snippet", "snippet to clipboard", "paste ready"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The snippet: its name, keyword or id.",
+            "maxLength": 120
+          },
+          "fields": {
+            "type": "object",
+            "description": "Values for the fields of the snippet, by field name."
+          },
+          "value": {
+            "type": "string",
+            "description": "The value when the snippet asks for just one field.",
+            "maxLength": 2000
+          }
+        }
+      },
+      "example": {
+        "name": "meeting",
+        "fields": {
+          "topic": "budget"
+        }
+      },
+      "approvalPrompt": "FRIDAY wants to COPY the snippet “{name}” to the clipboard. Allow this?",
+      "phrases": [
+        "copy the snippet {name}",
+        "copy my snippet {name} to the clipboard",
+        "{name} snippet copy karo",
+        "{name} स्निपेट कॉपी करो"
+      ]
+    },
+    "save": {
+      "summary": "Save a text as a snippet",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["save snippet", "new snippet", "add template"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "text"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "A short name.",
+            "maxLength": 80
+          },
+          "text": {
+            "type": "string",
+            "description": "The text, with {date}, {clipboard} or {field:name} where something is filled in.",
+            "maxLength": 20000
+          },
+          "keyword": {
+            "type": "string",
+            "description": "One word to call it by.",
+            "maxLength": 40
+          },
+          "tags": {
+            "type": "array",
+            "description": "Tags.",
+            "items": {
+              "type": "string",
+              "maxLength": 40
+            }
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace one that has the same name."
+          }
+        }
+      },
+      "example": {
+        "name": "meeting",
+        "text": "Hello, the meeting about {field:topic} is on {date:+1d dd MMM}."
+      },
+      "approvalPrompt": "FRIDAY wants to SAVE the snippet “{name}”. Allow this?",
+      "phrases": [
+        "save a snippet called {name}: {text}",
+        "save this as a snippet called {name}",
+        "new snippet {name}: {text}",
+        "{name} naam ka snippet banao",
+        "{name} नाम का स्निपेट सेव करो"
+      ]
+    },
+    "delete": {
+      "summary": "Delete a snippet or a quick link",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["delete snippet", "remove quick link"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The snippet or link: its name, keyword or id.",
+            "maxLength": 120
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["snippet", "link"],
+            "description": "What it is."
+          }
+        }
+      },
+      "example": {
+        "name": "meeting"
+      },
+      "approvalPrompt": "FRIDAY wants to DELETE “{name}” from your library. Allow this?",
+      "phrases": [
+        "delete the snippet {name}",
+        "delete the quick {kind} {name}",
+        "{name} snippet hata do",
+        "{name} snippet delete karo",
+        "{name} स्निपेट हटा दो"
+      ]
+    },
+    "list_links": {
+      "summary": "List the quick links",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["quick links", "my links", "saved links"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": [
+        "show my quick links",
+        "list my quick links",
+        "mere quick links dikhao",
+        "मेरे क्विक लिंक दिखाओ"
+      ],
+      "private": true
+    },
+    "save_link": {
+      "summary": "Save a link or a folder to open by name",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["save quick link", "bookmark with search", "add quick link"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "A short name.",
+            "maxLength": 80
+          },
+          "url": {
+            "type": "string",
+            "description": "The web address, with {query} where the search goes.",
+            "maxLength": 2000
+          },
+          "path": {
+            "type": "string",
+            "description": "A full folder or document path instead of an address.",
+            "maxLength": 1000
+          },
+          "keyword": {
+            "type": "string",
+            "description": "One word to call it by.",
+            "maxLength": 40
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace one that has the same name."
+          }
+        }
+      },
+      "example": {
+        "name": "shop search",
+        "url": "https://www.example.com/search?q={query}"
+      },
+      "approvalPrompt": "FRIDAY wants to SAVE the quick link “{name}” ({url}). Allow this?",
+      "phrases": [
+        "save the quick link {url} as {name}",
+        "save a quick link {name} for {url}",
+        "{url} ko {name} naam se quick link banao",
+        "{url} को {name} नाम से क्विक लिंक बनाओ"
+      ]
+    },
+    "open_link": {
+      "summary": "Open a quick link, with your search filled in",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["open quick link", "search with"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The quick link: its name, keyword or id.",
+            "maxLength": 120
+          },
+          "query": {
+            "type": "string",
+            "description": "What to search for.",
+            "maxLength": 500
+          }
+        }
+      },
+      "example": {
+        "name": "shop search",
+        "query": "desk lamp"
+      },
+      "approvalPrompt": "FRIDAY wants to OPEN the quick link “{name}” in your browser or file window. Allow this?",
+      "phrases": [
+        "open the quick link {name}",
+        "open my quick link {name} for {query}",
+        "quick link {name} kholo",
+        "{name} quick link me {query} dhundo",
+        "क्विक लिंक {name} खोलो"
+      ]
+    },
+    "import": {
+      "summary": "Import snippets from a Raycast or espanso export",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["import snippets", "raycast", "espanso"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "A Raycast .json export or an espanso .yml file.",
+            "maxLength": 500
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace saved ones that have the same name."
+          }
+        }
+      },
+      "example": {
+        "path": "snippets/raycast.json"
+      },
+      "approvalPrompt": "FRIDAY wants to IMPORT snippets from {path}. Allow this?",
+      "phrases": [
+        "import snippets from {path}",
+        "import my espanso file {path}",
+        "{path} se snippets import karo",
+        "{path} से स्निपेट इम्पोर्ट करो"
+      ],
+      "limits": {
+        "timeoutMs": 60000
+      }
+    },
+    "export": {
+      "summary": "Save all snippets and quick links to a JSON file",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["export snippets", "backup snippets"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "out": {
+            "type": "string",
+            "description": "File to write, ending in .json; exports folder when left out.",
+            "maxLength": 500
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing file."
+          }
+        }
+      },
+      "example": {
+        "out": "exports/snippets.json"
+      },
+      "approvalPrompt": "FRIDAY wants to SAVE your snippets to a file. Allow this?",
+      "phrases": [
+        "export my snippets",
+        "back up my snippets to a file",
+        "mere snippets export karo",
+        "मेरे स्निपेट एक्सपोर्ट करो"
+      ]
+    }
+  },
+  "aliases": {}
+}

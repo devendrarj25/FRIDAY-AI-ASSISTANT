@@ -35,6 +35,44 @@ describe("Live function declarations", () => {
     expect(out[0].parameters).toEqual({ type: "object", properties: {} });
   });
 
+  it("gives the everyday core its places first, then the owner's habits, then every other toolkit", () => {
+    const runtime = require("../../electron/tools.cjs");
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    let tools: { wire: string; toolkit: string; action: string; runs?: number }[];
+    try {
+      Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+      tools = bridge.buildToolCatalog(
+        runtime.list({ appRoot: ROOT, workspaceRoot: null }).tools,
+      ).tools;
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
+    const byWire = new Map(tools.map((tool) => [tool.wire, tool]));
+    const kits = (names: string[]) => new Set(names.map((name) => byWire.get(name)!.toolkit)).size;
+    const namesOf = (list: unknown[]) =>
+      bridge.liveToolDeclarations(list).map((tool: { name: string }) => tool.name) as string[];
+    const idOf = (tool: { toolkit: string; action: string }) => `${tool.toolkit}#${tool.action}`;
+
+    const plain = namesOf(tools);
+    expect(plain).toHaveLength(64);
+    expect(new Set(plain).size).toBe(64);
+    // Every core action exists, is safe and leads the list.
+    expect(plain.slice(0, bridge.LIVE_CORE.length).map((name) => idOf(byWire.get(name)!))).toEqual(
+      bridge.LIVE_CORE,
+    );
+    expect(kits(plain)).toBeGreaterThanOrEqual(35);
+
+    // What the owner uses most follows, and even one busy toolkit leaves room for the others.
+    const busy = tools.map((tool) =>
+      tool.toolkit === "tools/developer/git-code" ? { ...tool, runs: 40 } : tool,
+    );
+    busy.find((tool) => tool.wire === "tk__text-toolkit__slug")!.runs = 99;
+    const used = namesOf(busy);
+    expect(used).toHaveLength(64);
+    expect(used[bridge.LIVE_CORE.length]).toBe("tk__text-toolkit__slug");
+    expect(kits(used)).toBeGreaterThanOrEqual(35);
+  });
+
   it("reduces a JSON schema to the Live subset", () => {
     expect(
       bridge.liveSchema({
@@ -109,7 +147,7 @@ describe("Live function calls", () => {
       /ipcMain\.handle\("live:tools", \(e\) => \{\s*if \(!fromMainWindow\(e\)\)/,
     );
     expect(main).toMatch(
-      /ipcMain\.handle\("live:tool-call", async \(e, wire, args\) => \{\s*if \(!fromMainWindow\(e\)\)[\s\S]{0,200}desktopToolCall\(\{ wire: String\(wire \|\| ""\), args \}\)/,
+      /ipcMain\.handle\("live:tool-call", async \(e, wire, args\) => \{\s*if \(!fromMainWindow\(e\)\)[\s\S]{0,200}desktopToolCall\(\{ wire: String\(wire \|\| ""\), args \}, \{ cloud: true \}\)/,
     );
     const preload = read("electron/preload.cjs");
     expect(preload).toContain('liveTools: () => ipcRenderer.invoke("live:tools"),');

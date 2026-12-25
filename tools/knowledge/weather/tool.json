@@ -72,8 +72,12 @@
       "phrases": [
         "what's the weather in {place}",
         "aaj mausam kaisa hai",
-        "{place} me abhi temperature kitna hai",
-        "मौसम कैसा है"
+        "मौसम कैसा है",
+        "weather in {place}",
+        "{place} ka mausam",
+        "{place} ka mausam kaisa hai",
+        "{place} का मौसम कैसा है",
+        "is it raining in {place}"
       ],
       "network": true
     },
@@ -116,7 +120,12 @@
       "phrases": [
         "weather forecast for {place} this week",
         "agle {days} din ka mausam",
-        "kal ka mausam kaisa rahega"
+        "kal ka mausam kaisa rahega",
+        "weather tomorrow",
+        "{place} ka agle {days} din ka mausam",
+        "{place} weather this week",
+        "{place} weather this weekend",
+        "will it be hot tomorrow in {place}"
       ],
       "network": true
     },
@@ -203,7 +212,9 @@
         "kal barish hogi kya",
         "aaj chhata le jaun",
         "{place} me baarish hogi kya",
-        "क्या कल बारिश होगी"
+        "क्या कल बारिश होगी",
+        "do I need an umbrella today",
+        "will it rain today"
       ],
       "network": true
     },
@@ -231,7 +242,16 @@
         "place": "Delhi"
       },
       "approvalPrompt": null,
-      "phrases": ["air quality in {place}", "aaj AQI kitna hai", "pollution kitna hai {place} me"],
+      "phrases": [
+        "air quality in {place}",
+        "aaj AQI kitna hai",
+        "pollution kitna hai {place} me",
+        "aqi in {place}",
+        "{place} ka aqi",
+        "{place} का एक्यूआई",
+        "pollution in {place}",
+        "{place} की हवा कैसी है"
+      ],
       "network": true
     },
     "sun": {
@@ -263,7 +283,16 @@
         "place": "Jaipur"
       },
       "approvalPrompt": null,
-      "phrases": ["when is sunset in {place}", "kal suraj kab ugega", "sunrise time {date}"],
+      "phrases": [
+        "when is sunset in {place}",
+        "kal suraj kab ugega",
+        "sunrise time {date}",
+        "when does the sun set today",
+        "sunset time in {place}",
+        "sunrise and sunset in {place}",
+        "{place} me suraj kab dubega",
+        "{place} me sunrise kab hoga"
+      ],
       "network": true
     },
     "geocode": {
@@ -300,7 +329,8 @@
       "phrases": [
         "coordinates of {name}",
         "latitude longitude of {name}",
-        "where on the map is {name}"
+        "where on the map is {name}",
+        "{name} ke coordinates batao"
       ],
       "network": true
     }

@@ -41,9 +41,16 @@
     },
     {
       "id": "s5",
-      "label": "List temp-looking names",
+      "label": "List .tmp files in the FRIDAY folder",
       "kind": "tool",
-      "ref": "tools/filesystem/file-search",
+      "ref": "tools/filesystem/code-search",
+      "action": "files",
+      "args": {
+        "glob": "*.tmp",
+        "path": ".",
+        "type": "file",
+        "maxHits": 200
+      },
       "risk": "safe"
     },
     {

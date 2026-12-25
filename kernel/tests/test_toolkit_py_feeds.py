@@ -82,6 +82,13 @@ def test_doctype_and_entity_are_refused_before_parsing(xml: str) -> None:
     assert "DOCTYPE" in out["error"]
 
 
+def test_a_web_page_is_named_as_one() -> None:
+    comments = "<!-- pad -->" * 5000
+    for page in ("<!doctype html><html><body/></html>", f"<?xml version='1.0'?>{comments}<HTML lang='hi'></HTML>"):
+        out = feeds.handle({"op": "parse", "xml": page})
+        assert out["ok"] is False and "web page" in out["error"]
+
+
 def test_not_a_feed_and_bad_xml_are_plain_refusals() -> None:
     assert feeds.handle({"op": "parse", "xml": "<html><body/></html>"})["ok"] is False
     broken = feeds.handle({"op": "parse", "xml": "<rss><channel>"})

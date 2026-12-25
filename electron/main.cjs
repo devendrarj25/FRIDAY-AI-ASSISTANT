@@ -529,12 +529,15 @@ function noteModuleLoad(name, ms) {
   if (ms >= 25) scheduler.milestone(`module:${name}`, { ms: Math.round(ms) });
 }
 const lifeSteps = {};
+// Workflows a Windows task asked for (`--run-workflow <id>`), waiting for the page to take them.
+const launchedWorkflows = require("./workflow-launch.cjs").createLaunchQueue(process.argv);
 function restartArgv() {
   // A restart the owner asked for shows the window, so the "started at sign-in" marker is not carried over.
-  const kept = process.argv
-    .slice(1)
+  // A workflow that already ran is not asked for again; one nobody has taken yet goes with the restart.
+  const kept = require("./workflow-launch.cjs")
+    .stripRunWorkflow(process.argv.slice(1))
     .filter((arg) => arg !== "--friday-restart=1" && arg !== require("./login-item.cjs").LOGIN_ARG);
-  kept.push("--friday-restart=1");
+  kept.push(...launchedWorkflows.argv(), "--friday-restart=1");
   return kept;
 }
 const life = appLifecycle.createLifecycle({
@@ -829,6 +832,8 @@ const toolModelBridge = lazyModule(() => require("./tool-model-bridge.cjs"));
 // The catalogue last pushed to the kernel (wire name → toolkit action) and the push debounce (see pushToolCatalog).
 let toolCatalog = { tools: [], byWire: new Map() };
 let toolCatalogTimer = null;
+// Offers an action again when the pause after its repeated failures ends (one timer, only while one is paused).
+let toolCatalogRefreshTimer = null;
 // The toolkit health owner (toolpacks:health) sets this to its cached read `{[toolkitId]: {ok}}`; null keeps the
 // manifest's own health.
 let toolCatalogHealthSource = null;
@@ -2132,7 +2137,14 @@ function send(channel, payload) {
     scheduleToolCatalogPush();
   // An install, an update or a scan changed what is on this PC: every toolkit's health is read again.
   if (channel === "installer:catalog-changed") clearToolkitHealth();
+  if (channel === "capabilities:changed" || channel === "toolpacks:health-changed")
+    noteMcpCatalogChanged();
   sendNow(channel, payload);
+}
+
+/** A switch, a tool or its health changed: a client that follows friday://catalog is told. Loads nothing by itself. */
+function noteMcpCatalogChanged() {
+  if (loadHooks.isLoaded("mcp-server")) mcpServer.notifyDesk("friday://catalog");
 }
 
 // Whether the window is shown and the PC awake and unlocked (electron/app-visibility.cjs). The page pauses only what is
@@ -3275,13 +3287,42 @@ async function syncKernelToolState() {
   try {
     const states = fridayTools.kernelToolStates(capabilityRoots());
     const synced = await kernelRequest("tool.sync_state", { states }, 8000);
+    toolSync.states = false;
     // The client-tool catalogue follows the same switches, right after them.
     void pushToolCatalog();
     return synced;
   } catch (error) {
     log(`tool.sync_state failed: ${error?.message || error}`);
+    toolSync.states = true;
     return null;
   }
+}
+
+/**
+ * What the kernel still has to hear about the owner's tools. A push that failed is sent again when the kernel next
+ * answers any other call (no timer), at most `TOOL_SYNC_RETRIES` times in a row, and `online` is the connection the
+ * last catalogue was built with: going online or offline changes which actions the model may see.
+ */
+const TOOL_SYNC_RETRIES = 5;
+const toolSync = { states: false, catalog: false, tries: 0, online: null };
+
+function retryToolSync(method) {
+  if (!toolSync.states && !toolSync.catalog) return;
+  if (method === "tool.sync_state" || method === "tool.sync_catalog") return;
+  if (toolSync.tries >= TOOL_SYNC_RETRIES) return;
+  toolSync.tries += 1;
+  const states = toolSync.states;
+  toolSync.states = false;
+  toolSync.catalog = false;
+  if (states) scheduleKernelToolSync();
+  else scheduleToolCatalogPush();
+}
+
+/** The connection changed since the last push: the model's catalogue gains or loses the actions that need it. */
+function followOnlineForToolCatalog() {
+  if (toolSync.online === null || toolSync.online === isPcOnline()) return;
+  toolSync.tries = 0;
+  scheduleToolCatalogPush();
 }
 
 let kernelToolSyncTimer = null;
@@ -4166,6 +4207,7 @@ async function checkNetwork(force = false) {
     // Connectivity is back: a failed update check is retried now, not at the next interval.
     if (result.online && githubRetryStep) void runGithubCheck();
   }
+  followOnlineForToolCatalog();
   return result;
 }
 
@@ -4426,7 +4468,7 @@ function setModelUsagePolicy(value) {
  * not streaming chat, so there is a single place that knows the bridge
  * protocol, the token and the timeout policy.
  */
-async function kernelRequest(method, params = {}, timeoutMs = 30000) {
+async function kernelRequest(method, params = {}, timeoutMs = 30000, onEvent = null) {
   const WebSocketImpl = getWebSocket();
   if (!WebSocketImpl) throw new Error("No WebSocket client is available in this build.");
   if (!kernelReady) {
@@ -4490,11 +4532,23 @@ async function kernelRequest(method, params = {}, timeoutMs = 30000) {
       } catch {
         return;
       }
+      // A task's progress frames carry the request that started them, never its `id`.
+      if (onEvent && message.type === "task.event" && message.requestId === id) {
+        try {
+          onEvent(message.data);
+        } catch {
+          /* a listener never ends the call */
+        }
+        return;
+      }
       if (message.id !== id) return; // ignore the ready frame and stream events
       if (message.type === "error") finish(new Error(message.error || `${method} failed`));
       else if (method === "chat.stream" && message.data?.done === false)
         finish(new Error(message.data?.error || "chat produced no answer"));
-      else finish(null, message.data);
+      else {
+        finish(null, message.data);
+        retryToolSync(method);
+      }
     });
     socket.addEventListener("error", () =>
       finish(new Error(`${method} could not reach the kernel`)),
@@ -4964,7 +5018,7 @@ async function streamOnceRaw({
   // What the owner brought into the turn (an attachment's text, recalled memory, screen text) is part of what is
   // screened before anything leaves: the page sends it apart as `ownerText` so FRIDAY's own persona and tool lists
   // in the system text are not classified. The kernel reads the same text for its own check.
-  const ownerText = privacyFirewall.cleanOwnerText(request?.ownerText);
+  const ownerText = privacyFirewall.turnOwnerText(request);
   const auth = await authoriseProviderRequest({
     model,
     explicitPaid,
@@ -5088,6 +5142,18 @@ async function streamOnceRaw({
                 history: require("./chat-history.cjs").sanitiseHistory(request.history, prompt),
                 // The one retry after this model refused the turn as too long: the kernel fits it into half the window.
                 ...(request.compacted === true ? { compact: true } : {}),
+                // The page shows a change the model asks for as a button; without this the kernel proposes none.
+                ...(request.toolProposals === true && request.draft !== true
+                  ? { toolProposals: true }
+                  : {}),
+                ...(Array.isArray(request.toolHints)
+                  ? {
+                      toolHints: request.toolHints
+                        .filter((hint) => typeof hint === "string")
+                        .slice(0, 8)
+                        .map((hint) => hint.slice(0, 200)),
+                    }
+                  : {}),
                 // Desktop already ran confirmEgress for this exact model.
                 privacyConfirmed: true,
                 // A Brain draft (a speculative text-only guess) is stored nowhere and runs no tool.
@@ -5152,6 +5218,19 @@ async function streamOnceRaw({
                   name,
                 });
               }
+            }
+          }
+          const proposal = message.data?.proposal;
+          if (proposal && typeof proposal === "object") {
+            watchdog.progress();
+            if (sink) {
+              sink.proposal(proposal);
+            } else if (!collect) {
+              send("chat:tool-proposal", {
+                requestId,
+                modelId: message.data.modelId || model.id,
+                proposal,
+              });
             }
           }
           if (message.data?.delta) {
@@ -5420,7 +5499,7 @@ function walkRoute({ shape = "fallback", routingOptions, model, failures, result
  */
 function planChatRoute({ request, prompt, candidates, wanted, routeMode, routingOptions, task }) {
   try {
-    const ownerText = privacyFirewall.cleanOwnerText(request?.ownerText);
+    const ownerText = privacyFirewall.turnOwnerText(request);
     const sensitive =
       privacyFirewall.classify(privacyFirewall.egressContent(prompt, ownerText)).level ===
       "sensitive";
@@ -5498,6 +5577,12 @@ async function runPlannedChat(ctx) {
       emit: (event) => {
         if (event.type === "tool") {
           send("chat:tool", { requestId, modelId: event.modelId, name: event.name });
+        } else if (event.type === "proposal") {
+          send("chat:tool-proposal", {
+            requestId,
+            modelId: event.modelId,
+            proposal: event.proposal,
+          });
         } else {
           send("chat:delta", {
             requestId,
@@ -8462,8 +8547,20 @@ function fillApprovalPrompt(prompt, args) {
   return text
     .replace(/\{([A-Za-z_][\w]*)\}/g, (_match, key) => {
       const value = values[key];
+      // A list of files is named, not hidden: the owner approves what he can read.
+      if (Array.isArray(value) && value.length && value.every((item) => typeof item !== "object")) {
+        const names = value.slice(0, 5).map((item) =>
+          String(item)
+            .replace(/[\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, "")
+            .replace(/[\u0000-\u001f\u007f]+/g, " ")
+            .trim()
+            .slice(0, 80),
+        );
+        return names.join(", ") + (value.length > 5 ? ` and ${value.length - 5} more` : "");
+      }
       if (value === undefined || value === null || typeof value === "object") return "…";
       const plain = String(value)
+        .replace(/[\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, "")
         .replace(/[\u0000-\u001f\u007f]+/g, " ")
         .trim();
       return plain.length > 120 ? `${plain.slice(0, 119)}…` : plain || "…";
@@ -12364,6 +12461,11 @@ ipcMain.on("autonomy:halt-sync", (event, halted) => {
   event.returnValue = autonomyReader.signalHalted(halted);
   // Stop everything ends every background toolkit job (timers, alarms, recordings, downloads, keep-awake) at once.
   if (halted === true) stopToolkitJobs("halted");
+  // And the sandbox runs going on now: an added tool in the middle of its work does not finish it.
+  if (halted === true) stopSandboxRuns();
+  // And a command or a file job the kernel is running for an approved call.
+  if (halted === true && kernelReady)
+    void kernelRequest("tool.stop_running", {}, 5000).catch(() => {});
   // Stop everything closes a realtime voice session too, and drops its resumption handle (a fresh talk next time).
   if (halted === true) closeRealtimeVoice();
   // Stop everything halts every lane of the resource governor; turning it off lets them move again.
@@ -15716,16 +15818,55 @@ async function verifyInstalledCapability(id) {
   const roots = capabilityRoots();
   const dir = capabilityIndex.packPath(roots.workspaceRoot, id);
   const tree = String(id).split("/")[0];
-  const result = await capabilityVerify.verifyCapability(
+  const tested = await capabilityVerify.verifyCapability(
     { root: roots.workspaceRoot },
     { id, tree, dir },
     { emit: (event) => send("capabilities:verifying", { id, ...event }) },
   );
-  capabilityIndex.markVerified(roots, id, result);
+  const marked = capabilityIndex.markVerified(roots, id, tested);
+  const result = tree === "tools" ? toolCheckAnswer(id, tested, marked) : tested;
   send("capabilities:verified", { id, ...result });
   send("capabilities:changed", { verified: id, enabled: result.ok });
   scheduleKernelToolSync();
   return result;
+}
+
+/**
+ * What the owner reads after a tool's check: the test itself, which actions are on and which wait for him, and, when a new
+ * version failed and the previous one was put back, that version (`restored`). A check whose files changed under it, or
+ * that could not be recorded, is not a pass.
+ */
+function toolCheckAnswer(id, tested, marked) {
+  const answer = { ...tested, id };
+  if (!marked || marked.ok !== true) {
+    answer.ok = false;
+    answer.error = String(marked?.error || answer.error || "The result of the test was not saved.");
+    return answer;
+  }
+  if (Array.isArray(marked.enabledActions)) answer.enabledActions = marked.enabledActions;
+  if (Array.isArray(marked.waitingActions)) answer.waitingActions = marked.waitingActions;
+  if (marked.restored) {
+    answer.ok = false;
+    answer.restored = marked.restored;
+  }
+  return answer;
+}
+
+/** One change of a tool at a time: a save, a check, a restore or an update of the same tool waits for the one before. */
+const toolWork = new Map();
+function oneToolChange(id, fn) {
+  const key = String(id || "").toLowerCase();
+  const before = toolWork.get(key) || Promise.resolve();
+  const run = before.then(fn, fn);
+  const settled = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  toolWork.set(key, settled);
+  void settled.then(() => {
+    if (toolWork.get(key) === settled) toolWork.delete(key);
+  });
+  return run;
 }
 
 async function verifyInstalledCapabilities(ids) {
@@ -15736,7 +15877,7 @@ async function verifyInstalledCapabilities(ids) {
 
 // Marketplace installs — real folders written into the selected workspace.
 ipcMain.handle("capabilities:install", async (_e, pack) => {
-  const result = capabilityIndex.installPack(capabilityRoots(), pack);
+  const result = await installOnePack(pack, undefined, { source: { type: "marketplace" } });
   if (!result.ok) return result;
   // A shipped toolkit (or one of its actions) is already installed: nothing was written, so there is nothing to
   // check in the sandbox, and its switch is the Tools page's.
@@ -15750,14 +15891,27 @@ ipcMain.handle("capabilities:verify", async (_e, id) => {
   const target = String(id || "");
   if (!capabilityIndex.packPath(capabilityRoots().workspaceRoot, target))
     return { ok: false, error: "That capability is not installed in this workspace." };
-  return verifyInstalledCapability(target);
+  return target.startsWith("tools/")
+    ? oneToolChange(target, () => verifyInstalledCapability(target))
+    : verifyInstalledCapability(target);
 });
 ipcMain.handle("capabilities:uninstall", (_e, id) => {
-  const result = capabilityIndex.uninstallPack(capabilityRoots(), id);
+  // The keys given to a removed tool lie in the key store, which is not always inside the workspace.
+  const result = capabilityIndex.uninstallPack(
+    { ...capabilityRoots(), keyRoot: keyStoreRoot() },
+    id,
+  );
   if (result.ok) send("capabilities:changed", { removed: result.id });
   return result;
 });
-ipcMain.handle("capabilities:install-url", async (_e, url) => {
+ipcMain.handle("capabilities:install-url", async (_e, url, tree) => {
+  // A tool from an address goes the way every imported tool goes, and FRIDAY remembers the address for an update.
+  if (String(tree || "").toLowerCase() === "tools") {
+    const target = String(url || "").trim();
+    const found = await toolSources().readUrl(target);
+    if (!found.ok) return found;
+    return installToolPacks(found, { type: "url", url: target }, { provenance: "marketplace" });
+  }
   const result = await capabilityIndex.installFromUrl(capabilityRoots(), url);
   if (!result.ok) return result;
   send("capabilities:changed", { installed: result.installed });
@@ -15769,7 +15923,9 @@ ipcMain.handle("capabilities:install-url", async (_e, url) => {
 // one import flow serves every capability page instead of plugins only.
 // ONE install path for every import source. A manifest file and a GitHub repo
 // both end up here, so validation and folder writing never fork.
-async function installCapabilityPayload(payload, hint) {
+// Tools carry more: `sourceFor(pack)` says where each came from, `prepared` that they were healed already, `skipped` what
+// the reader left out.
+async function installCapabilityPayload(payload, hint, options = {}) {
   let packs = Array.isArray(payload)
     ? payload
     : Array.isArray(payload?.packs)
@@ -15790,9 +15946,12 @@ async function installCapabilityPayload(payload, hint) {
       .trim()
       .toLowerCase() === "tools"
   ) {
-    const prepared = toolPack.prepareToolsOnly(packs);
-    if (!prepared.ok) return prepared;
-    packs = prepared.packs;
+    if (!options.prepared) {
+      const prepared = toolPack.prepareToolsOnly(packs);
+      if (!prepared.ok) return prepared;
+      packs = prepared.packs;
+    }
+    return installToolList(packs, options);
   }
   if (
     String(hint || "")
@@ -15835,7 +15994,7 @@ async function installCapabilityPayload(payload, hint) {
     // ONE routing decision, made by capabilities.cjs::resolveTree from the
     // contract's TREES: the pack's own declaration wins, the import page is
     // only a hint, and an ambiguous manifest is inferred from its shape.
-    const one = capabilityIndex.installPack(capabilityRoots(), pack, hint);
+    const one = await installOnePack(pack, hint);
 
     if (!one.ok) return one;
     installed.push(one.id);
@@ -15848,12 +16007,186 @@ async function installCapabilityPayload(payload, hint) {
   return { ok: true, installed, verification, enabled: verification.every((v) => v.ok) };
 }
 
+/**
+ * Writes one pack. A tool that is already there is never replaced silently: the owner sees which one it is, what the new
+ * version adds, and picks Replace, Keep both or Cancel. A replaced version is kept, so he can go back.
+ */
+async function installOnePack(pack, hint, options = {}) {
+  const roots = capabilityRoots();
+  const one = capabilityIndex.installPack(roots, pack, hint, options);
+  if (one.ok || !one.exists) return one;
+  const choice = await askToolReplace(one, pack);
+  if (choice === "replace")
+    return capabilityIndex.installPack(roots, pack, hint, { ...options, replace: true });
+  if (choice === "copy")
+    return capabilityIndex.installPack(
+      roots,
+      {
+        ...pack,
+        id: String(one.suggestedId || "")
+          .split("/")
+          .pop(),
+        slug: undefined,
+        name: `${pack.name || one.name} (copy)`,
+      },
+      hint,
+      options,
+    );
+  return { ok: false, exists: true, id: one.id, error: `${one.name} was kept as it is.` };
+}
+
+/** Replace, keep both, or keep what is there. No window or no answer keeps it. */
+async function askToolReplace(existing, pack) {
+  const target = liveWin();
+  if (!target) return "keep";
+  const lines = require("./tool-desk.cjs").describeDiff(existing.diff);
+  const { response } = await dialog.showMessageBox(target, {
+    type: "question",
+    buttons: ["Replace", "Keep both", "Cancel"],
+    defaultId: 2,
+    cancelId: 2,
+    title: "You already have this tool",
+    message: `Replace ${existing.name} ${existing.version || ""} with ${pack.version || "the new version"}?`,
+    detail: [
+      ...lines,
+      "The version you have is kept, so you can go back. The new one is tested first; if the test fails, yours stays.",
+    ].join("\n"),
+  });
+  return response === 0 ? "replace" : response === 1 ? "copy" : "keep";
+}
+
+/** Several tools from one source: each is written, tested and reported by itself; one that fails never hides another. */
+async function installToolList(packs, options = {}) {
+  const installed = [];
+  const verification = [];
+  const drafts = [];
+  const skipped = [...(options.skipped || [])];
+  for (const pack of packs) {
+    const one = await installOnePack(pack, "tools", {
+      ...(options.provenance ? { provenance: options.provenance } : {}),
+      source: options.sourceFor ? options.sourceFor(pack) : { type: "file" },
+    });
+    if (!one.ok) {
+      skipped.push({ file: String(pack.name || pack.id || "a tool"), reason: String(one.error) });
+      continue;
+    }
+    installed.push(one.id);
+    if (one.draft) drafts.push(one.id);
+    if (Array.isArray(one.skippedFiles))
+      skipped.push(...one.skippedFiles.map((row) => ({ ...row, file: `${one.slug}/${row.file}` })));
+    if (one.renamedFrom)
+      skipped.push({
+        file: one.renamedFrom,
+        reason: `that id ships with FRIDAY, so yours is ${one.id}`,
+      });
+    send("capabilities:changed", { installed: [one.id] });
+    // Nothing is enabled until it has really run in the sandbox.
+    verification.push(
+      await oneToolChange(one.id, () => verifyInstalledCapability(one.id)).catch((error) => ({
+        ok: false,
+        id: one.id,
+        error: String(error?.message || error),
+      })),
+    );
+  }
+  const base = { installed, verification, skipped, drafts };
+  if (!installed.length)
+    return {
+      ...base,
+      ok: false,
+      error: skipped.at(-1)?.reason || "No capability packs were found.",
+    };
+  return { ...base, ok: true, enabled: verification.every((row) => row.ok) };
+}
+
+/** What `toolSources` read, through the one import path, each pack with the source main saw (never the pack's word). */
+function installToolPacks(found, source, options = {}) {
+  return installCapabilityPayload(found.packs, "tools", {
+    ...options,
+    prepared: true,
+    skipped: found.skipped,
+    sourceFor: (pack) => toolSources().sourceOf(source, pack),
+  });
+}
+
+/** Where a tool can come from again: a folder or zip, a git address, a pack address (electron/tool-desk.cjs). */
+let toolSourcesApi = null;
+function toolSources() {
+  if (toolSourcesApi) return toolSourcesApi;
+  const desk = require("./tool-desk.cjs");
+  toolSourcesApi = desk.createToolSources({
+    root: getWorkspaceRoot,
+    stageGit: (url) => skillPack.stageGitClone(getWorkspaceRoot(), url, importer.downloadArchive),
+    // A repository git cannot reach (a private one) is read with the owner's own GitHub connector.
+    stageRemote: (url, place) => {
+      const root = getWorkspaceRoot();
+      if (!/^https:\/\/github\.com\//i.test(url)) return null;
+      const github = (action, file) =>
+        connectors.callConnector(root, "github", action, { repo: url, path: file, ref: place.ref });
+      return desk.stageFromListing({
+        root,
+        start: place.subfolder,
+        list: async (folder) => {
+          const answer = await github("list-contents", folder);
+          return answer.ok ? { ok: true, entries: answer.data?.entries || [] } : answer;
+        },
+        read: async (file) => {
+          const answer = await github("read-file", file);
+          return answer.ok ? { ok: true, content: answer.data?.content } : answer;
+        },
+      });
+    },
+    scan: (source) => importer.scanImport({ root: getWorkspaceRoot(), source }),
+    collect: (dir, options) => toolPack.collectToolPacksFromDir(dir, options),
+    prepare: (packs, extra) => toolPack.prepareToolsOnly(packs, extra),
+    fetchJson: async (url) => {
+      if (!/^https?:\/\//i.test(url)) return { ok: false, error: "Enter an http(s) URL." };
+      const got = await toolkitRuntime.fetchText(url, {
+        timeoutMs: 30_000,
+        maxBytes: desk.MAX_PACK_JSON_BYTES,
+      });
+      if (!got.ok) return { ok: false, error: got.error || "Download failed." };
+      try {
+        return { ok: true, value: JSON.parse(String(got.text || "").replace(/^\uFEFF/, "")) };
+      } catch {
+        return { ok: false, error: "That address did not answer with a pack (JSON)." };
+      }
+    },
+    fileSet: (pack) => toolPack.packFileSet(pack),
+    hash: (manifest, files) => toolPack.packHash(manifest, files),
+  });
+  return toolSourcesApi;
+}
+
+/** A tool folder or repository from a git or GitHub address: every file of it arrives, and the address is remembered. */
+async function installToolRepository(url) {
+  const target = String(url || "").trim();
+  if (!getWorkspaceRoot()) return { ok: false, error: "No FRIDAY workspace is selected." };
+  const found = await toolSources().readGit(target);
+  if (!found.ok) return found;
+  const parsed = skillPack.parseGitUrl(target);
+  return installToolPacks(found, {
+    type: parsed?.owner ? "github" : "git",
+    url: parsed?.owner ? parsed.https : target,
+    ref: found.ref,
+    subfolder: found.subfolder,
+  });
+}
+
 /** Zip / folder / git clone — classify, keep one tree, same writer. */
-async function installClassifiedSource(sourcePath, hint) {
+async function installClassifiedSource(sourcePath, hint, options = {}) {
   const root = getWorkspaceRoot();
   if (!root) return { ok: false, error: "No FRIDAY workspace is selected." };
   if (!sourcePath || !fs.existsSync(sourcePath)) {
     return { ok: false, error: "The selected import could not be found." };
+  }
+  if (
+    String(hint || "")
+      .trim()
+      .toLowerCase() === "tools"
+  ) {
+    const found = await toolSources().read(sourcePath);
+    return found.ok ? installToolPacks(found, options.source || { type: "folder" }) : found;
   }
   const scan = await importer.scanImport({ root, source: sourcePath });
   if (!scan.ok) return scan;
@@ -15886,13 +16219,6 @@ async function installClassifiedSource(sourcePath, hint) {
     const collected = workflowPack.collectWorkflowPacksFromDir(scan.contentRoot);
     const prepared = workflowPack.prepareWorkflowsOnly(collected.packs, {
       nonWorkflowKinds: collected.nonWorkflowKinds,
-    });
-    if (!prepared.ok) return prepared;
-    payload = prepared.packs;
-  } else if (tree === "tools") {
-    const collected = toolPack.collectToolPacksFromDir(scan.contentRoot);
-    const prepared = toolPack.prepareToolsOnly(collected.packs, {
-      nonToolKinds: collected.nonToolKinds,
     });
     if (!prepared.ok) return prepared;
     payload = prepared.packs;
@@ -15939,6 +16265,8 @@ ipcMain.handle("capabilities:install-github", async (_e, tree, url) => {
   const hint = String(tree || "").trim();
   const target = String(url || "").trim();
   if (!target) return { ok: false, error: "Paste a GitHub repository URL." };
+  // A tool is a folder: its helper and data files come with it, so it takes the same way as Clone repo.
+  if (hint.toLowerCase() === "tools") return installToolRepository(target);
   const root = getWorkspaceRoot();
   const ref = /\/(?:tree|blob)\/([^/]+)/.exec(target)?.[1] || "";
   const inner = /\/(?:tree|blob)\/[^/]+\/(.+)$/.exec(target)?.[1] || "";
@@ -16005,18 +16333,6 @@ ipcMain.handle("capabilities:install-github", async (_e, tree, url) => {
       }
       skillPack.attachSiblingSkillCode(packs, siblings);
     }
-    if (hint === "tools") {
-      const siblings = [];
-      for (const entry of chosen) {
-        if (!/tool\.json$/i.test(entry.name)) continue;
-        const cjsPath = String(entry.path || entry.name).replace(/tool\.json$/i, "index.cjs");
-        const codeFile = await read(cjsPath);
-        const code = codeFile?.ok ? String(codeFile.data?.content || "") : "";
-        if (!code) continue;
-        siblings.push({ path: String(entry.path || entry.name), code });
-      }
-      toolPack.attachSiblingToolCode(packs, siblings);
-    }
 
     payload = packs;
   }
@@ -16061,7 +16377,7 @@ ipcMain.handle("capabilities:install-tool-zip", async () => {
     filters: [{ name: "Tool zip", extensions: ["zip"] }],
   });
   if (result.canceled || !result.filePaths[0]) return { ok: false, error: "cancelled" };
-  return await installClassifiedSource(result.filePaths[0], hint);
+  return await installClassifiedSource(result.filePaths[0], hint, { source: { type: "zip" } });
 });
 
 ipcMain.handle("capabilities:install-tool-folder", async () => {
@@ -16074,14 +16390,7 @@ ipcMain.handle("capabilities:install-tool-folder", async () => {
   return await installClassifiedSource(result.filePaths[0], hint);
 });
 
-ipcMain.handle("capabilities:install-tool-git", async (_e, url) => {
-  const hint = "tools";
-  const root = getWorkspaceRoot();
-  const staged = await skillPack.stageGitClone(root, url, importer.downloadArchive);
-  if (!staged.ok) return staged;
-  const source = staged.dir || staged.file;
-  return await installClassifiedSource(source, hint);
-});
+ipcMain.handle("capabilities:install-tool-git", async (_e, url) => installToolRepository(url));
 
 ipcMain.handle("capabilities:install-agent-zip", async () => {
   const hint = "agents";
@@ -16259,6 +16568,58 @@ ipcMain.handle("connectors:phone-confirm", async (_e, id, values) => {
   return result;
 });
 
+// The outside MCP servers FRIDAY uses. Only FRIDAY's own window may ask (toolLifeHandler); no model tool, MCP client or
+// kernel call reaches these, and an approval names the exact definition the owner was shown.
+const mcpServersChanged = (id) => send("connectors:changed", { id: String(id || ""), mcp: true });
+ipcMain.handle(
+  "connectors:mcp-servers",
+  toolLifeHandler(() => {
+    // A list the server changed by itself reaches the open page as well.
+    connectors.onMcpCatalog(mcpServersChanged);
+    return connectors.listMcpServers(getWorkspaceRoot());
+  }),
+);
+ipcMain.handle(
+  "connectors:mcp-pending",
+  toolLifeHandler(() => connectors.pendingMcpTools(getWorkspaceRoot())),
+);
+ipcMain.handle(
+  "connectors:mcp-approve",
+  toolLifeHandler((id, tool, seen) => {
+    const result = connectors.approveMcpTool(getWorkspaceRoot(), id, tool, seen);
+    mcpServersChanged(id);
+    return result;
+  }),
+);
+ipcMain.handle(
+  "connectors:mcp-refresh",
+  toolLifeHandler(async (id) => {
+    const { ok, error } = await connectors.refreshMcpCatalog(getWorkspaceRoot(), id);
+    mcpServersChanged(id);
+    return ok ? { ok } : { ok: false, error: String(error || "The server did not answer.") };
+  }),
+);
+ipcMain.handle(
+  "connectors:mcp-save",
+  toolLifeHandler(async (server, secrets) => {
+    const result = await connectors.saveMcpServer(getWorkspaceRoot(), server, secrets || {});
+    if (result.ok) mcpServersChanged(result.server.id);
+    return result;
+  }),
+);
+ipcMain.handle(
+  "connectors:mcp-remove",
+  toolLifeHandler(async (id) => {
+    const result = await connectors.removeMcpServer(getWorkspaceRoot(), id);
+    if (result.ok) mcpServersChanged(id);
+    return result;
+  }),
+);
+ipcMain.handle(
+  "connectors:mcp-exposure",
+  toolLifeHandler((options) => connectors.mcpToolExposure(getWorkspaceRoot(), options || {})),
+);
+
 /**
  * What the MCP desk server is built from: the desktop's own owners, passed in, never a second copy. Every dep is read-only
  * or goes through the same gate as an in-app call (authorizeToolCall). The server stays off until the owner turns it on,
@@ -16289,8 +16650,33 @@ function mcpDeskDeps() {
         })),
       };
     },
+    // The Tools section: the live list, the one resolver and the one gated runner (its run log says "mcp").
+    toolkits: {
+      items: toolkitInventoryItems,
+      health: () => toolkitRuntime.healthSnapshot(),
+      online: isPcOnline,
+      resolve: (id, args) => resolveCatalogAction(capabilityRoots(), id, args),
+      invoke: (id, args) => invokeCatalogTool(id, args, { via: "mcp" }),
+    },
+    // friday.run_task is the kernel's own planner: every step passes its gates and waits for the owner where it must.
+    runTask: async ({ goal, key }, onEvent) => {
+      if (ownerAutonomyState().halted === true)
+        return { state: "failed", error: "Stop everything is on, so nothing was started." };
+      return kernelRequest(
+        "task.run",
+        { goal: String(goal || ""), idempotency_key: String(key || "") },
+        30_000,
+        onEvent,
+      );
+    },
+    taskState: mcpTaskState,
+    cancelTask: (taskId) => kernelRequest("task.cancel", { taskId: String(taskId || "") }),
     search: (query) => fridayBrowser.search(String(query || ""), { limit: 8 }),
-    browserRead: (args) => fridayBrowser.open(String(args?.url || ""), { maxChars: 20000 }),
+    browserRead: (args) =>
+      fridayBrowser.open(String(args?.url || ""), {
+        maxChars: 20000,
+        checkUrl: toolkitRuntime.checkUrl,
+      }),
     sandbox: async ({ language, source }) => {
       const root = getWorkspaceRoot();
       const outcome = await sandbox.runIsolated({
@@ -16366,7 +16752,15 @@ function mcpDeskDeps() {
         };
       },
       models: async ({ paidAccess } = {}) => mcpDeskDeps().models({ paidAccess }),
-      catalog: async () => require("./mcp-awareness.cjs").listCatalog(mcpAppRoot()),
+      // The tools are the live list (shipped and added, with their switches and the last health check); the other
+      // folders are names.
+      catalog: async () => ({
+        ...require("./mcp-awareness.cjs").listCatalog(mcpAppRoot()),
+        tools: require("./mcp-toolkits.cjs").catalogTools(
+          toolkitInventoryItems(),
+          toolkitRuntime.healthSnapshot(),
+        ),
+      }),
       // The root index (what setup and the app installed, where, and its state), paths relative to the root. The
       // stored index is read as is; it is rebuilt only when missing or written for another folder.
       inventory: async () => {
@@ -16380,6 +16774,30 @@ function mcpDeskDeps() {
         return inventory ? { inventory, notice: read.notice } : null;
       },
     },
+  };
+}
+
+/** What the kernel knows about one task now: an open checkpoint first (planning, waiting, running), else its row. */
+async function mcpTaskState(taskId) {
+  const wanted = String(taskId || "");
+  const [pending, listed, steps] = await Promise.all([
+    kernelRequest("task.pending", {}, 8000),
+    kernelRequest("task.list", { limit: 200 }, 8000),
+    kernelRequest("task.steps", { taskId: wanted }, 8000),
+  ]);
+  const open = (pending?.tasks || []).find((row) => row.taskId === wanted);
+  const row = (listed?.tasks || []).find((entry) => entry.id === wanted);
+  if (!open && !row)
+    return { state: "unknown", error: "FRIDAY's kernel has no record of this task" };
+  const ran = Array.isArray(steps?.steps) ? steps.steps : [];
+  const state = String(open?.state || row.state);
+  return {
+    state,
+    steps: ran.filter((step) => step.ok).length,
+    ...(row?.error ? { error: row.error } : {}),
+    ...(state === "done"
+      ? { results: ran.filter((step) => step.ok).map((s) => ({ tool: s.tool, result: s.result })) }
+      : {}),
   };
 }
 
@@ -16795,7 +17213,6 @@ ipcMain.handle("skills:invoke", async (_e, id, input, options) => {
 });
 
 ipcMain.handle("toolpacks:list", () => fridayTools.list(capabilityRoots()));
-ipcMain.handle("toolpacks:write", (_e, pack) => fridayTools.write(getWorkspaceRoot(), pack || {}));
 ipcMain.handle("toolpacks:verify", (_e, candidate) =>
   fridayTools.verifyCandidate(getWorkspaceRoot(), candidate || {}),
 );
@@ -16804,6 +17221,249 @@ function fromMainWindow(event) {
   const target = liveWin();
   return Boolean(target && event && event.sender === target.webContents);
 }
+
+// ------------------------------------------------------- the life of a tool the owner added (tool-lifecycle.cjs) --
+// Read, save, versions, a copy, a zip, an update from where it came from, its own settings and keys. Only FRIDAY's own
+// window may ask, one change per tool runs at a time, and a changed tool is on again only after its sandbox check.
+const toolLifecycle = lazyModule(() => require("./tool-lifecycle.cjs"));
+const toolLifeContext = () => ({ ...capabilityRoots(), keyRoot: keyStoreRoot() });
+const ONLY_TOOLS_PAGE = "Only FRIDAY's own window can do this.";
+
+/** One lifecycle channel: the sender check, and every failure as a plain `{ ok: false, error }`. */
+function toolLifeHandler(run) {
+  return async (event, ...args) => {
+    if (!fromMainWindow(event)) return { ok: false, error: ONLY_TOOLS_PAGE };
+    try {
+      return await run(...args);
+    } catch (error) {
+      return { ok: false, error: String(error?.message || error) };
+    }
+  };
+}
+
+/** The answer of a change that wrote a tool: its sandbox check decides, and a version that was put back is named. */
+async function checkChangedTool(id, answer) {
+  send("capabilities:changed", { id });
+  const verification = await verifyInstalledCapability(id);
+  if (verification.ok) return { ...answer, ok: true, verification };
+  const back = verification.restored;
+  return {
+    ...answer,
+    ok: false,
+    verification,
+    ...(back ? { restored: true, version: back.version } : {}),
+    error: `${verification.error || "The sandbox test failed."}${
+      back ? ` Version ${back.version} is back in its place.` : " The tool stays off."
+    }`,
+  };
+}
+
+// Writes the files with every switch off. The caller then runs capabilities:verify, which turns the safe actions on or
+// puts the previous version back.
+ipcMain.handle(
+  "toolpacks:write",
+  toolLifeHandler((pack, options) => {
+    const body = pack && typeof pack === "object" ? pack : {};
+    return oneToolChange(`tools/${body.category || "custom"}/${body.id || body.name || ""}`, () => {
+      const written = fridayTools.write(capabilityRoots(), body, {
+        replace: options?.replace === true,
+        ...(typeof options?.reason === "string" ? { reason: options.reason.slice(0, 200) } : {}),
+      });
+      if (written.ok) send("capabilities:changed", { id: written.id });
+      return written;
+    });
+  }),
+);
+ipcMain.handle(
+  "toolpacks:read",
+  toolLifeHandler((id) => toolLifecycle.readPack(String(id || ""), toolLifeContext())),
+);
+ipcMain.handle(
+  "toolpacks:versions",
+  toolLifeHandler((id) => toolLifecycle.listVersions(String(id || ""), toolLifeContext())),
+);
+ipcMain.handle(
+  "toolpacks:restore",
+  toolLifeHandler((id, stamp) =>
+    oneToolChange(id, async () => {
+      const put = toolLifecycle.restoreVersion(
+        String(id || ""),
+        String(stamp || ""),
+        toolLifeContext(),
+      );
+      return put.ok ? checkChangedTool(put.id, { id: put.id, version: put.version }) : put;
+    }),
+  ),
+);
+ipcMain.handle(
+  "toolpacks:duplicate",
+  toolLifeHandler(async (id, name) => {
+    const copy = toolLifecycle.duplicatePack(
+      String(id || ""),
+      String(name || ""),
+      toolLifeContext(),
+    );
+    if (!copy.ok) return copy;
+    const checked = await oneToolChange(copy.id, () => checkChangedTool(copy.id, copy));
+    // The copy is there either way; a failed check is told beside it, as for an import.
+    return { ok: true, id: copy.id, name: copy.name, verification: checked.verification };
+  }),
+);
+ipcMain.handle(
+  "toolpacks:export",
+  toolLifeHandler(async (id) => {
+    const tool = toolLifecycle.readPack(String(id || ""), toolLifeContext());
+    if (!tool.ok) return tool;
+    if (!tool.editable)
+      return { ok: false, error: "This toolkit ships with FRIDAY. Duplicate it first." };
+    const picked = await dialog.showSaveDialog(liveWin(), {
+      title: "Export tool",
+      defaultPath: path.join(app.getPath("documents"), `${tool.id.split("/").pop()}.zip`),
+      filters: [{ name: "Tool zip", extensions: ["zip"] }],
+    });
+    if (picked.canceled || !picked.filePath) return { ok: false, cancelled: true };
+    const file = /\.zip$/i.test(picked.filePath) ? picked.filePath : `${picked.filePath}.zip`;
+    return toolLifecycle.exportPack(tool.id, file, toolLifeContext());
+  }),
+);
+ipcMain.handle(
+  "toolpacks:template",
+  toolLifeHandler(async (kind) => {
+    const picked = await dialog.showOpenDialog(liveWin(), {
+      title: "Save a sample tool in this folder",
+      properties: ["openDirectory", "createDirectory"],
+    });
+    if (picked.canceled || !picked.filePaths?.[0]) return { ok: false, cancelled: true };
+    return toolLifecycle.writeTemplate(kind === "python" ? "python" : "js", picked.filePaths[0]);
+  }),
+);
+ipcMain.handle(
+  "toolpacks:open-folder",
+  toolLifeHandler(async (id) => {
+    const tool = fridayTools.find(capabilityRoots(), String(id || ""));
+    if (!tool || tool.origin !== "workspace")
+      return { ok: false, error: "Only a tool you added has a folder to open." };
+    const problem = await shell.openPath(tool.path);
+    return problem ? { ok: false, error: problem } : { ok: true };
+  }),
+);
+
+/** The installed tool and what its source has now: `{ ok, tool, latest, diff }`, or why it cannot be looked up. */
+async function toolAtItsSource(id) {
+  const tool = toolLifecycle.readPack(String(id || ""), toolLifeContext());
+  if (!tool.ok) return tool;
+  if (!tool.editable) return { ok: false, error: "This toolkit is updated with FRIDAY itself." };
+  const latest = await toolSources().latest(tool.id, tool.source);
+  if (!latest.ok) return latest;
+  return { ok: true, tool, latest, diff: toolPack.diffPacks(tool.manifest, latest.pack) };
+}
+ipcMain.handle(
+  "toolpacks:check-update",
+  toolLifeHandler(async (id) => {
+    const found = await toolAtItsSource(id);
+    if (!found.ok) return found;
+    const { tool, latest, diff } = found;
+    return {
+      ok: true,
+      available: latest.changed,
+      current: tool.version,
+      latest: String(latest.pack.version || ""),
+      diff,
+      source: tool.source,
+    };
+  }),
+);
+ipcMain.handle(
+  "toolpacks:update-from-source",
+  toolLifeHandler((id) =>
+    oneToolChange(id, async () => {
+      const found = await toolAtItsSource(id);
+      if (!found.ok) return found;
+      const { tool, latest, diff } = found;
+      if (!latest.changed) return { ok: true, version: tool.version, diff, unchanged: true };
+      const [, segment, slug] = tool.id.split("/");
+      const written = capabilityIndex.installPack(
+        capabilityRoots(),
+        { ...latest.pack, tree: "tools", id: slug, slug, segment, category: segment },
+        "tools",
+        {
+          replace: true,
+          source: latest.source,
+          reason: "Before an update from its source",
+          provenance: tool.manifest.provenance,
+        },
+      );
+      if (!written.ok) return written;
+      return checkChangedTool(written.id, { id: written.id, version: written.version, diff });
+    }),
+  ),
+);
+ipcMain.handle(
+  "toolpacks:import-paths",
+  toolLifeHandler((paths) =>
+    require("./tool-desk.cjs").importPaths(paths, {
+      workspaceRoot: getWorkspaceRoot(),
+      install: (file, source) => installClassifiedSource(file, "tools", { source }),
+    }),
+  ),
+);
+// Try runs a safe action on its own example: the sample files that example names are put in <workspace>/samples first.
+ipcMain.handle(
+  "toolpacks:example",
+  toolLifeHandler((example) =>
+    require("./tool-samples.cjs").prepareExample(example, { root: getWorkspaceRoot() }),
+  ),
+);
+// The page takes the desk calls of a running toolkit, each once, and answers from the owner's own tasks and books.
+ipcMain.handle(
+  "desk:take",
+  toolLifeHandler(() => ownerDesk.take()),
+);
+ipcMain.handle(
+  "desk:answer",
+  toolLifeHandler((id, answer) => ownerDesk.answer(id, answer)),
+);
+ipcMain.handle(
+  "toolpacks:reliability-reset",
+  toolLifeHandler((id) => {
+    const done = fridayTools.resetReliability(getWorkspaceRoot(), String(id || ""));
+    if (done.ok) {
+      send("toolpacks:runs-changed", { at: Date.now() });
+      scheduleToolCatalogPush();
+    }
+    return done;
+  }),
+);
+ipcMain.handle(
+  "toolpacks:warnings-clear",
+  toolLifeHandler((id) => {
+    const done = toolLifecycle.clearToolWarnings(String(id || ""), toolLifeContext());
+    if (done.ok) send("capabilities:changed", { id: done.id });
+    return done;
+  }),
+);
+ipcMain.handle(
+  "toolpacks:pack-settings",
+  toolLifeHandler((id) => toolLifecycle.toolSettings(String(id || ""), toolLifeContext())),
+);
+ipcMain.handle(
+  "toolpacks:pack-settings-set",
+  toolLifeHandler((id, patch) =>
+    toolLifecycle.setToolSettings(String(id || ""), patch, toolLifeContext()),
+  ),
+);
+// A key goes in and never comes out: the answer says only whether the tool has it.
+ipcMain.handle(
+  "toolpacks:secret-grant",
+  toolLifeHandler((id, secretId, value) =>
+    toolLifecycle.grantToolSecret(
+      String(id || ""),
+      String(secretId || ""),
+      typeof value === "string" ? value : "",
+      toolLifeContext(),
+    ),
+  ),
+);
 
 /**
  * Which toolkit and action one catalog call means. tools.cjs `resolveAction` is the one resolver (an exact id, `T#a`,
@@ -16834,6 +17494,8 @@ function resolveCatalogAction(roots, toolId, input = {}) {
     // Parameters that carry a secret the owner typed (a PDF password): masked in the question, never logged.
     secretParams: Array.isArray(found.secretParams) ? found.secretParams.map(String) : [],
     enabled: found.enabled === true,
+    // An added tool whose files changed since its check, or that has no code yet, says why it does not run.
+    blocked: typeof found.blocked === "string" ? found.blocked : "",
     policyKeys: Array.isArray(found.policyKeys) ? found.policyKeys.map(String) : [],
     via: found.via || null,
     args: found.args && typeof found.args === "object" ? found.args : {},
@@ -16858,6 +17520,8 @@ function recordCatalogRun(entry) {
       fridayTools.recordRun(getWorkspaceRoot(), entry);
     // The Tools page's Recent runs, Used and Runs today follow runs from chat, voice and MCP live (no poll).
     send("toolpacks:runs-changed", { at: Date.now() });
+    // A failure may have paused the action, so the model's list is read again.
+    if (entry && entry.ok === false) scheduleToolCatalogPush();
   } catch (error) {
     log(`tool run journal: ${error?.message || error}`);
   }
@@ -16898,6 +17562,8 @@ async function invokeCatalogTool(id, input, { allowDisabled = false, via = null,
       private: call.private,
       via: via || call.via || undefined,
     });
+  if (call.blocked)
+    return { ok: false, ...shown, risk: call.risk, disabled: true, error: call.blocked };
   if (!call.enabled && !allowDisabled) {
     return {
       ok: false,
@@ -16991,13 +17657,7 @@ async function invokeCatalogTool(id, input, { allowDisabled = false, via = null,
 function currentToolCatalog() {
   const listed = fridayTools.list(capabilityRoots());
   const items = Array.isArray(listed?.tools) ? listed.tools : [];
-  let online = true;
-  try {
-    const { net } = require("electron");
-    if (net && typeof net.isOnline === "function") online = Boolean(net.isOnline());
-  } catch {
-    online = true;
-  }
+  const online = isPcOnline();
   // The toolkit health map, when the health owner offers a cached read (a missing one keeps the manifest's health).
   let health = null;
   try {
@@ -17005,16 +17665,42 @@ function currentToolCatalog() {
   } catch {
     health = null;
   }
-  return toolModelBridge.buildToolCatalog(items, { online, health });
+  // The run journal: an action that keeps failing is paused, and what works best comes first.
+  let usage = null;
+  try {
+    usage = fridayTools.usage(getWorkspaceRoot());
+  } catch {
+    usage = null;
+  }
+  return toolModelBridge.buildToolCatalog(items, { online, health, usage });
 }
 
 async function pushToolCatalog() {
   if (!kernelReady) return null;
   try {
+    toolSync.online = isPcOnline();
     toolCatalog = currentToolCatalog();
-    return await kernelRequest("tool.sync_catalog", { tools: toolCatalog.tools }, 8000);
+    const pushed = await kernelRequest(
+      "tool.sync_catalog",
+      toolModelBridge.catalogPayload(toolCatalog),
+      8000,
+    );
+    if (toolCatalogRefreshTimer) clearTimeout(toolCatalogRefreshTimer);
+    toolCatalogRefreshTimer = null;
+    const refreshMs = toolModelBridge.catalogRefreshMs(toolCatalog, Date.now());
+    if (refreshMs !== null) {
+      toolCatalogRefreshTimer = setTimeout(() => {
+        toolCatalogRefreshTimer = null;
+        scheduleToolCatalogPush();
+      }, refreshMs);
+      if (toolCatalogRefreshTimer.unref) toolCatalogRefreshTimer.unref();
+    }
+    toolSync.catalog = false;
+    toolSync.tries = 0;
+    return pushed;
   } catch (error) {
     log(`tool.sync_catalog failed: ${error?.message || error}`);
+    toolSync.catalog = true;
     return null;
   }
 }
@@ -17036,8 +17722,9 @@ function scheduleToolCatalogPush() {
 }
 
 /** The kernel's model asked for one catalogue action: run it through the gate and answer on the session socket. */
-async function desktopToolCall(request) {
+async function desktopToolCall(request, { cloud = false } = {}) {
   return toolModelBridge.desktopToolCall(request, {
+    cloud,
     catalog: () => toolCatalog,
     resolve: (id, args) => resolveCatalogAction(capabilityRoots(), id, args),
     invoke: (id, args, options) => invokeCatalogTool(id, args, { via: options?.via || "model" }),
@@ -17071,7 +17758,8 @@ ipcMain.handle("live:tools", (e) => {
 ipcMain.handle("live:tool-call", async (e, wire, args) => {
   if (!fromMainWindow(e)) return { ok: false, error: "Only FRIDAY's own window may run a tool." };
   try {
-    return await desktopToolCall({ wire: String(wire || ""), args });
+    // Live answers go to a cloud provider, so a private result is held back from it.
+    return await desktopToolCall({ wire: String(wire || ""), args }, { cloud: true });
   } catch (error) {
     return { ok: false, error: String(error?.message || error) };
   }
@@ -17147,6 +17835,27 @@ function stopToolkitJobs(reason) {
       /* logging is not ready this early */
     }
     return 0;
+  }
+}
+
+/** Ends every sandbox process of this run of FRIDAY (Stop everything). Never throws. */
+function stopSandboxRuns() {
+  const mine = `${process.pid}-`;
+  const kill = () => {
+    for (const row of ownerPidRegistry().list())
+      if (row.role === "sandbox" && String(row.session || "").startsWith(mine))
+        appLifecycle.killProcessTree(row.pid, { command: row.command });
+  };
+  try {
+    kill();
+    const stopped = toolLifecycle.stopRuns(kill);
+    if (stopped) log(`added tools: ${stopped} stopped (halted)`);
+  } catch (error) {
+    try {
+      log(`sandbox runs could not be stopped: ${error?.message || error}`);
+    } catch {
+      /* logging is not ready this early */
+    }
   }
 }
 
@@ -17318,6 +18027,13 @@ async function toolkitSecretFetch(id, url, options = {}) {
   return { ...result, text: scrub(result.text), error: scrub(result.error) };
 }
 
+/** The owner's tasks and books, which live in the page (electron/desk-bridge.cjs). */
+const ownerDesk = require("./desk-bridge.cjs").createDeskBridge({
+  wake: () => send("desk:request", { at: Date.now() }),
+  hasWindow: () => Boolean(liveWin()),
+  isHalted: () => ownerAutonomyState().halted === true,
+});
+
 /** The raw services main offers a shipped toolkit; tools.cjs buildServices narrows them per action. */
 async function toolkitServices() {
   wireToolkitJobs();
@@ -17329,6 +18045,7 @@ async function toolkitServices() {
     invoke: (id, args, meta = {}) =>
       invokeCatalogTool(id, args, { depth: Number(meta.depth) || 1, via: meta.caller || null }),
     notify: toolkitNotify,
+    desk: ownerDesk.request,
     // A spoken line goes to the page; Auto mode says it under its own rules, Chat and Manual stay silent.
     speak: (text, { caller = "" } = {}) => {
       send("toolpacks:speak", { text: String(text || "").slice(0, 300), caller, at: Date.now() });
@@ -17518,7 +18235,7 @@ ipcMain.handle("toolpacks:settings-import", async (e) => {
     if (stat.size > TOOL_SETTINGS_MAX_BYTES)
       return { ok: false, error: "That file is too large to be tool settings." };
     const checked = fridayTools.sanitizeToolSettings(
-      JSON.parse(fs.readFileSync(picked.filePaths[0], "utf8")),
+      JSON.parse(fs.readFileSync(picked.filePaths[0], "utf8").replace(/^\uFEFF/, "")),
     );
     if (!checked.ok) return checked;
     // The page plans the change from this, shows the diff and applies it only after the owner's OK.
@@ -17526,6 +18243,31 @@ ipcMain.handle("toolpacks:settings-import", async (e) => {
   } catch (error) {
     return { ok: false, error: `The file could not be read: ${String(error?.message || error)}` };
   }
+});
+
+// The workflows a Windows task started FRIDAY for, handed to FRIDAY's own window once. Main only checks that each is
+// installed and on and that nothing is stopped; the page runs it through the workflow gate (self/workflow-launch.ts).
+ipcMain.handle("workflows:launch-take", async (e) => {
+  if (!fromMainWindow(e)) return { ok: false, workflows: [] };
+  const ids = launchedWorkflows.take();
+  if (!ids.length) return { ok: true, workflows: [] };
+  const { findWorkflow } = require("./workflow-launch.cjs");
+  let items = [];
+  try {
+    items = (await capabilityIndex.listAsync(capabilityRoots())).items || [];
+  } catch (error) {
+    log(`workflow launch: ${error?.message || error}`);
+  }
+  const halted = ownerAutonomyState().halted === true;
+  const workflows = ids.map((id) => {
+    const found = findWorkflow(items, id);
+    if (found.ok && halted)
+      return { ...found, ok: false, error: `Stop everything is on, so ${found.name} was not run.` };
+    return found;
+  });
+  for (const row of workflows)
+    log(`workflow launch: ${row.id} ${row.ok ? "handed to the page" : row.error}`);
+  return { ok: true, workflows };
 });
 
 ipcMain.handle("agents:list", () => fridayAgents.list(capabilityRoots()));
@@ -18700,7 +19442,8 @@ app.on("child-process-gone", (_event, details) => {
 
 // A second start (the shortcut, the taskbar entry of a hidden window) restores and focuses the window first, before
 // any other work: nothing is awaited here.
-app.on("second-instance", () => {
+app.on("second-instance", (_event, argv) => {
+  const asked = launchedWorkflows.add(argv);
   // A launch that arrives while this FRIDAY is closing is not lost and never opens a window inside a closing app:
   // it is remembered and FRIDAY starts again as soon as this process has exited.
   if (
@@ -18715,6 +19458,8 @@ app.on("second-instance", () => {
   }
   showFridayWindow();
   priority.setUiFocus(true);
+  // A Windows task asked for a workflow: the page takes it and runs it through the normal gate.
+  if (asked) send("workflows:launch", { at: Date.now() });
 });
 
 app.on("window-all-closed", () => {

@@ -1,0 +1,504 @@
+{
+  "schema": 2,
+  "name": "Holidays",
+  "version": "1.0.0",
+  "category": "time",
+  "summary": "Public holidays by state and country, long weekends, stock market holidays and working-day maths, all offline.",
+  "description": "Works on this PC without the internet, from the open holidays package (MIT): the public and optional holidays of India by state, in Hindi and other languages, and of about 250 other countries and territories; the next holiday; whether a day is off; long weekends, with or without a leave day; the holidays of NSE, BSE and other exchanges; and counting or adding working days. Your home city (Tools, Weather, Details) chooses your state. Moon-based dates such as Eid can move by a day, and an office follows its own list.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": [],
+  "risk": "safe",
+  "keywords": [
+    "holiday",
+    "holidays",
+    "chhutti",
+    "chhuttiyan",
+    "long weekend",
+    "working days",
+    "business days",
+    "public holiday",
+    "bank holiday",
+    "market holiday",
+    "छुट्टी",
+    "छुट्टियां",
+    "avkash"
+  ],
+  "inputs": [
+    "year",
+    "month",
+    "country",
+    "state",
+    "language",
+    "optional",
+    "count",
+    "after",
+    "date",
+    "weekend",
+    "leaveDays",
+    "wholeYear",
+    "market",
+    "from",
+    "to",
+    "days",
+    "query"
+  ],
+  "approvalPrompt": "FRIDAY wants to use the Holidays toolkit. Allow this?",
+  "requires": {
+    "python": ["holidays"]
+  },
+  "actions": {
+    "list": {
+      "summary": "List the holidays of a year or a month",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": [
+        "holiday list",
+        "holidays in",
+        "chhutti list",
+        "chhuttiyan",
+        "gazetted holidays",
+        "avkash"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "year": {
+            "type": "integer",
+            "description": "The year; leave out for this year.",
+            "minimum": 1900,
+            "maximum": 2100
+          },
+          "month": {
+            "type": "integer",
+            "description": "1 to 12, for one month only.",
+            "minimum": 1,
+            "maximum": 12
+          },
+          "country": {
+            "type": "string",
+            "description": "The country, by name or code. Leave out for India.",
+            "maxLength": 60
+          },
+          "state": {
+            "type": "string",
+            "description": "The state, for example Rajasthan or RJ; \"all\" for the national list only. Leave out to use the state of your home city.",
+            "maxLength": 60
+          },
+          "language": {
+            "type": "string",
+            "description": "The language of the holiday names, for example en, hi, ta. Not every country has every language.",
+            "maxLength": 20
+          },
+          "optional": {
+            "type": "boolean",
+            "description": "Also list the optional (restricted) holidays."
+          }
+        }
+      },
+      "example": {
+        "year": 2027,
+        "state": "Rajasthan"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "list the public holidays in {year}",
+        "public holidays in {state}",
+        "holidays in {country} in {year}",
+        "{state} ki chhuttiyon ki list dikhao",
+        "{year} ki chhuttiyan batao",
+        "is mahine kitni chhutti hai",
+        "{year} की छुट्टियों की लिस्ट दिखाओ",
+        "{state} की सरकारी छुट्टियां बताओ"
+      ]
+    },
+    "next": {
+      "summary": "Tell the next holidays",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["next holiday", "agli chhutti", "upcoming holiday", "holiday kab hai"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "description": "How many, 1 to 20 (3 when left out).",
+            "minimum": 1,
+            "maximum": 20
+          },
+          "after": {
+            "type": "string",
+            "description": "Start from this date (YYYY-MM-DD) instead of today.",
+            "maxLength": 40
+          },
+          "country": {
+            "type": "string",
+            "description": "The country, by name or code. Leave out for India.",
+            "maxLength": 60
+          },
+          "state": {
+            "type": "string",
+            "description": "The state, for example Rajasthan or RJ; \"all\" for the national list only. Leave out to use the state of your home city.",
+            "maxLength": 60
+          },
+          "language": {
+            "type": "string",
+            "description": "The language of the holiday names, for example en, hi, ta. Not every country has every language.",
+            "maxLength": 20
+          },
+          "optional": {
+            "type": "boolean",
+            "description": "Also count the optional (restricted) holidays."
+          }
+        }
+      },
+      "example": {
+        "count": 3
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "when is the next holiday",
+        "next public holiday in {country}",
+        "upcoming holidays",
+        "agli chhutti kab hai",
+        "agli sarkari chhutti kab hai",
+        "next {count} holidays batao",
+        "अगली छुट्टी कब है",
+        "अगली सरकारी छुट्टी कौन सी है"
+      ]
+    },
+    "is_holiday": {
+      "summary": "Say whether a day is a holiday",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["is it a holiday", "chhutti hai kya", "bank holiday", "working day"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "date": {
+            "type": "string",
+            "description": "The day as YYYY-MM-DD, or today, tomorrow. Leave out for today.",
+            "maxLength": 40
+          },
+          "country": {
+            "type": "string",
+            "description": "The country, by name or code. Leave out for India.",
+            "maxLength": 60
+          },
+          "state": {
+            "type": "string",
+            "description": "The state, for example Rajasthan or RJ; \"all\" for the national list only. Leave out to use the state of your home city.",
+            "maxLength": 60
+          },
+          "language": {
+            "type": "string",
+            "description": "The language of the holiday names, for example en, hi, ta. Not every country has every language.",
+            "maxLength": 20
+          },
+          "weekend": {
+            "type": "string",
+            "enum": ["sat_sun", "sun", "fri_sat", "fri", "none"],
+            "description": "Which days are the weekend; leave out for the country's own."
+          }
+        }
+      },
+      "example": {
+        "date": "2027-01-26"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "is {date} a holiday",
+        "is tomorrow a holiday",
+        "is today a public holiday in {country}",
+        "kal chhutti hai kya",
+        "{date} ko chhutti hai kya",
+        "aaj sarkari chhutti hai kya",
+        "क्या कल छुट्टी है",
+        "क्या आज सरकारी छुट्टी है"
+      ]
+    },
+    "long_weekends": {
+      "summary": "Find the long weekends of a year",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["long weekend", "lamba weekend", "bridge day", "leave plan"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "year": {
+            "type": "integer",
+            "description": "The year; leave out for this year.",
+            "minimum": 1900,
+            "maximum": 2100
+          },
+          "country": {
+            "type": "string",
+            "description": "The country, by name or code. Leave out for India.",
+            "maxLength": 60
+          },
+          "state": {
+            "type": "string",
+            "description": "The state, for example Rajasthan or RJ; \"all\" for the national list only. Leave out to use the state of your home city.",
+            "maxLength": 60
+          },
+          "language": {
+            "type": "string",
+            "description": "The language of the holiday names, for example en, hi, ta. Not every country has every language.",
+            "maxLength": 20
+          },
+          "weekend": {
+            "type": "string",
+            "enum": ["sat_sun", "sun", "fri_sat", "fri", "none"],
+            "description": "Which days are the weekend; leave out for the country's own."
+          },
+          "leaveDays": {
+            "type": "integer",
+            "description": "Leave days you would add to make one, 0 to 3 (1 when left out).",
+            "minimum": 0,
+            "maximum": 3
+          },
+          "wholeYear": {
+            "type": "boolean",
+            "description": "Also the ones of this year that are over."
+          }
+        }
+      },
+      "example": {
+        "year": 2027,
+        "leaveDays": 1
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "long weekends in {year}",
+        "when is the next long weekend",
+        "find long weekends for {year} with one leave",
+        "{year} me long weekend kab hai",
+        "lamba weekend kab aa raha hai",
+        "एक छुट्टी लेकर लंबा वीकेंड कब मिलेगा",
+        "{year} के लॉन्ग वीकेंड बताओ"
+      ]
+    },
+    "market_holidays": {
+      "summary": "List a stock exchange's holidays",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": [
+        "market holiday",
+        "stock market holiday",
+        "nse holiday",
+        "bse holiday",
+        "share bazaar band",
+        "trading holiday"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "market": {
+            "type": "string",
+            "description": "The exchange, for example NSE, BSE, NYSE, LSE. Leave out for NSE.",
+            "maxLength": 60
+          },
+          "year": {
+            "type": "integer",
+            "description": "The year; leave out for this year.",
+            "minimum": 1900,
+            "maximum": 2100
+          }
+        }
+      },
+      "example": {
+        "market": "NSE",
+        "year": 2027
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "stock market holidays in {year}",
+        "is the stock market closed today",
+        "{market} holidays list",
+        "NSE holidays {year}",
+        "share market kab band hai",
+        "share bazaar ki chhuttiyan batao",
+        "शेयर बाजार कब बंद है",
+        "शेयर मार्केट की छुट्टियां दिखाओ"
+      ]
+    },
+    "workdays_between": {
+      "summary": "Count the working days between two dates",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["working days between", "business days", "workdays", "kaam ke din"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["from", "to"],
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "The first day, YYYY-MM-DD (counted).",
+            "maxLength": 40
+          },
+          "to": {
+            "type": "string",
+            "description": "The last day, YYYY-MM-DD (counted).",
+            "maxLength": 40
+          },
+          "country": {
+            "type": "string",
+            "description": "The country, by name or code. Leave out for India.",
+            "maxLength": 60
+          },
+          "state": {
+            "type": "string",
+            "description": "The state, for example Rajasthan or RJ; \"all\" for the national list only. Leave out to use the state of your home city.",
+            "maxLength": 60
+          },
+          "language": {
+            "type": "string",
+            "description": "The language of the holiday names, for example en, hi, ta. Not every country has every language.",
+            "maxLength": 20
+          },
+          "weekend": {
+            "type": "string",
+            "enum": ["sat_sun", "sun", "fri_sat", "fri", "none"],
+            "description": "Which days are the weekend; leave out for the country's own."
+          }
+        }
+      },
+      "example": {
+        "from": "2027-03-01",
+        "to": "2027-03-31"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "working days between {from} and {to}",
+        "how many business days from {from} to {to}",
+        "count the workdays from {from} to {to}",
+        "{from} se {to} tak kitne working days hain",
+        "{from} se {to} tak kaam ke kitne din hain",
+        "{from} से {to} तक कितने कार्य दिवस हैं"
+      ]
+    },
+    "add_workdays": {
+      "summary": "Find the date some working days away",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["working days from", "business days after", "add working days", "deadline date"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["days"],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "description": "How many working days; a minus number goes back.",
+            "minimum": -2500,
+            "maximum": 2500
+          },
+          "from": {
+            "type": "string",
+            "description": "The start day (YYYY-MM-DD), not counted. Leave out for today.",
+            "maxLength": 40
+          },
+          "country": {
+            "type": "string",
+            "description": "The country, by name or code. Leave out for India.",
+            "maxLength": 60
+          },
+          "state": {
+            "type": "string",
+            "description": "The state, for example Rajasthan or RJ; \"all\" for the national list only. Leave out to use the state of your home city.",
+            "maxLength": 60
+          },
+          "language": {
+            "type": "string",
+            "description": "The language of the holiday names, for example en, hi, ta. Not every country has every language.",
+            "maxLength": 20
+          },
+          "weekend": {
+            "type": "string",
+            "enum": ["sat_sun", "sun", "fri_sat", "fri", "none"],
+            "description": "Which days are the weekend; leave out for the country's own."
+          }
+        }
+      },
+      "example": {
+        "days": 10,
+        "from": "2027-03-01"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "what date is {days} working days from today",
+        "{days} business days after {from}",
+        "add {days} working days to {from}",
+        "aaj se {days} working days baad kaunsi date hai",
+        "{from} se {days} working days baad kya tarikh hogi",
+        "आज से {days} कार्य दिवस बाद कौन सी तारीख है"
+      ]
+    },
+    "countries": {
+      "summary": "List the countries, states and exchanges it knows",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["holiday countries", "supported countries", "which countries"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "A country (shows its states and languages) or part of a name.",
+            "maxLength": 60
+          }
+        }
+      },
+      "example": {
+        "query": "India"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "which countries have a holiday calendar",
+        "which states of {query} have holiday lists",
+        "list the holiday calendars you have",
+        "kis kis desh ki chhuttiyan pata hai",
+        "{query} ke kaunse states ki holiday list hai",
+        "किन देशों की छुट्टियों की सूची है"
+      ]
+    }
+  },
+  "aliases": {}
+}

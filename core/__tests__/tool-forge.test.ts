@@ -5,13 +5,12 @@
  * write and exec actions wait for the owner. A written tool can never reach the kernel.
  */
 import { describe, expect, it } from "vitest";
+import { forgeTool, type ToolForgeHost } from "../../src/lib/friday/brain/tool-forge";
 import {
   deriveRisk,
-  forgeTool,
   sanitizeForgedManifest,
   strictParams,
-  type ToolForgeHost,
-} from "../../src/lib/friday/brain/tool-forge";
+} from "../../src/lib/friday/brain/tool-forge-engine";
 import type { GovAction, GovItem } from "../../src/lib/friday/self/governance";
 
 const SAFE_CODE = `async function run(input) {

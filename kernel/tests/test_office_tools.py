@@ -1,6 +1,7 @@
 import asyncio
 import importlib
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -71,6 +72,36 @@ def test_clean_a_csv_and_an_xlsx_file(tmp_path):
     assert result["ok"] and result["rows_out"] == 2
     again = office_tools.read_rows(tmp_path / "out.xlsx")
     assert again == [["Name", "Amt"], ["Asha", "1500"]]
+
+
+def test_a_table_saved_by_excel_is_read_whatever_its_encoding_and_separator(tmp_path):
+    src = tmp_path / "in.csv"
+    want = [["Naam", "Raqam"], ["रवि", "1,5"]]
+    for text, encoding in (("Naam;Raqam\nरवि;1,5\n", "utf-16"), ('Naam\tRaqam\nरवि\t"1,5"\n', "utf-8-sig")):
+        src.write_bytes(text.encode(encoding))
+        assert office_tools.read_rows(src) == want
+    src.write_bytes("Name,Note\nAnn,caf\xe9\n".encode("cp1252"))
+    assert office_tools.read_rows(src)[1] == ["Ann", "caf\xe9"]
+
+
+def test_a_workbook_date_stays_a_date(tmp_path):
+    ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+    rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    parts = {
+        "xl/workbook.xml": f'<workbook {ns} xmlns:r="{rel}"><sheets>'
+        '<sheet name="A" sheetId="1" r:id="r1"/></sheets></workbook>',
+        "xl/_rels/workbook.xml.rels": '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/'
+        f'relationships"><Relationship Id="r1" Type="{rel}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+        "xl/styles.xml": f'<styleSheet {ns}><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs>'
+        "</styleSheet>",
+        "xl/worksheets/sheet1.xml": f'<worksheet {ns}><sheetData><row r="1"><c r="A1" s="1"><v>46023</v></c>'
+        '<c r="B1"><v>46023</v></c></row></sheetData></worksheet>',
+    }
+    book = tmp_path / "in.xlsx"
+    with zipfile.ZipFile(book, "w") as archive:
+        for name, body in parts.items():
+            archive.writestr(name, body)
+    assert office_tools.read_rows(book) == [["2026-01-01", "46023"]]
 
 
 def test_unknown_table_formats_are_refused(tmp_path):

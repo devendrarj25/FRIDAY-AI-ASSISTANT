@@ -85,6 +85,11 @@ const ALLOW: Allow[] = [
       "Writes fixture files inside a mkdtemp folder for the Linux cloud scripts; the suites run only where bash exists.",
   },
   {
+    file: "core/__tests__/tool-safety.test.ts",
+    rule: "shebang-stub",
+    reason: "The stand-in for the docker client; that one test is skipped on Windows.",
+  },
+  {
     file: "core/__tests__/windows-hazard-scan.test.ts",
     rule: "shebang-stub",
     reason: "The scanner names the shebang pattern it rejects in other tests.",

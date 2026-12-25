@@ -259,6 +259,8 @@ function create(deps = {}) {
   async function detectLanguage(input) {
     const text = String(input.text || "");
     if (!text.trim()) return { ok: false, error: "Give the text to check." };
+    if (!/\p{L}/u.test(text))
+      return { ok: false, error: "This text has no letters, so it is in no language." };
     const skill = await import(pathToFileURL(DETECT_SKILL).href);
     const res = await skill.run({ text: text.slice(0, MAX_INPUT) });
     return res;

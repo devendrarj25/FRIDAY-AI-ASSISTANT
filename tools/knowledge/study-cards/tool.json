@@ -1,0 +1,526 @@
+{
+  "schema": 2,
+  "name": "Study Cards",
+  "version": "1.0.0",
+  "category": "knowledge",
+  "summary": "Flash-card decks that stay on this PC: daily review with spaced repetition, quizzes and draft cards from your notes.",
+  "description": "Make decks, add cards, or get draft cards from your own notes or a PDF and keep the good ones. Each day it shows the cards that are due; grade one again, hard, good or easy and it comes back at the right time (SM-2). Quizzes in multiple choice or short answer, progress with your streak and weak cards, and CSV in and out (an Anki text export works too).",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.write"],
+  "risk": "write",
+  "keywords": [
+    "flashcards",
+    "flash cards",
+    "study cards",
+    "deck",
+    "quiz",
+    "revision",
+    "spaced repetition",
+    "anki",
+    "padhai",
+    "फ्लैशकार्ड",
+    "क्विज़"
+  ],
+  "inputs": [
+    "name",
+    "cards",
+    "deck",
+    "front",
+    "back",
+    "text",
+    "path",
+    "count",
+    "limit",
+    "answers",
+    "card",
+    "grade",
+    "kind",
+    "out",
+    "overwrite",
+    "withCards"
+  ],
+  "approvalPrompt": "FRIDAY wants to use the Study Cards toolkit. Allow this?",
+  "actions": {
+    "decks": {
+      "summary": "List the decks with their cards and what is due",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["my decks", "list decks", "flashcard decks"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": [
+        "show my flashcard decks",
+        "list my study decks",
+        "mere flashcard decks dikhao",
+        "मेरे फ्लैशकार्ड डेक दिखाओ"
+      ]
+    },
+    "make_deck": {
+      "summary": "Make a deck, with its first cards when given",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["new deck", "make deck", "deck banao"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The deck's name.",
+            "maxLength": 80
+          },
+          "cards": {
+            "type": "array",
+            "description": "Its first cards.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "front": {
+                  "type": "string",
+                  "maxLength": 1000,
+                  "description": "The question."
+                },
+                "back": {
+                  "type": "string",
+                  "maxLength": 2000,
+                  "description": "The answer."
+                }
+              }
+            }
+          }
+        }
+      },
+      "example": {
+        "name": "Biology"
+      },
+      "approvalPrompt": "FRIDAY wants to MAKE the deck “{name}”. Allow this?",
+      "phrases": [
+        "make a flashcard deck called {name}",
+        "create a study deck named {name}",
+        "{name} naam ka flashcard deck banao",
+        "{name} नाम का फ्लैशकार्ड डेक बनाओ"
+      ]
+    },
+    "add_card": {
+      "summary": "Add one card or several to a deck",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["add flashcard", "new card", "card add karo"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["deck"],
+        "properties": {
+          "deck": {
+            "type": "string",
+            "description": "The deck: its name or id.",
+            "maxLength": 80
+          },
+          "front": {
+            "type": "string",
+            "description": "The question.",
+            "maxLength": 1000
+          },
+          "back": {
+            "type": "string",
+            "description": "The answer.",
+            "maxLength": 2000
+          },
+          "cards": {
+            "type": "array",
+            "description": "Several cards at once, for example accepted drafts.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "front": {
+                  "type": "string",
+                  "maxLength": 1000,
+                  "description": "The question."
+                },
+                "back": {
+                  "type": "string",
+                  "maxLength": 2000,
+                  "description": "The answer."
+                }
+              }
+            }
+          }
+        }
+      },
+      "example": {
+        "deck": "Biology",
+        "front": "What does a mitochondrion do?",
+        "back": "It makes most of the cell's ATP."
+      },
+      "approvalPrompt": "FRIDAY wants to ADD cards to the deck “{deck}”. Allow this?",
+      "phrases": [
+        "add a flashcard to {deck}: {front} = {back}",
+        "add a card to the deck {deck}: {front} = {back}",
+        "{deck} deck me card add karo: {front} = {back}",
+        "{deck} डेक में कार्ड जोड़ो: {front} = {back}"
+      ]
+    },
+    "make_from_text": {
+      "summary": "Draft study cards from your notes or a PDF (nothing is saved)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["flashcards from notes", "cards from pdf", "notes se flashcard"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The notes.",
+            "maxLength": 60000
+          },
+          "path": {
+            "type": "string",
+            "description": "A text, Markdown, PDF, Word, PowerPoint, HTML or EPUB file instead.",
+            "maxLength": 500
+          },
+          "count": {
+            "type": "integer",
+            "description": "Most cards.",
+            "minimum": 1,
+            "maximum": 40
+          }
+        }
+      },
+      "example": {
+        "text": "Photosynthesis: plants turn light, water and carbon dioxide into sugar.\nOsmosis: water moves through a membrane to the stronger solution."
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "make flashcards from {path}",
+        "make study cards from these notes: {text}",
+        "create flashcards from my notes {path}",
+        "{path} se flashcards banao",
+        "in notes se flashcards banao: {text}",
+        "{path} से फ्लैशकार्ड बनाओ"
+      ],
+      "limits": {
+        "timeoutMs": 180000
+      }
+    },
+    "due_today": {
+      "summary": "Show the cards to review today",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["cards due", "review today", "revision today", "aaj ka revision"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "deck": {
+            "type": "string",
+            "description": "The deck: its name or id.",
+            "maxLength": 80
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Most cards.",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "answers": {
+            "type": "boolean",
+            "description": "Show the answers too."
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": [
+        "which flashcards are due today",
+        "show today's flashcards",
+        "start my flashcard review",
+        "aaj ke flashcards dikhao",
+        "aaj kaunse flashcards revise karne hain",
+        "आज के फ्लैशकार्ड दिखाओ"
+      ]
+    },
+    "review": {
+      "summary": "Grade a card and set when it comes back",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["grade card", "mark card", "card yaad tha"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["card", "grade"],
+        "properties": {
+          "card": {
+            "type": "string",
+            "description": "The card: words of its question, or its id.",
+            "maxLength": 300
+          },
+          "grade": {
+            "type": "string",
+            "enum": ["again", "hard", "good", "easy"],
+            "description": "How well you knew it."
+          }
+        }
+      },
+      "example": {
+        "card": "What does a mitochondrion do?",
+        "grade": "good"
+      },
+      "approvalPrompt": "FRIDAY wants to GRADE the card “{card}” as {grade}. Allow this?",
+      "phrases": [
+        "grade the card {card} as {grade}",
+        "mark the flashcard {card} {grade}",
+        "{card} card ko {grade} mark karo",
+        "{card} कार्ड को {grade} मार्क करो"
+      ]
+    },
+    "quiz": {
+      "summary": "A quiz from a deck: multiple choice or short answer",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["quiz me", "test me", "mcq", "quiz lo"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["deck"],
+        "properties": {
+          "deck": {
+            "type": "string",
+            "description": "The deck: its name or id.",
+            "maxLength": 80
+          },
+          "count": {
+            "type": "integer",
+            "description": "How many questions.",
+            "minimum": 1,
+            "maximum": 50
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["mcq", "short"],
+            "description": "Kind of question."
+          }
+        }
+      },
+      "example": {
+        "deck": "Biology",
+        "count": 5,
+        "kind": "mcq"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "quiz me on the deck {deck}",
+        "quiz me from {deck}",
+        "make a quiz from my {deck} deck",
+        "{deck} deck se quiz lo",
+        "{deck} ka quiz lo",
+        "{deck} डेक से क्विज़ लो"
+      ]
+    },
+    "progress": {
+      "summary": "Study progress: streak, recall, weak cards and what is coming",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["study progress", "study streak", "weak cards"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "deck": {
+            "type": "string",
+            "description": "The deck: its name or id.",
+            "maxLength": 80
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": [
+        "show my study progress",
+        "how is my flashcard streak",
+        "which flashcards am I weak in",
+        "meri padhai ka progress dikhao",
+        "मेरी पढ़ाई की प्रगति दिखाओ"
+      ]
+    },
+    "import_csv": {
+      "summary": "Import cards from a CSV or an Anki text export",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["import flashcards", "anki import", "cards csv"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "A .csv, .tsv or .txt file with a question and an answer column.",
+            "maxLength": 500
+          },
+          "deck": {
+            "type": "string",
+            "description": "The deck; the file name when left out.",
+            "maxLength": 80
+          }
+        }
+      },
+      "example": {
+        "path": "study/cards.csv",
+        "deck": "Biology"
+      },
+      "approvalPrompt": "FRIDAY wants to IMPORT cards from {path}. Allow this?",
+      "phrases": [
+        "import flashcards from {path}",
+        "import the anki file {path}",
+        "{path} se flashcards import karo",
+        "{path} से फ्लैशकार्ड इम्पोर्ट करो"
+      ]
+    },
+    "export_csv": {
+      "summary": "Save a deck as a CSV file",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["export deck", "flashcards csv"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["deck"],
+        "properties": {
+          "deck": {
+            "type": "string",
+            "description": "The deck: its name or id.",
+            "maxLength": 80
+          },
+          "out": {
+            "type": "string",
+            "description": "File to write, ending in .csv; exports folder when left out.",
+            "maxLength": 500
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing file."
+          }
+        }
+      },
+      "example": {
+        "deck": "Biology"
+      },
+      "approvalPrompt": "FRIDAY wants to SAVE the deck “{deck}” to a file. Allow this?",
+      "phrases": [
+        "export the flashcard deck {deck}",
+        "save my {deck} deck as csv",
+        "{deck} deck export karo",
+        "{deck} डेक एक्सपोर्ट करो"
+      ]
+    },
+    "delete_card": {
+      "summary": "Delete a card",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["delete flashcard", "remove card"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["card"],
+        "properties": {
+          "card": {
+            "type": "string",
+            "description": "The card: words of its question, or its id.",
+            "maxLength": 300
+          }
+        }
+      },
+      "example": {
+        "card": "What does a mitochondrion do?"
+      },
+      "approvalPrompt": "FRIDAY wants to DELETE the card “{card}”. Allow this?",
+      "phrases": [
+        "delete the flashcard {card}",
+        "remove the flashcard {card}",
+        "{card} flashcard hata do",
+        "{card} फ्लैशकार्ड हटा दो"
+      ]
+    },
+    "delete_deck": {
+      "summary": "Delete a deck",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["delete deck", "remove deck"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["deck"],
+        "properties": {
+          "deck": {
+            "type": "string",
+            "description": "The deck: its name or id.",
+            "maxLength": 80
+          },
+          "withCards": {
+            "type": "boolean",
+            "description": "Delete its cards with it."
+          }
+        }
+      },
+      "example": {
+        "deck": "Biology"
+      },
+      "approvalPrompt": "FRIDAY wants to DELETE the deck “{deck}”. Allow this?",
+      "phrases": [
+        "delete the flashcard deck {deck}",
+        "delete the {deck} deck",
+        "{deck} deck delete karo",
+        "{deck} डेक हटा दो"
+      ]
+    }
+  },
+  "aliases": {}
+}

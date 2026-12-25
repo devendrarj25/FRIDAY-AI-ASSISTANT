@@ -51,7 +51,9 @@ from memory_mirror import MemoryMirror
 from memory_store import MemoryStore
 from planner import Planner
 from router import NO_TOOLS as router_no_tools
-from router import ModelRouter, describe_failure, is_local_model
+from router import PROPOSALS as router_proposals
+from router import TOOL_HINTS as router_tool_hints
+from router import ModelRouter, clean_tool_hints, describe_failure, is_local_model
 from runner import ProjectRunner
 from runtimes import RuntimeManager
 from workspace import Workspace
@@ -1087,6 +1089,10 @@ async def dispatch(method: str, params: dict, send) -> dict:
         trace_t0 = time.perf_counter()
         run_trace.record(run_id, "chat.start", effort=params.get("reasoningEffort") or "none")
         no_tools_token = router_no_tools.set(True) if ephemeral else None
+        # The desktop window says it can show a write action as a button, and which actions its own router would pick.
+        # A phone turn has no such button, so nothing is proposed there.
+        proposals_token = router_proposals.set(params.get("toolProposals") is True and not phone_cognize)
+        hints_token = router_tool_hints.set(clean_tool_hints(params.get("toolHints")))
         # Sent down only when the desktop set them, so a caller that does not keeps the old call shape.
         # maxTokens caps this reply; ownerText is what the owner brought in (attachments, screen text) and is
         # read by the privacy firewall only.
@@ -1166,6 +1172,8 @@ async def dispatch(method: str, params: dict, send) -> dict:
         finally:
             if no_tools_token is not None:
                 router_no_tools.reset(no_tools_token)
+            router_proposals.reset(proposals_token)
+            router_tool_hints.reset(hints_token)
         await persist_replies()
         if not replies:
             return {
@@ -1300,7 +1308,8 @@ async def dispatch(method: str, params: dict, send) -> dict:
     if method == "tool.sync_catalog":
         # The desktop's safe, on, healthy toolkit actions (client tools). Main-only, like tool.sync_state: the kernel's
         # model and planner get a short list of them by intent, and every call goes back to the desktop's gate.
-        return desktop_tools.sync(params.get("tools"))
+        # `proposable` are write actions a model may only propose; `paused` names what failed too often lately.
+        return desktop_tools.sync(params.get("tools"), params.get("proposable"), params.get("paused"))
     if method == "tool.exec":
         # The owner turned this tool off in Tools: refuse before any gate. Only an explicit off row counts, so a
         # fresh install keeps today's defaults.
@@ -1309,6 +1318,9 @@ async def dispatch(method: str, params: dict, send) -> dict:
         # No caller-supplied approval flag: a non-safe tool runs only with a
         # signed, single-use authorization from the desktop permission gate.
         return await tools.execute(params["name"], params.get("args", {}), authorization=params.get("authorization"))
+    if method == "tool.stop_running":
+        # Stop everything, from the desktop: a command or a file job under way does not go on to its end.
+        return {"stopped": tools.stop_running()}
     if method == "session.active":
         # The desktop tells the kernel which conversation is open, so a phone
         # turn lands in the same one; with no id it just reports the current.

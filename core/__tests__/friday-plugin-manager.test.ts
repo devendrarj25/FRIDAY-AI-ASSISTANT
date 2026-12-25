@@ -7,6 +7,7 @@ import {
   type ManagedPlugin,
   type PluginManagerHost,
 } from "../../src/lib/friday/brain/plugin-manager";
+import { pluginWarnings } from "../../src/lib/friday/brain/plugin-warnings";
 
 const P = (
   id: string,
@@ -117,5 +118,23 @@ describe("plugin manager", () => {
     expect((await managePlugins("turn on the break reminder plugin", done.h))!.text).toMatch(
       /already on/,
     );
+  });
+});
+
+describe("what the plugins warn about", () => {
+  const row = (name: string, level: string, enabled = true) =>
+    ({ id: name, name, enabled, level, title: `${name} title`, text: `${name} text` }) as never;
+
+  it("names only the warnings of plugins that are on, at most five, and nothing without one", async () => {
+    expect(
+      await pluginWarnings(async () => [row("Quiet", "info"), row("Off", "warn", false)]),
+    ).toBe("");
+    const text = await pluginWarnings(async () => [
+      row("Quiet", "info"),
+      ...Array.from({ length: 7 }, (_, n) => row(`Radar ${n}`, "warn")),
+    ]);
+    expect(text.split("\n")).toHaveLength(6);
+    expect(text).toContain("- Radar 0: Radar 0 title. Radar 0 text");
+    expect(text).not.toContain("Quiet");
   });
 });

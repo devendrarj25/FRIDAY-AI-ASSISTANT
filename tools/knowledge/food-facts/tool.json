@@ -1,0 +1,242 @@
+{
+  "schema": 2,
+  "name": "Food Facts",
+  "version": "1.0.0",
+  "category": "knowledge",
+  "summary": "Nutrition, ingredients, allergens and Nutri-Score of packaged food by barcode, a comparison and a category search.",
+  "description": "Packaged food from Open Food Facts, without a key: by the number under the barcode it tells the nutrition per 100 g, the ingredients, the allergens and the Nutri-Score, checks for what you must avoid, compares two products, and lists the products of a kind with the least sugar, salt or energy or the most protein. The data is written by volunteers and many Indian products are missing: the pack label always wins, and this is not medical or allergy advice.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["network"],
+  "risk": "safe",
+  "keywords": [
+    "food",
+    "nutrition",
+    "barcode",
+    "calories",
+    "ingredients",
+    "allergen",
+    "allergy",
+    "nutri-score",
+    "sugar",
+    "packaged food",
+    "khana",
+    "poshan",
+    "पोषण",
+    "कैलोरी"
+  ],
+  "inputs": [
+    "barcode",
+    "first",
+    "second",
+    "category",
+    "country",
+    "nutriScore",
+    "sort",
+    "limit",
+    "avoid"
+  ],
+  "approvalPrompt": "FRIDAY wants to use the Food Facts toolkit. Allow this?",
+  "requires": {
+    "network": true
+  },
+  "actions": {
+    "by_barcode": {
+      "summary": "Tell the nutrition and ingredients of a packaged food",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": [
+        "food barcode",
+        "nutrition of",
+        "ingredients of",
+        "calories in packet",
+        "nutri-score"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["barcode"],
+        "properties": {
+          "barcode": {
+            "type": "string",
+            "description": "The number under the bars: 8, 12, 13 or 14 digits.",
+            "maxLength": 24
+          }
+        }
+      },
+      "example": {
+        "barcode": "3017620422003"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "nutrition facts for barcode {barcode}",
+        "what is in the food with barcode {barcode}",
+        "ingredients of product {barcode}",
+        "barcode {barcode} me kitni calories hain",
+        "is packet ki nutrition batao {barcode}",
+        "बारकोड {barcode} वाले खाने में क्या है",
+        "बारकोड {barcode} की कैलोरी बताओ"
+      ],
+      "network": true
+    },
+    "compare": {
+      "summary": "Compare the nutrition of two packaged foods",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["compare food", "which is healthier", "compare barcodes", "compare nutrition"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["first", "second"],
+        "properties": {
+          "first": {
+            "type": "string",
+            "description": "The first product's barcode.",
+            "maxLength": 24
+          },
+          "second": {
+            "type": "string",
+            "description": "The second product's barcode.",
+            "maxLength": 24
+          }
+        }
+      },
+      "example": {
+        "first": "3017620422003",
+        "second": "8901719134845"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "compare the foods {first} and {second}",
+        "which is healthier, barcode {first} or {second}",
+        "{first} aur {second} me kaun sa healthy hai",
+        "dono barcode compare karo {first} {second}",
+        "बारकोड {first} और {second} में कौन सा बेहतर है"
+      ],
+      "network": true,
+      "limits": {
+        "timeoutMs": 60000
+      }
+    },
+    "search_category": {
+      "summary": "Find packaged foods of a kind, with their Nutri-Score",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": [
+        "packaged food",
+        "healthy biscuits",
+        "low sugar",
+        "nutri-score foods",
+        "food products"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["category"],
+        "properties": {
+          "category": {
+            "type": "string",
+            "description": "The kind of food in English, for example biscuits, oats, juices.",
+            "maxLength": 80
+          },
+          "country": {
+            "type": "string",
+            "description": "Where it is sold, in English; world for everywhere. India when left out.",
+            "maxLength": 60
+          },
+          "nutriScore": {
+            "type": "string",
+            "enum": ["a", "b", "c", "d", "e"],
+            "description": "Only this Nutri-Score, A is best."
+          },
+          "sort": {
+            "type": "string",
+            "enum": ["popular", "least_sugar", "least_salt", "least_energy", "most_protein"],
+            "description": "The order of the most scanned products."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many, 1 to 20.",
+            "minimum": 1,
+            "maximum": 20
+          }
+        }
+      },
+      "example": {
+        "category": "biscuits",
+        "sort": "least_sugar",
+        "limit": 5
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "packaged {category} with the least sugar",
+        "find {category} sold in {country} with a good Nutri-Score",
+        "which packaged {category} are healthier",
+        "kam cheeni wale {category} batao",
+        "sabse zyada protein wale packaged {category}",
+        "कम चीनी वाले {category} बताओ"
+      ],
+      "network": true,
+      "limits": {
+        "timeoutMs": 60000
+      }
+    },
+    "allergens": {
+      "summary": "Check a packaged food for allergens",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": [
+        "allergen",
+        "allergy check",
+        "contains milk",
+        "contains nuts",
+        "gluten free",
+        "peanut"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["barcode"],
+        "properties": {
+          "barcode": {
+            "type": "string",
+            "description": "The number under the bars: 8, 12, 13 or 14 digits.",
+            "maxLength": 24
+          },
+          "avoid": {
+            "type": "string",
+            "description": "What to look for, comma separated: milk, egg, peanut, nuts, gluten, soy, fish, sesame …",
+            "maxLength": 300
+          }
+        }
+      },
+      "example": {
+        "barcode": "3017620422003",
+        "avoid": "milk, peanut"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "does barcode {barcode} contain {avoid}",
+        "allergens in product {barcode}",
+        "is {barcode} safe for a {avoid} allergy",
+        "barcode {barcode} me {avoid} hai kya",
+        "is packet me kya allergen hai {barcode}",
+        "क्या बारकोड {barcode} में {avoid} है"
+      ],
+      "network": true
+    }
+  },
+  "aliases": {}
+}

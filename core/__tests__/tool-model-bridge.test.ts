@@ -10,15 +10,28 @@ import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
 
 const require = createRequire(import.meta.url);
+type Row = {
+  wire: string;
+  risk: string;
+  toolkit: string;
+  action: string;
+  parameters: { properties?: Record<string, unknown>; required?: string[] };
+  keywords: string[];
+  topics: string[];
+  example?: Record<string, unknown>;
+  score?: number;
+  runs?: number;
+  waitMs?: number;
+  network?: boolean;
+  prompt?: string;
+};
 type Catalog = {
-  tools: {
-    wire: string;
-    risk: string;
-    toolkit: string;
-    action: string;
-    parameters: Record<string, unknown>;
-  }[];
+  tools: Row[];
   byWire: Map<string, { toolkitId: string; action: string }>;
+  proposable: Row[];
+  proposalByWire: Map<string, { toolkitId: string; action: string }>;
+  paused: string[];
+  refreshAt: number | null;
 };
 const bridge = require("../../electron/tool-model-bridge.cjs") as {
   WIRE_PREFIX: string;
@@ -27,8 +40,14 @@ const bridge = require("../../electron/tool-model-bridge.cjs") as {
   isPcControl: (name: string) => boolean;
   buildToolCatalog: (
     items: unknown[],
-    options?: { online?: boolean; health?: Record<string, unknown> | null },
+    options?: {
+      online?: boolean;
+      health?: Record<string, unknown> | null;
+      usage?: Record<string, unknown> | null;
+    },
   ) => Catalog;
+  catalogPayload: (catalog: Catalog | null) => Record<string, unknown[]>;
+  catalogRefreshMs: (catalog: Partial<Catalog> | null, now: number) => number | null;
   desktopToolCall: (
     request: unknown,
     deps: {
@@ -195,6 +214,165 @@ describe("the client-tool catalogue (tool.sync_catalog)", () => {
   });
 });
 
+describe("what travels with a catalogue row", () => {
+  const params = (names: string[], required: string[] = []) => ({
+    type: "object",
+    additionalProperties: false,
+    required,
+    properties: Object.fromEntries(names.map((name) => [name, { type: "string" }])),
+  });
+  const kit = (actions: unknown[], extra: Record<string, unknown> = {}) => [
+    { id: "tools/media/kit", name: "Kit", category: "media", actions, ...extra },
+  ];
+
+  it("sends the action's keywords apart from its toolkit's, and an example only where it helps", () => {
+    const catalog = bridge.buildToolCatalog(
+      kit(
+        [
+          action("plain", { params: params(["a"]), example: { a: "x" }, keywords: ["one", "one"] }),
+          action("rich", { params: params(["a", "b", "c"]), example: { a: "x" } }),
+          action("wrong", { params: params(["a", "b", "c"]), example: { z: "x" } }),
+          action("long", { params: params(["a", "b", "c"]), example: { a: "x".repeat(300) } }),
+          action("secret", {
+            params: params(["a", "b", "pin"]),
+            example: { a: "x", pin: "1234" },
+            secretParams: ["pin"],
+          }),
+        ],
+        { keywords: ["shared"] },
+      ),
+    );
+    const row = Object.fromEntries(catalog.tools.map((tool) => [tool.action, tool]));
+    expect(row["plain"]!.keywords).toEqual(["one"]);
+    expect(row["plain"]!.topics).toEqual(["shared"]);
+    expect(catalog.tools.filter((tool) => tool.example).map((tool) => tool.action)).toEqual([
+      "rich",
+    ]);
+  });
+
+  it("says how long an action may take: its own limit, else the network's", () => {
+    const catalog = bridge.buildToolCatalog(
+      kit([
+        action("slow", { limits: { timeoutMs: 30_000 }, network: true }),
+        action("online", { network: true }),
+        action("quick"),
+      ]),
+    );
+    expect(catalog.tools.map((tool) => [tool.waitMs, tool.network])).toEqual([
+      [30_000, true],
+      [16_000, true],
+      [undefined, undefined],
+    ]);
+  });
+
+  it("pauses an action that keeps failing, offers it again on trial, and sends the score of a proven one", () => {
+    const catalog = bridge.buildToolCatalog(
+      kit([action("cold"), action("colder"), action("trial"), action("good"), action("fresh")]),
+      {
+        usage: {
+          actions: { "tools/media/kit#good": { runs: 9 } },
+          reliability: {
+            "tools/media/kit#cold": { state: "cooling", until: 9_000, score: 0.1 },
+            "tools/media/kit#colder": { state: "cooling", until: 5_000, score: 0.1 },
+            "tools/media/kit#trial": { state: "trial", score: 0.2 },
+            "tools/media/kit#good": { state: "ready", score: 0.9 },
+            "tools/media/kit#fresh": { state: "new", score: 0.5 },
+          },
+        },
+      },
+    );
+    expect(catalog.tools.map((tool) => [tool.action, tool.score, tool.runs])).toEqual([
+      ["trial", 0.2, undefined],
+      ["good", 0.9, 9],
+      ["fresh", undefined, undefined],
+    ]);
+    expect(catalog.paused).toEqual(["tk__kit__cold", "tk__kit__colder"]);
+    // The catalogue is built again when the first pause ends, by one timer and never sooner than a second.
+    expect(catalog.refreshAt).toBe(5_000);
+    expect(bridge.catalogRefreshMs(catalog, 1_000)).toBe(4_000);
+    expect(bridge.catalogRefreshMs(catalog, 9_000)).toBe(1_000);
+    expect(bridge.catalogRefreshMs({ refreshAt: null }, 1_000)).toBeNull();
+  });
+
+  it("lists write actions apart, to propose only: never exec, private, sensitive or off", () => {
+    const catalog = bridge.buildToolCatalog(
+      kit([
+        action("save", { risk: "write", effectiveRisk: "write", approvalPrompt: "Save {a}?" }),
+        action("raised", { effectiveRisk: "write" }),
+        action("run", { risk: "exec", effectiveRisk: "exec" }),
+        action("lifted", { risk: "write", effectiveRisk: "exec" }),
+        action("hidden", { risk: "write", effectiveRisk: "write", private: true }),
+        action("careful", { risk: "write", effectiveRisk: "write", sensitive: true }),
+        action("off", { risk: "write", effectiveRisk: "write", enabled: false }),
+        action("kernel", { risk: "write", effectiveRisk: "write", kernelTool: "fs.write" }),
+        action("lock", {
+          risk: "write",
+          effectiveRisk: "write",
+          params: params(["a", "pin"], ["pin"]),
+          secretParams: ["pin"],
+        }),
+        action("stamp", {
+          risk: "write",
+          effectiveRisk: "write",
+          params: params(["a", "pin"], ["a"]),
+          secretParams: ["pin"],
+        }),
+      ]),
+    );
+    expect(catalog.tools).toEqual([]);
+    expect(catalog.byWire.size).toBe(0);
+    expect(catalog.proposable.map((tool) => [tool.action, tool.risk, tool.prompt])).toEqual([
+      ["save", "write", "Save {a}?"],
+      ["raised", "write", "Kit: Do raised"],
+      ["stamp", "write", "Kit: Do stamp"],
+    ]);
+    // A model is never shown a parameter that carries a secret.
+    expect(Object.keys(catalog.proposable[2]!.parameters.properties!)).toEqual(["a"]);
+    expect(bridge.catalogPayload(catalog)).toEqual({
+      tools: [],
+      proposable: catalog.proposable,
+      paused: [],
+    });
+    expect(bridge.catalogPayload(null)).toEqual({ tools: [], proposable: [], paused: [] });
+  });
+
+  it("the shipped proposals are write actions of real toolkits, and the recall fixture names real actions", () => {
+    const runtime = require("../../electron/tools.cjs") as {
+      list: (roots: { appRoot: string; workspaceRoot: null }) => { tools: unknown[] };
+    };
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    let catalog: Catalog;
+    try {
+      Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+      catalog = bridge.buildToolCatalog(
+        runtime.list({ appRoot: ROOT, workspaceRoot: null }).tools,
+        {
+          online: true,
+        },
+      );
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
+    expect(catalog.proposable.length).toBeGreaterThan(60);
+    expect(catalog.proposable.every((tool) => tool.risk === "write" && tool.prompt)).toBe(true);
+    for (const tool of catalog.tools)
+      if (tool.example) expect(JSON.stringify(tool.example).length).toBeLessThanOrEqual(191);
+    const fixture = JSON.parse(
+      fs.readFileSync(path.join(ROOT, "kernel/tests/fixtures/tool-recall.json"), "utf8"),
+    ) as Record<"requests" | "proposals", { ask: string; want: string[] }[]>;
+    for (const row of fixture.requests)
+      expect(
+        row.want.some((wire) => catalog.byWire.has(wire)),
+        row.ask,
+      ).toBe(true);
+    for (const row of fixture.proposals)
+      expect(
+        row.want.some((wire) => catalog.proposalByWire.has(wire) || catalog.byWire.has(wire)),
+        row.ask,
+      ).toBe(true);
+  });
+});
+
 describe("desktop.tool_call: the kernel's model runs one catalogue action", () => {
   const catalog = bridge.buildToolCatalog(ITEMS, { online: true });
   const deps = (
@@ -253,6 +431,22 @@ describe("desktop.tool_call: the kernel's model runs one catalogue action", () =
       ok: false,
       disabled: true,
     });
+    // A write action never runs from here: the answer is the call for the owner to approve.
+    const asked = await bridge.desktopToolCall({ wire: "tk__files__write", args: {} }, run.deps);
+    expect(asked).toMatchObject({
+      ok: false,
+      needsOwner: true,
+      proposal: {
+        id: "tools/filesystem/files#write",
+        wire: "tk__files__write",
+        action: "write",
+        args: {},
+        prompt: "Files: Do write",
+      },
+    });
+    expect(
+      await bridge.desktopToolCall({ wire: "tk__files__write", args: { bad: 1 } }, run.deps),
+    ).toEqual({ ok: false, error: "Bad input: bad is not a parameter" });
     for (const resolved of [
       { risk: "write" },
       { declaredRisk: "exec" },
@@ -308,12 +502,18 @@ describe("desktop.tool_call: the kernel's model runs one catalogue action", () =
     // A health change (a program installed or lost) pushes it again.
     const health = MAIN.slice(MAIN.indexOf("async function readToolkitHealth("));
     expect(health.slice(0, health.indexOf("\n}\n"))).toContain("scheduleToolCatalogPush()");
-    expect(MAIN).toContain('kernelRequest("tool.sync_catalog", { tools: toolCatalog.tools }');
+    expect(MAIN).toMatch(
+      /kernelRequest\(\s*"tool\.sync_catalog",\s*toolModelBridge\.catalogPayload\(toolCatalog\)/,
+    );
+    // The run journal goes in, a failure and a reset push again, and one timer ends the pause.
+    expect(MAIN).toContain("buildToolCatalog(items, { online, health, usage })");
+    expect(MAIN).toContain("if (entry && entry.ok === false) scheduleToolCatalogPush();");
+    expect(MAIN).toMatch(/catalogRefreshMs\(toolCatalog, Date\.now\(\)\)/);
     expect(MAIN).toContain(
       'message.type === "desktop.tool_call") void answerDesktopToolCall(message.data || {})',
     );
     expect(MAIN).toContain('sendSessionKernel("desktop.tool_result", { callId, result })');
-    const call = MAIN.slice(MAIN.indexOf("async function desktopToolCall(request)"));
+    const call = MAIN.slice(MAIN.indexOf("async function desktopToolCall(request"));
     expect(call.slice(0, call.indexOf("\n}\n"))).toContain(
       'invokeCatalogTool(id, args, { via: options?.via || "model" })',
     );
@@ -323,6 +523,30 @@ describe("desktop.tool_call: the kernel's model runs one catalogue action", () =
     const preload = fs.readFileSync(path.join(ROOT, "electron/preload.cjs"), "utf8");
     expect(preload).not.toContain("tool.sync_catalog");
     expect(preload).not.toContain("desktop.tool_result");
+  });
+});
+
+describe("a change the model asks for", () => {
+  it("is asked for only when the page can show it, and reaches the page from the winning leg", () => {
+    expect(MAIN).toMatch(/request\.toolProposals === true && request\.draft !== true/);
+    expect(MAIN).toMatch(/event\.type === "proposal"\) \{\s*send\("chat:tool-proposal"/);
+    expect(MAIN).toMatch(/if \(sink\) \{\s*sink\.proposal\(proposal\);/);
+    const preload = fs.readFileSync(path.join(ROOT, "electron/preload.cjs"), "utf8");
+    expect(preload).toContain('onChatToolProposal: on("chat:tool-proposal")');
+  });
+
+  it("an added tool whose text reads as an order is offered to no model until it is cleared", () => {
+    const item = {
+      id: "tools/custom/odd",
+      name: "Odd",
+      category: "custom",
+      actions: [action("go"), action("save", { risk: "write", effectiveRisk: "write" })],
+    };
+    const warned = { ...item, warnings: [{ where: "description", text: "x", reason: "y" }] };
+    const held = bridge.buildToolCatalog([warned]);
+    expect([held.tools, held.proposable]).toEqual([[], []]);
+    const clear = bridge.buildToolCatalog([{ ...item, warnings: [] }]);
+    expect([clear.tools.length, clear.proposable.length]).toEqual([1, 1]);
   });
 });
 

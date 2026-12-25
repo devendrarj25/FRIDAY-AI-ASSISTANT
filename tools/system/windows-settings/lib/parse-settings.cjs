@@ -39,8 +39,51 @@ const numberOr = (value) => {
   return String(value || "").trim() && Number.isFinite(n) ? n : null;
 };
 
+const ADAPTER_GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The same on a PC whose Windows speaks another language, where netsh translates every label but SSID: the adapter is
+ * the block around its GUID (name two lines above, description one above), and values are known by their shape.
+ */
+function interfacesByShape(text) {
+  const rows = keyValues(text);
+  const starts = rows.flatMap(([, value], i) => (i >= 2 && ADAPTER_GUID.test(value) ? [i] : []));
+  return starts.map((at, n) => {
+    const block = rows.slice(at + 1, n + 1 < starts.length ? starts[n + 1] - 2 : rows.length);
+    const ssid = block.find(([key]) => key === "ssid");
+    const signal = block.map(([, value]) => value).find((value) => /^\d{1,3}\s*%$/.test(value));
+    const band = block
+      .map(([, value]) => value)
+      .find((value) => /^\d(?:[.,]\d)?\s*GHz$/i.test(value));
+    const radio = block.map(([, value]) => value).find((value) => /^802\.11/i.test(value));
+    return {
+      name: rows[at - 2][1],
+      description: rows[at - 1][1],
+      state: ssid ? "connected" : "not connected",
+      ...(ssid ? { ssid: ssid[1] } : {}),
+      ...(band ? { band } : {}),
+      ...(radio ? { radio } : {}),
+      ...(signal ? { signal: percent(signal) } : {}),
+    };
+  });
+}
+
+/** What netsh said when nothing could be read from it, as one short sentence. */
+function wlanSaid(text) {
+  return String(text || "")
+    .replace(/[-=]{4,}/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 300);
+}
+
 /** `netsh wlan show interfaces`: one record per interface; no MAC, no BSSID, no key. */
 function parseWlanInterfaces(text) {
+  const read = interfacesByLabel(text);
+  return read.length ? read : interfacesByShape(text);
+}
+
+function interfacesByLabel(text) {
   const interfaces = [];
   let current = null;
   for (const [key, value] of keyValues(text)) {
@@ -89,7 +132,8 @@ function parseWlanNetworks(text) {
     if (key === "authentication") current.authentication = value;
     else if (key === "encryption") current.encryption = value;
     else if (/^bssid \d+$/.test(key)) current.accessPoints += 1;
-    else if (key === "signal") {
+    // SSID and BSSID are not translated, and only the signal is a bare percentage, so this holds in any language.
+    else if (key === "signal" || (current.accessPoints && /^\d{1,3}\s*%$/.test(value))) {
       const s = percent(value);
       if (s != null && (current.signal == null || s > current.signal)) current.signal = s;
     } else if (key === "band" && value && !current.bands.includes(value)) current.bands.push(value);
@@ -186,6 +230,7 @@ module.exports = {
   BATTERY_STATUS,
   parseWlanInterfaces,
   parseWlanNetworks,
+  wlanSaid,
   wlanNeedsLocation,
   parsePowerPlans,
   findPlan,

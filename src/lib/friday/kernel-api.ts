@@ -47,6 +47,7 @@ export const KERNEL_METHODS = [
   "tool.exec",
   "tool.sync_state",
   "tool.sync_catalog",
+  "tool.stop_running",
   "memory.search",
   "memory.rerank",
   "memory.index",

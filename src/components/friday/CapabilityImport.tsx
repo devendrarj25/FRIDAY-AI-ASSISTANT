@@ -24,9 +24,9 @@ import { Github } from "@/components/friday/icons/github";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { reportVerification } from "@/components/friday/capability-verification";
 import type { CapabilityTree } from "@/lib/friday/capability-trees";
 import {
-  describeVerification,
   installAgentFolder,
   installAgentGit,
   installAgentZip,
@@ -44,7 +44,6 @@ import {
   installWorkflowZip,
   marketplaceSupported,
   missingStarterPacks,
-  verifyCapability,
   type CapabilityVerification,
 } from "@/lib/friday/marketplace";
 
@@ -52,7 +51,7 @@ export interface CapabilityImportProps {
   tree: CapabilityTree;
   /** Ids already on disk (`tree/segment/slug`). */
   installedIds: string[];
-  onChanged: () => void | Promise<void>;
+  onChanged: () => unknown;
   label?: string;
 }
 
@@ -77,44 +76,6 @@ export function CapabilityImport({
   const workflowExtras = tree === "workflows";
   const packExtras = agentExtras || moduleExtras || pluginExtras || workflowExtras;
 
-  /**
-   * Report the REAL test-before-enable outcome. A pack that failed its sandbox
-   * test stays installed-but-disabled and the owner sees the actual error (or
-   * the manual dependency steps) with a Retry that re-runs the same test.
-   */
-  const reportVerification = (list: CapabilityVerification[] | undefined, fallback: string) => {
-    const results = list ?? [];
-    if (!results.length) {
-      toast.success(fallback);
-      return;
-    }
-    for (const result of results) {
-      if (result.ok) {
-        toast.success(
-          `${result.id ?? fallback} — ${describeVerification(result)}${
-            result.installed?.length ? ` (installed ${result.installed.join(", ")})` : ""
-          }`,
-        );
-        continue;
-      }
-      toast.error(describeVerification(result), {
-        duration: 20000,
-        description: result.id ? `${result.id} stays disabled until this passes.` : undefined,
-        action: result.id
-          ? {
-              label: "Retry",
-              onClick: async () => {
-                const retry = await verifyCapability(result.id as string);
-                await onChanged();
-                if (retry.ok) toast.success(`${result.id} — ${describeVerification(retry)}`);
-                else toast.error(describeVerification(retry), { duration: 20000 });
-              },
-            }
-          : undefined,
-      });
-    }
-  };
-
   const fromFile = async () => {
     setBusy("file");
     const result = await installFromFile(tree);
@@ -124,6 +85,7 @@ export function CapabilityImport({
       reportVerification(
         (result as { verification?: CapabilityVerification[] }).verification,
         `Imported into ${tree}.`,
+        onChanged,
       );
     } else if (result?.error && result.error !== "cancelled") {
       toast.error(result.error);
@@ -142,6 +104,7 @@ export function CapabilityImport({
       reportVerification(
         (result as { verification?: CapabilityVerification[] }).verification,
         `Imported into ${tree} from GitHub.`,
+        onChanged,
       );
     } else if (result?.error) {
       toast.error(result.error);
@@ -196,6 +159,7 @@ export function CapabilityImport({
               : workflowExtras
                 ? "Imported workflow pack(s)."
                 : "Imported module pack(s).",
+          onChanged,
         );
       } else if (result?.error && result.error !== "cancelled") {
         toast.error(result.error);

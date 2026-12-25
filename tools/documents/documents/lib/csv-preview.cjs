@@ -5,7 +5,7 @@ const path = require("node:path");
 const ELECTRON = path.join(__dirname, "..", "..", "..", "..", "electron");
 
 const fs = require("node:fs");
-const contract = require(path.join(ELECTRON, "friday-contract.cjs"));
+const { locate } = require(path.join(ELECTRON, "workspace-file.cjs"));
 
 function workspaceRoot(input = {}) {
   const contract = require(path.join(ELECTRON, "friday-contract.cjs"));
@@ -21,13 +21,16 @@ function needRoot(root) {
 }
 
 function inside(root, inputPath) {
-  return contract.resolveInside(root, inputPath);
+  return locate(root, inputPath);
 }
 
 async function run({ path: rel, text, root } = {}) {
   const documents = require(path.join(ELECTRON, "document-extract.cjs"));
   if (text != null && String(text).length) {
-    return { ok: true, ...documents.extract({ filename: "preview.csv", text: String(text) }) };
+    return {
+      ok: true,
+      ...documents.extract({ filename: "preview.csv", text: String(text), keepHeaders: true }),
+    };
   }
   const dir = workspaceRoot({ root });
   const missing = needRoot(dir);
@@ -39,6 +42,7 @@ async function run({ path: rel, text, root } = {}) {
   const extracted = documents.extract({
     filename: path.basename(resolved.path),
     bytes: fs.readFileSync(resolved.path),
+    keepHeaders: true,
   });
   return extracted.error
     ? { ok: false, ...extracted }

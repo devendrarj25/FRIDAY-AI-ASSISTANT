@@ -1,9 +1,8 @@
 // FRIDAY · tools/documents/pdf-studio · PDF Studio
 //
-// Read, OCR, render, rotate, extract, reorder, compress, watermark, protect and unlock PDFs. qpdf (Install Manager)
-// does the page surgery and encryption when present; the bundled pypdfium2 does rotate, extract, reorder, watermark
-// and unlock without it (py/pdf_tool.py). Merge and split stay in Documents › work. Folder rules and process runs
-// come from electron/toolkit-runtime.cjs; tests pass a stand-in runtime as the third argument.
+// Read, OCR, merge, split, render, rotate, extract, reorder, compress, watermark, protect and unlock PDFs. qpdf (Install Manager)
+// does the page surgery and encryption when present; the bundled pypdfium2 merges, splits, and does rotate, extract,
+// reorder, watermark and unlock without it (py/pdf_tool.py). Folder rules and process runs come from electron/toolkit-runtime.cjs; tests pass a stand-in runtime as the third argument.
 
 const fs = require("node:fs");
 const path = require("node:path");
@@ -113,7 +112,6 @@ async function info(rt, c, p) {
   return {
     ...res,
     file: shown(c, src.abs),
-    also: "Merge and split: Documents › work (merge, split).",
   };
 }
 
@@ -130,7 +128,7 @@ async function ocr(rt, c, p) {
   if (src.error) return fail(src.error);
   const size = fs.statSync(src.abs).size;
   if (size > MAX_OCR_BYTES)
-    return fail("That PDF is over 80 MB; split it first (Documents › work).");
+    return fail("That PDF is over 80 MB; split it first (PDF Studio › split).");
   // A PDF with real text is read directly (pdfplumber, seconds); only a scanned one goes on to OCR.
   const direct = await python(rt, { op: "page_text", path: src.abs, segments: null });
   if (direct && direct.ok && Array.isArray(direct.pages)) {
@@ -160,9 +158,11 @@ async function ocr(rt, c, p) {
     engine: out.engine || (out.ocr ? "ocr" : "pdf-text"),
     chars: text.length,
     text: text.slice(0, 100000),
-    truncated: text.length > 100000,
+    truncated: text.length > 100000 || Boolean(out.truncated),
     note: out.ocr
-      ? undefined
+      ? out.pagesRead
+        ? `Only the first ${out.pagesRead} of ${out.pages} pages were read. Split the PDF to read the rest.`
+        : undefined
       : "This PDF already has real text, so it was read directly (no OCR needed).",
   };
 }
@@ -259,6 +259,62 @@ async function imagesToPdf(rt, c, p) {
   const res = await python(rt, { op: "images_to_pdf", paths: abs, out: out.path });
   if (!res || res.ok === false) return res || fail("PDF Studio's helper gave no answer.");
   return written(c, out.path, { pages: res.pages });
+}
+
+async function merge(rt, c, p) {
+  const list = Array.isArray(p.paths) ? p.paths.map(String).filter(Boolean) : [];
+  if (list.length < 2) return fail("List at least two PDFs, in the order you want them.");
+  if (list.length > 200) return fail("Up to 200 PDFs at a time.");
+  const abs = [];
+  for (const item of list) {
+    const src = await source(rt, c, { path: item });
+    if (src.error) return fail(src.error);
+    abs.push(src.abs);
+  }
+  if (p.out && !/\.pdf$/i.test(String(p.out))) return fail("Name the new PDF, ending in .pdf.");
+  const out = await target(rt, c, p, abs[0], "merged");
+  if (out.error) return fail(out.error);
+  if (abs.some((file) => path.resolve(file) === path.resolve(out.abs)))
+    return fail("Write the result to a new file, not over one of the originals.");
+  if (p.probe)
+    return { ok: true, probe: true, would: "merge", count: abs.length, out: shown(c, out.abs) };
+  const res = await python(rt, { op: "merge", paths: abs, out: out.abs });
+  if (!res || res.ok === false) return res || fail("PDF Studio's helper gave no answer.");
+  return written(c, out.abs, { merged: abs.length, pages: res.pages, engine: res.engine });
+}
+
+async function split(rt, c, p) {
+  const src = await source(rt, c, p);
+  if (src.error) return fail(src.error);
+  const seg = segmentsOf(p.pages);
+  if (seg.error) return fail(seg.error);
+  const every = p.every == null ? 1 : Number(p.every);
+  if (!Number.isInteger(every) || every < 1) return fail("Say how many pages each file gets.");
+  const stem = path.basename(src.abs, path.extname(src.abs));
+  const dir = await rt.resolveWrite(
+    c,
+    String(p.out || path.join(path.dirname(src.abs), `${stem}-parts`)),
+  );
+  if (!dir || dir.ok === false) return fail((dir && dir.error) || "FRIDAY may not write there.");
+  if (fs.existsSync(dir.path)) {
+    if (!fs.statSync(dir.path).isDirectory())
+      return fail(`${shown(c, dir.path)} is a file. Name a folder for the parts.`);
+    if (fs.readdirSync(dir.path).length && !p.overwrite)
+      return fail(
+        `${shown(c, dir.path)} already has files. Say overwrite, or name another folder.`,
+      );
+  }
+  if (p.probe) return { ok: true, probe: true, would: "split", folder: shown(c, dir.path) };
+  const res = await python(rt, {
+    op: "split",
+    path: src.abs,
+    segments: seg.segments,
+    every,
+    outDir: dir.path,
+    stem,
+  });
+  if (!res || res.ok === false) return res || fail("PDF Studio's helper gave no answer.");
+  return { ...res, folder: shown(c, dir.path) };
 }
 
 async function needQpdf(rt) {
@@ -361,6 +417,8 @@ const ACTIONS = {
   rotate: (rt, c, p) => pageSurgery(rt, c, p, "rotate"),
   extract_pages: (rt, c, p) => pageSurgery(rt, c, p, "extract"),
   reorder: (rt, c, p) => pageSurgery(rt, c, p, "reorder"),
+  merge,
+  split,
   images_to_pdf: imagesToPdf,
   compress,
   watermark,

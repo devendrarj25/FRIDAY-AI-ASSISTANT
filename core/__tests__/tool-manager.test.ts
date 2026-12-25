@@ -481,7 +481,9 @@ describe("managing tools", () => {
       "enable the delete action of the files tool",
       host("waiting", waiting),
     );
-    expect(filed?.text).toMatch(/NOT been done yet/);
+    expect(filed?.text).toMatch(/waits for your approval in Self-management/);
+    expect(filed?.text).toMatch(/Nothing has changed yet/);
+    expect(filed?.text).not.toMatch(/\bdone\b/);
     expect(waiting.map((c) => c.kind)).toEqual(["gate"]); // nothing applied behind the owner's back
     const rejected = await manageTools(
       "enable the delete action of the files tool",
@@ -537,7 +539,7 @@ describe("managing tools", () => {
       host("done", calls),
     );
     expect(on?.ok).toBe(false);
-    expect(on?.text).toMatch(/sensitive, so only the owner switches it on/);
+    expect(on?.text).toMatch(/sensitive, so only you switch it on, on the Tools page/);
     const run = await manageTools(
       "run the secrets vault tool get_value github",
       host("done", calls),
@@ -586,7 +588,7 @@ describe("managing tools", () => {
       host("done", calls),
     );
     expect(calls).toEqual([{ kind: "create", detail: { goal: "converts celsius to fahrenheit" } }]);
-    expect(out?.text).toMatch(/installed only after the owner approves/);
+    expect(out?.text).toMatch(/installed only after you approve it/);
     expect(out?.text).toMatch(/NOT installed yet/);
   });
 
@@ -684,19 +686,22 @@ describe("wired into the chat and voice turn", () => {
 
   it("tool management is answered first, and such a turn routes no skill, agent or tool", () => {
     const tool = brain.indexOf("manageToolsFromPrompt(prompt");
+    const packs = brain.indexOf("await managePacks(prompt)");
     const plugin = brain.indexOf("managePluginsFromPrompt(prompt)");
     const skill = brain.indexOf("manageSkillsFromPrompt(prompt)");
+    const route = brain.indexOf("await routeSkills(prompt)");
     expect(tool).toBeGreaterThan(-1);
-    expect(plugin).toBeGreaterThan(tool);
+    expect(packs).toBeGreaterThan(tool);
+    expect(route).toBeGreaterThan(packs);
+    // Plugins before skills, both loaded only when the words name one.
     expect(skill).toBeGreaterThan(plugin);
+    expect(brain).toContain("if (!PACK_MANAGER_WORDS.test(prompt)) return null;");
     expect(brain).toContain("manageToolsFromPrompt(prompt, { voice: spoken })");
     // A turn the manager answered routes no tool; the live-fact lane's runs are reused, never run twice.
     expect(brain).toContain(
       "liveToolRuns ?? (managed ? [] : await routeTools(prompt).catch(() => [] as ToolRun[]))",
     );
-    expect(brain).toContain(
-      'const tools = managed ? null : bound("tool-route", routeToolsRaw(prompt))',
-    );
+    expect(brain).toContain("const tools = managed ? null : boundTools();");
   });
 
   it("the real host uses the batch switch, the gate, the forge and the uninstall of the Tools page", () => {
@@ -728,9 +733,10 @@ describe("the chat turn loads the tool manager only for words that name a tool",
       "utf8",
     );
     expect(brain).toContain(
-      'TOOL_MANAGER_WORDS.test(prompt)\n        ? await (await import("./tool-manager"))',
+      // Text FRIDAY composed from a page or a file ("content") manages no tool.
+      '(!content && TOOL_MANAGER_WORDS.test(prompt)\n          ? await (await import("./tool-manager"))',
     );
-    expect(brain).not.toMatch(/^import .* from "\.\/tool-manager";$/m);
+    expect(brain).not.toMatch(/^import (?!type )[^;]* from "\.\/tool-manager";$/m);
   });
 });
 
@@ -959,8 +965,16 @@ describe("can you …? (a dry run over every toolkit, §6.3)", () => {
     expect(rain?.text).toMatch(/^Yes, Weather › rain check: Say whether it will rain\./);
     const none = canDo("bake a cake", true, tools, HEALTH, answer);
     expect(none?.text).toMatch(
-      /^No tool for that yet\. I can write one: say "create a tool that bake a cake"/,
+      /^No tool for that yet\. I can write one: say "create a tool to bake a cake"/,
     );
+    // The sentence it offers is one the manager reads back as a create.
+    expect(none?.chips).toEqual([
+      { label: "Create this tool", prompt: "create a tool to bake a cake" },
+    ]);
+    expect(parseToolCommand(none!.chips![0]!.prompt)).toEqual({
+      kind: "create",
+      goal: "bake a cake",
+    });
   });
 
   it("a polite request that a ready action can do, or that no tool covers, is left to the turn", () => {
@@ -1024,7 +1038,7 @@ describe("a private action's output stays with the owner", () => {
       const out = await manageTools("run the generators tool password", awareHost(), { voice });
       expect(out?.ok).toBe(true);
       expect(out?.text).not.toContain("Tr0ub4dor");
-      expect(out?.text).toMatch(/shown to the owner only/);
+      expect(out?.text).toMatch(/shown to you only/);
       expect(out?.privateOutput).toContain("Tr0ub4dor");
       expect(out?.toolOutput).toBeUndefined();
     }

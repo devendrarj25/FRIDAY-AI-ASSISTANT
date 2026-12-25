@@ -64,6 +64,9 @@ export interface CapabilityItem {
     kind: string;
     ref: string;
     risk: "safe" | "write" | "exec";
+    /** A tool step's action and its arguments. */
+    action?: string;
+    args?: Record<string, unknown>;
   }[];
   /** Human schedule string when the pack is a workflow; empty otherwise. */
   schedule: string;
@@ -169,12 +172,26 @@ export interface ToolUsageStat {
   avgMs: number;
 }
 
+/** How one action has done lately, from its recorded runs (`<toolkitId>#<action>`). */
+export interface ToolReliabilityStat {
+  /** `cooling`: paused for automatic use after failures; `trial`: one try is allowed; `new`: too few runs to say. */
+  state: "ready" | "cooling" | "trial" | "new";
+  score?: number | null;
+  failures: number;
+  counted?: number;
+  lastError?: string | null;
+  lastFailAt?: number | null;
+  until?: number | null;
+}
+
 export interface ToolUsageReport {
   ok: boolean;
   total: number;
   today: number;
   toolkits: Record<string, ToolUsageStat & { actions: Record<string, ToolUsageStat> }>;
   actions: Record<string, ToolUsageStat>;
+  /** Absent on an older main process. */
+  reliability?: Record<string, ToolReliabilityStat>;
   error?: string;
 }
 
@@ -182,7 +199,17 @@ export interface ToolUsageReport {
 export interface ToolkitJob {
   id: string;
   toolkitId: string;
-  kind: "timer" | "alarm" | "stopwatch" | "recording" | "download" | "keep-awake" | "media";
+  kind:
+    | "timer"
+    | "alarm"
+    | "stopwatch"
+    | "recording"
+    | "download"
+    | "keep-awake"
+    | "media"
+    | "setup"
+    | "work"
+    | "share";
   label: string;
   startedAt: number;
   meta: Record<string, unknown>;
@@ -700,6 +727,11 @@ export async function runBuiltinReset(options: {
   return { ok: true };
 }
 
+/** What a refresh of the list came to. */
+export type CapabilityRefreshResult = { ok: boolean; error?: string };
+/** `refresh` answers its result; it also fits every handler that expects nothing back (onRetry, onImported). */
+export type CapabilityRefresh = (() => Promise<CapabilityRefreshResult>) & (() => Promise<void>);
+
 /** The next list state after a read: a failed read keeps what was shown and names the error. */
 export function settleCapabilityList(
   previous: CapabilityIndex | null,
@@ -718,15 +750,18 @@ export function useCapabilities(tree?: CapabilityTree) {
   const [error, setError] = useState<string | null>(null);
   const indexRef = useRef<CapabilityIndex | null>(null);
 
-  const refresh = useCallback(async () => {
-    if (!isDesktopApp()) return;
+  /** Reads the list again and says whether it worked; a failed read keeps the list that was shown. */
+  const readList = useCallback(async (): Promise<CapabilityRefreshResult> => {
+    if (!isDesktopApp()) return { ok: false, error: RESET_DESKTOP_TEXT };
     const next = await listCapabilities();
     const settled = settleCapabilityList(indexRef.current, next);
     indexRef.current = settled.index;
     setIndex(settled.index);
     setError(settled.error);
     setLoading(false);
+    return settled.error ? { ok: false, error: settled.error } : { ok: true };
   }, []);
+  const refresh = readList as CapabilityRefresh;
 
   useEffect(() => {
     if (!isDesktopApp()) return;

@@ -1,0 +1,1716 @@
+{
+  "npm-react-latest": {
+    "name": "react",
+    "version": "19.3.1",
+    "description": "React is a JavaScript library for building user interfaces.",
+    "license": "MIT",
+    "homepage": "https://react.dev/",
+    "repository": {
+      "url": "git+https://github.com/react/react.git",
+      "type": "git",
+      "directory": "packages/react"
+    },
+    "engines": {
+      "node": ">=0.10.0"
+    }
+  },
+  "npm-react-downloads": {
+    "downloads": 296044206,
+    "start": "2026-12-18",
+    "end": "2026-12-24",
+    "package": "react"
+  },
+  "npm-search": {
+    "objects": [
+      {
+        "downloads": {
+          "monthly": 140801,
+          "weekly": 34593
+        },
+        "package": {
+          "name": "@firecrawl/pdf-inspector-wasm",
+          "version": "1.27.2",
+          "description": "Browser WebAssembly bindings for the pdf-inspector Rust PDF parser",
+          "license": "MIT",
+          "date": "2026-12-03T08:05:01.743Z"
+        }
+      },
+      {
+        "downloads": {
+          "monthly": 227,
+          "weekly": 126
+        },
+        "package": {
+          "name": "@pixdif/pdf-parser",
+          "version": "0.10.3",
+          "description": "PDF Parser",
+          "license": "MIT",
+          "date": "2025-04-04T08:05:18.518Z"
+        }
+      }
+    ],
+    "total": 2
+  },
+  "pypi-requests": {
+    "info": {
+      "name": "requests",
+      "version": "2.34.2",
+      "summary": "Python HTTP for Humans.",
+      "license": "Apache-2.0",
+      "license_expression": null,
+      "home_page": null,
+      "project_urls": {
+        "Documentation": "https://requests.readthedocs.io",
+        "Source": "https://github.com/psf/requests"
+      },
+      "requires_python": ">=3.10",
+      "yanked": false,
+      "yanked_reason": null
+    },
+    "urls": [
+      {
+        "upload_time_iso_8601": "2026-05-14T19:25:26.443000Z"
+      }
+    ]
+  },
+  "pypi-stats": {
+    "data": {
+      "last_day": 49480249,
+      "last_month": 1492328943,
+      "last_week": 341827186
+    },
+    "package": "requests",
+    "type": "recent_downloads"
+  },
+  "nuget-query": {
+    "totalHits": 1,
+    "data": [
+      {
+        "id": "Newtonsoft.Json",
+        "version": "13.0.4",
+        "description": "Json.NET is a popular high-performance JSON framework for .NET",
+        "projectUrl": "https://www.newtonsoft.com/json",
+        "totalDownloads": 10324028722
+      }
+    ]
+  },
+  "crates-serde": {
+    "crate": {
+      "name": "serde",
+      "description": "A generic serialization/deserialization framework",
+      "homepage": "https://serde.rs",
+      "repository": "https://github.com/serde-rs/serde",
+      "downloads": 2015444472,
+      "max_stable_version": "1.0.230",
+      "max_version": "1.0.230",
+      "default_version": "1.0.230",
+      "yanked": false
+    }
+  },
+  "deps-serde": {
+    "packageKey": {
+      "system": "CARGO",
+      "name": "serde"
+    },
+    "versions": [
+      {
+        "versionKey": {
+          "system": "CARGO",
+          "name": "serde",
+          "version": "0.0.0"
+        },
+        "publishedAt": "2014-12-05T20:20:39Z",
+        "isDefault": false,
+        "isDeprecated": false,
+        "deprecatedReason": ""
+      },
+      {
+        "versionKey": {
+          "system": "CARGO",
+          "name": "serde",
+          "version": "0.8.0-rc1"
+        },
+        "publishedAt": "2016-07-17T18:48:35Z",
+        "isDefault": false,
+        "isDeprecated": false,
+        "deprecatedReason": ""
+      },
+      {
+        "versionKey": {
+          "system": "CARGO",
+          "name": "serde",
+          "version": "1.0.97"
+        },
+        "publishedAt": "2019-07-17T21:57:56Z",
+        "isDefault": false,
+        "isDeprecated": false,
+        "deprecatedReason": ""
+      },
+      {
+        "versionKey": {
+          "system": "CARGO",
+          "name": "serde",
+          "version": "1.0.98"
+        },
+        "publishedAt": "2019-07-28T17:34:04Z",
+        "isDefault": false,
+        "isDeprecated": false,
+        "deprecatedReason": ""
+      },
+      {
+        "versionKey": {
+          "system": "CARGO",
+          "name": "serde",
+          "version": "1.0.99"
+        },
+        "publishedAt": "2019-08-16T18:50:51Z",
+        "isDefault": false,
+        "isDeprecated": false,
+        "deprecatedReason": ""
+      },
+      {
+        "versionKey": {
+          "system": "CARGO",
+          "name": "serde",
+          "version": "1.0.230"
+        },
+        "publishedAt": "2026-12-08T22:29:31Z",
+        "isDefault": true,
+        "isDeprecated": false,
+        "deprecatedReason": ""
+      }
+    ]
+  },
+  "deps-serde-version": {
+    "versionKey": {
+      "system": "CARGO",
+      "name": "serde",
+      "version": "1.0.200"
+    },
+    "publishedAt": "2024-05-01T16:00:47Z",
+    "isDefault": false,
+    "isDeprecated": false,
+    "deprecatedReason": "",
+    "licenses": ["Apache-2.0 OR MIT"],
+    "advisoryKeys": [],
+    "links": [
+      {
+        "label": "SOURCE_REPO",
+        "url": "https://github.com/serde-rs/serde"
+      },
+      {
+        "label": "HOMEPAGE",
+        "url": "https://serde.rs"
+      },
+      {
+        "label": "DOCUMENTATION",
+        "url": "https://docs.rs/serde"
+      }
+    ],
+    "slsaProvenances": [],
+    "attestations": [],
+    "registries": ["https://crates.io/"],
+    "relatedProjects": [
+      {
+        "projectKey": {
+          "id": "github.com/serde-rs/serde"
+        },
+        "relationProvenance": "UNVERIFIED_METADATA",
+        "relationType": "SOURCE_REPO"
+      }
+    ]
+  },
+  "deps-serde-requirements": {
+    "cargo": {
+      "dependencies": [
+        {
+          "name": "serde_derive",
+          "requirement": "=1.0.200",
+          "kind": "normal",
+          "optional": false,
+          "packageAlias": "",
+          "usesDefaultFeatures": true,
+          "features": [],
+          "target": "cfg(any())"
+        },
+        {
+          "name": "serde_derive",
+          "requirement": "^1",
+          "kind": "normal",
+          "optional": true,
+          "packageAlias": "",
+          "usesDefaultFeatures": true,
+          "features": [],
+          "target": ""
+        },
+        {
+          "name": "serde_derive",
+          "requirement": "^1",
+          "kind": "dev",
+          "optional": false,
+          "packageAlias": "",
+          "usesDefaultFeatures": true,
+          "features": [],
+          "target": ""
+        }
+      ],
+      "features": [
+        {
+          "name": "alloc",
+          "implies": []
+        },
+        {
+          "name": "default",
+          "implies": ["std"]
+        },
+        {
+          "name": "derive",
+          "implies": ["serde_derive"]
+        },
+        {
+          "name": "rc",
+          "implies": []
+        },
+        {
+          "name": "std",
+          "implies": []
+        },
+        {
+          "name": "unstable",
+          "implies": []
+        }
+      ]
+    }
+  },
+  "deps-react-dom-version": {
+    "versionKey": {
+      "system": "NPM",
+      "name": "react-dom",
+      "version": "18.2.0"
+    },
+    "publishedAt": "2022-06-14T19:46:48Z",
+    "isDefault": false,
+    "isDeprecated": false,
+    "deprecatedReason": "",
+    "licenses": ["MIT"],
+    "advisoryKeys": [],
+    "links": [
+      {
+        "label": "HOMEPAGE",
+        "url": "https://reactjs.org/"
+      },
+      {
+        "label": "ISSUE_TRACKER",
+        "url": "https://github.com/facebook/react/issues"
+      },
+      {
+        "label": "ORIGIN",
+        "url": "https://registry.npmjs.org/react-dom/18.2.0"
+      },
+      {
+        "label": "SOURCE_REPO",
+        "url": "git+https://github.com/facebook/react.git"
+      }
+    ]
+  },
+  "deps-react-dom-requirements": {
+    "npm": {
+      "dependencies": {
+        "dependencies": [
+          {
+            "name": "loose-envify",
+            "requirement": "^1.1.0"
+          },
+          {
+            "name": "scheduler",
+            "requirement": "^0.23.0"
+          }
+        ],
+        "devDependencies": [],
+        "optionalDependencies": [],
+        "peerDependencies": [
+          {
+            "name": "react",
+            "requirement": "^18.2.0"
+          }
+        ],
+        "bundleDependencies": [],
+        "peerDependencyMetadata": []
+      },
+      "bundled": [],
+      "os": [],
+      "cpu": []
+    }
+  },
+  "osv-lodash": {
+    "vulns": [
+      {
+        "id": "GHSA-29mw-wpgm-hmr9",
+        "summary": "Regular Expression Denial of Service (ReDoS) in lodash",
+        "aliases": ["CVE-2020-28500"],
+        "modified": "2025-09-29T21:12:31.102523Z",
+        "published": "2022-01-06T20:30:46Z",
+        "severity": [
+          {
+            "type": "CVSS_V3",
+            "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+          }
+        ],
+        "details": "All versions of package lodash prior to 4.17.21 are vulnerable to Regular Expression Denial of Service (ReDoS) via the `toNumber`, `trim` and `trimEnd` functions. \n\nSteps to reproduce (provided by reporter Liyuan Chen):\n```js\nvar lo = require('lodash');\n\nfunction build_blank(n) {\n    var ret = \"1\"\n ",
+        "database_specific": {
+          "severity": "MODERATE",
+          "cwe_ids": ["CWE-1333", "CWE-400"]
+        },
+        "affected": [
+          {
+            "package": {
+              "name": "lodash",
+              "ecosystem": "npm",
+              "purl": "pkg:npm/lodash"
+            },
+            "ranges": [
+              {
+                "type": "SEMVER",
+                "events": [
+                  {
+                    "introduced": "4.0.0"
+                  },
+                  {
+                    "fixed": "4.17.21"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "package": {
+              "name": "lodash-es",
+              "ecosystem": "npm",
+              "purl": "pkg:npm/lodash-es"
+            },
+            "ranges": [
+              {
+                "type": "SEMVER",
+                "events": [
+                  {
+                    "introduced": "4.0.0"
+                  },
+                  {
+                    "fixed": "4.17.21"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "package": {
+              "name": "lodash.trimend",
+              "ecosystem": "npm",
+              "purl": "pkg:npm/lodash.trimend"
+            },
+            "ranges": [
+              {
+                "type": "SEMVER",
+                "events": [
+                  {
+                    "introduced": "4.0.0"
+                  },
+                  {
+                    "last_affected": "4.5.1"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "GHSA-35jh-r3h4-6jhm",
+        "summary": "Command Injection in lodash",
+        "aliases": ["CVE-2021-23337"],
+        "modified": "2026-10-17T02:55:38.085813876Z",
+        "published": "2021-05-06T16:05:51Z",
+        "severity": [
+          {
+            "type": "CVSS_V3",
+            "score": "CVSS:3.1/AV:N/AC:L/PR:H/UI:N/S:U/C:H/I:H/A:H"
+          }
+        ],
+        "details": "`lodash` versions prior to 4.17.21 are vulnerable to Command Injection via the template function.",
+        "database_specific": {
+          "severity": "HIGH",
+          "cwe_ids": ["CWE-77", "CWE-94"]
+        },
+        "affected": [
+          {
+            "package": {
+              "name": "lodash",
+              "ecosystem": "npm",
+              "purl": "pkg:npm/lodash"
+            },
+            "ranges": [
+              {
+                "type": "SEMVER",
+                "events": [
+                  {
+                    "introduced": "0"
+                  },
+                  {
+                    "fixed": "4.17.21"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "package": {
+              "name": "lodash-es",
+              "ecosystem": "npm",
+              "purl": "pkg:npm/lodash-es"
+            },
+            "ranges": [
+              {
+                "type": "SEMVER",
+                "events": [
+                  {
+                    "introduced": "0"
+                  },
+                  {
+                    "fixed": "4.17.21"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "package": {
+              "name": "lodash.template",
+              "ecosystem": "npm",
+              "purl": "pkg:npm/lodash.template"
+            },
+            "ranges": [
+              {
+                "type": "SEMVER",
+                "events": [
+                  {
+                    "introduced": "0"
+                  },
+                  {
+                    "last_affected": "4.5.0"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "GHSA-r5fr-rjxr-66jc",
+        "summary": "lodash vulnerable to Code Injection via `_.template` imports key names",
+        "aliases": ["CVE-2026-4800"],
+        "modified": "2026-10-17T02:56:15.633068434Z",
+        "published": "2026-04-01T23:51:12Z",
+        "severity": [
+          {
+            "type": "CVSS_V3",
+            "score": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H"
+          }
+        ],
+        "details": "### Impact\n\nThe fix for [CVE-2021-23337](https://github.com/advisories/GHSA-35jh-r3h4-6jhm) added validation for the `variable` option in `_.template` but did not apply the same validation to `options.imports` key names. Both paths flow into the same `Function()` constructor sink.\n\nWhen an applicati",
+        "database_specific": {
+          "severity": "HIGH",
+          "cwe_ids": ["CWE-94"]
+        },
+        "affected": [
+          {
+            "package": {
+              "name": "lodash",
+              "ecosystem": "npm",
+              "purl": "pkg:npm/lodash"
+            },
+            "ranges": [
+              {
+                "type": "SEMVER",
+                "events": [
+                  {
+                    "introduced": "4.0.0"
+                  },
+                  {
+                    "fixed": "4.18.0"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "package": {
+              "name": "lodash-es",
+              "ecosystem": "npm",
+              "purl": "pkg:npm/lodash-es"
+            },
+            "ranges": [
+              {
+                "type": "SEMVER",
+                "events": [
+                  {
+                    "introduced": "4.0.0"
+                  },
+                  {
+                    "fixed": "4.18.0"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "package": {
+              "name": "lodash-amd",
+              "ecosystem": "npm",
+              "purl": "pkg:npm/lodash-amd"
+            },
+            "ranges": [
+              {
+                "type": "SEMVER",
+                "events": [
+                  {
+                    "introduced": "4.0.0"
+                  },
+                  {
+                    "fixed": "4.18.0"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "GHSA-xxjr-mmjv-4gpg",
+        "summary": "Lodash has Prototype Pollution Vulnerability in `_.unset`, `_.omit`, and `_.pullAt` functions",
+        "aliases": ["CVE-2025-13465"],
+        "modified": "2026-11-04T03:15:10.832238351Z",
+        "published": "2026-01-21T23:01:22Z",
+        "severity": [
+          {
+            "type": "CVSS_V3",
+            "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:L/A:L"
+          },
+          {
+            "type": "CVSS_V4",
+            "score": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:L/VA:L/SC:H/SI:H/SA:H/E:P"
+          }
+        ],
+        "details": "### Impact\n\nThe `_.unset`, `_.omit`, and `_.pullAt` functions are vulnerable to prototype pollution. An attacker can pass crafted paths which cause Lodash to delete methods from global prototypes.\n\nThe issue permits deletion of properties but does not allow overwriting their original behavior.\n\n### ",
+        "database_specific": {
+          "severity": "MODERATE",
+          "cwe_ids": ["CWE-1321"]
+        },
+        "affected": [
+          {
+            "package": {
+              "name": "lodash",
+              "ecosystem": "npm",
+              "purl": "pkg:npm/lodash"
+            },
+            "ranges": [
+              {
+                "type": "SEMVER",
+                "events": [
+                  {
+                    "introduced": "4.0.0"
+                  },
+                  {
+                    "fixed": "4.17.23"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "package": {
+              "name": "lodash-amd",
+              "ecosystem": "npm",
+              "purl": "pkg:npm/lodash-amd"
+            },
+            "ranges": [
+              {
+                "type": "SEMVER",
+                "events": [
+                  {
+                    "introduced": "4.0.0"
+                  },
+                  {
+                    "fixed": "4.17.23"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "package": {
+              "name": "lodash-es",
+              "ecosystem": "npm",
+              "purl": "pkg:npm/lodash-es"
+            },
+            "ranges": [
+              {
+                "type": "SEMVER",
+                "events": [
+                  {
+                    "introduced": "4.0.0"
+                  },
+                  {
+                    "fixed": "4.17.23"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "osv-log4j-ghsa": {
+    "id": "GHSA-jfh8-c2jp-5v3q",
+    "summary": "Remote code injection in Log4j",
+    "aliases": ["CVE-2021-44228"],
+    "modified": "2025-10-22T19:37:02.616807Z",
+    "published": "2021-12-10T00:40:56Z",
+    "severity": [
+      {
+        "type": "CVSS_V3",
+        "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H/E:H"
+      }
+    ],
+    "details": "# Summary\n\nLog4j versions prior to 2.16.0 are subject to a remote code execution vulnerability via the ldap JNDI parser.\nAs per [Apache's Log4j security guide](https://logging.apache.org/log4j/2.x/security.html): Apache Log4j2 <=2.14.1 JNDI features used in configuration, log messages, and parameter",
+    "database_specific": {
+      "severity": "CRITICAL",
+      "cwe_ids": ["CWE-20", "CWE-400", "CWE-502", "CWE-917"]
+    },
+    "affected": [
+      {
+        "package": {
+          "name": "org.apache.logging.log4j:log4j-core",
+          "ecosystem": "Maven",
+          "purl": "pkg:maven/org.apache.logging.log4j/log4j-core"
+        },
+        "ranges": [
+          {
+            "type": "ECOSYSTEM",
+            "events": [
+              {
+                "introduced": "2.13.0"
+              },
+              {
+                "fixed": "2.15.0"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "package": {
+          "name": "org.apache.logging.log4j:log4j-core",
+          "ecosystem": "Maven",
+          "purl": "pkg:maven/org.apache.logging.log4j/log4j-core"
+        },
+        "ranges": [
+          {
+            "type": "ECOSYSTEM",
+            "events": [
+              {
+                "introduced": "2.0-beta9"
+              },
+              {
+                "fixed": "2.3.1"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "package": {
+          "name": "org.apache.logging.log4j:log4j-core",
+          "ecosystem": "Maven",
+          "purl": "pkg:maven/org.apache.logging.log4j/log4j-core"
+        },
+        "ranges": [
+          {
+            "type": "ECOSYSTEM",
+            "events": [
+              {
+                "introduced": "2.4"
+              },
+              {
+                "fixed": "2.12.2"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "osv-log4j-cve": {
+    "id": "CVE-2021-44228",
+    "aliases": ["GHSA-jfh8-c2jp-5v3q"],
+    "modified": "2026-10-24T10:30:50.770243089Z",
+    "published": "2021-12-10T10:15:09.143Z",
+    "severity": [
+      {
+        "type": "CVSS_V3",
+        "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H"
+      }
+    ],
+    "details": "Apache Log4j2 2.0-beta9 through 2.15.0 (excluding security releases 2.12.2, 2.12.3, and 2.3.1) JNDI features used in configuration, log messages, and parameters do not protect against attacker controlled LDAP and other JNDI related endpoints. An attacker who can control log messages or log message p",
+    "database_specific": {},
+    "affected": []
+  },
+  "nvd-log4j": {
+    "totalResults": 1,
+    "vulnerabilities": [
+      {
+        "cve": {
+          "id": "CVE-2021-44228",
+          "published": "2021-12-10T10:15:09.143",
+          "lastModified": "2026-08-11T19:33:44.513",
+          "vulnStatus": "Analyzed",
+          "descriptions": [
+            {
+              "lang": "en",
+              "value": "Apache Log4j2 2.0-beta9 through 2.15.0 (excluding security releases 2.12.2, 2.12.3, and 2.3.1) JNDI features used in configuration, log messages, and parameters do not protect against attacker controlled LDAP and other JNDI related endpoints. An attacker who can control log messages or log message parameters can execute arbitrary code loaded from LDAP servers when message lookup substitution is enabled. From log4j 2.15.0, this behavior has been disabled by default. From version 2.16.0 (along with 2.12.2, 2.12.3, and 2.3.1), this functionality has been completely removed. Note that this vulnerability is specific to log4j-core and does not affect log4net, log4cxx, or other Apache Logging Services projects."
+            }
+          ],
+          "metrics": {
+            "cvssMetricV31": [
+              {
+                "type": "Primary",
+                "cvssData": {
+                  "version": "3.1",
+                  "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H",
+                  "baseScore": 10.0,
+                  "baseSeverity": "CRITICAL",
+                  "attackVector": "NETWORK",
+                  "attackComplexity": "LOW",
+                  "privilegesRequired": "NONE",
+                  "userInteraction": "NONE",
+                  "scope": "CHANGED",
+                  "confidentialityImpact": "HIGH",
+                  "integrityImpact": "HIGH",
+                  "availabilityImpact": "HIGH"
+                }
+              },
+              {
+                "type": "Secondary",
+                "cvssData": {
+                  "version": "3.1",
+                  "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H",
+                  "baseScore": 10.0,
+                  "baseSeverity": "CRITICAL",
+                  "attackVector": "NETWORK",
+                  "attackComplexity": "LOW",
+                  "privilegesRequired": "NONE",
+                  "userInteraction": "NONE",
+                  "scope": "CHANGED",
+                  "confidentialityImpact": "HIGH",
+                  "integrityImpact": "HIGH",
+                  "availabilityImpact": "HIGH"
+                }
+              }
+            ],
+            "cvssMetricV2": [
+              {
+                "type": "Primary",
+                "cvssData": {
+                  "version": "2.0",
+                  "vectorString": "AV:N/AC:M/Au:N/C:C/I:C/A:C",
+                  "baseScore": 9.3,
+                  "accessVector": "NETWORK",
+                  "accessComplexity": "MEDIUM",
+                  "authentication": "NONE",
+                  "confidentialityImpact": "COMPLETE",
+                  "integrityImpact": "COMPLETE",
+                  "availabilityImpact": "COMPLETE"
+                },
+                "baseSeverity": "HIGH"
+              }
+            ]
+          },
+          "weaknesses": [
+            {
+              "description": [
+                {
+                  "lang": "en",
+                  "value": "CWE-20"
+                },
+                {
+                  "lang": "en",
+                  "value": "CWE-400"
+                },
+                {
+                  "lang": "en",
+                  "value": "CWE-502"
+                }
+              ]
+            },
+            {
+              "description": [
+                {
+                  "lang": "en",
+                  "value": "CWE-917"
+                }
+              ]
+            }
+          ],
+          "references": [
+            {
+              "url": "https://logging.apache.org/log4j/2.x/security.html",
+              "tags": ["Release Notes", "Vendor Advisory"]
+            },
+            {
+              "url": "https://msrc-blog.microsoft.com/2021/12/11/microsofts-response-to-cve-2021-44228-apache-log4j2/",
+              "tags": ["Patch", "Third Party Advisory", "Vendor Advisory"]
+            },
+            {
+              "url": "https://www.oracle.com/security-alerts/cpuapr2022.html",
+              "tags": ["Patch", "Third Party Advisory"]
+            },
+            {
+              "url": "https://www.oracle.com/security-alerts/cpujan2022.html",
+              "tags": ["Patch", "Third Party Advisory"]
+            },
+            {
+              "url": "http://packetstormsecurity.com/files/165261/Apache-Log4j2-2.14.1-Information-Disclosure.html",
+              "tags": ["Exploit", "Third Party Advisory", "VDB Entry"]
+            },
+            {
+              "url": "http://packetstormsecurity.com/files/165270/Apache-Log4j2-2.14.1-Remote-Code-Execution.html",
+              "tags": ["Exploit", "Third Party Advisory", "VDB Entry"]
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "kev": {
+    "catalogVersion": "2026.12.23",
+    "count": 5,
+    "vulnerabilities": [
+      {
+        "cveID": "CVE-2021-44228",
+        "vendorProject": "Apache",
+        "product": "Log4j2",
+        "vulnerabilityName": "Apache Log4j2 Remote Code Execution Vulnerability",
+        "dateAdded": "2021-12-10",
+        "shortDescription": "Apache Log4j2 contains a vulnerability where JNDI features do not protect against attacker-controlled JNDI-related endpoints, allowing for remote code execution.",
+        "requiredAction": "For all affected software assets for which updates exist, the only acceptable remediation actions are: 1) Apply updates; OR 2) remove affected assets from agency networks. Temporary mitigations using one of the measures provided at https://www.cisa.gov/uscert/ed-22-02-apache-log4j-recommended-mitigation-measures are only acceptable until updates are available.",
+        "dueDate": "2021-12-24",
+        "knownRansomwareCampaignUse": "Known",
+        "forensicTriage": "No",
+        "notes": "https://nvd.nist.gov/vuln/detail/CVE-2021-44228",
+        "cwes": ["CWE-20", "CWE-400", "CWE-502"]
+      },
+      {
+        "cveID": "CVE-2026-156442",
+        "vendorProject": "Quantum",
+        "product": "CatDV",
+        "vulnerabilityName": "Quantum CatDV Server Improper Neutralization of Special Elements used in an SQL Command Vulnerability",
+        "dateAdded": "2026-12-23",
+        "shortDescription": "Quantum CatDV Server contains an improper neutralization of special elements used in an SQL command vulnerability that allows a highly privileged authenticated user to impact application confidentiality and integrity over the network.",
+        "requiredAction": "Apply mitigations in accordance with vendor instructions, ensuring compliance with CISA’s BOD 26-04 Prioritizing Security Updates Based on Risk (see URL in Notes) guidance and CISA’s “Forensics Triage Requirements” (see URL in Notes). Follow applicable BOD 26-04 guidance for cloud services or discontinue use of the product if mitigations are unavailable. Stakeholders are responsible for evaluating each asset's internet exposure and ensuring adherence to BOD 26-04 patching guidelines.",
+        "dueDate": "2026-12-26",
+        "knownRansomwareCampaignUse": "Unknown",
+        "forensicTriage": "Yes",
+        "notes": "https://www.quantum.com/en/service-support/downloads-and-firmware/catdv ; https://www.squarebox.com/download/ServerReleaseNotes.html ; BOD 26-04: https://www.cisa.gov/news-events/directives/bod-26-04-prioritizing-security-updates-based-risk ; Forensics Triage Requirements: https://www.cisa.gov/news-events/directives/bod-26-04-implementation-guidance-prioritizing-security-updates-based-risk ; https://nvd.nist.gov/vuln/detail/CVE-2026-156442",
+        "cwes": ["CWE-89"]
+      },
+      {
+        "cveID": "CVE-2026-156441",
+        "vendorProject": "Quantum",
+        "product": "CatDV",
+        "vulnerabilityName": "Quantum CatDV Server Missing Authentication for Critical Function Vulnerability",
+        "dateAdded": "2026-12-23",
+        "shortDescription": "Quantum CatDV Server contains a missing authentication for critical function vulnerability that allows a remote unauthenticated attacker to create a user account, including an administrator account, and use the account to obtain authenticated access to the application.",
+        "requiredAction": "Apply mitigations in accordance with vendor instructions, ensuring compliance with CISA’s BOD 26-04 Prioritizing Security Updates Based on Risk (see URL in Notes) guidance and CISA’s “Forensics Triage Requirements” (see URL in Notes). Follow applicable BOD 26-04 guidance for cloud services or discontinue use of the product if mitigations are unavailable. Stakeholders are responsible for evaluating each asset's internet exposure and ensuring adherence to BOD 26-04 patching guidelines.",
+        "dueDate": "2026-12-26",
+        "knownRansomwareCampaignUse": "Unknown",
+        "forensicTriage": "Yes",
+        "notes": "https://www.quantum.com/en/service-support/downloads-and-firmware/catdv ; https://www.squarebox.com/download/ServerReleaseNotes.html ; BOD 26-04: https://www.cisa.gov/news-events/directives/bod-26-04-prioritizing-security-updates-based-risk ; Forensics Triage Requirements: https://www.cisa.gov/news-events/directives/bod-26-04-implementation-guidance-prioritizing-security-updates-based-risk ; https://nvd.nist.gov/vuln/detail/CVE-2026-156441",
+        "cwes": ["CWE-306"]
+      },
+      {
+        "cveID": "CVE-2026-145705",
+        "vendorProject": "Microsoft",
+        "product": "Windows",
+        "vulnerabilityName": "Microsoft Windows Out-of-bounds Read Vulnerability",
+        "dateAdded": "2026-12-16",
+        "shortDescription": "Microsoft Windows contains an out-of-bounds read vulnerability in HTTP.sys that allows an unauthenticated remote attacker to disclose sensitive memory by sending crafted HTTP requests.",
+        "requiredAction": "Apply mitigations in accordance with vendor instructions, ensuring compliance with CISA’s BOD 26-04 Prioritizing Security Updates Based on Risk (see URL in Notes) guidance and CISA’s “Forensics Triage Requirements” (see URL in Notes). Follow applicable BOD 26-04 guidance for cloud services or discontinue use of the product if mitigations are unavailable. Stakeholders are responsible for evaluating each asset's internet exposure and ensuring adherence to BOD 26-04 patching guidelines.",
+        "dueDate": "2026-12-19",
+        "knownRansomwareCampaignUse": "Unknown",
+        "forensicTriage": "No",
+        "notes": "https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-145705 ; BOD 26-04: https://www.cisa.gov/news-events/directives/bod-26-04-prioritizing-security-updates-based-risk ; Forensics Triage Requirements: https://www.cisa.gov/news-events/directives/bod-26-04-implementation-guidance-prioritizing-security-updates-based-risk ; https://nvd.nist.gov/vuln/detail/CVE-2026-145705",
+        "cwes": ["CWE-125"]
+      },
+      {
+        "cveID": "CVE-2026-105519",
+        "vendorProject": "Microsoft",
+        "product": "Windows",
+        "vulnerabilityName": "Microsoft Windows Improper Resolution of Path Equivalence Vulnerability",
+        "dateAdded": "2026-12-10",
+        "shortDescription": "Microsoft Windows Internet Information Services (IIS) contains an improper resolution of path equivalence vulnerability that allows an unauthenticated attacker to execute code over a network. Successful exploitation requires an affected application to use ASP.NET Forms authentication and configuration-based access restrictions on a protected endpoint.",
+        "requiredAction": "Apply mitigations in accordance with vendor instructions, ensuring compliance with CISA’s BOD 26-04 Prioritizing Security Updates Based on Risk (see URL in Notes) guidance and CISA’s “Forensics Triage Requirements” (see URL in Notes). Follow applicable BOD 26-04 guidance for cloud services or discontinue use of the product if mitigations are unavailable. Stakeholders are responsible for evaluating each asset's internet exposure and ensuring adherence to BOD 26-04 patching guidelines.",
+        "dueDate": "2026-12-13",
+        "knownRansomwareCampaignUse": "Unknown",
+        "forensicTriage": "Yes",
+        "notes": "https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-105519 ; https://www.microsoft.com/en-us/msrc/blog/2026/12/customer-guidance-for-the-out-of-band-iis-security-update-cve-2026-105519 ;  BOD 26-04: https://www.cisa.gov/news-events/directives/bod-26-04-prioritizing-security-updates-based-risk ; Forensics Triage Requirements: https://www.cisa.gov/news-events/directives/bod-26-04-implementation-guidance-prioritizing-security-updates-based-risk ; https://nvd.nist.gov/vuln/detail/CVE-2026-105519",
+        "cwes": ["CWE-41"]
+      }
+    ]
+  },
+  "epss": {
+    "status": "OK",
+    "status-code": 200,
+    "version": "1.0",
+    "access": "public",
+    "total": 2,
+    "offset": 0,
+    "limit": 100,
+    "data": [
+      {
+        "cve": "CVE-2024-3094",
+        "epss": "0.909000000",
+        "percentile": "0.998110000",
+        "date": "2026-12-24"
+      },
+      {
+        "cve": "CVE-2021-44228",
+        "epss": "0.999990000",
+        "percentile": "1.000000000",
+        "date": "2026-12-24"
+      }
+    ]
+  },
+  "eol-products": {
+    "result": [
+      {
+        "name": "nodejs",
+        "label": "Node.js",
+        "aliases": ["node"]
+      },
+      {
+        "name": "python",
+        "label": "Python",
+        "aliases": []
+      },
+      {
+        "name": "ubuntu",
+        "label": "Ubuntu",
+        "aliases": ["ubuntu-linux"]
+      },
+      {
+        "name": "windows-server",
+        "label": "Microsoft Windows Server",
+        "aliases": ["windowsserver"]
+      },
+      {
+        "name": "windows",
+        "label": "Microsoft Windows",
+        "aliases": []
+      }
+    ]
+  },
+  "eol-python": {
+    "result": {
+      "name": "python",
+      "label": "Python",
+      "links": {
+        "html": "https://endoflife.date/python"
+      },
+      "releases": [
+        {
+          "name": "3.15",
+          "codename": null,
+          "label": "3.15",
+          "releaseDate": "2026-10-09",
+          "isLts": false,
+          "isEol": false,
+          "eolFrom": "2031-10-31",
+          "latest": {
+            "name": "3.15.3",
+            "date": "2026-12-08",
+            "link": "https://www.python.org/downloads/release/python-3153/"
+          }
+        },
+        {
+          "name": "3.14",
+          "codename": null,
+          "label": "3.14",
+          "releaseDate": "2025-10-07",
+          "isLts": false,
+          "isEol": false,
+          "eolFrom": "2030-10-31",
+          "latest": {
+            "name": "3.14.11",
+            "date": "2026-12-08",
+            "link": "https://www.python.org/downloads/release/python-31411/"
+          }
+        },
+        {
+          "name": "3.9",
+          "codename": null,
+          "label": "3.9",
+          "releaseDate": "2020-10-05",
+          "isLts": false,
+          "isEol": true,
+          "eolFrom": "2025-10-31",
+          "latest": {
+            "name": "3.9.25",
+            "date": "2025-10-31",
+            "link": "https://www.python.org/downloads/release/python-3925/"
+          }
+        },
+        {
+          "name": "2.7",
+          "codename": null,
+          "label": "2.7",
+          "releaseDate": "2010-07-03",
+          "isLts": false,
+          "isEol": true,
+          "eolFrom": "2020-01-01",
+          "latest": {
+            "name": "2.7.18",
+            "date": "2020-04-19",
+            "link": "https://www.python.org/downloads/release/python-2718/"
+          }
+        }
+      ]
+    }
+  },
+  "eol-windows": {
+    "result": {
+      "name": "windows",
+      "label": "Microsoft Windows",
+      "links": {
+        "html": "https://endoflife.date/windows"
+      },
+      "releases": [
+        {
+          "name": "11-25h2-w",
+          "codename": null,
+          "label": "11 25H2 (W)",
+          "releaseDate": "2025-09-30",
+          "isLts": false,
+          "isEol": false,
+          "eolFrom": "2027-10-12",
+          "isEoes": null,
+          "eoesFrom": null,
+          "latest": {
+            "name": "10.0.26200",
+            "date": null,
+            "link": "https://learn.microsoft.com/windows/release-health/windows11-release-information"
+          }
+        },
+        {
+          "name": "11-24h2-w",
+          "codename": null,
+          "label": "11 24H2 (W)",
+          "releaseDate": "2024-10-01",
+          "isLts": false,
+          "isEol": true,
+          "eolFrom": "2026-10-13",
+          "isEoes": null,
+          "eoesFrom": null,
+          "latest": {
+            "name": "10.0.26100",
+            "date": null,
+            "link": "https://learn.microsoft.com/windows/release-health/windows11-release-information"
+          }
+        },
+        {
+          "name": "10-22h2",
+          "codename": null,
+          "label": "10 22H2",
+          "releaseDate": "2022-10-18",
+          "isLts": false,
+          "isEol": true,
+          "eolFrom": "2025-10-14",
+          "isEoes": false,
+          "eoesFrom": "2028-10-10",
+          "latest": {
+            "name": "10.0.19045",
+            "date": null,
+            "link": "https://learn.microsoft.com/windows/release-health/release-information"
+          }
+        },
+        {
+          "name": "10-1507",
+          "codename": null,
+          "label": "10 1507",
+          "releaseDate": "2015-07-29",
+          "isLts": false,
+          "isEol": true,
+          "eolFrom": "2017-05-09",
+          "isEoes": null,
+          "eoesFrom": null,
+          "latest": {
+            "name": "10.0.10240",
+            "date": null,
+            "link": "https://learn.microsoft.com/lifecycle/announcements/windows-10-1507-cb-cbb-end-of-servicing"
+          }
+        }
+      ]
+    }
+  },
+  "ol-search": {
+    "numFound": 13,
+    "start": 0,
+    "numFoundExact": true,
+    "num_found": 13,
+    "documentation_url": "https://openlibrary.org/dev/docs/api/search",
+    "q": "godan premchand",
+    "offset": null,
+    "docs": [
+      {
+        "author_key": ["OL7619217A"],
+        "author_name": ["Premchand"],
+        "edition_count": 3,
+        "first_publish_year": 1899,
+        "key": "/works/OL26112603W",
+        "title": "Godan",
+        "ratings_average": 3.8333333
+      },
+      {
+        "author_key": ["OL4683A"],
+        "author_name": ["Munshi Premchand"],
+        "edition_count": 2,
+        "first_publish_year": 1979,
+        "key": "/works/OL10498373W",
+        "language": ["eng", "pan"],
+        "title": "Godan",
+        "ratings_average": 3.8333333
+      },
+      {
+        "author_key": ["OL4683A"],
+        "author_name": ["Munshi Premchand"],
+        "edition_count": 13,
+        "first_publish_year": 1939,
+        "key": "/works/OL332076W",
+        "language": ["hin", "guj", "eng"],
+        "title": "Godāna",
+        "subject": [
+          "Peasantry",
+          "Fiction",
+          "Fiction, general",
+          "India, fiction",
+          "Peasants",
+          "Villages"
+        ],
+        "ratings_average": 3.5
+      }
+    ]
+  },
+  "ol-isbn": {
+    "title": "Fantastic Mr. Fox",
+    "publishers": ["Puffin"],
+    "publish_date": "October 1, 1988",
+    "number_of_pages": 96,
+    "languages": [
+      {
+        "key": "/languages/eng"
+      }
+    ],
+    "key": "/books/OL7353617M"
+  },
+  "ol-by-isbn": {
+    "numFound": 1,
+    "start": 0,
+    "numFoundExact": true,
+    "num_found": 1,
+    "documentation_url": "https://openlibrary.org/dev/docs/api/search",
+    "q": "isbn:9780140328721",
+    "offset": null,
+    "docs": [
+      {
+        "author_name": ["Roald Dahl"],
+        "edition_count": 161,
+        "first_publish_year": 1970,
+        "key": "/works/OL45804W",
+        "title": "Fantastic Mr Fox",
+        "subject": ["Animals", "Hunger", "Open Library Staff Picks", "Juvenile fiction"]
+      }
+    ]
+  },
+  "ol-author": {
+    "numFound": 473,
+    "start": 0,
+    "numFoundExact": true,
+    "num_found": 473,
+    "documentation_url": "https://openlibrary.org/dev/docs/api/search",
+    "q": "",
+    "offset": null,
+    "docs": [
+      {
+        "author_name": ["Munshi Premchand"],
+        "first_publish_year": 1946,
+        "key": "/works/OL331909W",
+        "title": "Short stories"
+      },
+      {
+        "author_name": ["Munshi Premchand"],
+        "first_publish_year": 1939,
+        "key": "/works/OL332076W",
+        "title": "Godāna"
+      },
+      {
+        "author_name": ["Munshi Premchand"],
+        "first_publish_year": 1936,
+        "key": "/works/OL332064W",
+        "title": "Nirmalā"
+      }
+    ]
+  },
+  "tv-search": [
+    {
+      "score": 0.8868638,
+      "show": {
+        "id": 47014,
+        "url": "https://www.tvmaze.com/shows/47014/panchayat",
+        "name": "Panchayat",
+        "language": "Hindi",
+        "genres": ["Drama", "Comedy"],
+        "status": "To Be Determined",
+        "averageRuntime": 36,
+        "premiered": "2020-04-03",
+        "ended": null,
+        "network": null,
+        "webChannel": {
+          "id": 3,
+          "name": "Prime Video",
+          "country": null,
+          "officialSite": "https://www.primevideo.com"
+        },
+        "rating": {
+          "average": null
+        },
+        "weight": 87,
+        "summary": "<p><b>Panchayat</b> captures the journey of engineering graduate Abhishek, who for lack of a better job option joins as secretary of a panchayat office in a remote village of Uttar Pradesh.</p>"
+      }
+    }
+  ],
+  "tv-episodes": {
+    "id": 47014,
+    "url": "https://www.tvmaze.com/shows/47014/panchayat",
+    "name": "Panchayat",
+    "language": "Hindi",
+    "genres": ["Drama", "Comedy"],
+    "status": "To Be Determined",
+    "averageRuntime": 36,
+    "premiered": "2020-04-03",
+    "ended": null,
+    "network": null,
+    "webChannel": {
+      "id": 3,
+      "name": "Prime Video",
+      "country": null,
+      "officialSite": "https://www.primevideo.com"
+    },
+    "rating": {
+      "average": null
+    },
+    "weight": 87,
+    "summary": "<p><b>Panchayat</b> captures the journey of engineering graduate Abhishek, who for lack of a better job option joins as secretary of a panchayat office in a remote village of Uttar Pradesh.</p>",
+    "_embedded": {
+      "episodes": [
+        {
+          "id": 1827818,
+          "name": "Gram Panchayat Phulera",
+          "season": 1,
+          "number": 1,
+          "airdate": "2020-04-03",
+          "airtime": "",
+          "airstamp": "2020-04-03T12:00:00+00:00",
+          "runtime": 35,
+          "summary": "An unwilling Abhishek Tripathi reaches Phulera to join as panchayat secretary of the village panchayat office. However, his first day at work turns out to be far worse than what he imagined."
+        },
+        {
+          "id": 1827819,
+          "name": "Bhootha Ped",
+          "season": 1,
+          "number": 2,
+          "airdate": "2020-04-03",
+          "airtime": "",
+          "airstamp": "2020-04-03T12:00:00+00:00",
+          "runtime": 33,
+          "summary": "As frequent power cuts hamper Abhishek's CAT preparation, he decides to take the matter in his own hands. Little did he know what he's up against."
+        },
+        {
+          "id": 1827820,
+          "name": "Chakke Wali Kursi",
+          "season": 1,
+          "number": 3,
+          "airdate": "2020-04-03",
+          "airtime": "",
+          "airstamp": "2020-04-03T12:00:00+00:00",
+          "runtime": 30,
+          "summary": "To make his life easier Abhishek buys a new comfortable chair, which has \"wheels\". In the process, he unknowingly ends up disrupting the panchayat office's power balance."
+        },
+        {
+          "id": 1827821,
+          "name": "Hamara Neta Kaisa Ho?",
+          "season": 1,
+          "number": 4,
+          "airdate": "2020-04-03",
+          "airtime": "",
+          "airstamp": "2020-04-03T12:00:00+00:00",
+          "runtime": 25,
+          "summary": "Under severe pressure to implement a government scheme, Abhishek pushes Pradhan Ji to make an extremely unpopular move. Will Pradhan Ji bow?"
+        },
+        {
+          "id": 1827822,
+          "name": "Computer Nahi Monitor",
+          "season": 1,
+          "number": 5,
+          "airdate": "2020-04-03",
+          "airtime": "",
+          "airstamp": "2020-04-03T12:00:00+00:00",
+          "runtime": 33,
+          "summary": "Bored with his mundane life, Abhishek decides to have a little bit of fun. But sometimes with great fun comes grave consequence."
+        },
+        {
+          "id": 1827823,
+          "name": "Bahot Hua Samman",
+          "season": 1,
+          "number": 6,
+          "airdate": "2020-04-03",
+          "airtime": "",
+          "airstamp": "2020-04-03T12:00:00+00:00",
+          "runtime": 23,
+          "summary": "To focus on his studies, Abhishek decides to put aside his ego. But for how long?"
+        },
+        {
+          "id": 1827824,
+          "name": "Ladka Tez Hai Lekin..",
+          "season": 1,
+          "number": 7,
+          "airdate": "2020-04-03",
+          "airtime": "",
+          "airstamp": "2020-04-03T12:00:00+00:00",
+          "runtime": 30,
+          "summary": "Finally, the much-awaited CAT exam is around the corner. As Abhishek juggles between his work and studies, Pradhan Ji sees him as a potential groom for his daughter. Is he the right choice?"
+        },
+        {
+          "id": 1827825,
+          "name": "Jab Jaago Tabhi Savera",
+          "season": 1,
+          "number": 8,
+          "airdate": "2020-04-03",
+          "airtime": "",
+          "airstamp": "2020-04-03T12:00:00+00:00",
+          "runtime": 36,
+          "summary": "Demotivated by his performance in CAT, Abhishek tries to come at peace with his reality. However, motivation comes to him in the most unexpected way."
+        },
+        {
+          "id": 2329556,
+          "name": "Naach",
+          "season": 2,
+          "number": 1,
+          "airdate": "2022-05-20",
+          "airtime": "",
+          "airstamp": "2022-05-20T12:00:00+00:00",
+          "runtime": 39,
+          "summary": "<p>Abhishek tries to save a deal derailed by an overenthusiastic Manju Devi. Prahlad and Vikas struggle with their doubts about Abhishek and Rinki.</p>"
+        },
+        {
+          "id": 2330510,
+          "name": "Bol Chaal Band",
+          "season": 2,
+          "number": 2,
+          "airdate": "2022-05-20",
+          "airtime": "",
+          "airstamp": "2022-05-20T12:00:00+00:00",
+          "runtime": 36,
+          "summary": "<p>Due to lagging village development work, a political opposition starts to emerge against Pradhan Ji. Abhishek's loyalty gets tested.</p>"
+        },
+        {
+          "id": 2330512,
+          "name": "Kranti",
+          "season": 2,
+          "number": 3,
+          "airdate": "2022-05-20",
+          "airtime": "",
+          "airstamp": "2022-05-20T12:00:00+00:00",
+          "runtime": 31,
+          "summary": "<p>Abhishek gives pace to the village development work. But not without hindrance.</p>"
+        },
+        {
+          "id": 2330513,
+          "name": "Tension",
+          "season": 2,
+          "number": 4,
+          "airdate": "2022-05-20",
+          "airtime": "",
+          "airstamp": "2022-05-20T12:00:00+00:00",
+          "runtime": 36,
+          "summary": "<p>On a slow office day Abhishek and Vikas find themselves in an unusual situation. It's a big day for Pradhan's family.</p>"
+        },
+        {
+          "id": 2330514,
+          "name": "Jaise Ko Taisa",
+          "season": 2,
+          "number": 5,
+          "airdate": "2022-05-20",
+          "airtime": "",
+          "airstamp": "2022-05-20T12:00:00+00:00",
+          "runtime": 29,
+          "summary": "<p>Political opposition against Pradhan's family takes its final shape. Abhishek picks a side, loud and clear.</p>"
+        },
+        {
+          "id": 2330515,
+          "name": "Aukaat",
+          "season": 2,
+          "number": 6,
+          "airdate": "2022-05-20",
+          "airtime": "",
+          "airstamp": "2022-05-20T12:00:00+00:00",
+          "runtime": 35,
+          "summary": "<p>A desperate Pradhan Ji makes an attempt to full-fill his biggest election promise. Abhishek gets a reality check, but in a harsh way.</p>"
+        },
+        {
+          "id": 2330516,
+          "name": "Dost Yaar",
+          "season": 2,
+          "number": 7,
+          "airdate": "2022-05-20",
+          "airtime": "",
+          "airstamp": "2022-05-20T12:00:00+00:00",
+          "runtime": 35,
+          "summary": "<p>Abhishek questions his importance in Pradhan's team. Pradhan Ji and Manju Devi have their own dilemmas.</p>"
+        },
+        {
+          "id": 2330517,
+          "name": "Parivaar",
+          "season": 2,
+          "number": 8,
+          "airdate": "2022-05-20",
+          "airtime": "",
+          "airstamp": "2022-05-20T12:00:00+00:00",
+          "runtime": 46,
+          "summary": "<p>Afraid of losing the perception battle to his political opponent Pradhan Ji makes a tough call. An upset Abhishek tries to emotionally detach himself from the people around.</p>"
+        }
+      ]
+    }
+  },
+  "tv-web": [
+    {
+      "name": "Unsteady Ground",
+      "season": 3,
+      "number": 85,
+      "airdate": "2026-12-24",
+      "airtime": "",
+      "airstamp": "2026-12-24T06:30:00+00:00",
+      "runtime": null,
+      "_embedded": {
+        "show": {
+          "id": 81804,
+          "url": "https://www.tvmaze.com/shows/81804/heart-beat",
+          "name": "Heart Beat",
+          "language": "Tamil",
+          "genres": ["Drama", "Medical"],
+          "status": "To Be Determined",
+          "averageRuntime": 22,
+          "premiered": "2024-03-08",
+          "ended": null,
+          "network": null,
+          "webChannel": {
+            "id": 164,
+            "name": "JioHotstar",
+            "country": {
+              "name": "India",
+              "code": "IN",
+              "timezone": "Asia/Kolkata"
+            },
+            "officialSite": "https://www.hotstar.com/in"
+          },
+          "rating": {
+            "average": null
+          },
+          "weight": 48,
+          "summary": "<p>RK Multispeciality Hospital is a beacon of hope and healing. Its doctors are resilient even when they have to deal with medical and personal challenges.</p>"
+        }
+      }
+    },
+    {
+      "name": "A Holiday Interrupted",
+      "season": 3,
+      "number": 86,
+      "airdate": "2026-12-24",
+      "airtime": "",
+      "airstamp": "2026-12-24T06:30:00+00:00",
+      "runtime": null,
+      "_embedded": {
+        "show": {
+          "id": 81804,
+          "url": "https://www.tvmaze.com/shows/81804/heart-beat",
+          "name": "Heart Beat",
+          "language": "Tamil",
+          "genres": ["Drama", "Medical"],
+          "status": "To Be Determined",
+          "averageRuntime": 22,
+          "premiered": "2024-03-08",
+          "ended": null,
+          "network": null,
+          "webChannel": {
+            "id": 164,
+            "name": "JioHotstar",
+            "country": {
+              "name": "India",
+              "code": "IN",
+              "timezone": "Asia/Kolkata"
+            },
+            "officialSite": "https://www.hotstar.com/in"
+          },
+          "rating": {
+            "average": null
+          },
+          "weight": 48,
+          "summary": "<p>RK Multispeciality Hospital is a beacon of hope and healing. Its doctors are resilient even when they have to deal with medical and personal challenges.</p>"
+        }
+      }
+    },
+    {
+      "name": "A Difficult Offer",
+      "season": 3,
+      "number": 87,
+      "airdate": "2026-12-24",
+      "airtime": "",
+      "airstamp": "2026-12-24T06:30:00+00:00",
+      "runtime": null,
+      "_embedded": {
+        "show": {
+          "id": 81804,
+          "url": "https://www.tvmaze.com/shows/81804/heart-beat",
+          "name": "Heart Beat",
+          "language": "Tamil",
+          "genres": ["Drama", "Medical"],
+          "status": "To Be Determined",
+          "averageRuntime": 22,
+          "premiered": "2024-03-08",
+          "ended": null,
+          "network": null,
+          "webChannel": {
+            "id": 164,
+            "name": "JioHotstar",
+            "country": {
+              "name": "India",
+              "code": "IN",
+              "timezone": "Asia/Kolkata"
+            },
+            "officialSite": "https://www.hotstar.com/in"
+          },
+          "rating": {
+            "average": null
+          },
+          "weight": 48,
+          "summary": "<p>RK Multispeciality Hospital is a beacon of hope and healing. Its doctors are resilient even when they have to deal with medical and personal challenges.</p>"
+        }
+      }
+    }
+  ],
+  "crossref-nature": {
+    "status": "ok",
+    "message": {
+      "DOI": "10.1038/nature14539",
+      "type": "journal-article",
+      "title": ["Deep learning"],
+      "container-title": ["Nature"],
+      "volume": "521",
+      "issue": "7553",
+      "page": "436-444",
+      "publisher": "Springer Science and Business Media LLC",
+      "issued": {
+        "date-parts": [[2015, 5, 27]]
+      },
+      "is-referenced-by-count": 80794,
+      "author": [
+        {
+          "given": "Yann",
+          "family": "LeCun"
+        },
+        {
+          "given": "Yoshua",
+          "family": "Bengio"
+        },
+        {
+          "given": "Geoffrey",
+          "family": "Hinton"
+        }
+      ]
+    }
+  },
+  "crossref-search": {
+    "status": "ok",
+    "message": {
+      "total-results": 1419639,
+      "items": [
+        {
+          "DOI": "10.1007/978-3-031-84300-6_13",
+          "title": ["Is Attention All You Need?"],
+          "issued": {
+            "date-parts": [[2025]]
+          },
+          "container-title": ["From Human Attention to Computational Attention"],
+          "type": "book-chapter",
+          "is-referenced-by-count": 61,
+          "URL": "https://doi.org/10.1007/978-3-031-84300-6_13",
+          "author": [
+            {
+              "given": "Patrick",
+              "family": "Mineault"
+            }
+          ]
+        },
+        {
+          "abstract": "<jats:p>This study discusses the parameters that define the value of artificial intelligence (AI) tokens based on user interaction, their pricing mechanism, and their correlation with the predicted value thus evaluating AI token valuation based on user engagement, pricing, and website visits. This study tests hypotheses that examine the factors that influence the value of AI tokens. Using data from ten AI tokens, the study employs correlation and regression analyses to examine these relationships. The results show that monthly active users (MAU) and website visits significantly predict valuation, while pricing shows a marginal effect. This research provides insights for stakeholders in understanding economic factors affecting AI token values, emphasizing user engagement and pricing strategies.&amp;nbsp;</jats:p>",
+          "DOI": "10.2139/ssrn.4993784",
+          "type": "posted-content",
+          "is-referenced-by-count": 0,
+          "title": [
+            "Attention Is All You Need: An Analysis Of The Valuation Of Artificial Intelligence Tokens"
+          ],
+          "issued": {
+            "date-parts": [[2024]]
+          },
+          "URL": "https://doi.org/10.2139/ssrn.4993784",
+          "author": [
+            {
+              "given": "Mfon",
+              "family": "Akpan"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "doi-zenodo": {
+    "type": "software",
+    "id": "https://doi.org/10.5281/zenodo.3509134",
+    "categories": ["python", "data science", "flexible", "pandas", "alignment", "data analysis"],
+    "author": [
+      {
+        "family": "The pandas development team"
+      }
+    ],
+    "issued": {
+      "date-parts": [[2026, 11, 30]]
+    },
+    "abstract": "Pandas is a powerful data structures for data analysis, time series, and statistics.",
+    "DOI": "10.5281/ZENODO.3509134",
+    "publisher": "Zenodo",
+    "title": "pandas-dev/pandas: Pandas",
+    "URL": "https://zenodo.org/doi/10.5281/zenodo.3509134",
+    "copyright": "BSD 3-Clause \"New\" or \"Revised\" License",
+    "version": "v3.1.2"
+  },
+  "arxiv-one": "<?xml version='1.0' encoding='UTF-8'?>\n<feed xmlns:opensearch=\"http://a9.com/-/spec/opensearch/1.1/\" xmlns:arxiv=\"http://arxiv.org/schemas/atom\" xmlns=\"http://www.w3.org/2005/Atom\">\n  <id>https://arxiv.org/api/zUwBFJ+vAUSpXAR7QFveSY/bZos</id>\n  <title>arXiv Query: search_query=&amp;id_list=1706.03762&amp;start=0&amp;max_results=10</title>\n  <updated>2026-12-25T12:35:32Z</updated>\n  <link href=\"https://arxiv.org/api/query?search_query=&amp;start=0&amp;max_results=10&amp;id_list=1706.03762\" type=\"application/atom+xml\"/>\n  <opensearch:itemsPerPage>10</opensearch:itemsPerPage>\n  <opensearch:totalResults>1</opensearch:totalResults>\n  <opensearch:startIndex>0</opensearch:startIndex>\n  <entry>\n    <id>http://arxiv.org/abs/1706.03762v7</id>\n    <title>Attention Is All You Need</title>\n    <updated>2023-08-02T00:41:18Z</updated>\n    <link href=\"https://arxiv.org/abs/1706.03762v7\" rel=\"alternate\" type=\"text/html\"/>\n    <link href=\"https://arxiv.org/pdf/1706.03762v7\" rel=\"related\" type=\"application/pdf\" title=\"pdf\"/>\n    <summary>The dominant sequence transduction models are based on complex recurrent or convolutional neural networks in an encoder-decoder configuration. The best performing models also connect the encoder and decoder through an attention mechanism. We propose a new simple network architecture, the Transformer, based solely on attention mechanisms, dispensing with recurrence and convolutions entirely. Experiments on two machine translation tasks show these models to be superior in quality while being more parallelizable and requiring significantly less time to train. Our model achieves 28.4 BLEU on the WMT 2014 English-to-German translation task, improving over the existing best results, including ensembles by over 2 BLEU. On the WMT 2014 English-to-French translation task, our model establishes a new single-model state-of-the-art BLEU score of 41.8 after training for 3.5 days on eight GPUs, a small fraction of the training costs of the best models from the literature. We show that the Transformer generalizes well to other tasks by applying it successfully to English constituency parsing both with large and limited training data.</summary>\n    <category term=\"cs.CL\" scheme=\"http://arxiv.org/schemas/atom\"/>\n    <category term=\"cs.LG\" scheme=\"http://arxiv.org/schemas/atom\"/>\n    <published>2017-06-12T17:57:34Z</published>\n    <arxiv:comment>15 pages, 5 figures</arxiv:comment>\n    <arxiv:primary_category term=\"cs.CL\"/>\n    <author>\n      <name>Ashish Vaswani</name>\n    </author>\n    <author>\n      <name>Noam Shazeer</name>\n    </author>\n    <author>\n      <name>Niki Parmar</name>\n    </author>\n    <author>\n      <name>Jakob Uszkoreit</name>\n    </author>\n    <author>\n      <name>Llion Jones</name>\n    </author>\n    <author>\n      <name>Aidan N. Gomez</name>\n    </author>\n    <author>\n      <name>Lukasz Kaiser</name>\n    </author>\n    <author>\n      <name>Illia Polosukhin</name>\n    </author>\n  </entry>\n</feed>\n",
+  "arxiv-list": "<?xml version='1.0' encoding='UTF-8'?>\n<feed xmlns:opensearch=\"http://a9.com/-/spec/opensearch/1.1/\" xmlns:arxiv=\"http://arxiv.org/schemas/atom\" xmlns=\"http://www.w3.org/2005/Atom\">\n  <id>https://arxiv.org/api/tDsutNT+sbs7msq3RtNJXkChBHk</id>\n  <title>arXiv Query: search_query=all:\"retrieval augmented generation\"&amp;id_list=&amp;start=0&amp;max_results=2</title>\n  <updated>2026-12-25T12:27:12Z</updated>\n  <link href=\"https://arxiv.org/api/query?search_query=all:%22retrieval+augmented+generation%22&amp;start=0&amp;max_results=2&amp;id_list=\" type=\"application/atom+xml\"/>\n  <opensearch:itemsPerPage>2</opensearch:itemsPerPage>\n  <opensearch:totalResults>6559</opensearch:totalResults>\n  <opensearch:startIndex>0</opensearch:startIndex>\n  <entry>\n    <id>http://arxiv.org/abs/2411.18583v1</id>\n    <title>Automated Literature Review Using NLP Techniques and LLM-Based Retrieval-Augmented Generation</title>\n    <updated>2024-11-27T18:27:07Z</updated>\n    <link href=\"https://arxiv.org/abs/2411.18583v1\" rel=\"alternate\" type=\"text/html\"/>\n    <link href=\"https://arxiv.org/pdf/2411.18583v1\" rel=\"related\" type=\"application/pdf\" title=\"pdf\"/>\n    <summary>This research presents and compares multiple approaches to automate the generation of literature reviews using several Natural Language Processing (NLP) techniques and retrieval-augmented generation (</summary>\n    <category term=\"cs.CL\" scheme=\"http://arxiv.org/schemas/atom\"/>\n    <category term=\"cs.AI\" scheme=\"http://arxiv.org/schemas/atom\"/>\n    <category term=\"cs.IR\" scheme=\"http://arxiv.org/schemas/atom\"/>\n    <category term=\"cs.LG\" scheme=\"http://arxiv.org/schemas/atom\"/>\n    <published>2024-11-27T18:27:07Z</published>\n    <arxiv:comment>Key Words : T5, SpaCy, Large Language Model, a model, ROUGE, Literature Review, Natural Language Processing, Retrieval-augmented generation</arxiv:comment>\n    <arxiv:primary_category term=\"cs.CL\"/>\n    <author>\n      <name>Nurshat Fateh Ali</name>\n    </author>\n    <author>\n      <name>Md. Mahdi Mohtasim</name>\n    </author>\n    <author>\n      <name>Shakil Mosharrof</name>\n    </author>\n    <author>\n      <name>T. Gopi Krishna</name>\n    </author>\n  </entry>\n  <entry>\n    <id>http://arxiv.org/abs/2502.00306v2</id>\n    <title>Riddle Me This! Stealthy Membership Inference for Retrieval-Augmented Generation</title>\n    <updated>2025-06-30T16:37:59Z</updated>\n    <link href=\"https://arxiv.org/abs/2502.00306v2\" rel=\"alternate\" type=\"text/html\"/>\n    <link href=\"https://arxiv.org/pdf/2502.00306v2\" rel=\"related\" type=\"application/pdf\" title=\"pdf\"/>\n    <summary>Retrieval-Augmented Generation (RAG) enables Large Language Models (LLMs) to generate grounded responses by leveraging external knowledge databases without altering model parameters. Although the abse</summary>\n    <category term=\"cs.CR\" scheme=\"http://arxiv.org/schemas/atom\"/>\n    <category term=\"cs.AI\" scheme=\"http://arxiv.org/schemas/atom\"/>\n    <category term=\"cs.CL\" scheme=\"http://arxiv.org/schemas/atom\"/>\n    <category term=\"cs.IR\" scheme=\"http://arxiv.org/schemas/atom\"/>\n    <category term=\"cs.LG\" scheme=\"http://arxiv.org/schemas/atom\"/>\n    <published>2025-02-01T04:01:18Z</published>\n    <arxiv:comment>This is the full version (27 pages) of the paper 'Riddle Me This! Stealthy Membership Inference for Retrieval-Augmented Generation' published at CCS 2025</arxiv:comment>\n    <arxiv:primary_category term=\"cs.CR\"/>\n    <author>\n      <name>Ali Naseh</name>\n    </author>\n    <author>\n      <name>Yuefeng Peng</name>\n    </author>\n    <author>\n      <name>Anshuman Suri</name>\n    </author>\n    <author>\n      <name>Harsh Chaudhari</name>\n    </author>\n    <author>\n      <name>Alina Oprea</name>\n    </author>\n    <author>\n      <name>Amir Houmansadr</name>\n    </author>\n  </entry>\n</feed>\n"
+}

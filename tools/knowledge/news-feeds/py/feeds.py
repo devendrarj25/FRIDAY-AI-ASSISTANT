@@ -33,10 +33,31 @@ class Refused(ValueError):
     pass
 
 
+def is_web_page(upper: str) -> bool:
+    """Is the first real tag <!DOCTYPE HTML> or <HTML>? The XML line and comments before it are stepped over."""
+    at = 0
+    while True:
+        at = upper.find("<", at)
+        if at < 0:
+            return False
+        for start, end in (("<?", "?>"), ("<!--", "-->")):
+            if upper.startswith(start, at):
+                at = upper.find(end, at)
+                break
+        else:
+            return re.match(r"<!DOCTYPE\s+HTML\b|<HTML\b", upper[at : at + 200]) is not None
+        if at < 0:
+            return False
+
+
 def _root(text: str) -> ET.Element:
     if len(text) > MAX_XML:
         raise Refused("The feed is larger than 8 MB.")
     upper = text.upper()
+    if is_web_page(upper):
+        raise Refused(
+            "That address is a web page, not a feed. Look for the site's RSS or Atom link and give that address."
+        )
     if "<!DOCTYPE" in upper or "<!ENTITY" in upper:
         raise Refused("A feed with a DOCTYPE or ENTITY declaration is refused.")
     try:

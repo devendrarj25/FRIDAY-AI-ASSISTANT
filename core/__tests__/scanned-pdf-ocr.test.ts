@@ -1,6 +1,6 @@
 /**
- * Scanned (image-only) PDFs fall through to PyMuPDF + Tesseract on the same
- * document-extract path. Digital text PDFs still use the stream parser.
+ * Scanned (image-only) PDFs fall through to Tesseract, then to the bundled
+ * RapidOCR, on the same document-extract path. Digital text PDFs never do.
  */
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
@@ -28,6 +28,7 @@ const extract = require_("../../electron/document-extract.cjs") as {
     pdfium?: boolean;
     pytesseract?: boolean;
     tesseract?: boolean;
+    rapidocr?: boolean;
   };
 };
 
@@ -43,7 +44,8 @@ describe("scanned PDF OCR fallback", () => {
     const result = extract.parsePdf(pdf);
     expect(result.text).toMatch(/paint the ward office/);
     expect(result.ocr).toBe(false);
-    expect(result.engine).toBe("pdf-stream");
+    // pdfium where FRIDAY's Python is set up, else the plain-string reader.
+    expect(result.engine).toMatch(/^(pdfium|pdf-stream)$/);
   });
 
   it("refuses an empty PDF honestly after OCR also fails", () => {
@@ -52,26 +54,31 @@ describe("scanned PDF OCR fallback", () => {
     expect(empty.error).toMatch(/will not invent/i);
   });
 
-  it("OCRs a real image-only scanned PDF when a page renderer and Tesseract are present", () => {
+  it("OCRs a real image-only scanned PDF when a page renderer and an OCR engine are present", () => {
     expect(fs.existsSync(FIXTURE)).toBe(true);
     const bytes = fs.readFileSync(FIXTURE);
     const probe = extract.probePdfOcr();
     const result = extract.extract({ filename: path.join(ROOT, "scanned.pdf"), bytes });
-    if ((probe.pdfium || probe.pymupdf) && probe.tesseract) {
+    if ((probe.pdfium || probe.pymupdf) && (probe.tesseract || probe.rapidocr)) {
       expect(result.error).toBeFalsy();
       expect(result.text).toMatch(/paint the ward office/i);
       expect(result.text).toMatch(/GST registered/i);
-      expect(result.text).toMatch(/30 September 2026/i);
+      expect(result.text).toMatch(/30 ?September 2026/i);
       expect(result.ocr).toBe(true);
     } else {
       expect(result.text).toBe("");
       expect(result.error).toMatch(/will not invent/i);
     }
-  });
+  }, 60_000);
 
   it("decides on a renderer, not on PyMuPDF alone: pdfium or PyMuPDF either one is enough", () => {
-    const decide = (p: { pdfium?: boolean; pymupdf?: boolean; tesseract?: boolean }) =>
-      Boolean((p.pdfium || p.pymupdf) && p.tesseract);
+    const decide = (p: {
+      pdfium?: boolean;
+      pymupdf?: boolean;
+      tesseract?: boolean;
+      rapidocr?: boolean;
+    }) => Boolean((p.pdfium || p.pymupdf) && (p.tesseract || p.rapidocr));
+    expect(decide({ pdfium: true, tesseract: false, rapidocr: true })).toBe(true);
     expect(decide({ pdfium: true, pymupdf: false, tesseract: true })).toBe(true);
     expect(decide({ pdfium: false, pymupdf: true, tesseract: true })).toBe(true);
     expect(decide({ pdfium: true, pymupdf: false, tesseract: false })).toBe(false);

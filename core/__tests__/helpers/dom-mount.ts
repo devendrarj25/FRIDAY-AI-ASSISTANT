@@ -39,7 +39,12 @@ export async function mount(element: ReactElement): Promise<Mounted> {
 export async function mountInRouter(
   element: ReactElement,
   at = "/",
-): Promise<Mounted & { path: () => string }> {
+): Promise<
+  Mounted & {
+    path: () => string;
+    go: (to: string, search?: Record<string, string>) => Promise<void>;
+  }
+> {
   const rootRoute = createRootRoute({
     component: () => createElement("div", null, element, createElement(Outlet)),
   });
@@ -53,7 +58,16 @@ export async function mountInRouter(
   await act(async () => {
     await router.load();
   });
-  return { ...mounted, path: () => router.state.location.pathname };
+  return {
+    ...mounted,
+    path: () => router.state.location.pathname,
+    /** Follows a link inside the mounted app. */
+    go: async (to, search = {}) => {
+      await act(async () => {
+        await router.navigate({ to, search } as never);
+      });
+    },
+  };
 }
 
 export async function click(node: Element | null | undefined): Promise<void> {

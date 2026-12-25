@@ -77,7 +77,11 @@
         "who is {title}",
         "tell me about {title}",
         "{title} kya hai",
-        "{title} के बारे में बताओ"
+        "{title} के बारे में बताओ",
+        "who was {title}",
+        "{title} kaun hai",
+        "{title} कौन है",
+        "{title} ke bare me batao"
       ],
       "network": true
     },
@@ -117,7 +121,11 @@
         "limit": 3
       },
       "approvalPrompt": null,
-      "phrases": ["search wikipedia for {query}", "wikipedia par {query} dhoondo"],
+      "phrases": [
+        "search wikipedia for {query}",
+        "wikipedia par {query} dhoondo",
+        "search {query} on wikipedia"
+      ],
       "network": true
     },
     "sections": {
@@ -192,7 +200,10 @@
       "phrases": [
         "what happened on this day",
         "aaj ke din itihas me kya hua",
-        "on {month}/{day} in history"
+        "on {month}/{day} in history",
+        "what happened on this day in history",
+        "aaj ke din kya hua tha",
+        "आज के दिन इतिहास में क्या हुआ"
       ],
       "network": true
     },
@@ -229,7 +240,8 @@
       "phrases": [
         "what is the population of {entity}",
         "capital of {entity}",
-        "{entity} ki {property} kya hai"
+        "{entity} ki {property} kya hai",
+        "population of {entity}"
       ],
       "network": true
     },
@@ -266,7 +278,10 @@
         "what does {word} mean",
         "{word} ka matlab kya hai",
         "define {word}",
-        "{word} का अर्थ"
+        "{word} का अर्थ",
+        "meaning of {word}",
+        "{word} का मतलब क्या है",
+        "{word} matlab"
       ],
       "network": true
     },
@@ -294,7 +309,12 @@
         "word": "happy"
       },
       "approvalPrompt": null,
-      "phrases": ["another word for {word}", "synonyms of {word}", "{word} ka dusra shabd"],
+      "phrases": [
+        "another word for {word}",
+        "synonyms of {word}",
+        "{word} ka dusra shabd",
+        "{word} के समानार्थी शब्द"
+      ],
       "network": true
     },
     "antonyms": {
@@ -321,7 +341,13 @@
         "word": "brave"
       },
       "approvalPrompt": null,
-      "phrases": ["opposite of {word}", "antonym of {word}", "{word} ka ulta"],
+      "phrases": [
+        "opposite of {word}",
+        "antonym of {word}",
+        "{word} ka ulta",
+        "what is the opposite of {word}",
+        "{word} का उल्टा शब्द"
+      ],
       "network": true
     },
     "sounds_like": {
@@ -375,7 +401,11 @@
         "word": "night"
       },
       "approvalPrompt": null,
-      "phrases": ["what rhymes with {word}", "{word} se tuk milne wale shabd"],
+      "phrases": [
+        "what rhymes with {word}",
+        "{word} se tuk milne wale shabd",
+        "word that rhymes with {word}"
+      ],
       "network": true
     },
     "means_like": {
@@ -433,7 +463,12 @@
         "word": "recieve"
       },
       "approvalPrompt": null,
-      "phrases": ["how do you spell {word}", "is {word} spelled right", "{word} ki spelling"],
+      "phrases": [
+        "how do you spell {word}",
+        "is {word} spelled right",
+        "{word} ki spelling",
+        "how to spell {word}"
+      ],
       "network": true
     },
     "transliterate": {
@@ -475,7 +510,8 @@
       "phrases": [
         "write {text} in devanagari",
         "{text} ko hindi lipi me likho",
-        "transliterate {text} to IAST"
+        "transliterate {text} to IAST",
+        "transliterate {text}"
       ],
       "requires": {
         "python": ["indic_transliteration"]

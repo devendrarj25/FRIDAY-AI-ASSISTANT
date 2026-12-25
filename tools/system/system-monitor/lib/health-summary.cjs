@@ -17,7 +17,12 @@ async function run() {
     ok: true,
     at: Date.now(),
     host: { platform: process.platform, release: os.release(), arch: process.arch },
-    cpu: { cores: os.cpus().length, model: os.cpus()[0]?.model || null, loadAvg: load },
+    cpu: {
+      cores: os.cpus().length,
+      model: os.cpus()[0]?.model || null,
+      // Windows has no load average (Node answers zeros).
+      loadAvg: process.platform === "win32" ? null : load,
+    },
     memory: {
       totalMb: Math.round(os.totalmem() / 1048576),
       freeMb: Math.round(os.freemem() / 1048576),

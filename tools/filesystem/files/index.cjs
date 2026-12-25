@@ -31,10 +31,14 @@ const ACTIONS = {
   tree: pass("file-tree"),
   read: async (input) => {
     const { format, ...rest } = input;
-    const read = await lib("file-read").run(rest);
+    // JSON is read whole: a part of it is never valid.
+    const read = await lib("file-read").run(
+      format === "json" ? { ...rest, maxChars: Number.MAX_SAFE_INTEGER } : rest,
+    );
     if (!read || !read.ok || format !== "json") return read;
     try {
-      return { ...read, json: JSON.parse(read.text) };
+      const { text, ...about } = read;
+      return { ...about, json: JSON.parse(text) };
     } catch (error) {
       return {
         ok: false,
@@ -55,7 +59,7 @@ const ACTIONS = {
   move: kernel("fs.move"),
   rename: kernel("fs.move"),
   replace: pass("replace-in-file"),
-  organize: pass("file-organizer"),
+  organize: (input, ctx) => lib("file-organizer").run(input, ctx),
   delete: kernel("fs.delete"),
 };
 
@@ -73,8 +77,8 @@ const kernelArgs = {
   },
 };
 
-/** run({ action, ...params }) — one toolkit, many actions. */
-async function run(input = {}) {
+/** run({ action, ...params }, ctx) — one toolkit, many actions. */
+async function run(input = {}, ctx = {}) {
   const { action, ...params } = input && typeof input === "object" ? input : {};
   const name = String(action || "");
   if (!Object.prototype.hasOwnProperty.call(ACTIONS, name)) {
@@ -84,7 +88,7 @@ async function run(input = {}) {
     };
   }
   try {
-    return await ACTIONS[name](params);
+    return await ACTIONS[name](params, ctx);
   } catch (error) {
     return { ok: false, action: name, error: String((error && error.message) || error) };
   }

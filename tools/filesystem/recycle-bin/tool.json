@@ -1,0 +1,420 @@
+{
+  "schema": 2,
+  "name": "Recycle Bin",
+  "version": "1.0.0",
+  "category": "filesystem",
+  "summary": "See, search and restore deleted files, bring back FRIDAY's own backup copies, and remove only the old items for good.",
+  "description": "Reads the Windows Recycle Bin of every drive: what was deleted, from where, when and how large. Restores an item to the folder it came from, or another one, and never writes over a file: a name that is taken gets \"(restored)\". FRIDAY's own copies come back the same way: what she deleted, and a file as it was before she wrote over it. Removing for good is separate: it stays off until you turn it on, asks every time, and first says how many items and how much. No administrator rights.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.read", "fs.write", "fs.delete"],
+  "risk": "exec",
+  "keywords": [
+    "recycle bin",
+    "deleted files",
+    "undelete",
+    "recover",
+    "trash",
+    "restore file",
+    "delete ki hui file",
+    "रीसायकल बिन"
+  ],
+  "inputs": [
+    "drive",
+    "limit",
+    "query",
+    "days",
+    "olderThanDays",
+    "name",
+    "ids",
+    "all",
+    "to",
+    "together",
+    "id",
+    "replace",
+    "confirm"
+  ],
+  "approvalPrompt": "FRIDAY wants to bring back deleted files. Allow this?",
+  "actions": {
+    "list": {
+      "summary": "List what is in the Recycle Bin, newest first",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["deleted", "list", "bin", "show"],
+      "phrases": [
+        "what is in the recycle bin",
+        "show the deleted files in the recycle bin",
+        "recycle bin me kya kya hai",
+        "recycle bin dikhao",
+        "रीसायकल बिन में क्या है"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "drive": {
+            "type": "string",
+            "description": "One drive, like D:",
+            "maxLength": 3
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many to show (default 50).",
+            "minimum": 1,
+            "maximum": 500
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "requires": {
+        "platform": ["win32"]
+      }
+    },
+    "search": {
+      "summary": "Look for a deleted file by name or folder",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["search", "find deleted", "look for"],
+      "phrases": [
+        "find {query} in the recycle bin",
+        "is {query} in the recycle bin",
+        "recycle bin me {query} dhundo",
+        "रीसायकल बिन में {query} ढूंढो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Words of its name or folder.",
+            "maxLength": 200
+          },
+          "days": {
+            "type": "integer",
+            "description": "Deleted in the last this many days.",
+            "minimum": 1,
+            "maximum": 3650
+          },
+          "drive": {
+            "type": "string",
+            "description": "One drive, like D:",
+            "maxLength": 3
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many to show (default 50).",
+            "minimum": 1,
+            "maximum": 500
+          }
+        }
+      },
+      "example": {
+        "query": "report"
+      },
+      "approvalPrompt": null,
+      "requires": {
+        "platform": ["win32"]
+      }
+    },
+    "size": {
+      "summary": "Count the items and the space they take, per drive",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["size", "how much", "space", "count"],
+      "phrases": [
+        "how big is the recycle bin",
+        "how much space does the recycle bin take",
+        "recycle bin kitni jagah le raha hai",
+        "रीसायकल बिन कितनी जगह ले रहा है"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "olderThanDays": {
+            "type": "integer",
+            "description": "Count only items deleted longer ago than this.",
+            "minimum": 1,
+            "maximum": 3650
+          },
+          "drive": {
+            "type": "string",
+            "description": "One drive, like D:",
+            "maxLength": 3
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "requires": {
+        "platform": ["win32"]
+      }
+    },
+    "restore": {
+      "summary": "Put deleted items back where they were",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["restore", "undelete", "recover", "wapas lao"],
+      "phrases": [
+        "restore {name} from the recycle bin",
+        "bring back the deleted file {name}",
+        "recycle bin se {name} wapas lao",
+        "delete hui {name} file wapas lao",
+        "रीसायकल बिन से {name} वापस लाओ"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The item's name.",
+            "maxLength": 260
+          },
+          "ids": {
+            "type": "array",
+            "description": "Ids from the list.",
+            "items": {
+              "type": "string",
+              "description": "One entry.",
+              "maxLength": 60
+            }
+          },
+          "all": {
+            "type": "boolean",
+            "description": "Restore every item that matches the name."
+          },
+          "to": {
+            "type": "string",
+            "description": "Another folder to put them in.",
+            "maxLength": 1000
+          }
+        }
+      },
+      "example": {
+        "name": "report.docx"
+      },
+      "approvalPrompt": "FRIDAY wants to restore “{name}” from the Recycle Bin. Nothing is overwritten. Allow this?",
+      "requires": {
+        "platform": ["win32"]
+      }
+    },
+    "restore_last": {
+      "summary": "Bring back the last thing that was deleted",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["undo delete", "last deleted", "just deleted"],
+      "phrases": [
+        "restore the last deleted file",
+        "undo my last delete",
+        "bring back what I just deleted",
+        "jo abhi delete kiya wo wapas lao",
+        "aakhri delete ki hui file wapas lao",
+        "आखिरी डिलीट की हुई फ़ाइल वापस लाओ",
+        "get back the last deleted file"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "together": {
+            "type": "boolean",
+            "description": "Also what was deleted in the same moment."
+          },
+          "to": {
+            "type": "string",
+            "description": "Another folder to put it in.",
+            "maxLength": 1000
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to restore the last item you deleted. Nothing is overwritten. Allow this?",
+      "requires": {
+        "platform": ["win32"]
+      }
+    },
+    "friday_backups": {
+      "summary": "List the copies FRIDAY kept of files she deleted or changed",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["friday backups", "undo copies", "before write", "kept"],
+      "phrases": [
+        "show the backup copies friday kept",
+        "which files did friday back up",
+        "friday ne kaun si file ki copy rakhi hai",
+        "फ्राइडे ने कौन सी बैकअप कॉपी रखी है"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Words of the name.",
+            "maxLength": 200
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many to show (default 50).",
+            "minimum": 1,
+            "maximum": 500
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "restore_backup": {
+      "summary": "Bring back one of FRIDAY's own copies",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["restore backup", "previous version", "undo change"],
+      "phrases": [
+        "restore the friday backup of {name}",
+        "bring back the previous version of {name} that friday kept",
+        "friday ke backup se {name} wapas lao",
+        "फ्राइडे के बैकअप से {name} वापस लाओ"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The file's name; the newest copy is used.",
+            "maxLength": 260
+          },
+          "id": {
+            "type": "string",
+            "description": "The copy's id from friday_backups.",
+            "maxLength": 1000
+          },
+          "to": {
+            "type": "string",
+            "description": "Where to put it (a folder or a file).",
+            "maxLength": 1000
+          },
+          "replace": {
+            "type": "boolean",
+            "description": "Replace the file that is there; that one is kept as a copy first."
+          }
+        }
+      },
+      "example": {
+        "name": "notes.txt"
+      },
+      "approvalPrompt": "FRIDAY wants to restore her own copy of “{name}”. Allow this?"
+    },
+    "empty_old": {
+      "summary": "Remove items deleted long ago for good",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["empty old", "clean", "permanent", "purge"],
+      "phrases": [
+        "remove recycle bin items older than {days} days",
+        "empty old things from the recycle bin older than {days} days",
+        "recycle bin se {days} din purani files hatao",
+        "रीसायकल बिन से {days} दिन पुरानी फ़ाइलें हटाओ"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["days"],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "description": "Remove what was deleted longer ago than this many days.",
+            "minimum": 1,
+            "maximum": 3650
+          },
+          "drive": {
+            "type": "string",
+            "description": "One drive, like D:",
+            "maxLength": 3
+          },
+          "confirm": {
+            "type": "boolean",
+            "description": "Do it. Without this only the count and size are shown."
+          }
+        }
+      },
+      "example": {
+        "days": 30
+      },
+      "approvalPrompt": "FRIDAY wants to REMOVE FOR GOOD what has been in the Recycle Bin longer than {days} days. It cannot be undone. Allow this?",
+      "requires": {
+        "platform": ["win32"]
+      }
+    },
+    "empty_all": {
+      "summary": "Empty the Recycle Bin for good",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["empty", "clear", "permanent", "khali karo"],
+      "phrases": [
+        "empty the recycle bin",
+        "clear the recycle bin",
+        "recycle bin khali karo",
+        "रीसायकल बिन खाली करो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "drive": {
+            "type": "string",
+            "description": "One drive, like D:",
+            "maxLength": 3
+          },
+          "confirm": {
+            "type": "boolean",
+            "description": "Do it. Without this only the count and size are shown."
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to EMPTY the Recycle Bin for good. It cannot be undone. Allow this?",
+      "requires": {
+        "platform": ["win32"]
+      }
+    }
+  }
+}

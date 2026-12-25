@@ -1,0 +1,290 @@
+{
+  "schema": 2,
+  "name": "Crypto Prices",
+  "version": "1.0.0",
+  "category": "data",
+  "summary": "Cryptocurrency prices, daily history and the largest coins, in rupees and dollars. Read only.",
+  "description": "Coin prices from CoinPaprika's free plan (no key, personal use): the price now with its change over a day and a week, the worth of an amount, a daily history of up to one year in rupees or dollars, the largest coins and the day's gainers and losers among them. Every answer names the time of its price. Prices are kept for a minute and nothing is polled. No wallet, no key and no trading of any kind. Not financial advice.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["network"],
+  "risk": "safe",
+  "keywords": [
+    "crypto",
+    "cryptocurrency",
+    "bitcoin",
+    "btc",
+    "ethereum",
+    "eth",
+    "coin price",
+    "dogecoin",
+    "solana",
+    "बिटकॉइन",
+    "क्रिप्टो",
+    "एथेरियम"
+  ],
+  "inputs": [
+    "coin",
+    "coinName",
+    "amount",
+    "currency",
+    "query",
+    "limit",
+    "days",
+    "since",
+    "until",
+    "by",
+    "count"
+  ],
+  "approvalPrompt": "FRIDAY wants to use the Crypto Prices toolkit. Allow this?",
+  "actions": {
+    "price": {
+      "summary": "Tell the price of a coin, or what an amount of it is worth",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["bitcoin price", "crypto price", "coin price", "btc price", "ethereum price"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "coin": {
+            "type": "string",
+            "description": "One of the well-known coins.",
+            "enum": [
+              "bitcoin",
+              "btc",
+              "ethereum",
+              "eth",
+              "solana",
+              "sol",
+              "dogecoin",
+              "doge",
+              "ripple",
+              "xrp",
+              "cardano",
+              "ada",
+              "litecoin",
+              "ltc",
+              "tron",
+              "trx",
+              "bnb",
+              "tether",
+              "usdt",
+              "shiba inu",
+              "shib",
+              "polkadot",
+              "chainlink",
+              "avalanche",
+              "monero"
+            ]
+          },
+          "coinName": {
+            "type": "string",
+            "description": "Any other coin, by name, symbol or CoinPaprika id (like pepe or near-near-protocol), instead of coin.",
+            "maxLength": 80
+          },
+          "amount": {
+            "type": "number",
+            "description": "How much of the coin, like 0.5.",
+            "minimum": 0,
+            "maximum": 1000000000000
+          },
+          "currency": {
+            "type": "string",
+            "description": "Only inr or only usd; both when left out.",
+            "enum": ["inr", "usd"]
+          }
+        }
+      },
+      "example": {
+        "coin": "bitcoin"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "{coin} price",
+        "{coinName} crypto price",
+        "{coin} kitne ka hai",
+        "how much is {amount} {coin} worth",
+        "{coin} ka rate kya hai",
+        "{coin} का भाव क्या है",
+        "{coinName} कॉइन की कीमत बताओ",
+        "how much is {coin}"
+      ],
+      "network": true
+    },
+    "search": {
+      "summary": "Find a coin by name or symbol",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["find coin", "coin search", "crypto symbol"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Words of the coin's name or its symbol.",
+            "maxLength": 80
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many, 1 to 25 (10 when left out).",
+            "minimum": 1,
+            "maximum": 25
+          }
+        }
+      },
+      "example": {
+        "query": "polygon"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "search crypto coins for {query}",
+        "find the coin {query}",
+        "{query} naam ka crypto coin dhundo",
+        "{query} नाम का क्रिप्टो कॉइन ढूंढो"
+      ],
+      "network": true
+    },
+    "history": {
+      "summary": "Show how a coin's price moved, up to one year back",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["coin history", "crypto chart", "bitcoin history"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "coin": {
+            "type": "string",
+            "description": "One of the well-known coins.",
+            "enum": [
+              "bitcoin",
+              "btc",
+              "ethereum",
+              "eth",
+              "solana",
+              "sol",
+              "dogecoin",
+              "doge",
+              "ripple",
+              "xrp",
+              "cardano",
+              "ada",
+              "litecoin",
+              "ltc",
+              "tron",
+              "trx",
+              "bnb",
+              "tether",
+              "usdt",
+              "shiba inu",
+              "shib",
+              "polkadot",
+              "chainlink",
+              "avalanche",
+              "monero"
+            ]
+          },
+          "coinName": {
+            "type": "string",
+            "description": "Any other coin, by name, symbol or CoinPaprika id (like pepe or near-near-protocol), instead of coin.",
+            "maxLength": 80
+          },
+          "days": {
+            "type": "integer",
+            "description": "How many days back (30 when nothing is said).",
+            "minimum": 2,
+            "maximum": 364
+          },
+          "since": {
+            "type": "string",
+            "description": "The first day, like 2026-06-01.",
+            "maxLength": 30
+          },
+          "until": {
+            "type": "string",
+            "description": "The last day; today when left out.",
+            "maxLength": 30
+          },
+          "currency": {
+            "type": "string",
+            "description": "inr or usd; inr when left out.",
+            "enum": ["inr", "usd"]
+          }
+        }
+      },
+      "example": {
+        "coin": "ethereum",
+        "days": 30
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "{coin} price history",
+        "{coin} price over the last {days} days",
+        "{coinName} coin price history",
+        "pichle {days} din me {coin} ka price",
+        "{coin} ki price history dikhao",
+        "पिछले {days} दिन में {coin} की कीमत",
+        "{coin} की प्राइस हिस्ट्री दिखाओ"
+      ],
+      "network": true
+    },
+    "top": {
+      "summary": "List the largest coins, or the day's gainers and losers",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["top coins", "largest cryptocurrencies", "crypto market", "top gainers"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "by": {
+            "type": "string",
+            "description": "size, gainers or losers; size when left out.",
+            "enum": ["size", "gainers", "losers"]
+          },
+          "count": {
+            "type": "integer",
+            "description": "How many, 1 to 50 (10 when left out).",
+            "minimum": 1,
+            "maximum": 50
+          }
+        }
+      },
+      "example": {
+        "by": "gainers",
+        "count": 5
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "top crypto coins",
+        "top {count} cryptocurrencies",
+        "crypto gainers today",
+        "crypto losers today",
+        "sabse bade crypto coins",
+        "aaj kaun se crypto badhe",
+        "टॉप क्रिप्टो कॉइन दिखाओ",
+        "आज कौन से क्रिप्टो बढ़े"
+      ],
+      "network": true
+    }
+  },
+  "aliases": {}
+}

@@ -5,7 +5,7 @@ const path = require("node:path");
 const ELECTRON = path.join(__dirname, "..", "..", "..", "..", "electron");
 
 const fs = require("node:fs");
-const contract = require(path.join(ELECTRON, "friday-contract.cjs"));
+const { locate, decodeText } = require(path.join(ELECTRON, "workspace-file.cjs"));
 
 function workspaceRoot(input = {}) {
   const contract = require(path.join(ELECTRON, "friday-contract.cjs"));
@@ -21,7 +21,7 @@ function needRoot(root) {
 }
 
 function inside(root, inputPath) {
-  return contract.resolveInside(root, inputPath);
+  return locate(root, inputPath);
 }
 
 async function run({ path: rel, root } = {}) {
@@ -31,12 +31,18 @@ async function run({ path: rel, root } = {}) {
   if (!rel) return { ok: false, error: "A file path is required." };
   const resolved = inside(dir, rel);
   if (!resolved.ok) return resolved;
-  if (!fs.existsSync(resolved.path)) return { ok: false, error: "File not found." };
+  if (!fs.existsSync(resolved.path) || !fs.statSync(resolved.path).isFile())
+    return { ok: false, error: "File not found." };
   try {
-    const value = JSON.parse(fs.readFileSync(resolved.path, "utf8"));
+    const read = decodeText(fs.readFileSync(resolved.path));
+    if (!read) return { ok: false, error: "That file is not a text file." };
+    const value = JSON.parse(read.text);
     return { ok: true, path: resolved.relative, value };
   } catch (error) {
-    return { ok: false, error: String(error.message || error) };
+    return {
+      ok: false,
+      error: `${resolved.relative} is not valid JSON: ${error.message || error}`,
+    };
   }
 }
 

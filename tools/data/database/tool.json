@@ -44,7 +44,8 @@
         "what tables are in {path}",
         "show the tables of {path}",
         "{path} me kaun si tables hain",
-        "{path} की टेबल दिखाओ"
+        "{path} की टेबल दिखाओ",
+        "list the tables in {path}"
       ]
     },
     "schema": {
@@ -80,7 +81,9 @@
       "phrases": [
         "what columns does {table} have",
         "schema of {path}",
-        "{table} table ka structure dikhao"
+        "{table} table ka structure dikhao",
+        "show the schema of {table} in {path}",
+        "show columns of {table} table in {path}"
       ]
     },
     "sample": {
@@ -120,7 +123,12 @@
         "limit": 10
       },
       "approvalPrompt": null,
-      "phrases": ["show me some rows of {table}", "{table} ki pehli rows dikhao"]
+      "phrases": [
+        "show me some rows of {table}",
+        "{table} ki pehli rows dikhao",
+        "show some rows of {table} from {path}",
+        "{path} ki {table} table ki rows dikhao"
+      ]
     },
     "query": {
       "summary": "Run one read-only SQL query (SELECT or WITH)",
@@ -160,9 +168,10 @@
       "approvalPrompt": null,
       "phrases": [
         "run this SQL on {path}",
-        "how many rows in {table}",
         "{path} par ye query chalao",
-        "डेटाबेस में क्वेरी चलाओ"
+        "डेटाबेस में क्वेरी चलाओ",
+        "run {sql} on {path}",
+        "{path} par {sql} chalao"
       ]
     },
     "explain": {
@@ -195,7 +204,7 @@
         "sql": "SELECT * FROM orders WHERE id = 1"
       },
       "approvalPrompt": null,
-      "phrases": ["why is this query slow", "explain the query plan"]
+      "phrases": ["why is this query slow", "explain the query plan", "ye query slow kyun hai"]
     },
     "csv_query": {
       "summary": "Query a CSV file with SQL (the file is table t)",
@@ -301,7 +310,12 @@
         "path": "new.db"
       },
       "approvalPrompt": "FRIDAY wants to create the database {path}. Allow this?",
-      "phrases": ["make a new database {path}", "naya database banao"]
+      "phrases": [
+        "make a new database {path}",
+        "naya database banao",
+        "create the database {path}",
+        "{path} database banao"
+      ]
     },
     "import_csv": {
       "summary": "Load a CSV file into a database table",
@@ -377,7 +391,7 @@
         "sql": "UPDATE orders SET status = 'done' WHERE id = 1"
       },
       "approvalPrompt": "FRIDAY wants to change the database {path} (a backup copy is made first): {sql}. Allow this?",
-      "phrases": ["update rows in {path}", "{path} me ye change karo"]
+      "phrases": ["update rows in {path}", "{path} database me ye change karo"]
     }
   }
 }

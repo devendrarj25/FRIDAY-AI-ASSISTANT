@@ -21,7 +21,7 @@ from isolated_python import isolated_argv  # noqa: E402
 REPO = Path(__file__).resolve().parents[2]
 PDF_PY = REPO / "tools" / "documents" / "pdf-studio" / "py" / "pdf_tool.py"
 DATA_PY = REPO / "tools" / "documents" / "format-convert" / "py" / "data_convert.py"
-XLSX_CJS = REPO / "tools" / "documents" / "spreadsheets" / "lib" / "xlsx.cjs"
+XLSX_CJS = REPO / "electron" / "xlsx-book.cjs"
 
 
 def _load(path: Path, name: str):
@@ -178,6 +178,35 @@ def test_info_select_rotate_render_and_watermark(two_page_pdf: Path, tmp_path: P
     )
     assert res["ok"] is True and res["pages"] == 2
     assert pdf_tool.op_info({"path": str(marked)})["pages"] == 2
+
+    # Letters the stamp's font does not have would print as question marks, so nothing is written.
+    hindi = tmp_path / "hindi.pdf"
+    res = pdf_tool.op_watermark(
+        {"path": str(two_page_pdf), "text": "गोपनीय", "opacity": 0.2, "segments": None, "out": str(hindi)}
+    )
+    assert res["ok"] is False and "Latin letters" in res["error"] and not hindi.exists()
+
+
+def test_merge_and_split_keep_every_page_in_order(two_page_pdf: Path, tmp_path: Path) -> None:
+    joined = tmp_path / "joined.pdf"
+    res = pdf_tool.op_merge({"paths": [str(two_page_pdf), str(two_page_pdf)], "out": str(joined)})
+    assert res["ok"] is True and res["pages"] == 4 and res["counts"] == [2, 2]
+    broken = tmp_path / "broken.pdf"
+    broken.write_bytes(b"not a pdf")
+    with pytest.raises(ValueError, match="broken.pdf could not be opened"):
+        pdf_tool.op_merge({"paths": [str(two_page_pdf), str(broken)], "out": str(tmp_path / "x.pdf")})
+    assert not (tmp_path / "x.pdf").exists()
+
+    parts = tmp_path / "parts"
+    res = pdf_tool.op_split({"path": str(joined), "segments": None, "every": 3, "outDir": str(parts), "stem": "joined"})
+    assert res["files"] == ["joined-p001-003.pdf", "joined-p004.pdf"]
+    assert [pdf_tool.op_info({"path": str(parts / name)})["pages"] for name in res["files"]] == [3, 1]
+    res = pdf_tool.op_split(
+        {"path": str(joined), "segments": [[1, 1], [2, None]], "outDir": str(tmp_path / "cut"), "stem": "joined"}
+    )
+    assert res["files"] == ["joined-p001.pdf", "joined-p002-004.pdf"]
+    with pytest.raises(ValueError, match="outside"):
+        pdf_tool.op_split({"path": str(joined), "segments": [[9, 9]], "outDir": str(tmp_path / "no"), "stem": "j"})
 
 
 def test_pdf_helper_answers_as_the_desktop_runs_it(two_page_pdf: Path) -> None:

@@ -1,0 +1,201 @@
+{
+ "about": "Requests for Bulk Rename, Creator Kit, Slides Studio and Radio with the action FRIDAY must pick, in the shape of tool-routing-golden.json. The talk lines must pick nothing.",
+ "requests": [
+  {
+   "say": "clean up the file names in C:\\Users\\me\\Downloads",
+   "lang": "en",
+   "pick": "tools/filesystem/bulk-rename#clean_names",
+   "args": {
+    "folder": "C:\\Users\\me\\Downloads"
+   }
+  },
+  {
+   "say": "undo the last rename",
+   "lang": "en",
+   "pick": "tools/filesystem/bulk-rename#undo_last"
+  },
+  {
+   "say": "C:\\pics ki files ke naam me date lagao",
+   "lang": "hinglish",
+   "pick": "tools/filesystem/bulk-rename#date_prefix",
+   "args": {
+    "folder": "C:\\pics"
+   }
+  },
+  {
+   "say": "C:\\pics ki files ke naam saaf karo",
+   "lang": "hinglish",
+   "pick": "tools/filesystem/bulk-rename#clean_names",
+   "args": {
+    "folder": "C:\\pics"
+   }
+  },
+  {
+   "say": "C:\\pics की फाइलों के नाम में तारीख लगाओ",
+   "lang": "hi",
+   "pick": "tools/filesystem/bulk-rename#date_prefix",
+   "args": {
+    "folder": "C:\\pics"
+   }
+  },
+  {
+   "say": "नाम बदलने का इतिहास दिखाओ",
+   "lang": "hi",
+   "pick": "tools/filesystem/bulk-rename#history"
+  },
+  {
+   "say": "cut the silences out of talk.mp4",
+   "lang": "en",
+   "pick": "tools/media/creator-kit#cut_silence",
+   "args": {
+    "path": "talk.mp4"
+   }
+  },
+  {
+   "say": "check talk.mp4 before upload",
+   "lang": "en",
+   "pick": "tools/media/creator-kit#upload_check",
+   "args": {
+    "path": "talk.mp4"
+   }
+  },
+  {
+   "say": "talk.mp4 ki awaaz saaf karo",
+   "lang": "hinglish",
+   "pick": "tools/media/creator-kit#clean_voice",
+   "args": {
+    "path": "talk.mp4"
+   }
+  },
+  {
+   "say": "talk.mp4 se silence hatao",
+   "lang": "hinglish",
+   "pick": "tools/media/creator-kit#cut_silence",
+   "args": {
+    "path": "talk.mp4"
+   }
+  },
+  {
+   "say": "talk.mp4 से खामोशी हटाओ",
+   "lang": "hi",
+   "pick": "tools/media/creator-kit#cut_silence",
+   "args": {
+    "path": "talk.mp4"
+   }
+  },
+  {
+   "say": "talk.mp4 के लिए यूट्यूब चैप्टर बनाओ",
+   "lang": "hi",
+   "pick": "tools/media/creator-kit#chapters",
+   "args": {
+    "path": "talk.mp4"
+   }
+  },
+  {
+   "say": "make a presentation about solar power",
+   "lang": "en",
+   "pick": "tools/documents/slides-studio#make_deck",
+   "args": {
+    "topic": "solar power"
+   }
+  },
+  {
+   "say": "read the presentation pitch.pptx",
+   "lang": "en",
+   "pick": "tools/documents/slides-studio#read_deck",
+   "args": {
+    "path": "pitch.pptx"
+   }
+  },
+  {
+   "say": "solar power par ppt banao",
+   "lang": "hinglish",
+   "pick": "tools/documents/slides-studio#make_deck",
+   "args": {
+    "topic": "solar power"
+   }
+  },
+  {
+   "say": "pitch.pptx presentation ko pdf me badlo",
+   "lang": "hinglish",
+   "pick": "tools/documents/slides-studio#export_pdf",
+   "args": {
+    "path": "pitch.pptx"
+   }
+  },
+  {
+   "say": "pitch.pptx प्रेजेंटेशन पढ़ो",
+   "lang": "hi",
+   "pick": "tools/documents/slides-studio#read_deck",
+   "args": {
+    "path": "pitch.pptx"
+   }
+  },
+  {
+   "say": "सौर ऊर्जा पर प्रेजेंटेशन बनाओ",
+   "lang": "hi",
+   "pick": "tools/documents/slides-studio#make_deck",
+   "args": {
+    "topic": "सौर ऊर्जा"
+   }
+  },
+  {
+   "say": "play hindi radio",
+   "lang": "en",
+   "pick": "tools/media/radio#play",
+   "args": {
+    "language": "hindi"
+   }
+  },
+  {
+   "say": "stop the radio",
+   "lang": "en",
+   "pick": "tools/media/radio#stop"
+  },
+  {
+   "say": "radio band karo",
+   "lang": "hinglish",
+   "pick": "tools/media/radio#stop"
+  },
+  {
+   "say": "radio par kya chal raha hai",
+   "lang": "hinglish",
+   "pick": "tools/media/radio#now_playing"
+  },
+  {
+   "say": "तमिल के रेडियो स्टेशन दिखाओ",
+   "lang": "hi",
+   "pick": "tools/media/radio#by_language",
+   "args": {
+    "language": "तमिल"
+   }
+  },
+  {
+   "say": "रेडियो बंद करो",
+   "lang": "hi",
+   "pick": "tools/media/radio#stop"
+  }
+ ],
+ "talk": [
+  "my brother changed his name last year",
+  "what does the name Aarav mean",
+  "I always forget people's names",
+  "names are hard to pick for a baby",
+  "मेरा नाम याद है क्या",
+  "I want to become a youtuber one day",
+  "silence is golden they say",
+  "that video made me laugh",
+  "video banana mushkil kaam hai",
+  "मुझे वीडियो बनाना पसंद है",
+  "I am nervous about my presentation tomorrow",
+  "the kids love the slides in the park",
+  "my boss liked the presentation",
+  "kal meri presentation hai dar lag raha hai",
+  "मेरी प्रेजेंटेशन अच्छी रही",
+  "we used to listen to the radio as kids",
+  "who invented the radio",
+  "my grandfather repaired radios",
+  "radio ka zamana hi alag tha",
+  "रेडियो का आविष्कार किसने किया"
+ ]
+}

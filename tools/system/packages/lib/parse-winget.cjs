@@ -6,6 +6,13 @@
 
 /** A winget package id: letters, digits and . + _ - (2 to 128). Nothing that could read as a flag. */
 const PACKAGE_ID = /^[A-Za-z0-9][A-Za-z0-9.+_-]{1,127}$/;
+/**
+ * The id winget gives an app it did not install: `ARP\Machine\X64\{GUID}` or a name with spaces (Add/Remove Programs),
+ * `MSIX\...` (a Store package). It reaches winget as one argument, so spaces are safe; quotes and control characters are
+ * not, and one cut off with an ellipsis is not a whole id.
+ */
+const LOCAL_ID =
+  /^(?:ARP\\(?:Machine|User)\\(?:X86|X64|Arm|Arm64|Neutral)|MSIX)\\[^\s"\u0000-\u001f\u2026](?:[^"\u0000-\u001f\u2026]{0,250}[^\s"\\\u0000-\u001f\u2026])?$/i;
 /** A search word: no leading dash (it would read as a flag), printable, short. */
 const QUERY = /^[^\s-][^\r\n\t"]{0,79}$/;
 
@@ -39,6 +46,18 @@ function sliceByWidth(line, starts) {
     column += charWidth(ch.codePointAt(0));
   }
   return cells.map((cell) => cell.trim());
+}
+
+/** True when a line keeps to the table's columns: a space before each column start. A summary sentence runs across. */
+function onColumns(line, starts) {
+  const before = new Set(starts.slice(1).map((start) => start - 1));
+  let column = 0;
+  for (const ch of line) {
+    const width = charWidth(ch.codePointAt(0));
+    if (ch !== " " && (before.has(column) || (width === 2 && before.has(column + 1)))) return false;
+    column += width;
+  }
+  return true;
 }
 
 /** What the console shows for a line winget redrew with carriage returns (spinners, progress bars). */
@@ -94,8 +113,10 @@ function parseTable(text, order = ["name", "id", "version", "available", "source
     keys.forEach((key, i) => {
       row[key] = cells[i] || null;
     });
-    // A package row fills the id and version columns; a summary line ("2 upgrades available.") does not.
-    if (!row.id || /\s/.test(row.id) || !row.version) continue;
+    // A package row fills the id and version columns; a summary line ("2 upgrades available.") does not. An id may hold
+    // spaces only when the row keeps to the columns, as an app from Add/Remove Programs does.
+    if (!row.id || !row.version || (/\s/.test(row.id) && !onColumns(line, starts))) continue;
+    if (row.id.endsWith("\u2026")) row.idCut = true;
     rows.push(row);
   }
   return rows;
@@ -176,6 +197,7 @@ function catalogRow(catalog, id) {
 
 module.exports = {
   PACKAGE_ID,
+  LOCAL_ID,
   QUERY,
   NOTHING,
   charWidth,

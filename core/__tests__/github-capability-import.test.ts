@@ -43,8 +43,11 @@ describe("import from GitHub reuses the file-import install path", () => {
   it("routes both sources through installCapabilityPayload", () => {
     expect(main).toContain('ipcMain.handle("capabilities:install-file"');
     expect(main).toContain('ipcMain.handle("capabilities:install-github"');
-    // one declaration + file import + GitHub import + skills zip/folder/git source.
-    expect(main.match(/installCapabilityPayload\(payload, hint\)/g)?.length).toBe(4);
+    // one declaration + file import + GitHub import + zip/folder/git of the other trees + every tool source.
+    expect(main.match(/function installCapabilityPayload\(/g)?.length).toBe(1);
+    expect(
+      main.match(/installCapabilityPayload\((?:payload, hint|found\.packs, "tools")/g),
+    ).toHaveLength(5);
   });
 
   it("fetches manifests through the connector, not a second HTTP client", () => {
@@ -53,7 +56,15 @@ describe("import from GitHub reuses the file-import install path", () => {
     expect(body).toContain('connectors.callConnector(root, "github", "read-file"');
     expect(body).toContain('"list-contents"');
     expect(body).toContain("attachSiblingSkillCode");
-    expect(body).toContain("attachSiblingToolCode");
+    // A tool brings its helper and data files, so it goes the way Clone repo goes, connector included.
+    expect(body).toContain(
+      'if (hint.toLowerCase() === "tools") return installToolRepository(target)',
+    );
+    const sources = main.slice(main.indexOf("function toolSources()"));
+    const staged = sources.slice(0, sources.indexOf("\n}\n"));
+    expect(staged).toContain('connectors.callConnector(root, "github", action');
+    expect(staged).toContain('github("list-contents", folder)');
+    expect(staged).toContain('github("read-file", file)');
   });
 
   it("is exposed on the preload bridge and the renderer wrapper", () => {
@@ -71,7 +82,7 @@ describe("import from GitHub reuses the file-import install path", () => {
       "export async function installSkillZip",
     );
     expect(read("src/lib/friday/marketplace.ts")).toContain("export async function installToolZip");
-    expect(read("electron/tools.cjs")).toContain("createRequire");
+    expect(read("electron/tool-lifecycle.cjs")).toContain("createRequire");
     expect(read("electron/tool-pack.cjs")).toContain("prepareToolsOnly");
     expect(read("src/components/friday/CapabilityImport.tsx")).toContain("installFromGithub");
   });
