@@ -111,7 +111,14 @@ describe("Python requirements are floors", () => {
       .sort();
     // aec-audio-processing: a marker for the missing cp314 wheel; indic-transliteration: `<2.4`, 2.5.0 and newer have
     // no Windows file. Each one is a cap of config/version-caps.json.
-    expect(capped).toEqual(["aec-audio-processing", "indic-transliteration"]);
+    expect([...new Set(capped)]).toEqual(["aec-audio-processing", "indic-transliteration"]);
+    // The test-only copy in kernel/requirements-dev.txt carries the very same cap, never a second one.
+    const indicLines = allRequirements
+      .filter((r) => r.line.startsWith("indic-transliteration"))
+      .map((r) => r.line.replace(/\s+#.*$/, ""));
+    expect(indicLines.length).toBe(2);
+    // A Dependabot floor bump may move the floor; the cap stays the one documented cap.
+    for (const line of indicLines) expect(line).toMatch(/^indic-transliteration>=2\.3\.\d+,<2\.4$/);
     const capIds = json<{ caps: Array<{ id: string }> }>("config/version-caps.json").caps.map(
       (c) => c.id,
     );

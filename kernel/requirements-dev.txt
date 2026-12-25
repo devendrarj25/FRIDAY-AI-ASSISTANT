@@ -15,3 +15,10 @@ pyright>=1.1.414
 # Test-only: the contract test in tests/test_hindi_ear.py builds the real onnx-asr CTC class, and the strict voice lane
 # (FRIDAY_CI_REQUIRE_VOICE=1) cannot skip it. The packaged app installs this package on demand with the Hindi ear pack.
 onnx-asr>=0.13.0
+
+# Test-only: the toolkit helper tests (tests/test_toolkit_py_docs.py, test_toolkit_py_image.py, test_toolkit_py_feeds.py)
+# need Pillow and indic-transliteration; without them they skip and push the hosted kernel lane past its skip ceiling.
+# Both are permissive (MIT-CMU, MIT); the packaged app installs them from requirements-capabilities.txt.
+Pillow>=13.0.0
+# Capped below 2.4 (2026-12-15): 2.5.0 to 2.7.4 ship one manylinux wheel and no Windows file, so pip would fail on Windows (cap indic-transliteration-below-2-4).
+indic-transliteration>=2.3.110,<2.4
