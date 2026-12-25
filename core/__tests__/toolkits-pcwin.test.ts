@@ -195,6 +195,13 @@ describe("Now Playing", () => {
     expect(all["sessions"][0].app).toBe("Spotify");
   });
 
+  it("knows Chrome whatever profile or kind of install it runs from", () => {
+    const { appName } = lib(IDS.media, "sessions.cjs") as Record<string, (id: string) => string>;
+    for (const id of ["Chrome", "Chrome.UserData.Profile1", "Google.Chrome", "chrome.exe"])
+      expect(appName!(id), id).toBe("Chrome");
+    expect(appName!("Chrome._crx_abc")).toBe("Chrome app");
+  });
+
   it("says when nothing plays, and which apps do when the named one does not", async () => {
     const none = ctx((p) => (p["op"] === "list" ? list([]) : { ok: true, nothing: true }));
     expect(await media.run({ action: "now_playing" }, none.ctx)).toMatchObject({
@@ -538,7 +545,7 @@ describe("Instant PC Search", () => {
   const q = lib(IDS.search, "query.cjs");
   const near = lib(IDS.search, "similar.cjs");
   const HEAD =
-    "SELECT TOP 5 System.ItemPathDisplay, System.FileName, System.Size, System.DateModified, System.DateCreated, System.ItemType FROM SystemIndex WHERE ";
+    "SELECT TOP 5 System.ItemPathDisplay, System.FileName, System.Size, System.DateModified, System.DateCreated, System.ItemType, System.ItemUrl FROM SystemIndex WHERE ";
 
   it("writes one statement from typed fields, with every quote and wildcard escaped", () => {
     expect(q["buildQuery"]({ words: ["o'neil", "50%_[a"], top: 5 })).toBe(
@@ -565,6 +572,30 @@ describe("Instant PC Search", () => {
       `'"gst bill"'`,
     );
     expect(q["wordsOf"]("a\" OR 'x'; -- बिजली का")).toEqual(["a", "OR", "x", "बिजली", "का"]);
+  });
+
+  it("reads the real path of a file, not the translated one Windows displays", async () => {
+    const shown = "C:\\Benutzer\\me\\Dokumente\\100% ok.txt";
+    for (const [url, display, real] of [
+      ["file:C:/Users/me/Documents/100% ok.txt", shown, "C:\\Users\\me\\Documents\\100% ok.txt"],
+      ["file:///c:/a%20b/c%20d.txt", "c:\\a b\\c d.txt", "c:\\a b\\c d.txt"],
+      ["file:C:/x/c%20d.txt", "C:\\x\\c%20d.txt", "C:\\x\\c%20d.txt"],
+      ["", "C:\\x\\a.txt", "C:\\x\\a.txt"],
+      ["file://nas/share/a.txt", "\\\\nas\\share\\a.txt", "\\\\nas\\share\\a.txt"],
+    ])
+      expect(q["pathOfRow"]({ url, path: display })).toBe(real);
+    // A translated folder name must not carry app data past the filter either.
+    const f = index([
+      file(shown, { url: "file:C:/Users/me/Documents/100% ok.txt" }),
+      file("C:\\X\\Uebersetzt\\ok.txt", { url: "file:C:/Users/me/AppData/Local/ok.txt" }),
+    ]);
+    const out = await search.run({ action: "find", query: "ok" }, f.ctx);
+    expect(out["files"].map((row: Answer) => row["path"])).toEqual([
+      "C:\\Users\\me\\Documents\\100% ok.txt",
+    ]);
+    expect(
+      fs.readFileSync(path.join(process.cwd(), IDS.search, "ps", "search.ps1"), "utf8"),
+    ).toContain("url = [string]$reader[6]");
   });
 
   it("keeps a folder on this PC", () => {
@@ -1202,6 +1233,22 @@ describe("Work Setups", () => {
     });
     expect(await run({ action: "list_setups" })).toMatchObject({ ok: false });
     expect(fs.readFileSync(file, "utf8")).toBe("{ half");
+  });
+
+  it("keeps both of two setups saved at the same moment", async () => {
+    const slow = {
+      async runPowerShell() {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return { ok: true, apps: [{ name: "Notepad", appId: "np" }], links: {} };
+      },
+    };
+    const f = fake(() => ({ ok: true }));
+    const ctx = { deps: { platform: "win32", runtime: { ...f.runtime, ...slow } } };
+    const add = (name: string) =>
+      setups.run({ action: "save_setup", name, open: ["notepad"], root: tmp }, ctx);
+    const saved = await Promise.all([add("one"), add("two"), add("three")]);
+    expect(saved.map((row) => row.ok)).toEqual([true, true, true]);
+    expect(await setups.run({ action: "list_setups", root: tmp }, ctx)).toMatchObject({ count: 3 });
   });
 
   it("starts apps without FRIDAY's keys", () => {

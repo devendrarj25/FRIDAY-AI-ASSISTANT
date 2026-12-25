@@ -20,7 +20,7 @@ function isHome(ip) {
 }
 
 const VIRTUAL =
-  /vethernet|virtual|vmware|vbox|hyper-v|wsl|docker|br-|veth|tailscale|zerotier|wireguard|openvpn|\bvpn\b|\btap\b|\btun\d*\b|utun|nordlynx|hamachi|bluetooth/i;
+  /vethernet|virtual|vmware|vbox|hyper-v|wsl|docker|br-|veth|tailscale|zerotier|wireguard|vpn|cloudflare|\bwarp\b|mullvad|surfshark|windscribe|anyconnect|globalprotect|fortinet|\btap\b|\btun\d*\b|utun|nordlynx|hamachi|bluetooth/i;
 
 /** The address Windows would send from. A connected UDP socket only asks the route table: no packet leaves. */
 function routeAddress() {

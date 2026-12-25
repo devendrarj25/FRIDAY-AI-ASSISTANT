@@ -9,6 +9,8 @@ const MAX_REDIRECTS = 5;
 const MAX_LIST = 1024 * 1024;
 const MAX_SEGMENT = 20 * 1024 * 1024;
 const CONNECT_MS = 15000;
+/** The longest wait before a live playlist is asked for again, whatever the station writes in it. */
+const MAX_TARGET_S = 30;
 /** A station that sends nothing for this long is lost. */
 const IDLE_MS = 20000;
 
@@ -114,7 +116,8 @@ function parseHls(text, base) {
       if (info.TYPE === "AUDIO" && info.URI)
         variants.push({ url: new URL(info.URI, base).href, bandwidth: 0, video: false });
     } else if (line.startsWith("#EXT-X-MEDIA-SEQUENCE:")) sequence = Number(line.slice(22)) || 0;
-    else if (line.startsWith("#EXT-X-TARGETDURATION:")) target = Number(line.slice(22)) || 6;
+    else if (line.startsWith("#EXT-X-TARGETDURATION:"))
+      target = Math.min(MAX_TARGET_S, Math.max(1, Number(line.slice(22)) || 6));
     else if (line.startsWith("#EXT-X-KEY:"))
       encrypted = !/^NONE$/i.test(attributes(line.slice(11)).METHOD || "NONE");
     else if (line.startsWith("#EXT-X-MAP:")) {
@@ -164,6 +167,7 @@ function createStream({
   async function request(url, signal, headers = {}) {
     let current = String(url);
     for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+      if (signal.aborted) throw new StreamError("Stopped.");
       const refused = await checkUrl(current);
       if (refused) throw new StreamError(refused);
       const controller = new AbortController();

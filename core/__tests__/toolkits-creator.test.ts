@@ -479,6 +479,23 @@ describe("Bulk Rename: in a real folder", () => {
     expect(asked[0]).toMatchObject({ text: "meri\nshadi", from: "itrans", to: "devanagari" });
   });
 
+  it("keeps the file type when a new name has a dot in it, and both endings of an archive", async () => {
+    const ws = workspace();
+    put(ws, {
+      "in/a.pdf": "a",
+      "in/b.pdf": "b",
+      "in/c.jpeg": "c",
+      "in/my_backup.tar.gz": "d",
+      "list.csv": "Name,New name\r\na.pdf,Report v1.5\r\nb.pdf,Mr.Sharma\r\nc.jpeg,c.jpg\r\n",
+    });
+    const run = (input: Any) => rename.run({ folder: "in", ...input }, ctxFor(ws));
+    const listed = await run({ action: "from_list", list: "list.csv" });
+    expect(listed).toMatchObject({ ok: true, count: 3 });
+    expect(listed.notFound).toBeUndefined();
+    expect(await run({ action: "clean_names", types: ["gz"] })).toMatchObject({ count: 1 });
+    expect(names(ws)).toEqual(["Mr.Sharma.pdf", "Report v1.5.pdf", "c.jpg", "my backup.tar.gz"]);
+  });
+
   it("stays inside the folders FRIDAY may write", async () => {
     const ws = workspace();
     put(ws, { "config/friday-settings.json": "{}" });
@@ -771,6 +788,57 @@ describe("Radio: playing", () => {
     await kit.run({ action: "play", station: "gold" }, {});
     expect(players[0].stopped).toBe("changed");
     await kit.run({ action: "stop" }, {});
+  });
+
+  it("stops a station that is still being opened, and tries no other one", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const { kit, players, opened, jobs } = radioKit({
+      rows: DIRECTORY_ROWS,
+      stream: async (_url: string, _n: number) => {
+        await gate;
+        return live("abc")();
+      },
+    });
+    const going = kit.run({ action: "play", language: "hindi" }, {});
+    await soon(() => opened.length === 1);
+    expect(await kit.run({ action: "stop" }, {})).toMatchObject({
+      ok: true,
+      answer: expect.stringMatching(/before it started/),
+    });
+    release();
+    expect(await going).toMatchObject({ ok: false, stopped: true });
+    expect(opened).toHaveLength(1);
+    expect(players).toHaveLength(0);
+    expect(jobs.list()).toEqual([]);
+  });
+
+  it("plays one station when two are asked for at once, and a stop in the first second is a stop", async () => {
+    const { kit, players, jobs, opened } = radioKit({ stream: live("abc") });
+    const both = await Promise.all([
+      kit.run({ action: "play", station: "gold" }, {}),
+      kit.run({ action: "play", station: "gold" }, {}),
+    ]);
+    expect(both.filter((got) => got.ok)).toHaveLength(1);
+    expect(players.filter((p) => !p.stopped)).toHaveLength(1);
+    expect(jobs.list()).toHaveLength(1);
+    await kit.run({ action: "stop" }, {});
+    expect(players.every((p) => p.stopped)).toBe(true);
+    const before = players.length;
+    const calls = opened.length;
+    const going = kit.run({ action: "play", language: "hindi" }, {});
+    await soon(() => players.length === before + 1);
+    await kit.run({ action: "stop" }, {});
+    expect(await going).toMatchObject({ ok: false, stopped: true, error: "Stopped." });
+    expect(opened).toHaveLength(calls + 1);
+  });
+
+  it("is not driven into a loop by the numbers in a playlist", () => {
+    const wait = (n: string) =>
+      stream.parseHls(`#EXTM3U\n#EXT-X-TARGETDURATION:${n}\na.aac`, "http://h.example/x").target;
+    expect(wait("99999999999")).toBe(30);
+    expect(wait("-5")).toBe(1);
+    expect(wait("10")).toBe(10);
   });
 
   it("checks every redirect and every playlist entry, so a station cannot reach the local network", async () => {
@@ -1219,6 +1287,25 @@ describe.skipIf(!ffmpeg)("Creator Kit: for real, on a clip FFmpeg makes here", (
     });
   }, 90_000);
 
+  it("lets one job at a time write a file, and reads subtitles Windows saved as UTF-16", async () => {
+    const both = await Promise.all([
+      run({ action: "cut_silence", path: clip, out: "one.mp4", keep: 0 }),
+      run({ action: "cut_silence", path: clip, out: "one.mp4", keep: 0.4 }),
+    ]);
+    const good = both.filter((got: Any) => got.ok);
+    expect(good).toHaveLength(1);
+    expect(both.find((got: Any) => !got.ok)!.error).toMatch(/Another job is writing one\.mp4/);
+    expect(Math.abs(probe("one.mp4").seconds - good[0].after)).toBeLessThan(0.25);
+    put(ws, {
+      "wide.srt": Buffer.from("\ufeff1\r\n00:00:00,500 --> 00:00:02,000\r\nनमस्ते\r\n", "utf16le"),
+    });
+    expect(await run({ action: "captions_style", srt: "wide.srt" })).toMatchObject({
+      ok: true,
+      captions: 1,
+      answer: expect.stringMatching(/^1 caption is saved/),
+    });
+  }, 90_000);
+
   it("finds the scene change, picks frames and checks the upload", async () => {
     expect(await run({ action: "find_scenes", path: clip, sensitivity: "many" })).toMatchObject({
       ok: true,
@@ -1295,6 +1382,19 @@ describe("Slides Studio: planning", () => {
     expect(outline.parseOutline(outline.toText(own)).slides[0].bullets).toEqual(
       own.slides[0].bullets,
     );
+  });
+
+  it("reads a page of dots or brackets in a moment, and splits at a danda", () => {
+    const began = Date.now();
+    outline.parseOutline(`a${".".repeat(200000)}x\n\n- ${"[".repeat(200000)}`);
+    // Before, each line alone took minutes.
+    expect(Date.now() - began).toBeLessThan(10_000);
+    expect(outline.sentences("राम आया।श्याम गया। Sales grew 3.5 lakh. Ok?")).toEqual([
+      "राम आया",
+      "श्याम गया",
+      "Sales grew 3.5 lakh",
+      "Ok?",
+    ]);
   });
 
   it("asks the owner's own model for a topic, as data, and says so when there is none", async () => {
@@ -1461,6 +1561,21 @@ describe.skipIf(!python)("Slides Studio: real files", () => {
     ).toMatchObject({ ok: false, error: expect.stringMatching(/no slide 99/) });
     expect(fs.readdirSync(path.dirname(made.file))).toEqual(["My Pitch 2026.pptx"]);
   }, 120_000);
+
+  it("keeps both of two edits made at the same time, and avoids a name Windows reserves", async () => {
+    const ws = workspace();
+    const run = (input: Any) => kit.run(input, ctxFor(ws));
+    const rows = [{ title: "A" }, { title: "B" }];
+    const made = await run({ action: "make_deck", title: "CON", slides: rows });
+    expect(path.basename(made.file)).toBe("CON slides.pptx");
+    const both = await Promise.all([
+      run({ action: "edit_slide", path: made.file, slide: 2, title: "First" }),
+      run({ action: "edit_slide", path: made.file, slide: 3, title: "Second" }),
+    ]);
+    expect(both.map((got: Any) => got.ok)).toEqual([true, true]);
+    const seen = await run({ action: "read_deck", path: made.file });
+    expect(seen.slides.map((s: Any) => s.title)).toEqual(["CON", "First", "Second"]);
+  });
 
   it("replaces words that are split over differently styled runs, and keeps unknown parts byte for byte", async () => {
     const ws = workspace();

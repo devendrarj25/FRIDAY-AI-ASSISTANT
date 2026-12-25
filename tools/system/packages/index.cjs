@@ -110,7 +110,18 @@ function tableAnswer(out, extra = {}) {
   const rows = w.parseTable(out.text);
   if (!rows.length && !out.ok && !w.NOTHING.test(out.text))
     return { ok: false, error: (out.error || out.text || "winget failed.").trim().slice(-400) };
-  return { ok: true, count: rows.length, packages: rows.slice(0, 200), ...extra };
+  return {
+    ok: true,
+    count: rows.length,
+    packages: rows.slice(0, 200),
+    ...(rows.length > 200
+      ? {
+          truncated: true,
+          note: "Only the first 200 are listed. Give a word of the name to narrow it.",
+        }
+      : {}),
+    ...extra,
+  };
 }
 
 /** install, upgrade, uninstall: the Install Manager's own tools go to its queue; others run winget. */

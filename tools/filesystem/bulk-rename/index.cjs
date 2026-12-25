@@ -256,9 +256,11 @@ function create(deps = {}) {
         { space: " ", dash: "-", underscore: "_" }[input.separator || "space"] || " ";
       return {
         entries: items.map((item) => {
-          const stem = P.cleanStem(item.stem, separator);
+          // "backup.tar.gz" has two endings, and both say what it is.
+          const [, name, tar] = /^(.+?)(\.tar)?$/is.exec(item.stem) || [null, item.stem];
+          const stem = P.cleanStem(name, separator);
           return stem
-            ? { item, name: `${stem}${item.ext.toLowerCase()}` }
+            ? { item, name: `${stem}${(tar || "").toLowerCase()}${item.ext.toLowerCase()}` }
             : { item, skip: "nothing would be left of the name" };
         }),
       };

@@ -146,6 +146,7 @@ export function ToolRunsPanel({
               variant="outline"
               className="h-7 px-2 text-note"
               title="Put this action and its example in the Test box"
+              aria-label={`Run again: ${nameOf(run.id)} ${run.action || "run"}`}
               onClick={() => onRunAgain(run)}
             >
               <RotateCcw className="size-3" />

@@ -26,9 +26,10 @@ import time
 import zipfile
 import zlib
 from collections import Counter
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from html.parser import HTMLParser
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import IO
 from urllib.parse import unquote
 from xml.etree import ElementTree as ET
@@ -74,11 +75,34 @@ SENSITIVE_NAMES = (
 
 
 def is_sensitive(path: Path) -> bool:
-    """True for a credential folder or file name; the content is never read."""
-    if SENSITIVE_FOLDERS & {part.lower() for part in path.parts}:
+    """True for a credential folder or file name; the content is never read.
+
+    Windows drops the dots and spaces a name ends with and reads ``name:stream`` as the file ``name``, so a name is
+    looked at both as written and as Windows opens it."""
+
+    def spellings(part: str) -> set[str]:
+        low = part.lower()
+        return {low, re.sub(r"(?<=.):.*$", "", low), re.sub(r"(?<=.):.*$", "", low).rstrip(". ")}
+
+    if any(SENSITIVE_FOLDERS & spellings(part) for part in path.parts):
         return True
-    name = path.name.lower()
-    return any(fnmatch.fnmatch(name, pattern) for pattern in SENSITIVE_NAMES)
+    return any(fnmatch.fnmatch(name, pattern) for name in spellings(path.name) for pattern in SENSITIVE_NAMES)
+
+
+def windows_path_problem(text: str, roots: Iterable[Path]) -> str | None:
+    """Why a path as written may not even be looked at on Windows, or None.
+
+    A folder on another computer is refused before the disk is asked: resolving ``\\\\host\\share`` already signs in to
+    that computer with the owner's Windows account. ``notes.txt:part`` names a hidden stream, not a file."""
+    if re.match(r"[\\/]{2}", text):
+        asked = PureWindowsPath(text)
+        granted = [PureWindowsPath(str(root)) for root in roots]
+        if ".." in asked.parts or not any(asked == root or root in asked.parents for root in granted):
+            return "that is a folder on another computer, outside the folders FRIDAY may use"
+        return None
+    if ":" in re.sub(r"^[A-Za-z]:", "", text):
+        return "a file name cannot hold a colon"
+    return None
 
 
 ZIP_EXT = {".zip", ".jar", ".apk", ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".epub", ".whl", ".nupkg"}
@@ -1002,6 +1026,9 @@ def extract_text(path: Path, max_chars: int = 200_000) -> dict:
 
 #: One part of an office file is never unpacked past this: a small file can hold a very large one.
 MAX_PART_BYTES = 200 * 1024 * 1024
+#: Excel's last column (XFD), and the cells one workbook may take in memory, the empty ones before a value included.
+MAX_SHEET_COLUMNS = 16_384
+MAX_SHEET_CELLS = 5_000_000
 
 
 def _tag(node: ET.Element) -> str:
@@ -1298,11 +1325,15 @@ def xlsx_sheets(path: Path) -> list[tuple[str, list[list[str]]]]:
         book = _part(archive, "xl/workbook.xml")
         epoch1904 = any(_tag(n) == "workbookPr" and n.get("date1904") in ("1", "true") for n in book.iter())
         sheets = []
+        held = 0
         for name, part in _sheet_parts(archive):
             rows: list[list[str]] = []
             for row in _part(archive, part).iter():
                 if _tag(row) == "row":
                     rows.append(_xlsx_row(row, shared, dates, epoch1904))
+                    held += len(rows[-1])
+                    if held > MAX_SHEET_CELLS:
+                        raise OSError("this workbook has more cells than FRIDAY can hold in memory")
             sheets.append((name, rows))
     return sheets
 
@@ -1328,6 +1359,10 @@ def _xlsx_row(row: ET.Element, shared: list[str], dates: set[int], epoch1904: bo
         elif kind == "n" and value and int(cell.get("s") or 0) in dates:
             value = _excel_date(value, epoch1904)
         column = _column(cell.get("r"))
+        if column is not None and column >= MAX_SHEET_COLUMNS:
+            raise OSError("a column in this workbook is past the last one Excel has, so it is damaged")
+        if not value and len(cells) > 256:
+            continue  # styled but empty cells out to the last column are not data
         if column is not None and column > len(cells):
             cells += [""] * (column - len(cells))  # empty cells are left out of the file, not out of the table
         cells.append(value)

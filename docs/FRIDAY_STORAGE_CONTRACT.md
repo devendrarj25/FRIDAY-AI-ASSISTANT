@@ -106,6 +106,32 @@ FRIDAY Core's weights live in `<root>\models\friday-core\` (manifest `config/fri
 | npm global packages                                                                                                                                                                                                                                                                                                                                                                                                                         | the user's npm prefix                                                                | yes                                          | no                                              |
 | Ollama's own models                                                                                                                                                                                                                                                                                                                                                                                                                         | `%USERPROFILE%\.ollama`                                                              | yes                                          | no                                              |
 
+### What the toolkits keep
+
+_Linux tests only, UNVERIFIED on Windows._ All paths are inside the FRIDAY folder. A package carries none of these files, so an update, a reinstall and a normal uninstall leave them; "Delete all FRIDAY data" removes them. Files marked private are plain text on this PC: no toolkit and no kernel file tool reads a `*.private.json`, but they are not encrypted.
+
+| What | Where | Note |
+| --- | --- | --- |
+| Tools the owner added | `tools\custom\<name>` | the pack, its test result and the hash of the tested files |
+| Older versions of an added tool | `backup\capabilities\<name>-v-<stamp>` | the newest 5; they stay when the tool is removed |
+| Settings of added tools and which keys were given | `config\tool-settings.json` | never a key value; keys are in the encrypted secrets store |
+| Runs of every tool | `logs\tool-runs.jsonl` | cleared from the Tools page |
+| Answers of web toolkits | `cache\toolkits\<toolkit>` | safe to delete |
+| Sample files for Try | `samples` | written on the first Try; an existing file is never replaced |
+| Contacts, snippets and links, UPI id and name, fund holdings | `memory\contacts.private.json`, `memory\snippets.private.json`, `memory\money-desk.private.json`, `memory\mutual-funds.private.json` | private; a `.bak` beside each |
+| Study cards | `memory\study-cards.json` | up to 20,000 cards |
+| Work setups, radio favourites, reading list | `config\work-setups.json`, `config\radio-favourites.json`, `config\reading-list.json` | a damaged file is reported and left as it is |
+| Undo steps and profiles of environment variables | `state\dev-env.json` | encrypted in the packaged app |
+| Two-step sign-in keys | the secrets store, ids `otp.<name>` | encrypted |
+| Undo of the last 50 renames | `backup\toolkits\bulk-rename` | |
+| Presentations before an edit | `backup\toolkits\slides-studio\<stamp>` | never cleaned up by FRIDAY |
+| Where deleted and overwritten files came from | `.friday-trash\origins.jsonl` | the last 2,000; lets Recycle Bin put FRIDAY's own copies back |
+| Copies whose old place is unknown | `Restored` | written by Recycle Bin, restore_backup |
+| Bank branch list | `cache\india-codes` | about 33 MB, only when downloaded |
+| Last results of Windows repairs, QR codes of a share | `cache\toolkits\windows-repair\last-results.json`, `cache\toolkits\local-share` | the QR picture is deleted when the share ends |
+
+Tasks and books have no second store: Tasks & Day Planner and Money Desk use the rows of the To-do panel and of Hisab-kitab.
+
 ### FRIDAY Test has a program folder of its own
 
 _Status and evidence: 2026-11-21._

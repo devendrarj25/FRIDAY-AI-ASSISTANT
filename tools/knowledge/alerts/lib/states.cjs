@@ -78,7 +78,11 @@ const wordsFor = (state) =>
     .map(fold)
     .filter((name) => !/^[a-z. ]{1,4}$/.test(name) || name === fold(state));
 
+/** The sea is not the state: "Bay of Bengal" is in warnings of the whole east coast. */
+const SEA = /bay of bengal|बंगाल की खाड़ी|बंगाल की खाड़ी/gu;
+
 /** Does a text name this word as a whole word? (Devanagari has no \b.) */
-const names = (text, word) => ` ${fold(text).replace(/\./g, " ")} `.includes(` ${fold(word)} `);
+const names = (text, word) =>
+  ` ${fold(text).replace(/\./g, " ").replace(SEA, " ")} `.includes(` ${fold(word)} `);
 
 module.exports = { STATES, stateOf, isIndia, wordsFor, names, fold };

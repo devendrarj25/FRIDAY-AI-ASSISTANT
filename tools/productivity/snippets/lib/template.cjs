@@ -27,7 +27,27 @@ const FORMATS = { date: "dd/MM/yyyy", time: "HH:mm", datetime: "dd/MM/yyyy HH:mm
 const HEAD =
   /^(date|time|datetime|day|clipboard|uuid|field|argument|calculator|calc|snippet|cursor|[Qq]uery|selection|browser-tab)(?=$|[\s:|])/;
 
-function formatDate(at, pattern) {
+/**
+ * "dd/mm/yyyy" and "DD/MM/YYYY" are how people write a date; to a formatter "mm" is minutes and "DD" is nothing. An
+ * "mm" beside a day or a year is the month, and so is one in a pattern that has no hour.
+ */
+function asMeant(pattern) {
+  return pattern
+    .split(/('[^']*')/)
+    .map((part, i) => {
+      if (i % 2) return part;
+      const text = part
+        .replace(/Y{2,4}/g, (y) => y.toLowerCase())
+        .replace(/D{1,2}/g, (d) => d.toLowerCase())
+        .replace(/(d[^A-Za-z:]{1,3})mm?(?=[^A-Za-z:]{1,3}y)/g, (m) => m.replace(/m/g, "M"))
+        .replace(/(y[^A-Za-z:]{1,3})mm?(?=[^A-Za-z:]{1,3}d)/g, (m) => m.replace(/m/g, "M"));
+      return /[hHs]/.test(pattern) || !/[dy]/.test(text) ? text : text.replace(/m/g, "M");
+    })
+    .join("");
+}
+
+function formatDate(at, wanted) {
+  const pattern = asMeant(String(wanted));
   const d = new Date(at);
   const hour = d.getHours() % 12 || 12;
   const parts = {
@@ -88,6 +108,10 @@ const MODIFIERS = {
   raw: (t) => t,
 };
 
+/** The most text and placeholders one expansion may make: snippets that name each other grow by multiplying. */
+const MAX_TEXT = 1_000_000;
+const MAX_FILLED = 20_000;
+
 /** The matching "}" of the "{" at `from`, or -1. */
 function closing(text, from) {
   let depth = 0;
@@ -115,6 +139,8 @@ const fieldsOf = (text) => expand(text, { now: 0, dry: true }).fields;
 function expand(template, ctx) {
   const out = { missing: [], fields: [], problems: [], used: [] };
   const seen = new Map();
+  let filled = 0;
+  let size = 0;
   const note = (list, value) => {
     if (!list.includes(value)) list.push(value);
   };
@@ -223,7 +249,13 @@ function expand(template, ctx) {
         i = at + 1;
         continue;
       }
-      done += text.slice(i, at) + one(inner, depth);
+      const value = (filled += 1) > MAX_FILLED || size > MAX_TEXT ? "" : one(inner, depth);
+      size += value.length;
+      if (filled > MAX_FILLED || size > MAX_TEXT) {
+        note(out.problems, "it grows too large to fill");
+        return "";
+      }
+      done += text.slice(i, at) + value;
       i = end + 1;
     }
     return done + text.slice(i);

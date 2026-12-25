@@ -33,6 +33,7 @@ import {
   matchesRisk,
   matchesStatus,
   needsSetup,
+  prepareSearch,
   runtimeOutdated,
   sortToolkits,
   toolkitView,
@@ -50,6 +51,7 @@ import { useToolTest } from "@/components/friday/tools/use-tool-test";
 import { toolsBridge, useToolsLive } from "@/components/friday/tools/use-tools-live";
 import { useCapabilities } from "@/lib/friday/capability-trees";
 import { safeCall } from "@/lib/friday/desktop";
+import { staggerEffects } from "@/lib/friday/defer-effect";
 import { installer, type JobAction } from "@/lib/friday/installer-engine";
 import { pinnedToolsOf, preferences, togglePinnedTool } from "@/lib/friday/preferences";
 import {
@@ -142,16 +144,36 @@ function ToolsPage() {
     if (link.status) setFilters({ ...NO_FILTERS, status: link.status });
     if (link.tool) setOpen({ id: link.tool, section: "actions", highlight: link.action ?? "" });
   }
+  // Applied once, the link leaves the address: the same link pressed again, after the tool was closed or the filter
+  // changed, is then a new one and opens again. `leave` writes what Back needs.
+  useEffect(() => {
+    if (Object.values(raw).some((value) => value !== undefined))
+      void navigate({ to: "/tools", search: {}, replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `raw` is a new object on every render; the key says it.
+  }, [linkKey, navigate]);
 
   const toolkits = useMemo<ToolkitView[]>(
     () => (supported ? items.map(toolkitView) : []),
     [supported, items],
+  );
+  // The search reads thousands of example phrases once: a few toolkits at a time, before the first letter is typed.
+  useEffect(
+    () =>
+      staggerEffects(
+        Array.from({ length: Math.ceil(toolkits.length / 3) }, (_, i) => ({
+          run: () => prepareSearch(toolkits.slice(i * 3, i * 3 + 3)),
+        })),
+        { gapMs: 40 },
+      ),
+    [toolkits],
   );
   const byId = useMemo(() => new Map(toolkits.map((t) => [t.id, t])), [toolkits]);
   const installedIds = useMemo(() => items.map((item) => item.id), [items]);
   const counts = useMemo(() => countTools(toolkits), [toolkits]);
   const live = useToolsLive(supported, items, Object.keys(state.installed).sort().join(","));
   const { health, usage, reliability, recent, now, online, loadHealth, loadRuns } = live;
+  /** The list was read (an empty one counts): before that no number on the page is a fact. */
+  const listRead = toolkits.length > 0 || (supported && !loading && !error);
   const setupCount = toolkits.filter((t) => needsSetup(health[t.id])).length;
   const tiersReading = toolkits.some((t) => t.tierPending);
   const nameOf = useCallback((id: string) => byId.get(id)?.name ?? id, [byId]);
@@ -387,7 +409,7 @@ function ToolsPage() {
         target.focus();
       } else if ((event.key === "t" || event.key === "T") && openRow) {
         event.preventDefault();
-        if (test.row?.id !== openRow.id) test.pick(openRow.id);
+        if (test.row?.id !== openRow.id) test.pick(openRow.id, open?.highlight);
         setOpen((current) => current && { ...current, section: "test" });
         // After the section renders (a task, not a frame loop of its own).
         window.setTimeout(() => document.getElementById("tool-test-input")?.focus(), 0);
@@ -499,8 +521,9 @@ function ToolsPage() {
     >
       <div className="space-y-3">
         <ToolsSummary
-          counts={counts}
-          setupCount={setupCount}
+          counts={listRead ? counts : null}
+          shown={countOf}
+          setupCount={listRead && Object.keys(health).length ? setupCount : null}
           runsToday={usage ? usage.today : null}
           status={section === "tools" ? filters.status : null}
           onStatus={showStatus}
@@ -561,14 +584,14 @@ function ToolsPage() {
             <HudPanel
               title="Tool permissions"
               hint={
-                supported
+                listRead
                   ? `${rows.length} shown · ${counts.toolkits} toolkits · ${counts.actions} actions · ${counts.installed} added by you`
                   : "risk gated"
               }
               // The toolbar inside sticks to the top while the list scrolls; a clipped panel would hold it.
               className="overflow-visible"
             >
-              {supported ? (
+              {supported && toolkits.length ? (
                 <ToolsToolbar
                   filters={filters}
                   onFilters={(patch) => setFilters((current) => ({ ...current, ...patch }))}
@@ -592,9 +615,11 @@ function ToolsPage() {
                     { key: "all", label: "All categories" },
                     ...categories.map((key) => {
                       const inCategory = toolkits.filter((t) => t.category === key);
-                      // A small dot marks a category with a toolkit that needs setup.
-                      const dot = inCategory.some((t) => needsSetup(health[t.id])) ? " •" : "";
-                      return { key, label: `${key} (${inCategory.length})${dot}` };
+                      const setup = inCategory.filter((t) => needsSetup(health[t.id])).length;
+                      return {
+                        key,
+                        label: `${key} (${inCategory.length}${setup ? `, ${setup} to set up` : ""})`,
+                      };
                     }),
                   ]}
                 />
@@ -683,7 +708,10 @@ function ToolsPage() {
                           <Button
                             size="sm"
                             variant="outline"
-                            onClick={() => setFilters(NO_FILTERS)}
+                            onClick={() => {
+                              setFilters(NO_FILTERS);
+                              searchRef.current?.focus();
+                            }}
                           >
                             Clear filters
                           </Button>
@@ -769,11 +797,13 @@ function ToolsPage() {
 
       {openRow && open ? (
         <ToolDetails
-          key={openRow.id}
+          key={`details:${openRow.id}`}
           tool={openRow}
           section={open.section}
           onSection={(next) => {
-            if (next === "test" && test.row?.id !== openRow.id) test.pick(openRow.id);
+            if (next === "test" && test.row?.id !== openRow.id)
+              // The action a search or a link pointed at is the one to test.
+              test.pick(openRow.id, open.highlight);
             setOpen((current) => current && { ...current, section: next });
           }}
           onClose={() => setOpen(null)}
@@ -808,7 +838,7 @@ function ToolsPage() {
       ) : null}
       {editing ? (
         <CustomToolDialog
-          key={editing.id}
+          key={`edit:${editing.id}`}
           edit={editing}
           taken={new Map(toolkits.map((t) => [t.id, t.name]))}
           onClose={() => setEditing(null)}

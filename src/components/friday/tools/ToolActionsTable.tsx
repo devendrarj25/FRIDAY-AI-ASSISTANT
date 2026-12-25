@@ -50,7 +50,7 @@ function paramList(a: ToolActionView): string {
   const props = a.params?.properties ?? {};
   const required = new Set(a.params?.required ?? []);
   const names = Object.keys(props);
-  if (!names.length) return "none";
+  if (!names.length) return "no parameters";
   return names
     .map((name) => {
       const p = props[name];
@@ -208,7 +208,9 @@ export function ToolActionsTable({
                     <StatusPill key={chip} label={chip} tone="muted" />
                   ))}
                 </span>
-                <span className="text-note text-muted-foreground">{a.summary || "—"}</span>
+                <span className="break-words text-note text-muted-foreground">
+                  {a.summary || "—"}
+                </span>
                 <span className="break-words font-mono text-note text-muted-foreground">
                   {paramList(a)}
                   {a.kernelTool ? ` · runs ${a.kernelTool}` : ""}
@@ -263,6 +265,7 @@ export function ToolActionsTable({
                   variant="outline"
                   className="h-7 px-2 text-note"
                   disabled={busy}
+                  aria-label={`${a.enabled ? "Turn off" : "Turn on"} ${a.name}`}
                   title={
                     a.enabled
                       ? `Turn off ${a.name}`
@@ -279,6 +282,7 @@ export function ToolActionsTable({
                   variant="outline"
                   className="h-7 px-2 text-note"
                   title={`Open ${a.name} in the Test section`}
+                  aria-label={`Test ${a.name}`}
                   onClick={() => onTestAction(a)}
                 >
                   <FlaskConical className="size-3" />
@@ -289,6 +293,7 @@ export function ToolActionsTable({
                     size="sm"
                     variant="outline"
                     className="h-7 px-2 text-note"
+                    aria-label={`Try ${a.name}`}
                     disabled={
                       testing || trying !== null || a.risk !== "safe" || a.sensitive || !a.example
                     }

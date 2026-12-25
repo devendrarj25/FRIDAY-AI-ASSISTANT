@@ -72,8 +72,12 @@ def clean_value(value: Any) -> tuple[Any, int]:
         result = {}
         for key, item in value.items():
             cleaned, n = clean_value(item)
-            result[key] = cleaned
-            total += n
+            # A name can carry an order as well as a value can (a column title, a JSON key somebody else wrote).
+            name, named = clean_text(key) if isinstance(key, str) else (key, 0)
+            while named and name in result:
+                name += " "
+            result[name] = cleaned
+            total += n + named
         return result, total
     return value, 0
 

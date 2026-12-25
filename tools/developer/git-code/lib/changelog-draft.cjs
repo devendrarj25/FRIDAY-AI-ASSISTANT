@@ -7,6 +7,7 @@ const ELECTRON = path.join(__dirname, "..", "..", "..", "..", "electron");
 const fs = require("node:fs");
 const contract = require(path.join(ELECTRON, "friday-contract.cjs"));
 const sandbox = require(path.join(ELECTRON, "sandbox.cjs"));
+const { READ, failed } = require("./say.cjs");
 
 function repo(input = {}) {
   return input.root || contract.rootFromEnv() || contract.CHECKOUT_ROOT;
@@ -19,9 +20,8 @@ async function git(root, args, timeoutMs = 45000) {
 async function run({ root, limit = 20 } = {}) {
   const dir = repo({ root });
   const n = Math.max(1, Math.min(50, Number(limit) || 20));
-  const result = await git(dir, ["log", "-n", String(n), "--pretty=format:%s"]);
-  if (!result.ok && result.code !== 0)
-    return { ok: false, cwd: dir, error: String(result.output || "").trim() || "git log failed." };
+  const result = await git(dir, [...READ, "log", "-n", String(n), "--pretty=format:%s"]);
+  if (!result.ok && result.code !== 0) return failed(result, dir, "git log failed.");
   const lines = String(result.output || "")
     .split(/\n/)
     .map((line) => line.trim())

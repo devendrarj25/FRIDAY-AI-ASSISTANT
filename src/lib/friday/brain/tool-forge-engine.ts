@@ -205,6 +205,28 @@ export type ForgedManifest = {
  * action off by default and never sensitive, no `kernelTool` or `mirrors` (a written tool cannot reach the
  * kernel), and an unknown tier read as exec. With no usable manifest the tool is one action `run`.
  */
+/**
+ * The sentences the coder says the owner would use, so the next turn finds the new tool: at most eight, each one short
+ * line of at least two words of its own, with only the action's own params as slots.
+ */
+function forgedPhrases(raw: unknown, params: ToolParamsSchema): { phrases?: string[] } {
+  if (!Array.isArray(raw)) return {};
+  const names = new Set(Object.keys(params.properties ?? {}));
+  const phrases = raw
+    .filter((item): item is string => typeof item === "string")
+    .map((item) => item.replace(/\s+/g, " ").trim())
+    .filter(
+      (item) =>
+        item.length <= 120 &&
+        [...item.matchAll(/\{([^}]*)\}/g)].every((slot) => names.has(slot[1]!)) &&
+        item
+          .replace(/\{[^}]*\}/g, " ")
+          .split(/\s+/)
+          .filter((word) => word.length >= 2).length >= 2,
+    );
+  return phrases.length ? { phrases: [...new Set(phrases)].slice(0, 8) } : {};
+}
+
 export function sanitizeForgedManifest(
   raw: unknown,
   fallback: { goal: string; risk: ToolRisk; sample?: Record<string, unknown> },
@@ -236,6 +258,7 @@ export function sanitizeForgedManifest(
         : [],
       params: strictParams(action["params"]),
       example,
+      ...forgedPhrases(action["phrases"], strictParams(action["params"])),
     };
   }
   if (!Object.keys(actions).length) {
@@ -299,7 +322,7 @@ export function raiseActions(manifest: ForgedManifest, floor: ToolRisk): ToolRis
 const EXAMPLE_TOOL = [
   "```json",
   '{"name":"Text Counter","summary":"Count and trim text","keywords":["count words","trim text"],"permissions":[],"actions":{',
-  '"count":{"summary":"Count the words of a text","risk":"safe","params":{"type":"object","additionalProperties":false,"required":["text"],"properties":{"text":{"type":"string","maxLength":100000}}},"example":{"text":"one two three"}},',
+  '"count":{"summary":"Count the words of a text","risk":"safe","phrases":["count the words in {text}","{text} ke shabd gino"],"params":{"type":"object","additionalProperties":false,"required":["text"],"properties":{"text":{"type":"string","maxLength":100000}}},"example":{"text":"one two three"}},',
   '"trim":{"summary":"Cut a text to a length","risk":"safe","params":{"type":"object","additionalProperties":false,"required":["text"],"properties":{"text":{"type":"string"},"length":{"type":"integer","minimum":1,"maximum":10000,"default":80}}},"example":{"text":"one two three","length":7}}}}',
   "```",
   "```js",
@@ -341,7 +364,8 @@ const FORGE_PROMPT = (
       ? "You are changing one of your own tools on the Tools page. Return the whole tool again, not only the changed part."
       : "You are writing one of your own tools for the Tools page.",
     "Return exactly two fenced blocks.",
-    '1. ```json — the manifest: {"name": string, "summary": string, "keywords": string[], "permissions": string[], "actions": {"<snake_case_name>": {"summary": string, "risk": "safe"|"write"|"exec", "params": {"type":"object","additionalProperties":false,"required":[...],"properties":{...}}, "example": {...}}}}.',
+    '1. ```json — the manifest: {"name": string, "summary": string, "keywords": string[], "permissions": string[], "actions": {"<snake_case_name>": {"summary": string, "risk": "safe"|"write"|"exec", "phrases": string[], "params": {"type":"object","additionalProperties":false,"required":[...],"properties":{...}}, "example": {...}}}}.',
+    '   phrases: three to six short sentences the owner would say for this action, in English and Hinglish, with the params in braces ("count the words in {text}", "{text} ke shabd gino").',
     "   params use only: type, enum, minimum, maximum, maxLength, items, properties, required, default, description.",
     '   Mark an action "write" when it changes files and "exec" when it starts processes or opens sockets.',
     python
@@ -1128,6 +1152,9 @@ export async function buildTool(
   let derived: ToolRisk = "safe";
   // Network only for the exact permission, never a name that merely contains "net" or "web".
   const allowNetwork = permissions.includes("network");
+  /** Stop everything ends the run wherever it is: no more model calls, no more sandbox runs, nothing installed. */
+  const halted = () => autonomy.getSnapshot().halted;
+  const STOPPED = "Stopped, because Stop everything is on. Nothing was installed.";
   const fail = (error: string) => {
     run.stage = "failed";
     run.error = error;
@@ -1143,7 +1170,7 @@ export async function buildTool(
   };
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    if (autonomy.getSnapshot().halted) return refuse("Stopped.");
+    if (halted()) return refuse(STOPPED);
     run.attempts = attempt;
     run.stage = "writing";
     step(`Writing the ${base ? "new version" : "tool"} (attempt ${attempt})`);
@@ -1155,6 +1182,7 @@ export async function buildTool(
       host.complete,
       { error: lastError, code: run.draft?.code },
     );
+    if (halted()) return refuse(STOPPED);
     const coderId = run.pipeline.steps.find((s) => s.role === "coder")?.modelId ?? null;
     if (!written.generated) {
       lastError = written.error || "the coder model did not produce tool code";
@@ -1239,6 +1267,7 @@ export async function buildTool(
       : { ok: true, ms: 0 };
     let totalMs = 0;
     for (const { name, example, old } of verified.ok ? cases : []) {
+      if (halted()) return refuse(STOPPED);
       const result = await verify(code, name, example, net);
       totalMs += Number(result?.ms ?? 0);
       const read = result?.derivedRisk ?? result?.riskDerived;
@@ -1268,6 +1297,7 @@ export async function buildTool(
     step(`Sandbox rejected the draft: ${lastError.split("\n").slice(-1)[0]}`, false);
     if (attempt === maxAttempts) return fail(lastError);
   }
+  if (halted()) return refuse(STOPPED);
   if (!manifest) return fail(lastError ?? "no tool was written");
   const ready = manifest;
 
@@ -1334,6 +1364,11 @@ export async function buildTool(
     approvalPrompt,
   });
   const install = async (): Promise<{ ok: boolean; detail: string }> => {
+    // The yes may come after everything was stopped.
+    if (halted()) {
+      holder.stale = STOPPED;
+      return { ok: false, detail: STOPPED };
+    }
     if (base) {
       // The yes can come hours later: it was given for this version of the tool and no other.
       const now = await host.read(base.id);

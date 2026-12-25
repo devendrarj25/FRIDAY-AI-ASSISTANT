@@ -804,6 +804,9 @@ class ToolRegistry:
     def _resolve_target(self, rel: str) -> Path:
         if not Path(str(rel)).is_absolute():
             return self._resolve_workspace(rel)
+        problem = file_tools.windows_path_problem(str(rel), self.write_roots()) if file_tools.WINDOWS else None
+        if problem:
+            raise PermissionError(problem)
         target = Path(str(rel)).resolve()
         root = next((r for r in self.write_roots() if target == r or r in target.parents), None)
         if root is None:
@@ -844,6 +847,9 @@ class ToolRegistry:
         A relative path stays inside the tool workspace, as before. An absolute path is accepted only
         inside a read root, and a credential file or the FRIDAY security folder is never opened."""
         text = str(raw or ".")
+        problem = file_tools.windows_path_problem(text, self.read_roots()) if file_tools.WINDOWS else None
+        if problem:
+            raise PermissionError(problem)
         if Path(text).is_absolute():
             target = Path(text).resolve()
             roots = self.read_roots()

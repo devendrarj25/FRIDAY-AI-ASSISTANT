@@ -1231,3 +1231,206 @@ describe("Study Cards", () => {
     expect((await call(K, "decks"))["decks"]).toMatchObject([{ name: "Copy", cards: 1 }]);
   });
 });
+
+describe("the desk toolkits, as they are really used", () => {
+  const money = "productivity/money-desk";
+  const PLANNER = "productivity/task-planner";
+  const amounts = lib("productivity/money-desk/lib/amounts.cjs");
+  const { readStatement } = lib("productivity/money-desk/lib/statement.cjs");
+  const csv = require_("../../electron/csv-table.cjs") as Json;
+  const read = (text: string) => readStatement(csv["parse"](text).rows) as Json;
+  const brief = (got: Json) =>
+    got["rows"].map((r: Json) => [r["date"], r["side"], r["amount"], r["payee"]]);
+
+  it("takes a task for today after nine in the morning, and still refuses a time that is gone", async () => {
+    for (const [text, title] of [
+      ["pay bill today", "pay bill"],
+      ["aaj bijli ka bill bharna hai", "bijli ka bill bharna hai"],
+      ["आज दूध लाना", "दूध लाना"],
+      ["15 Jan ko passport", "passport"],
+    ])
+      expect(await call(PLANNER, "add_task", { text }), text).toMatchObject({
+        ok: true,
+        task: { title, dueAt: new Date(2027, 0, 15, 18).getTime() },
+      });
+    clock = new Date(2027, 0, 15, 22, 5).getTime();
+    expect(await call(PLANNER, "add_task", { text: "aaj diary likhna" })).toMatchObject({
+      task: { dueAt: new Date(2027, 0, 15, 23, 59).getTime() },
+    });
+    for (const text of ["call Rahul today at 9 am", "aaj subah walk", "aaj shaam 6 baje chai"])
+      expect(await call(PLANNER, "add_task", { text }), text).toMatchObject({
+        ok: false,
+        needsTime: true,
+      });
+    clock = NOW;
+    for (const [text, title] of [
+      ["kal ka report banao", "report banao"],
+      ["book flight for 26 January", "book flight"],
+      ["urgent: call bank tomorrow", "call bank"],
+    ])
+      expect((await call(PLANNER, "add_task", { text }))["task"]["title"]).toBe(title);
+  });
+
+  it("reads an amount that touches its mark, and the day in the same line", () => {
+    for (const [text, paise] of [
+      ["2.5 lakh rupaye", 25000000],
+      ["250 rupees only", 25000],
+      ["500/- only", 50000],
+      ["Rs.500", 50000],
+      ["१.५ हज़ार", 150000],
+    ])
+      expect(amounts["toPaise"](text), String(text)).toBe(paise);
+    for (const [text, want] of [
+      ["Rs.500 petrol", { paise: 50000, what: "petrol" }],
+      ["Rs500 auto", { paise: 50000, what: "auto" }],
+      ["chai 20rs", { paise: 2000, what: "chai" }],
+      ["5 Dec ko 500 ka petrol", { paise: 50000, day: "5 Dec", what: "petrol" }],
+      ["500 rent on 15/12", { paise: 50000, day: "15/12", what: "rent" }],
+      ["1/2 kg paneer 90 rs", { paise: 9000, day: "", what: "1/2 kg paneer" }],
+      ["Paid 500 for A4 paper", { paise: 50000, what: "A4 paper" }],
+    ] as const)
+      expect(amounts["readLine"](text), text).toMatchObject(want);
+    expect(amounts["readLine"]("3.5kg aloo")).toHaveProperty("error");
+    expect(amounts["readLine"]("coffee 120, cake 200")).toHaveProperty("error");
+    expect(amounts["pastDay"]("5 dec 25", NOW)).toEqual({ iso: "2025-12-05" });
+  });
+
+  it("does not count a failed payment, an unmarked card purchase or a debit balance wrongly", async () => {
+    const wallet = read(
+      "Date,Activity,Source/Destination,Wallet Txn ID,Comment,Debit,Credit,Transaction Breakup,Status\n" +
+        "01/12/2025 10:00,Paid,Corner Shop,1,,250,,,SUCCESS\n01/12/2025 10:05,Paid,Corner Shop,2,,250,,,FAILED\n",
+    );
+    expect(brief(wallet)).toEqual([["2025-12-01", "expense", 250, "Corner Shop"]]);
+    expect(wallet["skipped"]).toEqual([{ row: 3, reason: "the payment did not go through" }]);
+    const card = read(
+      'DATE,Description,AMT,Debit / Credit\n01/12/2025,BOOK SHOP,"1,234.50",\n02/12/2025,REFUND,500.00,Cr\n',
+    );
+    expect(brief(card)).toEqual([
+      ["2025-12-01", "expense", 1234.5, "BOOK SHOP"],
+      ["2025-12-02", "income", 500, "REFUND"],
+    ]);
+    const overdraft = read(
+      "Sl. No.,Transaction Date,Description,Amount,Dr / Cr,Balance,Dr / Cr\n" +
+        "1,01-12-2025,A,1000,DR,1000,DR\n2,02-12-2025,B,5000,CR,4000,CR\n3,03-12-2025,C,5000,DR,1000,DR\n",
+    );
+    expect(overdraft["balance"]).toEqual({ checked: 2, agree: 2 });
+    expect(Object.keys(overdraft["mapping"]).sort()).toEqual([
+      "amount",
+      "balance",
+      "date",
+      "payee",
+      "type",
+    ]);
+  });
+
+  it("puts a narration with a comma back together, so a debit is never read as income", () => {
+    const got = read(
+      "Date,Narration,Value Dat,Debit Amount,Credit Amount,Chq/Ref Number,Closing Balance\n" +
+        "01/12/25,SHARMA, SONS,01/12/25,250.00,0.00,1,9750.00\n02/12/25,TOTAL ENERGIES PUMP,02/12/25,500.00,0.00,2,9250.00\n" +
+        "Total,,,750.00,0.00,,\n",
+    );
+    expect(brief(got)).toEqual([
+      ["2025-12-01", "expense", 250, "SHARMA, SONS"],
+      ["2025-12-02", "expense", 500, "TOTAL ENERGIES PUMP"],
+    ]);
+    expect(got["balance"]).toEqual({ checked: 1, agree: 1 });
+  });
+
+  it('reads cells written as ="…" from a file, dates with a short year mark, and a transfer\'s person', async () => {
+    file(
+      "statement.csv",
+      "Account Statement\r\nTxn Date,Value Date,Description,Debit,Credit,Balance\r\n" +
+        '="01-12-2025 10:11:12",="01 Dec 2025",TO TRANSFER-UPI/DR/533/MOHAN LAL/HDFC/x,="1,250.00","","5,000.00"\r\n' +
+        '"01 Dec \'25",,BY TRANSFER,,50.00,"5,050.00"\r\n',
+    );
+    expect(await call(money, "import_preview", { path: "statement.csv" })).toMatchObject({
+      ok: true,
+      count: 2,
+      spent: 1250,
+      received: 50,
+      sample: [{ payee: "MOHAN LAL", date: "2025-12-01" }, { date: "2025-12-01" }],
+      balance: { checked: 1, agree: 1 },
+    });
+  });
+
+  it("makes a UPI code when an emoji sits at the length limit", async () => {
+    const got = await call(money, "upi_request_qr", {
+      vpa: "shop@bank",
+      payeeName: "Shop",
+      amount: 10,
+      note: `${"x".repeat(49)}😀 a&b=c`,
+    });
+    expect(got).toMatchObject({ ok: true });
+    expect(new URL(got["link"]).searchParams.get("tn")).toBe("x".repeat(49));
+  });
+
+  it("writes a date the way people spell it, and stops snippets that multiply", async () => {
+    const { expand } = lib("productivity/snippets/lib/template.cjs");
+    const fill = (text: string) => expand(text, { now: NOW })["text"];
+    expect(fill("{date:dd/mm/yyyy}")).toBe("15/01/2027");
+    expect(fill("{date:DD-MM-YYYY}")).toBe("15-01-2027");
+    expect(fill("{date:yyyy-mm-dd}")).toBe("2027-01-15");
+    expect(fill("{datetime:dd/mm/yyyy HH:mm}")).toBe("15/01/2027 10:02");
+    expect(fill("{time:HH:mm}")).toBe("10:02");
+    const library: Json = {
+      a: "{snippet:b}".repeat(1500),
+      b: "{snippet:c}".repeat(1500),
+      c: "x".repeat(20000),
+    };
+    const got = expand("{snippet:a}", { now: NOW, snippet: (name: string) => library[name] });
+    expect(got["problems"]).toContain("it grows too large to fill");
+    expect(got["text"]).toBe("");
+  });
+
+  it("finds people whose name is only signs, or whose number is said in Hindi digits", async () => {
+    const C = "productivity/contacts";
+    expect(await call(C, "add", { name: "❤️", phone: "9876500001" })).toMatchObject({ ok: true });
+    expect(await call(C, "add", { name: "🌸", phone: "9876500002" })).toMatchObject({ ok: true });
+    expect(await call(C, "add", { name: "Gyan Prakash", phone: "9876500003" })).toMatchObject({
+      ok: true,
+    });
+    expect((await call(C, "show", { name: "🌸" }))["contact"]["phones"]).toMatchObject([
+      { number: "+919876500002" },
+    ]);
+    expect((await call(C, "find", { name: "ज्ञान" }))["contacts"]).toMatchObject([
+      { name: "Gyan Prakash" },
+    ]);
+    expect((await call(C, "find", { name: "९८७६५०००१" }))["count"]).toBe(0);
+    expect((await call(C, "find", { name: "९८७६५००००१" }))["contacts"]).toMatchObject([
+      { name: "❤️" },
+    ]);
+  });
+
+  it("reads a hostile contact file and a wall of questions in a moment", () => {
+    const { parseVcards } = lib("productivity/contacts/lib/vcard.cjs");
+    const { pairsIn } = lib("knowledge/study-cards/lib/study-cards.cjs");
+    const began = Date.now();
+    const got = parseVcards(
+      `BEGIN:VCARD\nFN:A\nTEL${";a".repeat(100000)};CELL:9876500001\n` +
+        `NOTE;ENCODING=QUOTED-PRINTABLE:a=\n${`${"b".repeat(60)}=\n`.repeat(60000)}\nEND:VCARD`,
+    );
+    expect(got["contacts"]).toMatchObject([{ name: "A", phones: [{ kind: "mobile" }] }]);
+    expect(pairsIn("Q: abc\n".repeat(60000))).toEqual([]);
+    // Before, each of the three alone took minutes.
+    expect(Date.now() - began).toBeLessThan(30_000);
+    expect(pairsIn("Q1. What is\nthe capital?\n\nA: Delhi\nQ: open\nQ: 2+2?\nAns: 4")).toEqual([
+      { front: "What is\nthe capital?", back: "Delhi" },
+      { front: "2+2?", back: "4" },
+    ]);
+  });
+
+  it("uses the separator the card file names, and never exports a formula", async () => {
+    const K = "knowledge/study-cards";
+    file("a.txt", "#separator:tab\r\n#html:false\r\nred, blue, green\tcolours\r\n=1+1\t-5\r\n");
+    expect(await call(K, "import_csv", { path: "a.txt", deck: "Mix" })).toMatchObject({ added: 2 });
+    expect(await call(K, "export_csv", { deck: "Mix", out: "m.csv" })).toMatchObject({ ok: true });
+    const text = fs.readFileSync(path.join(root, "m.csv"), "utf8");
+    expect(text).toContain("'=1+1,'-5");
+    await call(K, "import_csv", { path: "m.csv", deck: "Back" });
+    const back = await call(K, "due_today", { deck: "Back", answers: true });
+    expect(back["cards"].map((c: Json) => [c["front"], c["back"]])).toEqual([
+      ["red, blue, green", "colours"],
+      ["=1+1", "-5"],
+    ]);
+  });
+});

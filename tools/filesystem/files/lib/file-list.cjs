@@ -1,11 +1,11 @@
 // FRIDAY · tools/filesystem/files · lib/file-list (was tools/filesystem/file-list)
 //
-// Node fs.readdir under friday-contract.resolveInside — same root contract as skills.cjs.
+// Node fs.readdir inside the FRIDAY folder — same root contract as skills.cjs.
 const path = require("node:path");
 const ELECTRON = path.join(__dirname, "..", "..", "..", "..", "electron");
 
 const fs = require("node:fs");
-const contract = require(path.join(ELECTRON, "friday-contract.cjs"));
+const { locate } = require(path.join(ELECTRON, "workspace-file.cjs"));
 
 function workspaceRoot(input = {}) {
   const contract = require(path.join(ELECTRON, "friday-contract.cjs"));
@@ -21,7 +21,7 @@ function needRoot(root) {
 }
 
 function inside(root, inputPath) {
-  return contract.resolveInside(root, inputPath);
+  return locate(root, inputPath, { keys: true });
 }
 
 async function run({ path: rel = ".", root } = {}) {

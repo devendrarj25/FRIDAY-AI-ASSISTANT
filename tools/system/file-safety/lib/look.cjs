@@ -10,7 +10,7 @@ const path = require("node:path");
 const list = (text) => new Set(text.split(" "));
 /** Endings Windows runs as code when the file is opened. */
 const RUNS = list(
-  "exe msi msix msixbundle appx appxbundle bat cmd com scr pif ps1 psm1 vbs vbe js jse wsf wsh hta jar reg lnk cpl dll sys msc msp gadget appref-ms application chm inf scf settingcontent-ms",
+  "exe msi msix msixbundle appx appxbundle bat cmd com scr pif ps1 psm1 vbs vbe js jse wsf wsh hta jar reg lnk cpl dll sys msc msp gadget appref-ms application chm inf scf settingcontent-ms xll vb pyw ws wsc sct ps1xml vsto diagcab appinstaller",
 );
 /** Endings that can carry code inside, and what to know about each. */
 const CARRIES = {
@@ -35,6 +35,9 @@ const CARRIES = {
   url: "It opens a web address.",
   py: "It is a Python script.",
   sh: "It is a shell script.",
+  rdp: "It connects this PC to another computer and can share your drives and clipboard with it.",
+  iqy: "It makes Excel fetch data from the web, which can start a program.",
+  slk: "It opens in Excel and can hold macros.",
 };
 const LOOKS_HARMLESS = list(
   "pdf doc docx xls xlsx ppt pptx txt rtf csv jpg jpeg png gif webp bmp mp3 mp4 mkv avi mov wav zip html",
@@ -208,8 +211,10 @@ function readSignature(out) {
 function verdict({ ext, tricks, real, signature, mark }) {
   const danger = [...tricks];
   const careful = [];
-  const runs = RUNS.has(ext);
-  if (real.program && !runs && real.fits === false)
+  const ending = RUNS.has(ext);
+  const runs = ending || (real.program && real.fits !== false && !Object.hasOwn(CARRIES, ext));
+  const does = ending ? "It runs code when opened" : `It is a ${real.type}`;
+  if (real.program && !ending && real.fits === false)
     danger.push(`Its content is a ${real.type}, but its ending .${ext || "(none)"} hides that.`);
   else if (real.fits === false && real.type !== "text")
     careful.push(
@@ -217,9 +222,9 @@ function verdict({ ext, tricks, real, signature, mark }) {
     );
   if (signature && signature.state === "broken") danger.push(signature.meaning);
   if (runs) {
-    if (!signature) careful.push("It runs code when opened, and its signature was not checked.");
+    if (!signature) careful.push(`${does}, and its signature was not checked.`);
     else if (signature.state === "unsigned" || signature.state === "not signable")
-      careful.push("It runs code when opened, and nobody signed it.");
+      careful.push(`${does}, and nobody signed it.`);
     else if (signature.state === "untrusted") careful.push(signature.meaning);
   } else if (Object.hasOwn(CARRIES, ext)) careful.push(CARRIES[ext]);
   if (mark && mark.zone === 4) danger.push("Windows marks it as coming from a restricted site.");
@@ -291,6 +296,13 @@ function readScan({ code, text }) {
   const files = [...body.matchAll(/^\s*(?:file|containerfile)\s*:\s*(.+?)\s*$/gm)].map(
     (match) => match[1],
   );
+  // On a Windows in another language the labels are translated; a threat's own name ("Virus:DOS/EICAR_Test_File") is not.
+  if (!threats.length && Number(code) === 2) {
+    const named = /:\s*([A-Z][A-Za-z]+:[A-Za-z0-9]+\/\S+)\s*$/gm;
+    threats.push(...[...body.matchAll(named)].map((match) => match[1]));
+    if (threats.length)
+      files.push(...[...body.matchAll(/:\s*([A-Za-z]:\\.+?)\s*$/gm)].map((match) => match[1]));
+  }
   if (threats.length)
     return {
       state: "threats",

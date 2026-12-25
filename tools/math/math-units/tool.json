@@ -521,13 +521,13 @@
           },
           "from": {
             "type": "string",
-            "description": "Three-letter code, like USD.",
-            "maxLength": 3
+            "description": "The currency, like USD or dollar.",
+            "maxLength": 20
           },
           "to": {
             "type": "string",
-            "description": "Three-letter code, like INR.",
-            "maxLength": 3
+            "description": "The currency, like INR or rupees.",
+            "maxLength": 20
           },
           "date": {
             "type": "string",
@@ -570,7 +570,7 @@
           "base": {
             "type": "string",
             "description": "Base currency, like EUR or USD.",
-            "maxLength": 3
+            "maxLength": 20
           },
           "symbols": {
             "type": "array",
@@ -578,7 +578,7 @@
             "items": {
               "type": "string",
               "description": "A three-letter code.",
-              "maxLength": 3
+              "maxLength": 20
             }
           }
         }

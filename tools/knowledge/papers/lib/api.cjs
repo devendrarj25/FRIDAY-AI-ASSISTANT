@@ -209,6 +209,8 @@ function plainText(value, max = 4000) {
       return point > 0 && point <= 0x10ffff ? String.fromCodePoint(point) : "";
     })
     .replace(/\s+/g, " ")
+    // Unseen characters that turn or hide text; the joiners of Indian scripts stay.
+    .replace(/[\p{Cc}\p{Cf}]/gu, (char) => (/[\u200c\u200d]/.test(char) ? char : ""))
     .trim();
   return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
 }

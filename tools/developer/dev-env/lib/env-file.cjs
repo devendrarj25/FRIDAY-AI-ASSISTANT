@@ -7,6 +7,10 @@
 const PLACEHOLDER =
   /^(?:x{3,}|<.*>|\.{3,}|\[.*\]|change[_-]?me|your[_-].*|todo|replace[_-]?me|example|placeholder|dummy)$/i;
 
+/** Notepad's "Unicode" and `echo … > .env` in Windows PowerShell write UTF-16 with this mark in front. */
+const isUtf16 = (bytes) => bytes.length > 1 && bytes[0] === 0xff && bytes[1] === 0xfe;
+const decode = (bytes) => bytes.toString(isUtf16(bytes) ? "utf16le" : "utf8");
+
 /** `{ keys, empty, placeholders, duplicates, badLines }` of one file's text. */
 function parse(text) {
   const keys = [];
@@ -69,4 +73,4 @@ function compare(live, example) {
   };
 }
 
-module.exports = { parse, compare };
+module.exports = { decode, isUtf16, parse, compare };

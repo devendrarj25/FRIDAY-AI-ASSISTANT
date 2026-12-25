@@ -13,13 +13,47 @@
 import { foldScript, splitConnected } from "./lexicon";
 
 export const URL_RE = /\bhttps?:\/\/[^\s"'<>`]+/gi;
-export const WIN_PATH_RE = /\b[A-Za-z]:\\[^\s"'<>|?*]*/g;
+const EXT =
+  "txt|md|csv|tsv|json|ndjson|jsonl|pdf|docx?|odt|rtf|epub|xlsx?|ods|pptx?|zip|7z|rar|tar|tgz|gz|log|ini|toml|ya?ml|xml|html?|jsx?|tsx?|cjs|mjs|py|java|class|cpp|cc|c|h|exe|tex|dot|srt|opml|eml|png|jpe?g|gif|webp|bmp|tiff?|heic|ico|svg|mp3|wav|m4a|ogg|flac|mp4|mkv|mov|avi|webm|ics|sqlite|db";
+/** Words that stand beside a path in a request and are no part of its name. */
+const BESIDE_PATH =
+  "to|into|and|or|as|then|if|is|are|has|have|for|by|on|at|in|of|with|from|about|using|every|please|now|folder|file|directory|drive|" +
+  "ko|se|me|mein|aur|ka|ki|ke|par|pe|kya|kitn[aie]|karo|kar|kardo|karna|do|dikhao|batao|kholo|hatao|padho|banao|chalao|bhejo|" +
+  "delete|remove|copy|move|read|open|show|rename|scan|check|zip|backup|" +
+  "को|से|में|और|का|की|के|पर|क्या|करो|कर|दो|दिखाओ|बताओ|खोलो|हटाओ|पढ़ो|डिलीट|कॉपी";
+/**
+ * A Windows path. Spaces are part of it when what follows them still belongs to it: another folder's backslash, a
+ * file's ending, or capitalised words up to the end of the request ("C:\\My Files\\old photo.jpg", "C:\\My Files").
+ * Cut at the first space it would name another file.
+ */
+const PATH_WORD = String.raw`(?<!\.(?:${EXT})) (?!(?:${BESIDE_PATH})(?:\s|$))`;
+export const WIN_PATH_RE = new RegExp(
+  String.raw`\b[A-Za-z]:\\[^\s"'<>|?*]*(?:` +
+    // ... words to the end of the request (`winPath` keeps the capitalised ones).
+    String.raw`(?:${PATH_WORD}[^\s"'<>|?*:.]+){1,6}(?=\s*$)|` +
+    // or up to a file's ending or another folder's backslash.
+    String.raw`(?:${PATH_WORD}[^\s"'<>|?*:]+){1,8}(?:(?<=\.(?:${EXT}))|(?<=\\[^\s"'<>|?*]*))(?![^\s,;!)\]]))?`,
+  "gi",
+);
+/** A match of WIN_PATH_RE without the plain words behind it: "D:\\bk fine" is D:\\bk, "C:\\My Files" is the folder. */
+export function winPath(match: string): string {
+  const at = match.lastIndexOf("\\");
+  if (kindOfPath(match) || new RegExp(String.raw`\.(?:${EXT})$`, "i").test(match)) return match;
+  const words = match.slice(at + 1).split(" ");
+  while (words.length > 1 && !/^[\p{Lu}\p{N}(]/u.test(words[words.length - 1]!)) words.pop();
+  return match.slice(0, at + 1) + words.join(" ");
+}
 export const UNIX_PATH_RE = /(?:^|\s)((?:~|\.{1,2})?\/[^\s"'<>`]+)/g;
-export const FILE_RE =
-  /(?<![\w.-])[\p{L}\p{M}\p{N}_][\p{L}\p{M}\p{N}_.-]*\.(?:txt|md|csv|tsv|json|ndjson|jsonl|pdf|docx?|odt|rtf|epub|xlsx?|ods|pptx?|zip|7z|rar|tar|tgz|gz|log|ini|toml|ya?ml|xml|html?|jsx?|tsx?|cjs|mjs|py|java|class|cpp|cc|c|h|exe|tex|dot|srt|opml|eml|png|jpe?g|gif|webp|bmp|tiff?|heic|ico|svg|mp3|wav|m4a|ogg|flac|mp4|mkv|mov|avi|webm|ics|sqlite|db)(?![\w-])/giu;
+export const FILE_RE = new RegExp(
+  String.raw`(?<![\w.-])[\p{L}\p{M}\p{N}_][\p{L}\p{M}\p{N}_.-]*\.(?:${EXT})(?![\w-])`,
+  "giu",
+);
 /** A file below a folder, said without quotes ("bills/one.csv", "bills\\one.csv"). */
 export const RELATIVE_FILE_RE =
   /(?<![\p{L}\p{N}\w:./\\-])(?:[\p{L}\p{N}_-][\p{L}\p{M}\p{N}_.-]*[\\/])+[\p{L}\p{N}_-][\p{L}\p{M}\p{N}_.-]*\.[a-z0-9]{1,8}(?![\w/\\-])/giu;
+/** A folder said with its slash ("archive/", "bills\\2026\\"). */
+export const RELATIVE_FOLDER_RE =
+  /(?<![\p{L}\p{N}\w:./\\-])(?:[\p{L}\p{N}_-][\p{L}\p{M}\p{N}_.-]*[\\/])+(?=\s|$)/giu;
 /** The whole text is the name of a file ("my bills/one two.csv"), spaces and all. */
 export const isFileName = (text: string): boolean => {
   if (text.length > 260 || /[\n<>|?*"]/.test(text)) return false;
@@ -31,6 +65,10 @@ export const HOST_RE =
 export const QUOTED_RE =
   /"([^"]{1,4000})"|“([^”]{1,4000})”|(?<=^|\s)'([^']{1,4000})'(?=$|[\s.,!?;:])|`([^`]{1,4000})`/g;
 export const COLOR_RE = /#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3})\b|\b(?:rgb|hsl)a?\([^)]{3,40}\)/i;
+
+/** Codes that say by their shape what they are. */
+export const CVE_RE = /\bCVE-\d{4}-\d{4,7}\b/gi;
+export const IFSC_RE = /\b[A-Z]{4}0[A-Z0-9]{6}\b/gi;
 
 /** "owner/name" as GitHub writes a repository; the second form also when the name looks like a file ("vercel/next.js"). */
 export const REPO_RE = /(?<![\w./\\-])[A-Za-z0-9][\w.-]*\/[A-Za-z0-9][\w.-]*(?![\w/\\-])/;
@@ -72,6 +110,15 @@ const JOINED: [RegExp, string][] = [
     ),
     "search",
   ],
+  [joined("(?:how far|(?:howmany|kitn\\S*) (?:door|dur|doori|दूर|दूरी))"), "distance"],
+  [joined("(?:air|hawa|हवा) (?:ki |की )?(?:quality|kaisi|kharab|saaf)"), "aqi"],
+  [
+    joined("hour by hour|every hour|har ghant\\S*|(?:ghanta|ghante) (?:ghanta|ghante)|हर घंट\\S*"),
+    "hourly",
+  ],
+  [joined("coming up"), "next"],
+  // "Left" is a side, except of something that runs out ("how much battery is left").
+  [joined("(?:is|are) left|left on|remaining"), "left2"],
   [joined("back up"), "backup"],
   [joined("unzip|अनजिप"), "unzip zip"],
   [joined("wi-fi|wi fi|वाईफाई|वायफाय"), "wifi"],
@@ -227,6 +274,28 @@ const GROUPS: Record<string, string> = {
   english: "english angrezi अंग्रेजी अंग्रेज़ी",
   number: "number numbers sankhya नंबर संख्या",
   secure: "secure safe surakshit सुरक्षित",
+  why: "why kyun kyu kyon क्यों क्यूं क्यूँ",
+  where: "where kahan kahaan kidhar कहां कहाँ किधर",
+  next: "next agla agli agle upcoming अगला अगली अगले",
+  days: "days day din दिन",
+  before: "before earlier previously pehle पहले",
+  expense: "expense expenses kharcha kharche kharch spent spend spending खर्चा खर्चे खर्च",
+  holiday: "holiday holidays chhutti chhuttiyan छुट्टी छुट्टियां छुट्टियाँ",
+  birthday: "birthday birthdays janamdin जन्मदिन",
+  licence: "licence license licenses लाइसेंस",
+  vulnerability: "vulnerability vulnerabilities vulnerable",
+  bad: "bad dangerous khatarnak serious severe खतरनाक",
+  silence: "silence silences silent pauses khamoshi खामोशी",
+  minimize: "minimize minimise",
+  organize: "organize organise",
+  healthy: "healthy healthier",
+  slow: "slow dheema dheemi slowing धीमा धीमी",
+  front: "front saamne सामने",
+  inside: "inside andar अंदर",
+  left2: "bachi bacha bache बची बचा बचे",
+  driving: "driving",
+  blank: "spaces blanks",
+  use: "use using consuming eating hogging",
 };
 
 const CANON = new Map<string, string>();
@@ -234,15 +303,34 @@ for (const [token, list] of Object.entries(GROUPS)) {
   for (const word of list.split(/\s+/)) CANON.set(foldScript(word), token);
 }
 
+/**
+ * How a Roman Hindi word sounds, whatever its spelling: "chutti" and "chhutti", "kyoon" and "kyun", "wala" and "vala"
+ * are one word. Used only for a word the vocabulary does not know as written.
+ */
+const sound = (word: string): string =>
+  /^[a-z]{4,}$/.test(word)
+    ? word
+        .replace(/([^aeiou])h?\1h/g, "$1$1h")
+        .replace(/aa+/g, "a")
+        .replace(/ee+/g, "i")
+        .replace(/oo+/g, "u")
+        .replace(/chh/g, "ch")
+        .replace(/w/g, "v")
+        .replace(/([b-df-hj-np-tv-z])\1/g, "$1")
+    : word;
+const BY_SOUND = new Map<string, string>();
+for (const [word, token] of CANON)
+  if (/^[a-z]{4,}$/.test(word) && !BY_SOUND.has(sound(word))) BY_SOUND.set(sound(word), token);
+
 /** Words that say nothing about which action is meant. */
 const FILLER = new Set(
   (
-    "a an the this that these those it its is are am be was my me mine i you your we us our please pls plz friday hey hi hello ok okay " +
+    "haan haanji yes yeah हां हाँ a an the this that these those it its is are am be was my me mine i you your we us our please pls plz friday hey hi hello ok okay " +
     "can could would will shall do does did for to of in on at from with by and or as so just now some any all every there have has had get give let " +
     "which what whats kya kaunsa kaunsi kaunse kaun-sa ka ki ke ko se me mein mei mai main par pe hai hain ho hoon hu hua hui hue kar karo karna kardo kardena karke " +
     "do dena de dijiye dedo lo le lena kijiye karein karoge doge dogi mera meri mere mujhe mujhko tum tumhara aap zara jara abhi yeh ye wo woh is us iska iski uska uski isko usko " +
     "wala wali wale liye ek one two teen three char four paanch five kuch doing whats kab chahiye called named naam side thoda thodi haal हाल little bit  sab saare saari saara sari sare raha rahi rahe tha thi the ne bhi toh to aur up out into about want wants need wanna " +
-    "क्या का की के को से में मे पर है हैं हो हूं हुआ हुई करो कर करना दो दे दीजिए लो मेरा मेरी मेरे मुझे तुम आप ज़रा जरा अभी यह ये वो इस उस इसे उसे सब सारे सारी एक और भी " +
+    "इसका इसकी इसके उसका उसकी उसके क्या का की के को से में मे पर है हैं हो हूं हुआ हुई करो कर करना दो दे दीजिए लो मेरा मेरी मेरे मुझे तुम आप ज़रा जरा अभी यह ये वो इस उस इसे उसे सब सारे सारी एक और भी " +
     "कौन सा सी से कौनसा कौनसी कौनसे ही तक naam नाम कि"
   )
     .split(/\s+/)
@@ -267,8 +355,16 @@ function slotMark(name: string): string {
   if (/^(?:repo|repository)$/i.test(name)) return " @repo ";
   if (/^(?:host|hostname|domain|server)$/i.test(name)) return " @host ";
   if (/(?:path|file|folder|archive|source|srt|local|remote)$/i.test(name)) return " @path ";
+  if (/^(?:cve|ifsc)$/i.test(name)) return ` @${name.toLowerCase()} `;
   return " @x ";
 }
+
+/** "volume 60 percent kar do": there the unit only belongs to the number. */
+export const barePercent = (text: string): string =>
+  text.replace(
+    /((?<![\p{L}\p{M}\p{N}_.])\d[\d.]*)\s*(?:%|percent|pratishat|प्रतिशत)(?=\s*(?:$|[.!।](?:\s|$)|kar|कर|set))/giu,
+    "$1",
+  );
 
 /** Quoted text, links, paths, hosts, colours and numbers as marks, the rest as said. */
 function marked(text: string): string {
@@ -277,7 +373,7 @@ function marked(text: string): string {
     const kind = kindOfPath(path);
     return kind ? ` @path ~${kind} ` : " @path ";
   };
-  return text
+  return barePercent(text)
     .replace(/\{([a-z_][\w]*)\}/gi, (_m, name: string) => slotMark(name))
     .replace(QUOTED_RE, (_m, a, b, c, d) => {
       const inner = String(a ?? b ?? c ?? d);
@@ -285,10 +381,13 @@ function marked(text: string): string {
     })
     .replace(URL_RE, " @url ")
     .replace(REPO_FILE_RE, " @repo ")
-    .replace(WIN_PATH_RE, pathMark)
+    .replace(WIN_PATH_RE, (m) => `${pathMark(winPath(m))}${m.slice(winPath(m).length)}`)
     .replace(UNIX_PATH_RE, (_m, path: string) => pathMark(path))
     .replace(FILE_RE, pathMark)
+    .replace(RELATIVE_FOLDER_RE, " @path ")
     .replace(COLOR_RE, " @color ")
+    .replace(CVE_RE, " @cve ")
+    .replace(IFSC_RE, " @ifsc ")
     .replace(REPO_RE, " @repo ")
     .replace(HOST_RE, " @host ")
     .replace(/(?<![\p{L}\p{M}\p{N}_])\d[\d,.:x×]*/gu, " @n ");
@@ -309,7 +408,8 @@ export function meaningWords(text: string): string[] {
   for (const part of folded.split(/[\s-]+/)) {
     const raw = part.replace(/^'+|'s$|'+$/g, "");
     if (!raw || FILLER.has(raw)) continue;
-    const word = CANON.get(raw) ?? CANON.get(stem(raw)) ?? doing(raw) ?? stem(raw);
+    const word =
+      CANON.get(raw) ?? CANON.get(stem(raw)) ?? doing(raw) ?? BY_SOUND.get(sound(raw)) ?? stem(raw);
     if (!out.includes(word)) out.push(word);
   }
   // A kind the words name themselves needs no hint from the file.
@@ -334,6 +434,13 @@ export const isCommandWord = (word: string): boolean => {
 };
 const ORDERS = new Set(
   "show make open run stop switchon delete clean search put write read send check save update install".split(
+    " ",
+  ),
+);
+
+/** When something happened says little about what is asked ("why did my pc restart last night"). */
+const TIME_OF_DAY = new Set(
+  "night morning evening afternoon yesterday tonight subah shaam sham raat dopahar सुबह शाम रात दोपहर".split(
     " ",
   ),
 );
@@ -394,9 +501,16 @@ export class PhraseBook<K> {
     return this.rows.get(key)?.about.has(word) ?? false;
   }
 
+  /** Is this word in one of the action's own phrases? */
+  says(key: K, word: string): boolean {
+    return this.rows.get(key)?.phrases.some((row) => row.words.includes(word)) ?? false;
+  }
+
   /** A word in one action says more than a word in forty; a typed mark says little. */
   weight(word: string): number {
-    if (word.startsWith("@")) return /^@(?:url|repo|color)$/.test(word) ? 0.8 : 0.45;
+    if (word.startsWith("@"))
+      return /^@(?:cve|ifsc)$/.test(word) ? 2 : /^@(?:url|repo|color)$/.test(word) ? 0.8 : 0.45;
+    if (TIME_OF_DAY.has(word)) return 0.6;
     const seen = this.seenIn.get(word);
     if (!seen) return 1.6;
     return Math.max(0.35, Math.log((this.rows.size + 8) / seen) / 2);
@@ -411,6 +525,8 @@ export class PhraseBook<K> {
     );
     words = words.filter((word) => !word.startsWith("~"));
     const said = new Set(words);
+    // "open wikipedia.org": an address said without its https is a link too.
+    if (said.has("@host")) said.add("@url");
     let total = 0;
     let known = 0;
     for (const word of words) {
@@ -419,9 +535,12 @@ export class PhraseBook<K> {
       if (entry.about.has(word) || word.startsWith("@")) known += w;
     }
     let best = 0;
+    let open = false;
     let touched = words.some((word) => this.asValue.get(word)?.has(key)) ? 0.7 : 0;
     for (const row of entry.phrases) {
       if (!row.words.length) continue;
+      // "Open wikipedia.org" gives a link where the phrase wants a file: that phrase is about something else.
+      if (row.words.includes("@path") && !said.has("@path") && said.has("@url")) continue;
       let want = 0;
       let hit = 0;
       let real = 0;
@@ -432,13 +551,21 @@ export class PhraseBook<K> {
         if (said.has(word) || hints.has(word)) {
           hit += w;
           if (!said.has(word)) hinted += w;
-          if (!word.startsWith("@")) real += 1;
+          // "Show" alone is in every toolkit: it is no word of this one.
+          if (!word.startsWith("@") ? w >= 0.7 : w > 1) real += 1;
         }
       }
       if (real) touched = Math.max(touched, hit / want);
       else if (hit === want) touched = Math.max(touched, 0.7);
       // One word next to a free slot ("define {word}") is read by the template, never by likeness.
-      if (!real || (row.free && real < 2)) continue;
+      // A word only this action has says enough by itself ('bibtex of "Deep Residual Learning"').
+      const rare =
+        row.free &&
+        real === 1 &&
+        words.some((w) => w.startsWith("@")) &&
+        words.every((w) => w.startsWith("@") || row.words.includes(w)) &&
+        row.words.some((w) => said.has(w) && this.weight(w) >= 2.8);
+      if (!real || (row.free && real < 2 && !rare)) continue;
       let around = total + hinted;
       // Words no phrase knows are the value of a free slot, when the phrase has one.
       if (row.free)
@@ -450,8 +577,15 @@ export class PhraseBook<K> {
       );
       const score = (2 * recall * precision) / (recall + precision || 1);
       // A phrase of one word ("mute", "ye bhool jao") says too little to be certain by that word alone.
-      best = Math.max(best, row.words.length === 1 ? Math.min(0.55, score) : score);
+      const worth = Math.min(row.words.length > 1 ? 1 : rare ? 0.7 : 0.55, score);
+      best = Math.max(best, worth);
+      open ||= row.free && worth >= 0.5;
     }
+    // The words no action knows are what the free slot of that phrase holds ("is the password hunter2 strong").
+    if (open)
+      for (const word of words)
+        if (!this.seenIn.has(word) && !entry.about.has(word) && !word.startsWith("@"))
+          known += this.weight(word) * 0.5;
     return { alike: best, covered: total ? known / total : 0, touched };
   }
 }
@@ -480,9 +614,13 @@ export function commandPart(prompt: string): { command: string; content: string 
   };
 }
 
+/** Longer than this, the words before the first line break are a pasted text, not a request to match with a toolkit. */
+export const MAX_COMMAND = 1000;
+
 /** The steps of a request: only the command part is split, a quoted text is never cut, pasted text goes to the last step. */
 export function requestSteps(prompt: string): string[] {
   const { command, content } = commandPart(prompt);
+  if (command.length > MAX_COMMAND) return [String(prompt ?? "")];
   const held: string[] = [];
   const masked = command.replace(QUOTED_RE, (m) => {
     held.push(m);
@@ -501,10 +639,10 @@ const TAIL = String.raw`(?![\p{L}\p{M}\p{N}])`;
 const wordRe = (list: string) => new RegExp(`${EDGE}(?:${list})${TAIL}`, "iu");
 
 const NEGATED = wordRe(
-  "don'?t|do not|never|not|without|stop asking|mat|nahi|nahin|nhi|मत|नहीं|नही|avoid|instead of|already",
+  "don'?t|do not|never|not|without|stop asking|stop saying|no need|mat|na (?:kar\\S*|hata\\S*|mita\\S*)|ना (?:कर\\S*|हटा\\S*)|nahi|nahin|nhi|मत|नहीं|नही|avoid|instead of|already",
 );
 const UNSURE = wordRe(
-  "think about|think of|imagine|suppose|socho|soch lo|सोचो|if|agar|अगर|should|might|maybe|shayad|शायद|would have|supposed|someday|used to|wish|chahiye tha|yesterday|because|when i|jab",
+  "galat (?:jawab|answer|bola|bataya)|wrong answer|think about|think of|imagine|suppose|is it (?:ok|okay|fine|good|bad|right|wrong) to|socho|soch lo|सोचो|if|agar|अगर|should|might|maybe|shayad|शायद|would have|supposed|someday|used to|wish|chahiye tha|yesterday|because|when i|jab",
 );
 const ASKS_HOW = wordRe(
   "keep (?:a|my|our|this) secret|how do|how to|how can|how does|kaise|kaisi|कैसे|why|kyun|kyu|kyon|क्यों|क्यूं",
@@ -514,7 +652,21 @@ const QUESTION_LEAD =
 const POLITE_LEAD =
   /^(?:friday[\s,]+)?(?:(?:can|could|will|would) you|kya (?:tum|aap)|क्या (?:तुम|आप))(?=\s|$)/iu;
 const SELF_LEAD =
-  /^(?:friday[\s,]+)?(?:(?:what|who|how|where|why) are you|tum (?:kya|kaun|kaise|kaisi)|i(?!['’]?(?:d| would) like (?:you to|a|an)| want (?:you to|a|an) )|i['’]\S+|we|he|she|they|(?:my|the)(?: \S+){1,3} (?:is|was|are|were|has|had|did|will)|main|maine|mein|humne|usne|unhone|मैं|मैंने|हमने|उसने)(?=\s|$)/iu;
+  /^(?:friday[\s,]+)?(?:(?:what|who|how|where|why) are you|(?:can|could|will|would) you (?:be|stop|ever|just)|you(?:['’]?re| are| never| always)|tum (?:kya|kaun|kaise|kaisi)|i(?!['’]?(?:d| would) like (?:you to|a|an)| want (?:you to|a|an) )|i['’]\S+|we|he|she|they|(?:my|the)(?: \S+){1,3} (?:is|was|are|were|has|had|did|will)|main|maine|mein|humne|usne|unhone|मैं|मैंने|हमने|उसने)(?=\s|$)/iu;
+
+/** What someone else said ("rahul bola ki recycle bin khali karo", "the page says: ..."): his words, no order. */
+const QUOTES_SOMEONE =
+  /^(?:friday[\s,]+)?(?!(?:i|maine|मैंने)\s)(?:\S+\s+){1,4}(?:bol[aie]|kah[aie]|kehta|kehti|said|says|told|asked|wrote|reads|बोला|बोली|बोले|कहा|कहता|कहती)(?=[\s,:]|$)/iu;
+
+/** A poem, a song or a story to be made up: that is FRIDAY's own writing, no toolkit's. */
+const MADE_UP =
+  /(?:^|\s)(?:write|compose|sing|tell|make up|likh\S*|suna\S*|लिख\S*|सुना\S*)(?=\s|$).*(?:^|\s)(?:poem|song|story|essay|joke|lyrics|love letter|kavita|kahani|shayari|chutkula|nibandh|कविता|कहानी|शायरी|चुटकुला|निबंध)(?=\s|$)|(?:^|\s)(?:kavita|kahani|shayari|chutkula|nibandh|कविता|कहानी|शायरी|चुटकुला|निबंध)(?=\s).*(?:likh|suna|लिख|सुना)/iu;
+
+/** What someone does or did, told as a fact ("mera dost mutual fund bechta hai"), and nothing asked. */
+const TOLD =
+  /(?:^|\s)\S{2,}(?:ta|ti|te|ता|ती|ते)\s+(?:hai|hain|tha|thi|the|hu|hoon|है|हैं|था|थी|थे|हूं|हूँ)\s*[.!।]*$/iu;
+const ASKS =
+  /(?:^|\s)(?:likh\S*|bhej\S*|bol\S*|note|लिख\S*|भेज\S*|kya|kaun\S*|kitn\S*|kab|kahan|kaise|kaisa|क्या|कौन\S*|कितन\S*|कब|कहां|कहाँ|कैस\S*)(?=\s|$)|[?？]/iu;
 
 /** The phrase itself refuses something ("do not let the pc sleep"), so a "not" is how the owner says it. */
 export const phraseRefuses = (phrase: string): boolean => NEGATED.test(foldScript(phrase));
@@ -533,6 +685,8 @@ export function orderShape(command: string): { order: boolean; question: boolean
   if (!text || text.split(/\s+/).length > 40) return { order: false, question: false };
   if (NEGATED.test(text) || UNSURE.test(text) || ASKS_HOW.test(text) || SELF_LEAD.test(text))
     return { order: false, question: false };
+  if (MADE_UP.test(text) || QUOTES_SOMEONE.test(text)) return { order: false, question: false };
+  if (TOLD.test(text) && !ASKS.test(text)) return { order: false, question: false };
   const polite = POLITE_LEAD.test(text);
   const question =
     !polite && (QUESTION_LEAD.test(text) || /(?:^|\s)(?:kya|क्या)\s*[?？]?$/iu.test(text));
@@ -546,7 +700,7 @@ export function orderShape(command: string): { order: boolean; question: boolean
 const SAME: [RegExp, string][] = [
   [/^karo$/, "karo|kar do|kardo|kar dena|kar dijiye|kijiye|karna|kar|कर do|कर दो|कर dijiye|कर"],
   [/^dikhao$/, "dikhao|dikha do|dikhaiye|dikhana|batao|bata do|दिखा do|दिखा दो|बता do"],
-  [/^batao$/, "batao|bata do|bataiye|bataiyega|dikhao|bata|बता do|दो"],
+  [/^batao$/, "batao|bata do|bataiye|bataiyega|dikhao|bata|बता do|दो|kya hai|kya he"],
   [/^banao$/, "banao|bana do|bana dena|banaiye|bana|बनाओ|बना do|बना दो"],
   [/^बनाओ$/, "बनाओ|बना do|बना दो|बनाइए|banao"],
   [/^kholo$/, "kholo|khol do|kholna|खोल do|open karo"],
@@ -567,6 +721,12 @@ const SAME: [RegExp, string][] = [
   [/^lo$/, "lo|le lo|lena|लो|ले lo"],
   [/^do$/, "do|de do|dena|दो|दे do|dijiye|batao"],
   [/^jodo$/, "jodo|jod do|जोड़ो|जोड़ do|add karo"],
+  // Hindi bends with the word it goes with: "kitna door" and "kitni door", "ka mausam" and "ki hawa" are one form.
+  [/^k[aie]$/, "ka|ki|ke|का|की|के"],
+  [/^kitn[aie]$/, "kitna|kitni|kitne|कितना|कितनी|कितने"],
+  [/^kais[aie]$/, "kaisa|kaisi|kaise|कैसा|कैसी|कैसे"],
+  [/^hot[aie]$/, "hota|hoti|hote|होता|होती|होते"],
+  [/^rah[aie]$/, "raha|rahi|rahe|रहा|रही|रहे"],
   [/^me$/, "me|mein|mai|में|मे|mei"],
   [/^में$/, "में|मे|me|mein"],
   [/^par$/, "par|pe|पर"],
@@ -580,6 +740,8 @@ const SAME: [RegExp, string][] = [
   [/^dilana$/, "dilana|dila dena|dilao|dila do|दिलाना|दिला dena|दिला do|दिलाओ"],
   [/^दिलाना$/, "दिलाना|दिला dena|दिला do|दिलाओ|dilana"],
 ];
+/** "open karo" is also "open kar do", "open kardo" and "open karna". */
+const KARO = ["karo", "kar do", "kardo", "kar dena", "karna", "kar"];
 const OPTIONAL = /^(?:the|a|an|my|this|that|these|ye|yeh)$/;
 
 /** The regular expression of one literal word of a phrase: its other forms, and whether it may be left out. */
@@ -594,7 +756,16 @@ export function sameWord(word: string, last: boolean): { source: string; optiona
       optional: OPTIONAL.test(word) && !last,
     };
   }
-  const forms = [...new Set(variants.split("|").map((form) => foldScript(form)))];
+  const forms = [
+    ...new Set(
+      variants
+        .split("|")
+        .flatMap((form) =>
+          / karo$/.test(form) ? KARO.map((karo) => form.replace(/karo$/, karo)) : [form],
+        )
+        .map((form) => foldScript(form)),
+    ),
+  ];
   return {
     source: `(?:${forms
       .sort((a, b) => b.length - a.length)
@@ -689,7 +860,7 @@ export function pointsBack(value: string): boolean {
   const rest = foldScript(value)
     .replace(new RegExp(POINTERS.source, "giu"), " ")
     .replace(
-      /(?<!\S)(?:the|result|output|text|answer|file|same|jawab|numbers?|lines?|page|ka|ki|ke|ko|se|jawaab|one|all|of|in)(?!\S)/g,
+      /(?<!\S)(?:the|result|output|text|answer|file|same|jawab|numbers?|lines?|page|query|sentence|paragraph|word|message|email|code|ka|ki|ke|ko|se|jawaab|one|all|of|in)(?!\S)/g,
       " ",
     )
     .trim();

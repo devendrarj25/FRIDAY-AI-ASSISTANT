@@ -57,7 +57,7 @@ describe("Archives", () => {
     expect((await run("list", { archive: "../x.zip" })).ok).toBe(false);
     expect(await run("list", { archive: "none.zip" })).toMatchObject({
       ok: false,
-      error: "Archive not found.",
+      error: "There is no archive none.zip.",
     });
   });
 });

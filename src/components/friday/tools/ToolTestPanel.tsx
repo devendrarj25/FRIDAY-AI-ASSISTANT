@@ -158,7 +158,7 @@ export function ToolTestPanel({
             placeholder={
               testRow
                 ? 'Arguments as JSON, e.g. {"path":"README.md"}'
-                : "Open a tool's Details or press Test on a row first"
+                : "Pick the tool to test above"
             }
             aria-label="Test arguments (JSON)"
             spellCheck={false}

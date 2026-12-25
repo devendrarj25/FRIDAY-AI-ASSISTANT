@@ -212,6 +212,8 @@ function packZip(files) {
     const local = Buffer.alloc(30);
     local.write("PK\x03\x04", 0);
     local.writeUInt16LE(20, 4);
+    // The name is UTF-8: without this mark Windows reads a Hindi file name in the old code page.
+    local.writeUInt16LE(0x0800, 6);
     local.writeUInt32LE(crc, 14);
     local.writeUInt32LE(data.length, 18);
     local.writeUInt32LE(data.length, 22);
@@ -221,6 +223,7 @@ function packZip(files) {
     central.write("PK\x01\x02", 0);
     central.writeUInt16LE(20, 4);
     central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
     central.writeUInt32LE(crc, 16);
     central.writeUInt32LE(data.length, 20);
     central.writeUInt32LE(data.length, 24);
@@ -429,6 +432,9 @@ function xmlText(xml, tag) {
   return out;
 }
 
+/** One character by its number; a number that is no character is shown as the replacement mark. */
+const character = (point) => (point <= 0x10ffff ? String.fromCodePoint(point) : "\ufffd");
+
 function decodeXml(value) {
   return (
     String(value || "")
@@ -436,8 +442,8 @@ function decodeXml(value) {
       .replace(/&gt;/g, ">")
       .replace(/&quot;/g, '"')
       .replace(/&apos;/g, "'")
-      .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
-      .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+      .replace(/&#x([0-9a-f]+);/gi, (_, n) => character(parseInt(n, 16)))
+      .replace(/&#(\d+);/g, (_, n) => character(Number(n)))
       // Last, so "&amp;lt;" stays the text "&lt;".
       .replace(/&amp;/g, "&")
   );

@@ -123,7 +123,11 @@ export function ToolsToolbar({
               size="sm"
               variant="ghost"
               className="ml-auto h-7 px-2 text-note"
-              onClick={() => onFilters(NO_FILTERS)}
+              onClick={() => {
+                onFilters(NO_FILTERS);
+                // This button goes away with the filters: the keyboard stays in the toolbar.
+                searchRef.current?.focus();
+              }}
             >
               <X className="size-3.5" />
               Clear filters

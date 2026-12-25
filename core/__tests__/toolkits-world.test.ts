@@ -867,3 +867,84 @@ describe("Food Facts", () => {
     ]);
   });
 });
+
+describe("answers that must not mislead", () => {
+  it("does not take a storm over the Bay of Bengal for a warning in West Bengal", async () => {
+    const row = (area: string, message: string, id: string) => ({
+      ...FIX.sachet[0],
+      identifier: id,
+      area_description: area,
+      warning_message: message,
+      alert_source: "SDMA",
+    });
+    const rows = [
+      row("Puri, Ganjam districts", "Depression over the Bay of Bengal", "1700000000000001"),
+      row("Puri", "बंगाल की खाड़ी में दबाव", "1700000000000002"),
+      row("Howrah district of West Bengal", "Storm over Bay of Bengal", "1700000000000003"),
+    ];
+    const { run } = world("tools/knowledge/alerts", [["FetchAllAlertDetails", rows]]);
+    const answer = await run("india_warnings", { place: "West Bengal" });
+    expect(answer.warnings.map((one: Any) => one.area)).toEqual(["Howrah district of West Bengal"]);
+    const none = await run("india_warnings", { place: "Kerala" });
+    expect(none.answer).toMatch(/lists no warning in force for Kerala right now/);
+  });
+
+  it("calls Kp 4.67 a G1 storm and 5.67 a G2 storm, as NOAA does", async () => {
+    const at = async (kp: number, scale: string | null) =>
+      (
+        await world("tools/knowledge/space", [
+          ["noaa-scales", FIX.scales],
+          [
+            "k-index-forecast",
+            [
+              {
+                time_tag: "2026-12-26T00:00:00",
+                kp,
+                observed: "predicted",
+                ...(scale ? { noaa_scale: scale } : {}),
+              },
+            ],
+          ],
+        ]).run("solar_weather")
+      ).kpPeak.stormLevel;
+    expect(await at(4.67, "G1")).toBe(1);
+    expect(await at(4.67, null)).toBe(1);
+    expect(await at(5.67, null)).toBe(2);
+    expect(await at(8.67, null)).toBe(4);
+    expect(await at(9, null)).toBe(5);
+    expect(await at(4.33, null)).toBe(0);
+  });
+
+  describe("allergens", () => {
+    const check = async (product: Record<string, unknown>, avoid: string) =>
+      (
+        await world("tools/knowledge/food-facts", [
+          ["8900000000005", { product: { code: "8900000000005", ...product } }],
+        ]).run("allergens", { barcode: "8900000000005", avoid })
+      ).checks.map((row: Any) => row.result);
+
+    it("reads the whole ingredient list, not only the part it shows", async () => {
+      const long = `${"Rice flour, sugar, permitted colour, ".repeat(60)}peanuts`;
+      expect(long.length).toBeGreaterThan(1500);
+      expect(await check({ ingredients_text_en: long }, "peanut")).toEqual(["contains"]);
+    });
+    it("knows the words Indian labels use", async () => {
+      const text = "Suji, Sooji, Soyabean oil, Buttermilk powder, Cashewnut bits, Sodium caseinate";
+      expect(await check({ ingredients_text_en: text }, "soy, milk, kaju, gluten")).toEqual([
+        "contains",
+        "contains",
+        "contains",
+        "contains",
+      ]);
+      expect(await check({ ingredients_text_en: "Groundnut oil" }, "मूँगफली")).toEqual(["contains"]);
+      expect(await check({ ingredients_text_en: "Sodium caseinate, salt" }, "milk")).toEqual([
+        "contains",
+      ]);
+    });
+    it("does not say 'not listed' for a word it could not look for", async () => {
+      expect(await check({ ingredients_text_en: "Rice, salt" }, "धनिया")).toEqual(["unknown"]);
+      expect(await check({ allergens_tags: ["en:milk"] }, "coconut")).toEqual(["unknown"]);
+      expect(await check({ allergens_tags: ["en:milk"] }, "peanut")).toEqual(["not listed"]);
+    });
+  });
+});

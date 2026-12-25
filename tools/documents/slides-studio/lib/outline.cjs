@@ -14,18 +14,21 @@ const tidy = (text) =>
   String(text)
     .replace(/\*\*([^*]+)\*\*|__([^_]+)__/g, "$1$2")
     .replace(/`([^`]+)`/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\][]+)\]\([^()]*\)/g, "$1")
     .replace(/\s+/g, " ")
     .trim();
 
 /** Sentences of a paragraph, in Hindi and English. */
 const sentences = (text) =>
-  (
-    String(text)
-      .replace(/\s+/g, " ")
-      .match(/[^.!?।]+(?:[.!?।]+(?=\s|$)|[.!?](?=\S)[^.!?।]*)*[.!?।]*/g) || []
-  )
-    .map((s) => s.trim().replace(/[.।]$/, ""))
+  String(text)
+    .replace(/\s+/g, " ")
+    .split(/(?<=[.!?।]) |(?<=।)(?=[^\s.!?।])/)
+    .map((s) =>
+      s
+        .replace(/^[\s.!?।]+/, "")
+        .trim()
+        .replace(/[.।]$/, ""),
+    )
     .filter(Boolean);
 
 /** Notes in Markdown or plain text → `{ title, slides: [{ title, bullets, notes? }] }`. */

@@ -32,9 +32,18 @@ If FRIDAY is not running, the launcher writes one JSON-RPC error and a stderr li
 
 The default scope is read. The others are write, exec, memory, browser, sandbox, and files. A client cannot raise its own scope and cannot approve its own call.
 
-A safe tool runs. A write or exec tool waits for an approval card unless the autonomy dial is Full. Always-allow exists for read and write only, never exec. Approvals expire. Stop everything halts in-flight calls. The undo journal records write and exec. The audit row names the client. Secrets are redacted. SENSITIVE text is not sent to a model, a search query, or an MCP client. Paid and unknown-cost models stay behind the billing firewall.
+A safe tool runs. A write or exec tool waits for an approval card unless the autonomy dial is Full. Always-allow exists for read and write only, never exec. An approval covers one exact call (tool and arguments) once, and it expires. The approval card shows the arguments with secrets masked. Stop everything halts in-flight calls. The undo journal records write and exec. The audit row names the client. Secrets are redacted. SENSITIVE text is not sent to a model, a search query, or an MCP client. Paid and unknown-cost models stay behind the billing firewall.
 
 Shell strings, desktop input, the clipboard, the screen, and device control stay on the desktop. They are mapped so the risk table stays complete, and they are withheld from `tools/list`. No microphone tool and no speech tool is exposed. A notify tool appends text and does not speak.
+
+### FRIDAY's toolkits over MCP
+
+`electron/mcp-toolkits.cjs` decides what a client may see. Tests: `core/__tests__/mcp-toolkits.test.ts`, `core/__tests__/mcp-platform.test.ts`.
+
+- `friday.tools.search` lists the toolkit actions that are on, with risk, the scopes each one needs, whether this client has them, readiness and parameters.
+- `friday.tools.call` takes `{ tool, action, arguments }`. The scope and the approval come from the action it names, not from the name of the call: read, write or exec, plus files, memory, browser or sandbox for what the action touches. After the approval in the MCP panel the desktop's own gate still applies, so the owner may be asked twice. It can never be always allowed.
+- Never available: private and sensitive actions, the actions models may not start, PC control, the shell, the clipboard, screen, camera and devices, and anything that would go around a withheld kernel tool. A result that used the owner's books says only that the action ran.
+- `friday.run_task` hands a task to the kernel, waits up to 20 s and then answers with the state the kernel reports (running, waiting for approval, done, failed, cancelled). `friday.task.result` reads it later. Only the client that started a task can cancel it; Stop everything ends it.
 
 ## Awareness resources and the live desk server
 
@@ -46,7 +55,7 @@ A paired client with the `read` scope can read what FRIDAY knows about herself a
 | `friday://capabilities` | The kernel tool count, exposed tools by risk, the withheld tools with the reason, and the MCP tool names | `read` |
 | `friday://pc` | OS, CPU class, GPU names and memory, RAM and disk figures, and counts of installed and running programs (never their names) | `read` and `files` |
 | `friday://models` | Models the router may use: local or cloud, free or paid class, vision, tools, context, ready. Paid and unknown-cost models stay hidden until paid access is on | `read` |
-| `friday://catalog` | Names of agents, skills, tools, modules and workflows (folder names, two levels, capped) | `read` |
+| `friday://catalog` | Names of agents, skills, modules and workflows, and one live row per toolkit: shipped or added, on, off or broken, how many actions are on, ask or are off, and what it still needs. A subscribed client is told when it changes | `read` |
 | `friday://inventory` | The root index (`<root>/inventory.json`, schema 2): what is installed in the FRIDAY folder, on this PC and in Ollama's store, each item's home, state, version and update, and setup's record; paths root-relative or scrubbed. Served from the index as it is, without a rebuild (2026-12-20) | `read` and `files` |
 | `friday://doctor` | The Doctor rows when the desktop is connected, scrubbed; otherwise it says it was not checked | `read` |
 
@@ -66,7 +75,7 @@ Any number of servers, custom or built in, are rows in `config/mcp-servers.json`
 
 The child gets an allow-listed environment (PATH, system folders, temp, home, proxy, certificate and locale variables) plus what the row declares; FRIDAY's own variables and every other secret stay out. Each child is tracked by the app lifecycle (role `mcp`), so Stop everything and the app quit end it, the whole tree on Windows. Every request a server makes of FRIDAY is answered: `ping` and `roots/list`, a refusal for sampling and elicitation unless the owner allowed it (sampling then goes through the completion FRIDAY gives, after the privacy check), "method not found" for the rest.
 
-The tool catalog (`electron/mcp-tool-index.cjs`) is read at the first start and again when the server's version changed, when it says its list changed, or on the owner's Refresh. It is `{ serverId, serverVersion, catalogHash, fetchedAt, tools[] }` with a risk class per tool (the server's annotations and FRIDAY's reading of the name and description, the stricter wins; a read-only hint counts as safe only for a server the owner marked `trustReadOnly`), kept in `config/mcp-servers.json` and shown while the server is stopped. A failed refresh keeps the old catalog and marks it stale. The description and inputs of each tool are pinned on first sight; a tool whose text changed is blocked until the owner approves it. A tool call returns only the isolated output (redacted, capped, `untrusted: true`, `instruction: false`), also on the connector path.
+The tool catalog (`electron/mcp-tool-index.cjs`) is read at the first start and again when the server's version changed, when it says its list changed, or on the owner's Refresh. It is `{ serverId, serverVersion, catalogHash, fetchedAt, tools[] }` with a risk class per tool (the server's annotations and FRIDAY's reading of the name and description, the stricter wins; a read-only hint counts as safe only for a server the owner marked `trustReadOnly`), kept in `config/mcp-servers.json` and shown while the server is stopped. A failed refresh keeps the old catalog and marks it stale. The title, description, inputs, answer shape and hints of each tool are pinned on first sight; a tool whose definition changed is blocked until the owner approves it. A pin from an earlier version is completed quietly. A tool whose text reads like an order is not shown to a model until it is approved. A tool call returns only the isolated output (redacted, capped, `untrusted: true`, `instruction: false`), also on the connector path.
 
 The model is shown a summary line per server and the full schema of only the best 5 to 12 tools for the request (BM25 over name, description and server), or every schema when the catalog is at most 30 tools and under a tenth of the model's context (`mcpToolExposure`).
 
@@ -115,6 +124,8 @@ Read from the current specification, the SDK pages, and each client's own setup 
 | Windows agentic connectors with per-tool privilege and audit identity | learn.microsoft.com agentic security, search snippet only | unverified | Not read; the existing per-client scopes and audit stay. | not built |
 
 ## Limits
+
+The app has no button yet to approve a changed or warned tool of an outside MCP server (`approveMcpTool` exists in the main process only), so such a tool stays blocked or unseen by models. A part of an awareness resource is given whole up to 64,000 characters.
 
 Windows quoting in the snippets uses the launcher path the app resolves. A real MCP client (a desktop app or editor) is verified only by the owner on the Windows PC, as are hosted Actions, the CMD pack, and a packaged boot.
 

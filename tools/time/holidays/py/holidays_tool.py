@@ -68,6 +68,17 @@ STATE_WORDS = {
     "गोवा": "GA", "orissa": "OD", "tamilnadu": "TN", "bengal": "WB", "himachal": "HP", "arunachal": "AR",
     "jammu": "JK", "kashmir": "JK", "pondicherry": "PY", "uttaranchal": "UK", "andaman": "AN",
 }  # fmt: skip
+# Bigger towns in Hindi, and the months, so "मुंबई" and "25 दिसंबर" are read as they are said.
+HINDI_TOWNS = {
+    "मुंबई": "MH", "पुणे": "MH", "नागपुर": "MH", "पटना": "BR", "गया": "BR", "कानपुर": "UP", "आगरा": "UP", "नोएडा": "UP",
+    "प्रयागराज": "UP", "भोपाल": "MP", "इंदौर": "MP", "अहमदाबाद": "GJ", "सूरत": "GJ", "चेन्नई": "TN", "कोलकाता": "WB",
+    "हैदराबाद": "TS", "बेंगलुरु": "KA", "बैंगलोर": "KA", "गुरुग्राम": "HR", "देहरादून": "UK", "रांची": "JH", "रायपुर": "CG",
+    "कोटा": "RJ", "अजमेर": "RJ", "बीकानेर": "RJ", "अमृतसर": "PB", "लुधियाना": "PB", "शिमला": "HP",
+}  # fmt: skip
+HINDI_MONTHS = {
+    "जनवरी": 1, "फरवरी": 2, "फ़रवरी": 2, "मार्च": 3, "अप्रैल": 4, "मई": 5, "जून": 6, "जुलाई": 7, "अगस्त": 8,
+    "सितंबर": 9, "सितम्बर": 9, "अक्टूबर": 10, "अक्तूबर": 10, "नवंबर": 11, "नवम्बर": 11, "दिसंबर": 12, "दिसम्बर": 12,
+}  # fmt: skip
 MARKET_WORDS = {"nse": "XNSE", "india": "XNSE", "nifty": "XNSE", "bse": "XBOM", "sensex": "XBOM", "bombay": "XBOM",
                 "nyse": "XNYS", "us": "XNYS", "usa": "XNYS", "america": "XNYS", "wall street": "XNYS"}  # fmt: skip
 ALL_STATES = {"all", "all india", "india", "national", "whole country", "भारत"}
@@ -124,6 +135,8 @@ def read_date(value: object, today: date, what: str = "date") -> date:
         return today + timedelta(days=1)
     if text in {"yesterday"}:
         return today - timedelta(days=1)
+    for name, number in HINDI_MONTHS.items():
+        text = re.sub(rf"^(\d{{1,2}})\s+{name}(?=\s|$)", rf"\1 {MONTHS[number - 1].casefold()}", text)
     try:
         if re.fullmatch(r"\d{4}-\d{1,2}-\d{1,2}", text):
             year, month, day = (int(part) for part in text.split("-"))
@@ -199,6 +212,8 @@ def state_code(country: str, value: object, *, strict: bool = True) -> str | Non
         if text in STATE_WORDS:
             return STATE_WORDS[text]
         first = text.split(",")[0].strip()
+        if first in HINDI_TOWNS:
+            return HINDI_TOWNS[first]
         for sub, towns in CITY_STATE.items():
             if first in towns.split():
                 return sub
@@ -289,6 +304,8 @@ class Calendar:
 
     def facts(self) -> dict:
         out = {"country": self.code, "place": self.where, "language": self.language}
+        if self.gap:
+            out["gap"] = self.gap
         if self.state:
             out["state"] = self.state
         return out
@@ -748,6 +765,9 @@ def handle(req: dict) -> dict:
         return {"ok": False, "error": str(error), **error.extra}
     except (NotImplementedError, OverflowError, ValueError) as error:
         return {"ok": False, "error": str(error)[:300]}
+    # Outside the known years a missing holiday proves nothing, and the answer itself has to say so.
+    if answer.get("gap"):
+        answer["answer"] = f"{answer['answer']} {answer['gap']}"
     return {
         "ok": True,
         **{key: value for key, value in answer.items() if value != ""},

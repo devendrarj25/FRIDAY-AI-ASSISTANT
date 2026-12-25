@@ -90,6 +90,8 @@ try {
       if ([string]$p.kind -eq 'path') {
         $target = ([string]$p.path).TrimEnd('\')
         if ($target.Contains('"') -or -not (Test-Path -LiteralPath $target)) { Send @{ ok = $false; error = 'That file or folder does not exist.' }; exit 0 }
+        # "D:" alone means the current folder of D:. The root needs its backslash, doubled before the closing quote.
+        if ($target -match '^[A-Za-z]:$') { $target += '\\' }
         # -DisableRemediation: Defender reports what it finds in this path and leaves the files as they are.
         $arguments = '-Scan -ScanType 3 -File "' + $target + '" -DisableRemediation'
       }

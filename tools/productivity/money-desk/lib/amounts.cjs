@@ -5,9 +5,11 @@
 const two = (n) => String(n).padStart(2, "0");
 const isoOf = (d) => `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
 const latinDigits = (text) =>
-  String(text).replace(/[\u0966-\u096f]/g, (d) => String(d.charCodeAt(0) - 0x966));
+  String(text)
+    .normalize("NFC")
+    .replace(/[\u0966-\u096f]/g, (d) => String(d.charCodeAt(0) - 0x966));
 
-const TIMES = {
+const WORTH = {
   k: 1000,
   hazar: 1000,
   hazaar: 1000,
@@ -21,21 +23,26 @@ const TIMES = {
   cr: 10000000,
   करोड़: 10000000,
 };
+const TIMES = Object.fromEntries(
+  Object.entries(WORTH).map(([word, by]) => [word.normalize("NFC"), by]),
+);
+const UNIT = Object.keys(TIMES).join("|");
+const NUMBER = "\\d{1,3}(?:,\\d{2,3})+(?:\\.\\d+)?|\\d+(?:\\.\\d+)?";
+const RUPEES = "rs\\.?|rupees?|rupaye|rupaiye|rupay|inr|रुपये|रुपए|रु\\.?";
+const AMOUNT = new RegExp(
+  `^\\s*(?:₹|${RUPEES})?\\s*(${NUMBER}|\\.\\d+)\\s*(?:(${UNIT})(?![\\p{L}\\p{M}]))?` +
+    `\\s*(?:(?:${RUPEES})(?![\\p{L}\\p{M}]))?\\s*(?:₹|\\/-)?\\s*(?:only|matra|मात्र)?\\s*$`,
+  "iu",
+);
 /** Rupees (a number, or text such as "1,250.50", "₹2.5 lakh") as whole paise, or null. Never negative or zero. */
 function toPaise(value) {
   if (typeof value === "number")
     return Number.isFinite(value) && value > 0 && value <= 1e11
       ? Math.round(value * 100) || null
       : null;
-  const m =
-    /^\s*(?:₹|rs\.?|inr|रु\.?|रुपये)?\s*(\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)\s*(\p{L}[\p{L}\p{M}]*)?\s*(?:\/-)?\s*$/iu.exec(
-      latinDigits(value ?? ""),
-    );
+  const m = AMOUNT.exec(latinDigits(value ?? ""));
   if (!m) return null;
-  const unit = m[2] ? m[2].toLowerCase() : "";
-  const by =
-    TIMES[unit] || (/^(?:rs|rupees?|rupaye|rupaiye|rupay|inr|रुपये|रुपए|रु)?$/.test(unit) ? 1 : 0);
-  return by ? toPaise(Number(m[1].replace(/,/g, "")) * by) : null;
+  return toPaise(Number(m[1].replace(/,/g, "")) * (m[2] ? TIMES[m[2].toLowerCase()] : 1));
 }
 const rupees = (paise) => paise / 100;
 /** ₹1,25,000.50, with the paise only when there are any. */
@@ -73,7 +80,9 @@ function pastDay(words, now) {
   if ((m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(text))) iso = dayIso(+m[1], +m[2], +m[3]);
   else if ((m = /^(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{2}|\d{4}))?$/.exec(text)))
     iso = recent(m[3], +m[2], +m[1], today);
-  else if ((m = /^(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]{3})[a-z]*\.?,?(?:\s+(\d{4}))?$/i.exec(text)))
+  else if (
+    (m = /^(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]{3})[a-z]*\.?,?(?:\s+(\d{4}|\d{2}))?$/i.exec(text))
+  )
     iso = recent(m[3], MONTHS.indexOf(m[2].toLowerCase()) + 1, +m[1], today);
   if (!iso)
     return { error: `“${words}” is not a day I can read. Give it like 5 Dec, kal or 2026-12-05.` };
@@ -148,14 +157,23 @@ function categoryNamed(value) {
   return CATEGORIES.some(([known]) => known === name) ? name : categoryOf(value) || name;
 }
 
-const DAY_WORDS =
-  /(?<![\p{L}\p{M}\p{N}])(aaj|today|yesterday|kal|parso|day before yesterday|\d{1,3} (?:din pehle|days? ago)|आज|कल|परसों)(?![\p{L}\p{M}\p{N}])/iu;
+// "1/2 kg" is a weight: a day and month without a year count only as "on 15/12" or "15/12 ko".
+const DAY_WORDS = new RegExp(
+  "(?<![\\p{L}\\p{M}\\p{N}/.-])(aaj|today|yesterday|kal|parso|day before yesterday|\\d{1,3} (?:din pehle|days? ago|दिन पहले)|आज|कल|परसों" +
+    "|\\d{4}-\\d{2}-\\d{2}|\\d{1,2}[/-]\\d{1,2}[/-](?:\\d{4}|\\d{2})|(?<=\\bon )\\d{1,2}/\\d{1,2}|\\d{1,2}/\\d{1,2}(?= (?:ko|को))" +
+    "|\\d{1,2}(?:st|nd|rd|th)? (?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?))" +
+    "(?![\\p{L}\\p{M}\\p{N}/])",
+  "iu",
+);
 const FILLER =
   /(?<![\p{L}\p{M}\p{N}])(?:i|maine|mene|spent|spend|paid|pay|kharcha|kharch|kharche|expense|hua|hue|hui|kiya|kiye|kar diya|diya|diye|likho|likh do|add|note|on|for|to|the|ka|ki|ke|ko|me|mein|par|pe|liye|rs|inr|rupees?|rupaye|rupaiye|rupay|received|mila|mili|mile|aaya|aayi|aaye|मैंने|खर्च|खर्चा|हुआ|किया|दिया|दिए|का|की|के|को|में|पर|रुपये|रुपए|लिखो|मिला|मिली|आया|आई)(?![\p{L}\p{M}\p{N}])/giu;
 const INCOME =
   /(?<![\p{L}\p{M}])(?:received|income|credited|earned|mila|mili|mile|aaya|aayi|aaye|kamaya|मिला|मिली|आया|आई|कमाया)(?![\p{L}\p{M}])/iu;
-const MONEY =
-  /(₹|(?<![\p{L}])(?:rs\.?|inr|रु\.?)\s*)?\s*(?<![\p{L}\d.,])(\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*(k|hazaa?r|thousand|lakh|lac|crore|हज़ार|हजार|लाख|करोड़)?(?![\p{L}\p{M}\d])\s*(₹|\/-|(?:rs|rupees?|rupaye|rupaiye|रुपये|रुपए)(?![\p{L}\p{M}]))?/giu;
+const MONEY = new RegExp(
+  `(?:(₹|(?<![\\p{L}\\p{M}])(?:${RUPEES}))\\s*|(?<![\\p{L}\\p{M}\\d.,]))(${NUMBER})(?![\\d]|[.,]\\d)` +
+    `(?:\\s*(${UNIT})(?![\\p{L}\\p{M}]))?(?:\\s*(₹|\\/-|(?:${RUPEES})(?![\\p{L}\\p{M}\\d])))?(?![\\p{L}\\p{M}\\d])`,
+  "giu",
+);
 
 /** `{ paise, day, side, what }` of a line, or `{ error }`. Fields already given win over the line. */
 function readLine(text, given = {}) {
@@ -165,6 +183,7 @@ function readLine(text, given = {}) {
   if (dayHit) rest = rest.replace(DAY_WORDS, " ");
   const side = given.side || (INCOME.test(rest) ? "income" : "expense");
   const found = [...rest.matchAll(MONEY)].map((m) => ({
+    at: m.index,
     text: m[0],
     marked: Boolean(m[1] || m[4] || m[3]),
     paise: toPaise(`${m[2]}${m[3] ? ` ${m[3]}` : ""}`),
@@ -178,7 +197,7 @@ function readLine(text, given = {}) {
         ? "I see more than one number. Say the amount with Rs, for example “2 coffee Rs 120”."
         : "Say the amount too, for example “250 chai nashta”.",
     };
-  rest = rest.replace(used.text, " ");
+  rest = `${rest.slice(0, used.at)} ${rest.slice(used.at + used.text.length)}`;
   const what = rest
     .replace(FILLER, " ")
     .replace(/[₹]/g, " ")

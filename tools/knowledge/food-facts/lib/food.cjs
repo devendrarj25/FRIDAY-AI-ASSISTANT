@@ -63,7 +63,26 @@ const BANDS = {
 const ALLERGENS = {
   gluten: {
     tags: ["gluten"],
-    words: ["wheat", "maida", "atta", "barley", "rye", "gluten", "semolina", "suji", "malt"],
+    words: [
+      "wheat",
+      "maida",
+      "atta",
+      "barley",
+      "rye",
+      "gluten",
+      "semolina",
+      "suji",
+      "malt",
+      "sooji",
+      "rava",
+      "rawa",
+      "dalia",
+      "daliya",
+      "wheatflour",
+      "spelt",
+      "triticale",
+      "oats",
+    ],
   },
   milk: {
     tags: ["milk"],
@@ -78,10 +97,23 @@ const ALLERGENS = {
       "lactose",
       "curd",
       "paneer",
+      "buttermilk",
+      "caseinate",
+      "caseinates",
+      "yogurt",
+      "yoghurt",
+      "khoya",
+      "mawa",
+      "makhan",
+      "dahi",
+      "doodh",
     ],
   },
   egg: { tags: ["eggs"], words: ["egg", "eggs", "albumen", "albumin"] },
-  peanut: { tags: ["peanuts"], words: ["peanut", "peanuts", "groundnut", "groundnuts"] },
+  peanut: {
+    tags: ["peanuts"],
+    words: ["peanut", "peanuts", "groundnut", "groundnuts", "moongfali", "mungfali"],
+  },
   nuts: {
     tags: ["nuts"],
     words: [
@@ -97,15 +129,23 @@ const ALLERGENS = {
       "pistachios",
       "nuts",
       "pecan",
+      "cashewnut",
+      "cashewnuts",
+      "kaju",
+      "badam",
+      "pista",
     ],
   },
-  soy: { tags: ["soybeans"], words: ["soy", "soya", "soybean", "soybeans", "tofu"] },
+  soy: {
+    tags: ["soybeans"],
+    words: ["soy", "soya", "soybean", "soybeans", "soyabean", "soyabeans", "tofu"],
+  },
   sesame: { tags: ["sesame-seeds"], words: ["sesame", "til", "tahini"] },
   mustard: { tags: ["mustard"], words: ["mustard"] },
   fish: { tags: ["fish"], words: ["fish", "anchovy", "anchovies", "tuna", "salmon"] },
   shellfish: {
     tags: ["crustaceans", "molluscs"],
-    words: ["prawn", "prawns", "shrimp", "crab", "lobster", "squid", "oyster", "mussel"],
+    words: ["prawn", "prawns", "shrimp", "shrimps", "crab", "lobster", "squid", "oyster", "mussel"],
   },
   celery: { tags: ["celery"], words: ["celery"] },
   sulphite: {
@@ -163,6 +203,15 @@ const ALLERGEN_NAMES = {
   अंडा: "egg",
   अंडे: "egg",
   मूंगफली: "peanut",
+  मूँगफली: "peanut",
+  गेहूँ: "gluten",
+  सूजी: "gluten",
+  पनीर: "milk",
+  घी: "milk",
+  अखरोट: "nuts",
+  पिस्ता: "nuts",
+  सोयाबीन: "soy",
+  झींगा: "shellfish",
   बादाम: "nuts",
   काजू: "nuts",
   सोया: "soy",
@@ -348,7 +397,7 @@ function create(deps = {}) {
     if (!res.ok) return res.status === 404 ? missing : res;
     const raw = res.body && res.body.product;
     if (!raw || typeof raw !== "object" || !Object.keys(raw).length) return missing;
-    return { ok: true, product: productOf({ code: read.code, ...raw }), res };
+    return { ok: true, raw, product: productOf({ code: read.code, ...raw }), res };
   }
 
   const wrap = (answers, extra) => ({
@@ -590,6 +639,8 @@ function create(deps = {}) {
     const got = await product(input.barcode);
     if (!got.ok) return got;
     const p = got.product;
+    // The answer shows the start of the list; an allergen may stand at its end.
+    const allIngredients = clean(got.raw.ingredients_text_en || got.raw.ingredients_text, 50_000);
     const listed = new Set(p.allergens.map((name) => name.replace(/ /g, "-")));
     const traces = new Set(p.mayContain.map((name) => name.replace(/ /g, "-")));
     const checks = asked.map((word) => {
@@ -601,7 +652,9 @@ function create(deps = {}) {
         : { tags: [one, `${one}s`].map((tag) => tag.replace(/ /g, "-")), words: [one, `${one}s`] };
       const hit = rule.tags.some((tag) => listed.has(tag));
       const trace = rule.tags.some((tag) => traces.has(tag));
-      const inText = rule.words.find((entry) => wordIn(p.ingredients, entry)) || null;
+      const inText = rule.words.find((entry) => wordIn(allIngredients, entry)) || null;
+      // An unknown word in another script cannot stand in an English list, so not finding it proves nothing.
+      const readable = Boolean(name) || !/[^\p{Script=Latin}\p{N}\p{P}\s]/u.test(word);
       return {
         asked: word,
         result:
@@ -609,7 +662,7 @@ function create(deps = {}) {
             ? "contains"
             : trace
               ? "may contain"
-              : (p.ingredients && p.ingredientsEnglish) || listed.size
+              : readable && ((p.ingredients && p.ingredientsEnglish) || (name && listed.size))
                 ? "not listed"
                 : "unknown",
         ...(!hit && inText ? { foundInIngredients: inText } : {}),
@@ -623,7 +676,7 @@ function create(deps = {}) {
         ? `Not listed: ${of("not listed").join(", ")}. That does not prove it is free of it.`
         : "",
       of("unknown").length
-        ? `I cannot say about ${of("unknown").join(", ")}: no allergens and no English ingredient list are entered.`
+        ? `I cannot say about ${of("unknown").join(", ")}: ${of("unknown").some((word) => /[^\p{Script=Latin}\p{N}\p{P}\s]/u.test(word)) ? "I do not know that word (try it in English), or " : ""}nothing readable is entered for it.`
         : "",
     ].filter(Boolean);
     return wrap([got.res], {

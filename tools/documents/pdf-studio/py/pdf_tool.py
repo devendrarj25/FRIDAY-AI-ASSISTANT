@@ -365,6 +365,14 @@ def op_watermark(req: dict) -> dict:
     text = str(req.get("text") or "").strip()
     if not text:
         return {"ok": False, "error": "Say what the watermark should read."}
+    # The stamp uses the PDF's own Helvetica. A letter it does not have would print as "?" on every page.
+    missing = sorted({ch for ch in text if ord(ch) > 255 or not ch.isprintable()})
+    if missing:
+        return {
+            "ok": False,
+            "error": "A PDF watermark can hold English and Western European letters only, "
+            f"not {' '.join(missing[:5])}. Write it in Latin letters, for example CONFIDENTIAL.",
+        }
     opacity = max(0.05, min(1.0, float(req.get("opacity") or 0.2)))
     pdf = _open(req["path"])
     stamps: dict = {}
@@ -380,17 +388,7 @@ def op_watermark(req: dict) -> dict:
             page.insert_obj(xobject.as_pageobject())
             page.gen_content()
         _save(pdf, req["out"])
-        latin = text.encode("latin-1", "replace").decode("latin-1") == text
-        return {
-            "ok": True,
-            "pages": len(indices),
-            "engine": "pdfium",
-            **(
-                {}
-                if latin
-                else {"note": "Letters outside Western European text are shown as '?' in the watermark font."}
-            ),
-        }
+        return {"ok": True, "pages": len(indices), "engine": "pdfium"}
     finally:
         pdf.close()
         for doc in stamps.values():

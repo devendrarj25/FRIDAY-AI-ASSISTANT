@@ -79,6 +79,8 @@ function create(deps = {}) {
 
   /** What plays now (one station at a time) and how the last one ended. */
   let current = null;
+  /** Stations that are still being opened; "stop" ends these too, or the radio would start after it was stopped. */
+  const opening = new Set();
   let last = null;
 
   /* ---------------------------------------------------------- favourites */
@@ -138,6 +140,8 @@ function create(deps = {}) {
   function finish(session, reason, error = null) {
     if (session.ended) return;
     session.ended = true;
+    session.reason = reason;
+    opening.delete(session);
     if (session.timer) clearTimeout(session.timer);
     session.control.abort();
     session.player?.stop(reason);
@@ -246,6 +250,7 @@ function create(deps = {}) {
         ...(error.halted ? { halted: true } : {}),
       });
     }
+    opening.add(session);
     const stream = createStream({
       checkUrl: (url) => rt.checkUrl(url),
       fetch:
@@ -263,16 +268,17 @@ function create(deps = {}) {
       const first = await opened.chunks.next();
       if (session.ended) return fail("Stopped.", { stopped: true });
       if (first.done || !first.value) throw new Error("The station sent no sound.");
-      // The new station has sound: only now does the old one stop.
-      if (current) finish(current, "changed");
       const exe = (await rt.which(PLAYER.bin)).path || PLAYER.bin;
       if (session.ended) return fail("Stopped.", { stopped: true });
+      // The new station has sound: only now does the old one stop. Nothing is awaited between this and the player.
+      if (current) finish(current, "changed");
       session.player = runner().start(exe, playerArgs(options.volume), {
         timeoutMs: MAX_HOURS * 60 * 60 * 1000,
       });
       session.codec = opened.codec;
       session.player.child.stdin?.on("error", () => {}); // the player left; its exit below says why
       current = session;
+      opening.delete(session);
       let exited = null;
       const gone = session.player.done.then((result) => {
         exited = result;
@@ -287,11 +293,19 @@ function create(deps = {}) {
         finish(session, "lost", String(error.message || error)),
       );
       await Promise.race([gone, new Promise((resolve) => setTimeout(resolve, settleMs))]);
+      // The owner's stop closes the player too: that is no failure, and no other station may be tried.
+      if (session.ended && !["player closed", "lost"].includes(session.reason))
+        return fail(
+          session.reason === "changed"
+            ? "Another station was started, so this one was stopped."
+            : "Stopped.",
+          { stopped: true },
+        );
+      if (session.reason === "lost") throw new Error(last?.error || "The station was lost.");
       if (exited)
         throw new Error(
           `The player closed at once${last && last.error ? `: ${last.error.slice(0, 200)}` : "."}`,
         );
-      if (session.ended) return fail(last?.error || "Stopped.", { stopped: true });
       if (session.endsAt) {
         session.timer = setTimeout(() => finish(session, "sleep"), session.endsAt - now());
         session.timer.unref?.();
@@ -299,6 +313,8 @@ function create(deps = {}) {
       return { ok: true, session };
     } catch (error) {
       const why = String((error && error.message) || error);
+      // Stopped while it was being opened: the next station must not be tried.
+      if (session.ended && !session.player) return fail("Stopped.", { stopped: true });
       finish(session, "failed", why);
       return fail(why);
     }
@@ -420,7 +436,17 @@ function create(deps = {}) {
     },
 
     async stop() {
-      if (!current) return { ok: true, playing: false, answer: "The radio is not playing." };
+      const waiting = [...opening];
+      for (const session of waiting) finish(session, "stopped");
+      if (!current)
+        return waiting.length
+          ? {
+              ok: true,
+              playing: false,
+              station: waiting[0].station,
+              answer: `Stopped ${waiting[0].station.name} before it started.`,
+            }
+          : { ok: true, playing: false, answer: "The radio is not playing." };
       const { station } = current;
       finish(current, "stopped");
       return { ok: true, playing: false, station, answer: `Stopped ${station.name}.` };

@@ -14,6 +14,7 @@ const table = require("./lib/table.cjs");
 const TITLE = "Spreadsheets";
 const ELECTRON = path.join(__dirname, "..", "..", "..", "electron");
 const csv = require(path.join(ELECTRON, "csv-table.cjs"));
+const { decodeText, encodeText } = require(path.join(ELECTRON, "workspace-file.cjs"));
 const xlsx = require(path.join(ELECTRON, "xlsx-book.cjs"));
 const runtime = () => require(path.join(ELECTRON, "toolkit-runtime.cjs"));
 const MAX_BYTES = 50 * 1024 * 1024;
@@ -97,10 +98,9 @@ async function load(rt, c, p) {
   if (at.error) return at;
   const { abs } = at;
   if (CSV.test(abs)) {
-    const parsed = csv.parse(
-      fs.readFileSync(abs, "utf8"),
-      /\.tsv$/i.test(abs) ? { delimiter: "\t" } : {},
-    );
+    const read = decodeText(fs.readFileSync(abs));
+    if (!read) return { error: `${p.path} is not a text file, so it cannot be read as CSV.` };
+    const parsed = csv.parse(read.text, /\.tsv$/i.test(abs) ? { delimiter: "\t" } : {});
     return {
       abs,
       kind: "csv",
@@ -355,12 +355,19 @@ async function appendRows(rt, c, p) {
     return fail("Rows can be added to .csv, .tsv and .xlsx files.");
   if (p.probe) return { ok: true, probe: true, would: "append_rows", rows: rows.length };
   if (CSV.test(at.abs)) {
-    const before = fs.readFileSync(at.abs, "utf8");
+    const read = decodeText(fs.readFileSync(at.abs));
+    if (!read) return fail("That file is not a text file, so rows cannot be added to it.");
+    const before = read.text;
     const delimiter = /\.tsv$/i.test(at.abs) ? "\t" : csv.sniff(before);
     const eol = before.includes("\r\n") ? "\r\n" : "\n";
     const lead = before && !/\r?\n$/.test(before) ? eol : "";
     const body = csv.stringify(rows, { delimiter }).split("\r\n").join(eol);
-    await save(at.abs, `${before}${lead}${body}${eol}`);
+    const next = encodeText(`${before}${lead}${body}${eol}`, read.encoding);
+    if (!next)
+      return fail(
+        "This CSV is saved in an old Windows encoding that has no such letters. Save it as CSV UTF-8 in Excel first.",
+      );
+    await save(at.abs, next);
     return { ok: true, file: shown(c, at.abs), added: rows.length };
   }
   if (!c.root) return fail("No FRIDAY folder is selected, so there is nowhere to keep the backup.");

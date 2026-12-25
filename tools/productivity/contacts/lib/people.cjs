@@ -72,7 +72,8 @@ const VIRAMA = "\u094d";
 
 /** Hindi letters in Latin ones, word by word; the silent last "a" is left out as it is spoken. */
 function latin(text) {
-  const chars = [...String(text).normalize("NFD").replaceAll(NUKTA, "")];
+  // ज्ञ is said "gy": ज्ञान is Gyan.
+  const chars = [...String(text).normalize("NFD").replaceAll(NUKTA, "").replaceAll("ज्ञ", "ग्य")];
   let out = "";
   for (let i = 0; i < chars.length; i += 1) {
     const ch = chars[i];
@@ -131,7 +132,9 @@ function distance(a, b) {
 function nameScore(wanted, name) {
   const a = plain(wanted);
   const b = plain(name);
-  if (!a || !b) return 0;
+  // A name of signs only ("❤️") has no letters to compare.
+  if (!a || !b)
+    return String(wanted).trim() && String(wanted).trim() === String(name).trim() ? 100 : 0;
   if (a === b) return 100;
   const have = b.split(" ");
   const words = a.split(" ");
@@ -233,4 +236,4 @@ function nextBirthday(birthday, now) {
   return null;
 }
 
-module.exports = { latin, nameScore, plain, phoneOf, birthdayOf, nextBirthday };
+module.exports = { digits, latin, nameScore, plain, phoneOf, birthdayOf, nextBirthday };

@@ -5,7 +5,7 @@ const path = require("node:path");
 const ELECTRON = path.join(__dirname, "..", "..", "..", "..", "electron");
 
 const fs = require("node:fs");
-const contract = require(path.join(ELECTRON, "friday-contract.cjs"));
+const { locate } = require(path.join(ELECTRON, "workspace-file.cjs"));
 
 function workspaceRoot(input = {}) {
   const contract = require(path.join(ELECTRON, "friday-contract.cjs"));
@@ -21,7 +21,7 @@ function needRoot(root) {
 }
 
 function inside(root, inputPath) {
-  return contract.resolveInside(root, inputPath);
+  return locate(root, inputPath);
 }
 
 async function run({ path: rel, text, root } = {}) {

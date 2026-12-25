@@ -11,6 +11,7 @@ read-write; ``execute`` first copies the database with SQLite's online backup AP
 
 from __future__ import annotations
 
+import codecs
 import csv
 import json
 import os
@@ -18,6 +19,7 @@ import re
 import sqlite3
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -181,10 +183,27 @@ def op_explain(req: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "plan": plan, "answer": "\n".join(p["detail"] for p in plan)}
 
 
+def csv_encoding(path: str) -> str:
+    """UTF-8 (with or without a mark), UTF-16 with its mark, or the old Windows code page Excel's plain CSV uses."""
+    with open(path, "rb") as handle:
+        head = handle.read(2)
+        if head in (b"\xff\xfe", b"\xfe\xff"):
+            return "utf-16"
+        handle.seek(0)
+        decoder = codecs.getincrementaldecoder("utf-8")()
+        try:
+            while block := handle.read(1 << 20):
+                decoder.decode(block)
+            decoder.decode(b"", True)
+        except UnicodeDecodeError:
+            return "cp1252"
+    return "utf-8-sig"
+
+
 def read_csv(path: str) -> tuple[list[str], list[list[str]]]:
     if not os.path.isfile(path):
         raise ValueError(f"No CSV file at {path}.")
-    with open(path, newline="", encoding="utf-8-sig") as handle:
+    with open(path, newline="", encoding=csv_encoding(path), errors="replace") as handle:
         sample = handle.read(65536)
         handle.seek(0)
         try:
@@ -212,8 +231,33 @@ def read_csv(path: str) -> tuple[list[str], list[list[str]]]:
     return names, fixed
 
 
+_MONEY = re.compile(
+    r"([-+]?)\s*(?:₹|\$|€|£|rs\.?|inr)?\s*([-+]?)(\d{1,3}(?:,\d{2,3})*,\d{3}|\d+)(\.\d+)?\s*(?:/-)?",
+    re.IGNORECASE,
+)
+
+
+def money_value(text: str) -> Any:
+    """A cell of a query over a CSV: "₹1,50,000", "2,500" and "(300)" count as numbers, so > and SUM are right."""
+    value = guess_value(text)
+    if not isinstance(value, str):
+        return value
+    t = value.strip()
+    negative = t.startswith("(") and t.endswith(")")
+    hit = _MONEY.fullmatch(t[1:-1].strip() if negative else t)
+    if not hit or re.fullmatch(r"[-+]?\d+", t):
+        return value
+    number = float(hit[3].replace(",", "") + (hit[4] or ""))
+    if negative or "-" in (hit[1], hit[2]):
+        number = -number
+    return int(number) if number.is_integer() else number
+
+
 def guess_value(text: str) -> Any:
     t = text.strip()
+    # A phone number, a PIN code or an account number keeps its leading zero or plus: it is not an amount.
+    if re.fullmatch(r"\+\d+|[-+]?0\d+", t):
+        return text
     if re.fullmatch(r"[-+]?\d{1,18}", t):
         return int(t)
     if re.fullmatch(r"[-+]?(\d+\.\d*|\.\d+|\d+)([eE][-+]?\d+)?", t):
@@ -224,14 +268,24 @@ def guess_value(text: str) -> Any:
     return text
 
 
-def load_table(con: sqlite3.Connection, table: str, names: list[str], rows: list[list[str]], create: bool) -> int:
+Guess = Callable[[str], Any]
+
+
+def load_table(
+    con: sqlite3.Connection,
+    table: str,
+    names: list[str],
+    rows: list[list[str]],
+    create: bool,
+    guess: Guess = guess_value,
+) -> int:
     if create:
         con.execute(f"CREATE TABLE {qident(table)} ({', '.join(qident(n) for n in names)})")
     marks = ", ".join("?" for _ in names)
     cols = ", ".join(qident(n) for n in names)
     con.executemany(
         f"INSERT INTO {qident(table)} ({cols}) VALUES ({marks})",  # noqa: S608 (quoted identifiers, bound values)
-        ([guess_value(v) for v in row] for row in rows),
+        ([guess(v) for v in row] for row in rows),
     )
     return len(rows)
 
@@ -242,7 +296,7 @@ def op_csv_query(req: dict[str, Any]) -> dict[str, Any]:
     sql = one_statement(req["sql"])
     con = sqlite3.connect(":memory:")
     try:
-        load_table(con, "t", names, rows, True)
+        load_table(con, "t", names, rows, True, money_value)
         con.execute("PRAGMA query_only=ON")
         con.set_authorizer(_authorizer(True))
         cur = con.execute(sql)

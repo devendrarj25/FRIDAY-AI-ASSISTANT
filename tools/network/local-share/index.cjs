@@ -114,10 +114,15 @@ const left = (share, now = Date.now()) => Math.max(0, Math.ceil((share.until - n
 
 /** Opens one share as a job. The job exists before the port does: a halted FRIDAY opens nothing. */
 async function begin(input, ctx, { mode, label, options, answer }) {
-  if (shares.size >= MAX_SHARES)
-    return { ok: false, error: `${MAX_SHARES} shares are open already. Stop one first.` };
+  const full = () =>
+    shares.size >= MAX_SHARES
+      ? { ok: false, error: `${MAX_SHARES} shares are open already. Stop one first.` }
+      : null;
+  if (full()) return full();
   const home = await homeAddress(ctx);
   if (!home.ok) return home;
+  // Others may have opened while Windows was asked about the network.
+  if (full()) return full();
   const jobs = jobsOf(ctx);
   const expiryMs = depsOf(ctx).expiryMs || EXPIRY_MS;
   const share = {

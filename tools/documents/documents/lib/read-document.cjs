@@ -7,13 +7,14 @@ const path = require("node:path");
 
 const ELECTRON = path.join(__dirname, "..", "..", "..", "..", "electron");
 const contract = require(path.join(ELECTRON, "friday-contract.cjs"));
+const { locate } = require(path.join(ELECTRON, "workspace-file.cjs"));
 
 async function run({ path: rel, root } = {}) {
   const dir = root || contract.rootFromEnv();
   if (!dir)
     return { ok: false, error: "No FRIDAY folder is selected — choose the FRIDAY folder first." };
   if (!rel) return { ok: false, error: "A document path is required." };
-  const resolved = contract.resolveInside(dir, rel);
+  const resolved = locate(dir, rel);
   if (!resolved.ok) return resolved;
   if (!fs.existsSync(resolved.path) || !fs.statSync(resolved.path).isFile())
     return { ok: false, error: "File not found." };

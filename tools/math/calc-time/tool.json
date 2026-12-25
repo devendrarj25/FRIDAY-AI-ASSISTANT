@@ -61,7 +61,7 @@
           },
           "text": {
             "type": "string",
-            "description": "sum/average: numbers separated by commas or spaces.",
+            "description": "sum/average: the numbers, separated by commas with a space, spaces or new lines.",
             "maxLength": 100000
           },
           "value": {
@@ -208,7 +208,7 @@
           },
           "text": {
             "type": "string",
-            "description": "The date, ISO 8601.",
+            "description": "The date: 2027-01-05, 5/1/2027 (day first), 5 January, today, tomorrow or kal, or an ISO 8601 time stamp.",
             "maxLength": 100
           },
           "days": {

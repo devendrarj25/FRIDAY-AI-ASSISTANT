@@ -6,7 +6,7 @@
 /** App ids Windows reports, as names people use. An id that is not here is tidied by `appName`. */
 const KNOWN = [
   [/^spotify/i, "Spotify"],
-  [/^(google)?chrome(\.exe)?$/i, "Chrome"],
+  [/^(google\.?)?chrome(\.(?!_crx_)|$)/i, "Chrome"],
   [/^msedge/i, "Edge"],
   [/^microsoft\.microsoftedge/i, "Edge"],
   [/^(firefox|mozilla\.firefox|308046b0af4a39cb|6f193ccc56814779)/i, "Firefox"],

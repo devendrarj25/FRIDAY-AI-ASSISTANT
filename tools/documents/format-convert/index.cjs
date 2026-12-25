@@ -16,6 +16,15 @@ const TITLE = "Format Converter";
 const ELECTRON = path.join(__dirname, "..", "..", "..", "electron");
 const runtime = () => require(path.join(ELECTRON, "toolkit-runtime.cjs"));
 const DATA_SCRIPT = path.join(__dirname, "py", "data_convert.py");
+const { decodeText } = require(path.join(ELECTRON, "workspace-file.cjs"));
+
+/** A text file's words, whatever encoding Windows wrote. */
+function plainText(abs) {
+  const read = decodeText(fs.readFileSync(abs));
+  if (!read) throw new Error(`${path.basename(abs)} is not a text file.`);
+  return read.text;
+}
+
 const MD_SCRIPT = path.join(__dirname, "py", "to_markdown.py");
 const MAX_TEXT = 2 * 1024 * 1024;
 const MAX_FILE = 100 * 1024 * 1024;
@@ -256,7 +265,7 @@ async function dataFile(rt, c, p) {
   if (p.probe) return { ok: true, probe: true, would: "data_file", out: shown(c, out.abs) };
   const res = await rt.runPython(
     DATA_SCRIPT,
-    { text: fs.readFileSync(src.abs, "utf8").replace(/^\uFEFF/, ""), from, to: p.to },
+    { text: plainText(src.abs), from, to: p.to },
     { timeoutMs: 120000 },
   );
   if (!res || res.ok === false) return res || fail("The converter gave no answer.");
@@ -278,7 +287,7 @@ function tableMarkdown(abs, ext) {
         maxRows: 5000,
       });
     } else if (ext === "csv" || ext === "tsv") {
-      const text = fs.readFileSync(abs, "utf8");
+      const text = plainText(abs);
       const { rows } = require(path.join(ELECTRON, "csv-table.cjs")).parse(text, {
         delimiter: ext === "tsv" ? "\t" : null,
         maxRows: 5000,
@@ -326,6 +335,18 @@ async function toMarkdown(rt, c, p) {
       truncated: table.length > 500000,
       file: shown(c, src.abs),
     };
+  if (["md", "markdown", "txt"].includes(ext)) {
+    // Already text: only the encoding Windows wrote it in is undone.
+    const text = plainText(src.abs);
+    return {
+      ok: true,
+      engine: "text",
+      markdown: text.slice(0, 500000),
+      chars: text.length,
+      truncated: text.length > 500000,
+      file: shown(c, src.abs),
+    };
+  }
   const res = await rt.runPython(MD_SCRIPT, { path: src.abs }, { timeoutMs: 120000 });
   if (res && res.ok && String(res.markdown || "").trim())
     return { ...res, file: shown(c, src.abs) };

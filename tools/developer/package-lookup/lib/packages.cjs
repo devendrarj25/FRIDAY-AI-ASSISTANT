@@ -52,17 +52,17 @@ const npmPath = (name) => encodeURIComponent(name).replace(/^%40/, "@");
 const LICENCE_KINDS = [
   [
     "network copyleft",
-    /^(?:AGPL|SSPL)/i,
+    /^(?:AGPL|SSPL|GNU Affero)/i,
     "a changed version offered over a network must share its source under the same licence",
   ],
   [
     "strong copyleft",
-    /^(?:GPL|OSL|EUPL|CC-BY-SA)/i,
+    /^(?:GPL|GNU GPL|GNU General Public|OSL|EUPL|CC-BY-SA)/i,
     "a program shared with it must be under the same licence, source included",
   ],
   [
     "weak copyleft",
-    /^(?:LGPL|MPL|EPL|CDDL|CPL)/i,
+    /^(?:LGPL|GNU LGPL|GNU (?:Lesser|Library) General|MPL|Mozilla Public|EPL|Eclipse Public|CDDL|CPL)/i,
     "changes to the package itself must be shared; your own code may keep its licence",
   ],
   ["public domain", /^(?:CC0|Unlicense|0BSD|WTFPL|MIT-0)/i, "use it freely, no notice needed"],
@@ -98,7 +98,7 @@ function explainLicence(expression) {
       meaning: hit ? hit[2] : "read its text",
     };
   });
-  const choice = /\bOR\b|\//i.test(text) && read.length > 1;
+  const choice = /\sOR\s|\//i.test(text) && read.length > 1;
   return {
     parts: read,
     choice,
@@ -275,6 +275,10 @@ function create(deps = {}) {
           homepage: link(p.homepage),
           repository: link(p.repository),
           downloadsTotal: p.downloads,
+          // The last 90 days, as crates.io counts them.
+          ...(p.recent_downloads != null
+            ? { weekly: Math.round((p.recent_downloads * 7) / 90) }
+            : {}),
           deprecated: p.yanked ? "Every version was withdrawn." : null,
         },
       };
@@ -355,7 +359,8 @@ function create(deps = {}) {
 
   /**
    * Which registry a request means: the one it names, the only one the name can belong to, or the common ones that
-   * have it. When npm and PyPI (or crates) share a name, the one people download more is taken and the rest are named.
+   * have it. When several registries share a name, the one people download more is taken and the rest are named. NuGet
+   * and RubyGems count only the total of all years, so a week of theirs is taken as a five-hundredth of it.
    */
   async function locate(input) {
     const eco = input.ecosystem || shapeOf(String(input.package || "").trim());
@@ -381,11 +386,18 @@ function create(deps = {}) {
       );
     }
     let best = hits[0];
-    const counted = hits.filter((row) => row.eco === "npm" || row.eco === "pypi");
-    if (counted.length > 1) {
-      const counts = await Promise.all(counted.map((row) => downloadsOf(row.eco, name)));
-      if (counts.every((row) => row.ok) && counts[1].lastWeek > counts[0].lastWeek)
-        best = counted[1];
+    if (hits.length > 1) {
+      const weeks = await Promise.all(
+        hits.map(async ({ eco: one, found }) => {
+          const { weekly, downloadsTotal } = found.record;
+          if (weekly != null) return weekly;
+          if (one !== "npm" && one !== "pypi") return (downloadsTotal || 0) / 500;
+          const counts = await downloadsOf(one, name);
+          return counts.ok ? counts.lastWeek : null;
+        }),
+      );
+      // Without a count of each the first registry stands, and the answer names the others.
+      if (weeks.every((week) => week != null)) best = hits[weeks.indexOf(Math.max(...weeks))];
     }
     return {
       ok: true,

@@ -17,16 +17,25 @@ function dayIn(text) {
   return month ? dayOf(Number(m[3]), month, Number(m[1])) : null;
 }
 
-const planIn = (text) =>
-  /\bdirect\b/i.test(text) ? "direct" : /\bregular\b/i.test(text) ? "regular" : null;
-const optionIn = (text) =>
-  /\b(?:idcw|dividend|income distribution|payout|re-?investment)\b/i.test(text)
+/** Without the words that belong to a fund's own name: a Dividend Yield fund is no payout option. */
+const ownWords = (text) =>
+  String(text || "")
+    .replace(/\bdividend\s+(?:yield|leaders|opportunities)\b|\bstable\s+dividend\b/gi, " ")
+    .replace(/\bregular\s+(?:savings|saver|income)\b/gi, " ");
+const planIn = (name) => {
+  const text = ownWords(name);
+  return /\bdirect\b/i.test(text) ? "direct" : /\bregular\b/i.test(text) ? "regular" : null;
+};
+const optionIn = (name) => {
+  const text = ownWords(name);
+  return /\b(?:idcw|dividend|income distribution|payout|re-?investment)\b/i.test(text)
     ? "idcw"
     : /\bbonus\b/i.test(text)
       ? "bonus"
       : /\b(?:growth|cumulative)\b/i.test(text)
         ? "growth"
         : null;
+};
 const PART = /\b(?:direct|regular|growth|idcw|dividend|payout|re-?investment|bonus|cumulative)\b/i;
 
 /** A full scheme name split into the fund, its older name, the plan and the option. */
@@ -146,7 +155,12 @@ const SAID = [
   [/डायरेक्ट/g, "direct"],
   [/रेगुलर/g, "regular"],
   [/ग्रोथ/g, "growth"],
+  [/डिविडेंड|डिविडेन्ड/g, "dividend"],
+  [/यील्ड/g, "yield"],
   [/म्यूचुअल|फंड/g, " "],
+  // Here the word is part of a fund's own name, not an option or a plan: it is kept as one word with the next.
+  [/\bdividend\s+(yield|leaders|opportunities)\b/g, "dividend$1"],
+  [/\bregular\s+(savings|saver|income)\b/g, "regular$1"],
 ];
 const SMALL = new Set(
   "a an the of and in my fund funds mf mutual scheme schemes plan option direct regular growth idcw dividend payout reinvestment".split(
@@ -163,6 +177,12 @@ function wordsOf(text) {
   for (const [from, to] of SAID) said = said.replace(from, to);
   return said.split(/[^\p{L}\p{M}\p{N}]+/u).filter((word) => word && !SMALL.has(word));
 }
+
+/** The words of a search for a service that reads names as they are written. */
+const written = (text) =>
+  wordsOf(text)
+    .map((word) => word.replace(/^(dividend|regular)(?=[a-z]{3})/, "$1 "))
+    .join(" ");
 
 /** The plan and option the words themselves ask for ("... direct growth"). */
 function askedFor(text) {
@@ -204,7 +224,12 @@ function named(rows, text) {
     return hits;
   };
   const wanted = wordsOf(text);
-  const hits = tryWords(wanted);
+  let hits = tryWords(wanted);
+  // "Nippon India Growth Fund": growth is in the name of the fund itself, so those funds are meant.
+  if (/\bgrowth\s+fund\b/i.test(text) && !hits.some((hit) => hit.extra === 0)) {
+    const own = hits.filter(({ row }) => /\bgrowth\s+[a-z]/i.test(row.fund));
+    if (own.length) hits = own;
+  }
   // The "bluechip" funds were renamed to "large cap".
   return hits.length || !wanted.includes("bluechip")
     ? hits
@@ -219,4 +244,4 @@ function labelOf(row) {
   return [row.fund, plan, option].filter(Boolean).join(", ");
 }
 
-module.exports = { parseNavAll, readName, dayIn, wordsOf, askedFor, named, labelOf };
+module.exports = { parseNavAll, readName, dayIn, wordsOf, askedFor, written, named, labelOf };

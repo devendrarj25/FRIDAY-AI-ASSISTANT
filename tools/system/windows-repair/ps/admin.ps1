@@ -97,7 +97,10 @@ function Read-SfcLog([string]$since) {
       if ([string]::CompareOrdinal($line.Substring(0, 19), $since) -lt 0) { continue }
       $seen = $true
       if ($line -match 'Cannot repair member file') {
-        if ($line -match "'([^']+)'") { if (-not $broken.Contains($Matches[1]) -and $broken.Count -lt 40) { $broken.Add($Matches[1]) } }
+        # The name stands in single or double quotes, depending on the Windows build. A line without one still counts.
+        $name = 'a file without a name in the log'
+        if ($line -match '[''"]([^''"]+)[''"]') { $name = $Matches[1] }
+        if (-not $broken.Contains($name) -and $broken.Count -lt 40) { $broken.Add($name) }
       } elseif ($line -match 'Repair(ed|ing) (corrupted )?file') { $repaired++ }
     }
   } finally { $reader.Dispose() }

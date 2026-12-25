@@ -17,6 +17,9 @@ const LOCKFILES = [
 
 const PUBLIC_NPM = /^https:\/\/registry\.(?:npmjs\.org|yarnpkg\.com)\//i;
 const PUBLIC_PYPI = /^https:\/\/(?:pypi\.org|pypi\.python\.org|files\.pythonhosted\.org)(?:\/|$)/i;
+/** Public homes of well-known wheels that projects add beside PyPI. */
+const PUBLIC_EXTRA =
+  /^https:\/\/(?:download\.pytorch\.org|data\.pyg\.org|storage\.googleapis\.com\/jax-releases|www\.piwheels\.org)(?:\/|$)/i;
 const PUBLIC_CRATES =
   /^(?:registry\+https:\/\/github\.com\/rust-lang\/crates\.io-index|sparse\+https:\/\/index\.crates\.io\/)/;
 const EXACT = /^v?\d[0-9A-Za-z.+_-]*$/;
@@ -181,18 +184,29 @@ function requirements(text, include = () => null) {
   let privateIndex = false;
   const seen = new Set();
   const rows = [];
-  const read = (body, depth) => {
+  /** "-r other.txt" is beside the file that names it. */
+  const beside = (from, file) =>
+    /^(?:[A-Za-z]:|[\\/])/.test(file) ? file : `${from.replace(/[^\\/]*$/, "")}${file}`;
+  const read = (body, depth, from = "") => {
     for (const raw of body.replace(/\\\r?\n/g, " ").split(/\r?\n/)) {
       const line = raw.replace(/(?:^|\s)#.*$/, "").trim();
       if (!line) continue;
-      const option = /^(-r|--requirement|-c|--constraint|-i|--index-url)(?:\s+|=)(\S+)/.exec(line);
+      const option =
+        /^(-r|--requirement|-c|--constraint|-i|--index-url|--extra-index-url)(?:\s+|=)(\S+)/.exec(
+          line,
+        );
       if (option) {
         if (/^(?:-i|--index-url)$/.test(option[1])) privateIndex ||= !PUBLIC_PYPI.test(option[2]);
-        else if (/^(?:-r|--requirement)$/.test(option[1]) && depth < 4 && !seen.has(option[2])) {
-          seen.add(option[2]);
-          const inner = include(option[2]);
-          if (inner == null) notes.push(`${option[2]} could not be read.`);
-          else read(inner, depth + 1);
+        // Which index a package comes from is not written down, so with a private one no name leaves this PC.
+        else if (option[1] === "--extra-index-url")
+          privateIndex ||= !PUBLIC_PYPI.test(option[2]) && !PUBLIC_EXTRA.test(option[2]);
+        else if (/^(?:-r|--requirement)$/.test(option[1]) && depth < 4) {
+          const file = beside(from, option[2]);
+          if (seen.has(file)) continue;
+          seen.add(file);
+          const inner = include(file);
+          if (inner == null) notes.push(`${file} could not be read.`);
+          else read(inner, depth + 1, file);
         }
         continue;
       }

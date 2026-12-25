@@ -50,6 +50,8 @@ export type WhenPhrase = {
   meridiem?: "am" | "pm" | null;
   /** A time given as "in 10 minutes": minutes from now. */
   inMinutes?: number | null;
+  /** "next friday", "agle shukravar": never today. */
+  nextWeek?: boolean;
   /** The part of the day the words name, for a day without a clock time ("kal shaam"). */
   part?: "morning" | "noon" | "evening" | "night" | null;
   /** "raat 12 baje", "raat 1 baje": the early hours after that evening, so the next calendar day. */
@@ -57,6 +59,104 @@ export type WhenPhrase = {
 };
 
 const EN_WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+
+/** Devanagari time words, and other spellings of a weekday or a part of an hour, as the one form read below. */
+const SPELLED: [RegExp, string][] = (
+  [
+    ["कल", "kal"],
+    ["आज", "aaj"],
+    ["परसों|परसो", "parso"],
+    ["सुबह|सवेरे", "subah"],
+    ["दोपहर", "dopahar"],
+    ["शाम", "shaam"],
+    ["रात", "raat"],
+    ["बजे", "baje"],
+    ["बाद", "baad"],
+    ["में|मे", "me"],
+    ["को", "ko"],
+    ["घंटे|घंटा|घण्टे|घंटों", "ghante"],
+    ["मिनट", "minute"],
+    ["दिन", "din"],
+    ["हफ्ते|हफ़्ते|हफ्ता", "hafte"],
+    ["तारीख|तारीख़", "tarikh"],
+    ["हर", "har"],
+    ["रोज़|रोज|रोजाना", "roz"],
+    ["अगले|अगली", "agle"],
+    ["साढ़े|साढे|saadhe|sadhe|sade", "saade"],
+    ["सवा", "sawa"],
+    ["पौने", "paune"],
+    ["आधे|आधा|aadha", "aadhe"],
+    ["डेढ़|डेढ", "dedh"],
+    ["ढाई|dhaai", "dhai"],
+    ["एक", "ek"],
+    ["दो", "do"],
+    ["तीन", "teen"],
+    ["चार", "char"],
+    ["पांच|पाँच", "paanch"],
+    ["छह|छः|छे", "chhe"],
+    ["सात", "saat"],
+    ["आठ", "aath"],
+    ["नौ", "nau"],
+    ["दस", "das"],
+    ["ग्यारह", "gyarah"],
+    ["बारह", "barah"],
+    ["somwar|सोमवार", "somvar"],
+    ["mangalwar|मंगलवार", "mangalvar"],
+    ["budhwar|बुधवार", "budhvar"],
+    ["guruwar|brihaspativar|veervar|गुरुवार|गुरूवार|बृहस्पतिवार", "guruvar"],
+    ["shukrawar|शुक्रवार", "shukravar"],
+    ["shaniwar|शनिवार", "shanivar"],
+    ["raviwar|itwar|itvar|रविवार|इतवार", "ravivar"],
+  ] as [string, string][]
+).map(([source, form]) => [
+  new RegExp(`(?<![\\p{L}\\p{M}])(?:${source.normalize("NFC")})(?![\\p{L}\\p{M}])`, "giu"),
+  form,
+]);
+
+const AFTER =
+  /(?<![\w.])(\d+(?:\.\d+)?|half an|[a-z]+)\s*(min(?:ute)?s?|ghant[ae]|hours?|hrs?|din|days?|haft[ae]|weeks?)\s+(?:ke baad|baad|me|mein|main|later|from now)\b/g;
+const FROM_NOW = /\bin\s+(\d+|an?|one|two|three)\s+(days?|weeks?)\b/g;
+
+/**
+ * The time words of a text in the shapes `parseWhen` reads: one script, one spelling, "2 ghante baad" as "in 120
+ * minutes", "3 din baad" as "dayplus 3", "half past 6" and "noon" as clock times.
+ */
+function plainWhen(text: string): string {
+  let raw = String(text || "")
+    .toLowerCase()
+    .normalize("NFC")
+    .replace(/[०-९]/g, (digit) => String(digit.charCodeAt(0) - 0x0966));
+  for (const [re, form] of SPELLED) raw = raw.replace(re, form);
+  const later = (all: string, count: string, unit: string): string => {
+    const n = /^\d/.test(count)
+      ? Number(count)
+      : /^(?:half an|half|aadhe)$/.test(count)
+        ? 0.5
+        : /^an?$/.test(count)
+          ? 1
+          : count === "sawa"
+            ? 1.25
+            : parseNumberToken(count);
+    if (n === null || !Number.isFinite(n)) return all;
+    if (/^m/.test(unit)) return `in ${Math.round(n)} minutes`;
+    if (/^(?:g|h(?!aft))/.test(unit)) return `in ${Math.round(n * 60)} minutes`;
+    return `dayplus ${Math.round(n * (/^(?:w|haft)/.test(unit) ? 7 : 1))}`;
+  };
+  return raw
+    .replace(AFTER, later)
+    .replace(FROM_NOW, later)
+    .replace(/\b(?:next week|agle hafte)\b/g, "dayplus 7")
+    .replace(/\bhalf past (\d{1,2})\b(?!:)(?=\s*(?:am|pm)\b)/g, "$1:30")
+    .replace(/\bhalf past (\d{1,2})\b(?!:)/g, "$1:30 baje")
+    .replace(/\bquarter past (\d{1,2})\b(?!:)(?=\s*(?:am|pm)\b)/g, "$1:15")
+    .replace(/\bquarter past (\d{1,2})\b(?!:)/g, "$1:15 baje")
+    .replace(
+      /\bquarter to (\d{1,2})\b(?!:)/g,
+      (_all, hour: string) => `${((Number(hour) + 10) % 12) + 1}:45`,
+    )
+    .replace(/\b(?:at )?noon\b/g, "12:00 pm")
+    .replace(/\b(?:at )?midnight\b/g, "raat 12 baje");
+}
 
 function hourOf(word: string): number | null {
   const value = parseNumberToken(word);
@@ -74,9 +174,7 @@ export function parseNumberToken(token: string): number | null {
 }
 
 export function parseWhen(text: string): WhenPhrase | null {
-  const raw = String(text || "")
-    .trim()
-    .toLowerCase();
+  const raw = plainWhen(text).trim();
   if (!raw) return null;
   let dayOffset: number | null = null;
   let weekday: string | null = null;
@@ -92,10 +190,15 @@ export function parseWhen(text: string): WhenPhrase | null {
     dayOffset = /\b(subah|morning|baje)\b/.test(raw) ? 1 : null;
     label = "kal";
   }
-  const nextDay = raw.match(new RegExp(`\\bagle\\s+(${WEEKDAYS.join("|")})\\b`));
-  if (nextDay?.[1]) {
-    weekday = nextDay[1];
-    label = label || `agle ${nextDay[1]}`;
+  const plus = raw.match(/\bdayplus (\d{1,4})\b/);
+  if (plus?.[1]) {
+    dayOffset = Number(plus[1]);
+    label = label || `${plus[1]} days`;
+  }
+  const nextDay = raw.match(new RegExp(`\\b(agle\\s+)?(${WEEKDAYS.join("|")})\\b`));
+  if (nextDay?.[2]) {
+    weekday = nextDay[2];
+    label = label || `${nextDay[1] ? "agle " : ""}${nextDay[2]}`;
   }
 
   const paune = raw.match(/\bpaune\s+([a-z]+|\d+)\b/);
@@ -218,6 +321,7 @@ export function parseWhen(text: string): WhenPhrase | null {
     inMinutes,
     part,
     ...(late ? { late } : {}),
+    ...(weekday && /\b(?:next|agle)\s/.test(raw) ? { nextWeek: true } : {}),
   };
 }
 
@@ -248,7 +352,7 @@ const ON_THE_NTH =
  * when no year is said, "bad" for a day that does not exist (30 February), or null when no date is named.
  */
 export function calendarDayIn(text: string, now: number): number | "bad" | null {
-  const raw = String(text || "").toLowerCase();
+  const raw = plainWhen(text);
   const today = new Date(now);
   today.setHours(0, 0, 0, 0);
   const real = (year: number, month: number, day: number) => {
@@ -257,6 +361,11 @@ export function calendarDayIn(text: string, now: number): number | "bad" | null 
   };
   const first = (days: (number | null)[]) =>
     days.find((at): at is number => at !== null && at >= today.getTime()) ?? "bad";
+  // "2027-01-05", and "5/1/2027" with the day first, as it is written in India.
+  const iso = /(?<!\d)(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)/.exec(raw);
+  if (iso) return real(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3])) ?? "bad";
+  const slashed = /(?<![\d/])(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})(?!\d)/.exec(raw);
+  if (slashed) return real(Number(slashed[3]), Number(slashed[2]) - 1, Number(slashed[1])) ?? "bad";
   const dayFirst = DAY_MONTH.exec(raw);
   const monthFirst = dayFirst ? null : MONTH_DAY.exec(raw);
   const [day, name, year] = dayFirst
@@ -344,7 +453,13 @@ export function resolveWhen(
     const want = WEEKDAY_INDEX[phrase.weekday.replace(/^agle\s+/, "")];
     if (want !== undefined) {
       const ahead = (want - start.getDay() + 7) % 7;
-      dayOffset = ahead === 0 ? 7 : ahead;
+      dayOffset = ahead || 7;
+      // "Friday 5pm" said on a Friday at three is today; said at six it is next week.
+      if (!ahead && phrase.hour !== null && !phrase.nextWeek) {
+        const today = new Date(start.getTime());
+        today.setHours(clockHour(phrase, now, true), minute, 0, 0);
+        if (today.getTime() > now && today.getDay() === want && !phrase.late) dayOffset = 0;
+      }
     }
   }
   const hasHour = phrase.hour !== null;
@@ -376,7 +491,7 @@ export function dueFromText(
   now: number,
   options: { defaultHour?: number } = {},
 ): number | null {
-  const raw = String(text || "").toLowerCase();
+  const raw = plainWhen(text);
   const day = calendarDayIn(raw, now);
   // A date that does not exist is asked about, never moved to another day.
   if (day === "bad") return null;
@@ -424,9 +539,7 @@ export type Recurrence = {
 
 /** "daily 9am", "every monday", "har somvar subah 8 baje", "monthly on the 5th", "weekdays at 7pm". Otherwise null. */
 export function parseRecurrence(text: string): Recurrence | null {
-  const raw = String(text || "")
-    .toLowerCase()
-    .trim();
+  const raw = plainWhen(text).trim();
   if (!raw || /^(on demand|manual|manually|event|webhook|none|never)$/.test(raw)) return null;
   const phrase = parseWhen(raw);
   let hour = 9;

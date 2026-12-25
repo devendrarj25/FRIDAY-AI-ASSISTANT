@@ -28,22 +28,23 @@ function decode(bytes) {
 
 /** Logical lines: a folded line is joined, and so is a quoted-printable value that ends in "=". */
 function unfold(text) {
+  // The pieces of a line are joined once at its end: a note folded into a million lines takes no longer than it must.
   const out = [];
   let quoted = false;
   for (const raw of text.split(/\r\n|\n|\r/)) {
-    const last = out.length - 1;
+    const last = out[out.length - 1];
     if (quoted) {
-      out[last] = out[last].slice(0, -1) + raw.replace(/^[ \t]/, "");
+      last.push(last.pop().slice(0, -1), raw.replace(/^[ \t]/, ""));
       quoted = raw.endsWith("=");
       continue;
     }
-    if (/^[ \t]/.test(raw) && last >= 0) out[last] += raw.slice(1);
+    if (/^[ \t]/.test(raw) && last) last.push(raw.slice(1));
     else {
-      out.push(raw);
+      out.push([raw]);
       quoted = raw.endsWith("=") && /^[^:]*QUOTED-PRINTABLE[^:]*:/i.test(raw);
     }
   }
-  return out;
+  return out.map((pieces) => pieces.join(""));
 }
 
 function fromQuotedPrintable(value, charset) {
@@ -81,12 +82,18 @@ function property(line) {
   // The colon that ends the name is the first one outside quotes (TYPE="a:b" is possible).
   let quoted = false;
   let at = -1;
+  let from = 0;
+  const raw = [];
   for (let i = 0; i < line.length && at < 0; i += 1) {
     if (line[i] === '"') quoted = !quoted;
-    else if (line[i] === ":" && !quoted) at = i;
+    else if (!quoted && (line[i] === ":" || line[i] === ";")) {
+      raw.push(line.slice(from, i));
+      from = i + 1;
+      if (line[i] === ":") at = i;
+    }
   }
   if (at < 0) return null;
-  const [head, ...raw] = line.slice(0, at).split(/;(?=(?:[^"]*"[^"]*")*[^"]*$)/);
+  const head = raw.shift();
   const name = head.replace(/^[^.]*\./, "").toUpperCase();
   const types = [];
   let encoding = "";

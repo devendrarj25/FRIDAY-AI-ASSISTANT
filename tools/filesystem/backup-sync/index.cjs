@@ -311,12 +311,31 @@ async function snapshot(rt, c, p) {
   };
 }
 
+/** Is there any file below this folder? Stops at the first one. */
+async function hasFiles(dir) {
+  let entries = [];
+  try {
+    entries = await fs.promises.readdir(dir, { withFileTypes: true });
+  } catch {
+    return false;
+  }
+  if (entries.some((entry) => !entry.isDirectory())) return true;
+  for (const entry of entries) if (await hasFiles(path.join(dir, entry.name))) return true;
+  return false;
+}
+
 async function mirror(rt, c, p) {
   const both = await pair(rt, c, p);
   if (both.error) return fail(both.error);
   if (c.root && path.resolve(both.dest) === path.resolve(c.root))
     return fail("FRIDAY will not mirror over its own folder.");
   if (p.probe) return { ok: true, probe: true, would: "mirror", source: p.source, dest: p.dest };
+  // An empty source is a drive that is not plugged in or a mistyped folder far more often than a wish to delete all.
+  const [from, to] = await Promise.all([hasFiles(both.source), hasFiles(both.dest)]);
+  if (!from && to)
+    return fail(
+      `${p.source} has no files, so a mirror would delete everything in ${p.dest}. Nothing was changed.`,
+    );
   await fs.promises.mkdir(both.dest, { recursive: true });
   if (await robocopyReady(rt)) {
     const done = await runRobocopy(rt, "mirror", both.source, both.dest, p.exclude, 4 * 60 * 60000);

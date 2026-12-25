@@ -1,11 +1,11 @@
 // FRIDAY · tools/filesystem/files · lib/file-read (was tools/filesystem/file-read)
 //
-// fs.readFileSync inside friday-contract.resolveInside.
+// A text file inside the FRIDAY folder, in whatever encoding Windows wrote it. A longer file is cut, and says so.
 const path = require("node:path");
 const ELECTRON = path.join(__dirname, "..", "..", "..", "..", "electron");
 
 const fs = require("node:fs");
-const contract = require(path.join(ELECTRON, "friday-contract.cjs"));
+const { locate, decodeText } = require(path.join(ELECTRON, "workspace-file.cjs"));
 
 function workspaceRoot(input = {}) {
   const contract = require(path.join(ELECTRON, "friday-contract.cjs"));
@@ -21,8 +21,10 @@ function needRoot(root) {
 }
 
 function inside(root, inputPath) {
-  return contract.resolveInside(root, inputPath);
+  return locate(root, inputPath);
 }
+
+const MAX_BYTES = 50_000_000;
 
 async function run({ path: rel, maxChars = 200000, root } = {}) {
   const dir = workspaceRoot({ root });
@@ -34,11 +36,19 @@ async function run({ path: rel, maxChars = 200000, root } = {}) {
   if (!fs.existsSync(resolved.path) || !fs.statSync(resolved.path).isFile()) {
     return { ok: false, error: "File not found." };
   }
-  const buf = fs.readFileSync(resolved.path);
-  if (buf.includes(0))
-    return { ok: false, error: "That file looks binary — I will not decode it as text." };
-  const text = buf.toString("utf8").slice(0, Number(maxChars) || 200000);
-  return { ok: true, path: resolved.relative, bytes: buf.length, text };
+  const { size } = fs.statSync(resolved.path);
+  if (size > MAX_BYTES)
+    return { ok: false, error: "That file is over 50 MB, too long to read as text." };
+  const read = decodeText(fs.readFileSync(resolved.path));
+  if (!read) return { ok: false, error: "That file looks binary — I will not decode it as text." };
+  const cap = Number(maxChars) || 200000;
+  return {
+    ok: true,
+    path: resolved.relative,
+    bytes: size,
+    text: read.text.slice(0, cap),
+    ...(read.text.length > cap ? { truncated: true, chars: read.text.length } : {}),
+  };
 }
 
 module.exports = { run };

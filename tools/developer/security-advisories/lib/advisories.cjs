@@ -71,14 +71,25 @@ const pct = (value) => {
 const day = (value) => String(value || "").slice(0, 10) || null;
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-/** Every CVE id in a text, in order, each once. */
+/** Every CVE id in a text, in order, each once; "cve 2021 44228" is how it is spoken. */
 const cvesIn = (text) => [
   ...new Set(
-    String(text || "")
-      .toUpperCase()
-      .match(/CVE-\d{4}-\d{4,}/g) || [],
+    [...String(text || "").matchAll(/CVE[\s_\p{Pd}]*(\d{4})[\s_\p{Pd}]*(\d{4,})/giu)].map(
+      (hit) => `CVE-${hit[1]}-${hit[2]}`,
+    ),
   ),
 ];
+
+/** A text file in the encoding its first bytes name: PowerShell's ">" writes UTF-16. */
+function readText(file) {
+  const bytes = fs.readFileSync(file);
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.toString("utf16le", 2);
+  if (bytes[0] === 0xfe && bytes[1] === 0xff)
+    return Buffer.from(bytes.subarray(2, bytes.length - (bytes.length % 2)))
+      .swap16()
+      .toString("utf16le");
+  return bytes.toString("utf8");
+}
 
 /** The fixed releases of one package in an OSV record: `{ fix, fixes }` for the version in use. */
 function fixesOf(vuln, ecosystem, name, version) {
@@ -661,12 +672,12 @@ function create(deps = {}) {
         };
       let parsed;
       try {
-        parsed = parseLockfile(path.basename(file), fs.readFileSync(file, "utf8"), {
+        parsed = parseLockfile(path.basename(file), readText(file), {
           include: (other) => {
             const inner = resolve(path.resolve(path.dirname(file), other));
             try {
               return inner.ok && fs.statSync(inner.path).size <= MAX_LOCK_BYTES
-                ? fs.readFileSync(inner.path, "utf8")
+                ? readText(inner.path)
                 : null;
             } catch {
               return null;
@@ -726,6 +737,11 @@ function create(deps = {}) {
     );
     const failed = answers.find((res) => !res.ok);
     if (failed) return { ...failed, error: `Nothing was decided: ${failed.error}` };
+    if (answers.some((res, c) => (res.body?.results || []).length !== chunks[c].length))
+      return {
+        ok: false,
+        error: "Nothing was decided: OSV did not answer for every package. Try again later.",
+      };
     const hits = [];
     answers.forEach((res, c) =>
       (res.body.results || []).forEach((row, i) => {

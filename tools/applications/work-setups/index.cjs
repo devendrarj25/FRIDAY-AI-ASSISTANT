@@ -818,6 +818,15 @@ const ACTIONS = {
         : fail("mode is export or import."),
 };
 
+/** These read the saved list, may wait for Windows, and write it back. One at a time, so none loses another's work. */
+const WRITERS = new Set(["capture", "save_setup", "rename_setup", "delete_setup", "export_import"]);
+let turn = Promise.resolve();
+function inTurn(work) {
+  const mine = turn.then(work);
+  turn = mine.catch(() => {});
+  return mine;
+}
+
 /** run({ action, ...params }, ctx) — one toolkit, many actions. */
 async function run(input = {}, ctx = {}) {
   const { action, ...params } = input && typeof input === "object" ? input : {};
@@ -825,7 +834,8 @@ async function run(input = {}, ctx = {}) {
   if (!Object.prototype.hasOwnProperty.call(ACTIONS, name))
     return fail(`Unknown action "${name}". ${TITLE} actions: ${Object.keys(ACTIONS).join(", ")}.`);
   try {
-    return await ACTIONS[name](params, ctx || {});
+    const work = async () => ACTIONS[name](params, ctx || {});
+    return await (WRITERS.has(name) ? inTurn(work) : work());
   } catch (error) {
     return fail(String((error && error.message) || error), { action: name });
   }

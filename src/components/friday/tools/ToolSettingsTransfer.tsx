@@ -126,7 +126,8 @@ export function ToolSettingsTransfer({
     if (!policy) return;
     const plan = planSettingsImport(parsed.file, toolkits, policy);
     const pinsChange =
-      parsed.file.pinned.length > 0 &&
+      // Pins of toolkits this PC does not have never clear the pins it has.
+      plan.pinned.length > 0 &&
       (plan.pinned.length !== pinned.length || plan.pinned.some((id) => !pinned.includes(id)));
     if (!plan.changes.length && !plan.policy.length && !pinsChange) {
       toast.info(

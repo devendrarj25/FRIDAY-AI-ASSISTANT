@@ -82,7 +82,7 @@ function loadPack(dir) {
     [manifest.entry, "index.cjs", "index.js", "tool.cjs", "main.py"]
       .filter(Boolean)
       .map((name) => String(name).replace(/\\/g, "/").replace(/^\.\//, ""))
-      .find((name) => names.has(name)) || "";
+      .find((name) => names.has(name) && /\.(?:[cm]?js|pyw?)$/i.test(name)) || "";
   return {
     ok: true,
     manifest,
@@ -138,6 +138,8 @@ function diskState(dir) {
       derived: pack.ok ? pack.derived : "exec",
       problem: pack.ok ? pinProblem(manifest, pack.sha256) : pack.error,
       draft: manifest.draft === true,
+      // A folder that did not come through an import: nobody has run its check.
+      untested: !isPlain(manifest.verification),
       language: pack.ok ? pack.language : toolPack.languageOf(manifest),
       source: publicSource(manifest.source),
       installedAt: Number(manifest.installedAt) || 0,
@@ -181,7 +183,9 @@ function cleanSource(source) {
   const out = { type: source.type };
   try {
     const url = new URL(String(source.url || ""));
-    if (url.protocol === "https:") out.url = `https://${url.host}${url.pathname}`;
+    // A pack address that needs its query is not the same address without it, and the query may hold a token: neither is kept.
+    if (url.protocol === "https:" && !(source.type === "url" && url.search))
+      out.url = `https://${url.host}${url.pathname}`;
   } catch {
     /* no address to remember */
   }
@@ -202,7 +206,11 @@ const NODE_RUNNER = `import { createRequire } from "node:module";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-const here = dirname(fileURLToPath(import.meta.url));
+import dgram from "node:dgram";
+import dns from "node:dns";
+import net from "node:net";
+// The run folder as it was given (its short Windows name included): Node's own write limit is on exactly that path.
+const here = existsSync(join(process.cwd(), "input.json")) ? process.cwd() : dirname(fileURLToPath(import.meta.url));
 const job = JSON.parse(readFileSync(join(here, "input.json"), "utf8"));
 rmSync(join(here, "input.json"), { force: true });
 const home = join(here, "pack");
@@ -214,6 +222,16 @@ for (const file of job.files) {
 }
 if (!job.files.some((file) => file.path === "package.json"))
   writeFileSync(join(home, "package.json"), JSON.stringify({ type: "commonjs" }));
+if (!job.network) {
+  const refuse = () => { throw Object.assign(new Error(job.noNetwork), { code: "EACCES" }); };
+  const shut = (holder, name) => { try { Object.defineProperty(holder, name, { value: refuse, writable: false, configurable: false }); } catch { /* not there */ } };
+  shut(net.Socket.prototype, "connect");
+  shut(net.Server.prototype, "listen");
+  for (const name of ["bind", "connect", "send"]) shut(dgram.Socket.prototype, name);
+  for (const holder of [dns, dns.promises, dns.Resolver.prototype, dns.promises.Resolver.prototype])
+    for (const name of Object.getOwnPropertyNames(holder)) if (/^(?:lookup|resolve|reverse)/.test(name)) shut(holder, name);
+  globalThis.fetch = async () => refuse();
+}
 let asked = 0;
 const secrets = {
   async fetch(id, url, options = {}) {
@@ -262,7 +280,8 @@ try {
     value = job.mode === "actions" ? answers : answers[job.calls[0].name];
   }
   writeFileSync(join(here, "result.json"), JSON.stringify({ ok: true, value, environment }));
-  console.log(job.mode === "run" ? "tool finished" : "tool actions answered");
+  // The answer is written: a timer or a kept connection the tool left open does not hold the run any longer.
+  process.stdout.write(job.mode === "run" ? "tool finished\\n" : "tool actions answered\\n", () => process.exit(0));
 } catch (error) {
   console.error(String((error && error.stack) || error));
   process.exit(1);
@@ -271,6 +290,12 @@ try {
 
 const PYTHON_RUNNER = `import base64, importlib.util, inspect, asyncio, json, os, sys, time, traceback
 here = os.path.dirname(os.path.abspath(__file__))
+# Print and answer in UTF-8 whatever the PC's own code page is.
+for stream in (sys.stdout, sys.stderr):
+    try:
+        stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 with open(os.path.join(here, "input.json"), encoding="utf-8") as f:
     job = json.load(f)
 os.remove(os.path.join(here, "input.json"))
@@ -281,6 +306,37 @@ for item in job["files"]:
     os.makedirs(os.path.dirname(target), exist_ok=True)
     with open(target, "wb") as f:
         f.write(base64.b64decode(item["data"]))
+
+if not job["network"]:
+    import socket
+    LOCAL = ("127.0.0.1", "::1", "localhost")
+    def guard(name):
+        real = getattr(socket.socket, name)
+        def call_it(self, *args):
+            where = args[-1] if args else None
+            # A pair of sockets of this very process (asyncio on Windows) stays on this PC.
+            if isinstance(where, tuple) and where and where[0] not in LOCAL:
+                raise PermissionError(job["noNetwork"])
+            return real(self, *args)
+        setattr(socket.socket, name, call_it)
+    for name in ("connect", "connect_ex", "sendto"):
+        guard(name)
+    look_up = socket.getaddrinfo
+    def getaddrinfo(host, *args, **kwargs):
+        if host not in (None, "") and host not in LOCAL:
+            raise PermissionError(job["noNetwork"])
+        return look_up(host, *args, **kwargs)
+    socket.getaddrinfo = getaddrinfo
+
+def plain(value):
+    # JSON has no NaN or Infinity: they become null, so one odd number never loses the whole answer.
+    if isinstance(value, float) and (value != value or value in (float("inf"), float("-inf"))):
+        return None
+    if isinstance(value, dict):
+        return {str(key): plain(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [plain(item) for item in value]
+    return value
 
 class Secrets:
     asked = 0
@@ -337,10 +393,12 @@ try:
     if failed:
         raise RuntimeError("tool actions failed their own example: " + "; ".join(failed))
     value = None if job["mode"] == "load" else answers if job["mode"] == "actions" else answers[job["calls"][0]["name"]]
-    text = json.dumps({"ok": True, "value": value, "environment": environment}, default=str)
+    text = json.dumps({"ok": True, "value": plain(value), "environment": environment}, default=str, allow_nan=False)
     with open(os.path.join(here, "result.json"), "w", encoding="utf-8") as f:
         f.write(text)
-    print("tool finished")
+    print("tool finished", flush=True)
+    # The answer is written: a thread the tool left behind does not hold the run any longer.
+    os._exit(0)
 except BaseException:
     traceback.print_exc()
     sys.exit(1)
@@ -416,6 +474,30 @@ function serveBroker(dir, handle) {
   };
 }
 
+/** The sandbox runs going on now. */
+const runsNow = new Set();
+const STOPPED = "Stop everything was pressed, so this run was stopped.";
+
+/**
+ * Ends every sandbox run of an added tool. `kill()` ends the processes; it is called again until each run has ended,
+ * because one that was just starting has no process yet. Answers how many were stopped.
+ */
+function stopRuns(kill) {
+  const stopping = [...runsNow];
+  for (const run of stopping) run.stopped = true;
+  const again = (left) => {
+    if (!left || !stopping.some((run) => runsNow.has(run))) return;
+    try {
+      kill();
+    } catch {
+      /* the run's own time limit still ends it */
+    }
+    setTimeout(() => again(left - 1), 250).unref?.();
+  };
+  again(40);
+  return stopping.length;
+}
+
 /**
  * Runs a loaded pack in the sandbox: `mode` "run" (one call), "actions" (every example, an {ok:false} fails), "self-test"
  * or "load". The bytes that run are the bytes in `pack.files`, so what was hashed is what runs. `broker(request)` answers a
@@ -433,6 +515,7 @@ async function runPack({
   const language = pack.language === "python" ? "python" : "node";
   if (!pack.entry) return { ok: false, output: "This tool has no code to run.", result: null };
   const declares = secretsOf(pack.manifest).length > 0;
+  const network = networkAllowed(pack.manifest);
   const mark = `${language === "python" ? "#" : "//"} friday-tool ${crypto.randomBytes(12).toString("hex")}`;
   const running = sandbox.runIsolated({
     root,
@@ -446,6 +529,8 @@ async function runPack({
       selfTest,
       secrets: declares,
       broker: declares && typeof broker === "function",
+      network,
+      noNetwork: NO_NETWORK,
       noBroker: {
         ok: false,
         offline: true,
@@ -453,7 +538,8 @@ async function runPack({
       },
     },
     timeoutMs,
-    allowNetwork: networkAllowed(pack.manifest),
+    allowNetwork: network,
+    nodeArgs: guardArgs(pack.derived, network),
   });
   let end = () => {};
   if (declares && typeof broker === "function") {
@@ -464,11 +550,35 @@ async function runPack({
       /* the tool then hears that FRIDAY did not answer */
     }
   }
+  const run = { stopped: false };
+  runsNow.add(run);
   try {
-    return await running;
+    const done = await running;
+    return run.stopped ? { ...done, ok: false, halted: true, output: STOPPED, result: null } : done;
   } finally {
+    runsNow.delete(run);
     end();
   }
+}
+
+const NO_NETWORK =
+  "This tool did not ask for the internet, so it is not let on it. Open Edit and save it; FRIDAY then adds the network permission.";
+
+/**
+ * What Node itself holds a tool to, by the tier its code was read as: a safe tool may write only in its own run folder and
+ * a writing one anywhere, and neither can start a program, a worker or native code. So code that hides what it does from
+ * the reading still cannot do it. A tool that is exec asks before each run, and no such limit is put on it.
+ */
+function guardArgs(derived, network) {
+  if (derived !== "safe" && derived !== "write") return [];
+  const knows = process.allowedNodeEnvironmentFlags;
+  if (!knows.has("--permission")) return [];
+  return [
+    "--permission",
+    "--allow-fs-read=*",
+    `--allow-fs-write=${derived === "write" ? "*" : "."}`,
+    ...(network && knows.has("--allow-net") ? ["--allow-net"] : []),
+  ];
 }
 
 const networkAllowed = (manifest) =>
@@ -859,7 +969,10 @@ function listVersions(id, ctx) {
   };
 }
 
-/** Puts a folder in place of a tool's folder: copied beside it first, then swapped, so a failure leaves the old one. */
+/**
+ * Puts a folder in place of a tool's folder. It is made ready beside it, the old one is moved away whole and the new one
+ * moved in, so a file somebody holds open (a Windows editor) leaves the old tool as it was, never half of it.
+ */
 function placePack(workspaceRoot, dir, fill) {
   const work = path.join(
     workspaceRoot,
@@ -873,9 +986,19 @@ function placePack(workspaceRoot, dir, fill) {
     fs.mkdirSync(staged, { recursive: true });
     fill(staged);
     fs.mkdirSync(path.dirname(dir), { recursive: true });
-    if (fs.existsSync(dir)) fs.cpSync(dir, kept, { recursive: true });
-    const placed = archiveSafe.replaceDirectory({ source: staged, target: dir, backup: kept });
-    return placed.ok ? { ok: true } : fail(messageOf(placed.error));
+    const had = fs.existsSync(dir);
+    if (had) {
+      const moved = archiveSafe.renameWithRetry(dir, kept);
+      if (!moved.ok)
+        return fail(
+          `A file of this tool is in use, so nothing was changed. Close it and try again. (${messageOf(moved.error)})`,
+        );
+    }
+    const placed = archiveSafe.renameWithRetry(staged, dir);
+    if (placed.ok) return { ok: true };
+    const back = had ? archiveSafe.renameWithRetry(kept, dir) : { ok: true };
+    if (!back.ok) fs.cpSync(kept, dir, { recursive: true });
+    return fail(messageOf(placed.error));
   } catch (error) {
     return fail(messageOf(error));
   } finally {
@@ -945,13 +1068,17 @@ function restoreVersion(id, stamp, ctx) {
       });
     manifest.enabled = false;
     manifest.verification = pending;
+    const switches = switchesOf(roots.workspaceRoot, toolId);
     const off = capabilities.switchOff(roots.workspaceRoot, toolId, manifest);
     if (!off.ok) return off;
     const placed = placePack(roots.workspaceRoot, dir, (staged) => {
       fs.cpSync(hold, staged, { recursive: true });
       fs.writeFileSync(path.join(staged, "tool.json"), `${JSON.stringify(manifest, null, 2)}\n`);
     });
-    if (!placed.ok) return placed;
+    if (!placed.ok) {
+      writeSwitches(roots.workspaceRoot, toolId, switches);
+      return placed;
+    }
     return {
       ok: true,
       id: toolId,
@@ -1203,6 +1330,8 @@ module.exports = {
   diskState,
   cleanSource,
   runPack,
+  stopRuns,
+  guardArgs,
   secretBroker,
   runContext,
   toolSettings,

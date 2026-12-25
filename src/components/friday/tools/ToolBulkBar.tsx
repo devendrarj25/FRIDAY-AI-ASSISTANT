@@ -73,7 +73,13 @@ export function ToolBulkBar({
           variant="ghost"
           className="h-7 px-2 text-note"
           disabled={off}
-          onClick={() => onClearSelection()}
+          onClick={(event) => {
+            // This button goes away with the ticks: the keyboard stays on the bar.
+            event.currentTarget.parentElement
+              ?.querySelector<HTMLElement>('[role="checkbox"]')
+              ?.focus();
+            onClearSelection();
+          }}
         >
           <X className="size-3.5" />
           Clear selection

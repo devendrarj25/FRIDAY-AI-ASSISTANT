@@ -66,6 +66,7 @@ function create(deps = {}) {
     if (!target.ok) return target;
     if (path.resolve(target.path) === path.resolve(source))
       return { ok: false, error: "The output would replace the input. Give another name." };
+    if (!input.probe) fs.mkdirSync(path.dirname(target.path), { recursive: true });
     return target;
   }
 
@@ -164,8 +165,16 @@ function create(deps = {}) {
       label,
     });
 
+  /** Seconds, or null when ffprobe is not here or cannot tell. */
+  async function lengthOf(file) {
+    const fp = await binary(FFPROBE);
+    if (!fp.ok) return null;
+    const probed = await probe(fp.exe, file);
+    return probed.ok ? A.summarizeProbe(probed.data).duration : null;
+  }
+
   /** Shared body of every edit that is "one input, one ffmpeg run, one output". */
-  async function edit(ctx, input, { suffix, ext, label, build, needsProbe = false }) {
+  async function edit(ctx, input, { suffix, ext, label, build, needsProbe = false, start }) {
     const ff = await binary(FFMPEG);
     if (!ff.ok) return ff;
     const source = readPath(ctx, input, input.path);
@@ -183,12 +192,28 @@ function create(deps = {}) {
       if (!probed.ok) return probed;
       info = A.summarizeProbe(probed.data);
     }
+    // A cut that begins after the end would "work" and leave a file with nothing in it.
+    if (start != null) {
+      let from;
+      try {
+        from = A.givenTime(start) ?? 0;
+      } catch (error) {
+        return { ok: false, error: error.message };
+      }
+      const long = await lengthOf(source.path);
+      if (from > 0 && long && from >= long)
+        return {
+          ok: false,
+          error: `This file is ${Math.round(long * 10) / 10} s long, so nothing starts at ${start}.`,
+        };
+    }
     let args;
     try {
       args = build(source.path, target.path, info);
     } catch (error) {
       return { ok: false, error: String(error.message || error) };
     }
+    const before = fs.existsSync(target.path);
     const got = await ffmpegJob(
       ctx,
       `${label}: ${path.basename(source.path)}`,
@@ -206,6 +231,8 @@ function create(deps = {}) {
           out: target.path,
           error: "Stopped. The part made so far was kept.",
         };
+      // A broken half file must not look like the result, or block the next try.
+      if (!before) fs.rmSync(target.path, { force: true });
       return { ok: false, error: R.errorTail(got.stderr) || got.error || "FFmpeg failed." };
     }
     return {
@@ -260,6 +287,7 @@ function create(deps = {}) {
         suffix: "trim",
         ext,
         label: "Trim",
+        start: input.start,
         build: (src, out) =>
           A.trimArgs(src, out, {
             start: input.start,
@@ -290,7 +318,11 @@ function create(deps = {}) {
         suffix: "audio",
         ext: to,
         label: "Extract audio",
-        build: (src, out) => A.extractAudioArgs(src, out, { to, overwrite: input.overwrite }),
+        needsProbe: true,
+        build: (src, out, info) => {
+          if (!info.audio) throw new Error("This file has no sound to save.");
+          return A.extractAudioArgs(src, out, { to, overwrite: input.overwrite });
+        },
       });
     },
 
@@ -451,6 +483,7 @@ function create(deps = {}) {
         suffix: "clip",
         ext: "gif",
         label: "Make a GIF",
+        start: input.start,
         build: (src, out) =>
           A.gifArgs(src, out, {
             start: A.parseTime(input.start) ?? 0,

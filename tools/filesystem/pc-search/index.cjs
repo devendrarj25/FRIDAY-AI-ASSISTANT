@@ -67,9 +67,9 @@ function hidden(file, { named = false, root = null, below = null } = {}) {
 
 /** The rows of the index the owner may see: files of this PC only, without the hidden places. */
 const visible = (rows, ctx, named) =>
-  rows.filter(
-    (row) => /^[A-Za-z]:\\/.test(row.path || "") && !hidden(row.path, { named, root: ctx.root }),
-  );
+  rows
+    .map(({ url, ...row }) => ({ ...row, path: q.pathOfRow({ url, path: row.path }) }))
+    .filter((row) => /^[A-Za-z]:\\/.test(row.path) && !hidden(row.path, { named, root: ctx.root }));
 
 /* ---------------------------------------------------------------- the request */
 

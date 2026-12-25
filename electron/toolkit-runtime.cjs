@@ -28,6 +28,7 @@ const crypto = require("node:crypto");
 const dns = require("node:dns");
 const net = require("node:net");
 const { spawn } = require("node:child_process");
+const { StringDecoder } = require("node:string_decoder");
 
 const WHICH_TTL_MS = 30_000;
 const HEALTH_TTL_MS = 5 * 60_000;
@@ -83,9 +84,12 @@ function isSensitivePath(file) {
   const parts = String(file || "")
     .split(/[\\/]+/)
     .map((part) => part.toLowerCase());
-  if (parts.some((part) => SENSITIVE_FOLDERS.has(part))) return true;
+  // Windows drops the dots and spaces a name ends with, and reads "name:stream" as the file "name".
+  const opened = (part) => part.replace(/(.):.*$/, "$1").replace(/(.)[. ]+$/, "$1");
+  if (parts.some((part) => SENSITIVE_FOLDERS.has(part) || SENSITIVE_FOLDERS.has(opened(part))))
+    return true;
   const name = parts[parts.length - 1] || "";
-  return SENSITIVE_PATTERNS.some((pattern) => pattern.test(name));
+  return SENSITIVE_PATTERNS.some((pattern) => pattern.test(name) || pattern.test(opened(name)));
 }
 
 /* ------------------------------------------------------------- addresses */
@@ -225,8 +229,25 @@ async function defaultWhich(bin) {
   return require("./toolchain.cjs").which(bin);
 }
 
-async function defaultFetch(url, init) {
-  return require("./net-fetch.cjs").fetchCompat(url, init);
+/**
+ * One request. A name can answer with another address between the check and the connection (DNS rebinding), so a direct
+ * connection goes through `guarded()`, which looks at the address it really connects to. Behind a proxy the proxy
+ * finds the address itself and the check before the request is what there is.
+ */
+async function defaultFetch(url, init, guarded) {
+  const net_ = require("./net-fetch.cjs");
+  let dispatcher = null;
+  try {
+    await net_.primeSystemProxy();
+    const undici = net_.loadUndici();
+    const viaProxy =
+      (await net_.electronProxyFor(String(url))).via === "proxy" ||
+      net_.nodeDispatcher() instanceof undici.EnvHttpProxyAgent;
+    if (!viaProxy) dispatcher = guarded(undici, net_.trustOptions());
+  } catch {
+    dispatcher = null; // no undici in this build: net-fetch takes its own way
+  }
+  return net_.fetchCompat(url, dispatcher ? { ...init, dispatcher } : init);
 }
 
 function killTree(child, platform) {
@@ -401,6 +422,8 @@ function createRuntime(deps = {}) {
       const out = [];
       let outBytes = 0;
       let errText = "";
+      // A letter of two or three bytes may arrive in two pieces.
+      const errDecoder = new StringDecoder("utf8");
       let truncated = false;
       let timedOut = false;
       let settled = false;
@@ -445,7 +468,7 @@ function createRuntime(deps = {}) {
         outBytes += chunk.length;
       });
       child.stderr?.on("data", (chunk) => {
-        errText = (errText + chunk.toString("utf8")).slice(-STDERR_TAIL);
+        errText = (errText + errDecoder.write(chunk)).slice(-STDERR_TAIL);
       });
       child.on("error", (error) => {
         const missing = error && error.code === "ENOENT";
@@ -485,6 +508,8 @@ function createRuntime(deps = {}) {
                   }),
           });
       });
+      // A program that ends before it read all of its input answers with an "error" event (EPIPE), never a crash.
+      child.stdin?.on?.("error", () => {});
       try {
         if (opts.input != null) child.stdin?.end(String(opts.input));
         else child.stdin?.end();
@@ -656,13 +681,17 @@ function createRuntime(deps = {}) {
     return a === b || a.startsWith(b.endsWith(path.sep) ? b : b + path.sep);
   };
 
+  /** The path the disk itself gives; on Windows it also spells a short name (SECRET~1.JSO) out in full. */
+  const realPath = (target) =>
+    platform === "win32" ? fs.realpathSync.native(target) : fs.realpathSync(target);
+
   /** The real path of a file, or of its nearest existing parent with the rest appended (so a link cannot escape). */
   function realish(target) {
     let current = target;
     const rest = [];
     for (;;) {
       try {
-        return path.join(fs.realpathSync(current), ...rest.reverse());
+        return path.join(realPath(current), ...rest.reverse());
       } catch {
         const parent = path.dirname(current);
         if (parent === current) return target;
@@ -674,7 +703,7 @@ function createRuntime(deps = {}) {
 
   const realRoot = (root) => {
     try {
-      return fs.realpathSync(root);
+      return realPath(root);
     } catch {
       return root;
     }
@@ -683,6 +712,29 @@ function createRuntime(deps = {}) {
   function tooBroad(target) {
     const resolved = path.resolve(target);
     return path.parse(resolved).root === resolved || resolved === home;
+  }
+
+  /**
+   * What Windows would open under another name than the one written: a file's hidden stream (notes.txt:x) and a folder
+   * on another computer. The second is refused before the disk is asked, because only looking at \\\\host\\share
+   * already signs in to that computer with the owner's Windows account.
+   */
+  function windowsPathProblem(f, text) {
+    if (platform !== "win32") return null;
+    if (/^[\\/]{2}/.test(text)) {
+      const asked = `${path.win32.resolve(text).toLowerCase()}\\`;
+      const granted = [f.workspace, ...f.read, ...f.write]
+        .filter(Boolean)
+        .some((root) =>
+          asked.startsWith(`${path.win32.resolve(root).toLowerCase().replace(/\\+$/, "")}\\`),
+        );
+      return granted
+        ? null
+        : "That is a folder on another computer, outside the folders you allowed FRIDAY to use.";
+    }
+    return text.replace(/^[a-z]:/i, "").includes(":")
+      ? "A file name cannot hold a colon, so that path is not valid."
+      : null;
   }
 
   function ownFolder(f, text) {
@@ -702,6 +754,8 @@ function createRuntime(deps = {}) {
     if (/\0/.test(text)) return { ok: false, error: "That path is not valid." };
     if (!f.workspace && !path.isAbsolute(text))
       return { ok: false, error: "No FRIDAY workspace is selected." };
+    const refused = windowsPathProblem(f, text);
+    if (refused) return { ok: false, error: refused };
     const target = path.isAbsolute(text)
       ? path.resolve(text)
       : (ownFolder(f, text) ?? path.resolve(f.workspace, text));
@@ -791,6 +845,44 @@ function createRuntime(deps = {}) {
 
   /* ----------------------------------------------------------- network */
 
+  const agents = new Map();
+
+  /** The direct connections of this runtime: the address is checked again at the moment of connecting. */
+  function guardedAgent(allowLocal, undici, trust) {
+    if (agents.has(allowLocal)) return agents.get(allowLocal);
+    const agent = new undici.Agent({
+      keepAliveTimeout: 10_000,
+      connections: 16,
+      connect: {
+        timeout: 30_000,
+        autoSelectFamily: true,
+        autoSelectFamilyAttemptTimeout: 500,
+        ...trust,
+        lookup: (host, options, done) => {
+          Promise.resolve(lookup(host)).then(
+            (answer) => {
+              const rows = (Array.isArray(answer) ? answer : [answer]).map((entry) => {
+                const address = typeof entry === "string" ? entry : entry.address;
+                return { address, family: net.isIPv6(address) ? 6 : 4 };
+              });
+              if (!rows.length) return done(new Error(`Could not find ${host}.`));
+              if (!allowLocal && rows.some((row) => addressClass(row.address)))
+                return done(
+                  new Error(
+                    `${host} now points to this PC or the local network, so it was refused`,
+                  ),
+                );
+              return options.all ? done(null, rows) : done(null, rows[0].address, rows[0].family);
+            },
+            (error) => done(error),
+          );
+        },
+      },
+    });
+    agents.set(allowLocal, agent);
+    return agent;
+  }
+
   /** null when `url` may be fetched, otherwise why not. DNS answers are checked too (no rebinding to a LAN host). */
   async function checkUrl(url, { allowLocal = false } = {}) {
     let parsed;
@@ -876,6 +968,7 @@ function createRuntime(deps = {}) {
         if (done) break;
         total += value.length;
         if (total > maxBytes) {
+          parts.push(Buffer.from(value).subarray(0, value.length - (total - maxBytes)));
           try {
             await reader.cancel();
           } catch {
@@ -958,13 +1051,17 @@ function createRuntime(deps = {}) {
         };
         let res;
         try {
-          res = await fetchImpl(current, {
-            method,
-            headers,
-            body: method === "GET" || method === "HEAD" ? undefined : body,
-            redirect: "manual",
-            signal: controller.signal,
-          });
+          res = await fetchImpl(
+            current,
+            {
+              method,
+              headers,
+              body: method === "GET" || method === "HEAD" ? undefined : body,
+              redirect: "manual",
+              signal: controller.signal,
+            },
+            (undici, trust) => guardedAgent(opts.allowLocal === true, undici, trust),
+          );
         } catch (error) {
           if (error && error.code === "LOCAL_ONLY")
             return {
@@ -977,14 +1074,18 @@ function createRuntime(deps = {}) {
               timedOut: true,
             });
           return fallback(
-            `Could not reach ${new URL(current).hostname}: ${error?.message || error}`,
+            `Could not reach ${new URL(current).hostname}: ${error?.cause?.message || error?.message || error}`,
             {
               offline: true,
             },
           );
         }
         if (res.status >= 300 && res.status < 400 && res.headers.get("location")) {
-          current = new URL(res.headers.get("location"), current).toString();
+          try {
+            current = new URL(res.headers.get("location"), current).toString();
+          } catch {
+            return { ok: false, error: "The site redirects to an address that is not valid." };
+          }
           if (
             res.status === 303 ||
             ((res.status === 301 || res.status === 302) && method === "POST")
@@ -994,7 +1095,19 @@ function createRuntime(deps = {}) {
           }
           continue;
         }
-        const { text, truncated } = await readBody(res, maxBytes);
+        let text;
+        let truncated;
+        try {
+          ({ text, truncated } = await readBody(res, maxBytes));
+        } catch (error) {
+          // The connection ended, or the time ran out, in the middle of the page.
+          return controller.signal.aborted
+            ? fallback(`No answer within ${Math.round(timeoutMs / 1000)} s.`, { timedOut: true })
+            : fallback(
+                `${new URL(current).hostname} stopped answering in the middle: ${error?.message || error}`,
+                { offline: true },
+              );
+        }
         const kept = {};
         for (const name of KEPT_HEADERS) {
           const value = res.headers.get(name);

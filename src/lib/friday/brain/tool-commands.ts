@@ -161,6 +161,9 @@ const DEVANAGARI: [RegExp, string][] = (
     ["पेज", "page"],
     ["सेटअप", "setup"],
     ["चाहिए", "chahiye"],
+    ["वाला|वाली|वाले", "wala"],
+    ["वो|वह|उस", "wo"],
+    ["यह|ये|इस", "ye"],
     ["गायब", "missing"],
     // Names of toolkits as they are said.
     ["मौसम", "mausam"],
@@ -197,6 +200,11 @@ const romanize = (prompt: string): string => {
 /** A command: "please", "friday" and "can you" say nothing about what to do. */
 const normalize = (prompt: string): string =>
   romanize(prompt)
+    // "turn the shell tool off" is "turn off the shell tool".
+    .replace(
+      /\b(turn|switch)\s+((?:(?!\b(?:on|off)\b)[^,;.])+?\b(?:tools?|toolkits?))\s+(on|off)\b/gi,
+      "$1 $3 $2",
+    )
     .replace(/\b(?:please|friday|(?:can|could|will|would) you|kindly|zara|na|plz|pls)\b/gi, " ")
     .replace(/\s+/g, " ")
     .replace(/^[\s,;:.-]+/, "")
@@ -226,6 +234,8 @@ const CAN_DO_EXPLICIT = [
   /^(?:do you have|have you got|is there)\s+(?:a|any)\s+(?:tool|toolkit)s?\s+(?:for|to|that|which|jo)\s+(.{3,200})$/i,
   /^(?:what|which)\s+tools?\s+(?:do\s+you\s+have|have\s+you\s+got|can\s+i\s+use)\s+(?:for|to)\s+(.{3,200})$/i,
   /^(?:koi|kya koi)\s+tool\s+hai\s+(?:jo|for|ke liye)?\s*(.{3,200}?)(?:\s+kar\s*(?:sake|sakta|sakti))?$/i,
+  /^(?:find|get|show|give)\s+(?:me\s+)?a\s+(?:tool|toolkit)\s+(?:for|to|that|which|jo)\s+(.{3,200})$/i,
+  /^(?!.*\b(?:banao|bana do)\b)(.{3,200}?)\s+(?:ka|ke liye|wala)\s+(?:koi\s+)?tool\s+hai(?:\s+kya)?$/i,
   /^kya\s+(?:tum|aap|friday)\s+(.{3,200}?)\s+kar\s+(?:sakti|sakte|sakta)\s+ho$/i,
   /^kya\s+(?:tum|aap)\s+(.{3,200}?)\s+(?:kar\s+)?(?:sakti|sakte)\s+ho$/i,
 ];
@@ -244,12 +254,16 @@ const ON_WORDS = /^(?:enable|activate|turn on|switch on|on|chalu|shuru)$/;
 
 /** "the files tool" → "files". */
 function cleanTarget(raw: string): string {
-  return raw
-    .replace(/^(?:(?:the|my|your|this|a|an|ye|yeh|woh|wo|mera|mere|meri|custom)\s+)+/i, "")
-    .replace(/\s+(?:tools?|toolkits?)$/i, "")
-    .replace(/["'`.!?,]+$/g, "")
-    .replace(/^["'`]+/g, "")
-    .trim();
+  return (
+    raw
+      .replace(/^(?:(?:the|my|your|this|a|an|ye|yeh|woh|wo|mera|mere|meri|custom)\s+)+/i, "")
+      .replace(/\s+(?:tools?|toolkits?)$/i, "")
+      // "weather wala tool"
+      .replace(/\s+(?:wala|wali|wale)$/i, "")
+      .replace(/["'`.!?,]+$/g, "")
+      .replace(/^["'`]+/g, "")
+      .trim()
+  );
 }
 
 function cleanAction(raw: string | undefined): string | undefined {
@@ -386,7 +400,14 @@ function parseCreate(line: string, own: (part: string) => string): ToolCommand |
     /^(.{3,300}?)\s+(?:ke liye|ka|ke|wala|wale)\s+(?:ek\s+)?(?:naya\s+)?tool\s+(?:banao|bana do)$/.exec(
       lower,
     ) ??
-    /^(?:ek\s+)?naya\s+tool\s+(?:banao|bana do)\s+(.{3,300})$/.exec(lower);
+    /^(?:ek\s+)?naya\s+tool\s+(?:banao|bana do)\s+(.{3,300})$/.exec(lower) ??
+    // "i need a tool that adds gst", "mujhe ek tool chahiye jo gst jode"
+    re(
+      `^i(?:'d)?\\s+(?:need|want|would like|like)\\s+(?:a\\s+|an\\s+)?${kind}\\s+(?:that|to|which|for|jo)\\s+(.{3,300})$`,
+    ).exec(lower) ??
+    /^(?:mujhe\s+)?(?:ek\s+)?(?:naya\s+)?tool\s+(?:chahiye|banana hai)\s+(?:jo|jisse)\s+(.{3,300})$/.exec(
+      lower,
+    );
   if (!m) return null;
   const goal = cleanGoal(own(m[1]!));
   return goal.length >= 3 ? { kind: "create", goal, ...(force ? { force: true } : {}) } : null;
@@ -493,6 +514,16 @@ function parseReading(lower: string, asked: boolean): ToolCommand | null {
     /^(?:what|which)\s+tool\s+runs?\s+failed\b.*$/.test(lower)
   )
     return { kind: "failed", ...(today ? { today } : {}) };
+  // "why did that tool fail", "ye tool kyun fail hua": the one that failed last, named with its reason.
+  if (
+    /^why\s+(?:did|does|has|is|was|didn't|isn't|doesn't)\s+(?:that|this|the|the last)\s+tool\s+(?:not\s+)?(?:fail|failed|failing|work|working|run|stop|stopped)\b.*$/.test(
+      lower,
+    ) ||
+    /^(?:ye|yeh|wo|woh|vo|last|pichla)\s+(?:wala\s+)?tool\s+(?:kyun|kyu|kyon)\s+(?:fail|nahi|nahin|band)\b.*$/.test(
+      lower,
+    )
+  )
+    return { kind: "failed" };
 
   // "show tool history", "weather tool history", "what tools did you use today", "most used tools"
   if (
@@ -585,6 +616,9 @@ function parseReading(lower: string, asked: boolean): ToolCommand | null {
   const aux =
     "(?:(?:is|are|was|were|did|does|do|has|have|can't|won't|isn't|doesn't|didn't|cannot)\\s+)?";
   m =
+    re(
+      `^what(?:'s|\\s+is|\\s+went|\\s+was)\\s+wrong\\s+with\\s+${X}\\s+(?:tool|toolkit)\\b.*$`,
+    ).exec(lower) ??
     re(`^(?:why|how\\s+come)\\s+${aux}${X}\\s+(?:tool|toolkit)\\b.*$`).exec(lower) ??
     re(
       `^(?:is|are|was|were)\\s+${X}\\s+${TOOL}\\s+(?:switched\\s+|turned\\s+|still\\s+|not\\s+)*(?:on|off|enabled|disabled|active|working|broken|ready|ok|okay|fine|available|paused|failing|down)\\b.*$`,
@@ -637,6 +671,13 @@ function parseList(lower: string): ToolCommand | null {
     /\b(?:what|which)\s+(?:([\w-]+)\s+)?(?:tools|toolkits)\s+(?:do you have|are (?:there|installed|on|off|enabled|disabled|available|active)|can you use|have you got|you have)\b/,
   );
   if (m) return { kind: "list", filter: filterFrom(lower.replace(/^.*?tools/, ""), m[1]) };
+  m = lower.match(
+    /^(?:which|what)\s+(?:(?:one|ones|all)\s+)?of\s+(?:my|your|the|these)\s+(?:tools|toolkits)\s+(?:are|is|need|needs)\s+(.{2,40})$/,
+  );
+  if (m) {
+    const filter = filterFrom(m[1]!);
+    if (filter) return { kind: "list", filter };
+  }
   m = lower.match(/\bhow many (?:([\w-]+)\s+)?(?:tools|toolkits)\b/);
   if (m) return { kind: "list", filter: filterFrom(lower.replace(/^.*?tools/, ""), m[1]) };
   m = lower.match(/\bkitn[ei]\s+(?:([\w-]+)\s+)?tools?\b(.*)$/);
@@ -671,7 +712,7 @@ function parseChange(line: string, own: (part: string) => string): ToolCommand |
       line,
     ) ||
     re(
-      `^(?:(?:sab|saare|sare|mere|kharab)\\s+)?tools?\\s+(?:ko\\s+)?(?:theek|thik|sahi|fix|repair)${KAR}$`,
+      `^(?:(?:sab|saare|sare|sabhi|mere|kharab)\\s+){0,3}tools?\\s+(?:ko\\s+)?(?:theek|thik|sahi|fix|repair)${KAR}$`,
     ).test(line)
   )
     return { kind: "repair-all" };
@@ -760,6 +801,9 @@ function parseChange(line: string, own: (part: string) => string): ToolCommand |
   m =
     re(
       `^(?:duplicate|copy|clone)\\s+${X}\\s+(?:tool|toolkit)(?:\\s+(?:as|called|named)\\s+(.{2,60}))?$`,
+    ).exec(line) ??
+    re(
+      `^(?:make|create)\\s+a\\s+(?:copy|duplicate|clone)\\s+of\\s+${X}\\s+(?:tool|toolkit)(?:\\s+(?:as|called|named)\\s+(.{2,60}))?$`,
     ).exec(line) ??
     re(
       `^(.{2,60}?)\\s+(?:tool|toolkit)\\s+(?:ka\\s+|ki\\s+|ko\\s+)?(?:duplicate|copy|clone)(?:\\s+(?:banao|bana do)|${KAR_SAID})$`,
@@ -871,6 +915,23 @@ function parseSwitch(lower: string): ToolCommand | null {
     return {
       kind: ON_WORDS.test(m[2]!) ? "enable-category" : "disable-category",
       category: m[1]!,
+    };
+
+  // "turn on the weather tool and the shell tool", "weather aur shell tool band karo": each of them, by name.
+  if (
+    /\btools?\b.*\b(?:then|phir|fir)\b|[;]|\b(?:except|but|other than|apart from|chhod\w*|chod\w*)\b/.test(
+      lower,
+    )
+  )
+    return null;
+  const both = re(
+    `^${VERB}\\s+(.{2,60}?)\\s+(?:tools?|toolkits?)(?:,\\s*(?:and\\s+)?|\\s+and\\s+)(?:the\\s+|my\\s+)?(.{2,60}?)\\s+(?:tools?|toolkits?)$`,
+  ).exec(lower);
+  if (both)
+    return {
+      kind: ON_WORDS.test(both[1]!) ? "enable" : "disable",
+      target: `${cleanTarget(both[2]!)} and ${cleanTarget(both[3]!)}`,
+      plural: true,
     };
 
   // enable / disable, English

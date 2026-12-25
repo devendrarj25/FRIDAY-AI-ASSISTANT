@@ -326,15 +326,25 @@ function createToolSources({
       .pop();
 
   /** The tool packs in a folder or zip, with everything that was left out. The scan's own copy is removed again. */
-  async function read(sourcePath, { subfolder = "" } = {}) {
+  async function read(sourcePath, { subfolder = "", name = "" } = {}) {
     const scanned = await scan(sourcePath);
     if (!scanned.ok) return scanned;
     try {
       const folder = folderIn(scanned.contentRoot, subfolder);
       if (!folder) return fail(`The folder "${subfolder}" is not in that repository.`);
-      const collected = collect(folder);
+      // A plain folder is copied under a working name first: a tool in it is called after what the owner chose.
+      const working = path.dirname(folder) === path.join(path.resolve(root()), "updates");
+      const sourceName =
+        name ||
+        (working ? path.basename(sourcePath).replace(/\.(?:zip|tgz|tar(?:\.gz)?)$/i, "") : "");
+      const collected = collect(folder, { sourceName });
       const prepared = prepare(collected.packs, { nonToolKinds: collected.nonToolKinds });
-      if (!prepared.ok) return { ...prepared, skipped: collected.skipped || [] };
+      if (!prepared.ok)
+        return {
+          ...prepared,
+          ...(collected.problem ? { error: collected.problem } : {}),
+          skipped: collected.skipped || [],
+        };
       return {
         ok: true,
         packs: prepared.packs,
@@ -363,7 +373,14 @@ function createToolSources({
     }
     if (!staged.ok) return staged;
     try {
-      const found = await read(staged.dir || staged.file, { subfolder });
+      const repo = String(url)
+        .replace(/[?#].*$/, "")
+        .replace(/\/(?:tree|blob)\/.*$/, "")
+        .replace(/(?:\.git)?\/*$/i, "");
+      const found = await read(staged.dir || staged.file, {
+        subfolder,
+        name: subfolder ? "" : place.subfolder.split("/").pop() || repo.split(/[/:]/).pop(),
+      });
       return found.ok
         ? {
             ...found,

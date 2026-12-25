@@ -12,8 +12,9 @@ async function run({ base, patch } = {}) {
   if (!a.ok) return a;
   const b = parse(patch, "patch");
   if (!b.ok) return b;
-  if (!a.value || typeof a.value !== "object" || !b.value || typeof b.value !== "object") {
-    return { ok: false, error: "Both values must be objects." };
+  const plain = (value) => value && typeof value === "object" && !Array.isArray(value);
+  if (!plain(a.value) || !plain(b.value)) {
+    return { ok: false, error: 'Both values must be JSON objects, like {"a": 1}.' };
   }
   return { ok: true, value: Object.assign({}, a.value, b.value) };
 }

@@ -925,6 +925,61 @@ describe("Tools page, round 2 controls", () => {
     ]);
     await view.unmount();
   });
+
+  it("keeps the pins it has when a settings file pins only toolkits this PC does not have", async () => {
+    preferences.setField("toolsPinned", "tools/filesystem/files");
+    const file = {
+      kind: "friday-tool-settings",
+      version: 1,
+      enabled: { "tools/filesystem/files#list": true },
+      policy: {},
+      pinned: ["tools/custom/elsewhere"],
+    };
+    const view = await mountTools({
+      importToolSettings: async () => ({ ok: true, text: JSON.stringify(file) }),
+    });
+    await click(button("Import settings"));
+    await settle(4);
+    expect(dialogBox()?.textContent).toContain("Import 1 tool setting?");
+    expect(dialogBox()?.textContent).not.toContain("Pinned toolkits");
+    await click(button("Import", dialogBox() ?? undefined));
+    await settle(6);
+    expect(pinnedToolsOf(preferences.getSnapshot().fields["toolsPinned"])).toEqual([
+      "tools/filesystem/files",
+    ]);
+    preferences.setField("toolsPinned", "");
+    await view.unmount();
+  });
+
+  it("opens Edit over an open tool without two parts sharing one key, and puts the cursor in the Test box", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const view = await mountTools({
+      readToolPack: async (id: string) => ({
+        ok: true,
+        id,
+        name: "Shout",
+        version: "1.0.0",
+        origin: "workspace",
+        editable: true,
+        manifest: { name: "Shout", permissions: [], actions: {} },
+        code: "module.exports.run = async () => ({ ok: true });",
+        language: "js",
+        files: [],
+      }),
+    });
+    await click(button("Details", rowOf("Shout") ?? undefined));
+    await settle(4);
+    await click(button("Test", detailsOf("Shout")?.querySelector("tbody") ?? undefined));
+    await settle(4);
+    expect(document.activeElement?.id).toBe("tool-test-input");
+    await openDetailSection("code");
+    await click(button("Edit actions"));
+    await settle(6);
+    expect(document.body.textContent).toContain("Edit Shout");
+    expect(errors.mock.calls.filter((call) => String(call[0]).includes("same key"))).toEqual([]);
+    errors.mockRestore();
+    await view.unmount();
+  });
 });
 
 describe("tool-model round 2 rules", () => {
@@ -1294,7 +1349,64 @@ describe("Tools page sections, links and lists", () => {
     await settle(4);
     const hit = detailsOf("Text Toolkit")?.querySelector('[data-tool-action="decode"]');
     expect(hit?.className).toContain("ring-1");
+    // The Test section starts on that action, not on the toolkit's first one.
+    await openDetailSection("test");
+    const picked = document.querySelector<HTMLSelectElement>('[aria-label="Action to test"]');
+    expect(picked?.value).toBe("decode");
     await view.unmount();
+  });
+
+  it("opens the same link again after its tool was closed or its filter was cleared", async () => {
+    const view = await mountTools({}, ITEMS, "/tools");
+    const go = async (search: Record<string, string>) => {
+      await view.go("/tools", search);
+      await settle(6);
+    };
+    for (let press = 0; press < 2; press += 1) {
+      await go({ tool: "tools/filesystem/files", action: "list" });
+      expect(detailsOf("Files"), `press ${press}`).not.toBeNull();
+      await click(button("Close"));
+      await settle(4);
+      expect(detailsOf("Files")).toBeNull();
+    }
+    for (let press = 0; press < 2; press += 1) {
+      await go({ status: "attention" });
+      expect(rowOf("Files"), `press ${press}`).toBeNull();
+      await click(button("Clear filters"));
+      await settle(4);
+      expect(rowOf("Files")).not.toBeNull();
+      // The pressed button is gone: the keyboard is in the search, not at the top of the page.
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Search tools");
+    }
+    await view.unmount();
+  });
+
+  it("shows on each tile the number of toolkits its press lists, and no number before one was read", async () => {
+    const view = await mountTools();
+    for (const label of ["On", "Asks", "Off"]) {
+      const tile = document.querySelector(`[aria-label^="${label}: "]`);
+      const count = Number(/: (\d+),/.exec(tile?.getAttribute("aria-label") ?? "")?.[1]);
+      await click(tile);
+      await settle(4);
+      expect(document.querySelectorAll("#tools-panel tbody tr").length, label).toBe(count);
+    }
+    await view.unmount();
+
+    let answer: (list: unknown) => void = () => undefined;
+    const waiting = await mountTools({
+      listCapabilities: () => new Promise((resolve) => (answer = resolve)),
+    });
+    for (const label of ["On", "Asks", "Off", "Needs attention", "Needs setup"])
+      expect(document.querySelector(`[aria-label^="${label}: —, not read yet"]`), label).not.toBe(
+        null,
+      );
+    expect(document.body.textContent).not.toContain("0 toolkits");
+    answer({ items: ITEMS, counts: {}, scannedAt: 1, appRoot: "", workspaceRoot: "" });
+    await settle(6);
+    expect(document.querySelector('[aria-label^="Off: "]')?.getAttribute("aria-label")).toMatch(
+      /^Off: \d+, \d+ actions off/,
+    );
+    await waiting.unmount();
   });
 
   it("names every filter row and gives the sections tab roles", async () => {

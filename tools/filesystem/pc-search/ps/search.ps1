@@ -43,7 +43,7 @@ try {
           while ($reader.Read()) {
             $size = $null
             if ($reader[2] -isnot [DBNull]) { $size = [double]$reader[2] }
-            [void]$rows.Add(@{ path = [string]$reader[0]; name = [string]$reader[1]; bytes = $size; modifiedMs = (Ms $reader[3]); createdMs = (Ms $reader[4]); folder = ([string]$reader[5] -eq 'Directory') })
+            [void]$rows.Add(@{ path = [string]$reader[0]; url = [string]$reader[6]; name = [string]$reader[1]; bytes = $size; modifiedMs = (Ms $reader[3]); createdMs = (Ms $reader[4]); folder = ([string]$reader[5] -eq 'Directory') })
           }
         } finally { $reader.Close() }
       } catch {

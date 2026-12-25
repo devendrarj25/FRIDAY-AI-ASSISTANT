@@ -39,13 +39,15 @@ function safeName(raw) {
     .trim();
   const ext = path.extname(name).slice(0, 20);
   name = name.slice(0, name.length - path.extname(name).length).slice(0, 140) + ext;
-  if (/^(?:con|prn|aux|nul|com\d|lpt\d)(?:\..*)?$/i.test(name)) name = `_${name}`;
+  // The cuts may leave a space at the end, or half of a character.
+  name = name.toWellFormed().replace(/[. ]+$/, "");
+  if (/^(?:con|prn|aux|nul|com[\d¹²³]|lpt[\d¹²³])(?:\..*)?$/i.test(name)) name = `_${name}`;
   return name || "file";
 }
 
 /** `Content-Disposition` for any name: a plain fallback and the exact name (RFC 6266). */
 const disposition = (name) =>
-  `attachment; filename="${name.replace(/[^\x20-\x7e]|["\\%]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`;
+  `attachment; filename="${name.replace(/[^\x20-\x7e]|["\\%]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(name.toWellFormed()).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`;
 
 /**
  * Opens a share. `mode` is send (`files: [{ path, name, size, mtimeMs }]`) or receive (`place(name)` gives the free

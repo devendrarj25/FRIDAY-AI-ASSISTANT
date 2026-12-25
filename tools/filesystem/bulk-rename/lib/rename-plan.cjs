@@ -235,7 +235,7 @@ function fromRows(items, rows) {
   const clean = rows
     .map((row) => row.map((cell) => String(cell ?? "").trim()))
     .filter((row) => row.some(Boolean));
-  const HEAD_OLD = /^(old|current|from|original|file)(\s*name)?$/i;
+  const HEAD_OLD = /^(?:(old|current|from|original|file)(\s*name)?|name)$/i;
   const HEAD_NEW = /^(new|to|rename|target|name)(\s*(name|to))?$/i;
   if (
     clean.length &&
@@ -247,10 +247,11 @@ function fromRows(items, rows) {
   else if (clean.length && clean[0].filter(Boolean).length === 1 && HEAD_NEW.test(clean[0][0]))
     clean.shift();
   if (!clean.length) throw new Error("The list is empty.");
+  // "Report v1.5" and "Mr.Sharma" end in no file type: without its own ending the file would not open any more.
   const withExt = (item, name) =>
     name &&
     splitName(name).ext.toLowerCase() !== item.ext.toLowerCase() &&
-    !/^\.[a-z0-9]{1,8}$/i.test(splitName(name).ext)
+    !/^\.(?=.{0,4}[a-z])[a-z0-9]{1,5}$/i.test(splitName(name).ext)
       ? `${name}${item.ext}`
       : name;
   if (clean.every((row) => row.filter(Boolean).length === 1)) {

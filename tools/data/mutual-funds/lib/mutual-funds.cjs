@@ -21,6 +21,7 @@ const {
   dayIn,
   wordsOf,
   askedFor,
+  written,
   named,
   labelOf,
 } = require("./schemes.cjs");
@@ -135,7 +136,7 @@ function create(deps = {}) {
 
   /** MFapi's own search, for when AMFI cannot be read (it also has funds closed long ago, at most 15 of them). */
   async function searchMfapi(words) {
-    const query = wordsOf(words).join(" ");
+    const query = written(words);
     const res = await net.getJson(`${MFAPI}/search?q=${encodeURIComponent(query)}`, {
       ttlMs: 24 * HOUR,
     });

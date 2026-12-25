@@ -1,11 +1,11 @@
 // FRIDAY · tools/filesystem/files · lib/file-hash (was tools/filesystem/file-hash)
 //
-// node:crypto SHA-256 of a file inside the FRIDAY root.
+// node:crypto checksum of a file inside the FRIDAY folder. A checksum tells nothing of a file with keys, so any file.
 const path = require("node:path");
 const ELECTRON = path.join(__dirname, "..", "..", "..", "..", "electron");
 
 const fs = require("node:fs");
-const contract = require(path.join(ELECTRON, "friday-contract.cjs"));
+const { locate } = require(path.join(ELECTRON, "workspace-file.cjs"));
 
 function workspaceRoot(input = {}) {
   const contract = require(path.join(ELECTRON, "friday-contract.cjs"));
@@ -21,10 +21,11 @@ function needRoot(root) {
 }
 
 function inside(root, inputPath) {
-  return contract.resolveInside(root, inputPath);
+  return locate(root, inputPath, { keys: true });
 }
 
 const crypto = require("node:crypto");
+const { pipeline } = require("node:stream/promises");
 
 const ALGORITHMS = new Set(["sha256", "sha1", "md5"]);
 
@@ -41,7 +42,10 @@ async function run({ path: rel, algorithm = "sha256", root } = {}) {
   if (!fs.existsSync(resolved.path) || !fs.statSync(resolved.path).isFile()) {
     return { ok: false, error: "File not found." };
   }
-  const hash = crypto.createHash(algo).update(fs.readFileSync(resolved.path)).digest("hex");
+  const digest = crypto.createHash(algo);
+  // In pieces: a file of several GB does not fit in memory at once.
+  await pipeline(fs.createReadStream(resolved.path), digest);
+  const hash = digest.digest("hex");
   return {
     ok: true,
     path: resolved.relative,

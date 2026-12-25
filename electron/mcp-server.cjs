@@ -74,6 +74,7 @@ function createServer(options = {}) {
     listens: new Map(),
     notes: [],
     cancelled: new Set(),
+    ended: new Set(),
     inflight: new Set(),
     rates: new Map(),
     undo: [],
@@ -759,7 +760,10 @@ async function callToolkit(server, client, ctx) {
     );
   if (result.ok !== true) {
     const inner = result.value && typeof result.value === "object" ? result.value : {};
-    const message = String(result.error || "The tool failed.").slice(0, 600);
+    const said = String(result.error || "The tool failed.").slice(0, 600);
+    const message = sensitive(said)
+      ? "The tool failed. Its message looks sensitive and was not returned."
+      : said;
     const install = result.needsInstall || inner.needsInstall;
     return textResult(
       ctx.version,
@@ -863,7 +867,7 @@ async function refreshTasks(server) {
  * answer is the state the kernel reports. A run that is longer than the wait answers `running`; the run goes on.
  */
 async function runTask(server, client, args, ctx) {
-  const stopped = () => server.halted || server.cancelled.has(ctx.requestId);
+  const stopped = () => server.halted || server.cancelled.has(callKey(client.id, ctx.requestId));
   const goal = String(args.goal || "").trim();
   const asked = String(args.taskId || "").slice(0, 80);
   const existing = asked ? server.tasks.find((row) => row.id === asked) : null;
@@ -1070,6 +1074,16 @@ function decideApproval(server, id, status) {
   return { ok: true, approval: row };
 }
 
+/** One call of one client: two clients both number their calls from 1. */
+const callKey = (clientId, requestId) => `${clientId}:${typeof requestId}:${requestId}`;
+
+/** The calls that ended last, so a cancel that comes too late does not stop the next call with that number. */
+function rememberEnded(server, key) {
+  server.ended.delete(key);
+  server.ended.add(key);
+  if (server.ended.size > 500) server.ended.delete(server.ended.values().next().value);
+}
+
 async function dispatchTool(server, client, asked, args, params, ctx) {
   if (server.halted)
     return errorResult(ctx.version, "Stop everything is on. Resume FRIDAY before calling tools.");
@@ -1117,8 +1131,8 @@ async function dispatchTool(server, client, asked, args, params, ctx) {
       return pendingResult(ctx.version, openApproval(server, client, tool, args, call), caps);
     }
   }
-  const requestId = ctx.requestId;
-  server.inflight.add(requestId);
+  const key = callKey(client.id, ctx.requestId);
+  server.inflight.add(key);
   try {
     if (tool._friday.risk !== "safe") record(server, client.id, "tool.gate", tool.name);
     const result = await runTool(server, client, tool, args, ctx);
@@ -1136,9 +1150,10 @@ async function dispatchTool(server, client, asked, args, params, ctx) {
     }
     return result;
   } finally {
-    server.inflight.delete(requestId);
+    server.inflight.delete(key);
     // A client numbers its calls again after it reconnects: an old cancel must not stop a new call.
-    server.cancelled.delete(requestId);
+    server.cancelled.delete(key);
+    rememberEnded(server, key);
   }
 }
 
@@ -1293,17 +1308,20 @@ async function handleMessage(server, message, ctx = {}) {
   }
   if (message.id == null) {
     if (message.method === "notifications/cancelled") {
-      server.cancelled.add(message.params?.requestId);
-      // Only the client that started a task ends it.
+      // Only the client that made a call ends it.
       const sender = clientFromToken(
         server,
         ctx.token || message.params?._meta?.[proto.META_FRIDAY_TOKEN] || "",
       );
+      if (!sender) return null;
+      const key = callKey(sender.id, message.params?.requestId);
+      if (server.inflight.has(key) || !server.ended.has(key)) server.cancelled.add(key);
+      if (server.cancelled.size > 500)
+        server.cancelled.delete(server.cancelled.values().next().value);
       for (const run of server.running.values())
-        if (sender && run.clientId === sender.id && run.requestId === message.params?.requestId)
-          run.cancel();
+        if (run.clientId === sender.id && run.requestId === message.params?.requestId) run.cancel();
       const sub = server.listens.get(message.params?.requestId);
-      if (sub) closeListen(server, sub, "cancelled");
+      if (sub && sub.clientId === sender.id) closeListen(server, sub, "cancelled");
     }
     return null;
   }

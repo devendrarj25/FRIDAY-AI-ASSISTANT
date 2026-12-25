@@ -12449,6 +12449,8 @@ ipcMain.on("autonomy:halt-sync", (event, halted) => {
   event.returnValue = autonomyReader.signalHalted(halted);
   // Stop everything ends every background toolkit job (timers, alarms, recordings, downloads, keep-awake) at once.
   if (halted === true) stopToolkitJobs("halted");
+  // And the sandbox runs going on now: an added tool in the middle of its work does not finish it.
+  if (halted === true) stopSandboxRuns();
   // Stop everything closes a realtime voice session too, and drops its resumption handle (a fresh talk next time).
   if (halted === true) closeRealtimeVoice();
   // Stop everything halts every lane of the resource governor; turning it off lets them move again.
@@ -15879,7 +15881,11 @@ ipcMain.handle("capabilities:verify", async (_e, id) => {
     : verifyInstalledCapability(target);
 });
 ipcMain.handle("capabilities:uninstall", (_e, id) => {
-  const result = capabilityIndex.uninstallPack(capabilityRoots(), id);
+  // The keys given to a removed tool lie in the key store, which is not always inside the workspace.
+  const result = capabilityIndex.uninstallPack(
+    { ...capabilityRoots(), keyRoot: keyStoreRoot() },
+    id,
+  );
   if (result.ok) send("capabilities:changed", { removed: result.id });
   return result;
 });
@@ -16116,7 +16122,7 @@ function toolSources() {
       });
     },
     scan: (source) => importer.scanImport({ root: getWorkspaceRoot(), source }),
-    collect: (dir) => toolPack.collectToolPacksFromDir(dir),
+    collect: (dir, options) => toolPack.collectToolPacksFromDir(dir, options),
     prepare: (packs, extra) => toolPack.prepareToolsOnly(packs, extra),
     fetchJson: async (url) => {
       if (!/^https?:\/\//i.test(url)) return { ok: false, error: "Enter an http(s) URL." };
@@ -17759,6 +17765,27 @@ function stopToolkitJobs(reason) {
   }
 }
 
+/** Ends every sandbox process of this run of FRIDAY (Stop everything). Never throws. */
+function stopSandboxRuns() {
+  const mine = `${process.pid}-`;
+  const kill = () => {
+    for (const row of ownerPidRegistry().list())
+      if (row.role === "sandbox" && String(row.session || "").startsWith(mine))
+        appLifecycle.killProcessTree(row.pid, { command: row.command });
+  };
+  try {
+    kill();
+    const stopped = toolLifecycle.stopRuns(kill);
+    if (stopped) log(`added tools: ${stopped} stopped (halted)`);
+  } catch (error) {
+    try {
+      log(`sandbox runs could not be stopped: ${error?.message || error}`);
+    } catch {
+      /* logging is not ready this early */
+    }
+  }
+}
+
 /** An install, an update or a scan changed the PC: the next health read asks again, and the page is told. */
 function clearToolkitHealth() {
   toolFoldersCache = null;
@@ -17931,6 +17958,7 @@ async function toolkitSecretFetch(id, url, options = {}) {
 const ownerDesk = require("./desk-bridge.cjs").createDeskBridge({
   wake: () => send("desk:request", { at: Date.now() }),
   hasWindow: () => Boolean(liveWin()),
+  isHalted: () => ownerAutonomyState().halted === true,
 });
 
 /** The raw services main offers a shipped toolkit; tools.cjs buildServices narrows them per action. */

@@ -69,8 +69,8 @@ unknown bounds blocks pointer actions, and a cut tree with an unreadable focus
 refuses keys and screen reads. Typing is split into 8-character chunks and the
 focus is checked again between chunks. Without `comtypes`, `perceive` does not
 fall back to OCR. `fs.write` keeps a before-copy of an existing file under
-`<workspace>/.friday-trash/before-write/` and returns an undo handle; there is
-no restore button yet. Tests: `kernel/tests/test_control_secure_guard.py`,
+`<workspace>/.friday-trash/before-write/` and returns an undo handle; the
+Recycle Bin toolkit lists these copies and puts one back after asking. Tests: `kernel/tests/test_control_secure_guard.py`,
 `kernel/tests/test_control_secure_depth.py`. Real UI Automation password
 detection and the hit-test pixel space are unverified on the owner's PC.
 
@@ -106,6 +106,18 @@ ASI04, ASI05, ASI07 and ASI08 are given from memory and were not re-read, so che
 - The MCP server is off until the owner turns it on and is loopback only. The awareness resources (`friday://self`, `friday://capabilities`, `friday://pc`, `friday://models`, `friday://catalog`, `friday://doctor`) are read-only, tagged SENSITIVE and `instruction: false`, and scrubbed of user paths, e-mail addresses, phone numbers and token-shaped text. Program names are never exposed on `friday://pc`. Table and scopes: [docs/FRIDAY_MCP.md](docs/FRIDAY_MCP.md); layers: [ARCHITECTURE.md](ARCHITECTURE.md).
 - The self-write set refuses the protected policy files, tests, the evaluator, lock records, the rulebook and the version file after the path is reduced to its canonical form, at every autonomy dial (`src/lib/friday/self/governance.ts`).
 - Tests: `core/__tests__/mcp-awareness-resources.test.ts`, `core/__tests__/pc-awareness-scrub-adversarial.test.ts`, `core/__tests__/protected-files-writable-set.test.ts`, `core/__tests__/self-write-escape.test.ts`. Not run on a real Windows PC or against a live MCP client.
+
+## Toolkits and added tools (2026-12-25; Linux tests only, unverified on Windows)
+
+- An added tool is pinned: the SHA-256 of its manifest and files is taken when it passes the sandbox test and compared with the bytes about to run. A difference switches it off until it is tested again. The pin notices an edit; it does not stop somebody who can also rewrite FRIDAY's own records.
+- Its tier is read from every script at install, on every listing and at every run, and only goes up. A safe tool gets no right to write outside its run folder or to start a program, by the runtime's own permission switch. Without a container engine the sandbox is a guarded process, not a separate system.
+- A tool never holds a key. The main process sends the request to the one https host the key was given for.
+- Text in a tool's or an MCP tool's definition that reads like an order, or hides characters, keeps it from every model until the owner clears it.
+- A model can start safe actions only. A change it asks for is shown with its arguments and waits for the owner's press. The books, private and sensitive output, and a result that holds a password or an identity number are not given to a cloud model.
+- An MCP approval covers one exact call, once. Before, it could be used again for other arguments until it expired.
+- An address is checked when a toolkit's direct connection is really made, so a name that changes its address after the check is refused. Behind a proxy the proxy looks the name up, and only the earlier check applies.
+- Local Share is off until the owner turns it on, listens on one private address for at most ten minutes, serves each file once and is not encrypted on the Wi-Fi.
+- Tests: `core/__tests__/tool-lifecycle.test.ts`, `core/__tests__/tool-hardening.test.ts`, `core/__tests__/tool-pack-import.test.ts`, `core/__tests__/mcp-toolkits.test.ts`, `core/__tests__/toolkit-runtime.test.ts`, `core/__tests__/desk-services.test.ts`, `kernel/tests/test_tool_turn.py`.
 
 ## GitHub Secrets
 

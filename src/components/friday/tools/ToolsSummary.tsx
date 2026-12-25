@@ -3,6 +3,9 @@ import { cn } from "@/lib/utils";
 import type { ToolStatus } from "@/lib/friday/tool-sections";
 import type { ToolCounts } from "./tool-model";
 
+/** Said by a tile whose number has not been read yet: a 0 there would be a claim. */
+const UNREAD = "not read yet";
+
 type Tone = "accent" | "warning" | "destructive" | "muted";
 
 const TONE: Record<Tone, string> = {
@@ -14,14 +17,19 @@ const TONE: Record<Tone, string> = {
 
 export function ToolsSummary({
   counts,
+  shown,
   setupCount,
   runsToday,
   status,
   onStatus,
   onActivity,
 }: {
-  counts: ToolCounts;
-  setupCount: number;
+  /** The actions behind the tiles; null while the list has not been read. */
+  counts: ToolCounts | null;
+  /** How many toolkits a tile's filter lists: the tile shows the number its press opens. */
+  shown: (status: ToolStatus) => number;
+  /** Null while no check of the programs has been read. */
+  setupCount: number | null;
   /** Null while the run log has not been read. */
   runsToday: number | null;
   /** The filter shown now, or null when the list is not open. */
@@ -36,24 +44,47 @@ export function ToolsSummary({
     tone: Tone;
     status?: ToolStatus;
   }[] = [
-    { label: "On", value: counts.on, state: "safe actions", tone: "accent", status: "on" },
-    { label: "Asks", value: counts.asks, state: "ask you first", tone: "warning", status: "asks" },
-    { label: "Off", value: counts.off, state: "not used", tone: "muted", status: "off" },
+    {
+      label: "On",
+      value: counts ? shown("on") : "—",
+      state: counts ? `${counts.on} safe actions` : UNREAD,
+      tone: "accent",
+      status: "on",
+    },
+    {
+      label: "Asks",
+      value: counts ? shown("asks") : "—",
+      state: counts ? `${counts.asks} ask you first` : UNREAD,
+      tone: "warning",
+      status: "asks",
+    },
+    {
+      label: "Off",
+      value: counts ? shown("off") : "—",
+      state: counts ? `${counts.off} actions off` : UNREAD,
+      tone: "muted",
+      status: "off",
+    },
     {
       label: "Needs attention",
-      value: counts.attention,
-      state: counts.attention ? "failed a check" : "all fine",
-      tone: counts.attention ? "destructive" : "muted",
+      value: counts?.attention ?? "—",
+      state: counts ? (counts.attention ? "failed a check" : "all fine") : UNREAD,
+      tone: counts?.attention ? "destructive" : "muted",
       status: "attention",
     },
     {
       label: "Needs setup",
-      value: setupCount,
-      state: setupCount ? "a program to install" : "all ready",
+      value: setupCount ?? "—",
+      state: setupCount === null ? UNREAD : setupCount ? "a program to install" : "all ready",
       tone: setupCount ? "warning" : "muted",
       status: "setup",
     },
-    { label: "Runs today", value: runsToday ?? "—", state: "from the run log", tone: "muted" },
+    {
+      label: "Runs today",
+      value: runsToday ?? "—",
+      state: runsToday === null ? UNREAD : "from the run log",
+      tone: "muted",
+    },
   ];
   return (
     <div
@@ -81,7 +112,9 @@ export function ToolsSummary({
               <span className="font-display text-base font-bold leading-tight text-foreground">
                 {tile.value}
               </span>
-              <span className="truncate text-meta-sm text-muted-foreground">{tile.state}</span>
+              <span className="truncate text-meta-sm text-muted-foreground" title={tile.state}>
+                {tile.state}
+              </span>
             </span>
           </button>
         );

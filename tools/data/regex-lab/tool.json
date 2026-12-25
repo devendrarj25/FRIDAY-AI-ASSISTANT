@@ -223,7 +223,7 @@
       },
       "approvalPrompt": null,
       "phrases": [
-        "what does {pattern} mean",
+        "what does the regex {pattern} mean",
         "explain this regex",
         "ye regex kya karta hai",
         "इस regex का मतलब बताओ",

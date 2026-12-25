@@ -9,7 +9,7 @@ const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { createNet } = require("../../knowledge/lib/net.cjs");
 const { politely, HOUR, MINUTE } = require("../../knowledge/lib/polite.cjs");
-const { clean } = require("../../knowledge/lib/geo.cjs");
+const { clean, createPlaces } = require("../../knowledge/lib/geo.cjs");
 const { vpaOf } = require("../../../productivity/money-desk/lib/upi.cjs");
 const { createBranches, breathe } = require("./branches.cjs");
 
@@ -60,6 +60,11 @@ const BANKS = {
   RATN: "rbl",
   PSIB: "punjab and sind|punjab sind",
 };
+/** "३०२००१" as "302001". */
+const latinDigits = (text) =>
+  String(text == null ? "" : text).replace(/[०-९]/g, (digit) =>
+    String(digit.charCodeAt(0) - 0x966),
+  );
 const plain = (text) =>
   String(text == null ? "" : text)
     .normalize("NFC")
@@ -75,6 +80,22 @@ function create(deps = {}) {
   const branches = createBranches(deps.root);
   const importer = deps.importSkill || ((file) => import(pathToFileURL(file).href));
   const dayText = (at) => new Date(at).toISOString().slice(0, 10);
+
+  /**
+   * The lists hold English names only: a place in another script is asked of OpenStreetMap once.
+   * `{ ok, place, town? }`, `town` being the place with its town.
+   */
+  async function inEnglish(words) {
+    const said = clean(words, 120);
+    if (!/[^\p{Script=Latin}\p{N}\p{P}\p{S}\s]/u.test(said)) return { ok: true, place: said };
+    const found = await createPlaces(net, deps).search(said, { country: "in", limit: 1 });
+    const spot = found.ok && found.places[0] ? found.places[0] : { name: "" };
+    // "मालवीय नगर जयपुर" names the town too, which tells one Malviya Nagar from the others.
+    const town = said.includes(" ") && spot.district ? `${spot.name} ${spot.district}` : spot.name;
+    return /[a-z]/i.test(spot.name)
+      ? { ok: true, place: spot.name, town }
+      : fail(`I could not read “${said}” as an English name. Write the place in English letters.`);
+  }
 
   /* ------------------------------------------------------------ bank branches */
 
@@ -101,9 +122,7 @@ function create(deps = {}) {
     `${b.micr ? ` MICR ${b.micr}.` : ""}${b.payments.length ? ` Takes ${b.payments.join(", ")}.` : ""}`;
 
   async function ifsc(input) {
-    const code = String(input.ifsc || "")
-      .toUpperCase()
-      .replace(/[\s-]/g, "");
+    const code = latinDigits(input.ifsc).toUpperCase().replace(/[\s-]/g, "");
     if (/^\d{6,}$/.test(code))
       return fail("That is a number, not an IFSC. I do not take account numbers.");
     if (!IFSC.test(code))
@@ -143,7 +162,10 @@ function create(deps = {}) {
 
   /** The bank codes a name means, from the everyday names and the names in the list. */
   function banksOf(words, list) {
-    const text = plain(words).replace(/ (?:bank|बैंक)$/u, "") || plain(words);
+    const text =
+      plain(words)
+        .replace(/ (?:ltd|limited)$/, "")
+        .replace(/ (?:bank|बैंक)$/u, "") || plain(words);
     const whole = plain(words);
     if (/^[a-z]{4}$/.test(whole) && list.banks[whole.toUpperCase()]) return [whole.toUpperCase()];
     for (const [code, names] of Object.entries(BANKS))
@@ -159,14 +181,16 @@ function create(deps = {}) {
   }
 
   async function findBranch(input) {
-    const place = plain(input.place);
-    if (!place) return fail("Say the place: the town, the area or the branch name.");
+    if (!plain(input.place)) return fail("Say the place: the town, the area or the branch name.");
     const list = branches.index();
     if (!list)
       return fail(
         "The list of bank branches is not on this PC yet. Run “Download the bank branch list” once (about 36 MB); after that branches are found offline.",
         { needsDownload: true },
       );
+    const english = await inEnglish(input.place);
+    if (!english.ok) return english;
+    const place = plain(english.town || english.place);
     let codes = Object.keys(list.banks);
     if (input.bank) {
       codes = banksOf(input.bank, list);
@@ -269,7 +293,7 @@ function create(deps = {}) {
   }
 
   async function pincode(input) {
-    const pin = String(input.pincode == null ? "" : input.pincode).replace(/[\s-]/g, "");
+    const pin = latinDigits(input.pincode).replace(/[\s-]/g, "");
     if (!/^[1-9]\d{5}$/.test(pin)) return fail("A PIN code is 6 digits and does not start with 0.");
     const got = await offices(`pincode/${pin}`);
     if (got.ok) {
@@ -315,7 +339,10 @@ function create(deps = {}) {
   }
 
   async function findPincode(input) {
-    const name = String(input.area || "")
+    if (!plain(input.area)) return fail("Say the post office or the area.");
+    const english = await inEnglish(input.area);
+    if (!english.ok) return english;
+    const name = english.place
       .replace(/[^\p{L}\p{M}\p{N}.()\- ]+/gu, " ")
       .replace(/\s+/g, " ")
       .trim();
@@ -374,7 +401,7 @@ function create(deps = {}) {
   }
 
   async function validate(input) {
-    const value = String(input.value == null ? "" : input.value).trim();
+    const value = latinDigits(input.value).trim();
     if (!value) return fail("Give the code to check.");
     const seen = kindOf(value);
     if (seen === "number")

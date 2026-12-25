@@ -49,7 +49,7 @@ const ps = (ctx, params) =>
 /* ----------------------------------------------------------------- secrets */
 
 const SECRET_NAME =
-  /(?:^|[_.-])(?:api|key|token|secret|passw(?:or)?d|pwd|credential|auth|private|dsn|cookie|session)(?:s|$|[_.-])|apikey|accesskey|connectionstring/i;
+  /(?:^|[_.-])(?:api|key|pwd|auth|private|dsn|cookie|session)(?:s|$|[_.-])|token|secret|passw(?:or)?d|passphrase|credential|(?:api|access|private|auth)key|connectionstring/i;
 const SECRET_VALUE =
   /^(?:sk-|ghp_|github_pat_|gho_|xox[abp]-|AKIA|AIza|eyJ)[\w.-]{8,}|:\/\/[^/\s:]+:[^@\s]+@/;
 const shown = (name, value) =>
@@ -123,6 +123,22 @@ async function readAll(ctx) {
 }
 
 /**
+ * What a write that ended without a clear answer (it was cut off, or failed half way) really left behind: "after" when
+ * every value is the wanted one, "before" when none moved, else "mixed". `rows` is `[{ name, before, after }]`.
+ */
+async function landed(ctx, rows) {
+  const now = await readAll(ctx);
+  if (!now.ok) return "mixed";
+  const all = (key) =>
+    rows.every(
+      (row) => (now.user.get(row.name.toLowerCase())?.value ?? null) === (row[key] ?? null),
+    );
+  return all("after") ? "after" : all("before") ? "before" : "mixed";
+}
+const NOT_TOLD =
+  "The change is in place, but Windows did not finish telling running programs. Sign out and in again.";
+
+/**
  * Writes this user's variables: `changes` is `[{ name, value|null, kind? }]`. The old values are kept first; without
  * that record nothing is written. The helper refuses when a value moved since it was read.
  */
@@ -162,15 +178,30 @@ async function write(input, ctx, state, what, changes) {
       error: `Nothing was changed: the old value could not be kept for undo. ${saved.error}`,
     };
   const out = await ps(ctx, payload);
-  if (!out.ok) {
-    if (out.moved || !(out.wrong && [out.wrong].flat().length)) await kept.write(stepId, null);
+  const wrong = [out.wrong || []].flat();
+  const left =
+    out.ok || out.moved || wrong.length
+      ? null
+      : await landed(
+          ctx,
+          rows.map((row) => ({
+            name: row.name,
+            before: row.before ? row.before.value : null,
+            after: row.value,
+          })),
+        );
+  if (!out.ok && left !== "after") {
+    // The old values are forgotten only when it is sure that nothing changed.
+    if (out.moved || left === "before") await kept.write(stepId, null);
     return {
       ok: false,
       error: out.moved
         ? `${out.moved} was changed by another program just now, so FRIDAY changed nothing. Try again.`
-        : out.wrong && [out.wrong].flat().length
-          ? `Windows did not keep ${[out.wrong].flat().join(", ")}. undo_last puts the old values back.`
-          : out.error || "Windows did not take the change.",
+        : wrong.length
+          ? `Windows did not keep ${wrong.join(", ")}. undo_last puts the old values back.`
+          : left === "mixed"
+            ? `The change may be half done: ${out.error || "Windows gave no answer."} The old values are kept; undo_last can put them back.`
+            : out.error || "Windows did not take the change.",
     };
   }
   const steps = await undoSteps(kept);
@@ -179,9 +210,11 @@ async function write(input, ctx, state, what, changes) {
   return {
     ok: true,
     undo: "undo_last",
-    note: out.told
-      ? "Open a new terminal; the ones already open keep the old values."
-      : "Sign out and in again; Windows did not pass the change on to running programs.",
+    note: left
+      ? NOT_TOLD
+      : out.told
+        ? "Open a new terminal; the ones already open keep the old values."
+        : "Sign out and in again; Windows did not pass the change on to running programs.",
   };
 }
 
@@ -406,7 +439,7 @@ function readEnvFile(folder, name) {
     return null;
   }
   if (!stat.isFile() || stat.size > 1024 * 1024) return null;
-  return E.parse(fs.readFileSync(file, "utf8"));
+  return E.parse(E.decode(fs.readFileSync(file)));
 }
 
 async function envFileCheck(input, ctx) {
@@ -457,6 +490,10 @@ async function envFileCheck(input, ctx) {
     problems.push(`Still a placeholder: ${live.placeholders.join(", ")}.`);
   if (live && live.duplicates.length)
     problems.push(`Listed twice (the last one counts): ${live.duplicates.join(", ")}.`);
+  if (live && E.isUtf16(fs.readFileSync(path.join(at.path, ".env"))))
+    problems.push(
+      ".env is saved as UTF-16 (older PowerShell does that with >), which most programs cannot read. Save it again as UTF-8.",
+    );
   if (live && live.badLines.length)
     problems.push(`Lines that are not KEY=value: ${live.badLines.join(", ")}.`);
   if (tracked)
@@ -769,7 +806,18 @@ const ACTIONS = {
         expect: row.value,
       })),
     });
-    if (!out.ok)
+    // An undo that was cut off may have done its work, and one that did is not refused the next time.
+    const back =
+      !out.ok &&
+      (await landed(
+        ctx,
+        step.rows.map((row) => ({
+          name: row.name,
+          before: row.value,
+          after: row.before ? row.before.value : null,
+        })),
+      )) === "after";
+    if (!out.ok && !back)
       return {
         ok: false,
         error: out.moved
@@ -786,7 +834,7 @@ const ACTIONS = {
         name: row.name,
         now: shown(row.name, row.before ? row.before.value : null),
       })),
-      note: "Open a new terminal to use the old values.",
+      note: back ? NOT_TOLD : "Open a new terminal to use the old values.",
     };
   },
   env_file_check: envFileCheck,

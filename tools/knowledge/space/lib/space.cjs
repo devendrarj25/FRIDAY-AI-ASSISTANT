@@ -59,7 +59,9 @@ function geomagneticLatitude(lat, lon) {
 }
 
 const G_WORDS = ["none", "minor", "moderate", "strong", "severe", "extreme"];
-const gOfKp = (kp) => (kp >= 9 ? 5 : kp >= 8 ? 4 : kp >= 7 ? 3 : kp >= 6 ? 2 : kp >= 5 ? 1 : 0);
+/** NOAA counts in thirds: 4.67 ("5-") is a G1 storm already; only a full 9 is a G5. */
+const gOfKp = (kp) =>
+  kp >= 9 ? 5 : kp >= 7.6 ? 4 : kp >= 6.6 ? 3 : kp >= 5.6 ? 2 : kp >= 4.6 ? 1 : 0;
 const R_EFFECT = "short radio fades on the sunlit side";
 const S_EFFECT = "more radiation for satellites and polar flights";
 

@@ -474,7 +474,10 @@ describe("Audio & Video Studio: actions", () => {
       ctxFor(ws),
     );
     expect(got).toMatchObject({ ok: true, out: path.join(ws, "clip-trim.mp4") });
-    expect(runner.calls[0]!.args).toEqual([
+    // The length is read first, so a cut never begins after the end.
+    expect(runner.calls).toHaveLength(2);
+    expect(runner.calls[0]!.args).toContain("-show_format");
+    expect(runner.calls[1]!.args).toEqual([
       "-hide_banner",
       "-n",
       "-ss",
@@ -489,7 +492,7 @@ describe("Audio & Video Studio: actions", () => {
       "make_zero",
       path.join(ws, "clip-trim.mp4"),
     ]);
-    expect(runner.calls[0]!.opts.politeStop).toBe(true);
+    expect(runner.calls[1]!.opts.politeStop).toBe(true);
     const started = seen.find((list) => list.length === 1)[0];
     expect(started.toolkitId).toBe("tools/media/av-studio");
     expect(["media", "recording"]).toContain(started.kind);

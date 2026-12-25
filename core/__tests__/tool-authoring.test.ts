@@ -26,6 +26,7 @@ import {
   permissionLines,
   planOwnTurnOn,
   runtimeOutdated,
+  slugOf,
   toolkitView,
   type ToolkitView,
 } from "../../src/components/friday/tools/tool-model";
@@ -103,6 +104,66 @@ describe("search and problems", () => {
     expect(matchesQuery(t, "@off")).toBe(true);
     expect(matchesQuery(t, "@failed")).toBe(false);
     expect(matchesQuery(t, "@constructor")).toBe(false);
+  });
+
+  it("finds a toolkit in English, Hinglish and Devanagari, with the words in any order", () => {
+    const pdf = kit({ name: "PDF Studio", keywords: ["pdf"] }, [
+      { name: "merge", summary: "Join files into one", phrases: ["pdf jodo", "पीडीएफ जोड़ो"] },
+      { name: "split", summary: "Cut a file into parts" },
+    ] as never);
+    const sound = kit({ name: "Windows Settings" }, [
+      {
+        name: "set_volume",
+        summary: "Set the volume",
+        phrases: ["volume kam karo", "आवाज़ कम करो"],
+      },
+      { name: "wifi_status", summary: "Say which network this PC is on", phrases: ["wifi check"] },
+    ] as never);
+    const found = (t: typeof pdf, query: string) => [
+      matchesQuery(t, query),
+      matchingActions(t, query).map((a) => a.name),
+    ];
+    for (const query of ["merge pdf", "pdf merge", "PDF jodo", "pdf जोड़ो", "जोड़"])
+      expect(found(pdf, query), query).toEqual([true, ["merge"]]);
+    for (const query of ["आवाज़", "awaz", "awaaz kam karo", "आवाज़ कम"])
+      expect(found(sound, query), query).toEqual([true, ["set_volume"]]);
+    for (const query of ["wi-fi", "वाईफाई", "setvolume", "WindowsSettings"])
+      expect(matchesQuery(sound, query), query).toBe(true);
+    for (const query of ["merge", "pdf volume", "मौसम", "💡", "@me xyz"])
+      expect(matchesQuery(sound, query), query).toBe(false);
+    // A toolkit whose text changed is not answered from its old index.
+    expect(matchesQuery(kit({ name: "Renamed" }), "Windows Settings")).toBe(false);
+  });
+
+  it("shows a tool's own words without marks that turn them around, and Hindi as it is written", () => {
+    const t = kit(
+      {
+        name: "Safe \u202Egpj.exe",
+        summary: "\u2066क्\u200Dष\u2069",
+        approvalPrompt: "Read \u200Fonly?",
+      },
+      [{ name: "go", summary: "\u202Dgo" }],
+    );
+    expect([t.name, t.summary, t.approvalPrompt, t.actions[0]!.summary]).toEqual([
+      "Safe gpj.exe",
+      "क्\u200Dष",
+      "Read only?",
+      "go",
+    ]);
+  });
+
+  it("gives a name in any script its own steady id, and a Latin one the id it always had", () => {
+    expect(slugOf("Shout Text")).toBe("shout-text");
+    expect(slugOf("Café Bill’s – 2")).toBe("cafe-bill-s-2");
+    expect(slugOf("  !! ")).toBe("");
+    const hindi = slugOf("चिल्लाओ");
+    expect(hindi).toMatch(/^tool-[a-z0-9]+$/);
+    expect(slugOf(" चिल्लाओ ")).toBe(hindi);
+    expect(slugOf("चिल्लाना")).not.toBe(hindi);
+    expect(slugOf("चिल्लाओ 2")).toMatch(/^2-[a-z0-9]+$/);
+    const built = buildCustomPack({ ...draftFromTemplate("text", "js"), name: "चिल्लाओ" });
+    expect(built).toMatchObject({ ok: true, id: `tools/custom/${hindi}` });
+    expect(nextFreeName("चिल्लाओ", new Set([`tools/custom/${hindi}`]))).toBe("चिल्लाओ 2");
   });
 
   it("turns on only safe, plain actions of a tool that passed and has not changed since", () => {

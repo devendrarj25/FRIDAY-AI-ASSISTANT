@@ -1,11 +1,11 @@
 // FRIDAY · tools/filesystem/files · lib/file-tree (was tools/filesystem/file-tree)
 //
-// Bounded readdir walk under friday-contract.resolveInside.
+// Bounded readdir walk inside the FRIDAY folder.
 const path = require("node:path");
 const ELECTRON = path.join(__dirname, "..", "..", "..", "..", "electron");
 
 const fs = require("node:fs");
-const contract = require(path.join(ELECTRON, "friday-contract.cjs"));
+const { locate } = require(path.join(ELECTRON, "workspace-file.cjs"));
 
 function workspaceRoot(input = {}) {
   const contract = require(path.join(ELECTRON, "friday-contract.cjs"));
@@ -21,7 +21,7 @@ function needRoot(root) {
 }
 
 function inside(root, inputPath) {
-  return contract.resolveInside(root, inputPath);
+  return locate(root, inputPath, { keys: true });
 }
 
 function tree(dir, rel, cap, out) {

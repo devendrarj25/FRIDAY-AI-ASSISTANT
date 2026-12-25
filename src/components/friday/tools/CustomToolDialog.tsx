@@ -315,23 +315,33 @@ export function CustomToolDialog({
                 </Button>
               </div>
               <div className="grid gap-2 sm:grid-cols-[2fr_1fr]">
-                <Textarea
-                  value={action.params}
-                  onChange={(event) => patchAction(index, { params: event.target.value })}
-                  aria-label={`Action ${index + 1} parameters (JSON schema)`}
-                  className="h-36 font-mono text-xs"
-                  spellCheck={false}
-                  disabled={busy}
-                />
-                <Textarea
-                  value={action.example}
-                  onChange={(event) => patchAction(index, { example: event.target.value })}
-                  aria-label={`Action ${index + 1} example (JSON)`}
-                  placeholder='{"text":"hello"}'
-                  className="h-36 font-mono text-xs"
-                  spellCheck={false}
-                  disabled={busy}
-                />
+                <div className="space-y-1">
+                  <p className="label-xs text-muted-foreground" aria-hidden="true">
+                    Parameters (JSON schema)
+                  </p>
+                  <Textarea
+                    value={action.params}
+                    onChange={(event) => patchAction(index, { params: event.target.value })}
+                    aria-label={`Action ${index + 1} parameters (JSON schema)`}
+                    className="h-36 font-mono text-xs"
+                    spellCheck={false}
+                    disabled={busy}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <p className="label-xs text-muted-foreground" aria-hidden="true">
+                    Example (JSON)
+                  </p>
+                  <Textarea
+                    value={action.example}
+                    onChange={(event) => patchAction(index, { example: event.target.value })}
+                    aria-label={`Action ${index + 1} example (JSON)`}
+                    placeholder='{"text":"hello"}'
+                    className="h-36 font-mono text-xs"
+                    spellCheck={false}
+                    disabled={busy}
+                  />
+                </div>
               </div>
             </div>
           ))}
@@ -357,6 +367,9 @@ export function CustomToolDialog({
             Add action
           </Button>
 
+          <p className="label-xs text-muted-foreground" aria-hidden="true">
+            Code
+          </p>
           <Textarea
             value={draft.code}
             onChange={(event) => setDraft({ ...draft, code: event.target.value })}

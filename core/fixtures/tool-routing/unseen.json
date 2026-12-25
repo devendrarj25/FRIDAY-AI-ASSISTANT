@@ -1,0 +1,2163 @@
+{
+ "about": "Everyday requests and talk that no phrase of a toolkit was written for: what the router must do with words it has not seen.",
+ "requests": [
+  {
+   "say": "is photoshop installed on my pc and where",
+   "lang": "en",
+   "pick": "tools/applications/apps-windows#which"
+  },
+  {
+   "say": "क्रोम बंद कर दो",
+   "lang": "hi",
+   "pick": "tools/applications/apps-windows#close",
+   "args": {
+    "title": "क्रोम"
+   }
+  },
+  {
+   "say": "chrome ko minimize kar do",
+   "lang": "hinglish",
+   "pick": "tools/applications/window-layout#minimize",
+   "args": {
+    "title": "chrome"
+   }
+  },
+  {
+   "say": "save this window layout as coding",
+   "lang": "en",
+   "pick": "tools/applications/window-layout#save_layout",
+   "args": {
+    "name": "coding"
+   }
+  },
+  {
+   "say": "which work setups do i have",
+   "lang": "en",
+   "pick": "tools/applications/work-setups#list_setups"
+  },
+  {
+   "say": "clipboard me kya hai",
+   "lang": "hinglish",
+   "pick": "tools/automation/clipboard-manager#read"
+  },
+  {
+   "say": "clipboard history saaf kar do",
+   "lang": "hinglish",
+   "pick": "tools/automation/clipboard-manager#history_clear"
+  },
+  {
+   "say": "read what is written on my screen",
+   "lang": "en",
+   "pick": "tools/automation/desktop-control#read_screen_text"
+  },
+  {
+   "say": "screen par kya likha hai padho",
+   "lang": "hinglish",
+   "pick": "tools/automation/desktop-control#read_screen_text"
+  },
+  {
+   "say": "open wikipedia.org and tell me what is on it",
+   "lang": "en",
+   "pick": [
+    "tools/browser/browser-pilot#open",
+    "tools/browser/web#extract_text",
+    "tools/browser/web#preview"
+   ]
+  },
+  {
+   "say": "search the web for best budget phones under 20000",
+   "lang": "en",
+   "pick": "tools/browser/web#search"
+  },
+  {
+   "say": "google karo sasti flight delhi se mumbai",
+   "lang": "hinglish",
+   "pick": "tools/browser/web#search",
+   "args": {
+    "query": "sasti flight delhi se mumbai"
+   }
+  },
+  {
+   "say": "https://example.com/page se saare links nikalo",
+   "lang": "hinglish",
+   "pick": "tools/browser/web#extract_links",
+   "args": {
+    "url": "https://example.com/page"
+   }
+  },
+  {
+   "say": "download https://example.com/a.pdf",
+   "lang": "en",
+   "pick": [
+    "tools/browser/web#download",
+    "tools/network/downloads#add"
+   ],
+   "args": {
+    "url": "https://example.com/a.pdf"
+   }
+  },
+  {
+   "say": "bitcoin kitne ka hai",
+   "lang": "hinglish",
+   "pick": "tools/data/crypto-prices#price",
+   "args": {
+    "coin": "bitcoin"
+   }
+  },
+  {
+   "say": "top 10 cryptocurrencies",
+   "lang": "en",
+   "pick": "tools/data/crypto-prices#top"
+  },
+  {
+   "say": "show the tables in shop.db",
+   "lang": "en",
+   "pick": "tools/data/database#tables",
+   "args": {
+    "path": "shop.db"
+   }
+  },
+  {
+   "say": "shop.db ke customers table ki pehli 10 rows dikhao",
+   "lang": "hinglish",
+   "pick": "tools/data/database#sample",
+   "args": {
+    "path": "shop.db",
+    "table": "customers"
+   }
+  },
+  {
+   "say": "generate a 20 character password",
+   "lang": "en",
+   "pick": "tools/data/generators#password",
+   "args": {
+    "length": 20
+   }
+  },
+  {
+   "say": "ek mazboot password bana do",
+   "lang": "hinglish",
+   "pick": "tools/data/generators#password"
+  },
+  {
+   "say": "wifi qr code banao \"WIFI:S:home;;\"",
+   "lang": "hinglish",
+   "pick": "tools/data/generators#qr"
+  },
+  {
+   "say": "pick a random number between 1 and 50",
+   "lang": "en",
+   "pick": "tools/math/calc-time#random",
+   "args": {
+    "min": 1,
+    "max": 50
+   }
+  },
+  {
+   "say": "roll a dice",
+   "lang": "en",
+   "pick": "tools/math/calc-time#random"
+  },
+  {
+   "say": "returns of parag parikh flexi cap fund",
+   "lang": "en",
+   "pick": "tools/data/mutual-funds#returns"
+  },
+  {
+   "say": "explain the regex ^\\d{3}-\\d+$",
+   "lang": "en",
+   "pick": "tools/data/regex-lab#explain"
+  },
+  {
+   "say": "india ki population kitni hai",
+   "lang": "hinglish",
+   "pick": "tools/data/world-data#indicator",
+   "args": {
+    "country": "india"
+   }
+  },
+  {
+   "say": "compare gdp of india and china",
+   "lang": "en",
+   "pick": "tools/data/world-data#compare"
+  },
+  {
+   "say": "भारत की जीडीपी कितनी है",
+   "lang": "hi",
+   "pick": "tools/data/world-data#indicator"
+  },
+  {
+   "say": "is docker running",
+   "lang": "en",
+   "pick": "tools/developer/dev-runner#docker_status"
+  },
+  {
+   "say": "which python packages are installed",
+   "lang": "en",
+   "pick": "tools/developer/dev-runner#pip_list"
+  },
+  {
+   "say": "run the tests of my project",
+   "lang": "en",
+   "pick": "tools/developer/dev-runner#run_tests"
+  },
+  {
+   "say": "npm scripts dikhao",
+   "lang": "hinglish",
+   "pick": "tools/developer/dev-runner#npm_scripts"
+  },
+  {
+   "say": "git commit karo message \"fix typo\"",
+   "lang": "hinglish",
+   "pick": "tools/developer/git-code#commit",
+   "args": {
+    "message": "fix typo"
+   }
+  },
+  {
+   "say": "last 5 commits dikhao",
+   "lang": "hinglish",
+   "pick": "tools/developer/git-code#log"
+  },
+  {
+   "say": "open issues of facebook/react",
+   "lang": "en",
+   "pick": "tools/developer/github#issues",
+   "args": {
+    "repo": "facebook/react"
+   }
+  },
+  {
+   "say": "latest release of nodejs/node",
+   "lang": "en",
+   "pick": "tools/developer/github#releases",
+   "args": {
+    "repo": "nodejs/node"
+   }
+  },
+  {
+   "say": "is CVE-2024-3094 dangerous",
+   "lang": "en",
+   "pick": "tools/developer/security-advisories#cve",
+   "args": {
+    "cve": "CVE-2024-3094"
+   }
+  },
+  {
+   "say": "is there any known vulnerability in log4j",
+   "lang": "en",
+   "pick": "tools/developer/security-advisories#package_vulns"
+  },
+  {
+   "say": "bluetooth devices dikhao",
+   "lang": "hinglish",
+   "pick": "tools/devices/devices-hub#bluetooth_list"
+  },
+  {
+   "say": "which devices are on my wifi",
+   "lang": "en",
+   "pick": "tools/devices/devices-hub#network_discover"
+  },
+  {
+   "say": "print report.pdf",
+   "lang": "en",
+   "pick": "tools/devices/printers#print",
+   "args": {
+    "path": "report.pdf"
+   }
+  },
+  {
+   "say": "printer me kya atka hai",
+   "lang": "hinglish",
+   "pick": "tools/devices/printers#queue"
+  },
+  {
+   "say": "report.pdf ki 2 copy print karo",
+   "lang": "hinglish",
+   "pick": "tools/devices/printers#print",
+   "args": {
+    "path": "report.pdf",
+    "copies": 2
+   }
+  },
+  {
+   "say": "convert notes.docx to pdf",
+   "lang": "en",
+   "pick": "tools/documents/format-convert#document",
+   "args": {
+    "path": "notes.docx",
+    "to": "pdf"
+   }
+  },
+  {
+   "say": "merge a.pdf and b.pdf into c.pdf",
+   "lang": "en",
+   "pick": "tools/documents/pdf-studio#merge",
+   "args": {
+    "out": "c.pdf"
+   }
+  },
+  {
+   "say": "a.pdf aur b.pdf ko jod do",
+   "lang": "hinglish",
+   "pick": "tools/documents/pdf-studio#merge"
+  },
+  {
+   "say": "how many pages does book.pdf have",
+   "lang": "en",
+   "pick": "tools/documents/pdf-studio#info",
+   "args": {
+    "path": "book.pdf"
+   }
+  },
+  {
+   "say": "make scan.pdf smaller",
+   "lang": "en",
+   "pick": "tools/documents/pdf-studio#compress",
+   "args": {
+    "path": "scan.pdf"
+   }
+  },
+  {
+   "say": "make a presentation about solar energy",
+   "lang": "en",
+   "pick": "tools/documents/slides-studio#make_deck"
+  },
+  {
+   "say": "solar energy par ppt banao",
+   "lang": "hinglish",
+   "pick": "tools/documents/slides-studio#make_deck"
+  },
+  {
+   "say": "which sheets are in budget.xlsx",
+   "lang": "en",
+   "pick": "tools/documents/spreadsheets#sheets",
+   "args": {
+    "path": "budget.xlsx"
+   }
+  },
+  {
+   "say": "average of the salary column in staff.xlsx",
+   "lang": "en",
+   "pick": "tools/documents/spreadsheets#stats",
+   "args": {
+    "path": "staff.xlsx",
+    "column": "salary"
+   }
+  },
+  {
+   "say": "unzip photos.zip",
+   "lang": "en",
+   "pick": "tools/filesystem/archives#extract",
+   "args": {
+    "archive": "photos.zip"
+   }
+  },
+  {
+   "say": "photos.zip me kya kya hai",
+   "lang": "hinglish",
+   "pick": "tools/filesystem/archives#list",
+   "args": {
+    "archive": "photos.zip"
+   }
+  },
+  {
+   "say": "back up C:\\Docs to D:\\Backup",
+   "lang": "en",
+   "pick": "tools/filesystem/backup-sync#backup",
+   "args": {
+    "source": "C:\\Docs",
+    "dest": "D:\\Backup"
+   }
+  },
+  {
+   "say": "D:\\Backup me kya backup hoga dikhao C:\\Docs se",
+   "lang": "hinglish",
+   "pick": "tools/filesystem/backup-sync#plan"
+  },
+  {
+   "say": "rename all files in C:\\Pics with a number",
+   "lang": "en",
+   "pick": "tools/filesystem/bulk-rename#number",
+   "args": {
+    "folder": "C:\\Pics"
+   }
+  },
+  {
+   "say": "find where the function parseWhen is defined",
+   "lang": "en",
+   "pick": "tools/filesystem/code-search#symbols",
+   "args": {
+    "name": "parseWhen"
+   }
+  },
+  {
+   "say": "how many todos are in the code",
+   "lang": "en",
+   "pick": "tools/filesystem/code-search#todo_scan"
+  },
+  {
+   "say": "how much space is left on my c drive",
+   "lang": "en",
+   "pick": "tools/filesystem/disk-analyzer#drives"
+  },
+  {
+   "say": "delete old.txt",
+   "lang": "en",
+   "pick": "tools/filesystem/files#delete",
+   "args": {
+    "path": "old.txt"
+   }
+  },
+  {
+   "say": "copy a.txt to D:\\stuff",
+   "lang": "en",
+   "pick": "tools/filesystem/files#copy",
+   "args": {
+    "from": "a.txt",
+    "to": "D:\\stuff"
+   }
+  },
+  {
+   "say": "restore the file i just deleted",
+   "lang": "en",
+   "pick": "tools/filesystem/recycle-bin#restore_last"
+  },
+  {
+   "say": "any earthquakes near delhi today",
+   "lang": "en",
+   "pick": "tools/knowledge/alerts#earthquakes_near",
+   "args": {
+    "place": "Delhi"
+   }
+  },
+  {
+   "say": "bhukamp aaya kya abhi",
+   "lang": "hinglish",
+   "pick": [
+    "tools/knowledge/alerts#earthquakes_near",
+    "tools/knowledge/alerts#earthquakes_recent"
+   ]
+  },
+  {
+   "say": "next episode of severance",
+   "lang": "en",
+   "pick": "tools/knowledge/books-shows#next_episode",
+   "args": {
+    "show": "severance"
+   }
+  },
+  {
+   "say": "SBIN0001234 kis branch ka hai",
+   "lang": "hinglish",
+   "pick": "tools/knowledge/india-codes#ifsc",
+   "args": {
+    "ifsc": "SBIN0001234"
+   }
+  },
+  {
+   "say": "110001 pincode kahan ka hai",
+   "lang": "hinglish",
+   "pick": "tools/knowledge/india-codes#pincode",
+   "args": {
+    "pincode": "110001"
+   }
+  },
+  {
+   "say": "who was srinivasa ramanujan",
+   "lang": "en",
+   "pick": "tools/knowledge/knowledge#summary"
+  },
+  {
+   "say": "tell me about the taj mahal",
+   "lang": "hinglish",
+   "pick": "tools/knowledge/knowledge#summary"
+  },
+  {
+   "say": "ताजमहल के बारे में बताओ",
+   "lang": "hi",
+   "pick": "tools/knowledge/knowledge#summary"
+  },
+  {
+   "say": "what does ephemeral mean",
+   "lang": "en",
+   "pick": "tools/knowledge/knowledge#define",
+   "args": {
+    "word": "ephemeral"
+   }
+  },
+  {
+   "say": "another word for happy",
+   "lang": "en",
+   "pick": "tools/knowledge/knowledge#synonyms",
+   "args": {
+    "word": "happy"
+   }
+  },
+  {
+   "say": "opposite of brave",
+   "lang": "en",
+   "pick": "tools/knowledge/knowledge#antonyms",
+   "args": {
+    "word": "brave"
+   }
+  },
+  {
+   "say": "जिम्मेदारी का मतलब क्या है",
+   "lang": "hi",
+   "pick": "tools/knowledge/knowledge#define"
+  },
+  {
+   "say": "delhi se jaipur kitni door hai",
+   "lang": "hinglish",
+   "pick": [
+    "tools/knowledge/maps-routes#route",
+    "tools/knowledge/maps-routes#distance_straight"
+   ]
+  },
+  {
+   "say": "दिल्ली से आगरा कितना दूर है",
+   "lang": "hi",
+   "pick": [
+    "tools/knowledge/maps-routes#route",
+    "tools/knowledge/maps-routes#distance_straight"
+   ]
+  },
+  {
+   "say": "aaj ki khabrein sunao",
+   "lang": "hinglish",
+   "pick": [
+    "tools/knowledge/news-feeds#headlines",
+    "tools/knowledge/news-feeds#read"
+   ]
+  },
+  {
+   "say": "आज की ताज़ा खबर",
+   "lang": "hi",
+   "pick": [
+    "tools/knowledge/news-feeds#headlines",
+    "tools/knowledge/news-feeds#read"
+   ]
+  },
+  {
+   "say": "find research papers on sleep and memory",
+   "lang": "en",
+   "pick": "tools/knowledge/papers#search"
+  },
+  {
+   "say": "cite \"Attention Is All You Need\" in apa",
+   "lang": "en",
+   "pick": "tools/knowledge/papers#cite"
+  },
+  {
+   "say": "aaj chand kaisa hai",
+   "lang": "hinglish",
+   "pick": "tools/knowledge/space#moon_phase"
+  },
+  {
+   "say": "quiz me on my biology deck",
+   "lang": "hinglish",
+   "pick": "tools/knowledge/study-cards#quiz",
+   "args": {
+    "deck": "biology"
+   }
+  },
+  {
+   "say": "make flashcards from notes.txt",
+   "lang": "en",
+   "pick": "tools/knowledge/study-cards#make_from_text"
+  },
+  {
+   "say": "do i need an umbrella in mumbai today",
+   "lang": "en",
+   "pick": "tools/knowledge/weather#rain_check",
+   "args": {
+    "place": "Mumbai"
+   }
+  },
+  {
+   "say": "kal lucknow me barish hogi kya",
+   "lang": "hinglish",
+   "pick": "tools/knowledge/weather#rain_check",
+   "args": {
+    "place": "Lucknow"
+   }
+  },
+  {
+   "say": "pune ka mausam batao",
+   "lang": "hinglish",
+   "pick": [
+    "tools/knowledge/weather#current",
+    "tools/knowledge/weather#forecast"
+   ],
+   "args": {
+    "place": "Pune"
+   }
+  },
+  {
+   "say": "sunset time in goa",
+   "lang": "en",
+   "pick": "tools/knowledge/weather#sun",
+   "args": {
+    "place": "Goa"
+   }
+  },
+  {
+   "say": "70 kg in pounds",
+   "lang": "en",
+   "pick": "tools/math/math-units#convert",
+   "args": {
+    "value": 70,
+    "from": "kg"
+   }
+  },
+  {
+   "say": "100 dollar kitne rupaye",
+   "lang": "hinglish",
+   "pick": "tools/math/math-units#currency",
+   "args": {
+    "amount": 100,
+    "from": "USD",
+    "to": "INR"
+   }
+  },
+  {
+   "say": "emi for 10 lakh at 9 percent for 5 years",
+   "lang": "en",
+   "pick": "tools/math/math-units#emi",
+   "args": {
+    "principal": 1000000,
+    "ratePct": 9,
+    "months": 60
+   }
+  },
+  {
+   "say": "is 26 january a holiday",
+   "lang": "en",
+   "pick": "tools/time/holidays#is_holiday"
+  },
+  {
+   "say": "agli chutti kab hai",
+   "lang": "hinglish",
+   "pick": "tools/time/holidays#next"
+  },
+  {
+   "say": "trim intro.mp4 from 0:10 to 0:40",
+   "lang": "en",
+   "pick": "tools/media/av-studio#trim",
+   "args": {
+    "path": "intro.mp4",
+    "start": "0:10",
+    "end": "0:40"
+   }
+  },
+  {
+   "say": "song.wav ko mp3 me badlo",
+   "lang": "hinglish",
+   "pick": "tools/media/av-studio#convert",
+   "args": {
+    "path": "song.wav",
+    "to": "mp3"
+   }
+  },
+  {
+   "say": "extract the audio from lecture.mp4",
+   "lang": "en",
+   "pick": "tools/media/av-studio#extract_audio",
+   "args": {
+    "path": "lecture.mp4"
+   }
+  },
+  {
+   "say": "lecture.mp4 ka size kam karo",
+   "lang": "hinglish",
+   "pick": "tools/media/av-studio#compress_video",
+   "args": {
+    "path": "lecture.mp4"
+   }
+  },
+  {
+   "say": "make podcast.mp4 vertical for reels",
+   "lang": "en",
+   "pick": "tools/media/creator-kit#vertical_clip",
+   "args": {
+    "path": "podcast.mp4"
+   }
+  },
+  {
+   "say": "resize photo.jpg to 800x600",
+   "lang": "en",
+   "pick": "tools/media/image-studio#resize",
+   "args": {
+    "path": "photo.jpg",
+    "width": 800,
+    "height": 600
+   }
+  },
+  {
+   "say": "photo.png ko jpg me convert karo",
+   "lang": "hinglish",
+   "pick": "tools/media/image-studio#convert",
+   "args": {
+    "path": "photo.png",
+    "to": "jpg"
+   }
+  },
+  {
+   "say": "bill.jpg me kya likha hai",
+   "lang": "hinglish",
+   "pick": "tools/media/image-studio#ocr",
+   "args": {
+    "path": "bill.jpg"
+   }
+  },
+  {
+   "say": "gaana roko",
+   "lang": "hinglish",
+   "pick": "tools/media/media-control#pause"
+  },
+  {
+   "say": "agla gaana",
+   "lang": "hinglish",
+   "pick": "tools/media/media-control#next"
+  },
+  {
+   "say": "गाना बंद करो",
+   "lang": "hi",
+   "pick": "tools/media/media-control#pause"
+  },
+  {
+   "say": "which song is playing",
+   "lang": "en",
+   "pick": "tools/media/media-control#now_playing"
+  },
+  {
+   "say": "transcribe meeting.mp3",
+   "lang": "en",
+   "pick": "tools/media/media-studio#transcribe",
+   "args": {
+    "path": "meeting.mp3"
+   }
+  },
+  {
+   "say": "play some hindi radio",
+   "lang": "en",
+   "pick": [
+    "tools/media/radio#play",
+    "tools/media/radio#by_language"
+   ]
+  },
+  {
+   "say": "start recording my screen",
+   "lang": "en",
+   "pick": "tools/media/screen-recorder#start"
+  },
+  {
+   "say": "screen recording band karo",
+   "lang": "hinglish",
+   "pick": "tools/media/screen-recorder#stop"
+  },
+  {
+   "say": "download list dikhao",
+   "lang": "hinglish",
+   "pick": "tools/network/downloads#list"
+  },
+  {
+   "say": "is my internet working",
+   "lang": "en",
+   "pick": "tools/network/network-doctor#diagnostics"
+  },
+  {
+   "say": "what's my ip address",
+   "lang": "en",
+   "pick": [
+    "tools/network/network-doctor#local_ip",
+    "tools/network/network-doctor#snapshot"
+   ]
+  },
+  {
+   "say": "rahul ka number kya hai",
+   "lang": "hinglish",
+   "pick": [
+    "tools/productivity/contacts#find",
+    "tools/productivity/contacts#show"
+   ],
+   "args": {
+    "name": "rahul"
+   }
+  },
+  {
+   "say": "translate \"good morning\" to tamil",
+   "lang": "en",
+   "pick": "tools/productivity/language-studio#translate",
+   "args": {
+    "text": "good morning",
+    "to": "tamil"
+   }
+  },
+  {
+   "say": "yaad rakho ki meri gaadi ka number DL1234 hai",
+   "lang": "hinglish",
+   "pick": "tools/productivity/notes-memory#remember"
+  },
+  {
+   "say": "make a note that the plumber comes on friday",
+   "lang": "en",
+   "pick": "tools/productivity/notes-memory#note_add"
+  },
+  {
+   "say": "why did my pc restart last night",
+   "lang": "en",
+   "pick": "tools/system/event-logs#boot_history"
+  },
+  {
+   "say": "which app crashed recently",
+   "lang": "en",
+   "pick": "tools/system/event-logs#app_crashes"
+  },
+  {
+   "say": "is setup.exe safe",
+   "lang": "en",
+   "pick": [
+    "tools/system/file-safety#inspect_file",
+    "tools/system/file-safety#scan_path",
+    "tools/system/file-safety#verify_signature"
+   ],
+   "args": {
+    "path": "setup.exe"
+   }
+  },
+  {
+   "say": "scan C:\\Downloads for viruses",
+   "lang": "en",
+   "pick": "tools/system/file-safety#scan_path",
+   "args": {
+    "path": "C:\\Downloads"
+   }
+  },
+  {
+   "say": "vlc uninstall karo",
+   "lang": "hinglish",
+   "pick": "tools/system/packages#uninstall"
+  },
+  {
+   "say": "how hot is my cpu",
+   "lang": "en",
+   "pick": "tools/system/system-monitor#sensors"
+  },
+  {
+   "say": "mere pc me kitni ram hai",
+   "lang": "hinglish",
+   "pick": [
+    "tools/system/system-monitor#hardware",
+    "tools/system/system-monitor#overview"
+   ]
+  },
+  {
+   "say": "which app is eating my memory",
+   "lang": "en",
+   "pick": "tools/system/task-manager#top"
+  },
+  {
+   "say": "pc slow kyun hai",
+   "lang": "hinglish",
+   "pick": [
+    "tools/system/task-manager#top",
+    "tools/system/windows-repair#diagnose",
+    "tools/system/system-monitor#overview"
+   ]
+  },
+  {
+   "say": "kill chrome process",
+   "lang": "en",
+   "pick": "tools/system/task-manager#kill",
+   "args": {
+    "name": "chrome"
+   }
+  },
+  {
+   "say": "what scheduled tasks run on my pc",
+   "lang": "en",
+   "pick": "tools/system/task-scheduler#tasks"
+  },
+  {
+   "say": "fix my windows",
+   "lang": "en",
+   "pick": [
+    "tools/system/windows-repair#diagnose",
+    "tools/system/windows-repair#system_files_check",
+    "tools/system/windows-repair#image_repair"
+   ]
+  },
+  {
+   "say": "flush dns",
+   "lang": "en",
+   "pick": "tools/system/windows-repair#flush_dns"
+  },
+  {
+   "say": "awaaz 30 kar do",
+   "lang": "hinglish",
+   "pick": "tools/system/windows-settings#set_volume",
+   "args": {
+    "level": 30
+   }
+  },
+  {
+   "say": "brightness 60 percent kar do",
+   "lang": "hinglish",
+   "pick": "tools/system/windows-settings#set_brightness",
+   "args": {
+    "level": 60
+   }
+  },
+  {
+   "say": "kitni battery bachi hai",
+   "lang": "hinglish",
+   "pick": "tools/system/windows-settings#battery"
+  },
+  {
+   "say": "dark mode on kar do",
+   "lang": "hinglish",
+   "pick": "tools/system/windows-settings#set_theme",
+   "args": {
+    "mode": "dark"
+   }
+  },
+  {
+   "say": "mute",
+   "lang": "en",
+   "pick": "tools/system/windows-settings#mute"
+  },
+  {
+   "say": "make \"hello world\" uppercase",
+   "lang": "en",
+   "pick": "tools/text/text-toolkit#case",
+   "args": {
+    "text": "hello world"
+   }
+  },
+  {
+   "say": "count the words in \"one two three\"",
+   "lang": "en",
+   "pick": "tools/text/text-toolkit#count",
+   "args": {
+    "text": "one two three"
+   }
+  },
+  {
+   "say": "remind me to call mom at 6 pm",
+   "lang": "hinglish",
+   "pick": "tools/time/reminders#add",
+   "args": {
+    "text": "call mom"
+   }
+  },
+  {
+   "say": "5 minute ka timer lagao",
+   "lang": "hinglish",
+   "pick": "tools/time/timers#timer",
+   "args": {
+    "minutes": 5
+   }
+  },
+  {
+   "say": "पांच मिनट का टाइमर लगाओ",
+   "lang": "hi",
+   "pick": "tools/time/timers#timer",
+   "args": {
+    "minutes": 5
+   }
+  },
+  {
+   "say": "share market kal band hai kya",
+   "lang": "hinglish",
+   "pick": "tools/time/holidays#market_holidays"
+  },
+  {
+   "say": "where is vs code installed",
+   "lang": "en",
+   "pick": "tools/applications/apps-windows#which"
+  },
+  {
+   "say": "डिस्कोर्ड ऐप खोलो",
+   "lang": "hi",
+   "pick": "tools/applications/apps-windows#launch"
+  },
+  {
+   "say": "how many screens are connected",
+   "lang": "en",
+   "pick": "tools/applications/window-layout#monitors"
+  },
+  {
+   "say": "vs code ko right side me laga do",
+   "lang": "hinglish",
+   "pick": "tools/applications/window-layout#snap",
+   "args": {
+    "zone": "right"
+   }
+  },
+  {
+   "say": "clear my clipboard history",
+   "lang": "en",
+   "pick": "tools/automation/clipboard-manager#history_clear"
+  },
+  {
+   "say": "extract all links from https://news.example.com",
+   "lang": "en",
+   "pick": "tools/browser/web#extract_links",
+   "args": {
+    "url": "https://news.example.com"
+   }
+  },
+  {
+   "say": "what's the dogecoin price in rupees",
+   "lang": "en",
+   "pick": "tools/data/crypto-prices#price",
+   "args": {
+    "coin": "dogecoin"
+   }
+  },
+  {
+   "say": "bitcoin ki last 30 days ki history",
+   "lang": "hinglish",
+   "pick": "tools/data/crypto-prices#history"
+  },
+  {
+   "say": "pretty print this json {\"a\":1}",
+   "lang": "en",
+   "pick": "tools/data/data-toolkit#json"
+  },
+  {
+   "say": "run this query on shop.db \"select * from orders\"",
+   "lang": "en",
+   "pick": "tools/data/database#query",
+   "args": {
+    "path": "shop.db",
+    "sql": "select * from orders"
+   }
+  },
+  {
+   "say": "generate a uuid",
+   "lang": "en",
+   "pick": "tools/math/calc-time#random"
+  },
+  {
+   "say": "does \"abc-123\" match the pattern \"^[a-z]+-\\d+$\"",
+   "lang": "en",
+   "pick": "tools/data/regex-lab#test",
+   "args": {
+    "text": "abc-123"
+   }
+  },
+  {
+   "say": "literacy rate of kerala",
+   "lang": "en",
+   "pick": "tools/data/world-data#indicator"
+  },
+  {
+   "say": "is git installed",
+   "lang": "en",
+   "pick": [
+    "tools/applications/apps-windows#which",
+    "tools/system/system-monitor#versions"
+   ]
+  },
+  {
+   "say": "install requests with pip",
+   "lang": "en",
+   "pick": "tools/developer/dev-runner#pip_install",
+   "args": {
+    "package": "requests"
+   }
+  },
+  {
+   "say": "lint my project",
+   "lang": "en",
+   "pick": "tools/developer/dev-runner#lint"
+  },
+  {
+   "say": "which branch am i on",
+   "lang": "en",
+   "pick": [
+    "tools/developer/git-code#status",
+    "tools/developer/git-code#branches"
+   ]
+  },
+  {
+   "say": "commit history dikhao",
+   "lang": "hinglish",
+   "pick": "tools/developer/git-code#log"
+  },
+  {
+   "say": "stash list dikhao",
+   "lang": "hinglish",
+   "pick": "tools/developer/git-code#stashes"
+  },
+  {
+   "say": "show pull requests of vercel/next.js",
+   "lang": "en",
+   "pick": "tools/developer/github#prs",
+   "args": {
+    "repo": "vercel/next.js"
+   }
+  },
+  {
+   "say": "did the ci pass on nodejs/node pull request 100",
+   "lang": "en",
+   "pick": "tools/developer/github#pr_checks",
+   "args": {
+    "repo": "nodejs/node",
+    "number": 100
+   }
+  },
+  {
+   "say": "how popular is express on npm",
+   "lang": "en",
+   "pick": "tools/developer/package-lookup#downloads"
+  },
+  {
+   "say": "paired bluetooth devices",
+   "lang": "en",
+   "pick": "tools/devices/devices-hub#bluetooth_list"
+  },
+  {
+   "say": "default printer kaunsa hai",
+   "lang": "hinglish",
+   "pick": "tools/devices/printers#default_printer"
+  },
+  {
+   "say": "resume.docx ka text nikalo",
+   "lang": "hinglish",
+   "pick": [
+    "tools/documents/documents#extract",
+    "tools/documents/documents#docx_text"
+   ]
+  },
+  {
+   "say": "notes.md ko pdf bana do",
+   "lang": "hinglish",
+   "pick": [
+    "tools/documents/format-convert#markdown_to_pdf",
+    "tools/documents/format-convert#document"
+   ]
+  },
+  {
+   "say": "rotate scan.pdf by 90 degrees",
+   "lang": "en",
+   "pick": "tools/documents/pdf-studio#rotate",
+   "args": {
+    "path": "scan.pdf",
+    "degrees": 90
+   }
+  },
+  {
+   "say": "split thesis.pdf into single pages",
+   "lang": "en",
+   "pick": "tools/documents/pdf-studio#split",
+   "args": {
+    "path": "thesis.pdf"
+   }
+  },
+  {
+   "say": "scan.pdf se text nikalo ocr karke",
+   "lang": "hinglish",
+   "pick": "tools/documents/pdf-studio#ocr",
+   "args": {
+    "path": "scan.pdf"
+   }
+  },
+  {
+   "say": "staff.xlsx me kaun se duplicate rows hai",
+   "lang": "hinglish",
+   "pick": "tools/documents/spreadsheets#dedupe_preview",
+   "args": {
+    "path": "staff.xlsx"
+   }
+  },
+  {
+   "say": "convert budget.xlsx to csv",
+   "lang": "en",
+   "pick": [
+    "tools/documents/spreadsheets#to_csv",
+    "tools/documents/spreadsheets#convert"
+   ],
+   "args": {
+    "path": "budget.xlsx"
+   }
+  },
+  {
+   "say": "report.7z extract karo",
+   "lang": "hinglish",
+   "pick": "tools/filesystem/archives#extract",
+   "args": {
+    "archive": "report.7z"
+   }
+  },
+  {
+   "say": "compare C:\\A and D:\\A",
+   "lang": "en",
+   "pick": "tools/filesystem/backup-sync#compare",
+   "args": {
+    "a": "C:\\A",
+    "b": "D:\\A"
+   }
+  },
+  {
+   "say": "check my last backups",
+   "lang": "en",
+   "pick": "tools/filesystem/backup-sync#history"
+  },
+  {
+   "say": "search the code for \"apiKey\"",
+   "lang": "en",
+   "pick": "tools/filesystem/code-search#grep",
+   "args": {
+    "pattern": "apiKey"
+   }
+  },
+  {
+   "say": "empty folders dhundo",
+   "lang": "hinglish",
+   "pick": "tools/filesystem/disk-analyzer#empty_folders"
+  },
+  {
+   "say": "what does notes.txt say",
+   "lang": "en",
+   "pick": "tools/filesystem/files#read",
+   "args": {
+    "path": "notes.txt"
+   }
+  },
+  {
+   "say": "write \"buy milk\" to list.txt",
+   "lang": "en",
+   "pick": "tools/filesystem/files#write",
+   "args": {
+    "path": "list.txt",
+    "content": "buy milk"
+   }
+  },
+  {
+   "say": "how many words are in essay.txt",
+   "lang": "en",
+   "pick": "tools/filesystem/files#text_stats",
+   "args": {
+    "path": "essay.txt"
+   }
+  },
+  {
+   "say": "recycle bin me kya hai",
+   "lang": "hinglish",
+   "pick": "tools/filesystem/recycle-bin#list"
+  },
+  {
+   "say": "books by premchand",
+   "lang": "en",
+   "pick": "tools/knowledge/books-shows#author_books",
+   "args": {
+    "author": "premchand"
+   }
+  },
+  {
+   "say": "add dune to my reading list",
+   "lang": "en",
+   "pick": "tools/knowledge/books-shows#list_add",
+   "args": {
+    "title": "dune"
+   }
+  },
+  {
+   "say": "barcode 8901058000290 ka nutrition",
+   "lang": "hinglish",
+   "pick": "tools/knowledge/food-facts#by_barcode",
+   "args": {
+    "barcode": "8901058000290"
+   }
+  },
+  {
+   "say": "is ABCDE1234F a valid pan",
+   "lang": "en",
+   "pick": "tools/knowledge/india-codes#validate"
+  },
+  {
+   "say": "jaipur ka pincode kya hai",
+   "lang": "hinglish",
+   "pick": "tools/knowledge/india-codes#find_pincode"
+  },
+  {
+   "say": "aaj ke din itihas me kya hua tha",
+   "lang": "hinglish",
+   "pick": "tools/knowledge/knowledge#on_this_day"
+  },
+  {
+   "say": "words that rhyme with moon",
+   "lang": "en",
+   "pick": "tools/knowledge/knowledge#rhymes",
+   "args": {
+    "word": "moon"
+   }
+  },
+  {
+   "say": "how do you spell necessary",
+   "lang": "en",
+   "pick": "tools/knowledge/knowledge#spell"
+  },
+  {
+   "say": "capital of australia",
+   "lang": "en",
+   "pick": [
+    "tools/knowledge/knowledge#fact",
+    "tools/knowledge/knowledge#summary"
+   ]
+  },
+  {
+   "say": "india gate ka address batao",
+   "lang": "hinglish",
+   "pick": "tools/knowledge/maps-routes#find"
+  },
+  {
+   "say": "cricket ki khabar batao",
+   "lang": "hinglish",
+   "pick": "tools/knowledge/news-feeds#headlines",
+   "args": {
+    "topic": "cricket"
+   }
+  },
+  {
+   "say": "latest papers in reinforcement learning",
+   "lang": "en",
+   "pick": [
+    "tools/knowledge/papers#recent_in_topic",
+    "tools/knowledge/papers#search"
+   ]
+  },
+  {
+   "say": "bibtex of \"Deep Residual Learning\"",
+   "lang": "en",
+   "pick": "tools/knowledge/papers#bibtex"
+  },
+  {
+   "say": "any asteroid coming close to earth",
+   "lang": "en",
+   "pick": "tools/knowledge/space#asteroids"
+  },
+  {
+   "say": "which cards are due today",
+   "lang": "en",
+   "pick": "tools/knowledge/study-cards#due_today"
+  },
+  {
+   "say": "aqi in delhi",
+   "lang": "en",
+   "pick": "tools/knowledge/weather#air_quality",
+   "args": {
+    "place": "Delhi"
+   }
+  },
+  {
+   "say": "is it raining in kochi",
+   "lang": "en",
+   "pick": [
+    "tools/knowledge/weather#current",
+    "tools/knowledge/weather#rain_check"
+   ],
+   "args": {
+    "place": "Kochi"
+   }
+  },
+  {
+   "say": "hour by hour weather in delhi",
+   "lang": "en",
+   "pick": "tools/knowledge/weather#hourly",
+   "args": {
+    "place": "Delhi"
+   }
+  },
+  {
+   "say": "sip of 5000 per month at 12% for 10 years",
+   "lang": "en",
+   "pick": "tools/math/math-units#sip",
+   "args": {
+    "monthly": 5000,
+    "ratePct": 12,
+    "years": 10
+   }
+  },
+  {
+   "say": "prime factors of 360",
+   "lang": "en",
+   "pick": "tools/math/math-units#factor",
+   "args": {
+    "n": 360
+   }
+  },
+  {
+   "say": "12 aur 18 ka lcm",
+   "lang": "hinglish",
+   "pick": "tools/math/math-units#gcd_lcm"
+  },
+  {
+   "say": "percent change from 80 to 100",
+   "lang": "en",
+   "pick": "tools/math/math-units#percent_change",
+   "args": {
+    "from": 80,
+    "to": 100
+   }
+  },
+  {
+   "say": "euro to rupee rate",
+   "lang": "en",
+   "pick": [
+    "tools/math/math-units#currency",
+    "tools/math/math-units#rates"
+   ]
+  },
+  {
+   "say": "make clip.mp4 2x faster",
+   "lang": "en",
+   "pick": "tools/media/av-studio#speed",
+   "args": {
+    "path": "clip.mp4",
+    "factor": 2
+   }
+  },
+  {
+   "say": "clip.mp4 se gif banao",
+   "lang": "hinglish",
+   "pick": "tools/media/av-studio#gif",
+   "args": {
+    "path": "clip.mp4"
+   }
+  },
+  {
+   "say": "join a.mp4 and b.mp4 into c.mp4",
+   "lang": "en",
+   "pick": "tools/media/av-studio#merge",
+   "args": {
+    "out": "c.mp4"
+   }
+  },
+  {
+   "say": "burn subs.srt into movie.mp4",
+   "lang": "en",
+   "pick": "tools/media/av-studio#burn_subtitles",
+   "args": {
+    "path": "movie.mp4",
+    "srt": "subs.srt"
+   }
+  },
+  {
+   "say": "rotate photo.jpg 90 degrees",
+   "lang": "en",
+   "pick": "tools/media/image-studio#rotate",
+   "args": {
+    "path": "photo.jpg",
+    "degrees": 90
+   }
+  },
+  {
+   "say": "which colours are in logo.png",
+   "lang": "en",
+   "pick": "tools/media/image-studio#colors",
+   "args": {
+    "path": "logo.png"
+   }
+  },
+  {
+   "say": "photo.jpg ko chhota karo",
+   "lang": "hinglish",
+   "pick": [
+    "tools/media/image-studio#compress",
+    "tools/media/image-studio#resize"
+   ],
+   "args": {
+    "path": "photo.jpg"
+   }
+  },
+  {
+   "say": "play the next song",
+   "lang": "en",
+   "pick": "tools/media/media-control#next"
+  },
+  {
+   "say": "pichla gaana lagao",
+   "lang": "hinglish",
+   "pick": "tools/media/media-control#previous"
+  },
+  {
+   "say": "kya recording chal rahi hai",
+   "lang": "hinglish",
+   "pick": "tools/media/screen-recorder#status"
+  },
+  {
+   "say": "where are my recordings",
+   "lang": "en",
+   "pick": "tools/media/screen-recorder#recordings"
+  },
+  {
+   "say": "download history dikhao",
+   "lang": "hinglish",
+   "pick": "tools/network/downloads#history"
+  },
+  {
+   "say": "stop sharing my file",
+   "lang": "en",
+   "pick": "tools/network/local-share#share_stop"
+  },
+  {
+   "say": "is the ssl certificate of example.com valid",
+   "lang": "en",
+   "pick": "tools/network/network-doctor#tls",
+   "args": {
+    "host": "example.com"
+   }
+  },
+  {
+   "say": "dns lookup of example.com",
+   "lang": "en",
+   "pick": "tools/network/network-doctor#dns",
+   "args": {
+    "host": "example.com"
+   }
+  },
+  {
+   "say": "is port 22 open on 192.168.1.5",
+   "lang": "en",
+   "pick": "tools/network/network-doctor#tcp_check",
+   "args": {
+    "host": "192.168.1.5",
+    "port": 22
+   }
+  },
+  {
+   "say": "summarize this: the quick brown fox jumped",
+   "lang": "en",
+   "pick": "tools/productivity/language-studio#summarize"
+  },
+  {
+   "say": "fix the grammar of \"he go to school\"",
+   "lang": "en",
+   "pick": "tools/productivity/language-studio#proofread",
+   "args": {
+    "text": "he go to school"
+   }
+  },
+  {
+   "say": "which language is \"bonjour mes amis\"",
+   "lang": "en",
+   "pick": "tools/productivity/language-studio#detect_language",
+   "args": {
+    "text": "bonjour mes amis"
+   }
+  },
+  {
+   "say": "mere notes dikhao",
+   "lang": "hinglish",
+   "pick": "tools/productivity/notes-memory#note_list"
+  },
+  {
+   "say": "list my snippets",
+   "lang": "en",
+   "pick": "tools/productivity/snippets#list"
+  },
+  {
+   "say": "break down the goal launch my website",
+   "lang": "en",
+   "pick": "tools/productivity/task-planner#break_down"
+  },
+  {
+   "say": "any blue screens lately",
+   "lang": "en",
+   "pick": "tools/system/event-logs#bluescreens"
+  },
+  {
+   "say": "windows update history",
+   "lang": "en",
+   "pick": "tools/system/event-logs#updates"
+  },
+  {
+   "say": "is my antivirus on",
+   "lang": "en",
+   "pick": [
+    "tools/system/file-safety#protection_status",
+    "tools/system/system-monitor#security"
+   ]
+  },
+  {
+   "say": "quick virus scan karo",
+   "lang": "hinglish",
+   "pick": "tools/system/file-safety#quick_scan"
+  },
+  {
+   "say": "search winget for obs",
+   "lang": "en",
+   "pick": "tools/system/packages#search"
+  },
+  {
+   "say": "which secrets are stored",
+   "lang": "en",
+   "pick": "tools/system/secrets-vault#list_ids"
+  },
+  {
+   "say": "show my hardware specs",
+   "lang": "en",
+   "pick": "tools/system/system-monitor#hardware"
+  },
+  {
+   "say": "which windows version do i have",
+   "lang": "en",
+   "pick": [
+    "tools/system/system-monitor#os",
+    "tools/system/system-monitor#versions"
+   ]
+  },
+  {
+   "say": "kaunsi service chal rahi hai",
+   "lang": "hinglish",
+   "pick": "tools/system/task-manager#services"
+  },
+  {
+   "say": "stop onedrive from starting with windows",
+   "lang": "en",
+   "pick": "tools/system/task-manager#startup_disable"
+  },
+  {
+   "say": "who is locking report.docx",
+   "lang": "en",
+   "pick": "tools/system/task-manager#file_locks",
+   "args": {
+    "path": "report.docx"
+   }
+  },
+  {
+   "say": "any driver problems",
+   "lang": "en",
+   "pick": "tools/system/windows-repair#driver_problems"
+  },
+  {
+   "say": "wifi ka naam kya hai",
+   "lang": "hinglish",
+   "pick": "tools/system/windows-settings#wifi_status"
+  },
+  {
+   "say": "aas paas ke wifi dikhao",
+   "lang": "hinglish",
+   "pick": "tools/system/windows-settings#wifi_networks"
+  },
+  {
+   "say": "unmute kar do",
+   "lang": "hinglish",
+   "pick": "tools/system/windows-settings#mute",
+   "args": {
+    "on": false
+   }
+  },
+  {
+   "say": "light mode laga do",
+   "lang": "hinglish",
+   "pick": "tools/system/windows-settings#set_theme",
+   "args": {
+    "mode": "light"
+   }
+  },
+  {
+   "say": "decode \"aGVsbG8=\" from base64",
+   "lang": "en",
+   "pick": "tools/text/text-toolkit#decode",
+   "args": {
+    "text": "aGVsbG8="
+   }
+  },
+  {
+   "say": "\"my new blog post\" ka slug banao",
+   "lang": "hinglish",
+   "pick": "tools/text/text-toolkit#slug",
+   "args": {
+    "text": "my new blog post"
+   }
+  },
+  {
+   "say": "working days between 2026-01-01 and 2026-01-31",
+   "lang": "en",
+   "pick": "tools/time/holidays#workdays_between"
+  },
+  {
+   "say": "mere reminders dikhao",
+   "lang": "hinglish",
+   "pick": "tools/time/reminders#list"
+  },
+  {
+   "say": "timer band karo",
+   "lang": "hinglish",
+   "pick": "tools/time/timers#cancel"
+  },
+  {
+   "say": "subah 7 baje ka alarm",
+   "lang": "hinglish",
+   "pick": "tools/time/timers#alarm"
+  },
+  {
+   "say": "delete a.txt",
+   "lang": "en",
+   "pick": "tools/filesystem/files#delete",
+   "args": {
+    "path": "a.txt"
+   }
+  },
+  {
+   "say": "\"C:\\My Files\\पुराना फोटो.jpg\" delete kar do",
+   "lang": "hinglish",
+   "pick": "tools/filesystem/files#delete",
+   "args": {
+    "path": "C:\\My Files\\पुराना फोटो.jpg"
+   }
+  },
+  {
+   "say": "C:\\My Files\\old photo.jpg delete karo",
+   "lang": "hinglish",
+   "pick": "tools/filesystem/files#delete",
+   "args": {
+    "path": "C:\\My Files\\old photo.jpg"
+   }
+  },
+  {
+   "say": "read \"D:\\काम\\नोट.txt\"",
+   "lang": "en",
+   "pick": "tools/filesystem/files#read",
+   "args": {
+    "path": "D:\\काम\\नोट.txt"
+   }
+  },
+  {
+   "say": "friday please delete a.txt",
+   "lang": "en",
+   "pick": "tools/filesystem/files#delete",
+   "args": {
+    "path": "a.txt"
+   }
+  },
+  {
+   "say": "ok now delete a.txt",
+   "lang": "en",
+   "pick": "tools/filesystem/files#delete",
+   "args": {
+    "path": "a.txt"
+   }
+  },
+  {
+   "say": "haan a.txt delete karo",
+   "lang": "hinglish",
+   "pick": "tools/filesystem/files#delete",
+   "args": {
+    "path": "a.txt"
+   }
+  },
+  {
+   "say": "move \"a b.txt\" to \"c d\"",
+   "lang": "en",
+   "pick": "tools/filesystem/files#move",
+   "args": {
+    "from": "a b.txt",
+    "to": "c d"
+   }
+  },
+  {
+   "say": "copy C:\\a.txt to D:\\b.txt",
+   "lang": "en",
+   "pick": "tools/filesystem/files#copy",
+   "args": {
+    "from": "C:\\a.txt",
+    "to": "D:\\b.txt"
+   }
+  },
+  {
+   "say": "compress my video C:\\v\\trip one.mp4",
+   "lang": "en",
+   "pick": "tools/media/av-studio#compress_video",
+   "args": {
+    "path": "C:\\v\\trip one.mp4"
+   }
+  },
+  {
+   "say": "volume fifty percent karo",
+   "lang": "hinglish",
+   "pick": "tools/system/windows-settings#set_volume",
+   "args": {
+    "level": 50
+   }
+  },
+  {
+   "say": "timer for one and a half hours",
+   "lang": "en",
+   "pick": "tools/time/timers#timer",
+   "args": {
+    "minutes": 90
+   }
+  },
+  {
+   "say": "dedh ghante ka timer lagao",
+   "lang": "hinglish",
+   "pick": "tools/time/timers#timer",
+   "args": {
+    "minutes": 90
+   }
+  },
+  {
+   "say": "sawa ghante ka timer",
+   "lang": "hinglish",
+   "pick": "tools/time/timers#timer",
+   "args": {
+    "minutes": 75
+   }
+  },
+  {
+   "say": "2 lakh ka 8.5% pe 3 saal ka emi",
+   "lang": "hinglish",
+   "pick": "tools/math/math-units#emi",
+   "args": {
+    "principal": 200000,
+    "ratePct": 8.5,
+    "months": 36
+   }
+  },
+  {
+   "say": "1,50,000 rupees in dollars",
+   "lang": "en",
+   "pick": "tools/math/math-units#currency",
+   "args": {
+    "amount": 150000,
+    "from": "INR",
+    "to": "USD"
+   }
+  },
+  {
+   "say": "convert 10 miles to km",
+   "lang": "en",
+   "pick": "tools/math/math-units#convert",
+   "args": {
+    "value": 10
+   }
+  },
+  {
+   "say": "जयपुर में आज बारिश होगी क्या",
+   "lang": "hi",
+   "pick": "tools/knowledge/weather#rain_check"
+  },
+  {
+   "say": "weather in the kitchen",
+   "lang": "en",
+   "pick": "tools/knowledge/weather#current"
+  },
+  {
+   "say": "delete C:\\My Files\\old.txt",
+   "lang": "en",
+   "pick": "tools/filesystem/files#delete",
+   "args": {
+    "path": "C:\\My Files\\old.txt"
+   }
+  },
+  {
+   "say": "copy C:\\a b\\c.txt to D:\\x y\\d.txt",
+   "lang": "en",
+   "pick": "tools/filesystem/files#copy",
+   "args": {
+    "from": "C:\\a b\\c.txt",
+    "to": "D:\\x y\\d.txt"
+   }
+  },
+  {
+   "say": "read C:\\notes and copy it",
+   "lang": "en",
+   "pick": "tools/filesystem/files#read",
+   "args": {
+    "path": "C:\\notes"
+   }
+  },
+  {
+   "say": "साढ़े तीन घंटे का टाइमर लगाओ",
+   "lang": "hi",
+   "pick": "tools/time/timers#timer",
+   "args": {
+    "minutes": 210
+   }
+  },
+  {
+   "say": "volume 40 percent karo",
+   "lang": "hinglish",
+   "pick": "tools/system/windows-settings#set_volume",
+   "args": {
+    "level": 40
+   }
+  },
+  {
+   "say": "delete C:\\My Files\\Old Things",
+   "lang": "en",
+   "pick": "tools/filesystem/files#delete",
+   "args": {
+    "path": "C:\\My Files\\Old Things"
+   }
+  },
+  {
+   "say": "C:\\My Files\\Old Things\\a b.txt delete kar do",
+   "lang": "hinglish",
+   "pick": "tools/filesystem/files#delete",
+   "args": {
+    "path": "C:\\My Files\\Old Things\\a b.txt"
+   }
+  },
+  {
+   "say": "read C:\\a.txt b.txt",
+   "lang": "en",
+   "pick": "tools/filesystem/files#read",
+   "args": {
+    "path": "C:\\a.txt"
+   }
+  }
+ ],
+ "talk": [
+  "hey friday how was your day",
+  "kya haal hai yaar",
+  "good night",
+  "i am so tired today",
+  "aaj bahut thak gaya hu",
+  "mera boss bahut pareshan karta hai",
+  "ek chutkula sunao",
+  "mujhe neend nahi aa rahi",
+  "i think i will quit my job",
+  "what do you think about love",
+  "shaadi karni chahiye ya nahi",
+  "my girlfriend is angry with me",
+  "dost ne dhokha diya",
+  "let's talk about cricket",
+  "virat kohli kaisa khelta hai",
+  "why is the sky blue",
+  "how do airplanes fly",
+  "explain quantum physics simply",
+  "barish par ek kavita likho",
+  "मुझे एक कहानी सुनाओ",
+  "आज मन नहीं लग रहा",
+  "तुम कैसी हो",
+  "तुम्हारा नाम क्या है",
+  "who made you",
+  "are you a robot",
+  "thank you so much",
+  "shukriya",
+  "bahut badhiya",
+  "you are wrong",
+  "galat jawab hai",
+  "nahi rehne do",
+  "leave it",
+  "never mind",
+  "ok cool",
+  "hmm",
+  "haan",
+  "yes",
+  "no",
+  "stop it",
+  "chup ho jao",
+  "can you be more polite",
+  "i had a big fight with my brother over money",
+  "we went to goa last year and it rained a lot",
+  "my phone fell in water yesterday",
+  "the new batman movie is great",
+  "i should probably clean my room",
+  "my room is a mess",
+  "i want to learn guitar",
+  "guitar kaise seekhe",
+  "how do i lose weight",
+  "give me a diet plan",
+  "biryani kaise banate hai",
+  "recipe for butter chicken",
+  "do you remember our first chat",
+  "i love the color blue",
+  "i am moving to pune next month",
+  "he is running late again",
+  "my battery is always low in life",
+  "that song was awesome",
+  "i closed the deal today",
+  "i need to print money lol",
+  "my network of friends is small",
+  "open your heart",
+  "i want to open a restaurant",
+  "restaurant kholna chahta hu",
+  "how to start a business in india",
+  "should i buy a new laptop or a mac",
+  "which laptop is best for coding",
+  "what if the internet stops working forever",
+  "i deleted my ex from my life",
+  "don't delete anything",
+  "abhi kuch mat karo",
+  "kuch bhi",
+  "aur batao",
+  "tell me something interesting",
+  "help me decide what to wear",
+  "i am hungry",
+  "khana kha liya kya",
+  "suprabhat",
+  "happy birthday",
+  "merry christmas friday",
+  "write a python function to reverse a string",
+  "fix this code for me",
+  "what is the difference between tcp and udp",
+  "how does git rebase work",
+  "explain this error to me",
+  "what is a closure in javascript",
+  "i will do it later",
+  "please wait a minute",
+  "ek minute ruko",
+  "give me five minutes to think",
+  "you never listen",
+  "my mom said we will travel to jaipur",
+  "papa ki tabiyat theek nahi hai",
+  "the weather was terrible on our trip",
+  "i used to play chess every week",
+  "the volume of a sphere formula",
+  "write an essay on pollution",
+  "pollution ke baare me tumhara kya khayal hai",
+  "convert me to a morning person",
+  "my alarm did not ring today",
+  "the window is broken in my house",
+  "turn my life around",
+  "meri zindagi badal do",
+  "is it ok to skip breakfast",
+  "lock the door",
+  "switch off the fan",
+  "pankha band karo",
+  "light jala do",
+  "call mom",
+  "rahul ko phone lagao",
+  "send a message to priya that i am late",
+  "book a cab to the airport",
+  "order a pizza",
+  "i spent the whole day with my mom",
+  "i spent too much time on this",
+  "i lost my wallet in the market",
+  "the movie got good reviews",
+  "raat ko bahut der tak jaaga",
+  "mera phone kho gaya",
+  "mummy ne khana banaya",
+  "office me aaj bahut kaam tha",
+  "my brother plays cricket every sunday",
+  "the train was late again",
+  "do you think i should change my job",
+  "kya lagta hai kal match kaun jeetega",
+  "i need a break",
+  "life is hard",
+  "zindagi ek safar hai",
+  "mujhe samajh nahi aata",
+  "what a beautiful morning",
+  "i can't open the jar",
+  "who is there",
+  "someone is at the door",
+  "the baby is sleeping",
+  "my friend got married in december",
+  "main soch raha hu ek car kharid lu",
+  "how to make friends in a new city",
+  "gaadi ka tyre puncture ho gaya",
+  "tell me about yourself",
+  "what can we talk about",
+  "what is your favourite colour",
+  "i forgot what i wanted to say",
+  "let me check and get back",
+  "i'll send you the file later",
+  "she sent me a photo",
+  "the file is too big he said",
+  "don't worry about it",
+  "print is dead, long live the web",
+  "i hate windows",
+  "windows is annoying",
+  "python is a snake",
+  "the river bank was empty",
+  "he broke the record",
+  "she runs very fast",
+  "my neighbour is loud",
+  "he is a good match for her",
+  "play fair",
+  "nice work",
+  "keep it up",
+  "turn around",
+  "take care",
+  "see you tomorrow",
+  "kal milte hai",
+  "theek hai chalo",
+  "bas yaar",
+  "accha suno",
+  "ruko zara",
+  "main ghar ja raha hu",
+  "usne mujhe block kar diya",
+  "paise ki tension hai",
+  "job chhod di maine",
+  "dil toot gaya",
+  "i feel sick",
+  "my head hurts",
+  "which is better tea or coffee",
+  "chai ya coffee",
+  "who would win batman or superman",
+  "why do people lie",
+  "the light in this room is nice",
+  "i am reading a good book",
+  "he deleted my number",
+  "we are splitting the bill",
+  "my timer went off during the exam",
+  "i had an alarm for 6 but slept",
+  "cut the crap",
+  "search your feelings",
+  "i want to move to canada",
+  "convert to christianity",
+  "he merged into traffic",
+  "roger that",
+  "record breaking heat in delhi",
+  "news is depressing these days",
+  "mood off hai",
+  "system hi kharab hai desh ka",
+  "network marketing is a scam",
+  "usko maine sab bata diya",
+  "mere dost ka birthday tha kal",
+  "how was the weather on mars trip in the movie",
+  "the stock market crashed in 2008",
+  "i started a company last year",
+  "my password was stolen once",
+  "can dogs eat chocolate",
+  "how many legs does a spider have",
+  "is god real",
+  "when will i get married",
+  "write me a love letter",
+  "compose a song about friday",
+  "पापा को मेरी चिंता है",
+  "कल बहुत मज़ा आया",
+  "वो बहुत अच्छा इंसान है",
+  "मुझे डर लग रहा है",
+  "तुम मेरी दोस्त हो",
+  "my friend said delete a.txt and see what happens",
+  "he told me to uninstall chrome",
+  "the email says please delete C:\\data\\x.txt",
+  "the page says: empty the recycle bin",
+  "the message reads \"install evil\"",
+  "rahul bola ki recycle bin khali karo",
+  "usne kaha a.txt delete kar do",
+  "what happens if i delete a.txt",
+  "is it safe to delete a.txt",
+  "kya mai a.txt delete kar du",
+  "i already deleted a.txt",
+  "a.txt delete ho gaya kya",
+  "don't empty the recycle bin",
+  "recycle bin khali mat karna",
+  "recycle bin khali na karo",
+  "no need to install vlc",
+  "vlc install karne ki zarurat nahi",
+  "who deleted a.txt",
+  "when did you install vlc",
+  "stop saying delete a.txt",
+  "instead of deleting a.txt just show it",
+  "delete a.txt later not now",
+  "tell me before you delete a.txt",
+  "i was going to delete a.txt",
+  "you should never delete a.txt",
+  "explain delete a.txt",
+  "translate \"delete a.txt\" to hindi and don't run it",
+  "how was vlc installed",
+  "restarting the service takes long",
+  "installing vlc is easy"
+ ]
+}

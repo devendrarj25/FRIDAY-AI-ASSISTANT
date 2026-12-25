@@ -430,7 +430,7 @@
         "remote": "origin",
         "branch": "feature/notes"
       },
-      "approvalPrompt": "FRIDAY wants to PUSH “{branch}” to “{remote}” (this publishes your commits). Allow this?",
+      "approvalPrompt": "FRIDAY wants to PUSH “{branch}” to the remote you named, or to origin (this publishes your commits). Allow this?",
       "phrases": [
         "git push the branch {branch}",
         "push the branch {branch}",

@@ -41,8 +41,16 @@ export function attachDeskServices(
         } catch (error) {
           handle = async () => ({ ok: false, error: `The desk did not open: ${String(error)}` });
         }
-        for (const { id, service, op, args } of requests)
-          await bridge.answerDeskRequest!(id, await handle(service, op, args));
+        for (const { id, service, op, args } of requests) {
+          // Each request was handed over once: one that fails must not leave the rest without an answer.
+          const answer = await Promise.resolve()
+            .then(() => handle(service, op, args))
+            .catch((error: unknown) => ({
+              ok: false,
+              error: `The desk could not do that: ${String(error)}`,
+            }));
+          await bridge.answerDeskRequest!(id, answer).catch(() => undefined);
+        }
       })
       .catch(() => undefined);
   };

@@ -179,6 +179,13 @@ def test_info_select_rotate_render_and_watermark(two_page_pdf: Path, tmp_path: P
     assert res["ok"] is True and res["pages"] == 2
     assert pdf_tool.op_info({"path": str(marked)})["pages"] == 2
 
+    # Letters the stamp's font does not have would print as question marks, so nothing is written.
+    hindi = tmp_path / "hindi.pdf"
+    res = pdf_tool.op_watermark(
+        {"path": str(two_page_pdf), "text": "गोपनीय", "opacity": 0.2, "segments": None, "out": str(hindi)}
+    )
+    assert res["ok"] is False and "Latin letters" in res["error"] and not hindi.exists()
+
 
 def test_merge_and_split_keep_every_page_in_order(two_page_pdf: Path, tmp_path: Path) -> None:
     joined = tmp_path / "joined.pdf"

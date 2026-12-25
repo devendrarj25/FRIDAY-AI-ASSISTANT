@@ -45,7 +45,9 @@ _PS_UTF8 = (
     "try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = "
     "[Console]::OutputEncoding; $ProgressPreference = 'SilentlyContinue' } catch { }\n"
 )
-_PS_MUST_BE_FIRST = re.compile(r"^\s*(?:(?:#[^\n]*\n|<#.*?#>)\s*)*(?:param\s*\(|using\s|\[CmdletBinding)", re.I | re.S)
+_PS_MUST_BE_FIRST = re.compile(
+    r"^\s*(?:(?:#[^\n]*\n|<#(?:[^#]|#(?!>))*#>)\s*)*(?:param\s*\(|using\s|\[CmdletBinding)", re.I | re.S
+)
 
 
 def powershell_utf8(script: str) -> str:
@@ -128,9 +130,10 @@ class _Tail(threading.Thread):
         if len(data) > _KEEP_BYTES:
             data = data[-_KEEP_BYTES:]
             self.cut = True
-            # The cut may fall inside a character: start at the next one.
-            while data and data[0] & 0xC0 == 0x80:
-                data = data[1:]
+        if self.cut:
+            # The cut may fall inside a character: start at the next one (a UTF-8 letter has at most three such bytes).
+            # Left in, half a letter would make the whole answer read as the old console code page.
+            data = data[next((n for n, byte in enumerate(data[:4]) if byte & 0xC0 != 0x80), 0) :]
         text = decode(data)
         self.cut = self.cut or len(text) > MAX_CHARS
         return text[-MAX_CHARS:]

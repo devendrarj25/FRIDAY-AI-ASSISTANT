@@ -13,11 +13,18 @@ const crypto = require("node:crypto");
 const WAIT_MS = 15_000;
 const MAX_WAITING = 100;
 
-function createDeskBridge({ wake, hasWindow, waitMs = WAIT_MS }) {
+function createDeskBridge({ wake, hasWindow, isHalted = () => false, waitMs = WAIT_MS }) {
   /** id -> { request, taken, settle } */
   const waiting = new Map();
 
+  const HALTED = {
+    ok: false,
+    halted: true,
+    error: "Stop everything is on, so nothing was read or changed.",
+  };
+
   function request(service, op, args = []) {
+    if (isHalted()) return Promise.resolve({ ...HALTED });
     if (!hasWindow())
       return Promise.resolve({
         ok: false,
@@ -64,8 +71,13 @@ function createDeskBridge({ wake, hasWindow, waitMs = WAIT_MS }) {
   /** What the page has not taken yet. Each request is handed over once, so a reload never runs one twice. */
   function take() {
     const requests = [];
-    for (const entry of waiting.values()) {
+    for (const entry of [...waiting.values()]) {
       if (entry.taken) continue;
+      // Stop everything came before the page took it: it is dropped, not kept for later.
+      if (isHalted()) {
+        entry.settle({ ...HALTED });
+        continue;
+      }
       entry.taken = true;
       requests.push(entry.request);
     }

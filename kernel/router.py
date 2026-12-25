@@ -1277,6 +1277,8 @@ class ToolTurn:
     may make and the proposals not yet sent to the window."""
 
     offered: list[dict]
+    #: The model of this turn: what a tool brought back is checked before a cloud one reads it.
+    model: Model | None = None
     used: set[str] = field(default_factory=set)
     searched: bool = False
     found: list[str] = field(default_factory=list)
@@ -1291,6 +1293,33 @@ class ToolTurn:
         fresh = self.proposed[self.sent :]
         self.sent = len(self.proposed)
         return [f"{PROPOSAL_NOTICE}{json.dumps(proposal, ensure_ascii=False)}" for proposal in fresh]
+
+
+#: The most of one tool result a model is given (characters).
+TOOL_PAYLOAD_CHARS = 20_000
+
+
+def tool_payload(result: dict) -> str:
+    """A tool result as the text a model reads. Hindi stays Hindi: written as escapes one letter costs six characters
+    and the answer is cut after a page. A cut is said, so the model never takes a part for the whole."""
+    text = json.dumps(result, ensure_ascii=False, default=str).encode("utf-8", "replace").decode("utf-8")
+    if len(text) <= TOOL_PAYLOAD_CHARS:
+        return text
+    return f"{text[:TOOL_PAYLOAD_CHARS]}\n[cut here: the first {TOOL_PAYLOAD_CHARS} of {len(text)} characters]"
+
+
+def _for_this_model(model: Model, name: str, result: dict) -> dict:
+    """The result, or word that it was held back: what a tool read in the middle of a turn passes the same privacy
+    rule as the turn itself, so a password or an identity number in a file never goes to a cloud model."""
+    decision = privacy.guard_egress(model, json.dumps(result, ensure_ascii=False, default=str), connected=True)
+    if not decision.get("requiresConfirmation"):
+        return result
+    return {
+        "ok": bool(result.get("ok")),
+        "withheld": True,
+        "note": f"{name} ran, but its result holds private details, so it stays on this PC. Tell the owner; "
+        "a model on this PC may read it.",
+    }
 
 
 def _anthropic_tools(tools: list[dict]) -> list[dict]:
@@ -2810,7 +2839,7 @@ class ModelRouter:
             "anthropic-version": "2023-06-01",
         }
         url = model.endpoint.rstrip("/") + "/messages"
-        turn = ToolTurn([] if no_tools else self._model_tools(model, tool_names, intent=_turn_intent(messages)))
+        turn = ToolTurn([] if no_tools else self._model_tools(model, tool_names, intent=_turn_intent(messages)), model)
         tools = _anthropic_tools(turn.offered)
         convo = list(turns)
         tool_budget_t0: float | None = None
@@ -3117,7 +3146,9 @@ class ModelRouter:
                 }
             except Exception as exc:  # noqa: BLE001 — reported back to the model
                 result = {"ok": False, "error": str(exc)}
-        payload = _json.dumps(result)[:20_000]
+        if turn is not None and turn.model is not None:
+            result = _for_this_model(turn.model, str(name), result)
+        payload = tool_payload(result)
         _turn_debug("model_tool", ms=(time.perf_counter() - t0) * 1000, extra=str(name))
         return payload
 
@@ -3169,7 +3200,7 @@ class ModelRouter:
         url = openai_chat_url(base, model.options.get("chat_path"))
 
         tools = [] if no_tools else self._model_tools(model, tool_names, intent=_turn_intent(messages))
-        turn = ToolTurn(tools)
+        turn = ToolTurn(tools, model)
         # Each model gets its own copy: `messages` is shared by every model in
         # a multi-model turn, so tool results must never leak between them.
         convo = list(messages)
@@ -3335,7 +3366,7 @@ class ModelRouter:
 
         url = model.endpoint.rstrip("/") + "/api/chat"
         tools = [] if no_tools else self._model_tools(model, tool_names, intent=_turn_intent(messages))
-        turn = ToolTurn(tools)
+        turn = ToolTurn(tools, model)
         # Each model gets its own copy: `messages` is shared by every model in
         # a multi-model turn, so tool results must never leak between them.
         convo = list(messages)

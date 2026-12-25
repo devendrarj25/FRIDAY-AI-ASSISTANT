@@ -594,7 +594,7 @@
           },
           "dryRun": {
             "type": "boolean",
-            "description": "Only report what would change."
+            "description": "Only report what would change; without it the file is changed and a copy kept."
           }
         }
       },
@@ -631,12 +631,12 @@
           },
           "dryRun": {
             "type": "boolean",
-            "description": "Only report the plan."
+            "description": "Only report the plan; without it the files are moved."
           }
         }
       },
       "example": {
-        "folder": ".",
+        "folder": "documents",
         "dryRun": true
       },
       "approvalPrompt": "FRIDAY wants to MOVE files inside “{folder}” into folders by type. Allow this?",

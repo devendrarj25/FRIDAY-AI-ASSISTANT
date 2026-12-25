@@ -19,6 +19,7 @@ import {
   type ToolParamsSchema,
   type ToolRisk,
 } from "@/lib/friday/capability-trees";
+import { meaningWords } from "@/lib/friday/brain/tool-phrases";
 import agentToolkit from "../../../../config/agent-toolkit.json";
 
 export type Tier = ToolRisk;
@@ -125,6 +126,9 @@ export interface EnableChange {
 }
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
+/** Words of a tool as they are drawn: marks that turn the reading direction could make a question say something else. */
+const shownText = (value: unknown): string =>
+  text(value).replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
 const strings = (value: unknown): string[] =>
   Array.isArray(value)
     ? value.filter((v): v is string => typeof v === "string" && v.length > 0)
@@ -223,7 +227,8 @@ const viewOf = (
     risk: a.effectiveRisk,
     declaredRisk: a.risk,
     kernelTool,
-    approvalPrompt: a.approvalPrompt || toolkitPrompt,
+    summary: shownText(a.summary),
+    approvalPrompt: shownText(a.approvalPrompt) || toolkitPrompt,
     private: raw["private"] === true,
     network: raw["network"] === true || requires["network"] === true,
     phrases: strings(raw["phrases"]).slice(0, 8),
@@ -279,7 +284,7 @@ export const TIER_TONE: Record<Tier, "accent" | "warning" | "destructive"> = {
 /** One capability item of the tools tree, read as a toolkit. */
 export function toolkitView(item: CapabilityItem): ToolkitView {
   const extra = item as unknown as Record<string, unknown>;
-  const approvalPrompt = item.approvalPrompt || "";
+  const approvalPrompt = shownText(item.approvalPrompt);
   // Main says whether the kernel has reported its tiers; an older main says nothing, which reads as known.
   const kernelTiersKnown = extra["kernelTiersKnown"] !== false;
   const kit = { requires: extra["requires"], tiersKnown: kernelTiersKnown };
@@ -323,9 +328,9 @@ export function toolkitView(item: CapabilityItem): ToolkitView {
     computed !== "failed" && item.stateSummary && !single ? item.stateSummary : computed;
   return {
     id: item.id,
-    name: item.name,
-    summary: item.summary || item.description || `${item.segment} tool`,
-    description: item.description || "",
+    name: shownText(item.name) || item.id,
+    summary: shownText(item.summary || item.description) || `${item.segment} tool`,
+    description: shownText(item.description),
     category: item.category || item.segment,
     version: item.version || "",
     path: item.path || "",
@@ -415,32 +420,116 @@ function splitQuery(query: string): { filters: ((t: ToolkitView) => boolean)[]; 
   return { filters, needle: words.join(" ") };
 }
 
-/** The actions a search names (their own name, summary or keywords), in catalogue order. Pure. */
+/** Letters and digits only, so "qrcode", "qr-code" and "QR code" are one name. */
+const squeeze = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, "");
+
+/** What a search is compared with: the words as written, the same names without spaces, and what they mean. */
+interface SearchText {
+  plain: string[];
+  squeezed: string;
+  meaning: ReadonlySet<string>;
+}
+
+interface SearchIndex {
+  /** The text the index was made from: a changed toolkit gets a new one. */
+  source: string;
+  kit: SearchText;
+  actions: ReadonlyMap<string, SearchText>;
+}
+
+/** One index per toolkit: reading every example phrase again on each typed letter would hold the field up. */
+const searchIndexes = new Map<string, SearchIndex>();
+
+const DEVANAGARI = /[\u0900-\u097f]/;
+
+function searchTextOf(names: string[], summary: string, phrases: string[]): SearchText {
+  return {
+    // A Devanagari phrase is there as written, so a word still being typed ("मौस") already finds it.
+    plain: [...names, summary, ...phrases.filter((phrase) => DEVANAGARI.test(phrase))].map(
+      (field) => field.toLowerCase(),
+    ),
+    squeezed: names.map(squeeze).join(" "),
+    meaning: new Set([...names, ...phrases].flatMap((field) => meaningWords(field))),
+  };
+}
+
+function searchIndexOf(t: ToolkitView): SearchIndex {
+  const kitNames = [t.name, t.id, t.category, ...t.aliases, ...t.keywords];
+  const source = JSON.stringify([
+    kitNames,
+    t.summary,
+    t.actions.map((a) => [a.name, a.summary, a.keywords, a.phrases]),
+  ]);
+  const held = searchIndexes.get(t.id);
+  if (held?.source === source) return held;
+  const index: SearchIndex = {
+    source,
+    kit: searchTextOf(kitNames, t.summary, []),
+    actions: new Map(
+      t.actions.map((a) => [
+        a.key,
+        searchTextOf([a.name, a.name.replace(/_/g, " "), ...a.keywords], a.summary, a.phrases),
+      ]),
+    ),
+  };
+  searchIndexes.set(t.id, index);
+  return index;
+}
+
+/** Makes the indexes ahead of the first search, so the first letter typed does not wait for them. */
+export const prepareSearch = (toolkits: readonly ToolkitView[]): void => {
+  for (const t of toolkits) searchIndexOf(t);
+};
+
+/** The words of a search in the shared meaning the chat router uses ("आवाज़", "awaz" and "volume" are one word). */
+const searchWords = (needle: string) =>
+  meaningWords(needle).filter((word) => !word.startsWith("@"));
+
+const saysPlainly = (text: SearchText, needle: string) => {
+  if (text.plain.some((field) => field.includes(needle))) return true;
+  const tight = squeeze(needle);
+  return tight.length > 3 && text.squeezed.includes(tight);
+};
+
+/** Every word of the search is known here, by its meaning or as it is written. */
+const saysAll = (words: string[], ...texts: SearchText[]) =>
+  words.length > 0 &&
+  words.every((word) =>
+    texts.some(
+      (text) => text.meaning.has(word) || text.plain.some((field) => field.includes(word)),
+    ),
+  );
+
+/** The actions a search names (their name, summary, keywords or example phrases), in catalogue order. Pure. */
 export function matchingActions(t: ToolkitView, query: string): ToolActionView[] {
   const { needle } = splitQuery(query);
   if (!needle || t.single) return [];
-  return t.actions.filter((a) =>
-    [a.name, a.name.replace(/_/g, " "), a.summary, ...a.keywords].some((field) =>
-      field.toLowerCase().includes(needle),
-    ),
-  );
+  const index = searchIndexOf(t);
+  const plain = t.actions.filter((a) => saysPlainly(index.actions.get(a.key)!, needle));
+  if (plain.length) return plain;
+  const words = searchWords(needle);
+  const said = t.actions.filter((a) => saysAll(words, index.actions.get(a.key)!));
+  if (said.length) return said;
+  // The toolkit's own name may carry one of the words ("pdf merge"), but never all of them.
+  return saysAll(words, index.kit)
+    ? []
+    : t.actions.filter((a) => saysAll(words, index.actions.get(a.key)!, index.kit));
 }
 
-/** Search: name, id, legacy aliases, action names, summaries, keywords, and the `@mine`-style filters. */
+/**
+ * Search in English, Hinglish or Devanagari: name, id, legacy aliases, action names, summaries, keywords and example
+ * phrases, with the words in any order, and the `@mine`-style filters.
+ */
 export function matchesQuery(t: ToolkitView, query: string): boolean {
   const { filters, needle } = splitQuery(query);
   if (!filters.every((filter) => filter(t))) return false;
   if (!needle) return true;
-  const fields = [
-    t.name,
-    t.id,
-    t.summary,
-    t.category,
-    ...t.aliases,
-    ...t.keywords,
-    ...t.actions.flatMap((a) => [a.name, a.name.replace(/_/g, " "), a.summary, ...a.keywords]),
-  ];
-  return fields.some((field) => field.toLowerCase().includes(needle));
+  const { kit } = searchIndexOf(t);
+  return (
+    saysPlainly(kit, needle) ||
+    saysAll(searchWords(needle), kit) ||
+    matchingActions(t, query).length > 0
+  );
 }
 
 export interface ToolCounts {
@@ -708,12 +797,28 @@ const SCHEMA_KEYWORDS = new Set([
   "additionalProperties",
 ]);
 
-export const slugOf = (name: string) =>
-  name
+/** A short, steady mark of a text (FNV-1a), so one name always gives one id. */
+const markOf = (value: string): string => {
+  let hash = 0x811c9dc5;
+  for (const ch of value) hash = Math.imul(hash ^ (ch.codePointAt(0) ?? 0), 0x01000193) >>> 0;
+  return hash.toString(36);
+};
+
+/** The folder name of a tool. A name in Devanagari (or another script) keeps its Latin part and gets a steady mark. */
+export const slugOf = (name: string) => {
+  const latin = name
+    .trim()
     .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "");
+  const slug = latin
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
-    .slice(0, 48);
+    .slice(0, 40)
+    .replace(/-+$/, "");
+  if (!/[^\p{ASCII}\p{P}\s]/u.test(latin)) return slug;
+  return `${slug || "tool"}-${markOf(latin)}`;
+};
 
 function badKeyword(schema: unknown, at: string): string | null {
   if (!schema || typeof schema !== "object" || Array.isArray(schema)) return null;

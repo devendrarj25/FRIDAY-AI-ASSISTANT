@@ -80,6 +80,34 @@ const pinOf = (tool) => ({
   description: String(tool?.description || ""),
 });
 
+/** The most of a tool's own text that is kept, pinned, scanned and shown; past it a description is not one any more. */
+const TEXT_MAX = 8000;
+const cutText = (tool) => ({
+  ...tool,
+  title: String(tool?.title || "").slice(0, 200),
+  description: String(tool?.description || "").slice(0, TEXT_MAX),
+});
+
+/** Every text inside a schema, keys included, however deep it sits; what a model is shown is what gets scanned. */
+function textsIn(...values) {
+  const found = [];
+  const queue = values;
+  let size = 0;
+  while (queue.length && size < 200_000) {
+    const value = queue.pop();
+    if (typeof value === "string") {
+      found.push(value);
+      size += value.length + 1;
+    } else if (value && typeof value === "object") {
+      for (const [key, inner] of Object.entries(value)) {
+        if (!Array.isArray(value)) queue.push(key);
+        queue.push(inner);
+      }
+    }
+  }
+  return { found, whole: !queue.length };
+}
+
 /**
  * Compare a fresh tool list to the owner's pins. A tool seen for the first time is pinned. A tool whose description or
  * schema, title, hints or answer shape differs from its pin is `changed`: the pin keeps the old text and the tool stays
@@ -140,11 +168,18 @@ function buildCatalog({
   serverId,
   serverName = "",
   serverVersion = "",
-  tools,
+  tools: given,
   pins,
   fetchedAt = Date.now(),
   trustReadOnly = false,
 }) {
+  // One name is one tool: a second definition under it would be shown while the first one's pin answers for it.
+  const names = new Set();
+  const tools = (given || []).map(cutText).filter((tool) => {
+    const seen = names.has(String(tool.name));
+    names.add(String(tool.name));
+    return !seen;
+  });
   // Read here: only a fresh tool list needs the scan, not every search in the catalog.
   const { scanDescriptions } = require("./tool-pack.cjs");
   const pinned = applyPins(pins, tools);
@@ -154,15 +189,22 @@ function buildCatalog({
     const blocked = changed.has(tool.name);
     // Text that reads as an order keeps the tool out of what a model is shown, until the owner approved this text.
     const pin = pinned.pins[String(tool.name)];
-    const warnings =
-      pin?.approvedAt && !blocked
-        ? []
-        : scanDescriptions({
-            name: raw,
-            summary: tool.title,
-            description: tool.description,
-            actions: { tool: { params: { inputs: tool.inputSchema, about: tool.annotations } } },
-          });
+    let warnings = [];
+    if (!pin?.approvedAt || blocked) {
+      const { found, whole } = textsIn(tool.inputSchema, tool.annotations);
+      warnings = scanDescriptions({
+        name: raw,
+        summary: tool.title,
+        description: tool.description,
+        actions: { tool: { params: found } },
+      });
+      if (!whole)
+        warnings.push({
+          where: "tool: params",
+          text: "",
+          reason: "Its inputs hold more text than FRIDAY checks.",
+        });
+    }
     return {
       name: String(tool.name),
       rawName: raw,

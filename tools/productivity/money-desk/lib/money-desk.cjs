@@ -33,6 +33,12 @@ const NO_BOOKS = {
 const { show } = money;
 const paiseOf = (rupees) => Math.round(Number(rupees) * 100);
 const fail = (error, extra = {}) => ({ ok: false, error, ...extra });
+/** At most `max` characters, never half an emoji: half of one cannot be written into a link. */
+const cut = (text, max) =>
+  text
+    .slice(0, max)
+    .replace(/[\ud800-\udbff]$/, "")
+    .toWellFormed();
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 function create(deps = {}) {
@@ -80,17 +86,21 @@ function create(deps = {}) {
       return fail("Give your UPI id once (name@bank); say remember to keep it.", {
         needsUpiId: true,
       });
-    const name = String(input.payeeName || (saved && saved.vpa === vpa && saved.name) || "")
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 80);
+    const name = cut(
+      String(input.payeeName || (saved && saved.vpa === vpa && saved.name) || "")
+        .replace(/\s+/g, " ")
+        .trim(),
+      80,
+    );
     if (!name) return fail("Give the name the payer should see.");
     const paise = input.amount == null ? null : money.toPaise(input.amount);
     if (input.amount != null && !paise) return fail("The amount must be more than zero.");
-    const note = String(input.note || "")
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 50);
+    const note = cut(
+      String(input.note || "")
+        .replace(/\s+/g, " ")
+        .trim(),
+      50,
+    );
     const format = input.format === "svg" ? "svg" : "png";
     const d = new Date(now());
     const stamp = `${money.isoOf(d).replaceAll("-", "")}-${[d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, "0")).join("")}`;
@@ -500,7 +510,10 @@ function create(deps = {}) {
     if (/\.(?:csv|tsv|txt)$/i.test(file)) {
       const utf16 = bytes[0] === 0xff && bytes[1] === 0xfe;
       const csv = electronModule("csv-table.cjs");
-      const source = utf16 ? bytes.subarray(2).toString("utf16le") : bytes.toString("utf8");
+      // Some banks write every cell as ="01-12-2025" so that Excel keeps it as text.
+      const source = (
+        utf16 ? bytes.subarray(2).toString("utf16le") : bytes.toString("utf8")
+      ).replace(/(^|[,;\t|\r\n])="/g, '$1"');
       // The bank's own lines above the table have few commas, so the separator is taken from the fullest line.
       const widest = source
         .split(/\r?\n/, 80)

@@ -116,7 +116,11 @@ export function ToolJobsPanel({ nameOf, now }: { nameOf: (id: string) => string;
           rowKey={(index) => jobs[index]?.id || index}
           columns={["Job", "Tool", "Kind", "Started", "Do"]}
           rows={jobs.map((job) => [
-            <span key="l" className="text-foreground">
+            <span
+              key="l"
+              className="block max-w-[28rem] truncate text-foreground"
+              title={job.label}
+            >
               {job.label}
             </span>,
             <span key="t" className="text-muted-foreground">

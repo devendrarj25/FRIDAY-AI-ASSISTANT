@@ -55,11 +55,37 @@ function create(deps = {}) {
   /** PowerPoint keeps a "~$name" file beside a deck it has open; saving then would lose one side's work. */
   const isOpen = (file) => fs.existsSync(path.join(path.dirname(file), `~$${path.basename(file)}`));
 
+  /** The name was free when the work began; what took it since is not overwritten. */
+  const appeared = (file) =>
+    fail(`${path.basename(file)} was made meanwhile, so it was left alone. Give another name.`, {
+      exists: true,
+    });
+
+  /** The decks being edited now: two edits of one deck run one after the other, so neither undoes the other. */
+  const queues = new Map();
+  async function inTurn(file, work) {
+    const key = path.resolve(file).toLowerCase();
+    const mine = (queues.get(key) || Promise.resolve()).then(work);
+    const settled = mine.then(
+      () => {},
+      () => {},
+    );
+    queues.set(key, settled);
+    try {
+      return await mine;
+    } finally {
+      if (queues.get(key) === settled) queues.delete(key);
+    }
+  }
+
+  const change = (ctx, input, source, job, check) =>
+    inTurn(source, () => changeNow(ctx, input, source, job, check));
+
   /**
    * One edit: `job` runs into a working copy, the copy is read back, then it is saved to `out`, or over the source once
    * that is in the backup folder.
    */
-  async function change(ctx, input, source, job, check) {
+  async function changeNow(ctx, input, source, job, check) {
     const rt = runtime(ctx);
     let to;
     if (input.out) {
@@ -80,6 +106,7 @@ function create(deps = {}) {
       const seen = await python(ctx, { op: "read", path: copy });
       const wrong = !seen || !seen.ok ? "it could not be read back" : check(seen, done);
       if (wrong) return fail(`Nothing was saved: after the change ${wrong}.`);
+      if (input.out && input.overwrite !== true && fs.existsSync(to.path)) return appeared(to.path);
       let backup = null;
       if (fs.existsSync(to.path)) {
         const root = rootOf(ctx, input);
@@ -243,7 +270,10 @@ function create(deps = {}) {
         .replace(/\s+/g, " ")
         .trim()
         .slice(0, 80)
-        .replace(/[. ]+$/, "") || "Presentation";
+        .replace(/[\ud800-\udbff]$/, "")
+        .replace(/[. ]+$/, "")
+        // Windows keeps these names for devices, with any ending.
+        .replace(/^(con|prn|aux|nul|com\d|lpt\d)(?=\.|$)/i, "$1 slides") || "Presentation";
     const given = input.out ? String(input.out) : path.join("documents", `${name}.pptx`);
     const out = path.extname(given).toLowerCase() === ".pptx" ? given : `${given}.pptx`;
     const to = rt.outputPath(scope(ctx, input), "", { out, overwrite: input.overwrite === true });
@@ -266,6 +296,7 @@ function create(deps = {}) {
       const seen = await python(ctx, { op: "read", path: copy });
       if (!seen || !seen.ok || seen.count !== done.slides)
         return fail("The presentation could not be read back, so it was not saved.");
+      if (input.overwrite !== true && fs.existsSync(to.path)) return appeared(to.path);
       save(to.path, fs.readFileSync(copy));
       return {
         ok: true,

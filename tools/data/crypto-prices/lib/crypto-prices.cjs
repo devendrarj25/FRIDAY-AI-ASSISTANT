@@ -56,6 +56,7 @@ const clean = (text, most = 80) =>
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, most);
+const place = (name) => name.toLowerCase().replaceAll("-", " ");
 const digits = (n) => (Math.abs(n) >= 1000 ? 0 : Math.abs(n) >= 1 ? 2 : 0);
 const plain = (n) =>
   Math.abs(n) >= 1 || n === 0 ? Number(n.toFixed(2)) : Number(n.toPrecision(4));
@@ -124,10 +125,18 @@ function create(deps = {}) {
     const bare = text.replace(/\s*(?:coins?|crypto|कॉइन)$/iu, "").trim() || text;
     if (!bare) return { answer: fail("Say which coin, like bitcoin or ETH.") };
     const known = COINS.find(([id, names]) =>
-      [text, bare].some((name) => id === name || names.includes(name)),
+      [text, bare].some((name) => id === name || names.includes(name.replaceAll("-", " "))),
     );
     if (known) return { id: known[0] };
-    if (/^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(text)) return { id: text };
+    if (/^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(text)) {
+      // An id, or only a name with a hyphen ("bitcoin-cash"): a search by the name tells.
+      const named = await find(text.replaceAll("-", " "));
+      const same = named.ok
+        ? named.coins.find((coin) => coin.id !== text && place(coin.name) === place(text))
+        : null;
+      const real = named.ok && named.coins.some((coin) => coin.id === text);
+      return { id: same && !real ? same.id : text };
+    }
     const got = await find(bare);
     if (!got.ok) return { answer: got };
     const exact = got.coins.filter((coin) =>

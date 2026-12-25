@@ -36,7 +36,10 @@ function readId(raw) {
     const inside = /^10\.48550\/arxiv\.(.+)$/i.exec(value);
     return inside ? { arxivId: inside[1].replace(/v\d+$/, "") } : { doi: value };
   }
-  const arxiv = ARXIV_ID.exec(text.replace(/[?#].*$/, ""));
+  const arxiv = ARXIV_ID.exec(
+    // "arXiv:1706.03762v5 [cs.CL] 6 Dec 2017" is the stamp on the paper's first page.
+    text.replace(/[?#].*$/, "").replace(/\s+\[[a-z-]+(?:\.[a-z-]+)?\].*$/i, ""),
+  );
   return arxiv ? { arxivId: arxiv[1] } : {};
 }
 

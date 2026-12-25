@@ -140,6 +140,8 @@ function namespaceTools(serverId, tools) {
 
 const CLOSE_GRACE_MS = 2000;
 const MAX_FRAME_BUFFER = 8 * 1024 * 1024;
+/** Progress keeps a call alive, but not for ever: a server that only reports progress ends here. */
+const MAX_CALL_MS = 60 * 60_000;
 
 /**
  * Open a stdio server. `commandLine` is one line (quotes allowed) or, with `argv`, only the program. The child gets an
@@ -160,6 +162,7 @@ function openStdio(
     track = true,
     detach = false,
     spawnImpl = spawn,
+    maxCallMs = MAX_CALL_MS,
   } = {},
 ) {
   const parts = Array.isArray(argv) && argv.length ? argv.map(String) : parseCommand(commandLine);
@@ -215,16 +218,20 @@ function openStdio(
   };
   const arm = (id, entry) => {
     clearTimeout(entry.timer);
-    entry.timer = setTimeout(() => {
-      if (pending.get(id) !== entry) return;
-      pending.delete(id);
-      try {
-        notify("notifications/cancelled", { requestId: id });
-      } catch {
-        /* the server is already gone */
-      }
-      entry.reject(coded("MCP_TIMEOUT", `MCP ${entry.method} timed out.${tail()}`));
-    }, entry.timeoutMs);
+    const left = Math.max(0, entry.startedAt + Math.max(maxCallMs, entry.timeoutMs) - Date.now());
+    entry.timer = setTimeout(
+      () => {
+        if (pending.get(id) !== entry) return;
+        pending.delete(id);
+        try {
+          notify("notifications/cancelled", { requestId: id });
+        } catch {
+          /* the server is already gone */
+        }
+        entry.reject(coded("MCP_TIMEOUT", `MCP ${entry.method} timed out.${tail()}`));
+      },
+      Math.min(entry.timeoutMs, left),
+    );
     if (entry.timer.unref) entry.timer.unref();
   };
 
@@ -332,6 +339,7 @@ function openStdio(
         resolve,
         reject,
         timer: null,
+        startedAt: Date.now(),
         timeoutMs: Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : timeoutMs,
       };
       pending.set(id, entry);
@@ -422,6 +430,49 @@ function openStdio(
 
 /* ------------------------------------------------------------------- http */
 
+/**
+ * Where a server's redirect may lead: another path of the same address (many answer /mcp with /mcp/). Anywhere else the
+ * token and the owner's words would follow it, or a server on the internet could reach a service on this PC.
+ */
+function nextAddress(from, location) {
+  let next = null;
+  try {
+    next = new URL(String(location || ""), from);
+  } catch {
+    /* no usable address */
+  }
+  if (!next || next.origin !== new URL(from).origin)
+    throw coded(
+      "MCP_PROTOCOL",
+      `The MCP server moved${next ? ` to ${next.origin}` : ""}. Set the new address in Connectors.`,
+    );
+  return next.toString();
+}
+
+/** The body of an answer, up to the size a local server's frame may have; a longer one is refused, not held. */
+async function bodyText(res) {
+  if (typeof res.body?.getReader !== "function") return res.text().catch(() => "");
+  const reader = res.body.getReader();
+  const parts = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > MAX_FRAME_BUFFER) {
+        void reader.cancel().catch(() => undefined);
+        throw coded("MCP_PROTOCOL", "MCP server sent an answer that was too large.");
+      }
+      parts.push(Buffer.from(value));
+    }
+  } catch (error) {
+    if (error?.code === "MCP_PROTOCOL") throw error;
+    /* the connection ended: what came so far is read, as before */
+  }
+  return Buffer.concat(parts).toString("utf8");
+}
+
 async function httpRpc(url, bearer, payload, fetchImpl, extraHeaders) {
   const headers = {
     "content-type": "application/json",
@@ -432,8 +483,14 @@ async function httpRpc(url, bearer, payload, fetchImpl, extraHeaders) {
   };
   if (payload?.method === "tools/call") headers["mcp-name"] = String(payload?.params?.name || "");
   if (bearer) headers.Authorization = `Bearer ${bearer}`;
-  const res = await fetchImpl(url, { method: "POST", headers, body: JSON.stringify(payload) });
-  const raw = await res.text().catch(() => "");
+  const init = { method: "POST", headers, body: JSON.stringify(payload), redirect: "manual" };
+  let res = await fetchImpl(url, init);
+  let at = url;
+  for (let hop = 0; [307, 308].includes(res.status) && hop < 5; hop += 1) {
+    at = nextAddress(at, res.headers?.get?.("location"));
+    res = await fetchImpl(at, init);
+  }
+  const raw = await bodyText(res);
   if (!res.ok) throw new Error(`MCP HTTP ${res.status}${raw ? ` — ${raw.slice(0, 160)}` : ""}`);
   const type = String(res.headers?.get?.("content-type") || "");
   if (type.includes("text/event-stream")) {

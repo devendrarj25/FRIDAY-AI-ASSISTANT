@@ -1308,3 +1308,112 @@ describe("Books & Shows", () => {
     );
   });
 });
+
+describe("answers that must not mislead", () => {
+  const packages = kit(IDS.packages).run;
+  const security = kit(IDS.security).run;
+
+  it("takes the crate everybody uses over an unknown package of the same name", async () => {
+    const w = world([
+      ["pypi.org/pypi/serde/json", { info: { name: "serde", version: "0.9.0" }, urls: [] }],
+      ["pypistats.org", { data: { last_week: 900, last_month: 4000 } }],
+      [
+        "crates.io/api/v1/crates/serde",
+        {
+          crate: {
+            ...F["crates-serde"].crate,
+            downloads: 900_000_000,
+            recent_downloads: 90_000_000,
+          },
+        },
+      ],
+    ]);
+    const got = await packages({ action: "latest", package: "serde" }, w.ctx);
+    expect(got).toMatchObject({ ecosystem: "crates", alsoOn: ["pypi"] });
+  });
+
+  it("offers a choice of licences only for OR, not for the or in or-later", () => {
+    const { explainLicence } = lib("tools/developer/package-lookup/lib/packages.cjs");
+    const both = explainLicence("GPL-2.0-or-later AND MIT");
+    expect(both.choice).toBe(false);
+    expect(both.meaning).not.toContain("Pick one");
+    for (const [name, kind] of [
+      ["GNU GPLv2", "strong copyleft"],
+      ["GNU General Public License v3 (GPLv3)", "strong copyleft"],
+      ["GNU Lesser General Public License v3 (LGPLv3)", "weak copyleft"],
+      ["GNU Affero General Public License v3", "network copyleft"],
+      ["Mozilla Public License 2.0 (MPL 2.0)", "weak copyleft"],
+    ])
+      expect(explainLicence(name).parts[0].kind, name).toBe(kind);
+  });
+
+  it("reads a CVE number as it is spoken", async () => {
+    const w = world([
+      ["known_exploited_vulnerabilities.json", F["kev"]],
+      ["api.first.org", { data: [] }],
+    ]);
+    for (const cve of ["cve 2021 44228", "CVE_2021_44228", "CVE–2021–44228", "cve-2021-44228"]) {
+      const got = await security({ action: "exploit_likelihood", cve }, w.ctx);
+      expect(got.scores, cve).toMatchObject([{ cve: "CVE-2021-44228" }]);
+    }
+  });
+
+  it("reads a requirements.txt that PowerShell wrote (UTF-16)", async () => {
+    fs.writeFileSync(
+      path.join(tmp, "requirements.txt"),
+      Buffer.from("\uFEFFjinja2==3.1.2\r\nidna==3.4\r\n", "utf16le"),
+    );
+    const w = world([["querybatch", { results: [{}, {}] }]]);
+    expect(await security({ action: "scan_lockfile" }, w.ctx)).toMatchObject({
+      ok: true,
+      checked: 2,
+      vulnerablePackages: 0,
+    });
+  });
+
+  it("never reads a short answer of the service as an all-clear", async () => {
+    fs.writeFileSync(path.join(tmp, "requirements.txt"), "jinja2==3.1.2\nidna==3.4\n");
+    for (const answer of [{}, { results: [{}] }]) {
+      const w = world([["querybatch", answer]]);
+      expect(await security({ action: "scan_lockfile" }, w.ctx)).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/Nothing was decided/),
+      });
+    }
+  });
+
+  it("keeps the names of a file with a private extra index, and follows nested includes", () => {
+    const { parseLockfile } = lib("tools/developer/security-advisories/lib/lockfiles.cjs");
+    const corp = parseLockfile(
+      "requirements.txt",
+      "--extra-index-url https://pypi.corp.example/simple\nsecret-lib==1.0\n",
+    );
+    expect(corp).toMatchObject({ packages: [], skippedPrivate: 1 });
+    const torch = parseLockfile(
+      "requirements.txt",
+      "--extra-index-url https://download.pytorch.org/whl/cu121\ntorch==2.3.0\n",
+    );
+    expect(torch.packages).toHaveLength(1);
+    const files: Record<string, string> = {
+      "reqs/dev.txt": "-r base.txt\n",
+      "reqs/base.txt": "idna==3.4\n",
+    };
+    const nested = parseLockfile("requirements.txt", "-r reqs/dev.txt\n", {
+      include: (file: string) => files[file.replaceAll("\\", "/")] ?? null,
+    });
+    expect(nested.packages).toMatchObject([{ name: "idna" }]);
+    expect(nested.notes).toEqual([]);
+  });
+
+  it("reads an arXiv number as arXiv prints it on the page", () => {
+    const { readId } = lib("tools/knowledge/papers/lib/papers.cjs");
+    expect(readId("arXiv:1706.03762v5 [cs.CL] 6 Dec 2017")).toEqual({ arxivId: "1706.03762v5" });
+    expect(readId("arXiv:1706.03762 [cs.CL]")).toEqual({ arxivId: "1706.03762" });
+  });
+
+  it("drops characters that turn or hide text", () => {
+    expect(api.plainText("safe\u202Egnp.exe\u200B ok\u0007")).toBe("safegnp.exe ok");
+    // The joiners of Indian scripts stay.
+    expect(api.plainText("क्\u200Dष")).toBe("क्\u200Dष");
+  });
+});

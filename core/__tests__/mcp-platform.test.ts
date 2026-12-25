@@ -375,11 +375,11 @@ describe("MCP server speaks both eras", () => {
     );
     expect(missing.result.resultType).toBe("input_required");
 
-    await mcp.handleMessage(row, {
-      jsonrpc: "2.0",
-      method: "notifications/cancelled",
-      params: { requestId: 9 },
-    });
+    await mcp.handleMessage(
+      row,
+      { jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 9 } },
+      { token: approved.token },
+    );
     const cancelled = await mcp.handleMessage(
       row,
       rpc(9, "tools/call", approved.token, {

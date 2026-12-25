@@ -190,9 +190,9 @@ export function ToolDetails({
           aria-label={`Details of ${tool.name}`}
           role="group"
         >
-          <SheetHeader className="shrink-0 space-y-2 border-b border-primary/15 p-4 pr-12 text-left">
+          <SheetHeader className="max-h-[55%] shrink-0 space-y-2 overflow-y-auto border-b border-primary/15 p-4 pr-12 text-left">
             <div className="flex flex-wrap items-center gap-2">
-              <SheetTitle className="font-display text-base text-primary glow-text">
+              <SheetTitle className="min-w-0 break-words font-display text-base text-primary glow-text">
                 {tool.name}
               </SheetTitle>
               {tool.version ? (
@@ -206,7 +206,7 @@ export function ToolDetails({
               ) : null}
               <CapabilityBadge status={tool.layer} origin={tool.origin} />
             </div>
-            <SheetDescription className="text-xs">{tool.summary}</SheetDescription>
+            <SheetDescription className="break-words text-xs">{tool.summary}</SheetDescription>
 
             {failed ? (
               <Trouble>
@@ -444,6 +444,8 @@ export function ToolDetails({
                 onTestAction={(a) => {
                   test.pick(tool.id, a.name);
                   onSection("test");
+                  // The button pressed goes away with its section: the keyboard moves to the arguments.
+                  window.setTimeout(() => document.getElementById("tool-test-input")?.focus(), 0);
                 }}
                 onTryAction={onTryAction}
                 onResetPause={() => lifecycle.resetPause(tool)}

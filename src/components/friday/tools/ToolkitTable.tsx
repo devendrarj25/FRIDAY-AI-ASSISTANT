@@ -120,14 +120,17 @@ export function ToolkitTable({
                 <Star className={`size-3.5 ${isPinned ? "fill-current text-primary" : ""}`} />
               </button>
               <Wrench className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
-              <span className="font-medium">{t.name}</span>
+              <span className="min-w-0 break-words font-medium">{t.name}</span>
               {t.version ? (
                 <span className="font-mono text-note text-muted-foreground">v{t.version}</span>
               ) : null}
               <span className="text-note text-muted-foreground">{t.category}</span>
               <CapabilityBadge status={t.layer} origin={t.origin} />
             </span>
-            <span className="line-clamp-2 text-note text-muted-foreground" title={t.summary}>
+            <span
+              className="line-clamp-2 break-words text-note text-muted-foreground"
+              title={t.summary}
+            >
               {t.summary}
             </span>
             {matches.length ? (
@@ -186,7 +189,8 @@ export function ToolkitTable({
           </span>,
           <span
             key="do"
-            className="flex max-w-[17rem] flex-wrap items-center gap-1 xl:min-w-[16rem]"
+            // Two even columns while the window is narrow, one line when it is wide.
+            className="grid grid-cols-[auto_auto] items-center justify-start gap-1 xl:flex xl:min-w-[16rem] xl:max-w-[17rem] xl:flex-wrap"
           >
             {install ? (
               <Button
@@ -194,6 +198,7 @@ export function ToolkitTable({
                 variant="default"
                 className={SMALL}
                 title={`Install ${install.name} through the Install Manager`}
+                aria-label={`Install ${install.name} for ${t.name}`}
                 onClick={() => onInstall(install)}
               >
                 <Download className="size-3" />
@@ -205,6 +210,7 @@ export function ToolkitTable({
               variant="outline"
               className={SMALL}
               disabled={busy}
+              aria-label={`${onCount > 0 ? "Turn off" : "Turn on"} ${t.name}`}
               onClick={() => onToolkitSwitch(t)}
             >
               {busyIds.has(t.id) ? <Loader2 className="size-3 animate-spin" /> : null}
@@ -215,6 +221,7 @@ export function ToolkitTable({
               variant="outline"
               className={SMALL}
               aria-haspopup="dialog"
+              aria-label={`${openId === t.id ? "Hide" : "Details"}: ${t.name}`}
               onClick={() => (openId === t.id ? onClose() : onOpen(t))}
             >
               {openId === t.id ? "Hide" : "Details"}
@@ -225,6 +232,7 @@ export function ToolkitTable({
               className={SMALL}
               disabled={testing || t.draft}
               title="Open the Test box with this tool's example"
+              aria-label={`Test ${t.name}`}
               onClick={() => onTest(t)}
             >
               <FlaskConical className="size-3" />
@@ -237,6 +245,7 @@ export function ToolkitTable({
                   variant={removeAsked ? "destructive" : "outline"}
                   className={SMALL}
                   disabled={!supported || removing}
+                  aria-label={`${removeAsked ? "Confirm remove" : "Remove"} ${t.name}`}
                   title={
                     removing
                       ? "Waiting for your approval"

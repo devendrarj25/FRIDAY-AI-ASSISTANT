@@ -7,7 +7,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { createNet } = require("../../../knowledge/knowledge/lib/net.cjs");
 const { createStore, newId } = require("../../snippets/lib/local-store.cjs");
-const { nameScore, plain, phoneOf, birthdayOf, nextBirthday } = require("./people.cjs");
+const { digits, nameScore, plain, phoneOf, birthdayOf, nextBirthday } = require("./people.cjs");
 const { decode, parseVcards, toVcards } = require("./vcard.cjs");
 
 const MAX_ROWS = 20000;
@@ -39,7 +39,7 @@ function create(deps = {}) {
 
   /** People by name in either script, nickname, number or email, the best first: [{ c, score }]. */
   function search(rows, wanted) {
-    const said = String(wanted || "").trim();
+    const said = digits(wanted || "").trim();
     const phone = phoneOf(said);
     const tail = said.replace(/\D/g, "");
     const isNumber = tail.length >= 4 && /^[\d\s()+-]+$/.test(said);
@@ -212,7 +212,7 @@ function create(deps = {}) {
         ...(c.org || c.title ? [`work: ${[c.title, c.org].filter(Boolean).join(", ")}`] : []),
         ...(c.birthday
           ? [
-              `birthday: ${birthdayText(c.birthday)}${next ? ` (${next.inDays ? `in ${next.inDays} days` : "today"})` : ""}`,
+              `birthday: ${birthdayText(c.birthday)}${next ? ` (${next.inDays ? `in ${next.inDays} day${next.inDays === 1 ? "" : "s"}` : "today"})` : ""}`,
             ]
           : []),
         ...(c.address ? [`address: ${c.address}`] : []),
@@ -230,14 +230,13 @@ function create(deps = {}) {
     return locked(
       (state) => {
         const p = got.patch;
+        const sameName = (c) => nameScore(name, c.name) === 100;
         const twin = state.contacts.find(
-          (c) =>
-            plain(c.name) === plain(name) ||
-            (p.phone && c.phones.some((x) => x.number === p.phone.number)),
+          (c) => sameName(c) || (p.phone && c.phones.some((x) => x.number === p.phone.number)),
         );
         if (twin && !input.anyway)
           return fail(
-            `${brief(twin)} is already saved${plain(twin.name) === plain(name) ? "" : " with that number"}. Change that contact, or say add anyway.`,
+            `${brief(twin)} is already saved${sameName(twin) ? "" : " with that number"}. Change that contact, or say add anyway.`,
             { exists: true, id: twin.id },
           );
         if (state.contacts.length >= MAX_ROWS)
@@ -342,8 +341,9 @@ function create(deps = {}) {
     return locked(
       (state) => {
         const byName = new Map();
+        const keyOf = (c) => plain(c.name) || c.name.trim();
         const index = (c) => {
-          const key = plain(c.name);
+          const key = keyOf(c);
           byName.set(key, [...(byName.get(key) || []), c]);
         };
         state.contacts.forEach(index);
@@ -355,7 +355,7 @@ function create(deps = {}) {
         for (const card of contacts) {
           // The same person: the same name, and a number or email in common or none on one of the two sides.
           const mine = reach(card);
-          const namesakes = byName.get(plain(card.name)) || [];
+          const namesakes = byName.get(keyOf(card)) || [];
           const twin =
             namesakes.find((c) => reach(c).some((x) => mine.includes(x))) ||
             namesakes.find((c) => !mine.length || !reach(c).length);

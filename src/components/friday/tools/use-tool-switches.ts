@@ -38,7 +38,7 @@ const gatedLines = (list: GatedAction[]) =>
   );
 
 const skippedLine = (skipped: GatedAction[]) =>
-  `${skipped.length} action${skipped.length === 1 ? "" : "s"} stay off because ${skipped.length === 1 ? "it is" : "they are"} off by default (exec, sensitive, or added by you). Turn each on from its Details.`;
+  `${skipped.length} action${skipped.length === 1 ? " stays" : "s stay"} off because ${skipped.length === 1 ? "it is" : "they are"} off by default (exec, sensitive, or added by you). Turn each on from its Details.`;
 
 /** One batch write; the main process broadcasts the change once and the list re-reads itself. */
 async function apply(supported: boolean, changes: EnableChange[], done: string): Promise<boolean> {

@@ -185,3 +185,22 @@ def test_runs_as_the_desktop_runs_it() -> None:
         assert got["ok"] is True and got["holidays"][0]["name"] == "गणतंत्र दिवस"
     else:
         assert got["needsPython"] is True
+
+
+@needs_package
+def test_a_year_past_the_known_dates_says_so_in_the_answer() -> None:
+    got = ask("list", year=2050, month=3)
+    assert got["ok"] is True and "complete only from" in got["answer"]
+    # No holiday is known for that day, but nobody can say it is a working day.
+    day = ask("is_holiday", date="2050-03-09")
+    assert "complete only from" in day["answer"]
+    assert "complete only from" in ask("workdays_between", **{"from": "2050-03-01", "to": "2050-03-31"})["answer"]
+    assert "complete only from" not in ask("list", year=2027)["answer"]
+
+
+@needs_package
+def test_hindi_months_and_towns_are_read() -> None:
+    assert ask("is_holiday", date="25 दिसंबर")["date"] == "2026-12-25"
+    assert ask("is_holiday", date="15 अगस्त 2027")["date"] == "2027-08-15"
+    assert ask("next", state="मुंबई")["state"] == "MH"
+    assert ask("next", state="पटना")["state"] == "BR"

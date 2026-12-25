@@ -12,6 +12,11 @@ const MAX_ROWS = 200000;
 /** A workbook that would inflate past this (all parts together) is refused before anything is inflated. */
 const MAX_INFLATED_BYTES = 512 * 1024 * 1024;
 const MAX_MEMBER_RATIO = 1000;
+/** Excel's own last column (XFD) and last row; a reference past them is not from a workbook. */
+const MAX_COLUMNS = 16384;
+const MAX_SHEET_ROW = 1048576;
+/** Cells one workbook may take in memory, the empty ones before a value included. */
+const MAX_CELLS = 20_000_000;
 
 /* ------------------------------------------------------------------ zip listing */
 
@@ -100,10 +105,11 @@ function parseRange(spec) {
 const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
 function decode(text) {
   return String(text).replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (all, code) => {
-    if (code[0] === "#")
-      return String.fromCodePoint(
-        code[1] === "x" || code[1] === "X" ? parseInt(code.slice(2), 16) : Number(code.slice(1)),
-      );
+    if (code[0] === "#") {
+      const point =
+        code[1] === "x" || code[1] === "X" ? parseInt(code.slice(2), 16) : Number(code.slice(1));
+      return point <= 0x10ffff ? String.fromCodePoint(point) : "\ufffd";
+    }
     return ENTITIES[code.toLowerCase()] ?? all;
   });
 }
@@ -222,8 +228,35 @@ function markDates(rows, { from = 1, like = null } = {}) {
   return dates;
 }
 
-const runs = (xml) =>
-  [...String(xml).matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g)].map((m) => decode(m[1])).join("");
+/**
+ * Every `<tag …>inner</tag>` and `<tag …/>` of the text in order, as `{ attrs, inner }` (`inner` is null for the short
+ * form). One pass: an element that is never closed ends the search, so a broken file cannot make it slow.
+ */
+function* elements(xml, tag) {
+  const open = `<${tag}`;
+  const close = `</${tag}>`;
+  let at = 0;
+  while ((at = xml.indexOf(open, at)) >= 0) {
+    const after = at + open.length;
+    if (!/[\s/>]/.test(xml[after] || "")) {
+      at = after;
+      continue;
+    }
+    const end = xml.indexOf(">", after);
+    if (end < 0) return;
+    if (xml[end - 1] === "/") {
+      yield { attrs: xml.slice(after, end - 1), inner: null };
+      at = end + 1;
+      continue;
+    }
+    const shut = xml.indexOf(close, end);
+    if (shut < 0) return;
+    yield { attrs: xml.slice(after, end), inner: xml.slice(end + 1, shut) };
+    at = shut + close.length;
+  }
+}
+
+const runs = (xml) => [...elements(String(xml), "t")].map((t) => decode(t.inner ?? "")).join("");
 
 /* ------------------------------------------------------------------ read */
 
@@ -234,7 +267,7 @@ function attr(tag, name) {
 
 /**
  * Every sheet: [{name, rows:[[...]], dates}]; rows are dense arrays (empty cells are ""), `dates` holds the "row,column"
- * of each cell Excel keeps as a date.
+ * of each cell Excel keeps as a date. `truncated` says rows past `maxRows` were left out.
  */
 function readWorkbook(bytes, { maxRows = MAX_ROWS } = {}) {
   guardZip(bytes);
@@ -248,46 +281,53 @@ function readWorkbook(bytes, { maxRows = MAX_ROWS } = {}) {
     rels.set(attr(m[0], "Id"), target.startsWith("/") ? target.slice(1) : `xl/${target}`);
   }
   // An empty string can be written as <si/>; it still holds its place in the table.
-  const shared = [
-    ...text("xl/sharedStrings.xml").matchAll(/<si(?:\s[^>]*)?(?:\/>|>([\s\S]*?)<\/si>)/g),
-  ].map((m) => (m[1] == null ? "" : runs(m[1])));
+  const shared = [...elements(text("xl/sharedStrings.xml"), "si")].map((si) =>
+    si.inner == null ? "" : runs(si.inner),
+  );
   const styles = {
     kinds: styleKinds(text("xl/styles.xml")),
     date1904: /<workbookPr\b[^>]*\bdate1904="(1|true)"/.test(workbook),
   };
   const sheets = [];
+  const room = { cells: MAX_CELLS };
   for (const m of workbook.matchAll(/<sheet\b[^>]*>/g)) {
     const name = attr(m[0], "name") || `Sheet${sheets.length + 1}`;
     const rid = attr(m[0], "r:id");
     const part = rels.get(rid) || `xl/worksheets/sheet${sheets.length + 1}.xml`;
     const xml = text(part.replace(/\/\.\//g, "/"));
     const dates = new Set();
-    const rows = xml ? readSheet(xml, shared, maxRows, styles, dates) : [];
-    sheets.push({ name, rows, dates, truncated: false });
+    const { rows, truncated } = readSheet(xml, shared, maxRows, styles, dates, room);
+    sheets.push({ name, rows, dates, truncated });
   }
   return sheets;
 }
 
-function readSheet(xml, shared, maxRows, styles, dates) {
+function readSheet(xml, shared, maxRows, styles, dates, room) {
   const grid = [];
-  const rowRe = /<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g;
-  let rm;
+  let truncated = false;
   let rowAuto = 0;
-  while ((rm = rowRe.exec(xml)) && grid.length < maxRows) {
-    const rAttr = rm[1].match(/\br="(\d+)"/);
+  for (const row of elements(xml, "row")) {
+    const rAttr = row.attrs.match(/\br="(\d+)"/);
     const r = rAttr ? Number(rAttr[1]) - 1 : rowAuto;
     rowAuto = r + 1;
+    if (r < 0 || r >= MAX_SHEET_ROW)
+      throw new Error("A row number in this workbook is not one Excel can have, so it is damaged.");
+    if (r >= maxRows) {
+      truncated ||= /<(?:v|t)[\s>]/.test(row.inner || "");
+      continue;
+    }
     const cells = [];
-    const body = rm[2] || "";
-    const cellRe = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g;
-    let cm;
     let colAuto = 0;
-    while ((cm = cellRe.exec(body))) {
-      const ref = cm[1].match(/\br="([A-Z]+)\d+"/);
+    for (const cell of elements(row.inner || "", "c")) {
+      const ref = cell.attrs.match(/\br="([A-Z]+)\d+"/);
       const c = ref ? colIndex(ref[1]) : colAuto;
+      if (c >= MAX_COLUMNS)
+        throw new Error(
+          "A column in this workbook is past the last one Excel has, so it is damaged.",
+        );
       colAuto = c + 1;
-      const type = (cm[1].match(/\bt="([^"]+)"/) || [])[1] || "n";
-      const inner = cm[2] || "";
+      const type = (cell.attrs.match(/\bt="([^"]+)"/) || [])[1] || "n";
+      const inner = cell.inner || "";
       const v = (inner.match(/<v>([\s\S]*?)<\/v>/) || [])[1];
       let value = "";
       if (type === "s") value = shared[Number(v)] ?? "";
@@ -296,7 +336,7 @@ function readSheet(xml, shared, maxRows, styles, dates) {
       else if (type === "str" || type === "e") value = v != null ? decode(v) : "";
       else if (v != null && v !== "") {
         value = Number.isFinite(Number(v)) ? Number(v) : decode(v);
-        const kind = styles.kinds[Number((cm[1].match(/\bs="(\d+)"/) || [])[1] || 0)];
+        const kind = styles.kinds[Number((cell.attrs.match(/\bs="(\d+)"/) || [])[1] || 0)];
         const iso = kind ? serialToIso(Number(v), kind, styles.date1904) : null;
         if (iso) {
           value = iso;
@@ -305,6 +345,12 @@ function readSheet(xml, shared, maxRows, styles, dates) {
       }
       cells[c] = value;
     }
+    // Styled but empty cells out to the last column are not data.
+    if (cells.length > 256)
+      while (cells.length && (cells[cells.length - 1] ?? "") === "") cells.pop();
+    room.cells -= cells.length;
+    if (room.cells < 0)
+      throw new Error("This workbook has more cells than FRIDAY can hold in memory.");
     while (grid.length < r) grid.push([]);
     grid[r] = Array.from({ length: cells.length }, (_, i) =>
       cells[i] === undefined ? "" : cells[i],
@@ -312,7 +358,7 @@ function readSheet(xml, shared, maxRows, styles, dates) {
   }
   // Trailing empty rows say nothing.
   while (grid.length && grid[grid.length - 1].every((v) => v === "")) grid.pop();
-  return grid;
+  return { rows: grid, truncated };
 }
 
 /* ------------------------------------------------------------------ write */

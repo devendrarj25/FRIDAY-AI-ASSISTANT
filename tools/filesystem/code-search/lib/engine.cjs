@@ -5,6 +5,9 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { decodeText } = require(
+  path.join(__dirname, "..", "..", "..", "..", "electron", "workspace-file.cjs"),
+);
 const { walk, globToRegExp, NOISE_DIRS } = require("../../disk-analyzer/lib/walk.cjs");
 const { parseRgJson, parseRgCount, parseLines, relativeTo } = require("./parse-rg.cjs");
 
@@ -63,12 +66,15 @@ const rgBase = (opts) => [
   "10M",
   ...(opts.ignoreCase ? ["-i"] : []),
   ...(opts.fixed ? ["-F"] : []),
-  ...(opts.glob ? ["--glob", String(opts.glob)] : []),
+  // Windows names have no case: "*.jpg" also means the camera's IMG_1.JPG.
+  ...(opts.glob ? ["--iglob", String(opts.glob)] : []),
 ];
+
+const anyCase = (glob) => new RegExp(globToRegExp(glob).source, "i");
 
 /** Files the Node engine reads: not hidden, not in noise folders, text, at most 10 MB, glob-matched. */
 async function nodeFiles(dir, glob, onFile, hidden = hiddenFrom(null)) {
-  const re = glob ? globToRegExp(glob) : null;
+  const re = glob ? anyCase(glob) : null;
   return walk(
     dir,
     async (entry) => {
@@ -83,11 +89,12 @@ async function nodeFiles(dir, glob, onFile, hidden = hiddenFrom(null)) {
   );
 }
 
-async function readText(abs) {
-  const buf = await fs.promises.readFile(abs);
-  if (buf.subarray(0, 8000).includes(0)) return null;
-  return buf.toString("utf8");
+/** A file's text and its encoding, or null when it is no text. */
+async function readFile(abs) {
+  return decodeText(await fs.promises.readFile(abs));
 }
+
+const readText = async (abs) => (await readFile(abs))?.text ?? null;
 
 /** grep: { engine, hits, files, truncated }. */
 async function grep(rt, dir, base, opts) {
@@ -262,10 +269,13 @@ async function count(rt, dir, base, opts) {
 
 /** files: names by glob. fd when present (name globs), then `rg --files`, then the walker. */
 async function findFiles(rt, dir, base, { glob, type, maxHits = 500 }) {
-  const named = String(glob || "*");
+  const asked = String(glob || "*").trim() || "*";
+  // "report" without a star or an extension is a word of the name, not the whole name.
+  const named = /[*?[\]{}./\\]/.test(asked) ? asked : `*${asked}*`;
   if (!named.includes("/") && (await present(rt, "fd"))) {
     const args = [
       "--glob",
+      "--ignore-case",
       "--color",
       "never",
       "--max-results",
@@ -280,14 +290,14 @@ async function findFiles(rt, dir, base, { glob, type, maxHits = 500 }) {
       return { engine: "fd", ...parseLines(res.stdout, { base, max: maxHits }) };
   }
   if (type !== "dir" && (await present(rt, "rg"))) {
-    const res = await rt.runBin("rg", ["--files", "--no-config", "--glob", named, "--", dir], {
+    const res = await rt.runBin("rg", ["--files", "--no-config", "--iglob", named, "--", dir], {
       cwd: dir,
       timeoutMs: 60000,
     });
     if (res && (res.code === 0 || res.code === 1))
       return { engine: "ripgrep", ...parseLines(res.stdout, { base, max: maxHits }) };
   }
-  const re = globToRegExp(named);
+  const re = anyCase(named);
   const paths = [];
   let truncated = false;
   const walked = await walk(
@@ -312,6 +322,7 @@ module.exports = {
   findFiles,
   matchingFiles,
   compile,
+  readFile,
   readText,
   present,
   nodeFiles,

@@ -79,6 +79,19 @@ Not added (vendor verification failed): **GitHub Models** (retired 2026-07-30, `
 - **A historical `github.json` token** is erased from that file only after the encrypted store accepted it.
 - Tests: `core/__tests__/secret-box-async.test.ts` (44 tests on 2026-12-15, re-measure: `npx vitest run core/__tests__/secret-box-async.test.ts`; an earlier record said 41; a mocked `safeStorage` and synthetic secrets only). The mock proves FRIDAY's side of the contract; that real Windows DPAPI opens ciphertext written by an older build with `encryptString` is Electron's documented behaviour and stays unverified on a Windows PC until the owner checks.
 
+### Optional keys for toolkits
+
+None is needed for a normal answer. Save one with Tools, Secrets Vault (`set`, which asks); the main process puts it into the request over https and neither the toolkit nor a model sees it.
+
+| Vault id | Used by | Sent as | What it adds |
+| --- | --- | --- | --- |
+| `nvd.key` | Security Advisories | header `apiKey` to services.nvd.nist.gov | faster CVE look-ups |
+| `openalex.key` | Papers | `Authorization: Bearer` to api.openalex.org | OpenAlex as a further source |
+| `datamuse.key` | Knowledge & Dictionary | in the request to Datamuse | needed from 1 February 2027 |
+| `otp.<name>` | Private Files | never sent | a two-step sign-in key, written by `otp_add` |
+
+A tool the owner added names its own keys in `requires.secrets`; they are typed in that tool's Settings and kept as `tool:<id>:<key id>`, each for one https host. Changing the host needs the key again ([FRIDAY_IMPORT_FORMAT.md](FRIDAY_IMPORT_FORMAT.md), section 9).
+
 ### GitHub update token
 
 From the CMD window the whole-folder update of a folder with no `.git` (`npm run update:root`, archive route) cannot read `safeStorage`, so for a private repository it asks for a read-only token once, as hidden input (never an argument, never `GITHUB_TOKEN`, a gh login or a git credential). The same hidden prompt now serves a Git checkout from CMD (an authentication failure in a console: three tries, Enter or Ctrl+C stops; the token reaches git only in the environment of the git child, scoped to `https://github.com/`, with an emptied credential helper, or, for an ssh remote, through a fetch from the explicit https URL) and the archive route's `--check` lookup of a private repository. A token needs Contents: Read-only (fine-grained) or the `repo` scope (classic); a `Retry-After` of GitHub is a wait, not a refusal of the token (research 2026-12-12, GitHub REST rate-limit and permission documentation: ADOPT). The token lives in memory for that run only, goes only to `https://api.github.com` (the zipball request), is dropped by the download engine on the redirect to another host, and is never printed, logged, put in a URL, or written to a file, the record, a snapshot or a git config. Started by the app, the token saved here is used the same way without a prompt.

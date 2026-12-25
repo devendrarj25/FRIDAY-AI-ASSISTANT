@@ -31,10 +31,14 @@ async function run({ archive, root } = {}) {
   if (!archive) return { ok: false, error: "An archive path is required." };
   const src = inside(dir, archive);
   if (!src.ok) return src;
-  if (!fs.existsSync(src.path)) return { ok: false, error: "Archive not found." };
+  if (!fs.existsSync(src.path) || !fs.statSync(src.path).isFile())
+    return { ok: false, error: `There is no archive ${src.relative}.` };
   const { listArchive } = require(path.join(ELECTRON, "importer.cjs"));
   const listed = listArchive(src.path);
-  if (!listed.ok) return listed;
+  if (!listed.ok)
+    return /contained no files|not a zip|unsupported/i.test(String(listed.error))
+      ? { ok: false, error: `${src.relative} is not a zip, tar or tar.gz archive FRIDAY can open.` }
+      : listed;
   return {
     ok: true,
     archive: src.relative,

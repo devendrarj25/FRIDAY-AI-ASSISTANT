@@ -196,8 +196,18 @@ function create(deps = {}) {
     return { ok: true, path: got.path, ext: type };
   }
 
+  /** The files being written now, so a second job cannot write into the first one's result. */
+  const writing = new Set();
+
   /** Writes under a working name first; `make(tmp)` creates it, then it takes its own name in one move. */
   async function produce(files, make) {
+    const keys = files.map((file) => path.resolve(file).toLowerCase());
+    const taken = keys.findIndex((key) => writing.has(key));
+    if (taken >= 0)
+      throw new Error(
+        `Another job is writing ${path.basename(files[taken])} right now. Wait for it, or give another name.`,
+      );
+    keys.forEach((key) => writing.add(key));
     const temps = files.map((file) => {
       const ext = path.extname(file);
       return path.join(
@@ -214,6 +224,7 @@ function create(deps = {}) {
       });
       return extra;
     } finally {
+      keys.forEach((key) => writing.delete(key));
       for (const tmp of temps) fs.rmSync(tmp, { force: true });
     }
   }
@@ -464,7 +475,7 @@ function create(deps = {}) {
       if (!file.ok) return file;
       if (fs.statSync(file.path).size > 5 * 1024 * 1024)
         return fail("That subtitle file is over 5 MB.");
-      words = T.cues(fs.readFileSync(file.path, "utf8"));
+      words = T.cues(T.subtitleText(fs.readFileSync(file.path)));
       if (!words.length) return fail("There are no captions in that file.");
     }
     const duration = item ? item.duration : words[words.length - 1].end;
@@ -698,7 +709,7 @@ function create(deps = {}) {
     if (!file.ok) return file;
     if (fs.statSync(file.path).size > 5 * 1024 * 1024)
       return fail("That subtitle file is over 5 MB.");
-    const cues = T.cues(fs.readFileSync(file.path, "utf8"));
+    const cues = T.cues(T.subtitleText(fs.readFileSync(file.path)));
     if (!cues.length) return fail("There are no captions in that file.");
     let item = null;
     if (input.path) {
@@ -727,6 +738,7 @@ function create(deps = {}) {
       : target(ctx, input, file.path, { suffix: "styled", ext: "ass", kinds: new Set(["ass"]) });
     if (!to.ok) return to;
     if (input.probe) return { ok: true, probe: true, ready: true, out: to.path };
+    const captions = cues.length === 1 ? "1 caption is" : `${cues.length} captions are`;
     const done = (out, answer) => ({
       ok: true,
       ...resultOf(out),
@@ -736,10 +748,7 @@ function create(deps = {}) {
     });
     if (!item) {
       await produce([to.path], async ([tmp]) => fs.writeFileSync(tmp, made.body, "utf8"));
-      return done(
-        to.path,
-        `${cues.length} styled captions are saved as ${path.basename(to.path)}.`,
-      );
+      return done(to.path, `${captions} saved as ${path.basename(to.path)}.`);
     }
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-captions-"));
     try {
@@ -751,10 +760,7 @@ function create(deps = {}) {
             seconds: item.duration,
           }),
         );
-        return done(
-          to.path,
-          `${cues.length} captions are now part of the picture in ${path.basename(to.path)}.`,
-        );
+        return done(to.path, `${captions} now part of the picture in ${path.basename(to.path)}.`);
       });
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });

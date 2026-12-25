@@ -3,7 +3,8 @@
 // An arithmetic evaluator of its own (shunting-yard to reverse Polish, then a stack machine). It knows numbers,
 // + - * / ^ %, parentheses, a fixed list of functions and the constants pi and e, and nothing else: any other name is
 // refused, and there is no eval and no Function anywhere. `%` after a number is "percent" (50% = 0.5); between two
-// numbers it is the remainder.
+// numbers it is the remainder. Read as people write it: 2000 + 18% adds 18 percent of 2000, 15% of 2000 takes a part,
+// and 1,50,000, १२, 12 x 4 and 2 lakh are what they look like.
 const FUNCTIONS = {
   sqrt: [1, Math.sqrt],
   cbrt: [1, Math.cbrt],
@@ -36,17 +37,42 @@ const OPS = {
   neg: { prec: 3, right: true, unary: true, fn: (a) => -a },
 };
 const MAX_LENGTH = 500;
+/** Words that scale the number before them, in the spelling Unicode settles on. */
+const SCALE = Object.fromEntries(
+  [
+    ["thousand", 1e3],
+    ["hazar", 1e3],
+    ["हजार", 1e3],
+    ["हज़ार", 1e3],
+    ["lakh", 1e5],
+    ["lakhs", 1e5],
+    ["lac", 1e5],
+    ["लाख", 1e5],
+    ["million", 1e6],
+    ["crore", 1e7],
+    ["crores", 1e7],
+    ["करोड", 1e7],
+    ["करोड़", 1e7],
+    ["billion", 1e9],
+  ].map(([word, factor]) => [word.normalize("NFC"), factor]),
+);
 
 function tokenize(source) {
   const text = String(source || "")
+    .normalize("NFC")
     .replace(/×/g, "*")
     .replace(/÷/g, "/")
     .replace(/−/g, "-")
+    .replace(/[\u0966-\u096f]/g, (digit) => String(digit.charCodeAt(0) - 0x0966))
+    .replace(/([\d)])\s*[xX]\s*(?=[\d(.])/g, "$1*")
+    .replace(/[₹]/g, "")
     .replace(/\*\*/g, "^");
   if (!text.trim()) throw new Error("Give the expression.");
   if (text.length > MAX_LENGTH)
     throw new Error(`Keep the expression under ${MAX_LENGTH} characters.`);
   const tokens = [];
+  // Inside a function's brackets a comma separates numbers; anywhere else it groups their digits.
+  const brackets = [];
   let i = 0;
   while (i < text.length) {
     const ch = text[i];
@@ -54,28 +80,38 @@ function tokenize(source) {
       i += 1;
       continue;
     }
-    const num = /^(\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/.exec(text.slice(i));
+    const grouped =
+      !brackets.includes("fn") &&
+      /^\d{1,3}(?:,\d{2,3})*,\d{3}(?:\.\d+)?(?![\d,])/.exec(text.slice(i));
+    const num = grouped || /^(\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/.exec(text.slice(i));
     if (num) {
       tokens.push({ type: "num", value: Number(num[0].replace(/,/g, "")) });
       i += num[0].length;
       continue;
     }
-    const word = /^[A-Za-z_][A-Za-z_0-9]*/.exec(text.slice(i));
+    const word = /^(?:[A-Za-z_][A-Za-z_0-9]*|[\u0900-\u0963]+)/.exec(text.slice(i));
     if (word) {
       const name = word[0].toLowerCase();
       if (Object.prototype.hasOwnProperty.call(FUNCTIONS, name)) tokens.push({ type: "fn", name });
       else if (Object.prototype.hasOwnProperty.call(CONSTANTS, name))
         tokens.push({ type: "num", value: CONSTANTS[name] });
       else if (name === "mod") tokens.push({ type: "op", op: "mod" });
+      else if (name === "of" && tokens.at(-1)?.type === "pct") tokens.push({ type: "op", op: "*" });
+      else if (Object.prototype.hasOwnProperty.call(SCALE, name) && tokens.at(-1)?.type === "num")
+        tokens.at(-1).value *= SCALE[name];
       else throw new Error(`"${word[0]}" is not a number, function or constant I know.`);
       i += word[0].length;
       continue;
     }
     if ("+-*/^".includes(ch)) tokens.push({ type: "op", op: ch });
     else if (ch === "%") tokens.push({ type: "pct" });
-    else if (ch === "(") tokens.push({ type: "lp" });
-    else if (ch === ")") tokens.push({ type: "rp" });
-    else if (ch === ",") tokens.push({ type: "comma" });
+    else if (ch === "(") {
+      brackets.push(tokens.at(-1)?.type === "fn" ? "fn" : "group");
+      tokens.push({ type: "lp" });
+    } else if (ch === ")") {
+      brackets.pop();
+      tokens.push({ type: "rp" });
+    } else if (ch === ",") tokens.push({ type: "comma" });
     else throw new Error(`"${ch}" is not allowed in an expression.`);
     i += 1;
   }
@@ -108,8 +144,11 @@ function toRpn(tokens) {
         pushOp("mod");
         prev = { type: "op" };
       } else {
-        out.push({ type: "pct" });
-        prev = { type: "pctdone" };
+        const op = stack[stack.length - 1];
+        const alone = !next || next.type !== "op" || next.op === "+" || next.op === "-";
+        const ofLeft = alone && op?.type === "op" && /^[+-]$/.test(op.op) && !op.leftIsPercent;
+        out.push({ type: ofLeft ? "pctof" : "pct" });
+        prev = { type: "pctdone", percent: !ofLeft };
       }
     } else if (t.type === "op") {
       const unary = !operandEnds(prev);
@@ -166,7 +205,7 @@ function toRpn(tokens) {
       if (o.prec > cur.prec || (o.prec === cur.prec && !cur.right)) out.push(stack.pop());
       else break;
     }
-    stack.push({ type: "op", op });
+    stack.push({ type: "op", op, leftIsPercent: prev?.percent === true });
   }
 }
 
@@ -175,7 +214,10 @@ function runRpn(rpn) {
   for (const t of rpn) {
     if (t.type === "num") stack.push(t.value);
     else if (t.type === "pct") stack.push(stack.pop() / 100);
-    else if (t.type === "op") {
+    else if (t.type === "pctof") {
+      const part = stack.pop();
+      stack.push((stack[stack.length - 1] * part) / 100);
+    } else if (t.type === "op") {
       const o = OPS[t.op];
       if (o.unary) stack.push(o.fn(stack.pop()));
       else {

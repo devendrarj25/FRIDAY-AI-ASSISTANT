@@ -2168,16 +2168,18 @@ function installTool(roots, pack, { segment: asked, slug: wanted, provenance }, 
   }
   const refused = helpers.scriptHelper(pack);
   if (refused) return { ok: false, error: refused };
-  const permissions = Array.isArray(pack.permissions) ? pack.permissions.map(String) : [];
+  const set = helpers.packFileSet(pack);
+  // A tool whose code uses the internet asks for it, said or not: its first run then asks, and it shows "network".
+  const permissions = helpers.honestPermissions(pack.permissions, set.files);
+  const network = permissions.includes("network");
   const settings = helpers.normalizeSettings(pack.settings);
   if (!settings.ok) return settings;
   const secrets = helpers.normalizeSecrets(pack.requires, permissions);
   if (!secrets.ok) return secrets;
 
-  const set = helpers.packFileSet(pack);
   // The tier is never lower than what the code itself does, in every file of the pack (tool-pack.cjs derivePackRisk).
   const derived = helpers.derivePackRisk(set.files, permissions);
-  const actions = installedToolActions(pack, derived);
+  const actions = installedToolActions(network ? { ...pack, network } : pack, derived);
   const risk = actions
     ? Object.values(actions).reduce((tier, action) => maxRisk(tier, action.risk), "safe")
     : maxRisk(tierOf(pack.risk), derived);
@@ -2195,6 +2197,7 @@ function installTool(roots, pack, { segment: asked, slug: wanted, provenance }, 
     entry: set.entry,
     inputs: Array.isArray(pack.inputs) ? pack.inputs.map(String) : [],
     permissions,
+    ...(network ? { network } : {}),
     risk,
     ...(risk !== tierOf(pack.risk) ? { riskDerived: risk } : {}),
     // Installed tools start off, every action with them, until the sandbox check passes
@@ -2568,19 +2571,24 @@ function installPack(roots, pack, hint, options = {}) {
   };
 }
 
-/** Folder of an installed pack id (`tree/segment/slug` or shipped `modules/<name>`). */
+/**
+ * Folder of an installed pack id (`tree/segment/slug` or shipped `modules/<name>`), or null. The id comes from a page, a
+ * chat or a file, and the folder it names is written and deleted: every part must be one plain name, so an id such as
+ * `tools/custom/..` or one that spells nothing (`tools/custom/!!!`) can never name a folder above or beside the pack.
+ */
 function packPath(workspaceRoot, id) {
   const parts = String(id || "").split("/");
-  if (!workspaceRoot || !TREES[parts[0]]) return null;
-  if (parts.length === 3) {
-    const dir = packDir(workspaceRoot, parts[0], parts[1], slugify(parts[2]));
-    return contains(workspaceRoot, dir) ? dir : null;
-  }
-  if (parts.length === 2 && parts[0] === "modules") {
-    const dir = path.join(workspaceRoot, "modules", slugify(parts[1]));
-    return contains(workspaceRoot, dir) ? dir : null;
-  }
-  return null;
+  if (!workspaceRoot || !own(TREES, parts[0])) return null;
+  if (parts.length !== 3 && !(parts.length === 2 && parts[0] === "modules")) return null;
+  const plain = (part) =>
+    Boolean(part) && !/^\.+$/.test(part) && !part.includes("\\") && !isUnsafeSegment(part);
+  const name = parts.pop();
+  if (!parts.every(plain) || !plain(name)) return null;
+  const home = path.join(workspaceRoot, ...parts);
+  // A folder the owner made himself may carry capitals or spaces; a pack FRIDAY wrote has its id as its name.
+  if (fs.existsSync(path.join(home, name))) return path.join(home, name);
+  const slug = slugify(name);
+  return plain(slug) ? path.join(home, slug) : null;
 }
 
 /**
@@ -2732,29 +2740,37 @@ function markToolVerified(workspaceRoot, id, { dir, file, manifest }, result) {
 }
 
 /** Removes an installed pack (workspace only — shipped capabilities stay). */
-function uninstallPack({ workspaceRoot }, id) {
+function uninstallPack({ workspaceRoot, keyRoot }, id) {
   invalidate(); // the tree changes in here; the index re-reads it at the next list()
   if (!workspaceRoot) return { ok: false, error: "No FRIDAY workspace is selected." };
   const parts = String(id || "").split("/");
-  if (!TREES[parts[0]]) return { ok: false, error: "Unknown capability tree." };
-  if (parts.length !== 3 && !(parts.length === 2 && parts[0] === "modules")) {
-    return { ok: false, error: "Unknown capability id." };
-  }
-  const dir =
-    parts.length === 3
-      ? packDir(workspaceRoot, parts[0], parts[1], slugify(parts[2]))
-      : path.join(workspaceRoot, "modules", slugify(parts[1]));
-  if (!contains(workspaceRoot, dir))
-    return { ok: false, error: "Refusing to delete outside the workspace." };
+  if (!own(TREES, parts[0])) return { ok: false, error: "Unknown capability tree." };
+  const dir = packPath(workspaceRoot, id);
+  if (!dir) return { ok: false, error: "Unknown capability id." };
   if (!fs.existsSync(dir)) return { ok: false, error: "Not installed in this workspace." };
   // A copy that stood in for a shipped toolkit gives the toolkit its own switches back.
   const shadowed =
     parts[0] === "tools" ? readJson(path.join(dir, "tool.json"))?.shadowedSwitches : null;
+  // Moved away whole first: a file somebody holds open leaves the pack as it was, never half of it.
+  const { removeTree, renameWithRetry } = require("./archive-safe.cjs");
+  const gone = path.join(
+    workspaceRoot,
+    "temporary",
+    "processing",
+    `removed-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+  );
   try {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.mkdirSync(path.dirname(gone), { recursive: true });
+    const moved = renameWithRetry(dir, gone);
+    if (!moved.ok)
+      return {
+        ok: false,
+        error: `A file of it is in use, so nothing was removed. Close it and try again. (${moved.error?.message || moved.error})`,
+      };
   } catch (error) {
     return { ok: false, error: String(error?.message || error) };
   }
+  removeTree(gone);
   const recorded = editState(workspaceRoot, (overrides) => {
     const hadFork = isPlain(overrides.forks) && own(overrides.forks, id);
     if (hadFork) delete overrides.forks[id];
@@ -2768,7 +2784,7 @@ function uninstallPack({ workspaceRoot }, id) {
     return true;
   });
   // The tool's settings and key grants go with it; the store entry of a key is cleared after (never awaited here).
-  if (parts[0] === "tools") void toolLifecycle().forgetTool(id, { workspaceRoot });
+  if (parts[0] === "tools") void toolLifecycle().forgetTool(id, { workspaceRoot, keyRoot });
   return { ok: true, id, ...(recorded.ok ? {} : { warning: recorded.error }) };
 }
 

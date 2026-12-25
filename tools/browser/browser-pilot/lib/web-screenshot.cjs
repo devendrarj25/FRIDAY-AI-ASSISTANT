@@ -2,12 +2,13 @@
 //
 // Delegates to electron/browser.cjs screenshot().
 const path = require("node:path");
+const { readPublic } = require("../../web/lib/public-page.cjs");
 const ELECTRON = path.join(__dirname, "..", "..", "..", "..", "electron");
 
-async function run({ url } = {}) {
+async function run({ url } = {}, ctx = {}) {
   const browser = require(path.join(ELECTRON, "browser.cjs"));
   try {
-    return await browser.screenshot(url);
+    return await readPublic(url, ctx, (target) => browser.screenshot(target));
   } catch (error) {
     return {
       ok: false,

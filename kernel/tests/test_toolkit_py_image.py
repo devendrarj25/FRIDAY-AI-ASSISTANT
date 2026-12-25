@@ -236,3 +236,23 @@ def test_helper_never_touches_the_network() -> None:
     source = SCRIPT.read_text(encoding="utf-8")
     for word in ("urllib", "requests", "httpx", "socket", "http.client"):
         assert f"import {word}" not in source and f"from {word}" not in source
+
+
+def test_watermark_in_letters_the_font_has_or_not_at_all(photo: Path, tmp_path: Path, monkeypatch) -> None:
+    from PIL import ImageFont
+
+    # With no other font on the PC, empty boxes are never drawn over the owner's photo.
+    monkeypatch.setattr(tool, "FONTS", ())
+    out = tmp_path / "hindi.png"
+    refused = run("watermark", path=photo, text="गोपनीय", out=out)
+    assert refused["ok"] is False and "font" in refused["error"] and not out.exists()
+    monkeypatch.undo()
+    for name in tool.FONTS:
+        try:
+            font = ImageFont.truetype(name, 20)
+        except OSError:
+            continue
+        if tool._has_letters(font, "गोपनीय"):
+            assert run("watermark", path=photo, text="गोपनीय", out=out)["ok"] is True
+            return
+    pytest.skip("no font with Hindi letters on this machine")

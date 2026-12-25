@@ -65,9 +65,17 @@ def is_desktop_tool(name: object) -> bool:
 
 
 def _number(value: object) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not _finite(value):
         return None
     return float(value)
+
+
+def _finite(value: int | float) -> bool:
+    """A number the desktop can read: a model may write one with hundreds of digits, or NaN, which is not JSON."""
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _clean_example(raw: object) -> str:
@@ -177,6 +185,9 @@ def wait_seconds(wire: object, usual: float) -> float:
 
 def refusal(wire: object) -> dict[str, Any]:
     """Why a name outside the catalogue does not run."""
+    if proposable(wire):
+        why = "It changes something, so only the owner can start it"
+        return {"ok": False, "needsOwner": True, "disabled": True, "error": why}
     if str(wire) in _PAUSED:
         return {"ok": False, "paused": True, "error": "Paused after repeated failures; try another way for now"}
     return {"ok": False, "error": "Turned off in Tools", "disabled": True}
@@ -231,6 +242,10 @@ _ENDINGS = {
 }
 _FILE_END = re.compile(r"\.([a-z0-9]{2,6})(?![\w.])")
 _LINK = re.compile(r"\bhttps?://\S+")
+#: The folders of a full path (C:\\Users\\Dev Singh\\) say nothing about the tool; the name at its end does.
+_FOLDERS = re.compile(r"(?<!\w)[a-z]:[\\/](?:[^\\/:*?\"<>|\n]{1,200}[\\/])*|\\\\(?:[^\\/:*?\"<>|\n]{1,200}\\)+")
+#: A longer request (a pasted page) is matched by its start.
+INTENT_CHARS = 20_000
 _REQUEST = re.compile(r"\b(?:get|post|put|patch|head)\s+https?://")
 _ABOUT = re.compile(
     r"\bwho (?:is|was)\b|\btell me about\b|\bke (?:baare|bare) (?:me|mein)\b|\bkaun (?:hai|tha|thi)\b"
@@ -274,8 +289,8 @@ def _tokens(text: object) -> list[str]:
 def _intent_words(intent: str) -> dict[str, float]:
     """Each word of a request once, with its weight: a word said counts whole, one read out of a link, a colour code
     or a file ending counts less."""
-    text = str(intent or "").lower()
-    plain = _LINK.sub(" ", text)
+    text = str(intent or "")[:INTENT_CHARS].lower()
+    plain = _FOLDERS.sub(" ", _LINK.sub(" ", text))
     said = dict.fromkeys(_tokens(plain), 1.0)
     clues = [_ENDINGS.get(ending, "") for ending in _FILE_END.findall(plain)]
     if _REQUEST.search(text):
@@ -523,11 +538,12 @@ def _fits(kind: str, value: object) -> bool:
                 value = float(value.strip())
             except ValueError:
                 return False
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not _finite(value):
             return False
         return kind == "number" or float(value).is_integer()
     if kind == "string":
-        return isinstance(value, (str, int, float))  # the desktop writes a plain number or a yes as text
+        # The desktop writes a plain number or a yes as text.
+        return isinstance(value, str) or (isinstance(value, (int, float)) and _finite(value))
     if kind == "array":
         return isinstance(value, list)
     return isinstance(value, dict) if kind == "object" else True
@@ -716,6 +732,10 @@ async def call(wire: str, args: object, timeout: float = CALL_TIMEOUT_SECONDS) -
     if _sender is None:
         return {"ok": False, "error": "desktop not connected"}
     given = args if isinstance(args, dict) else {}
+    try:
+        json.dumps(given, allow_nan=False)
+    except ValueError:
+        return {"ok": False, "error": f"invalid arguments for {name}: every number must be a real one"}
     key = (name, json.dumps(given, sort_keys=True, default=str))
     job = _late_job(key)
     call_id = job["id"] if job else secrets.token_hex(8)

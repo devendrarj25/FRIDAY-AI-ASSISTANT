@@ -27,6 +27,7 @@ const COLUMNS = [
   "System.DateModified",
   "System.DateCreated",
   "System.ItemType",
+  "System.ItemUrl",
 ];
 
 const quote = (text) => `'${String(text).replace(/'/g, "''")}'`;
@@ -47,6 +48,28 @@ const literal = (ms) => {
   const d = new Date(ms);
   return `'${d.getUTCFullYear()}/${two(d.getUTCMonth() + 1)}/${two(d.getUTCDate())} ${two(d.getUTCHours())}:${two(d.getUTCMinutes())}:${two(d.getUTCSeconds())}'`;
 };
+
+/**
+ * The real path of an index row. System.ItemPathDisplay carries translated folder names on a Windows in another
+ * language, so the path is read from System.ItemUrl ("file:C:/Users/me/a b.txt"); the display path decides only
+ * whether that address was percent-encoded, and stands in when there is no address.
+ */
+function pathOfRow({ url, path: display }) {
+  const hit = /^file:\/{0,3}([A-Za-z]:\/.*)$/i.exec(String(url || ""));
+  if (!hit) return String(display || "");
+  const windows = (text) => text.replace(/\//g, "\\");
+  const leaf = (text) => text.split("\\").pop().toLowerCase();
+  const plain = windows(hit[1]);
+  if (/%[0-9a-f]{2}/i.test(plain) && leaf(plain) !== leaf(String(display || ""))) {
+    try {
+      const decoded = windows(decodeURIComponent(hit[1]));
+      if (leaf(decoded) === leaf(String(display || ""))) return decoded;
+    } catch {
+      /* the name itself holds a percent sign */
+    }
+  }
+  return plain;
+}
 
 /** A local folder as a SCOPE value ("file:C:/Users/me/Downloads"); null for a network or relative path. */
 function scopeOf(folder) {
@@ -147,6 +170,7 @@ module.exports = {
   wordsOf,
   like,
   scopeOf,
+  pathOfRow,
   literal,
   buildQuery,
   period,

@@ -21,7 +21,8 @@ function dayStart(at, days = 0) {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate() + days).getTime();
 }
 
-const read = (text, now) => electronModule("when-text.cjs").readWhen(text, now);
+const read = (text, now, options) => electronModule("when-text.cjs").readWhen(text, now, options);
+const MORNING = /(?<!\p{L})(?:subah|savere|morning)(?!\p{L})|सुबह|सवेरे/iu;
 
 /**
  * The due moment the words give: `{ at }`, `{ at:null }` when they name none, or `{ error }` when they name one that
@@ -35,6 +36,15 @@ function dueOf(words, now, { required = false } = {}) {
   if (when.unclear) return { error: `I could not tell when “${when.unclear}” is. ${example}` };
   if (when.at == null)
     return required ? { error: `“${text}” is not a time I can read. ${example}` } : { at: null };
+  // "Today" with no time means nine in the morning to the reader; later in the day it is the evening, then midnight.
+  if (when.at <= now && !MORNING.test(text)) {
+    for (const hour of [18, 21]) {
+      const later = read(text, now, { defaultHour: hour });
+      if (later.at > now && dayStart(later.at) === dayStart(when.at)) return { at: later.at };
+    }
+    if (read(text, now, { defaultHour: 10 }).at !== when.at && now < dayStart(when.at, 1) - MIN)
+      return { at: dayStart(when.at, 1) - MIN };
+  }
   if (when.at <= now) return { error: `${label(when.at)} has already passed. ${example}` };
   return { at: when.at, repeat: when.repeat || null };
 }
@@ -66,13 +76,16 @@ function withoutWhen(text, now) {
   const tidy = joined
     .replace(
       new RegExp(
-        `(?:\\s(?:by|at|on|before|till|until|in|from|this|next|coming|every|har|agle|is|to|हर|अगले|इस))*\\s${MARK}`,
+        `(?:\\s(?:by|at|on|for|before|till|until|in|from|this|next|coming|every|har|agle|is|to|हर|अगले|इस))*\\s${MARK}`,
         "giu",
       ),
       ` ${MARK}`,
     )
     .replace(
-      new RegExp(`${MARK}\\s(?:(?:tak|ko|se pehle|pe|par|तक|को|से पहले|पर)(?=\\s))?`, "giu"),
+      new RegExp(
+        `${MARK}\\s(?:(?:tak|ko|ke liye|ka|ki|ke|se pehle|pe|par|तक|को|के लिए|का|की|के|से पहले|पर)(?=\\s))?`,
+        "giu",
+      ),
       `${MARK} `,
     )
     .replaceAll(MARK, " ")
@@ -92,7 +105,7 @@ function hintsOf(text) {
     rest = rest.replace(re, " ");
   };
   take(
-    /\s(?:!high|high priority|urgent(?:ly)?|asap|bahut zaroori|zaroori|ज़रूरी|जरूरी)(?=[\s,.!])/iu,
+    /\s(?:!high|high priority|urgent(?:ly)?|asap|bahut zaroori|zaroori|ज़रूरी|जरूरी)(?=[\s,.!:])/iu,
     () => (out.priority = "high"),
   );
   if (!out.priority) take(/\s(?:!low|low priority)(?=[\s,.!])/iu, () => (out.priority = "low"));
@@ -101,7 +114,13 @@ function hintsOf(text) {
     /\s(?:takes?|about|lagega|~)\s*(\d{1,3})\s*(min(?:ute)?s?|h(?:ou)?rs?|h)(?=[\s,.])/iu,
     (m) => (out.estimateMin = Number(m[1]) * (/^h/i.test(m[2]) ? 60 : 1)),
   );
-  return { ...out, text: rest.replace(/\s+/g, " ").trim() };
+  return {
+    ...out,
+    text: rest
+      .replace(/\s+/g, " ")
+      .replace(/^[\s,:-]+/, "")
+      .trim(),
+  };
 }
 
 module.exports = { MIN, clock, label, dayLabel, dayStart, dueOf, withoutWhen, hintsOf };

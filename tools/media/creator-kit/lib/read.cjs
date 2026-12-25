@@ -107,6 +107,16 @@ function bestFrames(rows, count) {
     .map((r) => ({ at: round(r.at), score: round(score(r)) }));
 }
 
+/** The text of a subtitle file: UTF-8, or the UTF-16 that Windows programs write. */
+function subtitleText(bytes) {
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.toString("utf16le");
+  if (bytes[0] === 0xfe && bytes[1] === 0xff)
+    return Buffer.from(bytes.subarray(0, bytes.length & ~1))
+      .swap16()
+      .toString("utf16le");
+  return bytes.toString("utf8");
+}
+
 /** SRT or WebVTT → `[{ start, end, text }]`, tags removed. */
 function cues(text) {
   const out = [];
@@ -205,6 +215,7 @@ module.exports = {
   blacks,
   frames,
   bestFrames,
+  subtitleText,
   cues,
   chapterList,
   chapterProblems,

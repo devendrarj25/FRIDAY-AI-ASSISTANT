@@ -58,14 +58,21 @@ def run(input):
     return {"ok": True, "healed": True, "input": input}
 `;
 
-/** A pack id in any spelling, or a full \`tools/<category>/<slug>\` id, as its folder name. */
-const slugify = (value) =>
-  String(value || "")
+/**
+ * A pack id in any spelling, or a full \`tools/<category>/<slug>\` id, as its folder name. A name with no Latin letter or
+ * digit (a tool named in Hindi) gets a short id made from the name, the same one every time.
+ */
+const slugify = (value) => {
+  const name = String(value || "")
     .trim()
-    .replace(/^tools\/[a-z0-9-]+\//i, "")
+    .replace(/^tools\/[a-z0-9-]+\//i, "");
+  const slug = name
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, "-")
     .replace(/^-+|-+$/g, "");
+  if (slug || !/[\p{L}\p{N}]/u.test(name)) return slug;
+  return `tool-${crypto.createHash("sha256").update(name.normalize("NFC")).digest("hex").slice(0, 8)}`;
+};
 
 function canonicalTree(value) {
   const key = String(value || "")
@@ -227,10 +234,33 @@ const WRITE_PATTERNS = [
   /\b(?:writeFile|writeFileSync|appendFile|appendFileSync|unlink|unlinkSync|rmSync|rmdir|rmdirSync|rename|renameSync|mkdir|mkdirSync|copyFile|copyFileSync|createWriteStream)\s*\(/,
   /\b(?:symlink|truncate)(?:Sync)?\s*\(/,
   /\bfs(?:\.promises)?\s*(?:\?\.\s*)?\[/,
-  // fs functions taken out under another name: const { writeFileSync: w } = require("fs").
-  /\{[^{}]*\b(?:write|append|unlink|rm|rename|mkdir|copy|cp|symlink|link|truncate|chmod|open)\w*\b[^{}]*\}\s*=\s*(?:await\s+)?(?:require|import)\s*\(\s*["'](?:node:)?fs(?:\/promises)?["']/,
-  /\bimport\s*\{[^{}]*\b(?:write|append|unlink|rm|rename|mkdir|copy|cp|symlink|link|truncate|chmod|open)\w*\b[^{}]*\}\s*from\s*["'](?:node:)?fs(?:\/promises)?["']/,
+  /\b(?:require|import)\s*\(\s*["'`](?:node:)?sqlite["'`]/,
 ];
+// The same doors reached another way: a renamed `process` or `module`, the Function constructor, a member name glued
+// together or written in escapes, or a module that runs or loads code. None of it belongs in a safe tool.
+const HIDDEN_EXEC_PATTERNS = [
+  /(?:[=(,[{?|&]|\breturn|=>|\.\.\.)\s*(?:module|process|globalThis|global|eval|Function|arguments)\s*(?=[;,)\]}|&]|$)/m,
+  /\?\s*(?:module|process|globalThis|global|eval|Function)\s*:/,
+  /[{,]\s*require\s*[,}]/,
+  /(?<![.\w$])Function\s*\(/,
+  /\b(?:module|arguments|Reflect)\s*(?:\?\.\s*)?\[/,
+  /\bReflect\s*\.\s*(?:get|apply|construct)\b/,
+  /\.\s*constructor\b(?!\s*(?:\?\.|\.)\s*name\b)|[{,]\s*constructor\s*[:}=,]/,
+  /(?<!\bfs)\[\s*(["'`])[^"'`\n]{0,80}\1\s*\+\s*["'`]/,
+  /\\u(?:\{0{0,4}|00)(?:4[1-9a-f]|5[0-9a]|6[1-9a-f]|7[0-9a])/i,
+  /\b(?:require|import)\s*\(\s*["'`](?:node:)?(?:child_process|cluster|dgram|inspector|module|net|process|repl|sys|test|tls|trace_events|v8|vm|wasi|worker_threads)(?:\/\w+)?["'`]/,
+  /\bfrom\s*["'](?:node:)?(?:module|process|repl|v8|wasi|trace_events|inspector\/promises)["']/,
+];
+const NETWORK_PATTERNS = [
+  /(?<![.\w$])fetch\s*(?:\?\.\s*)?\(/,
+  /\b(?:globalThis|global)\s*(?:\?\.|\.)\s*fetch\b/,
+  /[=(,[{?:|&]\s*fetch\s*(?=[;,)\]}|&]|$)/m,
+  /\bnew\s+(?:WebSocket|EventSource)\b/,
+  /\b(?:require|import)\s*\(\s*["'`](?:node:)?(?:dgram|dns|http|http2|https|net|tls)(?:\/\w+)?["'`]/,
+  /\bfrom\s*["'](?:node:)?(?:dgram|dns|http|http2|https|net|tls)(?:\/\w+)?["']/,
+];
+const PYTHON_NETWORK =
+  /^\s*(?:import|from)\s+(?:[\w.]+(?:\s+as\s+\w+)?\s*,\s*){0,20}(?:aiohttp|ftplib|http|httpx|imaplib|poplib|requests|smtplib|socket|ssl|urllib3?|websockets?)\b/m;
 const EXEC_PERMISSIONS = /^(?:exec|shell|process|spawn|system\.exec|native)$/i;
 const WRITE_PERMISSIONS = /^(?:write|fs\.write|filesystem\.write|files\.write|delete)$/i;
 
@@ -239,13 +269,141 @@ const WRITE_PERMISSIONS = /^(?:write|fs\.write|filesystem\.write|files\.write|de
  * claim is never trusted below this; callers take max(declared, derived).
  */
 function deriveRisk(code, permissions) {
-  const src = String(code || "");
+  const src = compact(code);
   const perms = Array.isArray(permissions) ? permissions.map(String) : [];
-  if (perms.some((p) => EXEC_PERMISSIONS.test(p)) || EXEC_PATTERNS.some((re) => re.test(src)))
+  if (perms.some((p) => EXEC_PERMISSIONS.test(p))) return "exec";
+  // Also read with its block comments joined out, so `process/**/["…"]` reads as what it is.
+  const joined = withoutBlockComments(src);
+  const texts = joined === src ? [src] : [src, joined];
+  if (texts.some((text) => EXEC_PATTERNS.some((re) => re.test(text)))) return "exec";
+  if (texts.map(withoutNotes).some((text) => HIDDEN_EXEC_PATTERNS.some((re) => re.test(text))))
     return "exec";
-  if (perms.some((p) => WRITE_PERMISSIONS.test(p)) || WRITE_PATTERNS.some((re) => re.test(src)))
+  if (
+    perms.some((p) => WRITE_PERMISSIONS.test(p)) ||
+    texts.some((text) => WRITE_PATTERNS.some((re) => re.test(text)) || writesThroughFs(text))
+  )
     return "write";
   return "safe";
+}
+
+/** Long runs of blank space cut short, so no pattern can be made to crawl over them. */
+const compact = (code) => String(code || "").replace(/\s{20,}/g, "\n");
+
+function withoutBlockComments(text) {
+  let out = "";
+  let at = 0;
+  for (;;) {
+    const start = text.indexOf("/*", at);
+    const end = start < 0 ? -1 : text.indexOf("*/", start + 2);
+    if (end < 0) return out + text.slice(at);
+    out += `${text.slice(at, start)} `;
+    at = end + 2;
+  }
+}
+
+/** The text without its plain `//` lines, whose prose is not code. A line that could still hide code stays. */
+function withoutNotes(text) {
+  let open = false;
+  return text
+    .split("\n")
+    .filter((line) => {
+      const note = !open && /^\s*\/\//.test(line) && !/[`$]|\*\//.test(line);
+      open = /\\\r?$/.test(line);
+      return !note;
+    })
+    .join("\n");
+}
+
+const FS_READS =
+  /^(?:access|exists|fstat|glob|lstat|opendir|read(?!line)\w*?|realpath|stat|statfs|close)(?:Sync)?$|^(?:createReadStream|constants|watch)$/;
+const FS_LOAD = /\b(?:require|import)\s*\(\s*["'`](?:node:)?fs(?:\/promises)?["'`]\s*\)/g;
+const FS_FROM = /\bimport\b([^;"'`]{1,400}?)\bfrom\s*["'](?:node:)?fs(?:\/promises)?["']/g;
+
+/**
+ * Does code that loads `fs` use it for anything but reading? Every name it is bound to may only be followed by a reading
+ * call; handing it on, looking a member up by a computed name, or taking a writing one out under another name counts as
+ * writing, because nobody can tell what happens next.
+ */
+function writesThroughFs(text) {
+  const names = new Set();
+  // `{ readFileSync, promises: p }` taken out of fs: only reads, and `promises` is fs again under its new name.
+  const takes = (inner) =>
+    inner.split(",").every((part) => {
+      const [name, as] = part.split(/:|\bas\b/).map((piece) => piece.replace(/=.*$/, "").trim());
+      if (!name) return true;
+      if (name === "promises") {
+        names.add(as || name);
+        return true;
+      }
+      return FS_READS.test(name);
+    });
+  const readsNext = (rest) => {
+    const next = /^\s*(?:\?\.|\.)\s*(?:promises\s*(?:\?\.|\.)\s*)?([A-Za-z_$][\w$]*)/.exec(rest);
+    return Boolean(next) && FS_READS.test(next[1]);
+  };
+  // The place a name is bound: `x = …`, `import x from "fs"`, `{ promises: x } = require("fs")`.
+  const isDeclaration = (rest) =>
+    /^\s*(?:=(?![=>])|(?:[},][^;=]{0,200}?)?(?:\bfrom\s*["']|=\s*\(?\s*(?:await\s+)?(?:require|import)\b))/.test(
+      rest,
+    );
+  for (const match of text.matchAll(FS_LOAD)) {
+    const end = match.index + match[0].length;
+    const before = text.slice(Math.max(0, match.index - 1000), match.index);
+    const after = text.slice(end, end + 200);
+    if (readsNext(after)) continue;
+    const bound = /([A-Za-z_$][\w$]*)\s*=\s*\(?\s*(?:await\s+)?$/.exec(before);
+    const taken = /\{([^{}]*)\}\s*=\s*\(?\s*(?:await\s+)?$/.exec(before);
+    if (!/^\s*\)?\s*(?:\.\s*promises\b\s*)?(?:[;,\r\n]|$)/.test(after)) return true;
+    if (taken) {
+      if (!takes(taken[1])) return true;
+    } else if (bound) {
+      names.add(bound[1]);
+    } else return true;
+  }
+  for (const match of text.matchAll(FS_FROM)) {
+    const taken = /\{([^{}]*)\}/.exec(match[1]);
+    if (taken && !takes(taken[1])) return true;
+    const whole = /^\s*(?:\*\s*as\s+)?([A-Za-z_$][\w$]*)/.exec(match[1]);
+    if (whole) names.add(whole[1]);
+  }
+  if (names.size > 20) return true;
+  for (const name of names) {
+    const uses = new RegExp(`(?<![\\w$.])${name.replace(/\$/g, "\\$")}(?![\\w$])`, "g");
+    for (const use of text.matchAll(uses)) {
+      const rest = text.slice(use.index + name.length, use.index + name.length + 200);
+      const quoted = /["'`:/]/.test(text[use.index - 1] || "") && /^["'`/]/.test(rest);
+      if (quoted || isDeclaration(rest) || readsNext(rest)) continue;
+      // `const p = fs.promises` and `const { readFile } = fs` give fs, or a part of it, another name.
+      const given = /^\s*(?:\.\s*promises\s*)?(?:[;,\r\n]|$)/.test(rest)
+        ? /(?:([A-Za-z_$][\w$]*)|\{([^{}]{0,1000})\})\s*=\s*$/.exec(
+            text.slice(Math.max(0, use.index - 1000), use.index),
+          )
+        : null;
+      if (!given || (given[2] !== undefined && !takes(given[2]))) return true;
+      if (given[1]) names.add(given[1]);
+      if (names.size > 20) return true;
+    }
+  }
+  return false;
+}
+
+/** Does any script of a pack reach the internet? A tool that does asks for the "network" permission, said or not. */
+function usesNetwork(files) {
+  return (Array.isArray(files) ? files : []).some((file) => {
+    const name = String(file?.path || "");
+    const python = PYTHON_FILE.test(name);
+    if (!python && !SCRIPT_FILE.test(name)) return false;
+    const text = compact(Buffer.isBuffer(file.data) ? file.data.toString("utf8") : file.data);
+    return python
+      ? PYTHON_NETWORK.test(text)
+      : NETWORK_PATTERNS.some((re) => re.test(withoutNotes(text)));
+  });
+}
+
+/** The permissions of a pack with "network" added when its code uses the internet without having asked for it. */
+function honestPermissions(permissions, files) {
+  const list = Array.isArray(permissions) ? permissions.map(String) : [];
+  return list.includes("network") || !usesNetwork(files) ? list : [...list, "network"];
 }
 
 const SCRIPT_FILE = /\.(?:c|m)?js$/i;
@@ -280,6 +438,28 @@ function reachesOutside(text, file) {
   return "";
 }
 
+/** Does a package.json of the pack start a script file? Node would run any other file it names as JavaScript, unread. */
+function loadsScript(data) {
+  try {
+    const main = JSON.parse(String(data ?? "").replace(/^\uFEFF/, ""))?.main;
+    return main === undefined || SCRIPT_FILE.test(String(main));
+  } catch {
+    return false;
+  }
+}
+
+/** Does the code load a file of the pack that has no extension (`require("./helper")` beside a file `helper`)? */
+function loadsBareFile(text, file, bare) {
+  if (!bare.size) return false;
+  for (const match of text.matchAll(LOADED)) {
+    const wanted = match[2].trim().replace(/\\/g, "/");
+    if (!/^\.{1,2}\//.test(wanted)) continue;
+    const target = path.posix.join(path.posix.dirname(file), wanted);
+    if (bare.has(target.toLowerCase())) return true;
+  }
+  return false;
+}
+
 /**
  * The tier a whole pack calls for: the entry and every other script in it, never the entry alone, so a helper file
  * cannot start a program behind a "safe" tool. `files` is `[{ path, data }]` (a Buffer or text). Python is always exec:
@@ -287,13 +467,20 @@ function reachesOutside(text, file) {
  */
 function derivePackRisk(files, permissions) {
   let risk = deriveRisk("", permissions);
-  for (const file of Array.isArray(files) ? files : []) {
+  const list = Array.isArray(files) ? files : [];
+  const bare = new Set(
+    list
+      .map((file) => String(file?.path || "").toLowerCase())
+      .filter((name) => !path.posix.extname(name)),
+  );
+  for (const file of list) {
     const name = String(file?.path || "");
+    if (/(?:^|\/)package\.json$/i.test(name) && !loadsScript(file.data)) return "exec";
     if (PYTHON_FILE.test(name) || POWERSHELL_FILE.test(name)) return "exec";
     if (!SCRIPT_FILE.test(name)) continue;
     const text = Buffer.isBuffer(file.data) ? file.data.toString("utf8") : String(file.data || "");
     risk = higher(risk, deriveRisk(text, []));
-    if (reachesOutside(text, name)) return "exec";
+    if (reachesOutside(text, name) || loadsBareFile(text, name, bare)) return "exec";
     if (risk === "exec") return risk;
   }
   return risk;
@@ -874,17 +1061,15 @@ function healToolPack(pack) {
     .toLowerCase();
   const category = TOOL_SEGMENTS.has(categoryRaw) ? categoryRaw : "custom";
   const name = String(pack.name || slug);
-  const permissions = Array.isArray(pack.permissions) ? pack.permissions.map(String) : [];
+  const written = packFileSet({ ...pack, code: wrapped.code, language, draft: false }).files;
+  const permissions = honestPermissions(pack.permissions, written);
   const settings = normalizeSettings(pack.settings);
   if (!settings.ok) return { ok: false, refused: "settings", error: settings.error };
   const secrets = normalizeSecrets(pack.requires, permissions);
   if (!secrets.ok) return { ok: false, refused: "secrets", error: secrets.error };
   // The pack's claimed tier is a floor, never a ceiling: the code of every file decides how high it goes.
   const derived = higher(
-    derivePackRisk(
-      packFileSet({ ...pack, code: wrapped.code, language, draft: false }).files,
-      permissions,
-    ),
+    derivePackRisk(written, permissions),
     language === "python" ? "exec" : deriveRisk(String(pack.code || ""), permissions),
   );
   const approvalPrompt = String(
@@ -1026,10 +1211,20 @@ function walkFiles(dir, base = dir, out = []) {
   return out;
 }
 
+/** Text as Windows editors save it: UTF-8 with or without a mark, or UTF-16. */
+function decodeText(data) {
+  if (data[0] === 0xff && data[1] === 0xfe) return data.subarray(2).toString("utf16le");
+  if (data[0] === 0xfe && data[1] === 0xff)
+    return Buffer.from(data.subarray(2, data.length - (data.length % 2)))
+      .swap16()
+      .toString("utf16le");
+  return data.toString("utf8").replace(/^\uFEFF/, "");
+}
+
 function readText(file, limit = 262_144) {
   try {
     if (!file || !fs.existsSync(file) || fs.statSync(file).size > limit) return "";
-    return fs.readFileSync(file, "utf8");
+    return decodeText(fs.readFileSync(file));
   } catch {
     return "";
   }
@@ -1037,7 +1232,7 @@ function readText(file, limit = 262_144) {
 
 function readJson(file) {
   try {
-    const data = JSON.parse(fs.readFileSync(file, "utf8"));
+    const data = JSON.parse(decodeText(fs.readFileSync(file)));
     return data && typeof data === "object" ? data : null;
   } catch {
     return null;
@@ -1051,9 +1246,27 @@ function siblingEntry(dir, declared) {
   if (own && !own.includes("/") && (SCRIPT_FILE.test(own) || PYTHON_FILE.test(own)))
     names.unshift(own);
   for (const name of names) {
-    const file = path.join(dir, name);
-    if (fs.existsSync(file) && fs.statSync(file).isFile())
-      return { name, code: readText(file, MAX_FILE_BYTES) };
+    // Never through a link: it would bring a file from outside the tool's folder into it.
+    if (fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false })?.isFile())
+      return { name, code: readText(path.join(dir, name), MAX_FILE_BYTES) };
+  }
+  // The entry lies in a folder of the tool: a short index.cjs in front of it loads it from where it is.
+  if (
+    own?.includes("/") &&
+    SCRIPT_FILE.test(own) &&
+    !own.split("/").some((part) => IGNORED.has(part))
+  ) {
+    const parts = own.split("/");
+    const link = parts.some((_, n) =>
+      fs
+        .lstatSync(path.join(dir, ...parts.slice(0, n + 1)), { throwIfNoEntry: false })
+        ?.isSymbolicLink(),
+    );
+    if (!link && fs.existsSync(path.join(dir, ...parts)))
+      return {
+        name: "",
+        code: `const entry = require(${JSON.stringify(`./${own}`)});\nconst run = typeof entry === "function" ? entry : entry.run;\nmodule.exports = { ...entry, run };\n`,
+      };
   }
   return { name: "", code: "" };
 }
@@ -1122,13 +1335,20 @@ function extraFiles(dir, skipNames, { stop = () => false, skipped = [], label = 
   return files;
 }
 
-/** Walk a folder (or extracted zip) and return tool packs plus other kinds seen. */
-function collectToolPacksFromDir(dir) {
+/**
+ * Walk a folder (or extracted zip) and return tool packs plus other kinds seen. `sourceName` is what the owner imported
+ * (his folder, zip or repository): a tool at the top that has no name of its own is called that, not after the working
+ * copy it is read from. `problem` says why a tool.json could not be used.
+ */
+function collectToolPacksFromDir(dir, { sourceName = "" } = {}) {
   const packs = [];
   const nonToolKinds = new Set();
   const seen = new Set();
   const skipped = [];
+  let problem = "";
   if (!dir || !fs.existsSync(dir)) return { packs, nonToolKinds: [], skipped };
+  const folderName = (folder) =>
+    path.resolve(folder) === path.resolve(dir) && sourceName ? sourceName : path.basename(folder);
 
   const files = walkFiles(dir);
   // The folders that are a tool of their own (a tool.json beside its code). Nothing below one is another tool: its
@@ -1145,7 +1365,7 @@ function collectToolPacksFromDir(dir) {
     return roots.some((base) => folder === base || inside(folder, base));
   };
   const nestedTool = (folder) =>
-    roots.some((base) => inside(folder, base) && siblingEntry(base).name);
+    roots.some((base) => inside(folder, base) && siblingEntry(base).code);
   for (const file of files) {
     const kind = KIND_FILES[file.name.toLowerCase()];
     if (kind && kind !== "tools") nonToolKinds.add(kind);
@@ -1164,9 +1384,14 @@ function collectToolPacksFromDir(dir) {
 
   for (const file of files) {
     if (file.name.toLowerCase() !== "tool.json") continue;
-    const data = readJson(file.full) || {};
+    const data = readJson(file.full);
     const folder = path.dirname(file.full);
     if (nestedTool(folder)) continue;
+    if (!data || Array.isArray(data)) {
+      problem ||= `${file.rel} is not valid JSON, so FRIDAY cannot read what this tool is. Correct it and import again.`;
+      skipped.push({ file: file.rel, reason: "it is not valid JSON" });
+      continue;
+    }
     const entry = siblingEntry(folder, data.entry);
     const label = path.relative(dir, folder).replace(/\\/g, "/");
     const pack = {
@@ -1189,7 +1414,12 @@ function collectToolPacksFromDir(dir) {
       nonToolKinds.add(shape.tree);
       continue;
     }
-    const slug = slugify(pack.id || pack.slug || pack.name || path.basename(folder));
+    if (!pack.code && data.entry && !entry.name)
+      skipped.push({
+        file: label ? `${label}/${data.entry}` : String(data.entry),
+        reason: "tool.json names it as the entry, but FRIDAY cannot use it from there",
+      });
+    const slug = slugify(pack.id || pack.slug || pack.name || folderName(folder));
     if (!slug || seen.has(slug)) continue;
     seen.add(slug);
     packs.push({
@@ -1209,13 +1439,14 @@ function collectToolPacksFromDir(dir) {
       (name) => name !== "tool.json" && fs.existsSync(path.join(folder, name)),
     );
     if (otherKind) continue;
-    const slug = slugify(path.basename(folder));
+    const name = folderName(folder);
+    const slug = slugify(name);
     if (!slug || seen.has(slug)) continue;
     seen.add(slug);
     packs.push({
       tree: "tools",
       id: slug,
-      name: slug,
+      name: /[^\x00-\x7f]/.test(name) ? name : slug,
       code: readText(file.full),
       category: "custom",
       files: extraFiles(folder, [file.name], {
@@ -1255,7 +1486,7 @@ function collectToolPacksFromDir(dir) {
     packs.push({ ...pack, tree: data.tree || "tools", id: slug, name: data.name || slug });
   }
 
-  return { packs, nonToolKinds: [...nonToolKinds], skipped };
+  return { packs, nonToolKinds: [...nonToolKinds], skipped, ...(problem ? { problem } : {}) };
 }
 
 /* --------------------------------------------------------- sample tool */
@@ -1348,6 +1579,8 @@ ${python ? 'ctx["secrets"].fetch("api", "https://api.example.com/v1/items")' : '
 module.exports = {
   slugify,
   derivePackRisk,
+  usesNetwork,
+  honestPermissions,
   reachesOutside,
   readPackFiles,
   packHash,

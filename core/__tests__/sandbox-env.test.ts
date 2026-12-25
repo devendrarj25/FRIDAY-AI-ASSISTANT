@@ -151,7 +151,13 @@ describe("a workspace tool reaches the network only with the exact permission", 
       seen = options["allowNetwork"];
       return { ok: true, output: "", result: { ok: true, value: { ok: true } } };
     };
-    const ran = await tools.invoke({ workspaceRoot }, "tools/custom/probe", {});
+    const ran = await tools.invoke(
+      { workspaceRoot },
+      "tools/custom/probe",
+      {},
+      // A folder put here by hand is off until its test; the permission is what this checks.
+      { allowDisabled: true },
+    );
     expect(ran.ok).toBe(true);
     expect(seen).toBe(expected);
   });

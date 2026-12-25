@@ -77,6 +77,10 @@ function roomFor(dir, bytes) {
   return null;
 }
 
+/** Gives finished work its name; a virus scan may hold the new file or folder for a moment, which is waited out. */
+const giveName = (part, target) =>
+  require(path.join(ELECTRON, "safe-write.cjs")).renameWithRetryAsync(part, target);
+
 const hiddenPart = (target) =>
   path.join(path.dirname(target), `~${crypto.randomBytes(6).toString("hex")}.part`);
 
@@ -182,6 +186,15 @@ async function lockIt(input, ctx, kind) {
       error:
         "Moving the original to the Recycle Bin works in the FRIDAY desktop app only. Nothing was changed.",
     };
+  if (input.binOriginal === true) {
+    // Taking the original away is a change of its folder, which a read-only folder does not allow.
+    const owned = runtime(ctx).resolveWrite(scoped(input, ctx), source.path);
+    if (!owned.ok)
+      return {
+        ok: false,
+        error: `The original cannot be moved to the Recycle Bin: ${owned.error} Nothing was changed; lock it without binOriginal.`,
+      };
+  }
   if (input.probe) return { ok: true, probe: true, would: `lock ${kind}`, out: target.path };
 
   const packed =
@@ -230,7 +243,7 @@ async function lockIt(input, ctx, kind) {
     });
     if (input.overwrite !== true && fs.existsSync(target.path))
       throw new Error("A file with that name appeared meanwhile. Nothing was replaced.");
-    fs.renameSync(part, target.path);
+    await giveName(part, target.path);
   } catch (error) {
     fs.rmSync(part, { force: true });
     return {
@@ -347,7 +360,7 @@ async function unlockIt(input, ctx) {
         }
         if (fs.existsSync(target.path) && !(info.kind === "file" && input.overwrite === true))
           throw new Error("A file with that name appeared meanwhile. Nothing was replaced.");
-        fs.renameSync(part, target.path);
+        await giveName(part, target.path);
         return {
           ok: true,
           out: target.path,

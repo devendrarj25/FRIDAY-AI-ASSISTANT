@@ -60,9 +60,12 @@ function asOnDisk(item) {
     const effectiveRisk = action.kernelTool
       ? action.effectiveRisk
       : capabilities.maxRisk(action.effectiveRisk || action.risk, state.derived);
-    // A tier raised to exec is off until the owner turns it on, as any exec action is.
+    // A tier raised to exec is off until the owner turns it on, as any exec action is, and so is every action of a
+    // folder that was put here by hand or unpacked here: it is on after its test or by his own switch, never by itself (his own copy of a shipped toolkit is as it was).
     const byDefault =
-      action.source === "default" && effectiveRisk === "exec" && action.effectiveRisk !== "exec";
+      action.source === "default" &&
+      ((state.untested && !item.fork) ||
+        (effectiveRisk === "exec" && action.effectiveRisk !== "exec"));
     return {
       ...action,
       ...(action.kernelTool ? {} : { risk: effectiveRisk }),
@@ -1002,7 +1005,7 @@ async function verifyCandidate(
   );
   const manifest = {
     entry: set.entry,
-    permissions: allowNetwork ? ["network"] : [],
+    permissions: allowNetwork || toolPack.usesNetwork(set.files) ? ["network"] : [],
     ...(settings ? { settings } : {}),
   };
   const refused = toolPack.scriptHelper({ files, entry: set.entry });
@@ -1011,7 +1014,13 @@ async function verifyCandidate(
   const input = sample && typeof sample === "object" ? sample : {};
   const result = await lifecycle.runPack({
     root,
-    pack: { manifest, files: set.files, entry: set.entry, language: set.language },
+    pack: {
+      manifest,
+      files: set.files,
+      entry: set.entry,
+      language: set.language,
+      derived: toolPack.derivePackRisk(set.files, permissions),
+    },
     calls: [
       {
         name: "run",
@@ -1182,8 +1191,11 @@ async function invokeCustom(item, input, workspace, ctx, timeoutMs, fetchWithSec
     return {
       ok: false,
       value: null,
-      error: String(result.output || result.error || "tool failed").slice(-1200),
+      error: result.ok
+        ? "The tool ended without an answer."
+        : String(result.output || result.error || "tool failed").slice(-1200),
       ...(result.timedOut ? { timedOut: true } : {}),
+      ...(result.halted ? { halted: true } : {}),
       ms: result.ms,
     };
   // The tool said it failed: that is the answer, with its own reason and any honest fact about this PC.

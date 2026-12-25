@@ -688,7 +688,16 @@ export async function manageTools(
         "Open the Tools page and choose Add & create: it imports a file, a zip, a folder or a GitHub link.",
     });
 
-  const tools = await host.list();
+  let tools: ManagedTool[];
+  try {
+    tools = await host.list();
+  } catch {
+    // An empty list would read as "you have no tools" and "no tool is called weather".
+    return result(
+      false,
+      "I could not read the list of tools right now, so nothing was changed. Try again in a moment.",
+    );
+  }
 
   if (command.kind === "open" && !command.target)
     return openPage(
@@ -842,6 +851,31 @@ export async function manageTools(
   const wanted = command.target ?? "";
   const switching =
     command.kind === "enable" || command.kind === "disable" || command.kind === "remove";
+  if ((command.kind === "enable" || command.kind === "disable") && !command.action) {
+    // "Turn off the weather and shell tools": every one named, or none of them.
+    const names = wanted.split(/\s*,\s*(?:and\s+|aur\s+)?|\s+(?:and|aur|और)\s+/).filter(Boolean);
+    const each = names.map((name) => resolveTool(name, tools, true));
+    if (names.length > 1 && "none" in resolveTool(wanted, tools, true)) {
+      const named = each.flatMap((match) => ("tool" in match && !match.action ? [match.tool] : []));
+      if (named.length === names.length)
+        return toggleTools(
+          host,
+          named,
+          command.kind === "enable",
+          named.map((t) => t.name).join(" and "),
+          false,
+          result,
+          done,
+        );
+      if (named.length) {
+        const unclear = names.filter((_, i) => !("tool" in each[i]!));
+        return result(
+          false,
+          `I know ${named.map((t) => t.name).join(", ")}, but not which tool "${unclear.join('", "')}" is. Nothing changed.`,
+        );
+      }
+    }
+  }
   const found = resolveTool(wanted, tools, switching);
   if ("none" in found) {
     // A plural "network tools" may be a category.
@@ -2547,7 +2581,7 @@ function startForge(
 /** The real host: the same catalogue, batch switch, gate, forge and uninstall the Tools page uses. */
 export const defaultHost: ToolManagerHost = {
   async list() {
-    const tools = await listToolPacks().catch(() => [] as ToolPackManifest[]);
+    const tools = await listToolPacks();
     return tools.map(managedFrom).sort((a, b) => a.name.localeCompare(b.name));
   },
   async setEnabled(changes) {

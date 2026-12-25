@@ -277,7 +277,7 @@
       "example": {
         "paths": ["old-report.tmp"]
       },
-      "approvalPrompt": "FRIDAY wants to send {count} item(s) to the Recycle Bin (you can restore them). Allow this?",
+      "approvalPrompt": "FRIDAY wants to send to the Recycle Bin: {paths} (you can restore them). Allow this?",
       "phrases": [
         "move {paths} to the recycle bin",
         "recycle {paths}",
@@ -309,7 +309,7 @@
       "example": {
         "olderThanDays": 7
       },
-      "approvalPrompt": "FRIDAY wants to send temp files older than {olderThanDays} days to the Recycle Bin. Allow this?",
+      "approvalPrompt": "FRIDAY wants to send old files of the temp folder to the Recycle Bin: not changed for the days you named, or for 7 days. Allow this?",
       "phrases": [
         "clean my temp files",
         "free up space from temp",

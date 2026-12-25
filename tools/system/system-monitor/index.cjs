@@ -38,6 +38,8 @@ const kernel = (tool) => () => ({
 
 /** Names that look like a secret are never read, whatever the variable holds. */
 const SECRET_NAME = /key|token|secret|pass|cred|auth/i;
+/** postgres://user:password@host, whatever the variable is called. */
+const CREDENTIAL_URL = /[a-z][a-z0-9+.-]*:\/\/[^\s/:@]*:[^\s/@]+@/i;
 
 const ACTIONS = {
   overview: async (input) => {
@@ -80,7 +82,8 @@ const ACTIONS = {
         seconds,
         label: `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`,
       },
-      load: { one, five, fifteen },
+      // Windows has no load average; Node answers three zeros there, which would read as an idle PC.
+      ...(process.platform === "win32" ? {} : { load: { one, five, fifteen } }),
       memory: {
         free,
         total,
@@ -105,7 +108,19 @@ const ACTIONS = {
         error: "That name looks like a secret; FRIDAY does not read it.",
       };
     }
-    return lib("env-get").run(input);
+    return lib("env-get")
+      .run(input)
+      .then((got) =>
+        CREDENTIAL_URL.test(String(got.value || ""))
+          ? {
+              ok: false,
+              refused: true,
+              name: got.name,
+              error:
+                "That variable holds an address with a password in it; FRIDAY does not read it.",
+            }
+          : got,
+      );
   },
   versions: pass("env-versions"),
   friday_inventory: kernel("friday.inventory"),

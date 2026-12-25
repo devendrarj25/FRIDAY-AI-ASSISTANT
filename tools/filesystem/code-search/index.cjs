@@ -13,6 +13,7 @@ const { walk, NOISE_DIRS } = require("../disk-analyzer/lib/walk.cjs");
 
 const TITLE = "Code & File Search";
 const ELECTRON = path.join(__dirname, "..", "..", "..", "electron");
+const { encodeText } = require(path.join(ELECTRON, "workspace-file.cjs"));
 const runtime = () => require(path.join(ELECTRON, "toolkit-runtime.cjs"));
 
 /** What the runtime's folder rules read: the workspace and the granted folders main passes. */
@@ -180,13 +181,14 @@ async function planReplace(rt, c, params, maxFiles) {
       );
   const files = [];
   for (const abs of listed.paths) {
-    const text = await engine.readText(abs).catch(() => null);
-    if (text == null) continue;
-    const done = replaceLines(text, re, String(params.replacement ?? ""));
+    const read = await engine.readFile(abs).catch(() => null);
+    if (!read) continue;
+    const done = replaceLines(read.text, re, String(params.replacement ?? ""));
     if (done.changes.length)
       files.push({
         abs,
         file: path.relative(target.dir, abs).replace(/\\/g, "/") || path.basename(abs),
+        encoding: read.encoding,
         ...done,
       });
   }
@@ -224,6 +226,14 @@ async function replace(rt, c, params) {
     if (!ok || ok.ok === false)
       return fail(`${f.file}: ${(ok && ok.error) || "FRIDAY may not write there."}`);
   }
+  // Each file goes back in the encoding it had; one that has no such letters stops the whole change before it starts.
+  for (const f of plan.files) {
+    f.bytes = encodeText(f.text, f.encoding);
+    if (!f.bytes)
+      return fail(
+        `${f.file} is saved in an old Windows encoding that has no such letters. Save it as UTF-8 first; nothing was changed.`,
+      );
+  }
   const changes = plan.files.reduce((s, f) => s + f.changes.length, 0);
   if (params.probe)
     return { ok: true, probe: true, would: "replace", files: plan.files.length, changes };
@@ -236,7 +246,7 @@ async function replace(rt, c, params) {
     const copy = path.join(backup, path.relative(plan.dir, f.abs) || path.basename(f.abs));
     await fs.promises.mkdir(path.dirname(copy), { recursive: true });
     await fs.promises.copyFile(f.abs, copy);
-    await safeWrite.writeFileSafeAsync(f.abs, f.text, { keepBackup: false });
+    await safeWrite.writeFileSafeAsync(f.abs, f.bytes, { keepBackup: false });
     written.push({ file: f.file, changes: f.changes.length });
   }
   return {

@@ -138,7 +138,7 @@
         "fps": 30,
         "maxMinutes": 10
       },
-      "approvalPrompt": "FRIDAY wants to START RECORDING your screen (up to {maxMinutes} minutes). Allow this?"
+      "approvalPrompt": "FRIDAY wants to START RECORDING your screen (it stops by itself after the minutes you named, or after 30). Allow this?"
     },
     "stop": {
       "summary": "Stop the recording and keep the file",

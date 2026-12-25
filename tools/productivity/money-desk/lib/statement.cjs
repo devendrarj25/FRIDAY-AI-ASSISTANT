@@ -15,6 +15,7 @@ const norm = (v) =>
 // In order: a header is given to the first role it fits, so "withdrawal amt" is a debit, not an amount.
 const ROLES = [
   ["balance", /\bbalance\b|\bbal\b/],
+  ["status", /^(?:(?:txn|transaction|payment) )?status$/],
   ["type", /^(?:dr ?\/ ?cr|cr ?\/ ?dr|type|txn type|transaction type|debit ?\/ ?credit)$/],
   ["debit", /\b(?:debit|withdrawals?|dr|paid out|money out|spent)\b/],
   ["credit", /\b(?:credit|deposits?|cr|paid in|money in)\b/],
@@ -24,7 +25,7 @@ const ROLES = [
   ["ref", /\b(?:ref|reference|chq|cheque|utr|transaction id|txn id|order id)\b/],
   [
     "payee",
-    /\b(?:narration|description|particulars|details|remarks?|payee|merchant|name|paid to|transaction)\b/,
+    /\bsource\/destination\b|\b(?:narration|description|particulars|details|remarks?|payee|merchant|name|paid to|transaction)\b/,
   ],
 ];
 
@@ -34,12 +35,18 @@ function mapHeader(cells) {
   cells.forEach((cell, i) => {
     const name = norm(cell);
     if (!name || name.length > 60) return;
+    // "Amount, Dr / Cr, Balance, Dr / Cr": the second mark belongs to the balance.
+    if (map.type !== undefined && TYPE.test(name)) {
+      if (map.balance === i - 1) map.balanceType = i;
+      return;
+    }
     const role = ROLES.find(([key, re]) => map[key] === undefined && re.test(name));
     if (role) map[role[0]] = i;
   });
   if (map.date === undefined && map.valueDate !== undefined) map.date = map.valueDate;
   return map;
 }
+const TYPE = ROLES.find(([key]) => key === "type")[1];
 const usable = (map) =>
   map.date !== undefined &&
   (map.amount !== undefined || map.debit !== undefined || map.credit !== undefined);
@@ -100,7 +107,7 @@ function dateCell(cell) {
   let m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/.exec(text);
   if (m) return { iso: dayIso(+m[1], +m[2], +m[3]) };
   const year = (y) => (y.length === 2 ? 2000 + Number(y) : Number(y));
-  if ((m = /^(\d{1,2})[-/. ]([a-z]{3})[a-z]*\.?[-/., ]+(\d{4}|\d{2})/i.exec(text)))
+  if ((m = /^(\d{1,2})[-/. ]?([a-z]{3})[a-z]*\.?[-/., '’]*(\d{4}|\d{2})/i.exec(text)))
     return { iso: dayIso(year(m[3]), MONTHS.indexOf(m[2].toLowerCase()) + 1, +m[1]) };
   if ((m = /^([a-z]{3})[a-z]*\.? (\d{1,2}),? (\d{4})/i.exec(text)))
     return { iso: dayIso(+m[3], MONTHS.indexOf(m[1].toLowerCase()) + 1, +m[2]) };
@@ -115,7 +122,9 @@ const CODES =
 function payeeOf(narration) {
   const text = String(narration || "")
     .replace(/\s+/g, " ")
-    .trim();
+    .trim()
+    // "TO TRANSFER-UPI/DR/…"
+    .replace(/^(?:to|by) transfer[- ]+(?=(?:upi|neft|imps|rtgs|inb)\b)/i, "");
   if (!/^(?:upi|neft|imps|rtgs|pos|ach|nach|mmt|inb)\b/i.test(text)) return text.slice(0, 120);
   const part = text
     .split(/[/*:]|-(?!\d{1,2}-)/)
@@ -131,8 +140,40 @@ function payeeOf(narration) {
   return (part || text).slice(0, 120);
 }
 
+// "Total" alone, or "Total debits"; "Total Energies" is a petrol pump.
 const NOT_A_ROW =
-  /^(?:opening|closing) balance|^(?:grand |sub ?)?total\b|^(?:balance )?(?:b\/f|c\/f|brought forward|carried forward)/i;
+  /^(?:opening|closing) balance|^(?:grand |sub ?)?total(?:\W*$|\s+(?:amount|balance|debits?|credits?|withdrawals?|deposits?|transactions?|of)\b)|^(?:balance )?(?:b\/f|c\/f|brought forward|carried forward)/i;
+
+const NOT_PAID = /\b(?:fail(?:ed|ure)?|declined|cancell?ed|rejected|pending|expired)\b/i;
+/** The way the money went, in the words of a type column: "cr", "dr" or null. */
+const typeMark = (cell) => {
+  const type = String(cell ?? "").toLowerCase();
+  if (/\b(?:cr|credit(?:ed)?|deposit|received|in|income)\b/.test(type)) return "cr";
+  return /\b(?:dr|debit(?:ed)?|withdrawal|paid|sent|out|expense|payment)\b/.test(type)
+    ? "dr"
+    : null;
+};
+/**
+ * A narration with a comma in it and no quotes pushes every later cell one place on, so a debit would be read as a
+ * credit. The extra cells go back into the narration when that makes every money column readable again.
+ */
+function rejoin(cells, width, map) {
+  let end = cells.length;
+  while (end > width && !String(cells[end - 1] ?? "").trim()) end -= 1;
+  if (end <= width || map.payee === undefined) return cells;
+  const over = end - width;
+  const joined = [
+    ...cells.slice(0, map.payee),
+    cells.slice(map.payee, map.payee + over + 1).join(","),
+    ...cells.slice(map.payee + over + 1, end),
+  ];
+  const fits = (row) =>
+    ["debit", "credit", "amount", "balance"].every(
+      (key) =>
+        map[key] === undefined || !String(row[map[key]] ?? "").trim() || moneyCell(row[map[key]]),
+    );
+  return !fits(cells) && fits(joined) ? joined : cells;
+}
 
 /**
  * `readStatement(grid, { columns, dateOrder })` ->
@@ -167,7 +208,10 @@ function readStatement(grid, { columns, dateOrder } = {}) {
       error: "The statement needs a date column, and an amount or debit and credit columns.",
     };
 
-  const data = grid.slice(row + 1).map((cells, i) => ({ cells, line: row + 2 + i }));
+  const width = header.findLastIndex(Boolean) + 1;
+  const data = grid
+    .slice(row + 1)
+    .map((cells, i) => ({ cells: rejoin(cells, width, map), line: row + 2 + i }));
   const dates = data.map(({ cells }) => dateCell(cells[map.date]));
   // 13/05 can only be day first and 05/13 only month first; with neither in the file it is India's order.
   const dayFirst = dates.some((d) => d.a > 12);
@@ -185,7 +229,13 @@ function readStatement(grid, { columns, dateOrder } = {}) {
   const unsigned = [];
   // A card statement marks only the refunds ("500.00 Cr"): every amount without a mark is then money out.
   const amounts =
-    map.amount === undefined ? [] : data.map(({ cells }) => moneyCell(cells[map.amount]));
+    map.amount === undefined
+      ? []
+      : data.map(({ cells }) => {
+          const amount = moneyCell(cells[map.amount]);
+          const mark = map.type === undefined ? null : typeMark(cells[map.type]);
+          return amount && { ...amount, mark: mark || amount.mark };
+        });
   const onlyCredits =
     amounts.some((a) => a && a.mark === "cr") &&
     !amounts.some((a) => a && (a.mark === "dr" || a.paise < 0));
@@ -207,31 +257,31 @@ function readStatement(grid, { columns, dateOrder } = {}) {
     )
       return drop("a balance or total line");
     if (!date) return drop("no date");
+    if (map.status !== undefined && NOT_PAID.test(String(cells[map.status] ?? "")))
+      return drop("the payment did not go through");
     let signed = null;
     const debit = map.debit === undefined ? null : moneyCell(cells[map.debit]);
     const credit = map.credit === undefined ? null : moneyCell(cells[map.credit]);
     if ((debit && debit.paise) || (credit && credit.paise))
       signed = Math.abs(credit ? credit.paise : 0) - Math.abs(debit ? debit.paise : 0);
     else if (map.amount !== undefined) {
-      const amount = moneyCell(cells[map.amount]);
+      const amount = amounts[i];
       if (amount) {
-        const type = map.type === undefined ? "" : String(cells[map.type] ?? "").toLowerCase();
-        const mark = /\b(?:cr|credit(?:ed)?|deposit|received|in|income)\b/.test(type)
-          ? "cr"
-          : /\b(?:dr|debit(?:ed)?|withdrawal|paid|sent|out|expense|payment)\b/.test(type)
-            ? "dr"
-            : amount.mark || (onlyCredits ? "dr" : null);
+        const mark = amount.mark || (onlyCredits ? "dr" : null);
         if (!mark && amount.paise > 0) unsigned.push(line);
         signed = mark ? Math.abs(amount.paise) * (mark === "dr" ? -1 : 1) : amount.paise;
       }
     }
     if (!signed) return drop("no amount");
     const balance = map.balance === undefined ? null : moneyCell(cells[map.balance]);
-    if (balance)
+    if (balance) {
+      const mark =
+        balance.mark || (map.balanceType === undefined ? null : typeMark(cells[map.balanceType]));
       balances.push({
         signed,
-        balance: Math.abs(balance.paise) * (balance.mark === "dr" || balance.paise < 0 ? -1 : 1),
+        balance: Math.abs(balance.paise) * (mark === "dr" || balance.paise < 0 ? -1 : 1),
       });
+    }
     const payee = payeeOf(said) || "(no description)";
     const category = categoryOf(said);
     rows.push({
@@ -256,7 +306,7 @@ function readStatement(grid, { columns, dateOrder } = {}) {
     header,
     mapping: Object.fromEntries(
       Object.entries(map)
-        .filter(([key]) => key !== "valueDate" && key !== "ref")
+        .filter(([key]) => !["valueDate", "ref", "balanceType"].includes(key))
         .map(([key, i]) => [key, header[i]]),
     ),
     dateOrder: order,

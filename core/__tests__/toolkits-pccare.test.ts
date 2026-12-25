@@ -279,6 +279,38 @@ describe("File Safety", () => {
     "-------------------------------------------------------------------------------",
   ].join("\r\n");
 
+  it("calls a program a program under any ending Windows does not run by itself", async () => {
+    const at = async (name: string, body: string) => {
+      fs.writeFileSync(path.join(root, name), body);
+      return safety.run({ action: "inspect_file", path: name }, here({ platform: "linux" }));
+    };
+    for (const name of ["a.xll", "a.ocx", "a.node"])
+      expect(await at(name, "MZ\0\0 code"), name).toMatchObject({
+        level: "careful",
+        runsCode: true,
+        reasons: [expect.stringMatching(/signature was not checked/)],
+      });
+    expect(await at("tool.pl", "#!/usr/bin/perl\n")).toMatchObject({ level: "careful" });
+    expect(await at("work.rdp", "full address:s:host")).toMatchObject({ level: "careful" });
+  });
+
+  it("sees what Defender found on a Windows in another language, and scans the root of a drive", () => {
+    const { readScan } = lib<{ readScan: (o: Params) => Result }>(`${IDS.safety}/lib/look.cjs`);
+    const text =
+      "\u00dcberpr\u00fcfung...\r\nBedrohung   : Virus:DOS/EICAR_Test_File\r\nDatei : C:\\x\\eicar.com\r\n";
+    expect(readScan({ code: 2, text })).toEqual({
+      state: "threats",
+      threats: ["Virus:DOS/EICAR_Test_File"],
+      files: ["C:\\x\\eicar.com"],
+    });
+    expect(readScan({ code: 2, text: "Fehler: hr = 0x80508023" })).toMatchObject({
+      state: "failed",
+    });
+    const script = fs.readFileSync(path.join(ROOT, IDS.safety, "ps", "safety.ps1"), "utf8");
+    // Without it "D:" means the current folder of that drive, and the scan would call the drive clean.
+    expect(script).toContain("if ($target -match '^[A-Za-z]:$') { $target += '\\\\' }");
+  });
+
   it("reports a scan as what Defender said: clean, found, or not done", async () => {
     write("a.bin", "x");
     const scan = (answer: Result) =>
@@ -1013,6 +1045,64 @@ describe("Developer Environment", () => {
     expect(pc.path()).toBe("C:\\Mine");
   });
 
+  it("keeps the old value when the helper was cut off, and knows what really happened", async () => {
+    const pc = registry([PATHVAR("C:\\A")]);
+    const inner = pc.ctx.deps.runtime.runPowerShell;
+    let cut: "after" | "before" | "" = "after";
+    pc.ctx.deps.runtime.runPowerShell = async (script: string, params: Params) => {
+      if (params["op"] === "read" || !cut) return inner(script, params);
+      if (cut === "after") await inner(script, params);
+      return { ok: false, timedOut: true, error: "Stopped after 45 s." };
+    };
+    const run = (action: string, more: Params = {}) => dev.run({ action, ...more }, pc.ctx);
+    expect(await run("path_add", { folder: "C:\\B" })).toMatchObject({
+      ok: true,
+      changed: true,
+      note: expect.stringMatching(/did not finish telling/),
+    });
+    expect(pc.path()).toBe("C:\\A;C:\\B");
+    // The undo is cut off as well, yet it did its work and does not stand in the way afterwards.
+    expect(await run("undo_last")).toMatchObject({ ok: true, left: 0 });
+    expect(pc.path()).toBe("C:\\A");
+    cut = "before";
+    expect(await run("path_add", { folder: "C:\\B" })).toMatchObject({ ok: false });
+    expect((await run("undo_last")).error).toMatch(/no change to undo/);
+  });
+
+  it("hides a password whose name runs into the word before it", async () => {
+    const pc = registry([
+      { name: "PGPASSWORD", value: "hunter2-old", kind: "String" },
+      { name: "NPMAUTHTOKEN", value: "abc-old", kind: "String" },
+    ]);
+    for (const name of ["PGPASSWORD", "NPMAUTHTOKEN"]) {
+      const out = await dev.run({ action: "set_var", name, value: "brand-new" }, pc.ctx);
+      expect(out.ok).toBe(true);
+      expect(JSON.stringify(out)).not.toMatch(/-old|brand-new/);
+    }
+  });
+
+  it("reads a .env that older PowerShell saved as UTF-16, and says so", async () => {
+    fs.mkdirSync(path.join(root, "p"));
+    fs.writeFileSync(path.join(root, "p", ".env"), Buffer.from("\ufeffA=1\r\nB=2\r\n", "utf16le"));
+    const out = await dev.run({ action: "env_file_check", folder: "p" }, here());
+    expect(out).toMatchObject({ ok: true, good: false, env: { keys: 2 } });
+    expect(String(out["problems"])).toMatch(/UTF-16/);
+    expect(String(out["problems"])).not.toMatch(/not KEY=value/);
+  });
+
+  it("gives a Python project a package name that works", () => {
+    const { build } = lib<{ build: (k: string, n: string) => { files: Record<string, string> } }>(
+      `${IDS.dev}/lib/templates.cjs`,
+    );
+    for (const name of ["class", "tests", "random"]) {
+      const { files: made } = build("python", name);
+      expect(Object.keys(made)).toContain(`${name}_app/__init__.py`);
+      expect(made["tests/test_greet.py"]).toContain(`from ${name}_app import greet`);
+      expect(made["tests/__init__.py"]).toBe("");
+    }
+    expect(Object.keys(build("python", "my-app").files)).toContain("my_app/__init__.py");
+  });
+
   it("saves, shows, applies and deletes a profile, and undoes it as one step", async () => {
     const pc = registry([{ name: "APP_ENV", value: "live", kind: "String" }]);
     const run = (action: string, input: Params = {}) => dev.run({ action, ...input }, pc.ctx);
@@ -1286,6 +1376,24 @@ describe("Private Files", () => {
       warning: expect.stringMatching(/was not moved/),
     });
     expect(binned).toEqual(["a.txt"]);
+  });
+
+  it("does not take an original out of a folder FRIDAY may only read", async () => {
+    const kept = path.join(root, "kept");
+    fs.mkdirSync(kept);
+    fs.writeFileSync(path.join(kept, "x.txt"), "x");
+    const binned: string[] = [];
+    const ctx = {
+      root,
+      folders: { workspace: root, read: [], write: [], readOnly: [kept] },
+      deps: { jobs, trash: async (file: string) => void binned.push(file) },
+    };
+    const ask = { action: "encrypt_file", path: path.join(kept, "x.txt"), out: "x.txt.friday" };
+    expect(
+      await files.run({ ...ask, password, passwordAgain: password, binOriginal: true }, ctx),
+    ).toMatchObject({ ok: false, error: expect.stringMatching(/read-only.*Nothing was changed/) });
+    expect(binned).toEqual([]);
+    expect(await files.run({ ...ask, password }, ctx)).toMatchObject({ ok: true });
   });
 
   it("refuses weak passwords, and Stop ends the work without a trace", async () => {
@@ -1580,11 +1688,26 @@ describe("Local Share", () => {
     };
     expect(choose(all, "192.168.1.5")?.address).toBe("192.168.1.5");
     expect(choose(all, "100.101.1.1")?.address).toBe("192.168.1.9");
+    for (const vpn of ["ProtonVPN", "CloudflareWARP", "Mullvad"])
+      expect(choose({ [vpn]: row("10.2.0.2"), ...all }, "10.2.0.2")?.address, vpn).toBe(
+        "192.168.1.9",
+      );
     expect(choose({ Mobile: row("49.36.10.2"), Loopback: all.Loopback }, null)).toBeNull();
     expect(["10.0.0.1", "172.31.0.1", "192.168.0.1"].every(isHome)).toBe(true);
     expect(["127.0.0.1", "172.32.0.1", "169.254.1.1", "8.8.8.8", "::1", ""].some(isHome)).toBe(
       false,
     );
+  });
+
+  it("opens at most three shares, also when they are asked for at the same moment", async () => {
+    fs.writeFileSync(path.join(root, "a.txt"), "a");
+    const ctx = onLan();
+    const out = await Promise.all(
+      [1, 2, 3, 4, 5].map(() => share.run({ action: "share_file", path: "a.txt" }, ctx)),
+    );
+    expect(out.filter((row) => row.ok)).toHaveLength(3);
+    expect(jobs.list()).toHaveLength(3);
+    expect(await share.run({ action: "share_stop" }, ctx)).toMatchObject({ ok: true, stopped: 3 });
   });
 
   it("refuses folders, credentials and too much, and cleans the names a phone sends", async () => {
@@ -1610,11 +1733,15 @@ describe("Local Share", () => {
       ["NUL.txt", "_NUL.txt"],
       ["%E2%80%AEgpj.exe", "_gpj.exe"],
       ["x.exe.%20.", "x.exe"],
+      ["COM%C2%B9.txt", "_COM\u00b9.txt"],
+      [`a.${"x".repeat(18)}%20yy`, `a.${"x".repeat(18)}`],
       ["%", "file"],
     ])
       expect(safeName(raw!), raw).toBe(name);
     expect(safeName(`${"a".repeat(400)}.jpeg`)).toHaveLength(145);
     expect(disposition('a"\r\nSet-Cookie: x.txt')).not.toMatch(/[\r\n]/);
+    // NTFS allows half of a character in a name; it must not end the download.
+    expect(disposition("a\ud800.txt")).toContain("filename*=UTF-8''a%EF%BF%BD.txt");
   });
 });
 
@@ -1652,6 +1779,29 @@ describe("the PowerShell helpers", () => {
 
   const shell = ["pwsh", "powershell"].find(
     (exe) => spawnSync(exe, ["-NoProfile", "-Command", "exit 0"], { timeout: 60_000 }).status === 0,
+  );
+  it.skipIf(!shell)(
+    `read a file name from the servicing log in both quotes${shell ? "" : " (skipped: no PowerShell on this machine)"}`,
+    () => {
+      const line = text("admin.ps1").match(/if \((\$line -match '\['.*?)\) \{ \$name/)![1];
+      const read = (said: string) =>
+        spawnSync(
+          shell!,
+          [
+            "-NoProfile",
+            "-Command",
+            `$line = @'\n${said}\n'@\nif (${line}) { [Console]::Out.Write($Matches[1]) }`,
+          ],
+          { encoding: "utf8", timeout: 60_000 },
+        ).stdout;
+      expect(read(`[SR] Cannot repair member file [l:36{18}]"Amd64\\A.DPB" of prncacla.inf`)).toBe(
+        "Amd64\\A.DPB",
+      );
+      expect(read("[SR] Cannot repair member file [l:13]'opencl.dll' of Example")).toBe(
+        "opencl.dll",
+      );
+    },
+    120_000,
   );
   it.skipIf(!shell)(
     `parse with the PowerShell parser${shell ? "" : " (skipped: no PowerShell on this machine)"}`,

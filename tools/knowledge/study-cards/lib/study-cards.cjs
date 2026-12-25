@@ -38,12 +38,39 @@ const tidy = (value, max = 1000) =>
     .slice(0, max);
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
+const QUESTION = /^\s*(?:Q|Question|प्रश्न)\s{0,9}\d{0,4}\s{0,9}[:.)-]\s*(\S.*)$/iu;
+const ANSWER = /^\s*(?:A|Ans|Answer|उत्तर)\s{0,9}\d{0,4}\s{0,9}[:.)-]\s*(\S.*)$/iu;
+const SEPARATORS = {
+  tab: "\t",
+  comma: ",",
+  semicolon: ";",
+  pipe: "|",
+  space: " ",
+  colon: ":",
+};
+/** A cell that a spreadsheet would run as a formula is written as text, and read back as it was. */
+const guard = (v) => (typeof v === "string" && /^'*[=+@\t\r-]/.test(v) ? `'${v}` : v);
+const unguard = (v) => (/^'+[=+@\t\r-]/.test(String(v ?? "")) ? String(v).slice(1) : v);
+
 /** Cards a text already spells out: "Q: … A: …" pairs, "term: meaning", "term - meaning", "term = meaning". */
 function pairsIn(text) {
   const out = [];
-  const qa =
-    /(?:^|\n)\s*(?:Q|Question|प्रश्न)\s*\d*\s*[:.)-]\s*([^\n]+(?:\n(?!\s*(?:A|Ans|Answer|उत्तर)\b)[^\n]+)*?)\n+\s*(?:A|Ans|Answer|उत्तर)\s*\d*\s*[:.)-]\s*([^\n]+)/giu;
-  for (const m of text.matchAll(qa)) out.push({ front: tidy(m[1]), back: tidy(m[2]) });
+  // Line by line: a question may run over several lines, and its answer comes next or after a blank line.
+  let question = null;
+  let gap = false;
+  for (const line of text.split(/\r?\n/)) {
+    const asked = QUESTION.exec(line);
+    const answered = question && ANSWER.exec(line);
+    if (asked) question = [asked[1]];
+    else if (answered) {
+      out.push({ front: tidy(question.join("\n")), back: tidy(answered[1]) });
+      question = null;
+    } else if (question && line.trim()) {
+      if (gap) question = null;
+      else question.push(line);
+    }
+    gap = !line.trim();
+  }
   if (out.length) return out;
   const lines = text
     .split(/\r?\n/)
@@ -510,11 +537,18 @@ function create(deps = {}) {
     if (fs.statSync(file).size > 20 * 1024 * 1024) return fail("That file is over 20 MB.");
     const csv = electronModule("csv-table.cjs");
     // Anki writes "#separator:tab" and other notes to itself at the top.
-    const text = fs
-      .readFileSync(file, "utf8")
-      .replace(/^\uFEFF/, "")
-      .replace(/^(?:#(?:separator|html|tags|columns|deck|notetype|guid)\b[^\n]*\n)+/i, "");
-    const grid = csv.parse(text).rows.filter((r) => r.some((c) => c.trim()));
+    const source = fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "");
+    // The file's own word for its separator wins over a guess: a question may hold commas.
+    const said = /^(?:#[^\n]*\n)*#separator:([^\r\n]+)/i.exec(source)?.[1].trim().toLowerCase();
+    const delimiter =
+      SEPARATORS[said] ||
+      (said && said.length === 1 ? said : null) ||
+      (/\.tsv$/i.test(file) ? "\t" : null);
+    const text = source.replace(
+      /^(?:#(?:separator|html|tags|columns|deck|notetype|guid)\b[^\n]*\n)+/i,
+      "",
+    );
+    const grid = csv.parse(text, { delimiter }).rows.filter((r) => r.some((c) => c.trim()));
     if (!grid.length || !grid.some((r) => r.length >= 2))
       return fail("That file needs two columns: the question and the answer.");
     const head = grid[0].map((c) => same(c));
@@ -523,7 +557,10 @@ function create(deps = {}) {
     let back = at(["back", "answer", "definition", "meaning", "a", "उत्तर"]);
     const hasHead = front >= 0 && back >= 0;
     if (!hasHead) [front, back] = [0, 1];
-    const rows = grid.slice(hasHead ? 1 : 0).map((r) => ({ front: r[front], back: r[back] }));
+    const rows = grid.slice(hasHead ? 1 : 0).map((r) => ({
+      front: unguard(r[front]),
+      back: unguard(r[back]),
+    }));
     const name = tidy(input.deck, 80) || path.basename(file, path.extname(file)).slice(0, 80);
     return save(
       (state) => {
@@ -563,7 +600,7 @@ function create(deps = {}) {
     if (!cards.length) return fail(`“${hit.row.name}” has no cards to export.`);
     const text = electronModule("csv-table.cjs").stringify([
       ["front", "back", "due", "interval_days"],
-      ...cards.map((c) => [c.front, c.back, c.due, c.interval]),
+      ...cards.map((c) => [guard(c.front), guard(c.back), c.due, c.interval]),
     ]);
     bridge.write(file, `\uFEFF${text}\r\n`, { overwrite: Boolean(input.overwrite) });
     return {

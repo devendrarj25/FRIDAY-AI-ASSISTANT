@@ -210,13 +210,27 @@ document.getElementById("press").addEventListener("click", () => {
 const readme = (name, template) =>
   `# ${name}\n\n${template.about}.\n\n## Run\n\n${template.run.map((line) => (line.startsWith("open ") ? `- ${line[0].toUpperCase()}${line.slice(1)}.` : `    ${line}`)).join("\n")}\n`;
 
+/** Python's own words, its module names a test run needs, and the folders of the template itself: no package name. */
+const TAKEN = new Set(
+  (
+    "and as assert async await break class continue def del elif else except finally for from global if import in is " +
+    "lambda nonlocal not or pass raise return try while with yield " +
+    "abc argparse ast asyncio build calendar code codecs collections concurrent contextlib copy csv dataclasses datetime " +
+    "decimal difflib dist email enum fnmatch functools glob heapq html http inspect io json keyword linecache locale " +
+    "logging math numbers operator os pathlib platform pprint queue random re select selectors shutil signal site socket " +
+    "ssl stat string struct subprocess sys tempfile test tests textwrap threading time token tokenize traceback types " +
+    "typing unittest urllib warnings weakref xml"
+  ).split(" "),
+);
+
 /** `{ files: { path: text }, run }` of a new project. */
 function build(kind, name) {
   const template = TEMPLATES[kind];
-  const pkg = name
+  const plain = name
     .replace(/[^a-z0-9]+/gi, "_")
     .toLowerCase()
     .replace(/^(\d)/, "_$1");
+  const pkg = TAKEN.has(plain) ? `${plain}_app` : plain;
   const fill = (text) => text.replaceAll("PKG", pkg).replaceAll("NAME", name.toLowerCase());
   const files = Object.fromEntries(
     Object.entries(template.files).map(([file, text]) => [fill(file), fill(text)]),

@@ -393,6 +393,10 @@ function create(deps = {}) {
         expression: input.expression,
         value: tidy(value, 12),
         answer: `${input.expression} = ${tidy(value, 10)}`,
+        // sin(30) is a right answer to a question few people mean.
+        ...(/\b(?:sin|cos|tan)\s*\(/i.test(input.expression) && !/\bpi\b/i.test(input.expression)
+          ? { note: "Angles are in radians. For degrees write sin(30*pi/180)." }
+          : {}),
       };
     }),
     stats: sync(stats),

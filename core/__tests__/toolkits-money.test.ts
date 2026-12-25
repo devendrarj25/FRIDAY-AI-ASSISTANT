@@ -986,3 +986,86 @@ describe("India codes", () => {
     expect(fs.readdirSync(root)).toEqual([]);
   });
 });
+
+describe("names people really type", () => {
+  it("takes Dividend Yield and Growth in a fund's own name for the name, not for an option", async () => {
+    const list = [
+      HEAD,
+      "Open Ended Schemes(Equity Scheme - Dividend Yield Fund)",
+      "Neem Mutual Fund",
+      "910001;INF000A02011;-;Neem Dividend Yield Fund;Direct Plan;Growth;27.5000;24-Dec-2026",
+      "910002;INF000A02029;-;Neem Dividend Yield Fund;Direct Plan;IDCW;22.3000;24-Dec-2026",
+      "910003;INF000A02037;-;Neem Equity Savings Fund;Regular Plan;Growth;24.0000;24-Dec-2026",
+      "910004;INF000A02045;-;Neem Growth Mid Cap Fund;Direct Plan;Growth;4883.4000;24-Dec-2026",
+      "910005;INF000A02052;-;Neem Gilt Fund;Direct Plan;Growth;11.0000;24-Dec-2026",
+    ].join("\n");
+    const { run } = money("tools/data/mutual-funds", [
+      ["NAVAll.txt", list],
+      ["/mf/", mfapi],
+    ]);
+    for (const fund of ["Neem Dividend Yield Fund", "neem dividend yield direct growth"])
+      expect(await run("nav", { fund }), fund).toMatchObject({ ok: true, code: 910001 });
+    expect(await run("nav", { fund: "neem dividend yield idcw" })).toMatchObject({ code: 910002 });
+    // Another fund is never passed off as the one asked for.
+    expect(await run("nav", { fund: "Neem Regular Savings Fund" })).toMatchObject({
+      ok: false,
+      notFound: true,
+    });
+    expect(await run("nav", { fund: "Neem Growth Fund" })).toMatchObject({ code: 910004 });
+    expect(await run("search", { query: "dividend yield" })).toMatchObject({ count: 1 });
+  });
+  it("reads no payout option out of a fund's own name", () => {
+    expect(schemes.readName("Neem Stable Dividend 50 ETF").option).toBeNull();
+    expect(schemes.readName("Neem 500 Dividend Leaders 50 ETF").option).toBeNull();
+    expect(
+      schemes.readName("Neem Dividend Yield Fund - Direct Plan - Dividend Payout"),
+    ).toMatchObject({ plan: "direct", option: "idcw" });
+    expect(schemes.readName("Neem Regular Savings Fund")).toMatchObject({ plan: null });
+  });
+  it("asks MFapi for the words as they are written", async () => {
+    const { run, calls } = money("tools/data/mutual-funds", [["/mf/search", []]]);
+    await run("search", { query: "Neem Dividend Yield Fund" });
+    expect(calls.at(-1)).toContain("q=neem%20dividend%20yield");
+  });
+  it("lets a currency be named in words, as its schema says", () => {
+    const { actions } = manifest("tools/math/math-units");
+    for (const action of ["currency", "rates"])
+      for (const [name, field] of Object.entries<Any>(actions[action].params.properties))
+        if (["from", "to", "base"].includes(name))
+          expect(field.maxLength, `${action}.${name}`).toBeGreaterThanOrEqual(20);
+    expect(actions.rates.params.properties.symbols.items.maxLength).toBeGreaterThanOrEqual(20);
+  });
+  it("finds a coin whose name is written with a hyphen", async () => {
+    const { run } = money("tools/data/crypto-prices", [
+      ["/tickers/bch-bitcoin-cash?", { ...FIX.coinTop[0], id: "bch-bitcoin-cash" }],
+      [
+        "/search/?q=bitcoin%20cash",
+        {
+          currencies: [
+            { id: "bch-bitcoin-cash", name: "Bitcoin Cash", symbol: "BCH", rank: 20, type: "coin" },
+          ],
+        },
+      ],
+    ]);
+    expect(await run("price", { coinName: "bitcoin-cash" })).toMatchObject({
+      ok: true,
+      id: "bch-bitcoin-cash",
+    });
+  });
+  it("reads PIN codes and places in Devanagari", async () => {
+    const routes: Route[] = [
+      ["IFSC.csv", CSV],
+      ["/pincode/302001", FIX.pin],
+      ["/postoffice/Jaipur", FIX.office],
+      ["/postoffice/", FIX.pinNone],
+      ["nominatim", [{ name: "Jaipur", display_name: "Jaipur, India", lat: "26.9", lon: "75.8" }]],
+    ];
+    const { run, state } = money("tools/knowledge/india-codes", routes, { leastBranches: 3 });
+    expect(await run("pincode", { pincode: "३०२००१" })).toMatchObject({ ok: true });
+    expect((await run("find_pincode", { area: "जयपुर" })).ok).toBe(true);
+    await run("download_branches");
+    expect((await run("find_branch", { place: "जयपुर" })).count).toBe(3);
+    state.offline = true;
+    expect((await run("find_branch", { place: "उदयपुर" })).error).toMatch(/English letters/);
+  });
+});

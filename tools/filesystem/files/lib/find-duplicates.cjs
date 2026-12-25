@@ -1,11 +1,11 @@
 // FRIDAY · tools/filesystem/files · lib/find-duplicates (was tools/filesystem/find-duplicates)
 //
-// SHA-1 groups under friday-contract.resolveInside. Read-only.
+// SHA-1 groups inside the FRIDAY folder. Read-only.
 const path = require("node:path");
 const ELECTRON = path.join(__dirname, "..", "..", "..", "..", "electron");
 
 const fs = require("node:fs");
-const contract = require(path.join(ELECTRON, "friday-contract.cjs"));
+const { locate } = require(path.join(ELECTRON, "workspace-file.cjs"));
 
 function workspaceRoot(input = {}) {
   const contract = require(path.join(ELECTRON, "friday-contract.cjs"));
@@ -21,10 +21,13 @@ function needRoot(root) {
 }
 
 function inside(root, inputPath) {
-  return contract.resolveInside(root, inputPath);
+  return locate(root, inputPath, { keys: true });
 }
 
 const crypto = require("node:crypto");
+const { pipeline } = require("node:stream/promises");
+
+const MAX_FILES = 5000;
 
 function walkFiles(dir, cap, out = []) {
   if (out.length >= cap) return out;
@@ -51,12 +54,26 @@ async function run({ folder = ".", root } = {}) {
   const resolved = inside(dir, folder);
   if (!resolved.ok) return resolved;
   if (!fs.existsSync(resolved.path)) return { ok: false, error: "Folder not found." };
-  const files = walkFiles(resolved.path, 2000);
-  const byHash = new Map();
+  const files = walkFiles(resolved.path, MAX_FILES + 1);
+  const truncated = files.length > MAX_FILES;
+  if (truncated) files.length = MAX_FILES;
+  // Only files of one size can be copies of each other; empty files are not copies of anything.
+  const bySize = new Map();
   for (const file of files) {
+    try {
+      const { size } = fs.statSync(file);
+      if (size) bySize.set(size, [...(bySize.get(size) || []), file]);
+    } catch {
+      /* gone meanwhile */
+    }
+  }
+  const byHash = new Map();
+  for (const file of [...bySize.values()].filter((list) => list.length > 1).flat()) {
     let hash = null;
     try {
-      hash = crypto.createHash("sha1").update(fs.readFileSync(file)).digest("hex");
+      const digest = crypto.createHash("sha1");
+      await pipeline(fs.createReadStream(file), digest);
+      hash = digest.digest("hex");
     } catch {
       continue;
     }
@@ -68,7 +85,18 @@ async function run({ folder = ".", root } = {}) {
   const duplicates = [...byHash.entries()]
     .filter(([, names]) => names.length > 1)
     .map(([sha1, names]) => ({ sha1, count: names.length, files: names }));
-  return { ok: true, scanned: files.length, duplicateGroups: duplicates.length, duplicates };
+  return {
+    ok: true,
+    scanned: files.length,
+    duplicateGroups: duplicates.length,
+    duplicates,
+    ...(truncated
+      ? {
+          truncated: true,
+          note: `Only the first ${MAX_FILES} files were compared. Ask for a smaller folder to see the rest.`,
+        }
+      : {}),
+  };
 }
 
 module.exports = { run };
