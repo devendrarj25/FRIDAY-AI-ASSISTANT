@@ -9,6 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { spawnSync } from "node:child_process";
 
 const require_ = createRequire(import.meta.url);
 type Action = {
@@ -62,6 +63,24 @@ afterEach(() => {
   temps.length = 0;
   runtime.clearCaches();
 });
+
+/**
+ * The absolute path of a Python on this machine, or null. The health kit asks Python for a module, and with no
+ * Python to ask every module is missing (the right answer), so a runner without FRIDAY's .venv names this one.
+ */
+function aPython(): string | null {
+  for (const cmd of process.platform === "win32" ? ["python", "python3"] : ["python3", "python"]) {
+    const run = spawnSync(cmd, ["-c", "import sys; print(sys.executable)"], {
+      encoding: "utf8",
+      timeout: 20_000,
+      windowsHide: true,
+    });
+    const exe = run.status === 0 ? String(run.stdout || "").trim() : "";
+    if (exe && fs.existsSync(exe)) return exe;
+  }
+  return null;
+}
+const PYTHON = aPython();
 
 /** A platform this test is not running on. */
 const OTHER_OS = process.platform === "darwin" ? "win32" : "darwin";
@@ -210,7 +229,21 @@ describe("manifest v2 flags", () => {
 });
 
 describe("toolpacks:health", () => {
-  it("names the missing program with its Install Manager row, and resolveAction carries the answer", async () => {
+  it.skipIf(!PYTHON)(
+    "names the missing program with its Install Manager row, and resolveAction carries the answer",
+    async () => {
+      const before = process.env["FRIDAY_PYTHON"];
+      process.env["FRIDAY_PYTHON"] = PYTHON!;
+      try {
+        await healthOfTheKit();
+      } finally {
+        if (before === undefined) delete process.env["FRIDAY_PYTHON"];
+        else process.env["FRIDAY_PYTHON"] = before;
+      }
+    },
+  );
+
+  async function healthOfTheKit() {
     const appRoot = temp();
     writeKit(appRoot);
     const roots = { appRoot, workspaceRoot: null };
@@ -239,7 +272,7 @@ describe("toolpacks:health", () => {
     expect(
       tools.resolveAction(roots, "tools/knowledge/health-kit#convert", {})["health"],
     ).toBeNull();
-  });
+  }
 
   it("knows every Install Manager row a shipped toolkit may name", () => {
     for (const id of [

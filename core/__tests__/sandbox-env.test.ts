@@ -33,9 +33,12 @@ const temp = () => {
   temps.push(dir);
   return dir;
 };
+const engines = require("../../electron/sandbox-engines.cjs") as Record<string, unknown>;
+const realEngines = { ...engines };
 const realRun = sandbox.runIsolated;
 afterEach(() => {
   sandbox.runIsolated = realRun;
+  Object.assign(engines, realEngines);
   delete process.env["FRIDAY_TEST_API_KEY"];
   for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true });
   temps.length = 0;
@@ -83,6 +86,34 @@ writeFileSync("result.json", JSON.stringify({ ok: true, value: {
     });
     expect(run.ok).toBe(true);
     expect(run.result?.value).toEqual({ key: null, sandbox: "1", hasPath: true });
+  }, 60000);
+});
+
+describe("the sandbox markers reach an engine that does not inherit the environment", () => {
+  it("hands FRIDAY_SANDBOX and its kin to the engine wrap, never a secret", async () => {
+    process.env["FRIDAY_TEST_API_KEY"] = "sk-must-not-leak";
+    const root = temp();
+    let seen: Record<string, unknown> | null = null;
+    Object.assign(engines, {
+      ensureSelected: async () => ({ id: "docker", isolated: true, detail: "test docker" }),
+      engineForCommand: (id: string) => id,
+      isOsIsolated: () => true,
+      // Refuse the wrap so the run falls back to the guarded process on this machine.
+      wrap: (_id: string, options: Record<string, unknown>) => {
+        seen = (options["env"] as Record<string, unknown>) ?? null;
+        return { ok: false, error: "test: no container here" };
+      },
+    });
+    const run = await sandbox.runIsolated({ root, language: "node", code: "console.log(1);\n" });
+    expect(run.ok).toBe(true);
+    expect(seen).not.toBeNull();
+    const handed = seen as unknown as Record<string, string>;
+    expect(handed["FRIDAY_SANDBOX"]).toBe("1");
+    expect(handed["FRIDAY_SANDBOX_ENGINE"]).toBe("docker");
+    expect(handed["FRIDAY_SANDBOX_ISOLATED"]).toBe("1");
+    expect(typeof handed["FRIDAY_SANDBOX_DIR"]).toBe("string");
+    expect(Object.values(handed)).not.toContain("sk-must-not-leak");
+    expect(Object.keys(handed)).not.toContain("FRIDAY_TEST_API_KEY");
   }, 60000);
 });
 

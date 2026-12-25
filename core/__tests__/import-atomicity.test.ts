@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 
 const require_ = createRequire(import.meta.url);
 const importer = require_(path.resolve(process.cwd(), "electron/importer.cjs"));
+const { localTar } = require_(path.resolve(process.cwd(), "scripts/win-spawn.cjs"));
 const transaction = require_(path.resolve(process.cwd(), "electron/import-transaction.cjs"));
 const roots: string[] = [];
 const temp = () => {
@@ -179,9 +180,14 @@ describe("createArchive", () => {
         const out = path.join(dir, "out", "snap.tar.gz");
         const result = await importer.createArchive(source, out);
         expect(result).toMatchObject({ ok: true, via: "tar" });
-        const listed = spawnSync("tar", ["-tzf", out], {
+        // GNU tar (first on PATH on the Windows runner) reads "D:\..." as a remote host and lists nothing, so the
+        // listing goes through the same local-archive helper the importer uses.
+        const listSpec = localTar(out, ["-tzf", out]);
+        const listed = spawnSync("tar", listSpec.args, {
+          cwd: listSpec.cwd,
           encoding: "utf8",
         });
+        expect(listed.status, listed.stderr).toBe(0);
         expect(listed.stdout).toContain("-v/a.txt");
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });

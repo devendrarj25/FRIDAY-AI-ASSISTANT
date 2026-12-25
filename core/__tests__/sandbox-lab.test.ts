@@ -141,6 +141,112 @@ describe("sandbox lab runtime + commands", () => {
     else expect(log).toMatch(/not OS-isolated/);
   });
 
+  it("gives a host-run command the scrubbed environment: the markers and PATH, never a secret", async () => {
+    process.env["FRIDAY_TEST_API_KEY"] = "sk-must-not-leak";
+    try {
+      const { project } = lab.createProject(root, { name: "scrubbed", template: "node" });
+      const result = await lab.runCommand(root, {
+        id: project.id,
+        command:
+          "node -e \"console.log('key=' + (process.env.FRIDAY_TEST_API_KEY || 'none') + ' sandbox=' + process.env.FRIDAY_SANDBOX)\"",
+      });
+      expect(result.ok).toBe(true);
+      expect(result.output).toContain("key=none sandbox=1");
+      expect(result.output).not.toContain("sk-must-not-leak");
+    } finally {
+      delete process.env["FRIDAY_TEST_API_KEY"];
+    }
+  });
+
+  it("keeps the proxy and certificate names only for a networked run, and drops every secret", () => {
+    const source = {
+      PATH: "/bin",
+      HTTPS_PROXY: "http://proxy.local:8080",
+      NODE_EXTRA_CA_CERTS: "/certs/corp.pem",
+      OPENAI_API_KEY: "sk-must-not-leak",
+      GITHUB_TOKEN: "ghp-must-not-leak",
+      NODE_OPTIONS: "--require ./evil.js",
+    };
+    const offline = lab.hostSpawnEnv(source, false) as Record<string, string>;
+    expect(offline["PATH"]).toBe("/bin");
+    expect(offline["HTTPS_PROXY"]).toBeUndefined();
+    expect(offline["NODE_EXTRA_CA_CERTS"]).toBeUndefined();
+    const online = lab.hostSpawnEnv(source, true) as Record<string, string>;
+    expect(online["HTTPS_PROXY"]).toBe("http://proxy.local:8080");
+    expect(online["NODE_EXTRA_CA_CERTS"]).toBe("/certs/corp.pem");
+    for (const env of [offline, online]) {
+      expect(env["OPENAI_API_KEY"]).toBeUndefined();
+      expect(env["GITHUB_TOKEN"]).toBeUndefined();
+      expect(env["NODE_OPTIONS"]).toBe("");
+    }
+  });
+
+  it("hands the sandbox markers, and never a secret, into a container or WSL wrap", async () => {
+    const engines = require("../../electron/sandbox-engines.cjs") as Record<string, unknown>;
+    const real = { ...engines };
+    const realWrap = real["wrap"] as (id: string, o: Record<string, unknown>) => { line: string };
+    process.env["FRIDAY_TEST_API_KEY"] = "sk-must-not-leak";
+    const seen: { id: string; options: Record<string, unknown> }[] = [];
+    Object.assign(engines, {
+      probeEngine: async () => ({ ready: true }),
+      engineForCommand: (id: string) => id,
+      // Refuse the wrap so nothing starts a container on this machine.
+      wrap: (id: string, options: Record<string, unknown>) => {
+        seen.push({ id, options });
+        return { ok: false, error: "test: no container here" };
+      },
+    });
+    try {
+      const { project } = lab.createProject(root, { name: "markers", template: "node" });
+      fs.mkdirSync(path.join(root, "sandbox", "projects", project.id, "src"), { recursive: true });
+      for (const engine of ["docker", "wsl"]) {
+        const result = await lab.runCommand(root, {
+          id: project.id,
+          command: "node main.mjs",
+          engine,
+          cwd: "src",
+        });
+        expect(result.ok).toBe(false);
+      }
+      expect(seen.map((s) => s.id)).toEqual(["docker", "wsl"]);
+      for (const { id, options } of seen) {
+        const env = options["env"] as Record<string, string>;
+        expect(env["FRIDAY_SANDBOX"]).toBe("1");
+        expect(env["FRIDAY_SANDBOX_PROJECT"]).toBe(project.id);
+        expect(env["FRIDAY_SANDBOX_ENGINE"]).toBe(id);
+        expect(env["FRIDAY_SANDBOX_ISOLATED"]).toBe("1");
+        // The marker names the folder the guest works in, so it maps to the guest path.
+        expect(env["FRIDAY_SANDBOX_DIR"]).toBe(options["dir"]);
+        expect(Object.keys(env).sort()).toEqual(
+          [
+            "CI",
+            "FORCE_COLOR",
+            "FRIDAY_SANDBOX",
+            "FRIDAY_SANDBOX_DIR",
+            "FRIDAY_SANDBOX_ENGINE",
+            "FRIDAY_SANDBOX_ISOLATED",
+            "FRIDAY_SANDBOX_PROJECT",
+          ].sort(),
+        );
+        expect(Object.values(env)).not.toContain("sk-must-not-leak");
+      }
+      // Through the real wrap the markers land on the container line, the folder as /work.
+      const line = realWrap("docker", seen[0]!.options).line;
+      expect(line).toContain(" -e FRIDAY_SANDBOX=1 ");
+      expect(line).toContain(` -e FRIDAY_SANDBOX_PROJECT=${project.id} `);
+      expect(line).toContain(" -e FRIDAY_SANDBOX_DIR=/work ");
+      expect(line).not.toContain("sk-must-not-leak");
+      expect(line).not.toContain("FRIDAY_TEST_API_KEY");
+      const wsl = realWrap("wsl", seen[1]!.options).line;
+      expect(wsl).toContain("export FRIDAY_SANDBOX=");
+      expect(wsl).toContain("export FRIDAY_SANDBOX_ENGINE=");
+      expect(wsl).not.toContain("sk-must-not-leak");
+    } finally {
+      Object.assign(engines, real);
+      delete process.env["FRIDAY_TEST_API_KEY"];
+    }
+  });
+
   it("refuses a working directory outside the project", async () => {
     const { project } = lab.createProject(root, { name: "escape", template: "node" });
     const result = await lab.runCommand(root, {

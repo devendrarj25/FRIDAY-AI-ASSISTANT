@@ -77,6 +77,7 @@ The row in section 2 is the summary; this is the detail behind it.
 - Production dependencies: **0** advisories in npm (`npm audit --omit=dev`) and in pip. `pip-audit` reads both `kernel/requirements.txt` and `kernel/requirements-capabilities.txt` (the optional packages were never audited before).
 - `chromadb` 1.5.9, the newest release, has four server-side advisories with no fixed version. They are listed in `config/advisory-allow.json` with a reason and an expiry (2027-02-01); FRIDAY runs the embedded `PersistentClient`, no Chroma server.
 - `orjson` 3.13.0 (also the newest, pulled in by chromadb) has four advisories (PYSEC-2026-4403 to 4406) with no fixed version, listed the same way.
+- `Pillow` 13.0.0 (the newest release) has one advisory, CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9, ImageMath integer divide and modulo), with no released fix yet. It is listed the same way, because FRIDAY never calls ImageMath; `core/__tests__/advisory-audit.test.ts` fails if a kernel module starts using it.
 - Dev tools: `npm audit` 0 (2026-12-04: `tar` 8, `glob` 14.0.7 and `rimraf` 6 through `overrides`; the `GHSA-25mm-r35j-6hgm` allow entry is gone). Linux only; the hosted result is unverified.
 - Each allow entry must be re-read before it expires; when a fixed release is published, the entry is deleted.
 

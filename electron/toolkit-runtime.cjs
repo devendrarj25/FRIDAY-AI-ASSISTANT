@@ -32,6 +32,8 @@ const { spawn } = require("node:child_process");
 const WHICH_TTL_MS = 30_000;
 const HEALTH_TTL_MS = 5 * 60_000;
 const DEFAULT_RUN_TIMEOUT_MS = 60_000;
+/** How long a stopped run may take to close its pipes before its answer is given anyway. */
+const KILL_GRACE_MS = 5_000;
 const DEFAULT_RUN_MAX_BYTES = 4 * 1024 * 1024;
 const DEFAULT_FETCH_TIMEOUT_MS = 15_000;
 const DEFAULT_FETCH_MAX_BYTES = 5 * 1024 * 1024;
@@ -247,7 +249,8 @@ const isPlain = (value) => Boolean(value) && typeof value === "object" && !Array
 
 /**
  * The runtime. Every dependency can be replaced for a test:
- * `{ which, platform, spawn, pythonExe, powershellExe, fetch, lookup, now, catalogFile, scriptRoots, home }`.
+ * `{ which, platform, spawn, pythonExe, powershellExe, fetch, lookup, now, catalogFile, scriptRoots, home,
+ * killGraceMs }`.
  */
 function createRuntime(deps = {}) {
   const platform = deps.platform || process.platform;
@@ -260,6 +263,7 @@ function createRuntime(deps = {}) {
   const home = path.resolve(deps.home || os.homedir());
   const pythonExe = deps.pythonExe || defaultPythonExe;
   const powershellExe = deps.powershellExe || defaultPowerShellExe;
+  const killGraceMs = Number.isFinite(deps.killGraceMs) ? deps.killGraceMs : KILL_GRACE_MS;
   const scriptRoots = () =>
     (deps.scriptRoots ? deps.scriptRoots : defaultScriptRoots()).map((root) => path.resolve(root));
   const catalogFile = deps.catalogFile || defaultCatalogFile;
@@ -398,15 +402,31 @@ function createRuntime(deps = {}) {
       let truncated = false;
       let timedOut = false;
       let settled = false;
+      let grace = null;
       const finish = (result) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        if (grace) clearTimeout(grace);
         resolve({ ms: now() - started, ...result });
       };
       const timer = setTimeout(() => {
         timedOut = true;
         killTree(child, platform);
+        // A process that outlives the kill (or a grandchild that keeps the pipes open) never sends "close": the
+        // answer still comes, a few seconds after the time limit.
+        grace = setTimeout(
+          () =>
+            finish({
+              ok: false,
+              code: null,
+              stdout: Buffer.concat(out).toString("utf8"),
+              stderr: errText,
+              timedOut: true,
+              error: `Stopped after ${Math.round(timeoutMs / 1000)} s.`,
+            }),
+          killGraceMs,
+        );
       }, timeoutMs);
       if (timer.unref) timer.unref();
       child.stdout?.on("data", (chunk) => {
@@ -526,7 +546,8 @@ function createRuntime(deps = {}) {
 
   /**
    * Runs a fixed Python helper of a toolkit with the kernel's Python, isolated (`-I`: no user site, no PYTHONPATH, the
-   * script folder not on the path). `payload` goes in as JSON on stdin; the helper prints one JSON object.
+   * script folder not on the path) and in UTF-8 mode (`-X utf8`). `payload` goes in as JSON on stdin; the helper prints
+   * one JSON object.
    */
   async function runPython(scriptAbs, payload = {}, opts = {}) {
     if (!isShippedScript(scriptAbs, ".py"))
@@ -539,10 +560,11 @@ function createRuntime(deps = {}) {
         error:
           "FRIDAY's Python is not set up yet. Run Setup or repair it in Doctor, then try again.",
       };
-    const result = await spawnCapture(exe, ["-I", scriptAbs], {
+    // `-I` ignores every PYTHON* variable (PYTHONUTF8, PYTHONIOENCODING), so UTF-8 mode is asked on the command line:
+    // without it a Windows Python reads stdin in the ANSI code page and "ü" or "न" in the payload arrive garbled.
+    const result = await spawnCapture(exe, ["-I", "-X", "utf8", scriptAbs], {
       ...opts,
       input: JSON.stringify(payload ?? {}),
-      env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" },
     });
     const parsed = lastJson(result.stdout);
     if (parsed.ok && isPlain(parsed.value)) {

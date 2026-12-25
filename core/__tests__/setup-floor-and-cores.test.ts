@@ -123,10 +123,16 @@ describe("the floor and the ceiling live in config/setup-thresholds.json (R12)",
     const diagPath = require.resolve("../../electron/diagnostics.cjs");
     const real = require(hwPath);
     const measured = await real.detectHardware({});
-    const ramRow = async (totalGb: number) => {
+    // Both memory facts are injected: the floor counts the RAM installed when it was measured, so a host's own installed
+    // figure (a Windows runner reads it from the firmware) must never stand in for the PC this test describes.
+    const ramRow = async (totalGb: number, ramInstalledGb: number | null = null) => {
       require.cache[hwPath]!.exports = {
         ...real,
-        detectHardware: async () => ({ ...measured, memory: { ...measured.memory, totalGb } }),
+        detectHardware: async () => ({
+          ...measured,
+          memory: { ...measured.memory, totalGb },
+          capabilities: { ...measured.capabilities, ramInstalledGb },
+        }),
       };
       delete require.cache[diagPath];
       const out = await require(diagPath).runDiagnostics({}, {});
@@ -138,6 +144,10 @@ describe("the floor and the ceiling live in config/setup-thresholds.json (R12)",
       const low = await ramRow(7.2);
       expect(low.status).toBe("Warning");
       expect(low.cause).toMatch(/Less than 8 GB RAM, the floor FRIDAY needs/);
+      // An 8 GB APU laptop that shows 7.2 GB usable is at the floor (the graphics reserve does not warn) ...
+      expect(await ramRow(7.2, 8)).toMatchObject({ status: "Ready", cause: null });
+      // ... and a measured installed figure below the floor warns, whatever the usable total says.
+      expect(await ramRow(3.9, 4)).toMatchObject({ status: "Warning" });
     } finally {
       require.cache[hwPath]!.exports = real;
       delete require.cache[diagPath];

@@ -1561,7 +1561,28 @@ async function install(id, emit = () => {}, options = {}) {
  * Returns `{ ok, line, note }` — the line is handed to the same guarded
  * shell the Sandbox Lab already uses, so there is one execution path.
  */
-function wrap(engineId, { command, dir, image, network = false, extraBinds = [] } = {}) {
+/**
+ * `-e` flags that carry the caller's marker variables (FRIDAY_SANDBOX and its kin) into a
+ * container or a WSL shell, which start from their own environment and never inherit the
+ * scrubbed one the host process was given. A value naming the run folder becomes the folder
+ * as the guest sees it. Names that are not plain identifiers are dropped.
+ */
+function guestEnv(env, dir, guestDir) {
+  const out = [];
+  const hostDir = dir ? path.resolve(dir) : "";
+  for (const [name, raw] of Object.entries(env && typeof env === "object" ? env : {})) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || raw === undefined || raw === null) continue;
+    let value = String(raw);
+    if (hostDir && value && path.resolve(value) === hostDir) value = guestDir;
+    out.push([name, value]);
+  }
+  return out;
+}
+
+/** A value that needs no quoting on either shell (sh or cmd.exe). */
+const plainValue = (text) => (/^[A-Za-z0-9_./:@%+=-]*$/.test(text) ? text : sh(text));
+
+function wrap(engineId, { command, dir, image, network = false, extraBinds = [], env = {} } = {}) {
   const engine = byId.get(engineId) || byId.get("process");
   const line = String(command || "").trim();
   if (!line) return { ok: false, error: "No command given.", isolated: false };
@@ -1626,21 +1647,31 @@ function wrap(engineId, { command, dir, image, network = false, extraBinds = [] 
       const callerGid = typeof process.getgid === "function" ? process.getgid() : callerUid;
       const userFlag =
         engine.id === "docker" && callerUid !== 0 ? ` --user ${callerUid}:${callerGid}` : "";
+      // A container starts from the image's environment, not the host's: the sandbox markers
+      // are handed over by name and value, and nothing else of the host crosses.
+      const envFlags = guestEnv(env, dir, "/work")
+        .map(([name, value]) => ` -e ${plainValue(`${name}=${value}`)}`)
+        .join("");
       return done({
         ok: true,
-        line: `${bin} run --rm${userFlag} ${volumes} -w /work${net} ${useImage} sh -lc ${sh(line)}`,
+        line: `${bin} run --rm${userFlag}${envFlags} ${volumes} -w /work${net} ${useImage} sh -lc ${sh(line)}`,
         engine: engine.id,
         note: `${useImage}${network ? "" : " · no network"}`,
       });
     }
 
-    case "wsl":
+    case "wsl": {
+      // WSL forwards only the names WSLENV lists, so the markers are exported inside the shell.
+      const exports = guestEnv(env, dir, wslPath(dir))
+        .map(([name, value]) => `export ${name}=${sh(value)}; `)
+        .join("");
       return done({
         ok: true,
-        line: `wsl.exe -e bash -lc ${sh(`cd ${sh(wslPath(dir))} && ${line}`)}`,
+        line: `wsl.exe -e bash -lc ${sh(`${exports}cd ${sh(wslPath(dir))} && ${line}`)}`,
         engine: engine.id,
         note: "Linux user-mode kernel",
       });
+    }
 
     case "sandboxie":
       return done({

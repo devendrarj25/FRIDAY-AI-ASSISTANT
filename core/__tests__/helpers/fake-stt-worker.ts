@@ -60,6 +60,23 @@ export async function settle(): Promise<void> {
   }
 }
 
+/**
+ * settle(), then keeps yielding (real setImmediate and real file calls) until `reached()` is true or `maxMs` of real
+ * time has passed. A turn writes its clip to disk before it reaches the worker; on a loaded machine (a CI runner running
+ * hundreds of test files at once) that write can outlast settle()'s fixed rounds, so a test that must see a request
+ * already sent waits for it here instead of racing the disk. The caller still asserts the exact count afterwards.
+ */
+export async function settleUntil(reached: () => boolean, maxMs = 10_000): Promise<void> {
+  await settle();
+  const until = process.hrtime.bigint() + BigInt(maxMs) * 1_000_000n;
+  while (!reached() && process.hrtime.bigint() < until) {
+    await diskTurn();
+    await flush();
+  }
+  // A few more rounds, so a request sent once too often still shows in the caller's exact count.
+  await settle();
+}
+
 export const STATUS_OK = {
   ok: true,
   dependency: "ready",

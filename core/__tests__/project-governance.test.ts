@@ -307,6 +307,8 @@ describe("dependency policy", () => {
     expect(overrides["glob@>=13.0.0 <14.0.6"]).toMatch(/^>=14\.0\.\d+$/);
     expect(overrides["tar@>=7.0.0 <8.0.2"]).toMatch(/^>=8\.\d+\.\d+$/);
     expect(overrides["rimraf@<4"]).toMatch(/^>=6\.\d+\.\d+$/);
+    // semver: app-builder-lib asks for ~7.7.3, below the ReDoS fix of GHSA-rfgr-cjwv-66j6 (fixed 7.8.6); the selector sends every 7.x below it there.
+    expect(overrides["semver@>=7.0.0 <7.8.6"]).toMatch(/^>=7\.8\.\d+$/);
     expect(overrides["@electron/asar"]).toMatch(/^>=4\.3\.\d+$/);
     expect(overrides["global-agent"]).toMatch(/^>=4\.1\.\d+$/);
     const pkg = JSON.parse(raw) as {

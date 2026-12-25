@@ -394,6 +394,36 @@ describe("programs and the Install Manager", () => {
     expect(Date.now() - started).toBeLessThan(10_000);
   });
 
+  it("still answers when a stopped program never closes its pipes", async () => {
+    const calls: string[] = [];
+    // A child that never emits "close" (a process that survives the kill, or a grandchild holding stdout open).
+    const spawnImpl = () => {
+      const child = new EventEmitter() as EventEmitter & Record<string, unknown>;
+      child["stdout"] = new EventEmitter();
+      child["stderr"] = new EventEmitter();
+      child["stdin"] = { end: () => {} };
+      child["pid"] = undefined;
+      child["exitCode"] = null;
+      child["kill"] = () => calls.push("kill");
+      setTimeout(() => (child["stdout"] as EventEmitter).emit("data", Buffer.from("partial")), 5);
+      return child;
+    };
+    const rt = mod.createRuntime({
+      which: async () => "/usr/bin/stuck",
+      spawn: spawnImpl,
+      killGraceMs: 50,
+    });
+    const started = Date.now();
+    const out = await rt.runBin("stuck", [], { timeoutMs: 200 });
+    expect(out).toMatchObject({
+      ok: false,
+      timedOut: true,
+      stdout: "partial",
+      error: "Stopped after 0 s.",
+    });
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
   it("cuts output past maxBytes and ends the run", async () => {
     const rt = mod.createRuntime({ which: async () => process.execPath });
     const out = await rt.runBin(
@@ -500,6 +530,25 @@ describe("helper scripts", () => {
       expect((await rt.runPython(stray, {})).error).toMatch(/shipped inside a toolkit/);
     },
   );
+
+  it("starts a Python helper isolated and in UTF-8 mode on the command line, which -I does not ignore", async () => {
+    const roots = temp();
+    const script = path.join(roots, "kit", "py", "echo.py");
+    fs.mkdirSync(path.dirname(script), { recursive: true });
+    fs.writeFileSync(script, "");
+    const { impl, calls } = fakeSpawn('{"ok":true}\n');
+    const rt = mod.createRuntime({
+      platform: "win32",
+      spawn: impl,
+      pythonExe: "C:\\FRIDAY\\runtime\\.venv\\Scripts\\python.exe",
+      scriptRoots: [roots],
+    });
+    expect(await rt.runPython(script, { text: "नमस्ते" })).toEqual({ ok: true });
+    const { args, opts } = calls[0]!;
+    // `-I` drops PYTHONUTF8 and PYTHONIOENCODING, so a Windows code page would garble the payload without `-X utf8`.
+    expect(args).toEqual(["-I", "-X", "utf8", script]);
+    expect(opts["shell"]).toBe(false);
+  });
 });
 
 describe("health", () => {

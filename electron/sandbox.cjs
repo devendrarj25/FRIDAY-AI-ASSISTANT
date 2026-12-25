@@ -488,6 +488,15 @@ async function runIsolated({
       network: allowNetwork,
       extraBinds: [root, ...(Array.isArray(extraBinds) ? extraBinds : [])],
       image: python && useContainer ? pythonContainerImage() : undefined,
+      // A container or WSL shell does not inherit `env`: the markers cross by name.
+      env: {
+        CI: env.CI,
+        FORCE_COLOR: env.FORCE_COLOR,
+        FRIDAY_SANDBOX: env.FRIDAY_SANDBOX,
+        FRIDAY_SANDBOX_DIR: env.FRIDAY_SANDBOX_DIR,
+        FRIDAY_SANDBOX_ENGINE: env.FRIDAY_SANDBOX_ENGINE,
+        FRIDAY_SANDBOX_ISOLATED: env.FRIDAY_SANDBOX_ISOLATED,
+      },
     });
     if (wrapped.ok) {
       usedEngine = wrapped.engine;

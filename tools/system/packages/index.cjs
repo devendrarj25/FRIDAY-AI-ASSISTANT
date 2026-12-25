@@ -14,6 +14,12 @@ const w = require("./lib/parse-winget.cjs");
 const ROOT = path.join(__dirname, "..", "..", "..");
 const ELECTRON = path.join(ROOT, "electron");
 const AGREE = ["--accept-source-agreements", "--disable-interactivity"];
+/**
+ * A read (search, show, installed, upgrades) answers within this time. winget can sit for minutes on a source update
+ * or a store lookup (seen on a hosted Windows runner, where `winget list` never answered); a read is a question, so it
+ * stops and says so instead of holding the chat.
+ */
+const READ_TIMEOUT_MS = 45_000;
 
 const runtime = (ctx) =>
   (ctx && ctx.deps && ctx.deps.runtime) ||
@@ -32,7 +38,7 @@ function catalog(ctx) {
 }
 
 /** winget's text, whatever its exit code (winget exits non-zero for "no package found"). */
-async function winget(ctx, args, timeoutMs = 120000) {
+async function winget(ctx, args, timeoutMs = READ_TIMEOUT_MS) {
   const rt = runtime(ctx);
   const found = await rt.which("winget");
   if (!found || found.present === false)
@@ -44,6 +50,13 @@ async function winget(ctx, args, timeoutMs = 120000) {
     };
   const res = await rt.runBin("winget", args, { timeoutMs });
   const text = String((res && (res.stdout ?? res.output)) || "");
+  if (res && res.timedOut)
+    return {
+      ok: false,
+      timedOut: true,
+      text,
+      error: `winget did not answer within ${Math.round(timeoutMs / 1000)} s (it may be updating its sources). Try again in a minute.`,
+    };
   return { ok: Boolean(res && res.ok), text, error: res && res.error ? String(res.error) : null };
 }
 
@@ -76,6 +89,7 @@ const checkId = (id) =>
 /** A table answer: rows, or an honest empty list when winget says nothing matched. */
 function tableAnswer(out, extra = {}) {
   if (out.missing) return out;
+  if (out.timedOut) return { ok: false, timedOut: true, error: out.error };
   const rows = w.parseTable(out.text);
   if (!rows.length && !out.ok && !w.NOTHING.test(out.text))
     return { ok: false, error: (out.error || out.text || "winget failed.").trim().slice(-400) };
@@ -153,6 +167,7 @@ const ACTIONS = {
     if (bad) return bad;
     const out = await winget(ctx, ["show", "--id", input.id, "--exact", ...AGREE]);
     if (out.missing) return out;
+    if (out.timedOut) return { ok: false, timedOut: true, error: out.error };
     const info = w.parseShow(out.text);
     if (!info.id)
       return {
@@ -171,9 +186,9 @@ const ACTIONS = {
         return { ok: false, error: "filter is a word (not starting with -)." };
       args.splice(1, 0, filter);
     }
-    return tableAnswer(await winget(ctx, args, 180000));
+    return tableAnswer(await winget(ctx, args));
   },
-  upgrades: async (input, ctx) => tableAnswer(await winget(ctx, ["upgrade", ...AGREE], 180000)),
+  upgrades: async (input, ctx) => tableAnswer(await winget(ctx, ["upgrade", ...AGREE])),
   health: async (input, ctx) => {
     const check =
       (ctx && ctx.deps && ctx.deps.wingetHealth) ||

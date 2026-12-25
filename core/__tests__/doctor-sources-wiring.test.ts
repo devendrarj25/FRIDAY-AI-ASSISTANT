@@ -97,13 +97,23 @@ describe.skipIf(!posix)("check-environment: sources and the onnxruntime row", ()
     expect(out).toMatch(
       /PASS {6}Tesseract OCR[^\n]*\n {10}sources: cdn\.winget\.microsoft\.com \(not checked: probe off\)\n/,
     );
-    // The Moonshine row is printed when this PC has no Python to fetch it with (it then says why, and names its source).
-    // With a Python and no model on disk it is not required off Windows, so it is data in --json and never a printed
-    // row; which of the two this machine gets is read from the run, not assumed. Its source is pinned in the script.
-    const moonshine = rowsOf().find((r) => r.id === "voice:moonshine-en");
+    // The Moonshine row is printed, with its source, only when the model is on disk. Not wanted here (no Python to fetch
+    // it with, its prefetch off, or this PC's voice plan leaves it out) it is an INFO row: it passes, says why in --json,
+    // and is never a printed row. With a Python and no model on disk it is not required off Windows, so it is data in
+    // --json and never a printed row either. Which of these this machine gets is read from the run, not assumed. Its
+    // source is pinned in the script.
+    const moonshine = rowsOf().find((r) => r.id === "voice:moonshine-en") as
+      (Row & { intentional?: boolean }) | undefined;
     expect(moonshine).toBeDefined();
-    if (moonshine?.ok) {
+    if (moonshine?.found === "on disk") {
+      expect(moonshine.ok).toBe(true);
       expect(out).toMatch(/sources: download\.moonshine\.ai \(not checked: probe off\)/);
+    } else if (moonshine?.ok) {
+      expect(moonshine.intentional).toBe(true);
+      expect(moonshine.required).toBe(false);
+      expect(moonshine.found).toMatch(/^not fetched here: \S/);
+      expect(out).not.toMatch(/Speech model: English streaming/);
+      expect(out).not.toMatch(/download\.moonshine\.ai/);
     } else {
       expect(out).not.toMatch(/Speech model: English streaming/);
       expect(moonshine?.skipped).toBeTruthy();

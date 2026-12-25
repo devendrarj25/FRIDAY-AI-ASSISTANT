@@ -20,6 +20,9 @@ def transliterate(text: str, source: str, target: str) -> dict:
         return {"ok": False, "error": "Give the text to transliterate."}
     if len(text) > MAX_TEXT:
         return {"ok": False, "error": f"Text is longer than {MAX_TEXT} characters."}
+    if source == target:
+        # The same script in and out is the text itself; it needs no package.
+        return {"ok": True, "text": text}
     try:
         from indic_transliteration import sanscript
     except ImportError:
@@ -28,8 +31,6 @@ def transliterate(text: str, source: str, target: str) -> dict:
             "needsPython": True,
             "error": "The indic-transliteration package is missing. Run Setup or Doctor to repair FRIDAY's Python.",
         }
-    if source == target:
-        return {"ok": True, "text": text}
     out = sanscript.transliterate(text, getattr(sanscript, SCHEMES[source]), getattr(sanscript, SCHEMES[target]))
     return {"ok": True, "text": out}
 

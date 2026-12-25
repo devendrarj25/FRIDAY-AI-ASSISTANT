@@ -1104,6 +1104,34 @@ describe("Apps & Packages", () => {
     expect(out).toMatchObject({ ok: true, count: 3, query: "vlc" });
     expect(ran[0]?.slice(0, 2)).toEqual(["search", "vlc"]);
   });
+
+  it("bounds every winget read and says so when winget does not answer in time", async () => {
+    const limits: number[] = [];
+    const runtime = {
+      async which() {
+        return { present: true, path: "C:\\winget.exe" };
+      },
+      async runBin(_bin: string, _args: string[], opts: { timeoutMs: number }) {
+        limits.push(opts.timeoutMs);
+        return { ok: false, timedOut: true, stdout: "", error: "Stopped after 45 s." };
+      },
+    };
+    const kit = load(TOOLKITS.packages);
+    const ctx = { deps: { runtime, platform: "win32" } };
+    for (const input of [
+      { action: "installed", filter: "Microsoft" },
+      { action: "upgrades" },
+      { action: "search", query: "vlc" },
+      { action: "show", id: "VideoLAN.VLC" },
+    ]) {
+      const out = await kit.run(input, ctx);
+      expect(out, input.action).toMatchObject({ ok: false, timedOut: true });
+      expect(String(out.error), input.action).toMatch(/did not answer within 45 s/);
+    }
+    // Under a minute each, so a stuck winget never holds a chat turn for minutes.
+    expect(limits).toHaveLength(4);
+    for (const limit of limits) expect(limit).toBeLessThanOrEqual(60_000);
+  });
 });
 
 /* ---------------------------------------------------------- D6 Window Layout */

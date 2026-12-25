@@ -158,10 +158,22 @@ describe("npm dependencies are caret floors", () => {
     // `typescript` is the official TypeScript 6 compat package (the JavaScript API); the type check runs 7.
     expect(all["typescript"]).toBe("npm:@typescript/typescript6@^6.0.2");
     expect(all["typescript-native"]).toBe("npm:typescript@^7.0.2");
-    expect(all["@xyflow/react"]).toBe("^13.0.3");
-    expect(all["nitro"]).toBe("^3.0.261103-rc");
-    expect(all["elkjs"]).toBe("^0.12.2");
-    expect(all["electron-builder"]).toBe("^26.18.1");
+    // The rest follow the newest release: each stays on its major line and never drops below the floor it reached,
+    // so a Dependabot minor or patch bump passes and a downgrade or a silent major jump fails.
+    const floors: Array<[string, RegExp, string]> = [
+      ["@xyflow/react", /^\^13\.\d+\.\d+$/, "13.0.3"],
+      ["nitro", /^\^3\.\d+\.\d+-rc$/, "3.0.261103"],
+      ["elkjs", /^\^0\.12\.\d+$/, "0.12.2"],
+      ["electron-builder", /^\^26\.\d+\.\d+$/, "26.18.1"],
+    ];
+    for (const [name, line, floor] of floors) {
+      const range = String(all[name]);
+      expect(range, name).toMatch(line);
+      expect(
+        atLeast(range.replace(/^\^/, "").replace(/-.*$/, ""), floor),
+        `${name} ${range} vs floor ${floor}`,
+      ).toBe(true);
+    }
     expect(all["vite"]).toMatch(/^\^8\./);
     expect(all["electron"]).toMatch(/^\^45\./);
   });
