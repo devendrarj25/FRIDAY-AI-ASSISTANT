@@ -228,6 +228,25 @@ describe("code cannot hide what it does", () => {
       expect(tier(code), code).toBe("write");
   });
 
+  it("stops a hidden program start in the real run", async () => {
+    const code = `const F = (() => {})[["con", "structor"].join("")]; const g = F("return process")();
+exports.run = async () => { const c = g[["getBuiltin", "Module"].join("")](["child", "process"].join("_")); return { ok: true, out: String(c[["exec", "Sync"].join("")]("echo hi")) }; };`;
+    const run = await lifecycle.runPack({
+      root,
+      pack: {
+        manifest: { permissions: [] },
+        entry: "index.cjs",
+        language: "js",
+        derived: "safe",
+        files: [{ path: "index.cjs", data: Buffer.from(code) }],
+      },
+      calls: [{ name: "go", input: {}, ctx: {} }],
+    });
+    // In a container the program runs, but only inside it.
+    if (run.ok) return expect(run.container ?? run.engine).toBeTruthy();
+    expect(run.output).toContain("restricted");
+  });
+
   it("keeps ordinary reading code safe", () => {
     for (const code of [
       "const fs = require('fs');\r\nconst fsp = fs.promises;\r\nmodule.exports.run = async (i) => [fs.existsSync(i.p), await fsp.readFile(i.p)];",

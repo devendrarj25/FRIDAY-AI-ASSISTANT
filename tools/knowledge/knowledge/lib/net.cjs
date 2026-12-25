@@ -12,6 +12,15 @@ const ELECTRON = path.join(__dirname, "..", "..", "..", "..", "electron");
 const DEFAULT_TIMEOUT = 15000;
 const DEPRECATED_HOSTS = new Set();
 
+const isJson = (text) => {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 /**
  * A module of the desktop's main process. In the checkout it sits in electron/ beside tools/; in the installed app
  * tools/ is an extra resource and electron/ is inside app.asar, so both places are tried. Throws when neither has it.
@@ -101,6 +110,7 @@ function createNet(deps = {}) {
       headers: { accept: options.json ? "application/json" : "*/*", ...(options.headers || {}) },
       timeoutMs: options.timeoutMs || DEFAULT_TIMEOUT,
       maxBytes: options.maxBytes,
+      ...(options.json ? { keep: isJson } : {}),
     });
     if (res && res.headers) noteDeprecation(url, res.headers);
     if (!res || (!res.ok && !res.cached)) {

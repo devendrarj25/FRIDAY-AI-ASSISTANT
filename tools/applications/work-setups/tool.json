@@ -260,7 +260,8 @@
         "start the {name} work setup",
         "{name} setup kholo",
         "{name} ka setup chalu karo",
-        "{name} सेटअप खोलो"
+        "{name} सेटअप खोलो",
+        "start my {name} setup"
       ],
       "kernelTool": null,
       "mirrors": [],

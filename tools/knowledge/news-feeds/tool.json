@@ -214,7 +214,7 @@
         "aaj ki taaza khabar sunao",
         "आज की ताज़ा खबर बताओ",
         "{topic} ki khabar",
-        "any news about {topic}"
+        "what is happening in the world"
       ],
       "network": true
     },

@@ -167,7 +167,8 @@
         "is this password strong",
         "mera password kitna strong hai",
         "पासवर्ड कितना मजबूत है",
-        "how strong is the password {password}"
+        "how strong is the password {password}",
+        "is the password {password} strong"
       ],
       "private": true,
       "secretParams": ["password"]

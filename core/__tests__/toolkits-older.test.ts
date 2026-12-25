@@ -557,7 +557,7 @@ describe("Audio & Video Studio", () => {
     expect(A.parseTime("1:75:00")).toBeNull();
   });
 
-  it.skipIf(!hasCommand("ffmpeg") || !hasCommand("ffprobe", ["-version"]))(
+  it.skipIf(!hasCommand("ffmpeg") || !hasCommand("ffprobe"))(
     "refuses a cut that begins after the end",
     async () => {
       const root = workspace();

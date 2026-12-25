@@ -8547,6 +8547,16 @@ function fillApprovalPrompt(prompt, args) {
   return text
     .replace(/\{([A-Za-z_][\w]*)\}/g, (_match, key) => {
       const value = values[key];
+      // A list of files is named, not hidden: the owner approves what he can read.
+      if (Array.isArray(value) && value.length && value.every((item) => typeof item !== "object")) {
+        const names = value.slice(0, 5).map((item) =>
+          String(item)
+            .replace(/[\u0000-\u001f\u007f]+/g, " ")
+            .trim()
+            .slice(0, 80),
+        );
+        return names.join(", ") + (value.length > 5 ? ` and ${value.length - 5} more` : "");
+      }
       if (value === undefined || value === null || typeof value === "object") return "…";
       const plain = String(value)
         .replace(/[\u0000-\u001f\u007f]+/g, " ")
@@ -17651,8 +17661,9 @@ function scheduleToolCatalogPush() {
 }
 
 /** The kernel's model asked for one catalogue action: run it through the gate and answer on the session socket. */
-async function desktopToolCall(request) {
+async function desktopToolCall(request, { cloud = false } = {}) {
   return toolModelBridge.desktopToolCall(request, {
+    cloud,
     catalog: () => toolCatalog,
     resolve: (id, args) => resolveCatalogAction(capabilityRoots(), id, args),
     invoke: (id, args, options) => invokeCatalogTool(id, args, { via: options?.via || "model" }),
@@ -17686,7 +17697,8 @@ ipcMain.handle("live:tools", (e) => {
 ipcMain.handle("live:tool-call", async (e, wire, args) => {
   if (!fromMainWindow(e)) return { ok: false, error: "Only FRIDAY's own window may run a tool." };
   try {
-    return await desktopToolCall({ wire: String(wire || ""), args });
+    // Live answers go to a cloud provider, so a private result is held back from it.
+    return await desktopToolCall({ wire: String(wire || ""), args }, { cloud: true });
   } catch (error) {
     return { ok: false, error: String(error?.message || error) };
   }
@@ -18162,7 +18174,7 @@ ipcMain.handle("toolpacks:settings-import", async (e) => {
     if (stat.size > TOOL_SETTINGS_MAX_BYTES)
       return { ok: false, error: "That file is too large to be tool settings." };
     const checked = fridayTools.sanitizeToolSettings(
-      JSON.parse(fs.readFileSync(picked.filePaths[0], "utf8")),
+      JSON.parse(fs.readFileSync(picked.filePaths[0], "utf8").replace(/^\uFEFF/, "")),
     );
     if (!checked.ok) return checked;
     // The page plans the change from this, shows the diff and applies it only after the owner's OK.

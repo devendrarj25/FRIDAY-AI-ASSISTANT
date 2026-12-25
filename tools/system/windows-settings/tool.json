@@ -173,7 +173,8 @@
         "set the brightness to {level}",
         "brightness {level} karo",
         "brightness badhao",
-        "ब्राइटनेस {level} करो"
+        "ब्राइटनेस {level} करो",
+        "make the screen brighter"
       ]
     },
     "power_plans": {

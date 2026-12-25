@@ -52,6 +52,12 @@ describe("one due-date reading", () => {
     expect(dueFromText("9am", NOW)).toBe(at(2026, 12, 13, 9));
   });
 
+  it("saves no date that no calendar has", () => {
+    const read = when.readWhen("call him in 9999999999 days", NOW);
+    expect(read.at).toBeNull();
+    expect(read.unclear).toBeTruthy();
+  });
+
   it("returns null when the words name no day or time", () => {
     expect(dueFromText("call the accountant", NOW)).toBeNull();
     expect(dueFromText("", NOW)).toBeNull();

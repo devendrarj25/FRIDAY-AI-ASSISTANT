@@ -183,7 +183,8 @@
         "play {language} radio",
         "radio chalao",
         "{station} radio chalao",
-        "{language} रेडियो चलाओ"
+        "{language} रेडियो चलाओ",
+        "radio lagao"
       ],
       "kernelTool": null,
       "mirrors": [],

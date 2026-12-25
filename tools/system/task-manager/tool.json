@@ -186,7 +186,8 @@
         "which program is using port 3000",
         "kaunse port khule hain",
         "which ports are open on this pc",
-        "kaunsa program port use kar raha hai"
+        "kaunsa program port use kar raha hai",
+        "who is using port 3000"
       ]
     },
     "services": {

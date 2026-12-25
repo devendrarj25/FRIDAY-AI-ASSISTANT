@@ -202,7 +202,8 @@
         "save {phone} as {name} in my contacts",
         "{name} ka number save karo {phone}",
         "contact {name} add karo number {phone}",
-        "{name} का नंबर सेव करो {phone}"
+        "{name} का नंबर सेव करो {phone}",
+        "add {name} to my contacts with number {phone}"
       ],
       "private": true
     },
@@ -435,7 +436,8 @@
         "upcoming birthdays",
         "kiska birthday aane wala hai",
         "agle {days} din me kiska birthday hai",
-        "किसका जन्मदिन आने वाला है"
+        "किसका जन्मदिन आने वाला है",
+        "whose birthday is this week"
       ],
       "private": true
     },

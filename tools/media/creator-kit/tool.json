@@ -125,7 +125,8 @@
         "cut the silences out of {path}",
         "remove the pauses from {path}",
         "{path} se silence hatao",
-        "{path} से खामोशी हटाओ"
+        "{path} से खामोशी हटाओ",
+        "remove the silent parts from {path}"
       ],
       "kernelTool": null,
       "mirrors": [],

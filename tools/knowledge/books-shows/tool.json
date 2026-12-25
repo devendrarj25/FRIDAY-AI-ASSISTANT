@@ -160,13 +160,13 @@
       "approvalPrompt": null,
       "phrases": [
         "books by {author}",
-        "books written by {author}",
         "what has {author} written",
         "{author} ki kitabein dikhao",
         "{author} ki likhi kitaben",
         "{author} की किताबें दिखाओ",
         "list the novels of {author}",
-        "{author} ke novels batao"
+        "{author} ke novels batao",
+        "what should I read by {author}"
       ],
       "network": true
     },

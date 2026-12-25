@@ -392,7 +392,8 @@
         "which fund is better {fund} or {other}",
         "{fund} aur {other} fund me kaun behtar hai",
         "{fund} aur {other} fund compare karo",
-        "{fund} और {other} फंड की तुलना करो"
+        "{fund} और {other} फंड की तुलना करो",
+        "compare {fund} with {other} fund"
       ],
       "network": true,
       "limits": {

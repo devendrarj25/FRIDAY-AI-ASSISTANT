@@ -305,15 +305,21 @@ function ledgerOps(ledger: Ledger, now: () => number): Record<string, Op> {
       const input = object(options);
       const source = words(input["source"], 120) || "tool";
       const before = rows();
-      const known = new Set(input["skipDuplicates"] === false ? [] : before.map(rowKey));
+      // Each row already in the books answers for one equal row of the file, not for all of them.
+      const known = new Map<string, number>();
+      if (input["skipDuplicates"] !== false)
+        for (const row of before) known.set(rowKey(row), (known.get(rowKey(row)) ?? 0) + 1);
       const added: MoneyTxn[] = [];
       const skipped: { index: number; reason: string }[] = [];
       let duplicates = 0;
       raw.forEach((value, index) => {
         try {
           const row = newRow(value, today(), source);
-          if (known.has(rowKey(row))) duplicates += 1;
-          else added.push(row);
+          const left = known.get(rowKey(row)) ?? 0;
+          if (left > 0) {
+            known.set(rowKey(row), left - 1);
+            duplicates += 1;
+          } else added.push(row);
         } catch (error) {
           if (!(error instanceof Refusal)) throw error;
           skipped.push({ index, reason: error.message });

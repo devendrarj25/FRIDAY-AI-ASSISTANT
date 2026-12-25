@@ -155,7 +155,8 @@
         "use my snippet {name}",
         "{name} snippet bharo",
         "{name} snippet dikhao",
-        "{name} स्निपेट दिखाओ"
+        "{name} स्निपेट दिखाओ",
+        "insert my {name} snippet"
       ],
       "private": true
     },

@@ -63,7 +63,8 @@
       "phrases": [
         "is there a secret called {id}",
         "do I have a secret for {id}",
-        "vault me {id} ka secret hai kya"
+        "vault me {id} ka secret hai kya",
+        "is my {id} key saved"
       ]
     },
     "set": {

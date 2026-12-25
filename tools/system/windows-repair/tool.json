@@ -208,7 +208,8 @@
         "check the windows system files",
         "repair the corrupted system files",
         "windows system files check karo",
-        "विंडोज़ की सिस्टम फ़ाइलें जाँचो"
+        "विंडोज़ की सिस्टम फ़ाइलें जाँचो",
+        "sfc scan chalao"
       ]
     },
     "flush_dns": {
@@ -278,7 +279,8 @@
         "clear the print queue",
         "the printer is stuck, clear the queue",
         "print queue saaf karo",
-        "प्रिंट कतार साफ़ करो"
+        "प्रिंट कतार साफ़ करो",
+        "printer ki atki hui queue saaf karo"
       ]
     },
     "repair_store_app": {

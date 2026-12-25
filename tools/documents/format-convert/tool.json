@@ -124,7 +124,12 @@
       "requires": {
         "python": ["yaml"]
       },
-      "phrases": ["convert {path} to {to}", "{path} ko {to} file bana do", "turn {path} into {to}"]
+      "phrases": [
+        "convert {path} to {to}",
+        "{path} ko {to} file bana do",
+        "turn {path} into {to}",
+        "{path} ko {to} bana do"
+      ]
     },
     "to_markdown": {
       "summary": "Read a document as Markdown (PDF, Word, HTML, slides, sheets)",

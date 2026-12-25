@@ -338,7 +338,8 @@
         "can I use the {package} package commercially",
         "{package} package ka licence kya hai",
         "{ecosystem} package {package} ka license batao",
-        "{package} पैकेज का लाइसेंस क्या है"
+        "{package} पैकेज का लाइसेंस क्या है",
+        "what licence is {package}"
       ],
       "network": true
     }

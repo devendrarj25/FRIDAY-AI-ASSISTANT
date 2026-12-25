@@ -480,7 +480,8 @@
         "{person} ko {amount} udhaar diya",
         "{person} se {amount} udhaar liya",
         "{person} को {amount} उधार दिया",
-        "{person} से {amount} उधार लिया"
+        "{person} से {amount} उधार लिया",
+        "{person} ne {amount} udhaar liye"
       ],
       "private": true
     },

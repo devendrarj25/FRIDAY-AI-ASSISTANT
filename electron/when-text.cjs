@@ -558,6 +558,8 @@ function readWhen(text, now, { defaultHour = 9 } = {}) {
   const clock = clockOf(raw);
   const relative = relativeOf(raw);
   if (relative && !named) {
+    // Beyond a hundred years it is a slip of the tongue, and far beyond it no date at all.
+    if (relative.ms > 36525 * DAY_MS) return { ...none, unclear: source.slice(0, 80) };
     // "in 2 days at 5 pm" names a day; "in 2 hours" names the moment itself.
     if (!clock || relative.unit === "min" || relative.unit === "hour")
       return { ...none, at: now + relative.ms };

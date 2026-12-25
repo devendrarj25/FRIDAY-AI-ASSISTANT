@@ -180,13 +180,13 @@
       "approvalPrompt": null,
       "phrases": [
         "route from {from} to {to}",
-        "how far is {to} from {from} by road",
         "directions to {to}",
         "how long does it take to drive from {from} to {to}",
         "{from} se {to} kitni door hai",
         "{from} se {to} ka rasta batao",
         "{from} से {to} कितनी दूर है",
-        "{to} जाने का रास्ता बताओ"
+        "{to} जाने का रास्ता बताओ",
+        "how far is {to} from {from}"
       ],
       "network": true,
       "limits": {

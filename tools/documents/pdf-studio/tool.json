@@ -274,7 +274,9 @@
       "phrases": [
         "take pages {pages} out of {path}",
         "{path} se page {pages} alag karo",
-        "extract pages {pages} from {path}"
+        "extract pages {pages} from {path}",
+        "{path} ke page {pages} nikalo",
+        "get pages {pages} from {path}"
       ]
     },
     "merge": {

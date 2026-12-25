@@ -65,7 +65,8 @@
         "get the text out of the document {path}",
         "read the document {path}",
         "{path} document ka text nikalo",
-        "{path} दस्तावेज का टेक्स्ट निकालो"
+        "{path} दस्तावेज का टेक्स्ट निकालो",
+        "what is inside the document {path}"
       ]
     },
     "docx_text": {

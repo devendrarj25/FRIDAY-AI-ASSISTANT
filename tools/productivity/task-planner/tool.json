@@ -170,12 +170,12 @@
       "phrases": [
         "add a task {text}",
         "add {text} to my to-do list",
-        "new task {text}",
         "todo me {text} add karo",
         "task likho {text}",
-        "ek task banao {text}",
         "टास्क जोड़ो {text}",
-        "मेरी लिस्ट में {text} जोड़ो"
+        "मेरी लिस्ट में {text} जोड़ो",
+        "add {text} to my tasks",
+        "{text} task list me daalo"
       ]
     },
     "complete": {
@@ -208,7 +208,8 @@
         "tick off {task} from my tasks",
         "{task} wala task ho gaya",
         "{task} task complete karo",
-        "टास्क {task} पूरा हो गया"
+        "टास्क {task} पूरा हो गया",
+        "mark {task} as done"
       ]
     },
     "reopen": {
@@ -423,10 +424,10 @@
         "make a plan for today from my tasks",
         "time block my day",
         "aaj ka plan banao",
-        "mera din plan karo",
         "kal ka plan banao",
         "मेरे दिन का प्लान बनाओ",
-        "आज का प्लान बनाओ"
+        "आज का प्लान बनाओ",
+        "what is on my plate today"
       ]
     },
     "week_review": {

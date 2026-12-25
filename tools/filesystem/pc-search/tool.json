@@ -51,7 +51,9 @@
         "search this pc for the file {query}",
         "{query} file kahan hai",
         "{query} naam ki file dhundo",
-        "पीसी में {query} फ़ाइल ढूंढो"
+        "पीसी में {query} फ़ाइल ढूंढो",
+        "where did I keep my {query}",
+        "find the file named {query}"
       ],
       "kernelTool": null,
       "mirrors": [],
@@ -313,7 +315,8 @@
         "files I {what} recently",
         "haal hi me kaun si files kholi thi",
         "recent files dikhao",
-        "हाल ही में खोली गई फ़ाइलें दिखाओ"
+        "हाल ही में खोली गई फ़ाइलें दिखाओ",
+        "files I changed yesterday"
       ],
       "kernelTool": null,
       "mirrors": [],

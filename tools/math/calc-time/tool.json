@@ -235,7 +235,8 @@
         "add {days} days to {text}",
         "{text} ko kaunsa din hai",
         "{text} me {days} din jodo",
-        "{text} को कौन सा दिन है"
+        "{text} को कौन सा दिन है",
+        "what day was {text}"
       ]
     },
     "duration": {

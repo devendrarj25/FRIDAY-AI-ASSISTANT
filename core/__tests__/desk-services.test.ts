@@ -166,6 +166,13 @@ describe("the books", () => {
     expect(hisab.report().totals.expense).toBe(70);
   });
 
+  it("keeps a second real payment of the same amount, and adds nothing when the file comes again", async () => {
+    const chai = { amount: 20, side: "expense", date: "2027-01-05", payee: "Chai" };
+    await ledger("addMany", [chai]);
+    expect(await ledger("addMany", [chai, chai])).toMatchObject({ added: 1, duplicates: 1 });
+    expect(await ledger("addMany", [chai, chai])).toMatchObject({ added: 0, duplicates: 2 });
+  });
+
   it("refuses a wrong date, amount, side or currency", async () => {
     const row = { amount: 5, side: "expense" };
     for (const bad of [

@@ -110,9 +110,9 @@
         "{coin} kitne ka hai",
         "how much is {amount} {coin} worth",
         "{coin} ka rate kya hai",
-        "{coinName} coin ka price batao",
         "{coin} का भाव क्या है",
-        "{coinName} कॉइन की कीमत बताओ"
+        "{coinName} कॉइन की कीमत बताओ",
+        "how much is {coin}"
       ],
       "network": true
     },

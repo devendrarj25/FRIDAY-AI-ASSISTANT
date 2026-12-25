@@ -55,7 +55,8 @@
         "share {path} with my phone over wifi",
         "{path} mere phone par bhejo",
         "{path} phone me transfer karo",
-        "{path} मेरे फ़ोन पर भेजो"
+        "{path} मेरे फ़ोन पर भेजो",
+        "share {path} over my wifi"
       ]
     },
     "receive_file": {

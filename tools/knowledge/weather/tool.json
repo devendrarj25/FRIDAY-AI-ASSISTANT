@@ -124,7 +124,8 @@
         "weather tomorrow",
         "{place} ka agle {days} din ka mausam",
         "{place} weather this week",
-        "{place} weather this weekend"
+        "{place} weather this weekend",
+        "will it be hot tomorrow in {place}"
       ],
       "network": true
     },
@@ -248,7 +249,8 @@
         "aqi in {place}",
         "{place} ka aqi",
         "{place} का एक्यूआई",
-        "pollution in {place}"
+        "pollution in {place}",
+        "{place} की हवा कैसी है"
       ],
       "network": true
     },

@@ -302,7 +302,12 @@
         "kind": "pan_in"
       },
       "approvalPrompt": null,
-      "phrases": ["give me a regex for {kind}", "{kind} ka regex do", "ईमेल का regex दो"]
+      "phrases": [
+        "give me a regex for {kind}",
+        "{kind} ka regex do",
+        "ईमेल का regex दो",
+        "write a regex for {kind}"
+      ]
     }
   }
 }

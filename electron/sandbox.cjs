@@ -421,6 +421,8 @@ async function runIsolated({
   allowNetwork = false,
   keepDir = false,
   extraBinds = [],
+  // Node flags for the guarded process: what tool-lifecycle.cjs guardArgs holds a tool to (no programs, writes only in its folder).
+  nodeArgs = [],
 } = {}) {
   const started = Date.now();
   if (!root) return { ok: false, output: "No FRIDAY workspace is selected.", dir: "", ms: 0 };
@@ -574,12 +576,16 @@ async function runIsolated({
     result = await new Promise((resolve) => {
       let output = "";
       let done = false;
-      const child = spawn(python ? "python" : process.execPath, [file], {
-        cwd: dir,
-        windowsHide: true,
-        shell: false,
-        env: python ? env : { ...env, ELECTRON_RUN_AS_NODE: "1" },
-      });
+      const child = spawn(
+        python ? "python" : process.execPath,
+        python ? [file] : [...nodeArgs, file],
+        {
+          cwd: dir,
+          windowsHide: true,
+          shell: false,
+          env: python ? env : { ...env, ELECTRON_RUN_AS_NODE: "1" },
+        },
+      );
       trackOwned("sandbox", child, python ? "python" : process.execPath);
       const timer = setTimeout(() => {
         if (done) return;

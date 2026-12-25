@@ -442,7 +442,8 @@
         "create a new folder {path}",
         "{path} naam ka folder banao",
         "{path} नाम का फोल्डर बनाओ",
-        "make a folder called {path}"
+        "make a folder called {path}",
+        "create a folder named {path}"
       ]
     },
     "copy": {

@@ -540,7 +540,8 @@
         "remove the location from {path}",
         "strip metadata from {path}",
         "{path} se exif hatao",
-        "फ़ोटो से लोकेशन हटाओ {path}"
+        "फ़ोटो से लोकेशन हटाओ {path}",
+        "{path} ka location hatao"
       ],
       "kernelTool": null,
       "mirrors": [],

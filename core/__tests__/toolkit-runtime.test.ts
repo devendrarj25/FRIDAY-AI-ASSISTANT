@@ -210,6 +210,34 @@ describe("fetchText and fetchJson", () => {
     expect(String(out["text"]).length).toBeLessThanOrEqual(2048);
   });
 
+  it("never keeps a login page as a service's answer", async () => {
+    const workspace = temp();
+    let clock = 1_000_000;
+    let body = "<html>Sign in to this Wi-Fi</html>";
+    let asked = 0;
+    const impl = async () => {
+      asked += 1;
+      return new Response(body, { status: 200 });
+    };
+    const rt = mod.createRuntime({ fetch: impl, lookup: publicLookup, now: () => clock });
+    const opts = {
+      cacheKey: "pin",
+      ttlMs: 60_000,
+      keep: (text: string) => text.startsWith("{"),
+      ctx: { folders: { workspace }, toolkitId: "tools/math/math-units" },
+    };
+    await rt.fetchText("https://example.com/pin", opts);
+    body = '{"pin":1}';
+    expect(await rt.fetchText("https://example.com/pin", opts)).toMatchObject({ text: body });
+    expect(asked).toBe(2);
+    clock += 120_000;
+    body = "<html>Sign in to this Wi-Fi</html>";
+    expect(await rt.fetchText("https://example.com/pin", opts)).toMatchObject({
+      text: '{"pin":1}',
+      stale: true,
+    });
+  });
+
   it("answers from a fresh cache, then from a stale one marked cached when the network fails", async () => {
     const workspace = temp();
     let clock = 1_000_000;

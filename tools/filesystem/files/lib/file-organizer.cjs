@@ -38,7 +38,11 @@ async function run({ folder, dryRun = false, root = contract.rootFromEnv() } = {
   const organise = async (plan) => {
     const result = await skills.invoke(root, "file.organise", { folder: place.path, dryRun: plan });
     return result.ok
-      ? { ok: true, moved: (result.value && result.value.moved) || [] }
+      ? {
+          ok: true,
+          moved: (result.value && result.value.moved) || [],
+          skipped: (result.value && result.value.skipped) || [],
+        }
       : { ok: false, folder, error: result.error || "The folder could not be read." };
   };
   const plan = await organise(true);
@@ -62,8 +66,8 @@ async function run({ folder, dryRun = false, root = contract.rootFromEnv() } = {
     };
   const done = await organise(false);
   if (!done.ok) return done;
-  const stayed = done.moved.filter((row) => fs.existsSync(path.join(place.path, row.from)));
-  const moved = done.moved.filter((row) => !stayed.includes(row));
+  const stayed = done.skipped;
+  const moved = done.moved;
   return {
     ok: !stayed.length || moved.length > 0,
     dryRun: false,

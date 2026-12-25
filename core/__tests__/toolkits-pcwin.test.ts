@@ -1247,7 +1247,7 @@ describe("Work Setups", () => {
     const add = (name: string) =>
       setups.run({ action: "save_setup", name, open: ["notepad"], root: tmp }, ctx);
     const saved = await Promise.all([add("one"), add("two"), add("three")]);
-    expect(saved.map((row) => row.ok)).toEqual([true, true, true]);
+    expect(saved.map((row) => row["ok"])).toEqual([true, true, true]);
     expect(await setups.run({ action: "list_setups", root: tmp }, ctx)).toMatchObject({ count: 3 });
   });
 

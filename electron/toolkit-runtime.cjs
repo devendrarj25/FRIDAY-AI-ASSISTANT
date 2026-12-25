@@ -997,12 +997,15 @@ function createRuntime(deps = {}) {
 
   /**
    * GET (or `opts.method`) a page. `{ timeoutMs, maxBytes, headers, sensitiveHeaders, body, method, cacheKey, ttlMs,
-   * ctx, toolkit, allowLocal }`. Credential headers are dropped when a redirect leaves the first origin. A fresh cache answers without a request; a failed request answers from an older cache marked
+   * keep, ctx, toolkit, allowLocal }`. Credential headers are dropped when a redirect leaves the first origin. A fresh cache answers without a request; a failed request answers from an older cache marked
    * `cached: true, stale: true`. Answers `{ ok, status, text, headers, url, cached?, truncated? }`.
    */
   async function fetchText(url, opts = {}) {
     const cacheFile = cacheFileFor(opts);
-    const cached = readCache(cacheFile);
+    // `keep(text)` tells an answer from a page put in its place (a Wi-Fi login): only an answer is cached.
+    const usable = (text) => typeof opts.keep !== "function" || opts.keep(text);
+    const copy = readCache(cacheFile);
+    const cached = copy && usable(copy.value && copy.value.text) ? copy : null;
     const ttl = Number(opts.ttlMs) || 0;
     if (cached && ttl > 0 && now() - cached.at < ttl)
       return { ...cached.value, cached: true, cachedAt: cached.at };
@@ -1124,6 +1127,8 @@ function createRuntime(deps = {}) {
             ? {}
             : { error: `The site answered ${res.status}.` }),
         };
+        if (value.ok && !truncated && !usable(text))
+          return cached ? fallback("The site sent something other than its answer.") : value;
         if (value.ok && !truncated && cacheFile) writeCache(cacheFile, { at: now(), value });
         if (!value.ok && res.status >= 500) return fallback(value.error, { status: res.status });
         return value;

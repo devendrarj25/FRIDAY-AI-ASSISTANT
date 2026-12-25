@@ -19,6 +19,15 @@ const DEFAULT_PAUSE_MS = 30_000;
 const QUEUES = new Map();
 const resetQueues = () => QUEUES.clear();
 
+const isJson = (text) => {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 const realSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Milliseconds of a Retry-After header (seconds or a date), or null. */
@@ -87,6 +96,7 @@ function createApi(deps = {}, { toolkit, hosts }) {
       cacheKey: options.cacheKey || `${url}${options.body ? `\n${options.body}` : ""}`,
       cacheRoot: deps.root || undefined,
       toolkit,
+      ...(options.text ? {} : { keep: isJson }),
       ctx: deps.toolCtx || { root: deps.root || null },
     });
   }
