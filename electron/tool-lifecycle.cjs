@@ -496,12 +496,14 @@ function stopRuns(kill) {
     if (!left || !stopping.some((run) => runsNow.has(run))) return;
     try {
       kill();
+      sandbox.stopContainers();
     } catch {
       /* the run's own time limit still ends it */
     }
     setTimeout(() => again(left - 1), 250).unref?.();
   };
-  again(40);
+  if (stopping.length) again(40);
+  else sandbox.stopContainers();
   return stopping.length;
 }
 

@@ -1582,7 +1582,10 @@ function guestEnv(env, dir, guestDir) {
 /** A value that needs no quoting on either shell (sh or cmd.exe). */
 const plainValue = (text) => (/^[A-Za-z0-9_./:@%+=-]*$/.test(text) ? text : sh(text));
 
-function wrap(engineId, { command, dir, image, network = false, extraBinds = [], env = {} } = {}) {
+function wrap(
+  engineId,
+  { command, dir, image, network = false, extraBinds = [], env = {}, name = "" } = {},
+) {
   const engine = byId.get(engineId) || byId.get("process");
   const line = String(command || "").trim();
   if (!line) return { ok: false, error: "No command given.", isolated: false };
@@ -1654,7 +1657,7 @@ function wrap(engineId, { command, dir, image, network = false, extraBinds = [],
         .join("");
       return done({
         ok: true,
-        line: `${bin} run --rm${userFlag}${envFlags} ${volumes} -w /work${net} ${useImage} sh -lc ${sh(line)}`,
+        line: `${bin} run --rm${/^[\w-]+$/.test(name) ? ` --name ${name}` : ""}${userFlag}${envFlags} ${volumes} -w /work${net} ${useImage} sh -lc ${sh(line)}`,
         engine: engine.id,
         note: `${useImage}${network ? "" : " · no network"}`,
       });

@@ -7,10 +7,29 @@
 const fs = require("fs");
 const path = require("path");
 const { spawn } = require("child_process");
+const { randomBytes } = require("crypto");
 const { killProcessTree, trackOwned } = require("./app-lifecycle.cjs");
 const engines = require("./sandbox-engines.cjs");
 
 const WIN = process.platform === "win32";
+
+/** The containers of the runs going on now. Ending the docker client does not end its container, so each has a name. */
+const containers = new Set();
+
+function removeContainer({ bin, name }) {
+  try {
+    const child = spawn(bin, ["rm", "-f", name], { windowsHide: true, stdio: "ignore" });
+    child.on("error", () => {});
+    child.unref();
+  } catch {
+    /* the engine is gone, and the container with it */
+  }
+}
+
+/** Ends the container of every run going on now (Stop everything). */
+function stopContainers() {
+  for (const container of containers) removeContainer(container);
+}
 
 // Never copied into a sandbox: heavy, regenerable or user data.
 const SKIP = new Set([
@@ -484,9 +503,13 @@ async function runIsolated({
       : useContainer
         ? `node ${fileName}`
         : `${process.execPath.replace(/"/g, "")} ${fileName}`;
+    const container = useContainer
+      ? { bin: selected.id, name: `friday-run-${randomBytes(8).toString("hex")}` }
+      : null;
     const wrapped = engines.wrap(selected.id, {
       command: inner,
       dir,
+      ...(container ? { name: container.name } : {}),
       network: allowNetwork,
       extraBinds: [root, ...(Array.isArray(extraBinds) ? extraBinds : [])],
       image: python && useContainer ? pythonContainerImage() : undefined,
@@ -506,6 +529,7 @@ async function runIsolated({
       wrapNote = wrapped.note;
       const shell = WIN ? process.env.ComSpec || "cmd.exe" : "/bin/sh";
       const args = WIN ? ["/d", "/s", "/c", `"${wrapped.line}"`] : ["-lc", wrapped.line];
+      if (container) containers.add(container);
       result = await new Promise((resolve) => {
         let output = "";
         let done = false;
@@ -520,6 +544,7 @@ async function runIsolated({
         const timer = setTimeout(() => {
           if (done) return;
           done = true;
+          if (container) removeContainer(container);
           try {
             if (WIN) killProcessTree(child.pid);
             else child.kill("SIGKILL");
@@ -551,6 +576,7 @@ async function runIsolated({
           resolve({ ok: exit === 0, code: exit, output });
         });
       });
+      if (container) containers.delete(container);
     } else {
       usedEngine = "process";
       isolated = false;
@@ -654,6 +680,7 @@ function pythonContainerImage(policy) {
 
 module.exports = {
   pythonContainerImage,
+  stopContainers,
   verify,
   copyProject,
   runIsolated,

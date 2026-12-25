@@ -266,6 +266,66 @@ function localTar(archive, args) {
   return require("./load-win-spawn.cjs").loadWinSpawn(__dirname).localTar(archive, args);
 }
 
+/**
+ * An external tool can answer "done" and leave an empty or half a file (bsdtar on Windows with a method it does not know).
+ * A .zip lists the size and checksum of every file, so what was unpacked is held against that list. Null when it fits.
+ */
+function unlikeItsList(archive, work) {
+  const fd = fs.openSync(archive, "r");
+  try {
+    const { size } = fs.fstatSync(fd);
+    const read = (length, at) => {
+      const part = Buffer.alloc(length);
+      return part.subarray(0, fs.readSync(fd, part, 0, length, at));
+    };
+    const tail = read(Math.min(size, 66_000), Math.max(0, size - 66_000));
+    const end = tail.lastIndexOf("PK\x05\x06", undefined, "latin1");
+    if (read(2, 0).toString("latin1") !== "PK" || end < 0 || end + 20 > tail.length) return null;
+    const [length, start] = [tail.readUInt32LE(end + 12), tail.readUInt32LE(end + 16)];
+    // The fields of a zip above 4 GB stand elsewhere; the audit alone speaks for it.
+    if (start === 0xffffffff || length === 0xffffffff || start + length > size) return null;
+    const list = read(length, start);
+    const listed = new Map();
+    for (let at = 0; at + 46 <= list.length && list.readUInt32LE(at) === 0x02014b50;) {
+      const nameEnd = at + 46 + list.readUInt16LE(at + 28);
+      const name = list.toString("latin1", at + 46, nameEnd);
+      const bytes = list.readUInt32LE(at + 24);
+      if (bytes === 0xffffffff) return null;
+      // A name listed twice is one file on the disk: the last one.
+      if (!/[\\/]$/.test(name)) listed.set(name, `${bytes}:${list.readUInt32LE(at + 16)}`);
+      at = nameEnd + list.readUInt16LE(at + 30) + list.readUInt16LE(at + 32);
+    }
+    const found = [];
+    const visit = (folder) => {
+      for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+        const full = path.join(folder, entry.name);
+        if (entry.isDirectory()) visit(full);
+        else found.push(`${fs.statSync(full).size}:${crc32Of(full)}`);
+      }
+    };
+    visit(work);
+    return [...listed.values()].sort().join() === found.sort().join()
+      ? null
+      : "what it unpacked is not what the archive lists";
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function crc32Of(file) {
+  const { crc32 } = require("zlib");
+  const fd = fs.openSync(file, "r");
+  try {
+    const part = Buffer.allocUnsafe(1024 * 1024);
+    let sum = 0;
+    for (let got = fs.readSync(fd, part); got; got = fs.readSync(fd, part))
+      sum = crc32(part.subarray(0, got), sum);
+    return sum;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /** Unpacks into `work`, a folder made for this one call: anything in it may be thrown away. */
 async function extractInto(archive, work) {
   const attempts = [];
@@ -292,9 +352,10 @@ async function extractInto(archive, work) {
   // they leave behind is audited (no link, nothing outside the folder, entry and size limits) before it is trusted.
   const audited = (via) => {
     const audit = require("./source-update.cjs").auditTree(work);
-    if (audit.ok) return { ok: true, via };
+    const problem = audit.ok ? unlikeItsList(archive, work) : audit.problem;
+    if (!problem) return { ok: true, via };
     clean();
-    attempts.push(`${via}: ${audit.problem}`);
+    attempts.push(`${via}: ${problem}`);
     return null;
   };
   // Whatever the guarded reader wrote before it gave up is removed: the external tool starts from an empty folder.
@@ -1673,6 +1734,7 @@ module.exports = {
   CANONICAL,
   extractZip,
   extractZipDetailed,
+  unlikeItsList,
   createArchive,
   listArchive,
   SOURCE_FILE_WAITS_MS,

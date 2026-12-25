@@ -7,7 +7,7 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const require_ = createRequire(import.meta.url);
 type Json = any;
@@ -17,6 +17,7 @@ const capabilities = require_("../../electron/capabilities.cjs") as Json;
 const tools = require_("../../electron/tools.cjs") as Json;
 const importer = require_("../../electron/importer.cjs") as Json;
 const verifier = require_("../../electron/capability-verify.cjs") as Json;
+const engines = require_("../../electron/sandbox-engines.cjs") as Json;
 
 let base = "";
 let root = "";
@@ -27,7 +28,10 @@ beforeEach(() => {
   fs.mkdirSync(root);
   roots = { appRoot: null, workspaceRoot: root };
 });
-afterEach(() => fs.rmSync(base, { recursive: true, force: true }));
+afterEach(() => {
+  vi.restoreAllMocks();
+  fs.rmSync(base, { recursive: true, force: true });
+});
 
 const manifest = (extra: Json = {}) =>
   JSON.stringify({
@@ -181,6 +185,8 @@ describe("the limits of a run hold a module too", () => {
   });
 
   it("starts no program and writes nowhere else, whatever the reading missed", async () => {
+    // The limits of the guarded process are tested, also on a machine that has a container engine.
+    vi.spyOn(engines, "ensureSelected").mockResolvedValue({ id: "process", isolated: false });
     const outside = path.join(base, "outside.txt");
     // The names are glued together from data, which no reading of the code sees.
     const { id, marked } = await importFrom(

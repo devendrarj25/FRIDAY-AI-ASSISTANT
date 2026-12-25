@@ -229,6 +229,11 @@ describe("code cannot hide what it does", () => {
   });
 
   it("stops a hidden program start in the real run", async () => {
+    // The limits of the guarded process are tested, also on a machine that has a container engine.
+    vi.spyOn(require_("../../electron/sandbox-engines.cjs"), "ensureSelected").mockResolvedValue({
+      id: "process",
+      isolated: false,
+    });
     const code = `const F = (() => {})[["con", "structor"].join("")]; const g = F("return process")();
 exports.run = async () => { const c = g[["getBuiltin", "Module"].join("")](["child", "process"].join("_")); return { ok: true, out: String(c[["exec", "Sync"].join("")]("echo hi")) }; };`;
     const run = await lifecycle.runPack({
@@ -242,8 +247,8 @@ exports.run = async () => { const c = g[["getBuiltin", "Module"].join("")](["chi
       },
       calls: [{ name: "go", input: {}, ctx: {} }],
     });
-    // In a container the program runs, but only inside it.
-    if (run.ok) return expect(run.container ?? run.engine).toBeTruthy();
+    vi.restoreAllMocks();
+    expect(run.ok).toBe(false);
     expect(run.output).toContain("restricted");
   });
 
@@ -511,6 +516,57 @@ describe("a run that does not end well", () => {
     const halt = main.slice(main.indexOf('ipcMain.on("autonomy:halt-sync"'));
     expect(halt.slice(0, 2000)).toContain("if (halted === true) stopSandboxRuns();");
   });
+
+  it.skipIf(process.platform === "win32")(
+    "ends the container of a run, not only the program that started it",
+    async () => {
+      // A stand-in for docker: "run" stays until its container is removed by name.
+      const bin = path.join(base, "bin");
+      fs.mkdirSync(bin);
+      const docker = path.join(bin, "docker");
+      fs.writeFileSync(
+        docker,
+        `#!/bin/sh\nif [ "$1" = rm ]; then echo gone > "${base}/$3"; exit 0; fi\necho "$1" > "${base}/started"\nwhile [ ! -f "${base}/$1" ]; do sleep 0.05; done\n`,
+        { mode: 0o755 },
+      );
+      const engines = require_("../../electron/sandbox-engines.cjs");
+      vi.spyOn(engines, "ensureSelected").mockResolvedValue({ id: "docker", isolated: true });
+      vi.spyOn(engines, "engineForCommand").mockReturnValue("docker");
+      vi.spyOn(engines, "wrap").mockImplementation((...given: unknown[]) => ({
+        ok: true,
+        engine: "docker",
+        isolated: true,
+        note: "",
+        line: `'${docker}' ${(given[1] as { name: string }).name}`,
+      }));
+      vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env["PATH"]}`);
+      try {
+        const running = lifecycle.runPack({
+          root,
+          pack: {
+            manifest: { permissions: [] },
+            entry: "index.cjs",
+            language: "js",
+            derived: "safe",
+            files: [{ path: "index.cjs", data: Buffer.from(OK) }],
+          },
+          calls: [{ name: "go", input: {}, ctx: {} }],
+        });
+        await vi.waitFor(
+          () => expect(fs.existsSync(path.join(base, "started"))).toBe(true),
+          10_000,
+        );
+        const name = fs.readFileSync(path.join(base, "started"), "utf8").trim();
+        expect(name).toMatch(/^friday-run-[0-9a-f]{16}$/);
+        expect(lifecycle.stopRuns(() => {})).toBe(1);
+        expect(await running).toMatchObject({ ok: false, halted: true });
+        expect(fs.existsSync(path.join(base, name))).toBe(true);
+      } finally {
+        vi.unstubAllEnvs();
+        vi.restoreAllMocks();
+      }
+    },
+  );
 
   it("changes nothing on the desk once Stop everything is on", async () => {
     let halted = false;

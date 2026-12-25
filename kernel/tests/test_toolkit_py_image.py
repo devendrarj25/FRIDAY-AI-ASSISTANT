@@ -255,4 +255,5 @@ def test_watermark_in_letters_the_font_has_or_not_at_all(photo: Path, tmp_path: 
         if tool._has_letters(font, "गोपनीय"):
             assert run("watermark", path=photo, text="गोपनीय", out=out)["ok"] is True
             return
-    pytest.skip("no font with Hindi letters on this machine")
+    # No font with Hindi letters on this machine: the same honest no, and no picture of empty boxes.
+    assert run("watermark", path=photo, text="गोपनीय", out=out)["ok"] is False and not out.exists()

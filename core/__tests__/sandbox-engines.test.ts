@@ -45,6 +45,12 @@ describe("sandbox isolation engines", () => {
     expect(wrapped.ok).toBe(true);
     expect(wrapped.isolated).toBe(true);
     expect(wrapped.line).toContain("docker run");
+    const named = engines.wrap("docker", {
+      command: "node a.mjs",
+      dir: "/w",
+      name: "friday-run-1",
+    });
+    expect(named.line).toContain("docker run --rm --name friday-run-1 ");
     expect(wrapped.line).toContain(projectDir);
     expect(wrapped.line).toContain("npm test");
     const uid = process.getuid?.();

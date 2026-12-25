@@ -269,6 +269,18 @@ describe("extracting into a folder that already holds the owner's files", () => 
     expect(fs.readdirSync(dir).sort()).toEqual(["a.zip", "dest", "odd.zip", "src"]);
   });
 
+  it("does not take an external tool's word: half a file is no unpacked archive", async () => {
+    const { dir, zip } = await setup();
+    const work = path.join(dir, "work");
+    fs.mkdirSync(path.join(work, "src"), { recursive: true });
+    fs.writeFileSync(path.join(work, "src", "sample.txt"), "");
+    expect(importer.unlikeItsList(zip, work)).toMatch(/not what the archive lists/);
+    fs.writeFileSync(path.join(work, "src", "sample.txt"), "OLD");
+    expect(importer.unlikeItsList(zip, work)).toMatch(/not what the archive lists/);
+    fs.writeFileSync(path.join(work, "src", "sample.txt"), "old");
+    expect(importer.unlikeItsList(zip, work)).toBeNull();
+  });
+
   it("refuses to replace a file unless asked, and never touches the others", async () => {
     const { zip, dest } = await setup();
     const mine = path.join(dest, "src", "sample.txt");

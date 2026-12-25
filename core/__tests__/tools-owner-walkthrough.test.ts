@@ -332,7 +332,8 @@ describe("he asks about the tools", () => {
     ["files tool kya kar sakta hai", /^Files /],
     ["is the clipboard tool safe", /^Clipboard .*asks/],
     ["what permissions does the files tool have", /^Files /],
-    ["which tools need setup", /PDF Studio needs qpdf/],
+    // The list shows ten lines, and what this machine lacks decides which.
+    ["which tools need setup", /\d+ things? to look at in \d+ toolkit\(s\):\n.+ needs? /],
     ["why is the pdf tool not working", /PDF Studio needs qpdf/],
     ["test the text toolkit tool", /ready on this PC/],
     ["test the slides studio tool", /not ready yet: Slides Studio needs LibreOffice/],
