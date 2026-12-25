@@ -11,12 +11,12 @@ import importlib.util
 import json
 import shutil
 import subprocess
-import sys
 import xml.etree.ElementTree as ET  # the workbook parsed here is the one this test just wrote
 import zipfile
 from pathlib import Path
 
 import pytest
+from isolated_python import isolated_argv  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 PDF_PY = REPO / "tools" / "documents" / "pdf-studio" / "py" / "pdf_tool.py"
@@ -43,7 +43,7 @@ def _xml(data: bytes) -> ET.Element:
 def _run(script: Path, payload: dict) -> dict:
     """As the desktop runs a helper: isolated (-I), JSON in, the last stdout line is the JSON answer."""
     done = subprocess.run(
-        [sys.executable, "-I", str(script)],
+        isolated_argv(script, "PIL", "pdfplumber", "pypdfium2"),
         input=json.dumps(payload),
         capture_output=True,
         text=True,

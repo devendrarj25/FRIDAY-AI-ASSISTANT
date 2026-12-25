@@ -17,8 +17,11 @@ pyright>=1.1.414
 onnx-asr>=0.13.0
 
 # Test-only: the toolkit helper tests (tests/test_toolkit_py_docs.py, test_toolkit_py_image.py, test_toolkit_py_feeds.py)
-# need Pillow and indic-transliteration; without them they skip and push the hosted kernel lane past its skip ceiling.
-# Both are permissive (MIT-CMU, MIT); the packaged app installs them from requirements-capabilities.txt.
+# need Pillow, indic-transliteration and the default PDF path (pdfplumber with pypdfium2); without them they skip and
+# push the hosted kernel lane past its skip ceiling. All are permissive (MIT-CMU, MIT, Apache-2.0 and BSD-3); the
+# packaged app installs them from requirements-capabilities.txt.
 Pillow>=13.0.0
+pdfplumber>=0.11.11
+pypdfium2>=5.15.2
 # Capped below 2.4 (2026-12-15): 2.5.0 to 2.7.4 ship one manylinux wheel and no Windows file, so pip would fail on Windows (cap indic-transliteration-below-2-4).
 indic-transliteration>=2.3.110,<2.4
