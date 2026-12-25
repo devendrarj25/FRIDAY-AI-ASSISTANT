@@ -1,0 +1,333 @@
+{
+  "schema": 2,
+  "name": "System Monitor",
+  "version": "2.0.0",
+  "category": "system",
+  "summary": "This PC's health, hardware, OS, disk, processes, sensors, security posture and FRIDAY's own inventory.",
+  "description": "Read-only views of this PC: an overview of CPU, memory and load, the hardware, the operating system, free disk space, running programs, sensors, the security posture, environment and tool versions, and FRIDAY's own installed inventory. Environment variables whose names look like secrets are never read.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["system.read"],
+  "risk": "safe",
+  "keywords": [
+    "system",
+    "pc",
+    "computer",
+    "health",
+    "cpu",
+    "memory",
+    "ram",
+    "disk",
+    "storage",
+    "processes",
+    "uptime",
+    "hardware",
+    "gpu",
+    "sensors",
+    "temperature",
+    "security",
+    "antivirus",
+    "os",
+    "versions"
+  ],
+  "inputs": ["path", "running", "kind", "name", "home", "limit"],
+  "approvalPrompt": "FRIDAY wants to read this PC's system information. Allow this?",
+  "actions": {
+    "overview": {
+      "summary": "Show the PC's health right now",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["health", "status", "overview", "snapshot"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "hardware": {
+      "summary": "Show the hardware",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["hardware", "cpu", "gpu", "cores"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "os": {
+      "summary": "Show the operating system, uptime, load and memory",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["os", "uptime", "hostname", "memory", "load"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "disk": {
+      "summary": "Show free disk space",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["disk", "storage", "space", "free"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Folder whose drive to check (default: the FRIDAY folder).",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "processes": {
+      "summary": "List running programs",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["processes", "running", "programs", "task manager"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "running": {
+            "type": "string",
+            "description": "Only answer whether this program is running.",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "sensors": {
+      "summary": "Read temperature and fan sensors",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["sensors", "temperature", "fan"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "security": {
+      "summary": "Show the security posture",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["security", "antivirus", "firewall", "defender"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind"],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["posture", "detect"],
+            "description": "posture: firewall and updates; detect: installed protection."
+          }
+        }
+      },
+      "example": {
+        "kind": "posture"
+      },
+      "approvalPrompt": null
+    },
+    "env_report": {
+      "summary": "Show the user, home and temp folders and locale",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["environment", "home folder", "locale"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "env_var": {
+      "summary": "Read one environment variable that is not a secret",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["environment variable", "env"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Variable name.",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": {
+        "name": "PATH"
+      },
+      "approvalPrompt": null
+    },
+    "versions": {
+      "summary": "Show installed tool versions",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["versions", "node", "python", "git"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "friday_inventory": {
+      "summary": "Show what FRIDAY has installed where",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["inventory", "installed", "models", "engines"],
+      "kernelTool": "friday.inventory",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Part of an item's name or id.",
+            "maxLength": 200
+          },
+          "home": {
+            "type": "string",
+            "description": "Only this home.",
+            "maxLength": 100
+          },
+          "kind": {
+            "type": "string",
+            "description": "Only this kind.",
+            "maxLength": 100
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Most items.",
+            "minimum": 1,
+            "maximum": 200
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": null
+    }
+  },
+  "aliases": {
+    "tools/system/system-health": {
+      "action": "overview"
+    },
+    "tools/system/monitor-snapshot": {
+      "action": "overview"
+    },
+    "tools/system/hardware-info": {
+      "action": "hardware"
+    },
+    "tools/health/cpu-count": {
+      "action": "hardware"
+    },
+    "tools/system/os-info": {
+      "action": "os"
+    },
+    "tools/health/hostname-info": {
+      "action": "os"
+    },
+    "tools/health/load-avg": {
+      "action": "os"
+    },
+    "tools/health/memory-free": {
+      "action": "os"
+    },
+    "tools/health/os-uptime": {
+      "action": "os"
+    },
+    "tools/system/disk-space": {
+      "action": "disk"
+    },
+    "tools/system/process-list": {
+      "action": "processes"
+    },
+    "tools/system/sensors-read": {
+      "action": "sensors"
+    },
+    "tools/system/security-posture": {
+      "action": "security",
+      "preset": {
+        "kind": "posture"
+      }
+    },
+    "tools/system/security-detect": {
+      "action": "security",
+      "preset": {
+        "kind": "detect"
+      }
+    },
+    "tools/system/env-report": {
+      "action": "env_report"
+    },
+    "tools/automation/env-get": {
+      "action": "env_var"
+    },
+    "tools/developer/env-versions": {
+      "action": "versions"
+    }
+  }
+}

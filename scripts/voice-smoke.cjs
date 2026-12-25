@@ -62,15 +62,50 @@ function anyModelDir(root, dirs, exists) {
 }
 
 /**
- * The Whisper size of the first ear on disk (`faster-whisper-<size>` under `<root>/models`), or "" for an ear whose folder does
- * not name a size: the round trip then asks for that size, not for the default one, which a light PC may not have.
+ * The catalog ids this PC's recorded setup plan carries (`<root>/runtime/setup-plan.json`, the `required` rows setup
+ * fetched by, e.g. `stt-large-v3-turbo`, `hindi-ear`), or null when no plan was recorded yet. Read only, never planned here.
  */
-function installedEarSize(root, exists) {
+function plannedVoiceIds(root, read = (file) => fs.readFileSync(file, "utf8")) {
+  try {
+    const record = JSON.parse(read(path.join(root, "runtime", "setup-plan.json")));
+    const rows = record?.planData?.required;
+    return Array.isArray(rows) ? new Set(rows.map((row) => String(row?.id || ""))) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The speech sizes in the order the round trip tries them when no plan names one: light first, so a weak PC answers in time. */
+const UNPLANNED_SIZE_ORDER = ["small", "base", "tiny", "medium", "large-v3-turbo", "large-v3"];
+
+/**
+ * The English ear the round trip listens with: `{ found, size }`. Setup stores the speech sizes in `<root>/cache/stt/<size>`
+ * (electron/voice-weights.cjs installedSizes, the folder kernel/stt.py opens), so those are read first, and of them the
+ * largest one this PC's plan carries (the live ear setup fetched, e.g. large-v3-turbo; the plan's tiny and small are its
+ * lighter companions). Without a planned size on disk the lightest installed size answers. Then the older folders under
+ * `<root>/models` (`faster-whisper-<size>`, or an ear whose folder names no size, which leaves `size` ""). An ear the plan
+ * no longer carries (the tiny English ear of a lite PC) is used only when no speech size is on disk at all.
+ */
+function englishEar(root, exists, planned = null) {
+  let sizes = [];
+  try {
+    sizes = require("../electron/voice-weights.cjs").installedSizes(root, exists);
+  } catch {
+    sizes = [];
+  }
+  if (sizes.length) {
+    const plannedSizes = planned ? sizes.filter((size) => planned.has(`stt-${size}`)) : [];
+    if (plannedSizes.length) return { found: true, size: plannedSizes[plannedSizes.length - 1] };
+    return {
+      found: true,
+      size: UNPLANNED_SIZE_ORDER.find((size) => sizes.includes(size)) || sizes[0],
+    };
+  }
   for (const name of ENGLISH_EAR_DIRS) {
     if (name.startsWith("faster-whisper-") && exists(path.join(root, "models", name)))
-      return name.slice("faster-whisper-".length);
+      return { found: true, size: name.slice("faster-whisper-".length) };
   }
-  return "";
+  return { found: anyModelDir(root, ENGLISH_EAR_DIRS, exists), size: "" };
 }
 
 /** Words of a line, lower case, letters and digits only. */
@@ -142,10 +177,37 @@ function captureLive(exe, args, opts = {}) {
 const OPTIONAL_ROW = /^OPTIONAL\s+/;
 
 /**
- * One row of the runtime check as console text: the kernel's own row word (OPTIONAL) and its "optional - " lead are
- * kernel vocabulary and never reach the console. A part that is not on this PC is a NOTICE line that names what stays in use.
+ * The id of an OPTIONAL row that is a voice model setup plans only on some PCs (electron/voice-weights.cjs isPlanOptional:
+ * hindi-light-tts, hindi-fallback-ear, hinglish-ear, ...) and that this PC's plan does not carry (`planned`, null when
+ * no plan was recorded: nothing then says it is wanted). Such a row is an INFO line, never a NOTICE or a note. "" otherwise.
  */
-function plainRow(line) {
+function unplannedOptionalId(line, planned = null) {
+  const id = OPTIONAL_ROW.test(String(line)) ? String(line).trim().split(/\s+/)[1] || "" : "";
+  if (!id) return "";
+  try {
+    if (!require("../electron/voice-weights.cjs").isPlanOptional(id)) return "";
+  } catch {
+    return "";
+  }
+  return planned && planned.has(id) ? "" : id;
+}
+
+/**
+ * One row of the runtime check as console text: the kernel's own row word (OPTIONAL) and its "optional - " lead are
+ * kernel vocabulary and never reach the console. A part that is not on this PC is a NOTICE line that names what stays in use;
+ * a voice model this PC's plan does not carry is an INFO line that says so and names what is in use instead.
+ */
+function plainRow(line, planned = null) {
+  const unplanned = unplannedOptionalId(line, planned);
+  if (unplanned) {
+    let instead = "";
+    try {
+      instead = require("../electron/voice-weights.cjs").planFallback(unplanned);
+    } catch {
+      instead = "";
+    }
+    return `INFO ${unplanned} not in this PC's voice plan${instead ? `; ${instead} is in use` : ""}`;
+  }
   return String(line)
     .replace(OPTIONAL_ROW, "NOTICE ")
     .replace(/^(\S+\s+\S+\s+)optional - /i, "$1")
@@ -170,11 +232,16 @@ function problemsIn(lines) {
   return problems;
 }
 
-/** The OPTIONAL rows that are not a problem, as plain text. Never a failure. */
-function notesIn(lines) {
+/** The OPTIONAL rows that are not a problem, as plain text. Never a failure. A voice model this PC's plan does not carry is no note. */
+function notesIn(lines, planned = null) {
   return lines
-    .filter((line) => OPTIONAL_ROW.test(line) && !/^OPTIONAL\s+local-tts\b/.test(line))
-    .map((line) => plainRow(line).replace(/^NOTICE\s+/, ""));
+    .filter(
+      (line) =>
+        OPTIONAL_ROW.test(line) &&
+        !/^OPTIONAL\s+local-tts\b/.test(line) &&
+        !unplannedOptionalId(line, planned),
+    )
+    .map((line) => plainRow(line, planned).replace(/^NOTICE\s+/, ""));
 }
 
 /**
@@ -206,9 +273,11 @@ function voiceSmoke({
     log("voice runtime check did not run");
     problems.push("the voice runtime check did not run");
   }
-  for (const line of lines) log(`voice runtime: ${plainRow(line)}`);
+  // What this PC's setup plan carries: an optional voice model it leaves out is INFO, and the round trip uses its ear.
+  const planned = plannedVoiceIds(fridayRoot);
+  for (const line of lines) log(`voice runtime: ${plainRow(line, planned)}`);
   problems.push(...problemsIn(lines));
-  const notes = notesIn(lines);
+  const notes = notesIn(lines, planned);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-voice-"));
   try {
     const wav = path.join(dir, "check.wav");
@@ -246,6 +315,7 @@ function voiceSmoke({
         problems,
         notes,
         proven,
+        planned,
       });
     echoRow(lines, log);
   } finally {
@@ -311,14 +381,16 @@ function hearBackRows({
   problems,
   notes,
   proven,
+  planned = null,
 }) {
   const note = (text) => {
     notes.push(text);
     log(`NOTICE ${text}`);
   };
-  if (anyModelDir(fridayRoot, ENGLISH_EAR_DIRS, exists)) {
+  const ear = englishEar(fridayRoot, exists, planned);
+  if (ear.found) {
     let reply = null;
-    const earSize = installedEarSize(fridayRoot, exists);
+    const earSize = ear.size;
     try {
       const heard = run(
         python,
@@ -498,6 +570,8 @@ module.exports = {
   wordMatch,
   summaryLine,
   hearBackRows,
+  englishEar,
+  plannedVoiceIds,
 };
 
 if (require.main === module) {

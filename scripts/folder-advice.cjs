@@ -15,6 +15,9 @@ const PROTECTED = [
   { name: "the Windows folder", test: /^[a-z]:[\\/]windows[\\/]/i },
 ];
 
+/** The longest FRIDAY folder path setup accepts without a notice (the same 80 as setup-windows.ps1 Get-RootPathProblem). */
+const MAX_ROOT_CHARS = 80;
+
 /** @returns {{ ok: boolean, note: string, fix: string }} */
 function assess(root) {
   const text = `${String(root || "").replace(/[\\/]+$/, "")}\\`;
@@ -34,7 +37,25 @@ function assess(root) {
       fix: `Keep the FRIDAY folder outside ${synced.name} (for example C:\\FRIDAY-AI-ASSISTANT or D:\\FRIDAY), or pause syncing while setup runs.`,
     };
   }
+  // The two rules setup's preflight warns about (setup-windows.ps1 Get-RootPathProblem), so Doctor shows the same folder
+  // as setup did. Windows paths only (a drive letter): the build and the installer tools are what break on them.
+  const bare = String(root || "").replace(/[\\/]+$/, "");
+  if (/^[a-z]:/i.test(bare)) {
+    const move = "Move FRIDAY to a shorter folder such as C:\\FRIDAY-AI-ASSISTANT or D:\\FRIDAY.";
+    if (bare.length > MAX_ROOT_CHARS)
+      return {
+        ok: false,
+        note: `the FRIDAY folder is ${bare.length} characters long: paths over ${MAX_ROOT_CHARS} characters break the build and the installer tools`,
+        fix: move,
+      };
+    if (/[^\x00-\x7F]/.test(bare))
+      return {
+        ok: false,
+        note: "the FRIDAY folder has letters outside plain ASCII: some build tools may not read such a path (unverified on Windows)",
+        fix: "Move FRIDAY to a folder with an ASCII name such as C:\\FRIDAY-AI-ASSISTANT or D:\\FRIDAY.",
+      };
+  }
   return { ok: true, note: "a plain local folder", fix: "" };
 }
 
-module.exports = { assess };
+module.exports = { assess, MAX_ROOT_CHARS };

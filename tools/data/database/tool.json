@@ -1,0 +1,383 @@
+{
+  "schema": 2,
+  "name": "Database Explorer",
+  "version": "1.0.0",
+  "category": "data",
+  "summary": "Look inside SQLite databases and query CSV files with SQL, read-only unless you say so.",
+  "description": "SQLite and CSV with SQL: list the tables, read the schema, sample rows, run one read-only query, explain a query plan, and query a CSV file as a table named t. The database is opened read-only by the connection itself (no ATTACH, no extensions, no PRAGMA writes). Exporting a query to CSV, creating a database, importing a CSV and running a write statement each ask, and a write statement always copies the database to a .bak file first, with the restore step in the answer. Runs with FRIDAY's own Python (standard library only). The kernel's quick read-only query stays the Data Toolkit's sqlite_query.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.read", "fs.write"],
+  "risk": "write",
+  "keywords": ["database", "sqlite", "sql", "query", "table", "schema", "csv", "db"],
+  "inputs": ["path", "table", "limit", "sql", "csvPath", "out", "overwrite", "dbPath", "mode"],
+  "approvalPrompt": "FRIDAY wants to change a database or write a file with Database Explorer. Allow this?",
+  "requires": {
+    "python": ["sqlite3", "csv"]
+  },
+  "actions": {
+    "tables": {
+      "summary": "List the tables and views with row counts",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["tables", "list tables", "what is in the database"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The SQLite database file, in the FRIDAY folder or a folder you granted.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "path": "shop.db"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "what tables are in {path}",
+        "show the tables of {path}",
+        "{path} me kaun si tables hain",
+        "{path} की टेबल दिखाओ"
+      ]
+    },
+    "schema": {
+      "summary": "Show the columns and CREATE statement of a table (or all)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["schema", "columns", "structure"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The SQLite database file, in the FRIDAY folder or a folder you granted.",
+            "maxLength": 4096
+          },
+          "table": {
+            "type": "string",
+            "description": "One table; leave out for every table.",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": {
+        "path": "shop.db",
+        "table": "orders"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "what columns does {table} have",
+        "schema of {path}",
+        "{table} table ka structure dikhao"
+      ]
+    },
+    "sample": {
+      "summary": "Show the first rows of a table",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["sample", "rows", "preview", "first rows"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "table"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The SQLite database file, in the FRIDAY folder or a folder you granted.",
+            "maxLength": 4096
+          },
+          "table": {
+            "type": "string",
+            "description": "The table.",
+            "maxLength": 200
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Rows to show (default 20).",
+            "minimum": 1,
+            "maximum": 500
+          }
+        }
+      },
+      "example": {
+        "path": "shop.db",
+        "table": "orders",
+        "limit": 10
+      },
+      "approvalPrompt": null,
+      "phrases": ["show me some rows of {table}", "{table} ki pehli rows dikhao"]
+    },
+    "query": {
+      "summary": "Run one read-only SQL query (SELECT or WITH)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["select", "query", "sql", "count", "sum"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "sql"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The SQLite database file, in the FRIDAY folder or a folder you granted.",
+            "maxLength": 4096
+          },
+          "sql": {
+            "type": "string",
+            "description": "One SQL statement.",
+            "maxLength": 20000
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Most rows to return (default 200).",
+            "minimum": 1,
+            "maximum": 5000
+          }
+        }
+      },
+      "example": {
+        "path": "shop.db",
+        "sql": "SELECT COUNT(*) AS n FROM orders"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "run this SQL on {path}",
+        "how many rows in {table}",
+        "{path} par ye query chalao",
+        "डेटाबेस में क्वेरी चलाओ"
+      ]
+    },
+    "explain": {
+      "summary": "Explain how SQLite will run a query (query plan)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["explain", "query plan", "index", "slow query"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "sql"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The SQLite database file, in the FRIDAY folder or a folder you granted.",
+            "maxLength": 4096
+          },
+          "sql": {
+            "type": "string",
+            "description": "One SQL statement.",
+            "maxLength": 20000
+          }
+        }
+      },
+      "example": {
+        "path": "shop.db",
+        "sql": "SELECT * FROM orders WHERE id = 1"
+      },
+      "approvalPrompt": null,
+      "phrases": ["why is this query slow", "explain the query plan"]
+    },
+    "csv_query": {
+      "summary": "Query a CSV file with SQL (the file is table t)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["csv", "sql on csv", "filter csv", "group by"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["csvPath", "sql"],
+        "properties": {
+          "csvPath": {
+            "type": "string",
+            "description": "The CSV file (comma, semicolon, tab or pipe separated).",
+            "maxLength": 4096
+          },
+          "sql": {
+            "type": "string",
+            "description": "One SQL statement over the table t.",
+            "maxLength": 20000
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Most rows to return (default 200).",
+            "minimum": 1,
+            "maximum": 5000
+          }
+        }
+      },
+      "example": {
+        "csvPath": "rows.csv",
+        "sql": "SELECT name, qty FROM t ORDER BY qty DESC"
+      },
+      "approvalPrompt": null,
+      "phrases": ["query {csvPath} with SQL", "{csvPath} me total nikalo", "CSV पर SQL चलाओ"]
+    },
+    "export_csv": {
+      "summary": "Save a query's result as a CSV file",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["export", "save as csv", "download table"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "sql"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The SQLite database file, in the FRIDAY folder or a folder you granted.",
+            "maxLength": 4096
+          },
+          "sql": {
+            "type": "string",
+            "description": "One SQL statement.",
+            "maxLength": 20000
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save the CSV. Default: beside the database as <name>-export.csv.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace the file if it exists."
+          }
+        }
+      },
+      "example": {
+        "path": "shop.db",
+        "sql": "SELECT * FROM orders",
+        "out": "orders.csv"
+      },
+      "approvalPrompt": "FRIDAY wants to save a query from {path} as a CSV file. Allow this?",
+      "phrases": ["export {path} orders to CSV", "query result CSV me save karo"]
+    },
+    "create": {
+      "summary": "Create a new, empty SQLite database",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["create database", "new database"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The new database file to create.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "path": "new.db"
+      },
+      "approvalPrompt": "FRIDAY wants to create the database {path}. Allow this?",
+      "phrases": ["make a new database {path}", "naya database banao"]
+    },
+    "import_csv": {
+      "summary": "Load a CSV file into a database table",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["import csv", "load csv", "csv to sqlite"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["csvPath", "dbPath", "table"],
+        "properties": {
+          "csvPath": {
+            "type": "string",
+            "description": "The CSV file to load.",
+            "maxLength": 4096
+          },
+          "dbPath": {
+            "type": "string",
+            "description": "The database (created when it does not exist).",
+            "maxLength": 4096
+          },
+          "table": {
+            "type": "string",
+            "description": "The table to create or append to.",
+            "maxLength": 64
+          },
+          "mode": {
+            "type": "string",
+            "enum": ["create", "append"],
+            "description": "create a new table (default) or append to an existing one."
+          }
+        }
+      },
+      "example": {
+        "csvPath": "rows.csv",
+        "dbPath": "shop.db",
+        "table": "items",
+        "mode": "create"
+      },
+      "approvalPrompt": "FRIDAY wants to load {csvPath} into the table {table} of {dbPath}. Allow this?",
+      "phrases": ["import {csvPath} into {dbPath}", "CSV ko database me daalo"]
+    },
+    "execute": {
+      "summary": "Run one write statement (INSERT, UPDATE, DELETE, CREATE...) after a backup",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["insert", "update", "delete rows", "alter table", "write sql"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "sql"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The SQLite database file, in the FRIDAY folder or a folder you granted.",
+            "maxLength": 4096
+          },
+          "sql": {
+            "type": "string",
+            "description": "One SQL statement.",
+            "maxLength": 20000
+          }
+        }
+      },
+      "example": {
+        "path": "shop.db",
+        "sql": "UPDATE orders SET status = 'done' WHERE id = 1"
+      },
+      "approvalPrompt": "FRIDAY wants to change the database {path} (a backup copy is made first): {sql}. Allow this?",
+      "phrases": ["update rows in {path}", "{path} me ye change karo"]
+    }
+  }
+}

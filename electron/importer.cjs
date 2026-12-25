@@ -343,7 +343,9 @@ async function createArchive(source, dest) {
   const parent = path.dirname(from);
   const name = path.basename(from);
   const attempts = [];
-  const spec = localTar(to, ["-czf", to, "-C", parent, name]);
+  // A name that starts with "-" would be read as an option: "./-name" is the same entry to both GNU tar and bsdtar.
+  const entry = name.startsWith("-") ? `./${name}` : name;
+  const spec = localTar(to, ["-czf", to, "-C", parent, entry]);
   const tarRun = await run("tar", spec.args, spec.cwd);
   if (tarRun.ok) return { ok: true, via: "tar", file: to };
   attempts.push(
@@ -351,7 +353,10 @@ async function createArchive(source, dest) {
       .trim()
       .slice(0, 300)}`,
   );
-  if (process.platform === "win32") {
+  // Compress-Archive writes only .zip, so it is the fallback only for a .zip destination.
+  if (process.platform === "win32" && !/\.zip$/i.test(to)) {
+    attempts.push("Compress-Archive: it writes only .zip files");
+  } else if (process.platform === "win32") {
     const safeFrom = from.replace(/'/g, "''");
     const safeTo = to.replace(/'/g, "''");
     const ps = await run("powershell", [

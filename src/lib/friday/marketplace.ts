@@ -35,6 +35,11 @@ export interface MarketPack {
   code?: string;
   /** Extra manifest fields (schedules, steps, model hints…). */
   manifest?: Record<string, unknown>;
+  /**
+   * Tools only: the shipped toolkit (`tools/<category>/<toolkit>`) or toolkit action (`…#action`) this entry is.
+   * Installing it writes nothing; turning it on is a switch in Tools.
+   */
+  builtin?: string;
 }
 
 export const capabilityId = (pack: MarketPack) => `${pack.tree}/${pack.segment}/${pack.slug}`;
@@ -551,6 +556,10 @@ export async function run() {
 
 /* ------------------------------------------------------------------- tools */
 
+/**
+ * A tool entry is one of FRIDAY's shipped toolkits (or one action of it): `builtin` names it, so the entry is a
+ * switch in Tools, not a download. Entries that no toolkit really does are not listed.
+ */
 const tool = (
   slug: string,
   segment: string,
@@ -559,6 +568,7 @@ const tool = (
   permissions: string[],
   risk: MarketRisk,
   tags: string[],
+  builtin: string,
 ): MarketPack => ({
   slug,
   tree: "tools",
@@ -571,6 +581,7 @@ const tool = (
   permissions,
   risk,
   tags,
+  builtin,
 });
 
 const TOOLS: MarketPack[] = [
@@ -578,199 +589,131 @@ const TOOLS: MarketPack[] = [
     "fs-archive",
     "filesystem",
     "Archive & extract",
-    "Zip, unzip and inspect archives inside the workspace.",
+    "List, extract and create zip archives inside the FRIDAY folder.",
     ["fs.read", "fs.write"],
     "write",
     ["zip", "files"],
-  ),
-  tool(
-    "fs-sync",
-    "filesystem",
-    "Folder sync",
-    "Mirror one folder into another with dry-run diffing.",
-    ["fs.read", "fs.write"],
-    "write",
-    ["backup", "sync"],
-  ),
-  tool(
-    "fs-watcher",
-    "filesystem",
-    "File watcher",
-    "Watch paths and raise events when files change.",
-    ["fs.read"],
-    "safe",
-    ["watch", "events"],
+    "tools/filesystem/archives",
   ),
   tool(
     "fs-search",
     "filesystem",
     "Content search",
-    "Full-text and regex search across the workspace.",
+    "Search file names and contents across the FRIDAY folder.",
     ["fs.read"],
     "safe",
     ["search", "grep"],
-  ),
-  tool(
-    "http-client",
-    "network",
-    "HTTP client",
-    "Send authenticated HTTP requests with saved collections.",
-    ["web.access"],
-    "safe",
-    ["api", "http"],
+    "tools/filesystem/files#search",
   ),
   tool(
     "port-scan",
     "network",
     "Port & service check",
-    "Check local ports and report which service holds them.",
-    ["system.read"],
-    "safe",
+    "Check whether TCP ports of a machine you own answer (connect only, at most 64 ports).",
+    ["network"],
+    "exec",
     ["network", "diagnostics"],
+    "tools/network/network-doctor#port_check",
   ),
   tool(
     "dns-lookup",
     "network",
     "DNS lookup",
-    "Resolve A, AAAA, MX and TXT records for a hostname.",
-    ["web.access"],
+    "Resolve a hostname to its addresses.",
+    ["network"],
     "safe",
     ["dns", "network"],
-  ),
-  tool(
-    "webhook-relay",
-    "network",
-    "Webhook relay",
-    "Receive and replay webhooks into local handlers.",
-    ["web.access"],
-    "write",
-    ["webhooks", "integration"],
+    "tools/network/network-doctor#dns",
   ),
   tool(
     "browser-capture",
     "browser",
     "Page capture",
-    "Capture screenshots and readable text from any page.",
-    ["web.access"],
+    "Open a page in FRIDAY's browser, read its text and take a screenshot.",
+    ["network"],
     "safe",
     ["browser", "capture"],
+    "tools/browser/browser-pilot",
   ),
   tool(
     "browser-forms",
     "browser",
     "Form automation",
-    "Fill and submit web forms with recorded steps.",
-    ["web.access"],
+    "Click, type into and submit a web form in FRIDAY's browser; asks every time.",
+    ["network"],
     "exec",
     ["automation", "browser"],
-  ),
-  tool(
-    "browser-monitor",
-    "browser",
-    "Page monitor",
-    "Watch a page for changes and notify when it updates.",
-    ["web.access"],
-    "safe",
-    ["monitor", "browser"],
+    "tools/browser/browser-pilot#interact",
   ),
   tool(
     "clipboard",
     "system",
     "Clipboard manager",
-    "Read, write and keep a searchable clipboard history.",
+    "Read and write the clipboard and keep a clipboard history; asks every time.",
     ["system.read", "system.write"],
     "write",
     ["clipboard", "windows"],
+    "tools/automation/clipboard-manager",
   ),
   tool(
     "window-control",
     "system",
     "Window control",
-    "Focus, move, resize and arrange desktop windows.",
-    ["system.write"],
+    "List, start, focus and close application windows; asks every time.",
+    ["process.exec"],
     "exec",
     ["windows", "automation"],
-  ),
-  tool(
-    "service-control",
-    "system",
-    "Service control",
-    "Inspect and restart Windows services safely.",
-    ["system.write"],
-    "exec",
-    ["windows", "services"],
-  ),
-  tool(
-    "scheduled-task",
-    "automation",
-    "Scheduled task",
-    "Create and manage Windows scheduled tasks.",
-    ["system.write"],
-    "exec",
-    ["scheduler", "windows"],
-  ),
-  tool(
-    "macro-recorder",
-    "automation",
-    "Macro recorder",
-    "Record keyboard and mouse macros and replay them.",
-    ["system.write"],
-    "exec",
-    ["automation", "macros"],
+    "tools/applications/apps-windows",
   ),
   tool(
     "ocr-reader",
     "applications",
     "Screen OCR",
-    "Read text out of screenshots and app windows.",
+    "Read the text on the screen; asks every time.",
     ["screen.read"],
-    "safe",
+    "exec",
     ["ocr", "vision"],
+    "tools/automation/desktop-control#read_screen_text",
   ),
   tool(
     "office-docs",
     "applications",
     "Office documents",
-    "Read and write docx, xlsx and pdf documents.",
+    "Read PDF, Word, Excel and CSV files; make documents and merge, split or clean them.",
     ["fs.read", "fs.write"],
     "write",
     ["office", "documents"],
+    "tools/documents/documents",
   ),
   tool(
     "db-console",
     "developer",
     "Database console",
-    "Query SQLite and Postgres databases with saved queries.",
-    ["fs.read", "fs.write"],
-    "write",
+    "Run one read-only SELECT on a SQLite file.",
+    ["fs.read"],
+    "safe",
     ["sql", "database"],
+    "tools/data/data-toolkit#sqlite_query",
   ),
   tool(
     "test-runner",
     "developer",
     "Test runner",
-    "Detect and run the project's test suite with reports.",
-    ["sandbox.exec"],
+    "Run a project's tests; asks every time.",
+    ["process.exec"],
     "exec",
     ["tests", "ci"],
+    "tools/developer/dev-runner#run_tests",
   ),
   tool(
     "package-manager",
     "developer",
     "Package manager",
-    "Install, update and audit npm, pip and winget packages.",
-    ["sandbox.exec"],
+    "List, show and install pip and npm packages; installing asks first.",
+    ["process.exec"],
     "exec",
     ["packages", "install"],
-  ),
-  tool(
-    "log-tailer",
-    "developer",
-    "Log tailer",
-    "Tail and filter application logs in real time.",
-    ["fs.read"],
-    "safe",
-    ["logs", "debug"],
+    "tools/developer/dev-runner",
   ),
 ];
 
@@ -1801,73 +1744,41 @@ const EXTRA_TOOLS: MarketPack[] = [
     "pdf-extract",
     "developer",
     "PDF text extractor",
-    "Pull text and page structure out of local PDF documents.",
+    "Pull the text out of local PDF documents.",
     ["fs.read"],
     "safe",
     ["pdf", "documents"],
-  ),
-  tool(
-    "image-resize",
-    "automation",
-    "Image resizer",
-    "Batch resize, crop and convert images in a folder.",
-    ["fs.read", "fs.write"],
-    "write",
-    ["images", "batch"],
+    "tools/documents/documents#pdf_text",
   ),
   tool(
     "audio-transcribe",
     "system",
     "Audio transcriber",
-    "Transcribe local audio files with the on-device speech engine.",
-    ["fs.read", "fs.write"],
-    "write",
+    "Transcribe local audio or video with the on-device speech engine.",
+    ["fs.read"],
+    "safe",
     ["speech", "notes"],
+    "tools/media/media-studio#transcribe",
   ),
   tool(
     "calendar-ics",
     "automation",
     "Calendar (ICS)",
-    "Read and write .ics calendar files and list upcoming events.",
+    "Read the events of an .ics calendar and keep reminders on the desk.",
     ["fs.read", "fs.write"],
     "write",
     ["calendar", "productivity"],
-  ),
-  tool(
-    "email-draft",
-    "network",
-    "Email drafter",
-    "Compose and store email drafts as .eml files ready to send.",
-    ["fs.write"],
-    "write",
-    ["email", "productivity"],
-  ),
-  tool(
-    "ssh-console",
-    "network",
-    "SSH console",
-    "Run approved commands on a remote host over SSH.",
-    ["net.access", "system.write"],
-    "exec",
-    ["remote", "devops"],
-  ),
-  tool(
-    "printer-control",
-    "system",
-    "Printer control",
-    "List printers, queue documents and report job status on Windows.",
-    ["system.write"],
-    "write",
-    ["windows", "printing"],
+    "tools/time/reminders",
   ),
   tool(
     "screenshot-capture",
     "system",
     "Screenshot capture",
-    "Capture the screen or one window and save it to the workspace.",
-    ["system.read", "fs.write"],
+    "Capture the screen; asks every time.",
+    ["screen.read"],
     "write",
     ["screen", "vision"],
+    "tools/media/media-studio#screen_capture",
   ),
 ];
 
@@ -2392,6 +2303,9 @@ const offline = { ok: false, error: "Installing capabilities needs the FRIDAY de
 export const marketplaceSupported = () => isDesktopApp();
 
 export async function installPack(pack: MarketPack) {
+  // A shipped toolkit is already installed: nothing is written, Tools turns it on.
+  if (pack.tree === "tools" && pack.builtin)
+    return { ok: true, builtin: pack.builtin, id: pack.builtin };
   if (!isDesktopApp()) return offline;
   return (
     (await safeCall("capabilities:install", () => api()?.installCapability?.(pack) ?? null, {
@@ -2695,14 +2609,7 @@ export const STARTER_PACKS: Record<CapabilityTree, string[]> = {
     "system.disk-usage",
     "plan.breakdown",
   ],
-  tools: [
-    "fs-search",
-    "fs-archive",
-    "http-client",
-    "clipboard",
-    "screenshot-capture",
-    "log-tailer",
-  ],
+  tools: ["fs-search", "fs-archive", "clipboard", "screenshot-capture"],
   modules: ["json-tools", "text-tools", "time-tools", "markdown-kit", "sysinfo-kit"],
   plugins: ["notify-webhook", "csv-report", "env-doctor"],
   agents: [
@@ -2725,7 +2632,13 @@ export function missingStarterPacks(tree: CapabilityTree, installedIds: string[]
   const installed = new Set(installedIds);
   return (STARTER_PACKS[tree] ?? [])
     .map((slug) => packsForTree(tree).find((pack) => pack.slug === slug))
-    .filter((pack): pack is MarketPack => Boolean(pack) && !installed.has(capabilityId(pack!)));
+    .filter(
+      (pack): pack is MarketPack =>
+        Boolean(pack) &&
+        !installed.has(capabilityId(pack!)) &&
+        // A built-in tool counts as installed when its shipped toolkit is listed.
+        !(pack!.builtin && installed.has(pack!.builtin.split("#")[0]!)),
+    );
 }
 
 /** Install every missing starter pack for one tree. Reports each real result. */

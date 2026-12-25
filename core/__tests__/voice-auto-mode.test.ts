@@ -15,22 +15,37 @@ import { isContinuingCurrentGoal } from "../../src/lib/friday/brain/conversation
 const source = (path: string) => readFileSync(resolve(process.cwd(), path), "utf8");
 
 describe("Hinglish STT language handling", () => {
-  it("does not lock Whisper to hi or en for regional prefs", () => {
-    expect(whisperLanguageArg("hi-IN")).toBe("");
-    expect(whisperLanguageArg("en-IN")).toBe("");
-    expect(whisperLanguageArg("en")).toBe("");
-    expect(whisperLanguageArg("hi")).toBe("");
+  it("locks a declared English or Hindi, and keeps Auto and the Hinglish modes open", () => {
+    // A declared language is the owner saying which one he speaks: Whisper is locked to it (the kernel still opens
+    // the lock below its floor). Auto, mixed and Hinglish stay open for the per-utterance cue.
+    expect(whisperLanguageArg("en-IN")).toBe("en");
+    expect(whisperLanguageArg("en-US")).toBe("en");
+    expect(whisperLanguageArg("en")).toBe("en");
+    expect(whisperLanguageArg("hi-IN")).toBe("hi");
+    expect(whisperLanguageArg("hi")).toBe("hi");
+    expect(whisperLanguageArg("auto")).toBe("");
+    expect(whisperLanguageArg("mixed")).toBe("");
+    expect(whisperLanguageArg("")).toBe("");
+    expect(whisperLanguageArg("hi-Latn")).toBe("");
+    expect(whisperLanguageArg("hinglish-roman")).toBe("");
     expect(whisperLanguageArg("fr-FR")).toBe("fr");
   });
 
-  it("asks Whisper to keep mixed speech and technical terms", () => {
+  it("gives Whisper a short vocabulary list, never instruction sentences, and no prompt on a locked turn", () => {
     const prompt = sttInitialPrompt({
-      preference: "hi-IN",
+      preference: "auto",
       topic: "working on login bug",
+      vocab: ["Devendra", "FRIDAY", "Flow Studio"],
     });
-    expect(prompt).toMatch(/Hinglish/i);
-    expect(prompt).toMatch(/filenames/);
+    expect(prompt).toMatch(/^FRIDAY, Devendra, Flow Studio\./);
     expect(prompt).toMatch(/login bug/);
+    expect(prompt).not.toMatch(/Hinglish|translate|Preserve|speaker often/i);
+    expect(prompt.length).toBeLessThanOrEqual(360);
+    // A declared English (Whisper locked en) or Hindi (the Hindi ear) turn gets no prompt at all.
+    expect(sttInitialPrompt({ preference: "en-IN", topic: "login bug" })).toBe("");
+    expect(sttInitialPrompt({ preference: "hi-IN", topic: "login bug" })).toBe("");
+    // Hinglish keeps the vocabulary.
+    expect(sttInitialPrompt({ preference: "hi-Latn" })).toBe("FRIDAY.");
   });
 
   it("passes initial_prompt and does not slice hi-IN down to a forced hi", () => {
@@ -89,7 +104,10 @@ describe("wake, barge-in, echo, and Auto Mode loop", () => {
     expect(assistant).toContain('this.caption("user", text)');
     expect(assistant).toContain("pendingUserEcho");
     expect(assistant).toContain("adoptTranscript()");
-    expect(assistant).toContain("this.spokenUpTo = brain.getSnapshot().messages.length");
+    // What was spoken is tracked by message id, so a trimmed or replaced transcript never replays an old reply.
+    expect(assistant).toContain("this.markSpoken(brain.getSnapshot().messages)");
+    expect(assistant).toContain("private spokenIds = new Set<string>()");
+    expect(assistant).not.toContain("spokenUpTo");
   });
 });
 

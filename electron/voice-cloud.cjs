@@ -1,5 +1,5 @@
 /**
- * Cloud speech requests (Sarvam and Azure Speech), made in the main process so a key never reaches the renderer.
+ * Cloud speech requests (Sarvam, Azure Speech and Gemini speech generation), made in the main process so a key never reaches the renderer.
  *
  * Request shapes follow the providers' own pages, read on 2026-11-07, model ids, speakers and pricing re-read on 2026-12-13:
  *   Sarvam text to speech   POST https://api.sarvam.ai/text-to-speech, header `api-subscription-key`, JSON
@@ -22,10 +22,12 @@
  * electron/voice-ear-usage.cjs. Before any request the text itself is classified here
  * (the privacy firewall), so a SENSITIVE reply never leaves this PC whatever the renderer sent; a renderer
  * `sensitiveReply: true` (the whole reply was classified) can only add a refusal. Quotas are counted by the renderer's usage ledger before
- * the call. Only the two fixed hosts below are ever contacted; an error text is scrubbed of the key.
+ * the call. Only the fixed hosts below are ever contacted (Sarvam, the Azure region, and Google's Gemini API host for
+ * the Gemini speaker, whose billing is asked per model through electron/model-access.cjs); an error text is scrubbed
+ * of the key.
  */
 const { classify } = require("./privacy-firewall.cjs");
-const { stageMode, STAYED_LOCAL_NOTE } = require("./voice-mode.cjs");
+const { stageMode, STAYED_LOCAL_NOTE, cloudVoiceFor } = require("./voice-mode.cjs");
 const { buildVoiceContent, plainWithPauses } = require("./voice-ssml.cjs");
 
 const SARVAM_HOST = "api.sarvam.ai";
@@ -44,7 +46,61 @@ const SECRET_IDS = { sarvam: "voice-sarvam", "azure-speech": "voice-azure-speech
  * stage only. OpenAI's speech voices are refused as a speaker (English-optimised, paid, shutting down: see
  * docs/FRIDAY_VOICE_ENGINE.md), and Groq has no speaker.
  */
-const MODEL_KEY_EARS = new Set(["openai", "groq"]);
+const MODEL_KEY_EARS = new Set(["openai", "groq", "openrouter"]);
+
+/**
+ * Speakers that use a key from the Models store (the key is read in main by `getModelKey`, never sent to the renderer).
+ * Gemini speech generation (Google's speech-generation guide, ai.google.dev/gemini-api/docs/speech-generation, read
+ * 2026-12-20): POST https://generativelanguage.googleapis.com/v1beta/models/<model>:generateContent, header
+ * `x-goog-api-key`, body { contents: [{ parts: [{ text }] }], generationConfig: { responseModalities: ["AUDIO"],
+ * speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName } } } } }; the answer carries base64 audio in
+ * candidates[0].content.parts[].inlineData (raw 16-bit mono PCM at 24 kHz, `audio/L16;codec=pcm;rate=24000`), which is
+ * given a WAV header here. The language is detected from the text (Hindi is listed). 30 prebuilt voices; FRIDAY's
+ * default is Kore. The TTS models were "Free of charge" on the Free tier of the pricing page (read 2026-12-20). The
+ * billing firewall is asked per model through electron/model-access.cjs (`modelIsFree`), never per provider. Never
+ * run against a live account.
+ */
+const MODEL_KEY_SPEAKERS = new Set(["gemini"]);
+const GEMINI_HOST = "generativelanguage.googleapis.com";
+/** The conservative TTS model until the provider's own list has been read (pricing page: Free of charge, 2026-12-20). */
+const GEMINI_TTS_DEFAULT_MODEL = "gemini-3.8-flash-tts";
+const GEMINI_TTS_MODEL = /^gemini-[a-z0-9.-]*tts[a-z0-9.-]*$/;
+/** The prebuilt voices the speech-generation page names (read 2026-12-20); genders are not stated there. */
+const GEMINI_PREBUILT_VOICES = Object.freeze([
+  "Kore",
+  "Zephyr",
+  "Puck",
+  "Charon",
+  "Fenrir",
+  "Leda",
+  "Orus",
+  "Aoede",
+  "Callirrhoe",
+  "Autonoe",
+  "Enceladus",
+  "Iapetus",
+  "Umbriel",
+  "Algieba",
+  "Despina",
+  "Erinome",
+  "Algenib",
+  "Rasalgethi",
+  "Laomedeia",
+  "Achernar",
+  "Alnilam",
+  "Schedar",
+  "Gacrux",
+  "Pulcherrima",
+  "Achird",
+  "Zubenelgenubi",
+  "Vindemiatrix",
+  "Sadachbia",
+  "Sadaltager",
+  "Sulafat",
+]);
+const GEMINI_DEFAULT_VOICE = "Kore";
+/** A Gemini model list that could not be read is asked again after this long (the default model is used meanwhile). */
+const GEMINI_LIST_RETRY_MS = 10 * 60_000;
 
 /**
  * Providers refused while paid access is off: the renderer router's PAID_BY_DEFAULT plus every lane with no
@@ -56,6 +112,8 @@ const PAID_PROVIDERS = new Set([
   "xai",
   "sarvam",
   "groq",
+  // OpenRouter bills every audio model per use (openrouter.ai/docs/features/multimodal/audio, read 2026-12-20).
+  "openrouter",
   // Hidden until proven (research 2026-12-13): no connection is built for these, and none has a free-allowance proof.
   "google-chirp",
   "deepgram",
@@ -233,6 +291,115 @@ function parseSarvamStt(json) {
   };
 }
 
+/** A RIFF/WAVE header for raw 16-bit mono PCM, so a headerless answer plays like the WAV the page documents. */
+function pcm16ToWav(pcm, rate = 24000) {
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.writeUInt32LE(36 + pcm.length, 4);
+  header.write("WAVE", 8);
+  header.write("fmt ", 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(rate, 24);
+  header.writeUInt32LE(rate * 2, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write("data", 36);
+  header.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([header, pcm]);
+}
+
+/** The Gemini voice to ask for: the request's, else the owner's saved one, else Kore; only a prebuilt name passes. */
+function chooseGeminiVoice(asked, saved) {
+  const named = [asked, saved].find(
+    (name) => typeof name === "string" && GEMINI_PREBUILT_VOICES.includes(name),
+  );
+  return named || GEMINI_DEFAULT_VOICE;
+}
+
+/** The speech-generation request (generateContent with an AUDIO answer). The key rides in a header, never the URL. */
+function buildGeminiTts({ model, text, voice }) {
+  return {
+    url: `https://${GEMINI_HOST}/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+    headers: { "Content-Type": "application/json" },
+    keyHeader: "x-goog-api-key",
+    body: JSON.stringify({
+      contents: [{ parts: [{ text: plainWithPauses(text) || text }] }],
+      generationConfig: {
+        responseModalities: ["AUDIO"],
+        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
+      },
+    }),
+  };
+}
+
+/**
+ * The audio of a speech-generation answer as a WAV, base64: candidates[].content.parts[].inlineData of generateContent,
+ * or steps[].content[] (type audio) of the newer interactions answer shape. Raw PCM is given a WAV header.
+ */
+function parseGeminiTts(json) {
+  let data = "";
+  let mime = "";
+  for (const step of Array.isArray(json?.steps) ? json.steps : []) {
+    for (const item of Array.isArray(step?.content) ? step.content : []) {
+      if (!data && item?.type === "audio" && typeof item.data === "string") {
+        data = item.data;
+        mime = String(item.mime_type || item.mimeType || "");
+      }
+    }
+  }
+  if (!data) {
+    const parts = json?.candidates?.[0]?.content?.parts;
+    for (const part of Array.isArray(parts) ? parts : []) {
+      if (!data && typeof part?.inlineData?.data === "string") {
+        data = part.inlineData.data;
+        mime = String(part.inlineData.mimeType || "");
+      }
+    }
+  }
+  if (!data) return null;
+  const bytes = Buffer.from(data, "base64");
+  if (!bytes.length) return null;
+  const isWav = bytes.length > 12 && bytes.toString("ascii", 0, 4) === "RIFF";
+  if (isWav) return { audioBase64: data, mime: "audio/wav" };
+  const rate = Number(/rate=(\d+)/i.exec(mime)?.[1]) || 24000;
+  return { audioBase64: pcm16ToWav(bytes, rate).toString("base64"), mime: "audio/wav" };
+}
+
+/**
+ * The newest speech-generation model a Gemini model list names that the billing firewall calls free (or any one when
+ * `free` is not asked): a `-tts` id, a released one before a preview, the highest version first. Null when none fits.
+ * @param {Array<{ name?: unknown, id?: unknown }>} rows
+ * @param {(model: string) => boolean} [isFree]
+ */
+function pickGeminiTtsModel(rows, isFree = () => true) {
+  const ids = (Array.isArray(rows) ? rows : [])
+    .map((row) =>
+      String(row?.name || row?.id || "")
+        .replace(/^models\//, "")
+        .toLowerCase(),
+    )
+    .filter((id) => GEMINI_TTS_MODEL.test(id));
+  const usable = ids.filter((id) => {
+    try {
+      return isFree(id) === true;
+    } catch {
+      return false;
+    }
+  });
+  if (!usable.length) return null;
+  const version = (id) => Number(/^gemini-(\d+(?:\.\d+)?)/.exec(id)?.[1]) || 0;
+  usable.sort(
+    (a, b) =>
+      Number(/preview/.test(a)) - Number(/preview/.test(b)) ||
+      version(b) - version(a) ||
+      Number(/lite/.test(a)) - Number(/lite/.test(b)) ||
+      a.localeCompare(b),
+  );
+  return usable[0];
+}
+
 /**
  * @param {{
  *   fetchImpl?: typeof fetch,
@@ -252,7 +419,12 @@ function createVoiceCloud({
   paidUnlocked = () => false,
   hasModelKey = () => false,
   earUsage = null,
+  getModelKey = () => "",
+  modelIsFree = () => false,
+  now = Date.now,
 }) {
+  /** The Gemini speech model in use: the default until the list is read (a day-old read stands). */
+  let geminiTtsModel = { id: "", at: 0, listed: false };
   /**
    * The settings part of the gate, with no key read: cloud voice on, the provider allowed, privacy mode off, and
    * paid access on when the provider costs money. Returns the refusal, or null. Preferences that cannot be read
@@ -325,7 +497,88 @@ function createVoiceCloud({
     return { ok: true, cloud };
   }
 
+  /**
+   * The gate of a speaker that uses a Models key (Gemini): everything `refusal` asks, then the billing firewall for
+   * this model (free-proven passes; otherwise paid access must be unlocked, approved and funded), then the key, read
+   * here in main and never returned to the renderer.
+   */
+  function modelKeySpeakerGate(provider, facts = {}) {
+    const refused = refusal(provider, "speaker");
+    if (refused) return refused;
+    const cloud = (prefs() || {}).cloudVoice || {};
+    const model = String(facts.model || "");
+    let free = false;
+    try {
+      free = Boolean(model) && modelIsFree(provider, model) === true;
+    } catch {
+      free = false;
+    }
+    if (!free) {
+      let paid = false;
+      try {
+        paid = paidUnlocked() === true;
+      } catch {
+        paid = false;
+      }
+      if (
+        !paid ||
+        !(
+          cloud.paidAllowed === true &&
+          cloud.paidApproved === true &&
+          Number(cloud.spendLimitUsd) > 0
+        )
+      )
+        return {
+          ok: false,
+          error: "that speech model is not proven free and paid access is off or not approved",
+        };
+    }
+    let key = "";
+    try {
+      key = String(getModelKey(provider) || "");
+    } catch {
+      key = "";
+    }
+    if (!key) return { ok: false, error: "no key is saved for that provider" };
+    return { ok: true, key, cloud, free };
+  }
+
+  /**
+   * The newest free-proven Gemini speech model from the provider's own list, read at most once a day (bounded). A list
+   * that could not be read keeps the default for ten minutes, so a failing list never adds its wait to every clause.
+   */
+  async function geminiModel(key) {
+    const age = now() - geminiTtsModel.at;
+    const fresh =
+      geminiTtsModel.id &&
+      (geminiTtsModel.listed ? age < 24 * 60 * 60 * 1000 : age < GEMINI_LIST_RETRY_MS);
+    if (fresh) return geminiTtsModel.id;
+    const isFree = (id) => modelIsFree("gemini", id) === true;
+    const out = await call(
+      {
+        method: "GET",
+        url: `https://${GEMINI_HOST}/v1beta/models?pageSize=200`,
+        headers: {},
+        keyHeader: "x-goog-api-key",
+      },
+      key,
+      "gemini",
+      4_000,
+    );
+    let picked = null;
+    if (out.ok) {
+      const json = await out.response.json().catch(() => null);
+      picked = pickGeminiTtsModel(json?.models || json?.data, isFree);
+    }
+    geminiTtsModel = { id: picked || GEMINI_TTS_DEFAULT_MODEL, at: now(), listed: Boolean(picked) };
+    return geminiTtsModel.id;
+  }
+
   function gate(provider, stage = "speaker", facts = {}) {
+    if (MODEL_KEY_SPEAKERS.has(provider))
+      return stage === "speaker"
+        ? modelKeySpeakerGate(provider, { model: GEMINI_TTS_DEFAULT_MODEL, ...facts })
+        : { ok: false, error: "that provider has no speech-to-text connection here" };
     if (MODEL_KEY_EARS.has(provider))
       return stage === "ear"
         ? modelKeyEarGate(provider, facts)
@@ -359,11 +612,11 @@ function createVoiceCloud({
     return { ok: true };
   }
 
-  async function call(spec, key, provider) {
+  async function call(spec, key, provider, timeoutMs = TIMEOUT_MS) {
     if (typeof fetchImpl !== "function")
       return { ok: false, error: "this runtime has no network client" };
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await fetchImpl(spec.url, {
         method: spec.method || "POST",
@@ -403,16 +656,23 @@ function createVoiceCloud({
       return { ok: false, error: `speak at most ${MAX_TEXT} characters at a time` };
     const language = String(request?.language ?? "");
     if (!LANG.test(language)) return { ok: false, error: "name the language as hi-IN or en-IN" };
+    const blockedSensitive = () =>
+      request?.sensitiveReply === true || classify(text).level === "sensitive"
+        ? {
+            ok: false,
+            sensitive: true,
+            stayedLocal: STAYED_LOCAL_NOTE.sensitive,
+            error: "cloud speech is blocked for sensitive text",
+          }
+        : null;
+    // Gemini: a SENSITIVE line is refused before any gate reads a key or the model list is asked.
+    if (MODEL_KEY_SPEAKERS.has(provider))
+      return blockedSensitive() || speakGemini(provider, text, request);
     const allowed = gate(provider);
     if (!allowed.ok) return allowed;
     // The firewall runs on this side too: the renderer flag can only add a refusal, never lift one.
-    if (request?.sensitiveReply === true || classify(text).level === "sensitive")
-      return {
-        ok: false,
-        sensitive: true,
-        stayedLocal: STAYED_LOCAL_NOTE.sensitive,
-        error: "cloud speech is blocked for sensitive text",
-      };
+    const sensitiveRefusal = blockedSensitive();
+    if (sensitiveRefusal) return sensitiveRefusal;
     let spec;
     if (provider === "sarvam") {
       const speaker = request.speaker ? String(request.speaker) : "";
@@ -478,6 +738,43 @@ function createVoiceCloud({
     }
   }
 
+  /**
+   * Gemini speech generation: the gate with the default model (privacy, mode, consent, allow list, billing, key), then
+   * the newest free-proven model from the provider list, the gate again for that model, then one request. The voice is
+   * a prebuilt name (the request's, the owner's for Gemini, else Kore).
+   */
+  async function speakGemini(provider, text, request) {
+    const first = gate(provider, "speaker");
+    if (!first.ok) return first;
+    const model = await geminiModel(first.key);
+    const allowed =
+      model === GEMINI_TTS_DEFAULT_MODEL ? first : gate(provider, "speaker", { model });
+    if (!allowed.ok) return allowed;
+    let saved = "";
+    try {
+      saved = cloudVoiceFor(prefs() || {}, "gemini");
+    } catch {
+      saved = "";
+    }
+    const voice = chooseGeminiVoice(request?.voice, saved);
+    const out = await call(buildGeminiTts({ model, text, voice }), allowed.key, provider);
+    if (!out.ok) return out;
+    try {
+      const parsed = parseGeminiTts(await out.response.json());
+      if (!parsed) return { ok: false, error: "the provider returned no audio" };
+      if (parsed.audioBase64.length > MAX_AUDIO_BYTES * 1.4)
+        return { ok: false, error: "the audio was too large" };
+      return { ok: true, provider, model, voice, ...parsed };
+    } catch (error) {
+      return {
+        ok: false,
+        error: `could not read the audio (${String(error?.message || error)
+          .split(allowed.key)
+          .join("[key]")})`,
+      };
+    }
+  }
+
   /** Sarvam only: short audio (under 30 seconds) as a WAV, base64. Hinglish uses the codemix mode. */
   async function transcribe(provider, request) {
     if (provider !== "sarvam")
@@ -524,6 +821,20 @@ function createVoiceCloud({
   async function listVoices(provider) {
     const allowed = gate(provider);
     if (!allowed.ok) return { ...allowed, voices: [] };
+    if (provider === "gemini") {
+      return {
+        ok: true,
+        source: "published-list",
+        note: "Gemini has no voice list call for speech generation. These are the 30 prebuilt voices its speech-generation page names (read 2026-12-20); genders are not stated there. Kore is FRIDAY's default.",
+        voices: GEMINI_PREBUILT_VOICES.map((id) => ({
+          id,
+          label: id,
+          locale: "multi",
+          gender: "unverified",
+          styles: [],
+        })),
+      };
+    }
     if (provider === "sarvam") {
       const row = (id, gender) => ({ id, label: id, locale: "hi-IN", gender, styles: [] });
       return {
@@ -607,5 +918,14 @@ module.exports = {
   escapeXml,
   SECRET_IDS,
   MODEL_KEY_EARS,
+  MODEL_KEY_SPEAKERS,
   PAID_PROVIDERS,
+  GEMINI_TTS_DEFAULT_MODEL,
+  GEMINI_PREBUILT_VOICES,
+  GEMINI_DEFAULT_VOICE,
+  chooseGeminiVoice,
+  buildGeminiTts,
+  parseGeminiTts,
+  pickGeminiTtsModel,
+  pcm16ToWav,
 };

@@ -1,0 +1,257 @@
+{
+  "schema": 2,
+  "name": "Screen Recorder",
+  "version": "2.0.0",
+  "category": "media",
+  "summary": "Record the screen, a display, a region or a window to MP4 (asks; needs screen vision on), stop it, see the status and recordings, trim the last one.",
+  "description": "Records what is on the screen with FFmpeg on Windows: the whole desktop, one display, a region or one window, at 5 to 60 frames a second, for up to two hours, with system sound from a loopback device such as Stereo Mix when you ask (never the microphone). It works only while screen vision is on in Settings, the capture indicator shows while it records, and it appears under Running now; Stop everything ends it and keeps what was recorded. Recordings are saved in assets/recordings in the FRIDAY folder.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["screen.read", "fs.write"],
+  "risk": "write",
+  "keywords": [
+    "screen recorder",
+    "record screen",
+    "screen recording",
+    "capture video",
+    "record window",
+    "screencast"
+  ],
+  "inputs": ["source", "fps", "systemAudio", "maxMinutes", "region", "limit", "start", "end"],
+  "requires": {
+    "bins": [
+      {
+        "bin": "ffmpeg",
+        "catalogId": "FFmpeg"
+      }
+    ]
+  },
+  "approvalPrompt": "FRIDAY wants to RECORD your screen with the Screen Recorder. Allow this?",
+  "actions": {
+    "sources": {
+      "summary": "List the displays and windows that can be recorded",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["displays", "windows to record"],
+      "phrases": [
+        "what can you record",
+        "list the screens I can record",
+        "kaunsi screen record ho sakti hai"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "start": {
+      "summary": "Start recording the screen, a display, a region or a window",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["start recording", "record screen"],
+      "phrases": [
+        "record my screen",
+        "start a screen recording",
+        "record the {source} window",
+        "screen record karo",
+        "स्क्रीन रिकॉर्ड करो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "requires": {
+        "bins": [
+          {
+            "bin": "ffmpeg",
+            "catalogId": "FFmpeg"
+          }
+        ],
+        "platform": ["win32"]
+      },
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "A display number (0, 1, …) or a window title. Default: the main display.",
+            "maxLength": 256
+          },
+          "fps": {
+            "type": "integer",
+            "description": "Frames per second, 5-60 (default 30).",
+            "minimum": 5,
+            "maximum": 60
+          },
+          "systemAudio": {
+            "type": "boolean",
+            "description": "Also record what the PC plays (a loopback device; never the microphone)."
+          },
+          "maxMinutes": {
+            "type": "integer",
+            "description": "Stop after this many minutes, 1-120 (default 30).",
+            "minimum": 1,
+            "maximum": 120
+          },
+          "region": {
+            "type": "object",
+            "description": "Only this part of the screen: {x, y, w, h} in pixels.",
+            "properties": {
+              "x": {
+                "type": "integer",
+                "description": "Left.",
+                "minimum": 0,
+                "maximum": 100000
+              },
+              "y": {
+                "type": "integer",
+                "description": "Top.",
+                "minimum": 0,
+                "maximum": 100000
+              },
+              "w": {
+                "type": "integer",
+                "description": "Width.",
+                "minimum": 16,
+                "maximum": 100000
+              },
+              "h": {
+                "type": "integer",
+                "description": "Height.",
+                "minimum": 16,
+                "maximum": 100000
+              }
+            }
+          }
+        }
+      },
+      "example": {
+        "fps": 30,
+        "maxMinutes": 10
+      },
+      "approvalPrompt": "FRIDAY wants to START RECORDING your screen (up to {maxMinutes} minutes). Allow this?"
+    },
+    "stop": {
+      "summary": "Stop the recording and keep the file",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["stop recording"],
+      "phrases": [
+        "stop recording",
+        "stop the screen recording",
+        "recording band karo",
+        "रिकॉर्डिंग बंद करो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "status": {
+      "summary": "Is a recording running, and for how long",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["recording status"],
+      "phrases": [
+        "am I being recorded",
+        "is the screen recording on",
+        "recording chal rahi hai kya"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "recordings": {
+      "summary": "List the recent screen recordings",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["recordings", "my recordings"],
+      "phrases": ["show my screen recordings", "list recent recordings", "meri recordings dikhao"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "description": "How many (1-200, default 20).",
+            "minimum": 1,
+            "maximum": 200
+          }
+        }
+      },
+      "example": {
+        "limit": 5
+      },
+      "approvalPrompt": null
+    },
+    "trim_last": {
+      "summary": "Trim the latest recording (saves a new file)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["trim recording", "cut recording"],
+      "phrases": [
+        "trim the last recording from {start} to {end}",
+        "pichli recording ko {start} se {end} tak kaato"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "requires": {
+        "bins": [
+          {
+            "bin": "ffmpeg",
+            "catalogId": "FFmpeg"
+          }
+        ]
+      },
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["start"],
+        "properties": {
+          "start": {
+            "type": "string",
+            "description": "Where the part starts. Seconds (90) or a time like 1:30 or 00:01:30.5.",
+            "maxLength": 32
+          },
+          "end": {
+            "type": "string",
+            "description": "Where it ends (default: the end). Seconds (90) or a time like 1:30 or 00:01:30.5.",
+            "maxLength": 32
+          }
+        }
+      },
+      "example": {
+        "start": "0:05",
+        "end": "1:00"
+      },
+      "approvalPrompt": "FRIDAY wants to TRIM your latest screen recording and save the part as a new file. Allow this?"
+    }
+  }
+}

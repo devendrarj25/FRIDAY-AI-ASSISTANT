@@ -14,8 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from db import Storage  # noqa: E402
 from planner import MAX_PLAN_STEPS, RESULT_CAP, TOTAL_RESULT_CAP, Planner  # noqa: E402
-from tests.test_planner_control import PLAN_SAFE, FlakyTools  # noqa: E402
-from tests.test_planner_resume import FakeAuthority, FakeMemory, FakeRouter  # noqa: E402
+from test_planner_control import PLAN_SAFE, FlakyTools  # noqa: E402
+from test_planner_resume import FakeAuthority, FakeMemory, FakeRouter  # noqa: E402
 
 
 @pytest.fixture

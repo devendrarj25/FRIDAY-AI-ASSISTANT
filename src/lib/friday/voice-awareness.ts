@@ -101,6 +101,7 @@ export function formatVoiceInventory(facts: VoiceAwarenessFacts): string {
     lines.push(`- Manual voice pick: ${facts.speakingPick}.`);
   lines.push(
     "- The cloud realtime voice (Settings, Voice) is a separate chat: it has no tools, no memory and no approvals. Auto mode is the only microphone session.",
+    "- Live conversation (Settings, Voice, off by default) is speech to speech inside Auto mode through Gemini Live, only with a model the billing record proves free (or paid access on): it carries FRIDAY's persona and a memory digest with sensitive lines removed, may run only the safe tools that are on, through the one tool gate (a write or exec action waits for a normal turn and the owner's yes), and closes on mute, pause, Stop everything, leaving Auto or a privacy change.",
   );
   return lines.join("\n");
 }

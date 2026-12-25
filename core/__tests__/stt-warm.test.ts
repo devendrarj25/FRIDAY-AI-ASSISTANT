@@ -31,7 +31,10 @@ describe("the shared warm-up (main process)", () => {
     expect(first.settled).toBe(false);
     t = 4000;
     tracker.setStage("model");
-    expect(tracker.view()).toEqual({ stage: "model", elapsedMs: 4000 });
+    // The new stage starts its own clock; the run's clock keeps counting from the start.
+    expect(tracker.view()).toEqual({ stage: "model", elapsedMs: 4000, stageElapsedMs: 0 });
+    t = 6000;
+    expect(tracker.view()).toEqual({ stage: "model", elapsedMs: 6000, stageElapsedMs: 2000 });
     release();
     await new Promise((r) => setTimeout(r, 5));
     expect(tracker.view()).toBeNull();

@@ -388,9 +388,20 @@ function knownRows(cfg) {
   return out;
 }
 
+/**
+ * The free space (GB) the CMD build needs after setup on this drive (`deps.buildReserveGb`, from scripts/prefetch-models.cjs
+ * buildReserveGbFor): held back from every download of the plan; 0 when setup does not run for the build.
+ */
+const buildReserveGbOf = (deps) => Math.max(0, num(deps?.buildReserveGb) ?? 0);
+
 /** The processor architecture the facts carry ("x64", "arm64"), or "". */
 const archOf = (f) =>
-  text(f.arch) || text(f.os?.arch) ? require("./llama-runtime.cjs").archOf(f) : "";
+  text(f.arch) || text(f.os?.arch) || text(f.cpu?.arch)
+    ? require("./llama-runtime.cjs").archOf(f)
+    : "";
+/** True for an x64 FRIDAY running by emulation on an ARM64 PC; the probe's `cpu.arch` carries it, the process arch does not. */
+const emulatedOf = (f) =>
+  [f.cpu?.arch, f.arch, f.os?.arch].some((r) => /^x64-emulated-on-arm64$/i.test(text(r) || ""));
 
 /**
  * A cap on the size of a model that runs on the CPU: no AVX2 (llama.cpp falls back to its plain build) and ARM64
@@ -1409,7 +1420,9 @@ function chatModelFor(facts, options = {}) {
           .sort((a, b) => b.rank - a.rank)[0] || win;
   // A CPU-only PC below the RAM floor (8 GB) plans no chat model: the one below-floor notice. (A whole plan below the floor,
   // with or without a card and with the Windows build, is stopped in `stopAtFloor`.)
-  const floorStop = mem.gpu ? null : thresholds.floorCheck({ ramGb: mem.ramTotal });
+  const floorStop = mem.gpu
+    ? null
+    : thresholds.floorCheck({ ramGb: mem.ramTotal, ramInstalledGb: f.ramInstalledGb });
   const belowFloor = floorStop !== null && !floorStop.supported;
   const winner = fits[0] && !belowFloor ? withSibling(fits[0]) : null;
   // No best model reaches the speed floor (a weak processor): the lightest `fast` model of the table stands alone.
@@ -1821,7 +1834,8 @@ function planChat(f, deps, ctx) {
     ...(isRecord(deps.measured) ? { measured: deps.measured } : {}),
     ...(num(deps.speechBudgetGb) !== null ? { speechBudgetGb: deps.speechBudgetGb } : {}),
     ...(num(ctx.speechVramGb) > 0 ? { speechVramGb: ctx.speechVramGb } : {}),
-    diskReserveGb: ctx.diskReserveGb,
+    // what this setup's own downloads take, plus the room the CMD build needs after it (deps.buildReserveGb)
+    diskReserveGb: (num(ctx.diskReserveGb) ?? 0) + buildReserveGbOf(deps),
   });
   const base = {
     runner: "ollama",
@@ -2164,7 +2178,7 @@ function planPackages(f, deps, tight = false) {
   // Runtime of PyPI from driver 580, the CUDA 12.9 extras with the newest final CUDA 12 ONNX Runtime of its feed (read at
   // run time, `wheel:onnxruntime-gpu-cu12`) for 576 to 579, DirectML below that or when the driver version is unknown. The speech libraries above (CUDA 12, for the ear) are the same on every tier.
   const stack = card
-    ? require("./engine-install.cjs").gpuStackFor(card.driver ?? f.driverVersion)
+    ? require("./engine-install.cjs").gpuStackFor(card.driver ?? f.driverVersion, card.computeCap)
     : { tier: "none", bundles: [] };
   const ortLibsId =
     stack.tier === "cuda13" ? "cuda13-libs" : stack.tier === "cuda12" ? "cuda12-ort-libs" : null;
@@ -2394,7 +2408,8 @@ function voicePhaseBytes(voice, total, deps = {}) {
   return { "voice-packs": packBytes, "voice-models": whole - packBytes };
 }
 
-function planVoice(f, deps, chat, packages, reserveBytes = 0) {
+function planVoice(f, deps, chat, packages, extraReserveBytes = 0) {
+  const reserveBytes = extraReserveBytes + buildReserveGbOf(deps) * GIB;
   if (!text(deps.root))
     return {
       planned: false,
@@ -2498,7 +2513,7 @@ function pcOf(f, view) {
     arch: archOf(f) || null,
     // false when the architecture fact is missing (an empty or failed probe): the plan then assumes x64 and says so.
     measured: Boolean(archOf(f)),
-    emulated: /^x64-emulated-on-arm64$/i.test(text(f.arch) || text(f.os?.arch) || ""),
+    emulated: emulatedOf(f),
     diskMedia: media === "ssd" || media === "hdd" || media === "scm" ? media : null,
     // Every real graphics part, for the fingerprint: vendor, label, memory and whether it shares system memory.
     gpus: view.real.map((g) => ({
@@ -3407,7 +3422,8 @@ function buildSetupPlan(facts, deps = {}) {
     chatPullBytes(chat, held, realChat) +
     voiceBytes;
   const diskFreeBytes = positive(f.diskFreeGb) !== null ? positive(f.diskFreeGb) * DISK_GB : null;
-  const reserveBytes = DISK_GB * (num(cfgTiers?.rules?.diskReserveGb) ?? 1);
+  const reserveBytes =
+    DISK_GB * ((num(cfgTiers?.rules?.diskReserveGb) ?? 1) + buildReserveGbOf(deps));
   let room =
     diskFreeBytes === null
       ? null
@@ -3492,7 +3508,11 @@ function buildSetupPlan(facts, deps = {}) {
   const bytesOf = (rows, pick) =>
     rows.filter(pick).reduce((n, row) => n + (positive(row.bytes) ?? 0), 0);
   const trainingBytes = bytesOf(optionalGroups.training, (row) => carried(row) && !row.present);
-  const floor = thresholds.floorCheck({ osBuild: f.os?.build, ramGb: f.ramGb });
+  const floor = thresholds.floorCheck({
+    osBuild: f.os?.build,
+    ramGb: f.ramGb,
+    ramInstalledGb: f.ramInstalledGb,
+  });
   const planned = (bytes) => (offline || !floor.supported ? 0 : bytes);
   const budgets = platform.driveBudgets(
     {

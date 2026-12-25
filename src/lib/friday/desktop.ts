@@ -631,6 +631,33 @@ export type VoiceBudget = {
   gpuDeferred?: { needs: "cuda-runtime"; vramGb: number; detail: string };
 };
 
+/**
+ * The named facts of the speech ear (electron/stt.cjs earFacts): which model, on which device and precision, the load
+ * stage and its seconds, what a load waits behind, the speech card block, a stand-in size and the plan. Older shells
+ * send none of them.
+ */
+export type SttNamedFacts = {
+  fallback?: string;
+  device?: string;
+  computeType?: string;
+  stage?: string;
+  stageSeconds?: number;
+  waitingFor?: string;
+  cudaBlock?: { at: string; cause: string; kind: string } | null;
+  substitute?: { wanted: string; used: string; why: string } | null;
+  planned?: { device: string; size: string } | null;
+  restarting?: string;
+  /** The split of the last load (kernel/stt.py loadStages) and the time it queued for the model-load slot. */
+  loadStages?: {
+    device?: string;
+    computeType?: string;
+    vramProbeMs?: number;
+    openMs?: number;
+    warmMs?: number;
+    queueMs?: number;
+  };
+};
+
 /** The speech worker's own account of what it holds (electron/stt.cjs `workerCacheOf`). */
 export type SttWorkerCache = {
   loadedModels: Array<{ name: string; engine: string; loadMs: number | null }>;
@@ -1321,26 +1348,28 @@ type DesktopApi = {
     force?: boolean,
     localOnly?: boolean,
     warm?: boolean,
-  ) => Promise<{
-    available: boolean;
-    ready?: boolean;
-    engine: string;
-    model?: string;
-    reason?: string | null;
-    moonshineReady?: boolean;
-    windowsSpeech?: boolean;
-    hinglishEarTrelisReady?: boolean;
-    hinglishEarSkipped?: string;
-    dependency?: string;
-    worker?: string;
-    inference?: string;
-    loadCount?: number;
-    /** The crash cause code and the CUDA block (electron/stt.cjs). */
-    exitCause?: string;
-    cudaBlocked?: string;
-    /** What the speech worker holds right now; null while no worker is up or an older worker sends none. */
-    cache?: SttWorkerCache | null;
-  }>;
+  ) => Promise<
+    {
+      available: boolean;
+      ready?: boolean;
+      engine: string;
+      model?: string;
+      reason?: string | null;
+      moonshineReady?: boolean;
+      windowsSpeech?: boolean;
+      hinglishEarTrelisReady?: boolean;
+      hinglishEarSkipped?: string;
+      dependency?: string;
+      worker?: string;
+      inference?: string;
+      loadCount?: number;
+      /** The crash cause code and the CUDA block (electron/stt.cjs). */
+      exitCause?: string;
+      cudaBlocked?: string;
+      /** What the speech worker holds right now; null while no worker is up or an older worker sends none. */
+      cache?: SttWorkerCache | null;
+    } & SttNamedFacts
+  >;
   onSttProgress?: (cb: (payload: SttProgressPayload) => void) => () => void;
   installStt?: (options?: { upgrade?: boolean }) => Promise<{
     ok: boolean;
@@ -1361,6 +1390,10 @@ type DesktopApi = {
     multilingual?: boolean;
     /** The opt-in large Hinglish ear; nothing is sent when it is off. */
     hinglishEar?: "trelis";
+    /** The owner's Hinglish script (Settings, Voice): "roman" keeps a mixed turn off the Devanagari Hindi ear. */
+    script?: "roman" | "devanagari";
+    /** Lock the decode to one language (the hearing self-test reads English). */
+    lock?: "en" | "hi";
     speechPref?: string;
     sttSize?: string;
     keepWav?: boolean;
@@ -1623,6 +1656,32 @@ type DesktopApi = {
   }>;
   /** Stop the running voice repair at the file in flight; the steps after it are skipped and the check still runs. */
   cancelVoiceRepair?: () => Promise<{ ok: boolean; running: boolean }>;
+  /** The Live conversation's function declarations: the safe, on toolkit actions the kernel's model also sees. */
+  liveTools?: () => Promise<{
+    ok: boolean;
+    tools: Array<{ name: string; description?: string; parameters?: Record<string, unknown> }>;
+    error?: string;
+  }>;
+  /** One Live function call through main's tool gate: only a safe, on action runs; anything else needs the owner. */
+  liveToolCall?: (
+    wire: string,
+    args: Record<string, unknown>,
+  ) => Promise<{
+    ok: boolean;
+    output?: unknown;
+    error?: string;
+    needsOwner?: boolean;
+    withheld?: boolean;
+  }>;
+  /** The ear's named facts now (model, device, stage and seconds, card block, plan): no probe, no ping, no load. */
+  earFacts?: () => Promise<
+    SttNamedFacts & { engine?: string; model?: string; ready?: boolean; reason?: string | null }
+  >;
+  /** Retry on GPU: clears the speech card block (a CUDA death of the worker) and warms the ear on the card again. */
+  retrySpeechGpu?: () => Promise<{
+    ok: boolean;
+    status?: SttNamedFacts & { engine?: string; reason?: string | null };
+  }>;
   /** The speech budget of this PC: profile, the size of the primary ear, the resident cap, the memory it may use. */
   voiceBudget?: () => Promise<VoiceBudget>;
   /** Settings > Voice: the engine mode as the main process reads it, the cloud lanes that are visible and usable, and the local ears and voices. */

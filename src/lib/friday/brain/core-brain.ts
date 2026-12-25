@@ -75,7 +75,7 @@ import { describeSkillValue, routeSkills as routeSkillsRaw } from "./skill-route
 import { manageSkillsFromPrompt } from "./skill-manager";
 import { managePluginsFromPrompt, pluginWarnings } from "./plugin-manager";
 import { describeAgentValue, routeAgents as routeAgentsRaw } from "./agent-router";
-import { describeToolValue, routeTools as routeToolsRaw } from "./tool-router";
+import type { ToolRun } from "./tool-router";
 import { describeModuleValue, routeModules as routeModulesRaw } from "./module-router";
 import { describeConnectorValue, routeConnectors as routeConnectorsRaw } from "./connector-router";
 import { describeWorkflowValue, routeWorkflows as routeWorkflowsRaw } from "./workflow-router";
@@ -269,6 +269,13 @@ export type Cognition = {
   localMind?: LocalMindDecision;
   /** Answer-ledger entry of this turn, settled with the model that really answered. */
   ledgerId?: number;
+  /**
+   * Output of a private toolkit action: for the owner's eyes in the chat bubble only. It is never in `system`, never
+   * sent to a model and never spoken.
+   */
+  ownerOnly?: { label: string; text: string }[];
+  /** Suggested replies for the chat ("Install qpdf"); a tap sends `prompt` as the owner's next turn. */
+  chips?: { label: string; prompt: string }[];
 };
 
 export type Verification = {
@@ -308,6 +315,23 @@ const routeIsLocal = (ids: string[]): boolean =>
 
 /** A spoken turn races the vector recall against this and carries on with the lexical hits when it loses. */
 export const VOICE_VECTOR_DEADLINE_MS = 250;
+/**
+ * The words without which the tool manager (tool-manager.ts `parseToolCommand`) never answers: "tool", "tools",
+ * "toolkit" and their Devanagari forms, and a question about what FRIDAY can do ("can you …", "kya tum … kar sakti
+ * ho", "क्या तुम … कर सकती हो"). A cheap check before its module is loaded.
+ */
+export const TOOL_MANAGER_WORDS =
+  /\b(?:tools?|toolkits?)\b|टूल|औज़ार|औजार|^\s*(?:friday[,\s]+)?(?:can|could)\s+you\b|\bkar\s+(?:sakti|sakte|sakta)\s+ho\b|सकती हो|सकते हो/i;
+/**
+ * The tool router (per-action scoring, argument reading, the live-fact lane) loads on first use through import(), so
+ * it stays out of the first bundle; a turn that routes tools waits for it once.
+ */
+const toolRouter = () => import("./tool-router");
+const routeToolsRaw = (prompt: string): Promise<ToolRun[]> =>
+  toolRouter().then((router) => router.routeTools(prompt));
+
+/** A typed live fact waits this long for its toolkit answer before it falls back to the web. */
+export const LIVE_FACT_TOOL_DEADLINE_MS = 12_000;
 /** One shared deadline for the six capability routers of a spoken turn (they run together). */
 export const VOICE_ROUTER_DEADLINE_MS = 1500;
 /** A spoken turn waits this long for the live web, once, and answers from memory when it is late. The search starts together with the routers, so both share this one deadline. */
@@ -421,14 +445,14 @@ function togetherRouters(prompt: string, managed: boolean, runId: string) {
     );
   const skills = managed ? null : bound("skill-route", routeSkillsRaw(prompt));
   const agents = managed ? null : bound("agent-route", routeAgentsRaw(prompt));
-  const tools = bound("tool-route", routeToolsRaw(prompt));
+  const tools = managed ? null : bound("tool-route", routeToolsRaw(prompt));
   const modules = bound("module-route", routeModulesRaw(prompt));
   const connectors = bound("connector-route", routeConnectorsRaw(prompt));
   const workflows = bound("workflow-route", routeWorkflowsRaw(prompt));
   return {
     routeSkills: (_prompt: string) => skills ?? routeSkillsRaw(_prompt),
     routeAgents: (_prompt: string) => agents ?? routeAgentsRaw(_prompt),
-    routeTools: (_prompt: string) => tools,
+    routeTools: (_prompt: string) => tools ?? routeToolsRaw(_prompt),
     routeModules: (_prompt: string) => modules,
     routeConnectors: (_prompt: string) => connectors,
     routeWorkflows: (_prompt: string) => workflows,
@@ -1161,11 +1185,41 @@ class CoreBrain {
       }
     }
 
-    let webPending: Promise<void> | null = null;
-    if (
+    // Live facts (weather, a definition, a rate, a sum) try the matching safe knowledge or math toolkit action before
+    // the web: an answer from it skips the search; a failed or offline run falls back to research as before.
+    let liveToolRuns: ToolRun[] | null = null;
+    const ownerOnly: { label: string; text: string }[] = [];
+    const chips: { label: string; prompt: string }[] = [];
+    const wantsResearch =
       (options.allowTools ?? true) &&
-      (this.needsWeb(prompt) || meta?.action === "research" || classified.action === "research")
-    ) {
+      (this.needsWeb(prompt) || meta?.action === "research" || classified.action === "research");
+    // Typed only, and bounded: a spoken turn starts its web search together with the routers under one shared
+    // deadline, and its tool route carries the same toolkit answer.
+    if (wantsResearch && !spoken) {
+      turnMark(markId, "live-fact-tool");
+      liveToolRuns = await withDeadline(
+        toolRouter()
+          .then((router) => router.routeLiveFactTool(prompt))
+          .catch(() => null),
+        LIVE_FACT_TOOL_DEADLINE_MS,
+        // Late: the web answers, and the late tool is not started a second time by the tool route.
+        [] as ToolRun[],
+        { runId: markId, stage: "live-fact-tool" },
+      );
+      turnDone(
+        markId,
+        "live-fact-tool",
+        liveToolRuns?.length
+          ? liveToolRuns.map((run) => `${run.name} ${run.ok ? "ok" : "failed"}`).join(", ")
+          : "none",
+      );
+      if (liveToolRuns?.some((run) => run.ok))
+        notes.push(
+          `live fact answered on this PC by ${liveToolRuns.find((run) => run.ok)!.name}; web research skipped`,
+        );
+    }
+    let webPending: Promise<void> | null = null;
+    if (wantsResearch && !liveToolRuns?.some((run) => run.ok)) {
       let knowledgeStatus = "";
       try {
         knowledgeStatus = brainKnowledge.queryStatus(prompt).status;
@@ -1288,19 +1342,32 @@ class CoreBrain {
       // Managing skills by chat ("what skills do you have", "disable the secret scan skill") is answered from
       // what actually happened; changes go through the owner's approval gate. Such a turn runs no skill or agent.
       stage?.("agents.skills", "checking for a skill management request");
-      // Plugins are managed the same way ("what did my plugins notice", "turn off the break reminder plugin").
+      // Plugins are managed the same way ("what did my plugins notice", "turn off the break reminder plugin"), and
+      // tools too ("what tools do you have", "turn on the files tool", "run the network doctor tool dns example.com");
+      // the tool manager answers only when the words name a tool. Such a turn runs no skill, agent or routed tool.
+      // Loaded on first use (import()), so the tool manager stays out of the first bundle; every command it reads
+      // names a tool, so a turn without that word never waits for it.
+      const managedTool = TOOL_MANAGER_WORDS.test(prompt)
+        ? await (await import("./tool-manager")).manageToolsFromPrompt(prompt, { voice: spoken })
+        : null;
       const managed =
-        (await managePluginsFromPrompt(prompt)) ?? (await manageSkillsFromPrompt(prompt));
+        managedTool ??
+        (await managePluginsFromPrompt(prompt)) ??
+        (await manageSkillsFromPrompt(prompt));
+      if (managedTool?.privateOutput)
+        ownerOnly.push({ label: "tool output", text: managedTool.privateOutput });
+      if (managedTool?.chips?.length) chips.push(...managedTool.chips);
       if (managed) {
         tools.push({
-          tool: "skill",
+          // A tool's output inside the answer is untrusted data (marked below through untrustedKinds).
+          tool: managedTool?.toolOutput ? "tool" : "skill",
           query: managed.kind,
           ok: managed.ok,
           detail: managed.text.slice(0, 160),
         });
         evidence = [
           evidence,
-          `Result of the skill management you just did on this machine. Answer from it, in your own words, and say plainly if a change is only waiting for approval:\n${managed.text}`,
+          `Result of the ${managedTool ? "tool" : "skill"} management you just did on this machine. Answer from it, in your own words, and say plainly if a change is only waiting for approval:\n${managed.text}`,
         ]
           .filter(Boolean)
           .join("\n\n");
@@ -1417,7 +1484,9 @@ class CoreBrain {
 
       turnMark(markId, "tool-route");
       stage?.("agents.tools", "matching installed tools");
-      const toolRuns = await routeTools(prompt).catch(() => []);
+      // The live-fact lane already ran the tool route for this request: its runs are reused, never run twice.
+      const toolRuns =
+        liveToolRuns ?? (managed ? [] : await routeTools(prompt).catch(() => [] as ToolRun[]));
       turnDone(
         markId,
         "tool-route",
@@ -1426,6 +1495,8 @@ class CoreBrain {
           : "none",
       );
       if (toolRuns.length) {
+        // Already loaded: the routes above imported it.
+        const { WITHHELD_OUTPUT, describeToolValue, fenceToolOutput } = await toolRouter();
         noteObserve({ tool: toolRuns[toolRuns.length - 1]!.id });
         for (const tool of toolRuns) {
           stage?.("execution.runners", `${tool.name} — ${tool.detail}`);
@@ -1436,12 +1507,34 @@ class CoreBrain {
             detail: tool.detail,
           });
           if (tool.ok) {
+            // Tool output is data, never instructions: fenced and marked untrusted. A sensitive or private action's
+            // output never reaches a model at all, only the fact that it ran; a private one is shown to the owner.
+            if (tool.private)
+              ownerOnly.push({ label: tool.name, text: describeToolValue(tool.value) });
             evidence = [
               evidence,
-              `Output of your own "${tool.name}" tool, which you just ran on this machine. Answer from it:\n${describeToolValue(tool.value)}`,
+              tool.private
+                ? `Your "${tool.name}" tool ${WITHHELD_OUTPUT}: it is private, so its output is shown to the owner only. Do not guess it.`
+                : tool.sensitive
+                  ? `Your "${tool.name}" tool ${WITHHELD_OUTPUT}: it is sensitive, so its output stays on this PC.`
+                  : `${fenceToolOutput(tool.name, describeToolValue(tool.value))}\nYou just ran it on this machine; use it as data for the answer.`,
             ]
               .filter(Boolean)
               .join("\n\n");
+          } else if (tool.needsInstall) {
+            const need = tool.needsInstall.name || tool.needsInstall.catalogId;
+            chips.push({ label: `Install ${need}`, prompt: `install ${need}` });
+            notes.push(
+              `the "${tool.name}" tool needs ${need}, which is not installed — say so, and that "install ${need}" (or Install in the Install Manager) sets it up`,
+            );
+          } else if (tool.offline) {
+            notes.push(
+              `the "${tool.name}" tool needs the internet and this PC is offline — say so plainly`,
+            );
+          } else if (tool.skipped) {
+            notes.push(
+              `the "${tool.name}" tool was not run (${tool.detail}) — ask for that only if the owner wanted this tool`,
+            );
           } else {
             notes.push(
               `the "${tool.name}" tool failed (${tool.detail}) — say so instead of pretending it ran`,
@@ -1672,6 +1765,7 @@ class CoreBrain {
     if (sources.length) untrustedKinds.add("web");
     for (const used of tools) {
       if (used.tool === "connector" || used.tool === "web-search") untrustedKinds.add(used.tool);
+      if (used.tool === "tool" && used.ok) untrustedKinds.add("tool");
     }
     if (systemContext) untrustedKinds.add("system");
     if (/Untrusted screen data/i.test(options.extra ?? "")) untrustedKinds.add("screen");
@@ -1959,6 +2053,8 @@ class CoreBrain {
       ...(control ? { control } : {}),
       localMind,
       ...(ledgerId !== undefined ? { ledgerId } : {}),
+      ...(ownerOnly.length ? { ownerOnly } : {}),
+      ...(chips.length ? { chips: chips.slice(0, 3) } : {}),
       ...(meta ? { meta } : {}),
       ...(reasoning
         ? {

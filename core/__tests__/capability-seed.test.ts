@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
 import { ESSENTIAL_SLUGS, essentialPacks, isEssential } from "@/lib/friday/capability-seed";
-import { MARKET_PACKS, capabilityId } from "@/lib/friday/marketplace";
+import { MARKET_PACKS, capabilityId, installPack } from "@/lib/friday/marketplace";
+
+const ROOT = path.resolve(__dirname, "../..");
 
 describe("preinstalled capability pack", () => {
   it("references only packs that exist in the canonical catalog", () => {
@@ -24,8 +28,37 @@ describe("preinstalled capability pack", () => {
 
   it("covers every capability tree with unique ids", () => {
     const trees = new Set(essentialPacks().map((p) => p.tree));
-    for (const tree of ["skills", "tools", "agents", "modules", "plugins", "workflows"]) {
+    for (const tree of ["skills", "agents", "modules", "plugins", "workflows"]) {
       expect(trees.has(tree as never)).toBe(true);
+    }
+    // Tools ship built in as toolkits with their safe actions on, so the starter kit seeds none, and every
+    // catalogue tool entry is one of those toolkits (installing it writes nothing).
+    expect(ESSENTIAL_SLUGS.tools).toEqual([]);
+    const toolkits = new Set(
+      fs
+        .readdirSync(path.join(ROOT, "tools"), { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .flatMap((entry) =>
+          fs
+            .readdirSync(path.join(ROOT, "tools", entry.name), { withFileTypes: true })
+            .filter((child) =>
+              fs.existsSync(path.join(ROOT, "tools", entry.name, child.name, "tool.json")),
+            )
+            .map((child) => `tools/${entry.name}/${child.name}`),
+        ),
+    );
+    expect(toolkits.size).toBeGreaterThanOrEqual(20);
+    const toolPacks = MARKET_PACKS.filter((p) => p.tree === "tools");
+    expect(toolPacks.length).toBeGreaterThan(5);
+    for (const pack of toolPacks) {
+      const [toolkit, action] = String(pack.builtin || "").split("#");
+      expect(toolkits.has(toolkit!), pack.slug).toBe(true);
+      if (action) {
+        const manifest = JSON.parse(
+          fs.readFileSync(path.join(ROOT, toolkit!, "tool.json"), "utf8"),
+        );
+        expect(manifest.actions[action], `${pack.slug} -> ${pack.builtin}`).toBeDefined();
+      }
     }
     const ids = essentialPacks().map(capabilityId);
     expect(new Set(ids).size).toBe(ids.length);
@@ -34,5 +67,14 @@ describe("preinstalled capability pack", () => {
   it("keeps catalog slugs unique per tree", () => {
     const ids = MARKET_PACKS.map((p) => `${p.tree}:${p.slug}`);
     expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it("installs a built-in tool entry without writing anything", async () => {
+    const pack = MARKET_PACKS.find((p) => p.tree === "tools" && p.slug === "fs-search")!;
+    expect(await installPack(pack)).toEqual({
+      ok: true,
+      builtin: "tools/filesystem/files#search",
+      id: "tools/filesystem/files#search",
+    });
   });
 });

@@ -1,0 +1,432 @@
+{
+  "schema": 2,
+  "name": "Processes, Services & Startup",
+  "version": "1.0.0",
+  "category": "system",
+  "summary": "The busiest programs, process details and tree, listening ports, services, startup apps and file locks.",
+  "description": "Task Manager depth for FRIDAY. Reads (busiest programs, one process in detail with secrets hidden in its command line, the process tree, this PC's own listening ports, services, startup apps, who holds a file open) are safe. Turning a startup app on or off asks and returns the previous value. Ending a program and starting, stopping or restarting a service are off until you turn them on; core Windows processes, the desktop shell and FRIDAY itself are always refused, and services need administrator approval. Windows only.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["system.read", "system.process"],
+  "risk": "exec",
+  "keywords": [
+    "task manager",
+    "processes",
+    "services",
+    "startup",
+    "ports",
+    "kill",
+    "end task",
+    "file lock"
+  ],
+  "inputs": ["by", "limit", "name", "pid", "filter", "state", "path", "force", "allowShell"],
+  "approvalPrompt": "FRIDAY wants to change a running program, service or startup app on this PC. Allow this?",
+  "requires": {
+    "platform": ["win32"]
+  },
+  "actions": {
+    "top": {
+      "summary": "Show the programs using the most CPU or memory",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["top", "cpu", "memory", "busy", "slow"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "by": {
+            "type": "string",
+            "description": "cpu or memory (default cpu).",
+            "enum": ["cpu", "memory"]
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many, 1 to 50 (default 15).",
+            "minimum": 1,
+            "maximum": 50
+          }
+        }
+      },
+      "example": {
+        "by": "memory",
+        "limit": 5
+      },
+      "approvalPrompt": null,
+      "phrases": ["what is slowing my pc", "sabse zyada ram kaun le raha hai", "top processes"]
+    },
+    "find": {
+      "summary": "Find running programs by name",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["find", "running", "process", "is open"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "All or part of the program's name.",
+            "maxLength": 120
+          }
+        }
+      },
+      "example": {
+        "name": "explorer"
+      },
+      "approvalPrompt": null,
+      "phrases": ["is chrome running", "kya chrome chal raha hai"]
+    },
+    "details": {
+      "summary": "Show one process: path, command line, owner, start time and parent",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["process", "details", "pid", "path"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["pid"],
+        "properties": {
+          "pid": {
+            "type": "integer",
+            "description": "The process id.",
+            "minimum": 0
+          }
+        }
+      },
+      "example": {
+        "pid": 4
+      },
+      "approvalPrompt": null,
+      "phrases": ["details of process 1234"]
+    },
+    "tree": {
+      "summary": "Show the process tree",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["tree", "parent", "child", "processes"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "pid": {
+            "type": "integer",
+            "description": "Start from this process (default: every root, three levels).",
+            "minimum": 0
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": ["process tree dikhao"]
+    },
+    "ports": {
+      "summary": "List this PC's own listening ports and the program behind each",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["ports", "listening", "tcp", "udp", "server"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "pid": {
+            "type": "integer",
+            "description": "Only this process.",
+            "minimum": 0
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": ["which program is using port 8080", "kaunsa port khula hai"]
+    },
+    "services": {
+      "summary": "List Windows services",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["services", "service", "running", "stopped"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "filter": {
+            "type": "string",
+            "description": "Part of the name or display name.",
+            "maxLength": 120
+          },
+          "state": {
+            "type": "string",
+            "description": "running, stopped or all (default all).",
+            "enum": ["running", "stopped", "all"]
+          }
+        }
+      },
+      "example": {
+        "state": "running"
+      },
+      "approvalPrompt": null,
+      "phrases": ["list running services", "services dikhao"]
+    },
+    "service": {
+      "summary": "Show one service in detail",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["service", "status", "details"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The service's key name, for example Spooler.",
+            "maxLength": 128
+          }
+        }
+      },
+      "example": {
+        "name": "Spooler"
+      },
+      "approvalPrompt": null,
+      "phrases": ["is the print spooler running"]
+    },
+    "startup_apps": {
+      "summary": "List the apps that start with Windows",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["startup", "boot", "autostart", "login"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": ["which apps start with windows", "startup apps dikhao"]
+    },
+    "startup_disable": {
+      "summary": "Stop an app from starting with Windows",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["startup", "disable", "boot", "autostart"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The startup entry's name, as startup_apps lists it.",
+            "maxLength": 260
+          }
+        }
+      },
+      "example": {
+        "name": "OneDrive"
+      },
+      "approvalPrompt": "FRIDAY wants to stop an app from starting with Windows. Allow this?",
+      "phrases": ["stop spotify from starting with windows", "startup se hatao"]
+    },
+    "startup_enable": {
+      "summary": "Let an app start with Windows again",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["startup", "enable", "boot", "autostart"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The startup entry's name, as startup_apps lists it.",
+            "maxLength": 260
+          }
+        }
+      },
+      "example": {
+        "name": "OneDrive"
+      },
+      "approvalPrompt": "FRIDAY wants to let an app start with Windows again. Allow this?",
+      "phrases": ["start onedrive with windows again"]
+    },
+    "file_locks": {
+      "summary": "Show which programs hold a file open",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["lock", "in use", "locked", "open file", "cannot delete"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file's path.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "path": "notes.txt"
+      },
+      "approvalPrompt": null,
+      "phrases": ["which program is locking this file", "file kisne khol rakhi hai"]
+    },
+    "kill": {
+      "summary": "End a program (core Windows processes and FRIDAY are refused)",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["kill", "end task", "close", "stop", "force quit"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "pid": {
+            "type": "integer",
+            "description": "The process id.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "Or the program's name, for every copy of it.",
+            "maxLength": 120
+          },
+          "force": {
+            "type": "boolean",
+            "description": "End it at once instead of asking it to close (default false)."
+          },
+          "allowShell": {
+            "type": "boolean",
+            "description": "Allow ending explorer, the desktop shell (default false)."
+          }
+        }
+      },
+      "example": {
+        "name": "notepad"
+      },
+      "approvalPrompt": "FRIDAY wants to end a running program on this PC. Allow this?",
+      "phrases": ["end task notepad", "notepad band karo", "kill the frozen app"]
+    },
+    "service_start": {
+      "summary": "Start a Windows service (administrator prompt)",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["service", "start"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The service's key name, for example Spooler.",
+            "maxLength": 128
+          }
+        }
+      },
+      "example": {
+        "name": "Spooler"
+      },
+      "approvalPrompt": "FRIDAY wants to start a Windows service. Windows will ask for administrator approval. Allow this?",
+      "phrases": ["start the print spooler service", "service start karo"]
+    },
+    "service_stop": {
+      "summary": "Stop a Windows service (administrator prompt)",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["service", "stop"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The service's key name, for example Spooler.",
+            "maxLength": 128
+          }
+        }
+      },
+      "example": {
+        "name": "Spooler"
+      },
+      "approvalPrompt": "FRIDAY wants to stop a Windows service. Windows will ask for administrator approval. Allow this?",
+      "phrases": ["stop the print spooler service", "service band karo"]
+    },
+    "service_restart": {
+      "summary": "Restart a Windows service (administrator prompt)",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["service", "restart"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The service's key name, for example Spooler.",
+            "maxLength": 128
+          }
+        }
+      },
+      "example": {
+        "name": "Spooler"
+      },
+      "approvalPrompt": "FRIDAY wants to restart a Windows service. Windows will ask for administrator approval. Allow this?",
+      "phrases": ["restart the print spooler"]
+    }
+  }
+}

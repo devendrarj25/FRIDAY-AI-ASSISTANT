@@ -25,7 +25,12 @@ describe("the card says what is really missing", () => {
     { paused: true, micAvailable: true, earPreparing: true, action: "Microphone paused" },
     { paused: false, micAvailable: false, earPreparing: false, action: "Microphone unavailable" },
     { paused: false, micAvailable: false, earPreparing: true, action: "Microphone unavailable" },
-    { paused: false, micAvailable: true, earPreparing: true, action: "Getting my ears ready" },
+    {
+      paused: false,
+      micAvailable: true,
+      earPreparing: true,
+      action: "Getting the speech model ready",
+    },
     {
       paused: false,
       micAvailable: true,
@@ -37,7 +42,7 @@ describe("the card says what is really missing", () => {
     it(`${JSON.stringify(c)}`, () => {
       expect(unavailableActionLine(c)).toBe(c.action);
       const intent = intentStatusLine({ voice: "unavailable", ...c, sttReason: "x" });
-      if (c.action === "Getting my ears ready")
+      if (c.action === "Getting the speech model ready")
         expect(intent).toBe("getting the speech model ready");
       if (c.action === "Microphone unavailable") expect(intent).toBe("microphone unavailable");
       if (c.action === "Speech recognition not ready")

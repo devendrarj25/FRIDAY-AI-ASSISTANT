@@ -218,6 +218,40 @@ describe("voice:budget and voice:verify receive the shared facts", () => {
     }
     expect(cpuPlan.budget).toMatchObject({ sttDevice: "cpu", sttCompute: "int8" });
   });
+
+  it("the tiny English ear (moonshine-en) is a voice-plan extra of a lite or low-end PC only, never of a GPU or mid PC", () => {
+    // scripts/check-environment.cjs reads these extras for its Moonshine row: a GPU PC (quality profile) must not list it,
+    // or setup, Doctor and the build call it open and Doctor loops on a voice repair for a model setup never fetches.
+    const os = {
+      totalmem: () => 16 * 1024 ** 3,
+      freemem: () => 9 * 1024 ** 3,
+      cpus: () => new Array(12).fill({}),
+      platform: () => "win32",
+    };
+    const noSmi = (): string => {
+      throw new Error("no nvidia-smi");
+    };
+    const extrasOf = (hardware: HardwareFacts, cudaRuntimeReady = false) => {
+      const probe = weights.probeHardware({
+        os,
+        nvidiaSmi: noSmi,
+        hardwareFacts: () => hardware,
+        ...(cudaRuntimeReady ? { cudaRuntimeReady: true } : {}),
+      });
+      const plan = weights.voiceInstallPlan("", probe, { exists: () => false }) as unknown as {
+        budget: { profile: string };
+        extras: { id: string }[];
+      };
+      return { profile: plan.budget.profile, ids: plan.extras.map((extra) => extra.id) };
+    };
+    const gpu = extrasOf(nvidia16, true);
+    expect(gpu.profile).toBe("quality");
+    expect(gpu.ids).not.toContain("moonshine-en");
+    expect(extrasOf(facts()).ids).not.toContain("moonshine-en");
+    const low = extrasOf(facts({ cpuClass: "low", ramGb: 4 }));
+    expect(low.profile).toBe("lite");
+    expect(low.ids).toContain("moonshine-en");
+  });
 });
 
 describe("This PC rows", () => {

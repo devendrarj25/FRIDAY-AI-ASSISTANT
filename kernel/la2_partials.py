@@ -9,7 +9,8 @@ Language (Hindi, English, Hinglish)
   rest of the turn (an Indic guess locks ``hi``; a Hinglish turn locks only ``hi`` or ``en``).
 * ``segment_language(text, mode)`` is the language one segment is read in: Devanagari is ``hi``, Hindi written in
   Roman letters is ``hi``, other Latin text is ``en`` (in the English mode everything is ``en``). Hindi comes out in
-  Devanagari and English words stay Latin.
+  Devanagari and English words stay Latin. In ``ROMAN_MODE`` (the owner chose the Roman Hinglish script) a Roman-Hindi
+  segment has no language to be read again in (None): a correct Roman Hinglish line is never turned into Devanagari.
 * ``plan_rescore`` picks the segments of a reading whose language differs from the language the reading was decoded
   in (at most ``MAX_RESCORE_SEGMENTS`` and ``MAX_RESCORE_S`` of audio); ``apply_rescore`` decodes each of those once
   with its forced language and keeps the new text only when it is in the script that language is written in and
@@ -54,6 +55,8 @@ from stream_commit import MAX_WINDOW_S, LocalAgreementCommitter, Partial, Partia
 RATE = 16000
 INDIC = frozenset({"hi", "ur", "ne", "mr", "bn", "pa", "gu", "sa"})
 HINGLISH = frozenset({"hi-en", "en-hi", "hinglish", "mixed", "hi-latn", "hinglish-roman"})
+# The rescore mode of a turn whose owner chose the Roman Hinglish script (kernel/stt.py ``decide_route``).
+ROMAN_MODE = "hi-en-roman"
 MAX_RESCORE_SEGMENTS = 4
 MAX_RESCORE_S = 15.0
 RESCORE_PAD_S = 0.1
@@ -127,6 +130,8 @@ def segment_language(text: str, mode: str = "") -> str | None:
         return None
     if mode == "en":
         return "en"
+    if mode == ROMAN_MODE and script == "latin" and roman_hindi(text):
+        return None
     if script == "mixed":
         deva = len(re.findall("[ऀ-ॿ]+", text))
         latin = len(re.findall("[A-Za-z]+", text))
@@ -215,7 +220,7 @@ def segments_from_words(words: Sequence[Word], mode: str = "", min_words: int = 
         if w.start is None or w.end is None:
             return []
         lang = segment_language(w.text, mode) or (runs[-1][0] if runs else "en")
-        if lang == "en" and mode != "en" and language_segmenter.roman_hindi_ratio(w.text) >= 1.0:
+        if lang == "en" and mode not in {"en", ROMAN_MODE} and language_segmenter.roman_hindi_ratio(w.text) >= 1.0:
             lang = "hi"
         if runs and runs[-1][0] == lang:
             runs[-1][1].append(w)

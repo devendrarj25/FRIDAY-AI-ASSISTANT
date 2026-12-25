@@ -1,0 +1,1010 @@
+{
+  "schema": 2,
+  "name": "Audio & Video Studio",
+  "version": "2.0.0",
+  "category": "media",
+  "summary": "Probe and measure audio or video; trim, convert, extract audio, normalise, join, fade, speed up, compress, resize, GIF, subtitles, speech to a file, and media downloads (edits ask).",
+  "description": "FFmpeg on this PC for audio and video: read a file's length, codecs and loudness; and, asking first, trim (lossless when it can), convert (MP3, M4A, WAV, OGG, FLAC, MP4, MKV, WebM, GIF), pull out the audio, normalise loudness (two-pass EBU R128), join files, fade in or out, change speed or volume, compress or resize a video, make a GIF, burn subtitles in, write subtitles from the speech (FRIDAY's own transcriber), save text as speech in a WAV file (never played aloud), and download a video or its audio with yt-dlp. Every edit writes a new file; long work shows under Running now and Stop everything ends it. FFmpeg and yt-dlp come from the Install Manager; nothing is downloaded silently. Nothing here records the microphone.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.read", "fs.write", "network"],
+  "risk": "write",
+  "keywords": [
+    "video",
+    "audio",
+    "ffmpeg",
+    "trim video",
+    "cut video",
+    "convert video",
+    "mp3",
+    "mp4",
+    "extract audio",
+    "normalize audio",
+    "loudness",
+    "merge videos",
+    "gif",
+    "subtitles",
+    "srt",
+    "compress video",
+    "youtube download",
+    "yt-dlp",
+    "speech to file"
+  ],
+  "inputs": [
+    "path",
+    "start",
+    "end",
+    "exact",
+    "out",
+    "overwrite",
+    "to",
+    "quality",
+    "target",
+    "paths",
+    "fadeIn",
+    "fadeOut",
+    "factor",
+    "gainDb",
+    "targetMB",
+    "crf",
+    "height",
+    "seconds",
+    "width",
+    "srt",
+    "lang",
+    "text",
+    "rate",
+    "url",
+    "kind",
+    "folder"
+  ],
+  "requires": {
+    "bins": [
+      {
+        "bin": "ffmpeg",
+        "catalogId": "FFmpeg"
+      }
+    ]
+  },
+  "approvalPrompt": "FRIDAY wants to edit audio or video with FFmpeg and save the result as a new file. Allow this?",
+  "actions": {
+    "info": {
+      "summary": "Show a media file's length, size, codecs and streams",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["duration", "codec", "resolution", "ffprobe"],
+      "phrases": [
+        "how long is {path}",
+        "what format is {path}",
+        "{path} kitni lambi hai",
+        "इस वीडियो की लंबाई बताओ {path}"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "requires": {
+        "bins": [
+          {
+            "bin": "ffprobe",
+            "catalogId": "FFmpeg"
+          }
+        ]
+      },
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The audio or video file, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "path": "clip.mp4"
+      },
+      "approvalPrompt": null
+    },
+    "loudness": {
+      "summary": "Measure loudness (LUFS), range and true peak",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["loudness", "lufs", "volume level", "ebu r128"],
+      "phrases": [
+        "how loud is {path}",
+        "measure the loudness of {path}",
+        "{path} ki loudness batao"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "requires": {
+        "bins": [
+          {
+            "bin": "ffmpeg",
+            "catalogId": "FFmpeg"
+          }
+        ]
+      },
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The audio or video file, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "path": "podcast.mp3"
+      },
+      "approvalPrompt": null
+    },
+    "trim": {
+      "summary": "Cut out a part of audio or video (lossless when possible)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["trim", "cut", "clip", "split"],
+      "phrases": [
+        "trim {path} from {start} to {end}",
+        "cut {path} between {start} and {end}",
+        "{path} ko {start} se {end} tak kaato",
+        "वीडियो {path} को {start} से {end} तक काटो"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "requires": {
+        "bins": [
+          {
+            "bin": "ffmpeg",
+            "catalogId": "FFmpeg"
+          }
+        ]
+      },
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "start"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The audio or video file, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "start": {
+            "type": "string",
+            "description": "Where the part starts. Seconds (90) or a time like 1:30 or 00:01:30.5.",
+            "maxLength": 32
+          },
+          "end": {
+            "type": "string",
+            "description": "Where it ends (default: the end). Seconds (90) or a time like 1:30 or 00:01:30.5.",
+            "maxLength": 32
+          },
+          "exact": {
+            "type": "boolean",
+            "description": "Re-encode for a frame-exact cut (slower)."
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save the result (relative to the FRIDAY folder). Default: beside the input, with a suffix.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "path": "clip.mp4",
+        "start": "0:10",
+        "end": "0:40"
+      },
+      "approvalPrompt": "FRIDAY wants to TRIM “{path}” and save the part as a new file. Allow this?"
+    },
+    "convert": {
+      "summary": "Convert audio or video to another format",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["convert", "mp3", "mp4", "wav", "webm", "mkv", "flac"],
+      "phrases": [
+        "convert {path} to {to}",
+        "make {path} an mp3",
+        "{path} ko mp4 me badlo",
+        "इसे mp3 में बदलो {path}"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "requires": {
+        "bins": [
+          {
+            "bin": "ffmpeg",
+            "catalogId": "FFmpeg"
+          }
+        ]
+      },
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "to"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The audio or video file, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "to": {
+            "type": "string",
+            "enum": ["mp3", "m4a", "wav", "ogg", "flac", "mp4", "mkv", "webm", "gif"],
+            "description": "The new format."
+          },
+          "quality": {
+            "type": "string",
+            "enum": ["low", "medium", "high"],
+            "description": "Quality (default medium)."
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save the result (relative to the FRIDAY folder). Default: beside the input, with a suffix.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "path": "clip.mov",
+        "to": "mp4"
+      },
+      "approvalPrompt": "FRIDAY wants to CONVERT “{path}” to {to} and save a new file. Allow this?"
+    },
+    "extract_audio": {
+      "summary": "Save the sound of a video as an audio file",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["extract audio", "video to mp3", "rip audio"],
+      "phrases": [
+        "extract the audio from {path}",
+        "get the mp3 from {path}",
+        "{path} se audio nikalo",
+        "वीडियो से ऑडियो निकालो {path}"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "requires": {
+        "bins": [
+          {
+            "bin": "ffmpeg",
+            "catalogId": "FFmpeg"
+          }
+        ]
+      },
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The audio or video file, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "to": {
+            "type": "string",
+            "enum": ["mp3", "m4a", "wav", "ogg", "flac"],
+            "description": "Audio format (default mp3)."
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save the result (relative to the FRIDAY folder). Default: beside the input, with a suffix.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "path": "clip.mp4",
+        "to": "mp3"
+      },
+      "approvalPrompt": "FRIDAY wants to save the audio of “{path}” as a new file. Allow this?"
+    },
+    "normalize": {
+      "summary": "Even out loudness to a target (two-pass EBU R128)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["normalize", "loudnorm", "volume level", "podcast loudness"],
+      "phrases": [
+        "normalize the loudness of {path}",
+        "make {path} as loud as podcasts",
+        "{path} ki awaaz barabar karo"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "requires": {
+        "bins": [
+          {
+            "bin": "ffmpeg",
+            "catalogId": "FFmpeg"
+          },
+          {
+            "bin": "ffprobe",
+            "catalogId": "FFmpeg"
+          }
+        ]
+      },
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The audio or video file, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "target": {
+            "type": "number",
+            "description": "Target loudness in LUFS, -23 to -9 (default -16).",
+            "minimum": -23,
+            "maximum": -9
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save the result (relative to the FRIDAY folder). Default: beside the input, with a suffix.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "path": "podcast.wav",
+        "target": -16
+      },
+      "approvalPrompt": "FRIDAY wants to NORMALISE the loudness of “{path}” and save a new file. Allow this?"
+    },
+    "merge": {
+      "summary": "Join several audio or video files into one",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["merge", "join", "concatenate", "combine videos"],
+      "phrases": [
+        "join these videos into {out}",
+        "merge {paths} into one file",
+        "videos ko jod do"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "requires": {
+        "bins": [
+          {
+            "bin": "ffmpeg",
+            "catalogId": "FFmpeg"
+          }
+        ]
+      },
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["paths", "out"],
+        "properties": {
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "A file, in order.",
+              "maxLength": 4096
+            },
+            "description": "The files, in order (same format and codecs)."
+          },
+          "out": {
+            "type": "string",
+            "description": "The joined file to write.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "paths": ["part1.mp4", "part2.mp4"],
+        "out": "joined.mp4"
+      },
+      "approvalPrompt": "FRIDAY wants to JOIN files into “{out}”. Allow this?"
+    },
+    "fade": {
+      "summary": "Fade audio or video in or out",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["fade in", "fade out"],
+      "phrases": [
+        "fade in {path} over {fadeIn} seconds",
+        "add a fade out to {path}",
+        "{path} me fade lagao"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "requires": {
+        "bins": [
+          {
+            "bin": "ffmpeg",
+            "catalogId": "FFmpeg"
+          },
+          {
+            "bin": "ffprobe",
+            "catalogId": "FFmpeg"
+          }
+        ]
+      },
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The audio or video file, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "fadeIn": {
+            "type": "number",
+            "description": "Fade-in seconds.",
+            "minimum": 0,
+            "maximum": 600
+          },
+          "fadeOut": {
+            "type": "number",
+            "description": "Fade-out seconds.",
+            "minimum": 0,
+            "maximum": 600
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save the result (relative to the FRIDAY folder). Default: beside the input, with a suffix.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "path": "song.mp3",
+        "fadeIn": 2,
+        "fadeOut": 3
+      },
+      "approvalPrompt": "FRIDAY wants to add a FADE to “{path}” and save a new file. Allow this?"
+    },
+    "speed": {
+      "summary": "Speed up or slow down audio or video (0.5x to 2x)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["speed up", "slow down", "playback speed", "tempo"],
+      "phrases": ["speed {path} up {factor} times", "make {path} slower", "{path} ko fast karo"],
+      "kernelTool": null,
+      "mirrors": [],
+      "requires": {
+        "bins": [
+          {
+            "bin": "ffmpeg",
+            "catalogId": "FFmpeg"
+          },
+          {
+            "bin": "ffprobe",
+            "catalogId": "FFmpeg"
+          }
+        ]
+      },
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "factor"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The audio or video file, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "factor": {
+            "type": "number",
+            "description": "Speed factor from 0.5 to 2.",
+            "minimum": 0.5,
+            "maximum": 2
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save the result (relative to the FRIDAY folder). Default: beside the input, with a suffix.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "path": "lecture.mp4",
+        "factor": 1.5
+      },
+      "approvalPrompt": "FRIDAY wants to change the SPEED of “{path}” and save a new file. Allow this?"
+    },
+    "volume": {
+      "summary": "Make audio louder or quieter (in dB)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["volume", "louder", "quieter", "gain"],
+      "phrases": [
+        "make {path} louder",
+        "turn {path} down by {gainDb} dB",
+        "{path} ki awaaz badhao"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "requires": {
+        "bins": [
+          {
+            "bin": "ffmpeg",
+            "catalogId": "FFmpeg"
+          },
+          {
+            "bin": "ffprobe",
+            "catalogId": "FFmpeg"
+          }
+        ]
+      },
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "gainDb"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The audio or video file, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "gainDb": {
+            "type": "number",
+            "description": "Change in dB, like 6 or -6.",
+            "minimum": -40,
+            "maximum": 40
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save the result (relative to the FRIDAY folder). Default: beside the input, with a suffix.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "path": "voice.wav",
+        "gainDb": 6
+      },
+      "approvalPrompt": "FRIDAY wants to change the VOLUME of “{path}” and save a new file. Allow this?"
+    },
+    "compress_video": {
+      "summary": "Make a video smaller (a size in MB or a quality level)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["compress video", "reduce video size", "smaller video", "whatsapp size"],
+      "phrases": [
+        "compress {path} under {targetMB} MB",
+        "make {path} smaller",
+        "{path} ka size kam karo",
+        "वीडियो छोटा करो {path}"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "requires": {
+        "bins": [
+          {
+            "bin": "ffmpeg",
+            "catalogId": "FFmpeg"
+          },
+          {
+            "bin": "ffprobe",
+            "catalogId": "FFmpeg"
+          }
+        ]
+      },
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The audio or video file, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "targetMB": {
+            "type": "number",
+            "description": "Aim for this size in MB.",
+            "minimum": 1,
+            "maximum": 100000
+          },
+          "crf": {
+            "type": "integer",
+            "description": "Quality 18 (best) to 35 (smallest), default 28.",
+            "minimum": 18,
+            "maximum": 35
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save the result (relative to the FRIDAY folder). Default: beside the input, with a suffix.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "path": "clip.mp4",
+        "targetMB": 25
+      },
+      "approvalPrompt": "FRIDAY wants to COMPRESS “{path}” and save a smaller copy. Allow this?"
+    },
+    "resize_video": {
+      "summary": "Resize a video to 360p, 480p, 720p or 1080p",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["resize video", "720p", "1080p", "scale video"],
+      "phrases": ["make {path} {height}p", "resize {path} to 720p", "{path} ko 480p karo"],
+      "kernelTool": null,
+      "mirrors": [],
+      "requires": {
+        "bins": [
+          {
+            "bin": "ffmpeg",
+            "catalogId": "FFmpeg"
+          }
+        ]
+      },
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "height"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The audio or video file, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "height": {
+            "type": "integer",
+            "enum": [360, 480, 720, 1080],
+            "description": "The new height."
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save the result (relative to the FRIDAY folder). Default: beside the input, with a suffix.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "path": "clip.mp4",
+        "height": 720
+      },
+      "approvalPrompt": "FRIDAY wants to RESIZE “{path}” to {height}p and save a new file. Allow this?"
+    },
+    "gif": {
+      "summary": "Make a GIF from a part of a video (up to 20 s)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["gif", "animated gif", "video to gif"],
+      "phrases": [
+        "make a gif from {path}",
+        "turn {path} into a gif from {start}",
+        "{path} se gif banao"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "requires": {
+        "bins": [
+          {
+            "bin": "ffmpeg",
+            "catalogId": "FFmpeg"
+          }
+        ]
+      },
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The audio or video file, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "start": {
+            "type": "string",
+            "description": "Where the GIF starts. Seconds (90) or a time like 1:30 or 00:01:30.5.",
+            "maxLength": 32
+          },
+          "seconds": {
+            "type": "number",
+            "description": "Length in seconds (up to 20, default 5).",
+            "minimum": 0.5,
+            "maximum": 20
+          },
+          "width": {
+            "type": "integer",
+            "description": "Width in pixels (default 480).",
+            "minimum": 64,
+            "maximum": 1920
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save the result (relative to the FRIDAY folder). Default: beside the input, with a suffix.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "path": "clip.mp4",
+        "start": "0:05",
+        "seconds": 4
+      },
+      "approvalPrompt": "FRIDAY wants to make a GIF from “{path}”. Allow this?"
+    },
+    "burn_subtitles": {
+      "summary": "Burn an SRT subtitle file into a video",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["burn subtitles", "hardsub", "captions on video"],
+      "phrases": [
+        "burn {srt} into {path}",
+        "add these subtitles to the video {path}",
+        "video {path} me subtitles chipkao"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "requires": {
+        "bins": [
+          {
+            "bin": "ffmpeg",
+            "catalogId": "FFmpeg"
+          }
+        ]
+      },
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "srt"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The audio or video file, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "srt": {
+            "type": "string",
+            "description": "The .srt subtitle file.",
+            "maxLength": 4096
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save the result (relative to the FRIDAY folder). Default: beside the input, with a suffix.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "path": "clip.mp4",
+        "srt": "clip.srt"
+      },
+      "approvalPrompt": "FRIDAY wants to BURN subtitles into “{path}” and save a new video. Allow this?"
+    },
+    "subtitles": {
+      "summary": "Write an SRT subtitle file from the speech (transcribed on this PC)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["subtitles", "captions", "srt", "transcribe to srt"],
+      "phrases": [
+        "make subtitles for {path}",
+        "create an srt for {path}",
+        "{path} ke subtitles banao",
+        "इस वीडियो के सबटाइटल बनाओ {path}"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "requires": {
+        "bins": [
+          {
+            "bin": "ffmpeg",
+            "catalogId": "FFmpeg"
+          },
+          {
+            "bin": "ffprobe",
+            "catalogId": "FFmpeg"
+          }
+        ]
+      },
+      "limits": {
+        "timeoutMs": 1800000
+      },
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The audio or video file, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "lang": {
+            "type": "string",
+            "description": "Language code like hi or en (default: detect).",
+            "maxLength": 10
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save the result (relative to the FRIDAY folder). Default: beside the input, with a suffix.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "path": "talk.mp4"
+      },
+      "approvalPrompt": "FRIDAY wants to transcribe “{path}” on this PC and save subtitles as an .srt file. Allow this?"
+    },
+    "speak_to_file": {
+      "summary": "Save text as speech in a WAV file (Windows voice; never played aloud)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["text to speech file", "tts", "voiceover", "save speech"],
+      "phrases": [
+        "save {text} as an audio file",
+        "make a voiceover file saying {text}",
+        "ye text audio file me save karo"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "requires": {
+        "platform": ["win32"]
+      },
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "What the voice says.",
+            "maxLength": 5000
+          },
+          "rate": {
+            "type": "number",
+            "description": "Speaking rate, 0.5 to 2 (default 1).",
+            "minimum": 0.5,
+            "maximum": 2
+          },
+          "out": {
+            "type": "string",
+            "description": "The .wav file to write (default assets/speech).",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "text": "Welcome to the meeting."
+      },
+      "approvalPrompt": "FRIDAY wants to save speech as a WAV file (nothing is played aloud). Allow this?"
+    },
+    "download": {
+      "summary": "Download a video or its audio from a web page (yt-dlp)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["download video", "youtube", "yt-dlp", "save video", "download audio"],
+      "phrases": [
+        "download this video {url}",
+        "save the audio of {url}",
+        "ye video download karo {url}",
+        "यह वीडियो डाउनलोड करो {url}"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "requires": {
+        "bins": [
+          {
+            "bin": "yt-dlp",
+            "catalogId": "yt-dlp"
+          },
+          {
+            "bin": "ffmpeg",
+            "catalogId": "FFmpeg"
+          }
+        ],
+        "network": true
+      },
+      "network": true,
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["url"],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "The page or media address.",
+            "maxLength": 4096
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["video", "audio"],
+            "description": "Video (default) or audio only (MP3)."
+          },
+          "folder": {
+            "type": "string",
+            "description": "Where to save it (default downloads/media).",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "url": "https://archive.org/details/Popeye_forPresident",
+        "kind": "audio"
+      },
+      "approvalPrompt": "FRIDAY wants to DOWNLOAD media from “{url}” with yt-dlp. Download only media you have the right to keep. Allow this?"
+    }
+  }
+}

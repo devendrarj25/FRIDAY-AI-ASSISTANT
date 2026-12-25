@@ -38,9 +38,16 @@ describe("Gemini Live adapter", () => {
         },
         inputAudioTranscription: {},
         outputAudioTranscription: {},
+        realtimeInputConfig: {
+          automaticActivityDetection: { silenceDurationMs: 600, prefixPaddingMs: 300 },
+        },
+        contextWindowCompression: { slidingWindow: {} },
+        sessionResumption: {},
         systemInstruction: { parts: [{ text: "Be brief." }] },
       },
     });
+    // Never the affective or proactive fields, which the newer Live models refuse.
+    expect(JSON.stringify(setup)).not.toMatch(/proactiv|affective/i);
     expect(a.encode(start)).toEqual([]);
     expect(
       createGeminiAdapter({ model: "m" }).encode({ type: "session.update", session: {} })[0].setup
@@ -150,11 +157,16 @@ describe("provider table", () => {
     expect(Object.keys(CLOUD_REALTIME).sort()).toEqual(["gemini", "openai", "xai"]);
     expect(CLOUD_REALTIME.xai.url("grok-x")).toBe("wss://api.x.ai/v1/realtime?model=grok-x");
     expect(CLOUD_REALTIME.xai.headers("K")).toEqual({ Authorization: "Bearer K" });
+    // The key rides in the x-goog-api-key header, so it is in no address; the query form is only the fallback.
     const url = CLOUD_REALTIME.gemini.url("m", "a b&c");
     expect(url).toBe(
+      "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
+    );
+    expect(url).not.toContain("a b&c");
+    expect(CLOUD_REALTIME.gemini.headers("K")).toEqual({ "x-goog-api-key": "K" });
+    expect(CLOUD_REALTIME.gemini.queryUrl("m", "a b&c")).toBe(
       "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=a%20b%26c",
     );
-    expect(CLOUD_REALTIME.gemini.headers("K")).toEqual({});
   });
 
   it("uses 16 kHz in and 24 kHz out for Gemini and 24 kHz both ways elsewhere", () => {
@@ -199,12 +211,14 @@ describe("through the real pipe", () => {
     server = null;
   });
 
-  it("opens Gemini with the key in the address, translates in both directions, and never leaks the key", async () => {
+  it("opens Gemini with the key in a header (never the address), translates in both directions, and never leaks the key", async () => {
     server = await startFakeWs();
     const requested: string[] = [];
+    const headersSent: Record<string, string>[] = [];
     class Redirect extends WebSocket {
-      constructor(url: string, options?: unknown) {
+      constructor(url: string, options?: { headers?: Record<string, string> }) {
         requested.push(url);
+        headersSent.push({ ...(options?.headers ?? {}) });
         super(server!.url, options as never);
       }
     }
@@ -218,7 +232,8 @@ describe("through the real pipe", () => {
       provider: "gemini",
       host: "generativelanguage.googleapis.com",
     });
-    expect(requested[0]).toContain("?key=KEY123");
+    expect(requested[0]).not.toContain("KEY123");
+    expect(headersSent[0]).toEqual({ "x-goog-api-key": "KEY123" });
     await until(
       () => sessions.send("g", { type: "session.update", session: { instructions: "hi" } }).ok,
     );

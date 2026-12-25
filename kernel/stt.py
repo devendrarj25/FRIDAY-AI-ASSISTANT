@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import gc
+import hashlib
 import importlib.util
 import json
 import math
@@ -60,6 +61,7 @@ import whisper_ears  # noqa: E402
 import win_console  # noqa: E402
 from la2_partials import (  # noqa: E402
     RATE,
+    ROMAN_MODE,
     TurnLanguage,
     apply_rescore,
     plan_rescore,
@@ -92,12 +94,16 @@ from transcript_gate import (  # noqa: E402,F401 — the text gates live there; 
 # Small is the best quality/latency trade-off on a normal Windows laptop and
 # handles Hindi + Indian English well. int8 keeps it CPU-friendly.
 DEFAULT_MODEL = os.environ.get("FRIDAY_STT_MODEL", "small")
-DEFAULT_HINT = (
-    "Hinglish mixed Hindi and English in one sentence. "
-    "Examples: Chrome open karo; GitHub ka latest status check karo; ye file analyze karo. "
-    "Preserve filenames, paths, code identifiers, application names, project names, "
-    "commands, FRIDAY, and technical English terms. "
-    "Do not translate those into Hindi or replace them with similar everyday words."
+# The prompt of an open read is example vocabulary, never instructions: Whisper does not follow an instruction, and on a
+# short clip an instruction sentence ("Hinglish mixed Hindi and English ...") pulls the reading toward its own words and
+# script. The owner's words reach the decoder as ``hotwords`` (and the learned glossary through ``with_glossary_hint``).
+# faster-whisper feeds ``initial_prompt`` to the decoder as previous text (transcribe.py), so it acts as context, not as
+# a command. Unverified on the owner's voice.
+DEFAULT_HINT = "FRIDAY, Chrome, GitHub, VS Code, YouTube, WhatsApp, Gmail, Spotify, Windows, Python."
+# Instruction sentences an older app prompt (src/lib/friday/voice-stt.ts sttInitialPrompt) still carries: dropped
+# from every prompt, so only its vocabulary (current work, names and apps, plain words) reaches Whisper.
+_INSTRUCTION_SENTENCE = re.compile(
+    r"(?i)^\s*(hinglish\b|preserve\b|do not\b|don't\b|the speaker\b|mixed hindi\b|examples?:)"
 )
 
 _model = None
@@ -120,19 +126,38 @@ _compute_type = "int8"
 _step_down: dict | None = None
 
 
-def resolve_language(raw: str) -> str | None:
-    """Lock Whisper only when the owner asked for a non English/Hindi language.
+# Tags of mixed Hindi-English speech (la2_partials.HINGLISH): never a declared single language.
+HINGLISH_TAGS = frozenset({"hi-en", "en-hi", "hinglish", "mixed", "hi-latn", "hinglish-roman"})
 
-    hi / en / hi-IN / en-IN stay auto-detect so mixed Hinglish is not forced
-    into one script.
-    """
+
+def _declared_language(raw: str) -> str | None:
+    """``en`` or ``hi`` when ``raw`` is a declared English or Hindi (``en``, ``en-IN``, ``hi``, ``hi-IN``), else None.
+    Hindi in Roman letters (``hi-Latn``), Hinglish, auto and mixed are not a declared language."""
     value = (raw or "").strip().lower().replace("_", "-")
-    if not value or value in {"auto", "mixed"}:
+    if value in HINGLISH_TAGS or value.startswith("hi-latn-"):
         return None
-    if value.startswith("hi") or value.startswith("en"):
+    if value == "en" or value.startswith("en-"):
+        return "en"
+    if (value == "hi" or value.startswith("hi-")) and not (value == "hi-latn" or value.startswith("hi-latn-")):
+        return "hi"
+    return None
+
+
+def _foreign_lock(raw: str) -> str | None:
+    """The ISO code of a chosen language that is not English, Hindi or Hinglish (``fr-FR`` -> ``fr``), else None."""
+    value = (raw or "").strip().lower().replace("_", "-")
+    if not value or value in {"auto", "mixed"} or value.startswith("hi") or value.startswith("en"):
         return None
     iso = value[:2]
     return iso if len(iso) == 2 and iso.isalpha() else None
+
+
+def resolve_language(raw: str) -> str | None:
+    """The decode language a chosen language locks Whisper to: a declared English or Hindi locks ``en`` or ``hi`` (the
+    owner chose it, so a turn is not guessed again and the partial and the final decode agree), any other language its
+    ISO code. Auto, mixed, Hinglish and Hindi in Roman letters stay open (``None``): mixed speech is never forced into
+    one language. A locked English read that scores below its floor still goes to the open route (``LOCK_FLOORS``)."""
+    return _declared_language(raw) or _foreign_lock(raw)
 
 
 # ---- One route per final reading ----------------------------------------------------------------------------------
@@ -170,6 +195,7 @@ SHORT_FINAL_POLICY: dict[str, dict] = {
 # model's own gate is proof enough and a read that passes it is never heard a second time.
 LOCK_FLOORS: dict[str, float] = {
     "prior-en": LOCK_MIN_LOGPROB,
+    "declared-en": LOCK_MIN_LOGPROB,  # English chosen: the strict floor, so Hindi said anyway is heard again open
     "english-words": SHORT_FINAL_POLICY["en"]["min_logprob"],
     "cue-en": SHORT_FINAL_POLICY["en"]["min_logprob"],
 }
@@ -180,20 +206,155 @@ EAR_UNSURE_LANE: str | None = "en"
 
 
 def route_turn(language: str, speech_pref: str, prior: str = "", open_route: bool = False) -> Route:
-    """The route of one final reading. A language is locked only when the turn before it was heard as English (the
-    owner's declared Hindi or English is not enough: Indian English and Hinglish share a chosen language and are told
-    apart by listening). An open turn keeps the Hindi ear in front of the lock (``lock_after_ear``), so a Hindi turn
-    that follows an English one is read by the ear and never mistaken for English. ``open_route`` is the route of
-    before: the ear for Hindi or open turns, no lock."""
+    """The route of one final reading (the Whisper half of ``decide_route``).
+
+    * A declared English (``en``, ``en-IN``, ``en-US``) is locked to ``en`` from the first turn, behind the
+      ``declared-en`` floor: a locked read scoring below it (Hindi spoken while English is chosen) is heard again open.
+    * A declared Hindi keeps the Hindi ear in front; Whisper, when it reads, is locked to ``hi``.
+    * Auto keeps the Hindi ear in front of the lock (``lock_after_ear``), so a Hindi turn that follows an English one is
+      read by the ear and never mistaken for English; the clip's own language cue may send it elsewhere first.
+    * ``open_route`` is the route of before: the ear for Hindi or open turns, no English or Hindi lock (the escape of a
+      locked read that scored poorly)."""
     mode = hindi_ear.listen_mode(language, speech_pref)
-    lock = resolve_language(language)
+    declared = _declared_language(speech_pref or language) if mode in {"en", "hi"} else None
+    foreign = _foreign_lock(language) or (_foreign_lock(speech_pref) if mode == "other" else None)
     if open_route:
-        return Route(hindi_ear.tries_ear(language, speech_pref), lock, "open", None, "")
-    if mode == "en" and prior == "en":
-        return Route(False, "en", "prior-en", LOCK_MIN_LOGPROB, "en")
-    if mode in {"hi", "auto"}:
-        return Route(True, lock, "ear-first", None, "")
-    return Route(False, lock, "roman" if mode == "roman" else "declared", None, "en" if mode == "en" else "")
+        return Route(hindi_ear.tries_ear(language, speech_pref), foreign, "open", None, "")
+    if mode == "en" and (declared or prior == "en"):
+        why = "declared-en" if declared else "prior-en"
+        return Route(False, "en", why, LOCK_FLOORS[why], "en")
+    if mode == "en":  # a mixed tag such as en-hi: listened to open, as before
+        return Route(False, None, "declared", None, "en")
+    if mode == "hi":
+        return Route(True, declared, "ear-first", None, "")
+    if mode == "auto":
+        return Route(True, foreign, "ear-first", None, "")
+    return Route(False, foreign, "roman" if mode == "roman" else "declared", None, "")
+
+
+# ---- One decision per utterance (partials and finals alike) --------------------------------------------------------
+# ``decide_route`` maps (the owner's language, the clip's language cue, the hardware tier, the Hinglish script choice)
+# to one plan: which ear reads first, the Whisper lock, whether a vocabulary prompt goes with a Whisper read, whether a
+# weak open guess may be read again forced to Hindi, and whether a Roman-Hindi segment may be read again as Hindi.
+# ``transcribe_live`` and ``_transcribe_prepared`` both read it, so a caption and its final come from the same plan.
+#
+#   owner language   ear                          lock            prompt       recheck to hi        Roman rescore
+#   en / en-IN       whisper                      en (floor)      none         never                n/a
+#   hi / hi-IN       hindi-ear (Devanagari)       hi on whisper   vocabulary   n/a (locked)         as before
+#   hi-Latn          hinglish-ear, else whisper   the ear's own   vocabulary   never                off
+#   auto, cue en     whisper                      en (cue floor)  none         never                off
+#   auto, cue hi     hindi-ear (hinglish-ear when the script is Roman)        never                off when Roman
+#   auto, unclear    hindi-ear (Devanagari script) / hinglish lane (Roman script), open, vocabulary;
+#                    recheck only below LANGUAGE_CONFIDENT and never in Roman; Roman rescore off in Roman
+
+SCRIPTS = ("devanagari", "roman")
+
+
+class Decision(NamedTuple):
+    mode: str  # hindi_ear.listen_mode: en, hi, roman, auto, other
+    ear: str  # who reads first: "whisper", "hindi-ear" or "hinglish-ear"
+    lock: str | None  # the Whisper decode language, or None to detect
+    prompt: bool  # a vocabulary prompt may go with a Whisper read (never an instruction)
+    recheck: bool  # a weak open language guess may be read again forced to Hindi
+    rescore_roman: bool  # a Roman-Hindi segment may be read again as Hindi (Devanagari)
+    why: str
+
+
+def script_pref(extras: dict | None) -> str:
+    """The owner's Hinglish script (``voice.hinglishScript``, sent as ``script``): ``roman`` or ``devanagari``
+    (the default: Hindi stays in Devanagari unless the owner chose Roman)."""
+    raw = str((extras or {}).get("script") or (extras or {}).get("hinglishScript") or "").strip().lower()
+    return "roman" if raw == "roman" else "devanagari"
+
+
+def request_lock(extras: dict | None) -> str | None:
+    """A hard lock a caller asks for (the hearing self-test and the loopback send ``lock: "en"``): ``en`` or ``hi``."""
+    raw = str((extras or {}).get("lock") or "").strip().lower()
+    return raw if raw in {"en", "hi"} else None
+
+
+def decide_route(
+    language: str,
+    speech_pref: str,
+    cue: dict | None = None,
+    tier: str = "",
+    script: str = "devanagari",
+    lock: str | None = None,
+    hinglish_ear: bool = False,
+) -> Decision:
+    """The one plan of an utterance (the table above). ``cue`` is the clip's language guess (``{"en": p, "hi": p}``)
+    or None when none was asked; ``tier`` is "cuda", "cpu" or "" (no cue model resident; reported only);
+    ``hinglish_ear`` says the Roman Hinglish ear is installed."""
+    mode = hindi_ear.listen_mode(language, speech_pref)
+    roman = script == "roman"
+    tag = f" ({tier})" if tier else ""
+    if lock in {"en", "hi"}:
+        return Decision(mode, "whisper", lock, lock != "en", False, False, f"lock-{lock}")
+    if mode == "en" and _declared_language(speech_pref or language):
+        return Decision(mode, "whisper", "en", False, False, False, "declared-en")
+    if mode == "en":  # a mixed tag such as en-hi
+        return Decision(mode, "whisper", None, True, True, True, "hinglish")
+    if mode == "hi":
+        locked = _declared_language(speech_pref or language)  # None for a Hinglish tag such as hi-en
+        return Decision(mode, "hindi-ear", locked, True, locked is None, True, "declared-hi" if locked else "hinglish")
+    if mode == "roman":
+        return Decision(mode, "hinglish-ear" if hinglish_ear else "whisper", None, True, False, False, "roman")
+    if mode == "other":
+        locked = resolve_language(speech_pref or language)
+        return Decision(mode, "whisper", locked, True, locked is None, True, "declared")
+    said = hindi_ear.cue_verdict(cue) if cue is not None else ""
+    if said == "en":
+        return Decision(mode, "whisper", "en", False, False, False, "cue-en" + tag)
+    if said == "hi":
+        ear = "hinglish-ear" if roman and hinglish_ear else ("whisper" if roman else "hindi-ear")
+        return Decision(mode, ear, None, True, False, not roman, "cue-hi" + tag)
+    if roman:
+        return Decision(mode, "hinglish-ear" if hinglish_ear else "whisper", None, True, False, False, "hinglish-lane")
+    return Decision(mode, "hindi-ear", None, True, True, True, ("cue-unclear" if cue is not None else "no-cue") + tag)
+
+
+def choose_whisper_ear(language: str, speech_pref: str, roman_lane: bool = False) -> dict | None:
+    """``whisper_ears.choose`` for this turn; ``roman_lane`` (the owner's Roman Hinglish script on an auto turn the
+    cue did not call English) is passed only when set, so the choice of every other turn is the call of before."""
+    ready, wants = hindi_ear.ready(), hindi_ear.wants_hindi(language, speech_pref)
+    if roman_lane:
+        return whisper_ears.choose(language, speech_pref, ready, wants, roman_script=True)
+    return whisper_ears.choose(language, speech_pref, ready, wants)
+
+
+def cue_model_resident() -> bool:
+    """True when a light language-cue model is resident: the base model on the processor (opened by ``warm_ears``)
+    or the owner's large model on the card. A cue then costs a few tens of ms and is asked before any ear."""
+    return _fast["model"] is not None or live_ear_outranks_english_ears()
+
+
+def cue_tier() -> str:
+    """Where the cue would be read: "cuda" (the owner's model on the card), "cpu" (the resident base model), or ""."""
+    if live_ear_outranks_english_ears():
+        return "cuda"
+    return "cpu" if _fast["model"] is not None else ""
+
+
+def vocabulary_prompt(prompt: str) -> str:
+    """A caller's prompt with every instruction sentence taken out (``_INSTRUCTION_SENTENCE``): what is left is the
+    vocabulary the owner may really say (current work, names and apps, plain words)."""
+    parts = re.split(r"(?<=[.!?])\s+", (prompt or "").strip())
+    return " ".join(part for part in parts if part and not _INSTRUCTION_SENTENCE.match(part)).strip()
+
+
+def prompt_for(decision: Decision, prompt: str, lang: str | None, english_locked: bool | None = None) -> str:
+    """The ``initial_prompt`` of one Whisper read under ``decision``: nothing on an English-locked read (the owner's
+    words still go as ``hotwords``), else the caller's vocabulary, else ``DEFAULT_HINT`` on an open read.
+    ``english_locked`` defaults to ``lang == "en"`` (an own ear that decodes as ``en``, such as the Roman Hinglish ear,
+    passes False: its prompt is vocabulary)."""
+    if english_locked is None:
+        english_locked = lang == "en"
+    if not decision.prompt or english_locked:
+        return ""
+    words = vocabulary_prompt(prompt)
+    if words:
+        return words
+    return DEFAULT_HINT if lang is None else ""
 
 
 def english_final_allowed(language: str, speech_pref: str, route: Route) -> bool:
@@ -236,7 +397,8 @@ def route_after_english_gate(route: Route, why: str = "") -> Route:
 
 def ear_language_cue(samples) -> dict | None:
     """``{"en": p, "hi": p}`` from whisper's language guess on the clip's first ``cueSeconds``, read by a model that
-    is already resident (the base model of the short-final lane, then the owner's), or None. Never opens a model."""
+    is already resident (the base model, which ``warm_ears`` keeps open on the processor for this cue, then the
+    owner's), or None. Never opens a model, and never asks a large model on the processor (seconds per guess)."""
     model = _fast["model"] if _fast["model"] is not None else _model
     guess = getattr(model, "detect_language", None)
     if model is None or guess is None or (model is _model and is_heavy_model(_model_name) and _device_name == "cpu"):
@@ -253,12 +415,38 @@ def ear_language_cue(samples) -> dict | None:
     return {"en": probs.get("en", 0.0), "hi": probs.get("hi", 0.0)}
 
 
+# The cue of the last live partial: a partial is re-read every few hundred ms over the same growing clip, and once its
+# first ``cueSeconds`` are in, the guess on them cannot change. One guess per utterance, not one per partial (on the
+# processor the base model's guess is an encoder pass of its own).
+_live_cue: dict[str, Any] = {"key": None, "cue": None}
+
+
+def live_language_cue(samples) -> dict | None:
+    """``ear_language_cue`` for a live partial, asked once per utterance head: a clip whose first ``cueSeconds`` are
+    complete reuses the guess of the partial before it when that head (and the cue model) is the same."""
+    try:
+        import numpy as np  # type: ignore
+
+        need = int(RATE * hindi_ear.ENGLISH_GATE["cueSeconds"])
+        head = np.asarray(samples, dtype=np.float32).reshape(-1)[:need]
+    except Exception:  # noqa: BLE001 — no cue: the ear and the prior decide
+        return None
+    if head.size < need:
+        return ear_language_cue(samples)  # the head is still growing: its guess is not the final one
+    key = (hashlib.blake2b(head.tobytes(), digest_size=16).hexdigest(), cue_tier(), str(_fast["name"] or _model_name))
+    if _live_cue["key"] == key:
+        return _live_cue["cue"]
+    cue = ear_language_cue(samples)
+    _live_cue["key"], _live_cue["cue"] = key, cue
+    return cue
+
+
 def early_cue_wanted(route: Route, language: str, speech_pref: str, extras: dict | None, samples) -> bool:
     """True when an auto turn asks the clip's language BEFORE the Hindi ear reads it: the turn is ear-first with no
-    lock, the ear is installed, nothing was read of this clip yet, and the owner's large model is resident on the card
-    (``live_ear_outranks_english_ears``), where one language guess on the first seconds costs a few tens of ms and an
-    ear decode of an English turn (thrown away by its own gate) costs far more. On a processor tier the ear stays first,
-    as before: there the ear is the cheaper read."""
+    lock, the ear is installed, nothing was read of this clip yet, and a light cue model is resident
+    (``cue_model_resident``): the owner's large model on the card, or the base model kept on the processor for the cue
+    alone. One language guess on the first seconds then costs a few tens of ms, and an ear decode of an English turn
+    (thrown away by its own gate) costs far more. With no cue model resident the ear stays first, as before."""
     return (
         samples is not None
         and route.ear
@@ -268,7 +456,7 @@ def early_cue_wanted(route: Route, language: str, speech_pref: str, extras: dict
         and len(samples) / RATE <= SHORT_DECODE_POLICY["maxClipS"]
         and not (extras or {}).get("ear_heard")
         and hindi_ear.ready()
-        and live_ear_outranks_english_ears()
+        and cue_model_resident()
     )
 
 
@@ -320,6 +508,7 @@ def turn_prior() -> str:
 
 def reset_turn_prior() -> None:
     _prior["language"], _prior["at"] = "", None
+    _live_cue["key"], _live_cue["cue"] = None, None  # (the live partials' cue belongs to one utterance)
 
 
 def note_turn_language(text: str, language: str, probability: float | None) -> None:
@@ -543,8 +732,57 @@ def ear_vram_gb(model_name: str, compute_type: str) -> float:
     return EAR_VRAM_GB.get((ear_size_class(model_name), compute_type), EAR_VRAM_GB[("large", "float16")])
 
 
+def _smi_cards() -> list[tuple[int, float, float]]:
+    """(index, total MiB, free MiB) of every NVIDIA card, in nvidia-smi's own (PCI bus) order; [] when unknown."""
+    try:
+        import subprocess  # noqa: PLC0415
+
+        out = subprocess.run(  # noqa: S603 — a fixed argument list, no shell
+            ["nvidia-smi", "--query-gpu=index,memory.total,memory.free", "--format=csv,noheader,nounits"],  # noqa: S607
+            capture_output=True,
+            text=True,
+            timeout=4,
+            check=False,
+            **win_console.hidden(),
+        )
+    except Exception:  # noqa: BLE001 — no card or no nvidia-smi is unknown
+        return []
+    cards: list[tuple[int, float, float]] = []
+    for line in (out.stdout or "").strip().splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        try:
+            cards.append((int(parts[0]), float(parts[1]), float(parts[2])))
+        except (IndexError, ValueError):
+            continue
+    return cards
+
+
+def _pci_order() -> bool:
+    """True when CUDA numbers the cards in nvidia-smi's order (electron/stt.cjs starts the worker so)."""
+    return os.environ.get("CUDA_DEVICE_ORDER", "").strip().upper() == "PCI_BUS_ID"
+
+
+def _speech_card(cards: list[tuple[int, float, float]]) -> tuple[int, float, float] | None:
+    """The card a speech load opens: with two or more NVIDIA cards in PCI order, the one with the most video memory
+    (the card the plan sized the ear for); else the first (CUDA's own device 0)."""
+    if not cards:
+        return None
+    if len(cards) > 1 and _pci_order():
+        return max(cards, key=lambda c: c[1])
+    return cards[0]
+
+
+def speech_gpu_index() -> int | None:
+    """The CUDA device index a speech load passes (`device_index`), or None for CUDA's own device 0: only a PC with two
+    or more NVIDIA cards, numbered in PCI order, gets one, so the load and the free-memory guard read the same card."""
+    cards = _smi_cards() if _pci_order() else []
+    card = _speech_card(cards)
+    return card[0] if card is not None and len(cards) > 1 else None
+
+
 def free_vram_gb(nvml: Any = None) -> float | None:
-    """FREE video memory of the first NVIDIA card in GB, or None when it cannot be told (then no guard applies).
+    """FREE video memory of the card a speech load opens, in GB (`speech_gpu_index`: the first NVIDIA card, or on a PC
+    with two the one with the most memory), or None when it cannot be told (then no guard applies).
 
     `nvml` is a pynvml-shaped module (`nvmlInit`, `nvmlDeviceGetHandleByIndex`, `nvmlDeviceGetMemoryInfo`,
     `nvmlShutdown`); a test hands in a fake. FRIDAY adds no NVML package: without one the answer is one short
@@ -561,18 +799,8 @@ def free_vram_gb(nvml: Any = None) -> float | None:
         except Exception:  # noqa: BLE001 — an unreadable card is unknown, never an error
             return None
     try:
-        import subprocess  # noqa: PLC0415
-
-        out = subprocess.run(  # noqa: S603 — a fixed argument list, no shell
-            ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],  # noqa: S607
-            capture_output=True,
-            text=True,
-            timeout=4,
-            check=False,
-            **win_console.hidden(),
-        )
-        first = (out.stdout or "").strip().splitlines()[:1]
-        return float(first[0]) / 1024.0 if first else None
+        card = _speech_card(_smi_cards())
+        return card[2] / 1024.0 if card is not None else None
     except Exception:  # noqa: BLE001 — no card or no nvidia-smi is unknown
         return None
 
@@ -614,11 +842,15 @@ def _stt_base() -> Path:
 def small_ear_target(wanted: str) -> str:
     """What to open in place of a big ear when only the small one fits, or "" when no small ear is on this PC.
 
-    A folder: the `small` folder beside it (`step_down_target`). A bare size: FRIDAY's own `cache/stt/small` folder,
-    else the name `small` when faster-whisper's own cache under the speech folder holds it (the worker opens with
-    local_files_only, so a name with no files would fail)."""
+    A folder: the `small` folder beside it (only small: the card's step-down is one size, never base). A bare size:
+    FRIDAY's own `cache/stt/small` folder, else the name `small` when faster-whisper's own cache under the speech
+    folder holds it (the worker opens with local_files_only, so a name with no files would fail)."""
     if re.search(r"[\\/]", wanted or ""):
-        return step_down_target(wanted)
+        sibling = Path(wanted).parent / "small"
+        try:
+            return str(sibling) if (sibling / "model.bin").is_file() else ""
+        except OSError:
+            return ""
     own = fast_size_dir("small")
     if own is not None:
         return str(own)
@@ -695,29 +927,76 @@ def owner_model(size: str, requested: str) -> str:
 _CUDA_DLL_HANDLES: list = []
 
 
+# The pip CUDA wheels each engine loads from native code: CTranslate2 (faster-whisper) needs cuBLAS and cuDNN; the
+# onnxruntime CUDA provider (Silero VAD, Smart Turn, the Hindi ear) also opens the CUDA runtime, NVRTC, nvJitLink,
+# cuFFT and cuRAND. ``nvidia.cu13`` is the one folder the CUDA 13 wheels share, read when an ORT tier on CUDA 13
+# installed it (absent otherwise: nothing is added).
+NVIDIA_PIP_MODULES: dict[str, tuple[str, ...]] = {
+    "ct2": ("nvidia.cublas", "nvidia.cudnn"),
+    "ort": (
+        "nvidia.cublas",
+        "nvidia.cudnn",
+        "nvidia.cuda_runtime",
+        "nvidia.cuda_nvrtc",
+        "nvidia.nvjitlink",
+        "nvidia.cufft",
+        "nvidia.curand",
+        "nvidia.cu13",
+    ),
+}
+
+
+def _nvidia_dirs(modules: Sequence[str]) -> list[Path]:
+    """The library folders of the pip ``nvidia.*`` wheels named in ``modules`` that are installed. Never raises."""
+    found: list[Path] = []
+    subs = ("bin", "bin/x86_64") if os.name == "nt" else ("lib",)
+    try:
+        import importlib.util
+
+        for module in modules:
+            try:
+                spec = importlib.util.find_spec(module)
+            except (ImportError, ValueError):
+                spec = None
+            for location in (spec.submodule_search_locations or []) if spec else []:
+                for sub in subs:
+                    folder = Path(location) / sub
+                    if folder.is_dir() and folder not in found:
+                        found.append(folder)
+    except Exception:  # noqa: BLE001 - a missing wheel only means the CPU path
+        return []
+    return found
+
+
 def nvidia_pip_dirs() -> list[Path]:
     """Folders of the CUDA 12 libraries that pip installs (nvidia-cublas-cu12, nvidia-cudnn-cu12).
 
     Windows has no system cuBLAS 12 / cuDNN 9 unless the owner installed them by hand, and a CUDA 13 toolkit
     provides neither, so speech stayed on the CPU. Setup installs these two wheels on an NVIDIA PC; this finds them.
     """
-    found: list[Path] = []
-    sub = "bin" if os.name == "nt" else "lib"
-    try:
-        import importlib.util
+    return _nvidia_dirs(NVIDIA_PIP_MODULES["ct2"])
 
-        for module in ("nvidia.cublas", "nvidia.cudnn"):
-            try:
-                spec = importlib.util.find_spec(module)
-            except (ImportError, ValueError):
-                spec = None
-            for location in (spec.submodule_search_locations or []) if spec else []:
-                folder = Path(location) / sub
-                if folder.is_dir():
-                    found.append(folder)
-    except Exception:  # noqa: BLE001 - a missing wheel only means the CPU path
+
+def nvidia_ort_dirs() -> list[Path]:
+    """The folders the onnxruntime CUDA provider opens: cuBLAS and cuDNN plus the CUDA runtime, NVRTC, nvJitLink,
+    cuFFT and cuRAND wheels (and the shared ``nvidia/cu13`` folder of the CUDA 13 wheels when it is installed)."""
+    return _nvidia_dirs(NVIDIA_PIP_MODULES["ort"])
+
+
+def expose_ort_cuda_dirs() -> list[Path]:
+    """Before the worker's first ``import onnxruntime`` (Silero VAD, Smart Turn, the Hindi ear): let the loader find
+    the CUDA wheels the onnxruntime CUDA provider opens, so it does not fall back to the CPU for want of a DLL that
+    pip installed. Only when the card is wanted (``FRIDAY_GPU``/``FRIDAY_STT_CUDA``); never raises."""
+    on = {"1", "true", "yes", "on"}
+    wanted = any(os.environ.get(key, "").strip().lower() in on for key in ("FRIDAY_GPU", "FRIDAY_STT_CUDA"))
+    if not wanted:
         return []
-    return found
+    try:
+        folders = nvidia_ort_dirs()
+        expose_cuda_dirs(folders)
+        return folders
+    except Exception:  # noqa: BLE001 - the CPU provider still answers
+        return []
 
 
 def expose_cuda_dirs(folders: list[Path]) -> None:
@@ -913,15 +1192,53 @@ def needs_step_down(wanted: str) -> bool:
     return not (bench and cpu_promotion_ok(ram, bench["cores"], bench["rtf"]))
 
 
+# The sizes a processor listens with, best first: a card-only size (``GPU_ONLY_SIZES``) is never opened on the CPU
+# by a plan, and a step-down picks the first of these that is on this PC.
+CPU_SIZES = ("small", "base", "tiny")
+GPU_ONLY_SIZES = frozenset({"medium", "large-v3-turbo", "large-v3"})
+
+
+def installed_cpu_size(beside: Path | None = None) -> str:
+    """The best processor size on this PC (``CPU_SIZES``): a folder ``beside`` a big one first, then FRIDAY's own
+    speech folder (``cache/stt/<size>``). Returns the folder path (or "" when none is on disk). Never raises."""
+    for size in CPU_SIZES:
+        try:
+            if beside is not None and (beside / size / "model.bin").is_file():
+                return str(beside / size)
+        except OSError:
+            continue
+    for size in CPU_SIZES:
+        own = fast_size_dir(size)
+        if own is not None:
+            return str(own)
+    return ""
+
+
+def size_on_disk(size: str) -> bool:
+    """True when the weights of a bare speech size are on this PC: FRIDAY's own ``cache/stt/<size>`` folder, or
+    faster-whisper's own cache under the speech folder (the worker opens with local_files_only). Never raises."""
+    if fast_size_dir(size) is not None:
+        return True
+    try:
+        snapshots = _stt_base() / f"models--Systran--faster-whisper-{size}" / "snapshots"
+        return any((snap / "model.bin").is_file() for snap in snapshots.iterdir())
+    except OSError:
+        return False
+
+
 def step_down_target(wanted: str) -> str:
-    """The small ear to open in place of a big one: the `small` folder beside it when that is on disk, the name for a
-    bare size, and "" for a folder with no small beside it (nothing to step down to offline: the big size opens and no
-    step-down is recorded, so the worker never tries a size that is not on this PC)."""
+    """The processor ear to open in place of a big one: the `small` folder beside it when that is on disk, else the
+    nearest installed processor size (``installed_cpu_size``: base or tiny beside it, then FRIDAY's own speech folder),
+    the name for a bare size, and "" for a folder with no processor size on this PC (nothing to step down to offline:
+    the big size opens and no step-down is recorded, so the worker never tries a size that is not on this PC)."""
     if re.search(r"[\\/]", wanted or ""):
-        sibling = Path(wanted).parent / "small"
-        if (sibling / "model.bin").is_file():
-            return str(sibling)
-        return ""
+        return installed_cpu_size(Path(wanted).parent)
+    # A bare size: the first processor size whose weights are on this PC (the worker opens with local_files_only, so a
+    # name with no files would fail and the big size would open on the processor), else the name small, as before.
+    for size in CPU_SIZES:
+        if size_on_disk(size):
+            own = fast_size_dir(size)
+            return str(own) if own is not None else size
     return "small"
 
 
@@ -946,7 +1263,8 @@ def _open_cpu_int8(cls, wanted: str, spec: dict, step_down: bool, reason: str):
             model = None
         if model is not None:
             leaf = re.split(r"[\\/]", wanted.strip())[-1]
-            _step_down = {"from": leaf, "to": "small", "device": "cpu", "compute": "int8", "reason": reason}
+            to = re.split(r"[\\/]", target.strip())[-1] or "small"
+            _step_down = {"from": leaf, "to": to, "device": "cpu", "compute": "int8", "reason": reason}
             note_fallback("large-to-small-cpu")
             return model, "cpu"
     _step_down = None
@@ -968,6 +1286,9 @@ def open_whisper(cls, wanted: str, spec: dict):
     _step_down = None  # a record of an earlier load never outlives a new one (a CUDA load that works leaves none)
     step_down = bool(spec.get("step_down"))
     cpu_reason = "cuda-libraries-not-loaded"
+    # Two NVIDIA cards: the load opens the card the free-memory guard measured (none: CUDA's own device 0).
+    index = speech_gpu_index() if spec["device"] == "cuda" else None
+    on_card: dict = {"device_index": index} if index is not None else {}
     if spec["device"] == "cuda":
         probe_started = _now()  # the probe is the cost here (a short nvidia-smi run); the plan itself is arithmetic
         plan = cuda_load_plan(wanted, spec["compute_type"], free_vram_gb())
@@ -1000,6 +1321,7 @@ def open_whisper(cls, wanted: str, spec: dict):
                 compute_type="int8_float16",
                 download_root=spec["download_root"],
                 local_files_only=spec["local_files_only"],
+                **on_card,
             ), "cuda"
         except Exception:  # noqa: BLE001 — the card may not support int8_float16: float16 is the next step
             spec["compute_type"] = "float16"
@@ -1012,6 +1334,7 @@ def open_whisper(cls, wanted: str, spec: dict):
             compute_type=spec["compute_type"],
             download_root=spec["download_root"],
             local_files_only=spec["local_files_only"],
+            **on_card,
         ), spec["device"]
     except Exception:  # noqa: BLE001 — a failed CUDA load must fall back to CPU
         return _open_cpu_int8(cls, wanted, spec, step_down, "cuda-load-failed")
@@ -1030,8 +1353,26 @@ def resolve_model_name(requested: str) -> str:
     gpu = os.environ.get("FRIDAY_GPU", "").strip().lower() in {"1", "true", "yes", "on"}
     battery = os.environ.get("FRIDAY_ON_BATTERY", "").strip().lower() in {"1", "true", "yes", "on"}
     planned = os.environ.get("FRIDAY_STT_PLAN_SIZE", "").strip().lower()
-    if auto and planned in OWNER_SIZES:
-        return "small" if battery and planned in {"medium", "large-v3-turbo", "large-v3"} else planned
+    cuda_off = os.environ.get("FRIDAY_STT_CUDA", "").strip().lower() in {"0", "false", "no", "off"}
+    if auto and planned in OWNER_SIZES and not (cuda_off and planned in GPU_ONLY_SIZES):
+        return "small" if battery and planned in GPU_ONLY_SIZES else planned
+    if auto and cuda_off and planned in GPU_ONLY_SIZES:
+        # A card plan with the card off (a CPU fallback, a CUDA block): the card's size is never opened on the CPU by
+        # plan. The processor's own pick stands (small, or turbo only after a measured bench), on a size this PC has.
+        bench = cpu_bench_record(ram) if ram >= CPU_PROMOTION_MIN_RAM_GB else None
+        pick = select_model(
+            ram if ram > 0 else 8.0,
+            False,
+            battery,
+            True,
+            "small",
+            None,
+            cores=bench["cores"] if bench else None,
+            cpu_bench_rtf=bench["rtf"] if bench else None,
+        )
+        if pick in GPU_ONLY_SIZES or size_on_disk(pick):
+            return pick
+        return next((size for size in CPU_SIZES if size_on_disk(size)), pick)
     bench = cpu_bench_record(ram) if auto and not gpu and ram >= CPU_PROMOTION_MIN_RAM_GB else None
     return select_model(
         ram,
@@ -1661,17 +2002,31 @@ def warm_ears(req: dict) -> dict:
     and other languages open nothing. The worker's memory admission still decides (a refusal is not an error)."""
     language = str(req.get("language") or "")
     pref = str(req.get("speech_pref") or req.get("speechPref") or "")
+    cue = warm_cue_model(language, pref)
     if not hindi_ear.tries_ear(language, pref) or not hindi_ear.ready():
-        return {"ok": True, "warmed": [], "reason": "not-wanted"}
+        return {"ok": True, "warmed": [], "reason": "not-wanted", **cue}
     if hindi_ear.loaded():
-        return {"ok": True, "warmed": [], "reason": "already-open"}
+        return {"ok": True, "warmed": [], "reason": "already-open", **cue}
     started = _now()
     if not hindi_ear.warm():
-        return {"ok": True, "warmed": [], "reason": hindi_ear.last_skip() or "not-opened"}
+        return {"ok": True, "warmed": [], "reason": hindi_ear.last_skip() or "not-opened", **cue}
     _load_ms[HINDI_EAR_NAME] = int((_now() - started) * 1000)
     _load_stages["earMs"] = _load_ms[HINDI_EAR_NAME]
     touch()
-    return {"ok": True, "warmed": [HINDI_EAR_NAME], "earMs": _load_ms[HINDI_EAR_NAME]}
+    return {"ok": True, "warmed": [HINDI_EAR_NAME], "earMs": _load_ms[HINDI_EAR_NAME], **cue}
+
+
+def warm_cue_model(language: str, speech_pref: str) -> dict:
+    """On an auto listening language, open the light language-cue model on the processor (the base model of the
+    short-final lane, about 75 MB at int8) so every auto turn can ask the clip's own language first
+    (``early_cue_wanted``) without the owner's model on the card. Nothing on the card (the owner's resident model is the
+    cue there), nothing for a chosen language, nothing when base is not installed or the memory admission refuses.
+    Returns ``{"cueModel": name}`` when the cue model is resident, else ``{}``."""
+    if hindi_ear.listen_mode(language, speech_pref) != "auto" or live_ear_outranks_english_ears():
+        return {}
+    if _fast["model"] is None and fast_english_model() is None:
+        return {}
+    return {"cueModel": str(_fast["name"] or SHORT_FINAL_POLICY["en"]["size"])}
 
 
 def warm_model(model) -> int:
@@ -2077,13 +2432,16 @@ def _denoise_name(value) -> str | None:
     return None
 
 
-def prepare_audio(audio_path: str, denoise: str | None = None) -> tuple[str, object | None, str | None, dict]:
+def prepare_audio(
+    audio_path: str, denoise: str | None = None, no_gain: bool = False
+) -> tuple[str, object | None, str | None, dict]:
     """Denoise the array when asked. The whisper call receives the array, not a PyAV path.
 
     ``denoise`` is the listening plan's clean-up for this turn (``voice.ears.denoise`` as the page resolved it): an
     engine name ("gtcrn" or "dpdfnet2") cleans a copy with that engine only; "off" skips the clean-up (the gain lift
     stays); None is an older caller that sent nothing, which keeps the earlier behaviour (FRIDAY Denoise when its
-    weights are on disk).
+    weights are on disk). ``no_gain`` (the hearing self-test) skips the gain lift, so a quiet test level stays quiet
+    and the three levels measure the microphone path rather than one lifted copy.
 
     A failed import or decode keeps the original array. A denoise result that
     drops speech-level energy is discarded for that original array too.
@@ -2105,9 +2463,11 @@ def prepare_audio(audio_path: str, denoise: str | None = None) -> tuple[str, obj
         raw = np.asarray(samples, dtype=np.float32).reshape(-1)
         before = voice_runtime.pcm_levels(raw, PROBE_RATE)
         # Quiet microphones: lift speech to a normal level before denoise and VAD.
-        original, gain_db = voice_runtime.normalize_gain(raw)
+        original, gain_db = (raw, 0.0) if no_gain else voice_runtime.normalize_gain(raw)
         original = np.asarray(original, dtype=np.float32).reshape(-1)
         hearing["gainDb"] = gain_db
+        if no_gain:
+            hearing["gainSkipped"] = True
         wanted = _denoise_name(denoise)
         if wanted == "off":
             hearing["denoiseEngine"] = "off"
@@ -2789,6 +3149,8 @@ def transcribe_file(
         begin_decode(utterance_id, bool(provisional))
         if live and provisional:
             return transcribe_live(audio, language, speech_pref, extras)
+        if not provisional:
+            _live_cue["key"], _live_cue["cue"] = None, None  # the final ends the utterance its partials' cue was for
         return _transcribe_file(
             audio,
             model_name,
@@ -2822,7 +3184,12 @@ def _transcribe_file(
 ) -> dict:
     # The page sends the plan's clean-up with each request; a caller that sent none keeps the earlier behaviour.
     asked = (extras or {}).get("denoise")
-    prepared, samples, cleanup, hearing = prepare_audio(audio, asked) if asked is not None else prepare_audio(audio)
+    if (extras or {}).get("no_gain"):
+        prepared, samples, cleanup, hearing = prepare_audio(audio, asked, no_gain=True)
+    elif asked is not None:
+        prepared, samples, cleanup, hearing = prepare_audio(audio, asked)
+    else:
+        prepared, samples, cleanup, hearing = prepare_audio(audio)
     original = None
     try:
         import numpy as np  # type: ignore
@@ -2902,7 +3269,10 @@ def transcribe_live(audio: str, language: str, speech_pref: str, extras: dict | 
       Hindi to ``hi``, auto left to detect). A model that is not loaded, or a model of medium size or more on the
       processor, is not asked: a guess is never worth a model load or a slow pass (the renderer skips the pass).
     * In auto, a Roman Hindi phrase of a mixed reading is re-read by the Hindi ear alone, so Hindi words come out in
-      Devanagari and English words stay Latin, by phrase. Nothing else is routed.
+      Devanagari and English words stay Latin, by phrase (never when the owner chose the Roman script). Nothing else
+      is routed.
+    * Who reads, the lock and the prompt come from ``decide_route``, the plan the final decode follows too: a clear
+      English cue (from a resident cue model) skips the Hindi ear and locks ``en``; a caller's ``lock`` wins.
     """
     import numpy as np  # type: ignore
 
@@ -2919,7 +3289,29 @@ def transcribe_live(audio: str, language: str, speech_pref: str, extras: dict | 
     duration_ms = int(total * 1000)
     check_cancel()
     mode = hindi_ear.listen_mode(language, speech_pref)
-    if mode in {"hi", "auto"} and hindi_ear.ready():
+    # The same plan as the final decode (``decide_route``): a resident cue model asks the clip's language first on an
+    # auto turn, so a partial and its final agree on the ear, the lock and the prompt.
+    script = script_pref(extras)
+    hard_lock = request_lock(extras)
+    cue = None
+    if (
+        mode == "auto"
+        and not hard_lock
+        and cue_model_resident()
+        and (hindi_ear.ready() or script == "roman")
+        and total <= SHORT_DECODE_POLICY["maxClipS"]
+    ):
+        cue = live_language_cue(clip)
+    decision = decide_route(
+        language,
+        speech_pref,
+        cue,
+        cue_tier(),
+        script,
+        hard_lock,
+        whisper_ears.model_dir(whisper_ears.HINGLISH_ID) is not None,
+    )
+    if mode in {"hi", "auto"} and decision.ear == "hindi-ear" and hindi_ear.ready():
         with hindi_ear.with_hotwords(hotword_list((extras or {}).get("hotwords"))):
             heard = hindi_ear.transcribe_words(clip)
         if _ear_loaded():
@@ -2937,7 +3329,8 @@ def transcribe_live(audio: str, language: str, speech_pref: str, extras: dict | 
                 "engine": "hindi-ear",
                 "durationMs": duration_ms,
             }
-    alt = whisper_ears.choose(language, speech_pref, hindi_ear.ready(), hindi_ear.wants_hindi(language, speech_pref))
+    roman_lane = mode == "auto" and script == "roman" and decision.lock is None
+    alt = None if hard_lock else choose_whisper_ear(language, speech_pref, roman_lane)
     if _model is None or (alt is not None and _model_name != alt["path"]) or whisper_ears.is_trelis_path(_model_name):
         # (The Trelis ear needs its own decoder prompt, so a live pass never decodes with it.)
         return {
@@ -2953,10 +3346,10 @@ def transcribe_live(audio: str, language: str, speech_pref: str, extras: dict | 
         }
     if alt is not None:
         lang = alt["decode"]
+    elif decision.lock is not None:
+        lang = decision.lock
     elif mode in {"en", "hi"}:
-        lang = mode
-    elif mode == "other":
-        lang = resolve_language(speech_pref or language)
+        lang = mode  # (a mixed tag such as en-hi or hi-en: a partial stays in its first language, as before)
     else:
         lang = None
     kwargs: dict = {
@@ -2968,7 +3361,8 @@ def transcribe_live(audio: str, language: str, speech_pref: str, extras: dict | 
         "temperature": 0.0,
         **decode_options({**(extras or {}), "word_timestamps": True}, lang is not None),
     }
-    hint = DEFAULT_HINT if lang is None else ""
+    # Vocabulary only, never an instruction, and nothing on an English-locked read (``prompt_for``).
+    hint = prompt_for(decision, "", lang)
     if hint:
         kwargs["initial_prompt"] = hint[:800]
     check_cancel()
@@ -2993,7 +3387,7 @@ def transcribe_live(audio: str, language: str, speech_pref: str, extras: dict | 
             words = _shifted(hindi_ear.group_words(None, None, max(0.0, end - begin), text), begin)
         rows.append({"start": begin, "end": end, "text": text, "words": words})
     routed = False
-    if mode == "auto" and alt is None and hindi_ear.ready():
+    if mode == "auto" and alt is None and decision.rescore_roman and lang is None and hindi_ear.ready():
         for row in rows:
             if not whisper_ears.roman_hindi_segment(row["text"]):
                 continue
@@ -3285,6 +3679,9 @@ LANGUAGE_CONFIDENT = 0.85
 LANGUAGE_RECHECK = frozenset({"en", "hi", "ur", "ne", "mr", "bn", "pa", "gu", "sa"})
 # A second reading must be this much more likely, per token, before it replaces the first.
 LANGUAGE_LOGPROB_MARGIN = 0.08
+# ... and this much when the first reading is in Latin letters: a Devanagari spelling of English often scores a little
+# better than the English itself, so a Latin line needs clear evidence before it is turned into Hindi.
+LANGUAGE_LATIN_MARGIN = 0.2
 # Only short clips are read twice: the second decode is the price of a better guess, so it must stay quick.
 LANGUAGE_RECHECK_MAX_MS = 15_000
 
@@ -3314,21 +3711,27 @@ def choose_language_pass(first: dict, second: dict) -> tuple[dict, str]:
         return first, "kept the first reading: the second had no confidence score"
     was = first.get("language") or "?"
     now = second.get("language") or "hi"
-    if isinstance(a, (int, float)) and b <= a + LANGUAGE_LOGPROB_MARGIN:
+    margin = LANGUAGE_LATIN_MARGIN if script_of(first.get("text") or "") == "latin" else LANGUAGE_LOGPROB_MARGIN
+    if isinstance(a, (int, float)) and b <= a + margin:
         return first, f"kept the first reading ({was}): not clearly worse than Hindi"
     note = f"switched from {was} to {now}: the second reading was more certain"
     return {**second, "languageNote": note}, note
 
 
-def rescore_segments(first: dict, samples, language: str, speech_pref: str, decode) -> tuple[dict, str]:
+def rescore_segments(
+    first: dict, samples, language: str, speech_pref: str, decode, keep_roman: bool = False
+) -> tuple[dict, str]:
     """One forced-language look per segment whose language differs from the reading's (Hindi in Devanagari, English
     in Latin, Roman Hindi read as Hindi), so a Hinglish utterance is not written in one script. ``decode(clip, lang)``
-    is one Whisper pass; a segment keeps its first text unless the new one is in the right script and length."""
+    is one Whisper pass; a segment keeps its first text unless the new one is in the right script and length.
+    ``keep_roman`` (the owner chose the Roman Hinglish script) leaves Roman-Hindi segments as they were heard."""
     rows = first.get("segments") or []
     text = (first.get("text") or "").strip()
     if samples is None or not rows or not text or " ".join(r["text"] for r in rows).strip() != text:
         return first, ""
     mode = turn_mode(speech_pref or language)
+    if keep_roman and mode != "en":
+        mode = ROMAN_MODE
     plans = plan_rescore(rows, first.get("language") or None, mode)
     if not plans:
         return first, ""
@@ -3521,6 +3924,11 @@ def _transcribe_prepared(
     # One route per turn: the Hindi ear, or whisper with the turn's language already known (no language guess).
     prior = str((extras or {}).get("turn_prior") or "")  # (the worker puts it there: see ``_transcribe_file``)
     route = route_turn(language, speech_pref, prior, bool((extras or {}).get("route_open")))
+    script = script_pref(extras)
+    hard_lock = request_lock(extras)
+    if hard_lock:
+        # A caller's hard lock (the hearing self-test, the loopback): Whisper alone, in that language, no escape.
+        route = Route(False, hard_lock, f"lock-{hard_lock}", None, "")
     # The owner's manual ear for this language (Settings, Voice, Engines (manual)); Auto sends none and nothing changes.
     pick = ear_pick.plan((extras or {}).get("ear_pick"), hindi_ear.listen_mode(language, speech_pref))
     own_ears_off = pick.action in {ear_pick.GENERIC, ear_pick.WHISPER_EAR}  # a faster-whisper pick: no own ear first
@@ -3557,7 +3965,35 @@ def _transcribe_prepared(
         trelis is None
         and not own_ears_off
         and not moon_text
+        and script == "roman"
+        and route.why in {"ear-first", "open"}
+        and hindi_ear.listen_mode(language, speech_pref) == "auto"
+    ):
+        # The owner chose the Roman Hinglish script: the Hindi ear (Devanagari only) never reads an auto turn. Clear
+        # English is read locked to English; everything else goes to the Hinglish lane (the Roman Hinglish ear when it
+        # is installed, else Whisper with the language open), and no Roman segment is read again as Hindi. The open
+        # escape of a poor English-locked read goes straight to the Hinglish lane (never to the Hindi ear).
+        first_read = route.why == "ear-first"
+        if (
+            first_read
+            and samples is not None
+            and cue_model_resident()
+            and len(samples) / RATE <= SHORT_DECODE_POLICY["maxClipS"]
+        ):
+            pre_cue, pre_cue_known = ear_language_cue(samples), True
+        if first_read and hindi_ear.cue_verdict(pre_cue) == "en":
+            route = Route(False, "en", "cue-en", LOCK_FLOORS["cue-en"], "")
+            note_skip("hindi-ear-cue-en")
+            ear_note = "the clip's own language guess said English: faster-whisper heard it locked to English"
+        else:
+            route = Route(False, None, "hinglish-lane", None, "")
+        check_cancel()
+    if (
+        trelis is None
+        and not own_ears_off
+        and not moon_text
         and not swift_text
+        and not pre_cue_known
         and early_cue_wanted(route, language, speech_pref, extras, samples)
     ):
         # Ask the clip first, then send it to the right ear: clear English skips the Hindi ear (its decode, its gate and
@@ -3743,9 +4179,21 @@ def _transcribe_prepared(
     elif pick.asked == "hindi-fallback-ear" and pick.action == ear_pick.WHISPER_EAR:
         alt = whisper_ears.choose(language, speech_pref, False, True)  # (the backup is chosen only when the ear is not)
     else:
-        alt = whisper_ears.choose(
-            language, speech_pref, hindi_ear.ready(), hindi_ear.wants_hindi(language, speech_pref)
-        )
+        alt = choose_whisper_ear(language, speech_pref, route.why == "hinglish-lane")
+    # The one plan of this utterance (``decide_route``), now that the route and the cue are known.
+    decision = decide_route(
+        language,
+        speech_pref,
+        pre_cue if pre_cue_known else None,
+        cue_tier(),
+        script,
+        hard_lock,
+        alt is not None and alt["id"] == whisper_ears.HINGLISH_ID,
+    )
+    if route.why == "open":
+        # The escape of a poor locked read is the route of before: it guesses, with the vocabulary, and a weak guess may
+        # be read again in Hindi (Hindi said while English was chosen), unless the owner chose the Roman script.
+        decision = decision._replace(prompt=True, recheck=script != "roman")
     model = None
     if alt is not None:
         try:
@@ -3801,10 +4249,10 @@ def _transcribe_prepared(
             whisper_ears.mark_failed(trelis["id"])
             note_fallback("ear-to-generic")
             return retry()
-    hint = "" if trelis else (initial_prompt or "").strip()  # (the Trelis prompt has no text part)
-    if lang is None and not hint:
-        hint = DEFAULT_HINT
-    if not trelis:
+    # Vocabulary only, never an instruction; nothing on an English-locked read (the owner's words go as hotwords).
+    english_locked = alt is None and lang == "en"
+    hint = "" if trelis else prompt_for(decision, initial_prompt, lang, english_locked)  # (Trelis: no text part)
+    if not trelis and not english_locked:
         hint = with_glossary_hint(hint, extras)
     if samples is not None:  # a clip under 600 ms is decoded without a prompt (it would be repeated back)
         lang, hint = short_clip_decode(len(samples) / RATE, lang, hint)
@@ -3896,7 +4344,8 @@ def _transcribe_prepared(
         return retry(
             {**(extras or {}), "route_open": True, "turn_prior": "", **({"ear_heard": ear_heard} if ear_heard else {})}
         )
-    if not ear_note and should_recheck_language(first, lang is not None):
+    recheck = decision.recheck and route.why not in {"cue-en", "hinglish-lane"} and not route.why.startswith("lock")
+    if not ear_note and recheck and should_recheck_language(first, lang is not None):
         # (Not after the Hindi ear judged this audio: a second Hindi-locked decode would repeat that look at full cost.)
         try:
             again_hi = _consume_whisper(model, payload, {**kwargs, "language": "hi"}, None)
@@ -3913,6 +4362,7 @@ def _transcribe_prepared(
             language,
             speech_pref,
             lambda clip, forced: _consume_whisper(model, clip, {**plain, "language": forced}, None),
+            keep_roman=not decision.rescore_roman,
         )
         language_note = "; ".join(n for n in (language_note, rescore_note) if n)
     language_note = "; ".join(n for n in (skip_note, language_note) if n)
@@ -4363,34 +4813,68 @@ HEARING_WORDS = ("friday", "what", "time")
 HEARING_LEVELS = (0.5, 0.05, 0.008)
 
 
-def synth_speech_clip(phrase: str = HEARING_PHRASE):
+# What the hearing self-test sends with each level: no clean-up and no gain lift (so the three levels are three
+# levels), English locked (the phrase is English; a language guess is not what is tested) and the wake word as a
+# hotword. The extra ``chain`` row sends only the lock and the hotword: the live clean-up chain of a real turn.
+HEARING_TEST_EXTRAS: dict[str, Any] = {"denoise": "off", "no_gain": True, "lock": "en", "hotwords": "Friday"}
+HEARING_CHAIN_EXTRAS: dict[str, Any] = {"lock": "en", "hotwords": "Friday"}
+HEARING_CHAIN_LEVEL = 0.05
+# Engines whose clip is too robotic to judge an ear by: their rows are advice, never a failure.
+ADVICE_SYNTHS = frozenset({"espeak-ng", "espeak"})
+
+
+def _resample_16k(samples, rate: int):
+    """Float samples at ``rate`` to 16 kHz (linear interpolation: a test clip, not a recording)."""
+    import numpy as np  # type: ignore
+
+    clip = np.asarray(samples, dtype=np.float32).reshape(-1)
+    if rate == PROBE_RATE or clip.size == 0:
+        return clip
+    count = int(clip.size * PROBE_RATE / float(rate))
+    return np.interp(np.linspace(0.0, clip.size - 1, count), np.arange(clip.size), clip).astype(np.float32)
+
+
+def friday_voice_clip(phrase: str, voice_dir: str | None = None):
+    """FRIDAY's own neural voice (Supertonic recipe, kernel/friday_voice.py) speaking ``phrase`` at 16 kHz, or None
+    when its folder (``voice_dir``, else ``FRIDAY_VOICE_DIR``) is not complete here. Never downloads, never raises."""
+    folder = (voice_dir or os.environ.get("FRIDAY_VOICE_DIR", "")).strip()
+    if not folder:
+        # The FRIDAY folder's own voice models (FRIDAY_ROOT), as the speaker finds them.
+        try:
+            found = voice_runtime.supertonic_dir()
+        except Exception:  # noqa: BLE001 - no folder: the next synthesiser answers
+            found = None
+        folder = str(found) if found else ""
+    if not folder:
+        return None
+    try:
+        import friday_voice  # noqa: PLC0415
+
+        voice = friday_voice.open_voice(folder)
+        if voice is None:
+            return None
+        audio = voice.synth(phrase, "en", voice.style("F2"), seed=1)
+        clip = _resample_16k(audio, int(voice.sample_rate))
+        return clip if clip.size else None
+    except Exception:  # noqa: BLE001 - the next synthesiser answers
+        return None
+
+
+def synth_speech_clip(phrase: str = HEARING_PHRASE, voice_dir: str | None = None):
     """Float32 16 kHz speech from the first TTS that exists, else (None, reason).
 
-    Order: espeak-ng, espeak, Windows SAPI, edge-tts. Nothing is downloaded here.
+    Order: FRIDAY's own neural voice (when its folder is given), Windows SAPI, edge-tts, then espeak-ng / espeak as a
+    last resort (``-v en-us -s 140``; its rows are advice, ``ADVICE_SYNTHS``). Nothing is downloaded here.
     """
     import subprocess
 
     from env_guard import which as env_which
 
+    own = friday_voice_clip(phrase, voice_dir)
+    if own is not None:
+        return own, "friday-voice"
     folder = tempfile.mkdtemp(prefix="friday-hear-")
     raw = str(Path(folder) / "synth.wav")
-    for exe in ("espeak-ng", "espeak"):
-        found = env_which(exe)
-        if not found:
-            continue
-        try:
-            subprocess.run(
-                [found, "-w", raw, "-s", "150", phrase],
-                check=True,
-                capture_output=True,
-                timeout=60,
-                **win_console.hidden(),
-            )
-            clip = decode_foreign(raw)
-            if clip is not None and len(clip):
-                return clip, exe
-        except Exception:  # noqa: BLE001, S112 — try the next engine
-            continue
     if os.name == "nt":
         script = (
             "Add-Type -AssemblyName System.Speech; "
@@ -4421,9 +4905,26 @@ def synth_speech_clip(phrase: str = HEARING_PHRASE):
         clip = decode_foreign(mp3)
         if clip is not None and len(clip):
             return clip, "edge-tts"
-    except Exception:  # noqa: BLE001, S110 — no engine left
+    except Exception:  # noqa: BLE001, S110 — espeak is the last resort
         pass
-    return None, "no speech synthesiser (espeak-ng, Windows SAPI, edge-tts) is available here"
+    for exe in ("espeak-ng", "espeak"):
+        found = env_which(exe)
+        if not found:
+            continue
+        try:
+            subprocess.run(
+                [found, "-w", raw, "-v", "en-us", "-s", "140", phrase],
+                check=True,
+                capture_output=True,
+                timeout=60,
+                **win_console.hidden(),
+            )
+            clip = decode_foreign(raw)
+            if clip is not None and len(clip):
+                return clip, exe
+        except Exception:  # noqa: BLE001, S112 — try the next engine
+            continue
+    return None, "no speech synthesiser (FRIDAY Voice, Windows SAPI, edge-tts, espeak-ng) is available here"
 
 
 def words_heard(text: str, expected=HEARING_WORDS) -> list[str]:
@@ -4431,80 +4932,124 @@ def words_heard(text: str, expected=HEARING_WORDS) -> list[str]:
     return [word for word in expected if word in heard]
 
 
-def run_hearing_self_test(levels=HEARING_LEVELS, synth=None, transcribe=None) -> dict:
-    """Spoken clip -> WAV -> prepare_audio (denoise) -> Whisper, at three input levels.
-
-    A level passes when the transcript holds at least two of the three expected
-    words. No synthesiser or no speech model is a visible skip, never a pass.
-    ``synth`` returns (float samples, engine) and ``transcribe`` takes a WAV
-    path and returns the transcribe_file dict. Both exist so a test can stand
-    in for the parts that are not on every machine.
-    """
-    import time
-
+def _write_level_wav(clip, top: float, level, path: str) -> None:
     import numpy as np  # type: ignore
 
-    make = synth or synth_speech_clip
+    scaled = np.clip(clip / top * float(level), -1.0, 1.0)
+    pcm = np.clip(np.round(scaled * 32767.0), -32768, 32767).astype("<i2")
+    with wave.open(path, "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(PROBE_RATE)
+        handle.writeframes(pcm.tobytes())
+
+
+def _hearing_row(level, run, wav: str, advice: bool) -> tuple[dict, str | None]:
+    """One self-test row; the second value is a missing-model reason (the whole test is then a visible skip)."""
+    import time
+
+    started = time.perf_counter()
+    row: dict = {"level": level, "ms": 0}
+    try:
+        result = run(wav)
+    except Exception as exc:  # noqa: BLE001
+        fault = classify_stt_exception(exc)
+        if fault.kind == "model-missing":
+            return row, str(fault)
+        row.update({"ok": False, "text": "", "error": str(fault)[:200], "sttClass": fault.kind})
+        if advice:
+            row["advice"] = True
+        return row, None
+    text = str(result.get("text") or "")
+    hit = words_heard(text)
+    audio = result.get("audio") or {}
+    ok = len(hit) >= 2
+    # Words came back but not the phrase: that is a mishearing, not silence.
+    code = result.get("dropCode") or ("misheard" if text.strip() and not ok else "")
+    row.update(
+        {
+            "ok": ok,
+            "text": text,
+            "wordsHeard": hit,
+            "recogniser": result.get("engine") or "",
+            "model": result.get("model") or "",
+            "device": result.get("device") or _device_name or "",
+            "language": result.get("language") or "",
+            "languageProbability": result.get("languageProbability"),
+            "avgLogprob": result.get("avgLogprob"),
+            "gainDb": audio.get("gainDb", 0.0) if isinstance(audio, dict) else 0.0,
+            "dropCode": code,
+            "denoiseNote": audio.get("denoiseNote") or "" if isinstance(audio, dict) else "",
+            "ms": int((time.perf_counter() - started) * 1000),
+        }
+    )
+    if advice and not ok:
+        row["advice"] = True  # a robotic clip that was not heard says nothing about the ear: never a failure
+    return row, None
+
+
+def run_hearing_self_test(
+    levels=HEARING_LEVELS, synth=None, transcribe=None, chain_transcribe=None, voice_dir: str | None = None
+) -> dict:
+    """Spoken clip -> WAV -> prepare_audio -> Whisper, at three input levels, plus one ``chain`` row.
+
+    Each level is read with ``HEARING_TEST_EXTRAS`` (no clean-up, no gain lift, English locked, the wake word as a
+    hotword), so the three levels mean three levels. The ``chain`` row reads the middle level through the live
+    clean-up chain of a real turn (``HEARING_CHAIN_EXTRAS``). A level passes when the transcript holds at least two
+    of the three expected words. Rows name the model, device, language, languageProbability, avgLogprob and the
+    gain applied. A clip from espeak (``ADVICE_SYNTHS``) is too robotic to judge an ear by: its rows are advice and
+    never fail the test. No synthesiser or no speech model is a visible skip, never a pass.
+
+    ``synth`` returns (float samples, engine); ``transcribe`` (and ``chain_transcribe`` for the chain row) take a WAV
+    path and return the transcribe_file dict. They exist so a test can stand in for the parts that are not on every
+    machine; a stand-in ``transcribe`` with no ``chain_transcribe`` gives no chain row.
+    """
+    import numpy as np  # type: ignore
+
+    make = synth or (lambda: synth_speech_clip(HEARING_PHRASE, voice_dir))
     clip, engine = make()
     if clip is None:
         return {"ok": True, "skipped": True, "reason": engine, "levels": [], "phrase": HEARING_PHRASE}
     clip = np.asarray(clip, dtype=np.float32).reshape(-1)
     top = float(np.max(np.abs(clip))) or 1.0
-    run = transcribe or (lambda path: transcribe_file(path, DEFAULT_MODEL, "en", ""))
+    advice = str(engine) in ADVICE_SYNTHS
+    run = transcribe or (lambda path: transcribe_file(path, DEFAULT_MODEL, "en", "", extras=dict(HEARING_TEST_EXTRAS)))
+    chain_run = chain_transcribe
+    if chain_run is None and transcribe is None:
+        chain_run = lambda path: transcribe_file(  # noqa: E731
+            path, DEFAULT_MODEL, "en", "", extras=dict(HEARING_CHAIN_EXTRAS)
+        )
     rows = []
     folder = tempfile.mkdtemp(prefix="friday-hear-")
     for level in levels:
-        scaled = np.clip(clip / top * float(level), -1.0, 1.0)
         wav = str(Path(folder) / f"level-{level}.wav")
-        pcm = np.clip(np.round(scaled * 32767.0), -32768, 32767).astype("<i2")
-        with wave.open(wav, "wb") as handle:
-            handle.setnchannels(1)
-            handle.setsampwidth(2)
-            handle.setframerate(PROBE_RATE)
-            handle.writeframes(pcm.tobytes())
-        started = time.perf_counter()
-        row: dict = {"level": level, "ms": 0}
-        try:
-            result = run(wav)
-        except Exception as exc:  # noqa: BLE001
-            fault = classify_stt_exception(exc)
-            if fault.kind == "model-missing":
-                return {
-                    "ok": True,
-                    "skipped": True,
-                    "reason": str(fault),
-                    "engine": engine,
-                    "levels": rows,
-                    "phrase": HEARING_PHRASE,
-                }
-            row.update({"ok": False, "text": "", "error": str(fault)[:200], "sttClass": fault.kind})
-            rows.append(row)
-            continue
-        text = str(result.get("text") or "")
-        hit = words_heard(text)
-        audio = result.get("audio") or {}
-        ok = len(hit) >= 2
-        # Words came back but not the phrase: that is a mishearing, not silence.
-        code = result.get("dropCode") or ("misheard" if text.strip() and not ok else "")
-        row.update(
-            {
-                "ok": ok,
-                "text": text,
-                "wordsHeard": hit,
-                "recogniser": result.get("engine") or "",
-                "model": result.get("model") or "",
-                "dropCode": code,
-                "denoiseNote": audio.get("denoiseNote") or "",
-                "ms": int((time.perf_counter() - started) * 1000),
+        _write_level_wav(clip, top, level, wav)
+        row, missing = _hearing_row(level, run, wav, advice)
+        if missing is not None:
+            return {
+                "ok": True,
+                "skipped": True,
+                "reason": missing,
+                "engine": engine,
+                "levels": rows,
+                "phrase": HEARING_PHRASE,
             }
-        )
         rows.append(row)
+    chain = None
+    if chain_run is not None:
+        wav = str(Path(folder) / "chain.wav")
+        _write_level_wav(clip, top, HEARING_CHAIN_LEVEL, wav)
+        chain, missing = _hearing_row(HEARING_CHAIN_LEVEL, chain_run, wav, advice)
+        chain = None if missing is not None else {**chain, "chain": "live"}
+    counted = [row for row in rows if not row.get("advice")]
     return {
-        "ok": all(row["ok"] for row in rows) and bool(rows),
+        "ok": bool(rows) and all(row["ok"] for row in counted),
         "skipped": False,
         "engine": engine,
+        "advice": advice,
         "phrase": HEARING_PHRASE,
         "levels": rows,
+        "chain": chain,
     }
 
 
@@ -4691,7 +5236,7 @@ def _handle_op(req: dict) -> dict:
     if op == "self-test":
         return run_speech_self_test()
     if op == "hearing-self-test":
-        return run_hearing_self_test()
+        return run_hearing_self_test(voice_dir=str(req.get("voice_dir") or req.get("voiceDir") or "") or None)
     if op == "ears-self-test":
         return run_own_ears_self_test()
     if op == "load":
@@ -4840,6 +5385,7 @@ def serve() -> int:
     except Exception:  # noqa: BLE001,S110 — a console that cannot be reconfigured still reads lines
         pass
     _utf8_streams()
+    expose_ort_cuda_dirs()
     start_idle_watch()
     # Input is read on its own thread, so a cancel is answered while a decode holds this one. Every other request
     # waits in order; only "cancel" jumps the line, and it only sets a flag.
@@ -4927,6 +5473,7 @@ def main() -> int:
     ap.add_argument("--serve", action="store_true")
     ap.add_argument("--self-test", dest="self_test", action="store_true")
     ap.add_argument("--hearing-self-test", dest="hearing_self_test", action="store_true")
+    ap.add_argument("--voice-dir", default="", dest="voice_dir")  # FRIDAY Voice folder for the hearing self-test
     ap.add_argument("--ears-self-test", dest="ears_self_test", action="store_true")
     args = ap.parse_args()
 
@@ -4945,7 +5492,7 @@ def main() -> int:
             os._exit(code)
 
     if args.hearing_self_test:
-        payload = run_hearing_self_test()
+        payload = run_hearing_self_test(voice_dir=args.voice_dir.strip() or None)
         emit(payload)
         return 0 if payload.get("ok") else 1
 

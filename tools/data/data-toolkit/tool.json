@@ -1,0 +1,319 @@
+{
+  "schema": 2,
+  "name": "Data Toolkit",
+  "version": "2.0.0",
+  "category": "data",
+  "summary": "Parse CSV, TSV, NDJSON and JSON; merge and flatten JSON; read a JSON file; query a SQLite file read-only.",
+  "description": "Structured data in one place: CSV parse, headers, row counts and CSV to JSON; TSV and NDJSON previews; JSON get, keys, flatten, validate, pretty-print and merge; read a JSON file from the FRIDAY folder; and one read-only SELECT on a SQLite file through the kernel.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.read"],
+  "risk": "safe",
+  "keywords": [
+    "data",
+    "csv",
+    "tsv",
+    "json",
+    "ndjson",
+    "jsonl",
+    "sqlite",
+    "sql",
+    "flatten",
+    "merge",
+    "table"
+  ],
+  "inputs": ["text", "op", "limit", "path", "base", "patch", "sql"],
+  "approvalPrompt": "FRIDAY wants to use the Data Toolkit. Allow this?",
+  "actions": {
+    "csv": {
+      "summary": "Parse CSV text",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["csv", "parse", "headers", "rows", "to json"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text", "op"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "CSV text.",
+            "maxLength": 200000
+          },
+          "op": {
+            "type": "string",
+            "enum": ["parse", "headers", "count", "to_json"],
+            "description": "What to get."
+          }
+        }
+      },
+      "example": {
+        "text": "name,qty\nalpha,1\n",
+        "op": "parse"
+      },
+      "approvalPrompt": null
+    },
+    "tsv_preview": {
+      "summary": "Preview TSV text",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["tsv", "tab separated"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "TSV text.",
+            "maxLength": 200000
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Most rows.",
+            "minimum": 1,
+            "maximum": 1000
+          }
+        }
+      },
+      "example": {
+        "text": "name\tqty\nalpha\t1\n"
+      },
+      "approvalPrompt": null
+    },
+    "ndjson_preview": {
+      "summary": "Preview NDJSON / JSON Lines text",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["ndjson", "jsonl", "json lines"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "NDJSON text.",
+            "maxLength": 200000
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Most rows.",
+            "minimum": 1,
+            "maximum": 1000
+          }
+        }
+      },
+      "example": {
+        "text": "{\"a\":1}\n{\"b\":2}\n"
+      },
+      "approvalPrompt": null
+    },
+    "json": {
+      "summary": "Get, list keys, flatten, validate or pretty-print JSON",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["json", "pretty", "validate", "flatten", "keys"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text", "op"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "JSON text.",
+            "maxLength": 200000
+          },
+          "op": {
+            "type": "string",
+            "enum": ["get", "keys", "flatten", "validate", "pretty"],
+            "description": "What to do."
+          },
+          "path": {
+            "type": "string",
+            "description": "get: dotted path like a.b.0.",
+            "maxLength": 500
+          }
+        }
+      },
+      "example": {
+        "text": "{\"a\":{\"b\":3}}",
+        "op": "get",
+        "path": "a.b"
+      },
+      "approvalPrompt": null
+    },
+    "json_merge": {
+      "summary": "Merge two JSON objects",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["merge json", "combine"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["base", "patch"],
+        "properties": {
+          "base": {
+            "type": "string",
+            "description": "Base JSON.",
+            "maxLength": 200000
+          },
+          "patch": {
+            "type": "string",
+            "description": "JSON to merge on top.",
+            "maxLength": 200000
+          }
+        }
+      },
+      "example": {
+        "base": "{\"a\":1}",
+        "patch": "{\"b\":2}"
+      },
+      "approvalPrompt": null
+    },
+    "json_file": {
+      "summary": "Read a JSON file",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["json file", "read json"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Path relative to the FRIDAY folder.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "path": "data.json"
+      },
+      "approvalPrompt": null
+    },
+    "sqlite_query": {
+      "summary": "Run one read-only SELECT on a SQLite file",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["sqlite", "sql", "database", "select"],
+      "kernelTool": "sqlite.query",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "SQLite file relative to the FRIDAY folder.",
+            "maxLength": 4096
+          },
+          "sql": {
+            "type": "string",
+            "description": "One SELECT statement. Leave empty to list the tables.",
+            "maxLength": 20000
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Most rows to return.",
+            "minimum": 1,
+            "maximum": 200
+          }
+        }
+      },
+      "example": {
+        "path": "data.sqlite"
+      },
+      "approvalPrompt": null
+    }
+  },
+  "aliases": {
+    "tools/data/csv-headers": {
+      "action": "csv",
+      "preset": {
+        "op": "headers"
+      }
+    },
+    "tools/data/csv-parse": {
+      "action": "csv",
+      "preset": {
+        "op": "parse"
+      }
+    },
+    "tools/data/csv-row-count": {
+      "action": "csv",
+      "preset": {
+        "op": "count"
+      }
+    },
+    "tools/data/csv-to-json": {
+      "action": "csv",
+      "preset": {
+        "op": "to_json"
+      }
+    },
+    "tools/data/json-flatten": {
+      "action": "json",
+      "preset": {
+        "op": "flatten"
+      }
+    },
+    "tools/data/json-get": {
+      "action": "json",
+      "preset": {
+        "op": "get"
+      }
+    },
+    "tools/data/json-keys": {
+      "action": "json",
+      "preset": {
+        "op": "keys"
+      }
+    },
+    "tools/data/json-merge": {
+      "action": "json_merge"
+    },
+    "tools/data/json-validate": {
+      "action": "json",
+      "preset": {
+        "op": "validate"
+      }
+    },
+    "tools/data/ndjson-preview": {
+      "action": "ndjson_preview"
+    },
+    "tools/data/tsv-preview": {
+      "action": "tsv_preview"
+    },
+    "tools/automation/json-pretty": {
+      "action": "json",
+      "preset": {
+        "op": "pretty"
+      }
+    },
+    "tools/filesystem/json-read": {
+      "action": "json_file"
+    }
+  }
+}

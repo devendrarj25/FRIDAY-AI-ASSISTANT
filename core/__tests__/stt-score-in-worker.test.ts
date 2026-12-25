@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { installFakeWorker, settle, STATUS_OK } from "./helpers/fake-stt-worker";
+import { installFakeWorker, settleUntil, STATUS_OK } from "./helpers/fake-stt-worker";
 
 const read = (path: string) => readFileSync(path, "utf8").replace(/\r\n/g, "\n");
 const stt = createRequire(import.meta.url)("../../electron/stt.cjs");
@@ -28,7 +28,7 @@ describe("a score never kills a worker that is still loading", () => {
           : undefined;
     const turn = stt.transcribe({ audioBytes: WAV, localOnly: true });
     turn.catch(() => {});
-    await settle();
+    await settleUntil(() => r.sent("load").length >= 1);
     expect(r.sent("load")).toHaveLength(1);
     const out = await stt.scoreInWorker(WAV);
     expect(out).toEqual({ ok: true, ready: false, probability: null, reason: "busy" });
@@ -43,7 +43,7 @@ describe("a score never kills a worker that is still loading", () => {
     r.control.respond = (msg) => (msg.op === "load" ? undefined : { id: msg.id, ok: true });
     const reload = stt.transcribe({ audioBytes: WAV, localOnly: true, model: "base" });
     reload.catch(() => {});
-    await settle();
+    await settleUntil(() => r.sent("load").length >= 2);
     expect(r.sent("load")).toHaveLength(2);
     const out = await stt.scoreInWorker(WAV);
     expect(out?.reason).toBe("busy");
@@ -86,7 +86,8 @@ describe("a score never kills a worker that is still loading", () => {
           : undefined;
     const turn = stt.transcribe({ audioBytes: WAV, localOnly: true });
     turn.catch(() => {});
-    await settle();
+    await settleUntil(() => r.sent("load").length >= 1);
+    expect(r.sent("load")).toHaveLength(1);
     probe.mockClear();
     await stt.status(true, { localOnly: true });
     expect(probe).not.toHaveBeenCalled();

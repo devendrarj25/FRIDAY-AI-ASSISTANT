@@ -56,16 +56,37 @@ function missingFromOutput(output) {
 
 const lower = (value) => String(value || "").toLowerCase();
 
+/** The distributions that hold the one `onnxruntime` module: whichever is installed is the row a dependency means. */
+const ONNX_RUNTIME_DISTS = ["onnxruntime", "onnxruntime-gpu", "onnxruntime-directml"];
+
+/**
+ * The CPU ONNX Runtime row resolved by name ("onnxruntime") becomes the row of the GPU or DirectML build that is installed (`installed`: the
+ * venv's pip freeze, name -> version), so a capability that needs onnxruntime never installs the CPU wheel over a GPU or
+ * DirectML build. Of the two onnxruntime-gpu rows the CUDA 12 feed build is meant when its CUDA 12 runtime wheel is
+ * installed (the same reading as the row's own detection). Any other row comes back as it is.
+ */
+function preferInstalledVariant(tool, installed) {
+  if (!tool || !installed || typeof installed.get !== "function") return tool;
+  // Only the plain CPU row is redirected: a dependency that names a GPU or DirectML build means that build.
+  if (lower(tool.pipDist) !== ONNX_RUNTIME_DISTS[0]) return tool;
+  const holder = toolchain.onnxRuntimeHolder ? toolchain.onnxRuntimeHolder(installed) : null;
+  if (!holder?.build || lower(holder.dist) === lower(tool.pipDist)) return tool;
+  const rows = toolchain.TOOLS.filter((row) => lower(row.pipDist) === lower(holder.dist));
+  const cu12 = Boolean(installed.get("nvidia-cuda-runtime-cu12"));
+  return rows.find((row) => (row.pipBundle === "ort-gpu-cu12") === cu12) || rows[0] || tool;
+}
+
 /**
  * Match a dependency name against the real Install Manager catalog.
  * Matching mirrors how the catalog itself describes a component: its row id,
  * its command, its pip distribution / import name, or its npm package.
+ * `installed` (the venv's pip freeze) picks the ONNX Runtime build that is installed (preferInstalledVariant).
  */
-function resolveDependency(name) {
+function resolveDependency(name, { installed } = {}) {
   const wanted = lower(name);
   if (!wanted) return null;
   const direct = toolchain.toolById ? toolchain.toolById(String(name)) : null;
-  if (direct) return direct;
+  if (direct) return preferInstalledVariant(direct, installed);
   for (const tool of toolchain.TOOLS) {
     if (
       lower(tool.id) === wanted ||
@@ -75,7 +96,7 @@ function resolveDependency(name) {
       lower(tool.npm) === wanted ||
       lower(tool.cargo) === wanted
     ) {
-      return tool;
+      return preferInstalledVariant(tool, installed);
     }
   }
   // "python3.12", "node18" and similar version suffixes still mean the runtime.
@@ -181,6 +202,65 @@ try {
 `;
 }
 
+/**
+ * Tool-pack harness (schema 2): load the entry once, then call run() for every action with its
+ * own example, the way the runtime calls it (`input.action` and `ctx.action`). A throw fails the
+ * check, and so does an action that answers its own example with `{ok: false}`, unless the answer
+ * is an honest one about this machine (`needsInstall`, `unsupported`, `offline`): those are kept
+ * in the result as `environment` and pass.
+ */
+function toolActionsHarness(entryFile, actions) {
+  return `import { createRequire } from "node:module";
+import { writeFileSync } from "node:fs";
+const require = createRequire(${JSON.stringify(entryFile)});
+const results = {};
+try {
+  const mod = require(${JSON.stringify(entryFile)});
+  const fn = mod && (typeof mod.run === "function" ? mod.run : typeof mod === "function" ? mod : null);
+  if (!fn) throw new Error("tool does not export run(input, ctx)");
+  const failed = [];
+  const environment = {};
+  for (const action of ${JSON.stringify(actions)}) {
+    const input = { ...action.example, action: action.name };
+    const value = await fn(input, { action: action.name });
+    results[action.name] = value === undefined ? null : value;
+    if (value && typeof value === "object" && value.ok === false) {
+      const honest = value.needsInstall ? "needsInstall" : value.unsupported ? "unsupported" : value.offline ? "offline" : "";
+      if (honest) environment[action.name] = honest;
+      else failed.push(action.name + ": " + String(value.error || "answered ok:false").slice(0, 200));
+    }
+  }
+  if (failed.length) throw new Error("tool actions failed their own example: " + failed.join("; "));
+  writeFileSync("result.json", JSON.stringify({ ok: true, value: results, environment }));
+  console.log("tool actions answered");
+} catch (error) {
+  console.error(String(error && error.stack || error));
+  process.exit(1);
+}
+`;
+}
+
+/** The actions of a schema-2 tool manifest the sandbox can run (not kernel-backed). */
+function runnableToolActions(manifest) {
+  const actions =
+    manifest &&
+    manifest.actions &&
+    typeof manifest.actions === "object" &&
+    !Array.isArray(manifest.actions)
+      ? manifest.actions
+      : null;
+  if (!actions) return null;
+  return Object.entries(actions)
+    .filter(([, action]) => action && typeof action === "object" && !action.kernelTool)
+    .map(([name, action]) => ({
+      name,
+      example:
+        action.example && typeof action.example === "object" && !Array.isArray(action.example)
+          ? action.example
+          : {},
+    }));
+}
+
 /** Python harness: import the module by path, then run its self-test. */
 function pythonHarness(entryFile, selfTest) {
   const name = JSON.stringify(selfTest?.export || "self_test");
@@ -257,11 +337,34 @@ async function smokeTest({ root, dir, tree }) {
       : { ok: false, mode: "manifest", output: "no readable manifest" };
   }
 
-  const allowNetwork = Boolean(
-    manifest?.allowNetwork ||
-    (Array.isArray(manifest?.capabilities) && manifest.capabilities.includes("web.access")) ||
-    (Array.isArray(manifest?.permissions) && manifest.permissions.includes("network")),
-  );
+  // A tool pack gets the network only for the exact "network" permission; its own
+  // `allowNetwork` or capability list is not read.
+  const allowNetwork =
+    tree === "tools"
+      ? Array.isArray(manifest?.permissions) && manifest.permissions.includes("network")
+      : Boolean(
+          manifest?.allowNetwork ||
+          (Array.isArray(manifest?.capabilities) && manifest.capabilities.includes("web.access")) ||
+          (Array.isArray(manifest?.permissions) && manifest.permissions.includes("network")),
+        );
+
+  const toolActions =
+    tree === "tools" && !file.endsWith(".py") ? runnableToolActions(manifest) : null;
+  if (toolActions && toolActions.length) {
+    const result = await sandbox.runIsolated({
+      root,
+      code: toolActionsHarness(file, toolActions),
+      language: "node",
+      timeoutMs: 45000,
+      allowNetwork,
+    });
+    return {
+      ok: Boolean(result.ok && result.result?.ok),
+      mode: "actions",
+      output: result.output || "",
+      value: result.result?.value ?? null,
+    };
+  }
 
   // Skills already have a real sandbox harness — reuse it exactly.
   if (tree === "skills" && file.endsWith(".mjs")) {
@@ -302,9 +405,18 @@ async function smokeTest({ root, dir, tree }) {
 
 /* ------------------------------------------------------------ orchestration */
 
+/** The venv's pip freeze for preferInstalledVariant, or null when it cannot be read. */
+async function installedFreeze() {
+  try {
+    return toolchain.loadPipFreeze ? await toolchain.loadPipFreeze(false) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Install one dependency through the Install Manager's own job runner. */
 async function installDependency(root, name, emit) {
-  const tool = resolveDependency(name);
+  const tool = resolveDependency(name, { installed: await installedFreeze() });
   if (!tool) return { ok: false, guide: manualGuide(name, null) };
   if (!isAutomatable(tool)) return { ok: false, tool: tool.id, guide: manualGuide(name, tool) };
 
@@ -347,8 +459,10 @@ async function verifyCapability({ root }, { id, tree, dir }, options = {}) {
   // Declared requirements first — a pack that says it needs ffmpeg should not
   // have to crash before FRIDAY installs ffmpeg.
   if (allowInstall) {
-    for (const dependency of declaredDependencies(dir, tree)) {
-      const tool = resolveDependency(dependency);
+    const declared = declaredDependencies(dir, tree);
+    const freeze = declared.length ? await installedFreeze() : null;
+    for (const dependency of declared) {
+      const tool = resolveDependency(dependency, { installed: freeze });
       if (!tool) {
         emit({ phase: "Manual step", dependency });
         return {
@@ -432,8 +546,11 @@ async function verifyCapability({ root }, { id, tree, dir }, options = {}) {
 }
 
 module.exports = {
+  toolActionsHarness,
+  runnableToolActions,
   missingFromOutput,
   resolveDependency,
+  preferInstalledVariant,
   isAutomatable,
   manualGuide,
   smokeTest,

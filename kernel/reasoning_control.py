@@ -24,6 +24,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 EFFORTS = ("low", "medium", "high")
+#: The requested effort that means "do not think": no thinking budget, thinking off where the model can turn it off,
+#: and the lowest effort where it cannot.
+OFF = "none"
 CONTROLS = ("effort", "budget", "enable_thinking", "always", "none")
 _BUDGET_BY_EFFORT = {"low": 1024, "medium": 4096, "high": 16000}
 MIN_BUDGET = 1024
@@ -60,6 +63,12 @@ def spec_for(options: dict | None, requested: str | None) -> Spec:
     if control not in CONTROLS:
         return NONE
     effort = str(requested or raw.get("effort") or "medium").lower()
+    if effort == OFF:
+        # A turn that asks for no thinking (a spoken reply): an on/off or effort control is kept so it can be turned
+        # down or off; a budget control sends no thinking at all.
+        if control in {"effort", "enable_thinking"}:
+            return Spec(control, OFF, 0, bool(raw.get("keepAcrossToolTurns")))
+        return NONE
     if effort not in EFFORTS:
         effort = "medium"
     try:
@@ -69,24 +78,40 @@ def spec_for(options: dict | None, requested: str | None) -> Spec:
     return Spec(control, effort, max(MIN_BUDGET, budget), bool(raw.get("keepAcrossToolTurns")))
 
 
-def anthropic_fields(spec: Spec, body: dict) -> dict:
-    """Add the thinking fields to a Messages API body. ``max_tokens`` is raised so a budget fits under it."""
+# The answer room kept after a thinking budget when the surface gives no cap of its own.
+ANSWER_ROOM = 2048
+
+
+def _output_limit(body: dict, budget: int, cap: int | None) -> int:
+    """The ``max_tokens`` of a thinking request: the budget plus the answer room. A surface cap (a voice turn's short
+    answer) is that room exactly, so the output limit is ``budget + cap`` and never the 2048 a chat answer gets;
+    without a cap the caller's own limit is only ever raised to fit the budget, as before."""
+    if cap is not None and cap > 0:
+        return budget + int(cap)
+    return max(int(body.get("max_tokens") or 0), budget + ANSWER_ROOM)
+
+
+def anthropic_fields(spec: Spec, body: dict, cap: int | None = None) -> dict:
+    """Add the thinking fields to a Messages API body. ``max_tokens`` is raised so a budget fits under it; with a
+    surface ``cap`` (the answer tokens a surface allows, such as a spoken reply) it is ``budget + cap``."""
+    if spec.effort == OFF:
+        return body
     if spec.control == "effort":
         body["thinking"] = {"type": "adaptive"}
         body["output_config"] = {"effort": spec.effort}
         # Thinking shares the output limit, so the answer must still have room after it.
-        body["max_tokens"] = max(int(body.get("max_tokens") or 0), _BUDGET_BY_EFFORT[spec.effort] + 2048)
+        body["max_tokens"] = _output_limit(body, _BUDGET_BY_EFFORT[spec.effort], cap)
     elif spec.control == "budget":
         body["thinking"] = {"type": "enabled", "budget_tokens": spec.budget}
-        body["max_tokens"] = max(int(body.get("max_tokens") or 0), spec.budget + 2048)
+        body["max_tokens"] = _output_limit(body, spec.budget, cap)
     return body
 
 
 def openai_fields(spec: Spec, body: dict) -> dict:
     if spec.control == "effort":
-        body["reasoning_effort"] = spec.effort
+        body["reasoning_effort"] = "low" if spec.effort == OFF else spec.effort
     elif spec.control == "enable_thinking":
-        body["chat_template_kwargs"] = {"enable_thinking": spec.effort != "low"}
+        body["chat_template_kwargs"] = {"enable_thinking": spec.effort not in ("low", OFF)}
     return body
 
 
@@ -97,9 +122,12 @@ def ollama_fields(spec: Spec, body: dict, recorded_think: bool | None = None) ->
     only when the turn asks for high effort; low and the default medium stay off, so chat and voice answer at once.
     """
     if spec.control == "effort":
-        body["think"] = spec.effort
+        body["think"] = "low" if spec.effort == OFF else spec.effort
     elif spec.control == "enable_thinking":
-        body["think"] = spec.effort == "high" if recorded_think is False else spec.effort != "low"
+        if spec.effort == OFF:
+            body["think"] = False
+        else:
+            body["think"] = spec.effort == "high" if recorded_think is False else spec.effort != "low"
     return body
 
 

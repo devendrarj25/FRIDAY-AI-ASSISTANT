@@ -17,6 +17,7 @@ import { opensWithQuestion } from "./lexicon";
 import { estimateConfidence } from "./confidence";
 import { findRecentSubTask } from "../self/task-ledger";
 import { looksLikeCorrection } from "./intent-engine";
+import { ENGINE_MODE_PICKS, stageMode, type EngineMode } from "../voice-engine/voice-mode";
 
 export type CognitiveClass =
   "simple" | "normal" | "complex" | "high-stakes" | "unknown" | "repeated";
@@ -175,16 +176,117 @@ export function reasoningEffortFor(
 export const VOICE_MAX_TOKENS = 180;
 
 /**
- * A spoken turn does not pay for a hidden thinking trace: the first word waits for it on a CPU model. The effort
- * is lowered to `low` on the voice surface unless the route itself is deep-reasoning or multi-verify. Typed chat
- * keeps what the route chose.
+ * The effort a turn asks for: the route's effort, or `none` for a spoken turn that must not think at all (the
+ * kernel then turns thinking off where the model has a switch and sends no thinking budget).
+ */
+export type TurnReasoningEffort = ReasoningEffort | "none";
+
+/**
+ * A spoken turn does not pay for a hidden thinking trace: the first word waits for it, and a thinking budget raised
+ * the reply cap so far that a voice turn once produced a 13 KB answer (the owner's run of 2026-12-21). The voice
+ * surface therefore asks for `none` unless the route itself is deep-reasoning or multi-verify. Typed chat keeps what
+ * the route chose.
  */
 export function capReasoningEffort(
   effort: ReasoningEffort | undefined,
   action: CognitiveAction | undefined,
   surface: "voice" | "chat" | "phone" | undefined,
-): ReasoningEffort | undefined {
+): TurnReasoningEffort | undefined {
   if (surface !== "voice") return effort;
   if (action === "deep-reasoning" || action === "multi-verify") return effort ?? "high";
-  return "low";
+  return "none";
+}
+
+/** The most sentences a voice turn says aloud; the caption and the chat keep the whole reply. */
+export const VOICE_SPOKEN_MAX_SENTENCES = 3;
+/** The most characters a voice turn says aloud (about 400); the first sentence is always said. */
+export const VOICE_SPOKEN_MAX_CHARS = 400;
+
+export type SpokenCap = { sentences: number; chars: number; capped: boolean };
+
+export function freshSpokenCap(): SpokenCap {
+  return { sentences: 0, chars: 0, capped: false };
+}
+
+/**
+ * One sentence of a spoken reply against the voice cap: `say` it, or drop it; `tail` is true exactly once, for the
+ * first sentence dropped, so the one short "the rest is on screen" line follows. Tool, planner and fixed answers pass
+ * through the same step as a model reply.
+ */
+export function spokenCapStep(
+  cap: SpokenCap,
+  sentence: string,
+): { say: boolean; tail: boolean; cap: SpokenCap } {
+  const length = String(sentence || "").trim().length;
+  if (!length) return { say: false, tail: false, cap };
+  if (cap.capped) return { say: false, tail: false, cap };
+  const fits =
+    cap.sentences === 0 ||
+    (cap.sentences < VOICE_SPOKEN_MAX_SENTENCES && cap.chars + length <= VOICE_SPOKEN_MAX_CHARS);
+  if (fits)
+    return {
+      say: true,
+      tail: false,
+      cap: { sentences: cap.sentences + 1, chars: cap.chars + length, capped: false },
+    };
+  return { say: false, tail: true, cap: { ...cap, capped: true } };
+}
+
+/** The one short line said after a capped spoken reply, in the owner's fault-line language. */
+export function spokenTailLine(language: string): string {
+  if (language === "hi") return "बाक़ी स्क्रीन पर है।";
+  if (language === "hinglish") return "Baaki screen par hai.";
+  return "The rest is on screen.";
+}
+
+/**
+ * A whole line held to the spoken cap: the sentences that fit, said as one line, then the tail line when any were
+ * left out. A fixed or quick answer is capped the same way as a streamed reply; the caption keeps the whole text.
+ */
+export function cappedSpokenLines(text: string, language: string): string[] {
+  const sentences = String(text || "").match(/[^.!?\u0964]+(?:[.!?\u0964]+|$)\s*/g) ?? [];
+  let cap = freshSpokenCap();
+  const said: string[] = [];
+  let tail = false;
+  for (const raw of sentences) {
+    const sentence = raw.trim();
+    const step = spokenCapStep(cap, sentence);
+    cap = step.cap;
+    if (step.say) said.push(sentence);
+    if (step.tail) tail = true;
+  }
+  const out = said.length ? [said.join(" ")] : [];
+  if (tail) out.push(spokenTailLine(language));
+  return out;
+}
+
+/**
+ * The voice brain's route for this turn. The voice mode only ever narrows: Local (the brain stage set to local, or
+ * listening and speaking both Local when no brain stage is stored) keeps the spoken turn on this PC's engines, so the
+ * Local mode's "everything stays on this PC" is true. Cloud, Hybrid and Auto leave the owner's chat route as it is.
+ * The privacy and billing firewalls still run before and after this, and a sensitive turn is private whatever it says.
+ */
+export function voiceBrainRouteMode(
+  voice:
+    | {
+        earMode?: unknown;
+        speakerMode?: unknown;
+        engineMode?: unknown;
+        stageModes?: unknown;
+      }
+    | null
+    | undefined,
+  surface: "voice" | "chat" | "phone" | undefined,
+): "local-only" | undefined {
+  if (surface !== "voice" || !voice) return undefined;
+  const stored =
+    voice.stageModes && typeof voice.stageModes === "object"
+      ? (voice.stageModes as { brain?: unknown }).brain
+      : undefined;
+  const brain: EngineMode = (ENGINE_MODE_PICKS as readonly unknown[]).includes(stored)
+    ? (stored as EngineMode)
+    : stageMode(voice, "ear") === "local" && stageMode(voice, "speaker") === "local"
+      ? "local"
+      : "auto";
+  return brain === "local" ? "local-only" : undefined;
 }

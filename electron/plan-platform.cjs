@@ -255,7 +255,13 @@ function driverRow(f, view, thresholds) {
   const gpuDriver = require("./gpu-driver.cjs");
   const rows = Array.isArray(view?.rows) ? view.rows : Array.isArray(view?.real) ? view.real : [];
   const cards = Array.isArray(view?.real) ? view.real : [];
-  const card = view?.nvidia || cards.find((g) => g.vendor === "nvidia") || cards[0] || null;
+  const card =
+    view?.nvidia ||
+    cards.find((g) => g.vendor === "nvidia") ||
+    cards[0] ||
+    // an integrated part with no driver at all is still a driver to install
+    rows.find((g) => isRecord(g) && g.driverMissing === true) ||
+    null;
   if (!card)
     return {
       id: "gpu-driver",
@@ -336,6 +342,13 @@ function driverRow(f, view, thresholds) {
     oemProtected: decision.oemProtected,
     ...extra,
   });
+  // A card Windows runs on its Basic Display Adapter: the vendor driver was never installed, whatever else is measured.
+  if (card.driverMissing === true && vendor !== "other")
+    return notice(
+      "missing",
+      `the ${vendor.toUpperCase()} card has no driver installed (Windows runs it as the Microsoft Basic Display Adapter)`,
+      { installed: null },
+    );
   if (vendor === "nvidia") {
     const nv = gpuDriver.nvidiaFloor();
     const driver = text(card.driver) ?? text(f.driverVersion);

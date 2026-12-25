@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from db import Storage  # noqa: E402
 from planner import MAX_REPLAN_STEPS, Planner, lesson_ok, order_replan  # noqa: E402
-from tests.test_planner_resume import FakeAuthority, FakeMemory, drain  # noqa: E402
+from test_planner_resume import FakeAuthority, FakeMemory, drain  # noqa: E402
 
 FIRST = json.dumps({"steps": [{"title": "open", "tool": "open", "args": {"p": "a"}}]})
 REPLAN = json.dumps(
@@ -99,6 +99,27 @@ class ReplanTests(unittest.TestCase):
         self.assertEqual(events[-1]["type"], "approval-required")
         self.assertEqual(events[-1]["tool"], "write")
 
+    def test_a_tool_the_owner_turned_off_never_runs_even_when_a_plan_names_it(self):
+        self.storage.set_tool_state({"open": False}, known={"open"})
+        router, tools = ReplanRouter(), Tools()
+        _, events = self._run(router, tools)
+        # The step is refused with the switch's own reason, never executed and never retried.
+        self.assertNotIn("open", tools.calls)
+        steps = self.storage.conn.execute("SELECT tool, result FROM task_steps WHERE tool = 'open'").fetchall()
+        self.assertEqual(len(steps), 1)
+        self.assertIn("Turned off in Tools", steps[0]["result"])
+
+    def test_a_replan_never_brings_back_a_tool_that_is_off(self):
+        class OffRead(Tools):
+            def describe(self):
+                return [{**row, "enabled": row["name"] != "read"} for row in super().describe()]
+
+        router, tools = ReplanRouter(), OffRead()
+        _, events = self._run(router, tools)
+        replanned = next(event for event in events if event["type"] == "replanned")
+        self.assertEqual([step["tool"] for step in replanned["steps"]], ["write"])
+        self.assertNotIn("read", tools.calls)
+
     def test_the_rewrite_is_asked_for_once_only(self):
         router = ReplanRouter(json.dumps({"steps": [{"title": "try", "tool": "open", "args": {"p": "z"}}]}))
         _, events = self._run(router, Tools())
@@ -142,6 +163,70 @@ class ReplanTests(unittest.TestCase):
         self.assertEqual(len(ordered), MAX_REPLAN_STEPS)
         self.assertTrue(all(step["tool"] == "read" for step in ordered))
         self.assertNotIn("dup", [step["title"] for step in ordered])
+
+
+class DesktopToolStepTests(unittest.TestCase):
+    """A plan step may name a desktop toolkit action (tk__): it runs through the desktop's gate, only while the
+    desktop's catalogue holds it (on and safe), and never through the kernel's own tools."""
+
+    WIRE = "tk__weather__rain_check"
+
+    def setUp(self):
+        import desktop_tools
+
+        self.dt = desktop_tools
+        self.dir = tempfile.TemporaryDirectory()
+        self.storage = Storage(Path(self.dir.name) / "friday.sqlite3")
+        self.storage.migrate()
+        self.sent: list[dict] = []
+
+        async def sender(frame):
+            self.sent.append(frame)
+            data = frame["data"]
+            asyncio.get_running_loop().call_soon(
+                desktop_tools.settle, data["callId"], {"ok": True, "output": {"rain": "likely", "args": data["args"]}}
+            )
+            return 1
+
+        desktop_tools.set_sender(sender)
+
+    def tearDown(self):
+        self.dt.sync([])
+        self.dt.set_sender(None)
+        self.storage.close()
+        self.dir.cleanup()
+
+    def _plan(self):
+        plan = json.dumps({"steps": [{"title": "rain", "tool": self.WIRE, "args": {"place": "Jaipur"}}]})
+
+        class PlanRouter(ReplanRouter):
+            async def complete(self, model, messages, explicit_paid: bool = False) -> str:
+                text = messages[0]["content"]
+                if "step of your plan failed" in text or "ONE short imperative rule" in text:
+                    return await super().complete(model, messages, explicit_paid)
+                return plan
+
+        return PlanRouter()
+
+    def test_a_catalogue_step_runs_on_the_desktop_without_an_approval(self):
+        self.dt.sync([{"wire": self.WIRE, "description": "Will it rain", "risk": "safe"}])
+        tools = Tools()
+        planner = Planner(self._plan(), tools, FakeMemory(), self.storage)
+        events = asyncio.run(drain(planner.run("will it rain in Jaipur")))
+        self.assertNotIn("approval-required", [e["type"] for e in events])
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.sent[0]["data"]["wire"], self.WIRE)
+        self.assertEqual(tools.calls, [])  # never the kernel's own tools
+        row = self.storage.conn.execute("SELECT result FROM task_steps WHERE tool = ?", (self.WIRE,)).fetchone()
+        self.assertIn("_untrusted_data", row["result"])  # the desktop's answer is data for the model
+
+    def test_a_step_that_left_the_catalogue_is_turned_off_and_never_sent(self):
+        self.dt.sync([])
+        planner = Planner(self._plan(), Tools(), FakeMemory(), self.storage)
+        asyncio.run(drain(planner.run("will it rain in Jaipur")))
+        self.assertEqual(self.sent, [])
+        row = self.storage.conn.execute("SELECT result FROM task_steps WHERE tool = ?", (self.WIRE,)).fetchone()
+        self.assertIn("Turned off in Tools", row["result"])
 
 
 class LessonEvaluatorTests(unittest.TestCase):

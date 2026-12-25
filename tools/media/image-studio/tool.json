@@ -1,0 +1,758 @@
+{
+  "schema": 2,
+  "name": "Image Studio",
+  "version": "2.0.0",
+  "category": "media",
+  "summary": "Read an image's size, metadata (GPS flagged), text and colours; resize, convert, crop, rotate, compress, strip metadata, watermark or batch a folder (edits ask).",
+  "description": "Pictures on this PC with FRIDAY's own Python (Pillow): see an image's format and size, its camera metadata with a warning when it carries a location, the text in it (OCR on this PC) and its main colours; and, asking first, resize, convert (PNG, JPG, WebP, BMP, TIFF, ICO, PDF), crop, rotate, flip, compress to a size, strip metadata before sharing, make thumbnails, a contact sheet or a text watermark, or do one of those to a whole folder (up to 500 images). Every edit writes a new file. ImageMagick opens HEIC and other formats Pillow cannot, and ExifTool reads richer metadata, when the Install Manager has put them on this PC.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.read", "fs.write"],
+  "risk": "write",
+  "keywords": [
+    "image",
+    "photo",
+    "picture",
+    "resize",
+    "convert image",
+    "compress image",
+    "crop",
+    "rotate",
+    "watermark",
+    "exif",
+    "metadata",
+    "ocr",
+    "thumbnail",
+    "contact sheet",
+    "gps",
+    "photo location"
+  ],
+  "inputs": [
+    "path",
+    "lang",
+    "count",
+    "width",
+    "height",
+    "percent",
+    "out",
+    "overwrite",
+    "to",
+    "quality",
+    "x",
+    "y",
+    "w",
+    "h",
+    "degrees",
+    "axis",
+    "maxKB",
+    "size",
+    "paths",
+    "folder",
+    "columns",
+    "op",
+    "options",
+    "outDir",
+    "text",
+    "position"
+  ],
+  "requires": {
+    "python": ["PIL"]
+  },
+  "approvalPrompt": "FRIDAY wants to edit an image with Image Studio and save the result as a new file. Allow this?",
+  "actions": {
+    "info": {
+      "summary": "Show an image's format, size, colour mode and DPI",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["image size", "resolution", "dimensions"],
+      "phrases": [
+        "how big is {path}",
+        "what size is this image {path}",
+        "{path} ka size batao",
+        "इस फ़ोटो का साइज़ बताओ {path}"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The image, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "path": "photo.jpg"
+      },
+      "approvalPrompt": null
+    },
+    "metadata": {
+      "summary": "Read an image's EXIF metadata and flag a GPS location",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["exif", "metadata", "camera", "gps", "location"],
+      "phrases": [
+        "show the metadata of {path}",
+        "does {path} have a location",
+        "is there GPS in this photo {path}",
+        "{path} ki exif dikhao",
+        "इस फ़ोटो में लोकेशन है क्या {path}"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The image, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "path": "photo.jpg"
+      },
+      "approvalPrompt": null
+    },
+    "ocr": {
+      "summary": "Read the text in an image (OCR on this PC)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["ocr", "text from image", "read text", "extract text", "text extractor"],
+      "phrases": [
+        "read the text in {path}",
+        "extract text from {path}",
+        "what does this screenshot say {path}",
+        "{path} se text nikalo",
+        "इस तस्वीर का टेक्स्ट पढ़ो {path}"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The image, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "lang": {
+            "type": "string",
+            "description": "Language code: en (default), hi for Hindi with Tesseract.",
+            "maxLength": 16
+          }
+        }
+      },
+      "example": {
+        "path": "scan.png"
+      },
+      "approvalPrompt": null
+    },
+    "colors": {
+      "summary": "Find an image's main colours (palette)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["colors", "palette", "dominant colour", "color picker"],
+      "phrases": [
+        "what colours are in {path}",
+        "get the colour palette of {path}",
+        "{path} ke main colours batao"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The image, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "count": {
+            "type": "integer",
+            "description": "How many colours (1-12).",
+            "minimum": 1,
+            "maximum": 12
+          }
+        }
+      },
+      "example": {
+        "path": "logo.png",
+        "count": 5
+      },
+      "approvalPrompt": null
+    },
+    "resize": {
+      "summary": "Resize an image by width, height or percent",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["resize", "scale", "smaller image", "image resizer"],
+      "phrases": [
+        "resize {path} to {width} pixels wide",
+        "make {path} half the size",
+        "{path} ko chhota karo",
+        "इस फ़ोटो का साइज़ छोटा करो {path}"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The image, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "width": {
+            "type": "integer",
+            "description": "New width in pixels.",
+            "minimum": 1,
+            "maximum": 20000
+          },
+          "height": {
+            "type": "integer",
+            "description": "New height in pixels.",
+            "minimum": 1,
+            "maximum": 20000
+          },
+          "percent": {
+            "type": "number",
+            "description": "Scale in percent, like 50.",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save the result (relative to the FRIDAY folder). Default: beside the input, with a suffix.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "path": "photo.jpg",
+        "width": 1280
+      },
+      "approvalPrompt": "FRIDAY wants to RESIZE “{path}” and save a new copy. Allow this?"
+    },
+    "convert": {
+      "summary": "Convert an image to PNG, JPG, WebP, BMP, TIFF, ICO or PDF",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": [
+        "convert image",
+        "png to jpg",
+        "jpg to png",
+        "webp",
+        "image to pdf",
+        "heic",
+        "ico"
+      ],
+      "phrases": [
+        "convert {path} to {to}",
+        "make {path} a png",
+        "save {path} as pdf",
+        "{path} ko jpg me badlo",
+        "इस फ़ोटो को pdf बनाओ {path}"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "to"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The image, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "to": {
+            "type": "string",
+            "enum": ["png", "jpg", "webp", "bmp", "tiff", "ico", "pdf"],
+            "description": "The new format."
+          },
+          "quality": {
+            "type": "integer",
+            "description": "JPG or WebP quality (10-95).",
+            "minimum": 10,
+            "maximum": 95
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save the result (relative to the FRIDAY folder). Default: beside the input, with a suffix.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "path": "photo.heic",
+        "to": "jpg"
+      },
+      "approvalPrompt": "FRIDAY wants to CONVERT “{path}” to {to} and save a new file. Allow this?"
+    },
+    "crop": {
+      "summary": "Crop an image to a box",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["crop", "cut image"],
+      "phrases": ["crop {path}", "{path} ko crop karo"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "x", "y", "w", "h"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The image, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "x": {
+            "type": "integer",
+            "description": "Left edge in pixels.",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "y": {
+            "type": "integer",
+            "description": "Top edge in pixels.",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "w": {
+            "type": "integer",
+            "description": "Width in pixels.",
+            "minimum": 1,
+            "maximum": 100000
+          },
+          "h": {
+            "type": "integer",
+            "description": "Height in pixels.",
+            "minimum": 1,
+            "maximum": 100000
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save the result (relative to the FRIDAY folder). Default: beside the input, with a suffix.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "path": "photo.jpg",
+        "x": 0,
+        "y": 0,
+        "w": 400,
+        "h": 300
+      },
+      "approvalPrompt": "FRIDAY wants to CROP “{path}” and save a new copy. Allow this?"
+    },
+    "rotate": {
+      "summary": "Rotate an image",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["rotate", "turn image"],
+      "phrases": ["rotate {path} by {degrees} degrees", "{path} ko ghumao"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "degrees"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The image, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "degrees": {
+            "type": "number",
+            "description": "Degrees clockwise, like 90.",
+            "minimum": -360,
+            "maximum": 360
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save the result (relative to the FRIDAY folder). Default: beside the input, with a suffix.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "path": "photo.jpg",
+        "degrees": 90
+      },
+      "approvalPrompt": "FRIDAY wants to ROTATE “{path}” and save a new copy. Allow this?"
+    },
+    "flip": {
+      "summary": "Flip an image horizontally or vertically",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["flip", "mirror image"],
+      "phrases": ["flip {path}", "mirror {path}", "{path} ko ulta karo"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "axis"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The image, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "axis": {
+            "type": "string",
+            "enum": ["horizontal", "vertical"],
+            "description": "Mirror left-right (horizontal) or top-bottom (vertical)."
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save the result (relative to the FRIDAY folder). Default: beside the input, with a suffix.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "path": "photo.jpg",
+        "axis": "horizontal"
+      },
+      "approvalPrompt": "FRIDAY wants to FLIP “{path}” and save a new copy. Allow this?"
+    },
+    "compress": {
+      "summary": "Make an image file smaller (quality or a size in KB)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["compress", "reduce size", "smaller file", "optimize image"],
+      "phrases": [
+        "compress {path} under {maxKB} KB",
+        "make {path} smaller",
+        "{path} ka size kam karo",
+        "इस फ़ोटो को कंप्रेस करो {path}"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The image, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "quality": {
+            "type": "integer",
+            "description": "Quality 10-95 (JPG and WebP).",
+            "minimum": 10,
+            "maximum": 95
+          },
+          "maxKB": {
+            "type": "integer",
+            "description": "Aim for at most this many KB.",
+            "minimum": 5,
+            "maximum": 100000
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save the result (relative to the FRIDAY folder). Default: beside the input, with a suffix.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "path": "photo.jpg",
+        "maxKB": 300
+      },
+      "approvalPrompt": "FRIDAY wants to COMPRESS “{path}” and save a smaller copy. Allow this?"
+    },
+    "strip_metadata": {
+      "summary": "Remove metadata (EXIF, GPS) before sharing a photo",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["strip metadata", "remove exif", "remove location", "privacy"],
+      "phrases": [
+        "remove the location from {path}",
+        "strip metadata from {path}",
+        "{path} se exif hatao",
+        "फ़ोटो से लोकेशन हटाओ {path}"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The image, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save the result (relative to the FRIDAY folder). Default: beside the input, with a suffix.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "path": "photo.jpg"
+      },
+      "approvalPrompt": "FRIDAY wants to save a copy of “{path}” without its metadata (camera, GPS). Allow this?"
+    },
+    "thumbnail": {
+      "summary": "Make a small thumbnail of an image",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["thumbnail", "preview image"],
+      "phrases": ["make a thumbnail of {path}", "{path} ka thumbnail banao"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The image, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "size": {
+            "type": "integer",
+            "description": "Longest side in pixels (16-2048, default 256).",
+            "minimum": 16,
+            "maximum": 2048
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save the result (relative to the FRIDAY folder). Default: beside the input, with a suffix.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "path": "photo.jpg",
+        "size": 256
+      },
+      "approvalPrompt": "FRIDAY wants to make a thumbnail of “{path}”. Allow this?"
+    },
+    "contact_sheet": {
+      "summary": "Put many images on one contact sheet",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["contact sheet", "collage", "grid of photos"],
+      "phrases": [
+        "make a contact sheet of {folder}",
+        "put all photos in {folder} on one page",
+        "{folder} ki photos ka collage banao"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "An image path.",
+              "maxLength": 4096
+            },
+            "description": "The images (or give a folder)."
+          },
+          "folder": {
+            "type": "string",
+            "description": "A folder of images.",
+            "maxLength": 4096
+          },
+          "columns": {
+            "type": "integer",
+            "description": "Columns (1-12, default 4).",
+            "minimum": 1,
+            "maximum": 12
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save the result (relative to the FRIDAY folder). Default: beside the input, with a suffix.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "folder": "photos",
+        "columns": 4
+      },
+      "approvalPrompt": "FRIDAY wants to make a contact sheet from your images. Allow this?"
+    },
+    "batch": {
+      "summary": "Resize, convert, compress or strip metadata for a whole folder (up to 500 images)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["batch", "bulk resize", "convert all", "folder of images"],
+      "phrases": [
+        "resize every image in {folder}",
+        "convert all photos in {folder} to {to}",
+        "{folder} ki saari photos compress karo"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "limits": {
+        "timeoutMs": 1800000
+      },
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["folder", "op"],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "description": "The folder of images.",
+            "maxLength": 4096
+          },
+          "op": {
+            "type": "string",
+            "enum": ["resize", "convert", "compress", "strip_metadata"],
+            "description": "What to do to each image."
+          },
+          "options": {
+            "type": "object",
+            "description": "The edit's options, like {\"width\": 1280} or {\"to\": \"jpg\"}."
+          },
+          "outDir": {
+            "type": "string",
+            "description": "Where to save the results (default: a new folder inside the source folder).",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "folder": "photos",
+        "op": "resize",
+        "options": {
+          "width": 1280
+        }
+      },
+      "approvalPrompt": "FRIDAY wants to {op} EVERY image in “{folder}” (up to 500) and save the results as new files. Allow this?"
+    },
+    "watermark": {
+      "summary": "Add a text watermark to an image",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["watermark", "copyright text", "stamp"],
+      "phrases": ["add a watermark {text} to {path}", "{path} par watermark lagao"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "text"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The image, relative to the FRIDAY folder or a folder you allowed.",
+            "maxLength": 4096
+          },
+          "text": {
+            "type": "string",
+            "description": "The watermark text.",
+            "maxLength": 120
+          },
+          "position": {
+            "type": "string",
+            "enum": ["bottom-right", "bottom-left", "top-right", "top-left", "center"],
+            "description": "Where it goes (default bottom-right)."
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save the result (relative to the FRIDAY folder). Default: beside the input, with a suffix.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "path": "photo.jpg",
+        "text": "© My Photos"
+      },
+      "approvalPrompt": "FRIDAY wants to save a watermarked copy of “{path}”. Allow this?"
+    }
+  }
+}

@@ -71,3 +71,50 @@ describe("ensure-electron through the download engine", () => {
     expect(source).toContain("verifyArchiveDigest(archive");
   });
 });
+
+describe("an Electron binary that only timed out is kept, never deleted", () => {
+  const timedOut = () => ({
+    status: null,
+    signal: "SIGTERM",
+    stdout: "",
+    stderr: "",
+    error: Object.assign(new Error("spawnSync electron.exe ETIMEDOUT"), { code: "ETIMEDOUT" }),
+  });
+  it("a timeout or a spawn error is inconclusive; a crash or a wrong answer is not", () => {
+    const at = (r: unknown) => ensure.verifyBinary({ isPresent: () => true, spawnSync: () => r });
+    expect(at(timedOut())).toMatchObject({ present: true, runnable: false, inconclusive: true });
+    expect(at({ status: null, error: { code: "EBUSY" } })).toMatchObject({ inconclusive: true });
+    expect(at({ status: 1, stdout: "", stderr: "bad image" })).toMatchObject({
+      runnable: false,
+      inconclusive: false,
+    });
+    expect(at({ status: null, signal: "SIGSEGV", stdout: "" })).toMatchObject({
+      inconclusive: false,
+    });
+    expect(at({ status: 0, stdout: "42.0.0" })).toMatchObject({
+      runnable: true,
+      inconclusive: false,
+    });
+  });
+  it("ensureElectron keeps the binary and downloads nothing when the first start only timed out", async () => {
+    const fs = require_("node:fs");
+    const removed: string[] = [];
+    const realRm = fs.rmSync;
+    fs.rmSync = (target: string) => {
+      removed.push(String(target));
+    };
+    const prevRun = process.env["FRIDAY_RUN_ID"];
+    delete process.env["FRIDAY_RUN_ID"];
+    try {
+      const ok = await ensure.ensureElectron({
+        probe: { isPresent: () => true, spawnSync: timedOut },
+        engine: { fetchWithFallback: () => Promise.reject(new Error("no download expected")) },
+      });
+      expect(ok).toBe(true);
+      expect(removed.filter((p) => /[\\/]dist$/.test(p))).toEqual([]);
+    } finally {
+      fs.rmSync = realRm;
+      if (prevRun !== undefined) process.env["FRIDAY_RUN_ID"] = prevRun;
+    }
+  });
+});

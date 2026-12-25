@@ -18,6 +18,7 @@ import {
   understandTurn,
 } from "../../src/lib/friday/brain/intent-engine";
 import {
+  chooseActions,
   chooseTools,
   candidateTools,
   resetToolIndex,
@@ -98,6 +99,46 @@ describe("shortlist before the routers", () => {
     ]);
     expect(chooseTools("Slugify text फिर Sort lines", catalog)).toHaveLength(2);
     expect(candidateTools("good morning", catalog)).toEqual([]);
+  });
+
+  it("the old tool ids still resolve once their tools live inside one toolkit", () => {
+    resetToolIndex();
+    const act = (name: string) => ({
+      name,
+      summary: `${name} lines of text`,
+      risk: "safe" as const,
+      effectiveRisk: "safe" as const,
+      default: "on" as const,
+      sensitive: false,
+      enabled: true,
+      keywords: [],
+      kernelTool: null,
+      mirrors: [],
+      params: null,
+      example: null,
+      approvalPrompt: "",
+    });
+    const toolkit: ToolPackManifest = {
+      id: "tools/text/text-toolkit",
+      name: "Text Toolkit",
+      description: "Text transforms",
+      category: "text",
+      permissions: [],
+      risk: "safe",
+      inputs: [],
+      enabled: true,
+      actions: [act("slug"), act("lines")],
+      aliases: {
+        "tools/text/slugify-text": { action: "slug" },
+        "tools/text/line-sort": { action: "lines", preset: { op: "sort" } },
+      },
+    };
+    const picks = chooseActions("slugify text uske baad line sort", [toolkit]);
+    expect(picks.map((p) => [p.alias, p.action?.name, p.preset])).toEqual([
+      ["tools/text/slugify-text", "slug", undefined],
+      ["tools/text/line-sort", "lines", { op: "sort" }],
+    ]);
+    expect(chooseActions("slugify text फिर line sort", [toolkit])).toHaveLength(2);
   });
 });
 

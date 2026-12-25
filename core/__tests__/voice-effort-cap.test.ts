@@ -94,24 +94,27 @@ afterEach(() => {
 });
 
 describe("capReasoningEffort (pure)", () => {
-  it("lowers a voice turn to low unless the route is deep-reasoning or multi-verify", () => {
-    expect(capReasoningEffort("medium", "best-single", "voice")).toBe("low");
-    expect(capReasoningEffort("high", "best-single", "voice")).toBe("low");
+  it("turns thinking off for a voice turn unless the route is deep-reasoning or multi-verify", () => {
+    // A thinking budget raised a voice turn's reply cap until it read 13 KB aloud (the owner's run of 2026-12-21).
+    expect(capReasoningEffort("medium", "best-single", "voice")).toBe("none");
+    expect(capReasoningEffort("high", "best-single", "voice")).toBe("none");
+    expect(capReasoningEffort("low", "best-single", "voice")).toBe("none");
     expect(capReasoningEffort("high", "deep-reasoning", "voice")).toBe("high");
     expect(capReasoningEffort("high", "multi-verify", "voice")).toBe("high");
     expect(capReasoningEffort("medium", "best-single", "chat")).toBe("medium");
-    expect(capReasoningEffort(undefined, "best-single", "voice")).toBe("low");
+    expect(capReasoningEffort(undefined, "best-single", "voice")).toBe("none");
+    expect(capReasoningEffort("medium", "best-single", "phone")).toBe("medium");
     expect(capReasoningEffort(undefined, "best-single", "chat")).toBeUndefined();
   });
 });
 
 describe("the sendChat request", () => {
-  it("sends reasoningEffort low and a short maxTokens for a deliberative voice turn", async () => {
+  it("sends reasoningEffort none and a short maxTokens for a deliberative voice turn", async () => {
     const request = await sendAndRead("voice", {
       reasoningEffort: "medium",
       routeAction: "best-single",
     });
-    expect(request["reasoningEffort"]).toBe("low");
+    expect(request["reasoningEffort"]).toBe("none");
     expect(request["maxTokens"]).toBe(VOICE_MAX_TOKENS);
     expect(VOICE_MAX_TOKENS).toBeGreaterThanOrEqual(160);
     expect(VOICE_MAX_TOKENS).toBeLessThanOrEqual(200);

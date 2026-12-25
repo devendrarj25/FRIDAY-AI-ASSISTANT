@@ -339,12 +339,15 @@ describe("setup log gap fixes (vendor check record, NVIDIA card read, Python flo
   });
 });
 
-describe("a venv set aside says why in one line that covers both causes", () => {
-  it("the line names a Python that no longer starts AND a 32-bit or ARM64 build", () => {
+describe("a venv set aside says why in one line that covers every cause", () => {
+  it("the line names a Python that no longer starts, a 32-bit or ARM64 build AND one below the floor", () => {
     const at = setup.indexOf("runtime.setAsideBrokenVenv(");
     expect(at).toBeGreaterThan(-1);
     const line = setup.slice(at, at + 600);
-    expect(line).toContain("no longer starts or was built on a non-x64 Python");
+    expect(line).toContain(
+      "no longer starts, was built on a non-x64 Python or is below the supported floor",
+    );
+    expect(line).toContain("older than ${versions.pythonMinimum}");
     expect(line).toContain("removed or upgraded");
     expect(line).toContain("32-bit or ARM64");
     expect(line).toContain("it was moved to ${brokenVenv} and a new one is created");

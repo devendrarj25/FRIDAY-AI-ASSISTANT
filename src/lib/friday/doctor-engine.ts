@@ -820,7 +820,7 @@ function sttLadderChecks(): DoctorCheck[] {
   const state = cachedSttStatus();
   if (remembered) return [sttLadderDoctor(remembered, state?.ownEars)];
   if (!state || state.engine === "browser") return [];
-  const lang = preferences.getSnapshot().voice.recognitionLang || "hi-IN";
+  const lang = preferences.getSnapshot().voice.recognitionLang || "auto";
   return [
     sttLadderDoctor(
       liveSttFromStatus(state, lang, preferences.getSnapshot().voice.privacyMode === true),

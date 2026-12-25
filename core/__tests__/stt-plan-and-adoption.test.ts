@@ -10,7 +10,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { healthyReplies, installFakeWorker, settle } from "./helpers/fake-stt-worker";
+import { healthyReplies, installFakeWorker, settle, settleUntil } from "./helpers/fake-stt-worker";
 
 const req = createRequire(import.meta.url);
 const stt = req("../../electron/stt.cjs");
@@ -145,7 +145,9 @@ describe("a plan that arrives after the worker started", () => {
       audioBase64: Buffer.from("RIFFxxxx").toString("base64"),
       mime: "audio/wav",
     });
-    await settle();
+    // The clip is written to disk before the request reaches the worker: the worker is busy only once it has it.
+    await settleUntil(() => r.sent("transcribe").length >= 1);
+    expect(r.sent("transcribe")).toHaveLength(1);
     await stt.setSpeechProfile({ sttDevice: "cpu", idleUnloadMs: 600_000 }, {});
     await settle();
     expect(r.killTree).not.toHaveBeenCalled();

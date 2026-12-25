@@ -237,6 +237,44 @@ describe("the chat model warm", () => {
   });
 });
 
+describe("the chat warm waits for the ear", () => {
+  it("starts the chat model only after the boot speech warm has ended, so the two never load side by side", async () => {
+    const order: string[] = [];
+    let finishEar: () => void = () => undefined;
+    const r = rig("T2", {
+      model: async () => {
+        order.push("model");
+        return { status: "warmed" };
+      },
+    });
+    r.speech.warm.mockImplementation(
+      () =>
+        new Promise<Value>((resolve) => {
+          finishEar = () => {
+            order.push("ear");
+            resolve({ ready: true, engine: "faster-whisper", model: "base" });
+          };
+        }),
+    );
+    const ear = r.bootWarm.warmSpeech();
+    const chat = r.bootWarm.warmModel();
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    expect(order).toEqual([]);
+    expect(r.details).toContain("waiting for the speech model to finish loading");
+    finishEar();
+    await ear;
+    await chat;
+    expect(order).toEqual(["ear", "model"]);
+  });
+
+  it("without a boot ear warm the chat warm starts at once", async () => {
+    const r = rig("T2");
+    await r.bootWarm.warmModel();
+    expect(r.model.warm).toHaveBeenCalledTimes(1);
+    expect(r.details).not.toContain("waiting for the speech model to finish loading");
+  });
+});
+
 describe("the plan, the policy and the wiring", () => {
   it("names both stages in the boot plan, and no other label can land on them", () => {
     expect(plan.stageFor(warmApi.VOICE_LABEL)).toBe("voice");

@@ -66,7 +66,8 @@ const hooks = {};
  */
 const CLOUD_STT = [
   { id: "openai", model: "gpt-4o-transcribe" },
-  { id: "groq", model: "whisper-large-v3" },
+  { id: "groq", model: "whisper-large-v3-turbo" },
+  { id: "openrouter", model: "openai/whisper-1" },
 ];
 // The ids above are the conservative defaults, used until the provider's own model list has been read (a day-old
 // read stands): `modelFor` then returns the newest transcription model it lists, and a "model not found" answer
@@ -185,7 +186,7 @@ function cloudEngines() {
         model: modelResolver.modelFor(entry.id, entry.model),
         defaultModel: entry.model,
         base,
-        list: urls.list || "",
+        list: earSafety.earModelListUrl(entry.id, urls.list || ""),
         key,
       });
     }
@@ -299,8 +300,7 @@ async function listCloudModels(engine) {
   try {
     const res = await fetchCompat(engine.list, bounded.init);
     if (!res.ok) return null;
-    const data = JSON.parse(await res.text())?.data;
-    return Array.isArray(data) ? data : null;
+    return earSafety.listRows(JSON.parse(await res.text()));
   } catch {
     return null;
   } finally {
@@ -450,7 +450,9 @@ let workerSeq = 0;
 let startPlan = null;
 let voiceWorker = null;
 const initialLayers = () => ({
-  dependency: "missing",
+  // Unknown until a probe or a worker answers: "missing" here used to show the Windows rung as the engine (and the
+  // speech engine as not installed) for the whole first load.
+  dependency: "unknown",
   worker: "stopped",
   inference: "unverified",
   loadCount: 0,
@@ -519,11 +521,44 @@ let speechPlan = null;
 
 /** The one persisted plan of this PC (no second plan file): written by rememberSpeechPlan, read once per run. */
 const PLAN_FILE = "voice-budget.json";
-/** How long a CUDA load that killed the worker keeps speech on the CPU (the same week a failed setup proof counts). */
+/**
+ * How long a CUDA library that did not load keeps speech on the CPU (the same week a failed setup proof counts). Only the
+ * `cuda-libs` kind gets the week; a native fault of the card or a second unexplained crash on it gets a day
+ * (CUDA_BLOCK_SHORT_MS). FRIDAY's own deadline, stall or stop never blocks the card.
+ */
 const CUDA_BLOCK_MS = 7 * 24 * 3600 * 1000;
+const CUDA_BLOCK_SHORT_MS = 24 * 3600 * 1000;
+const CUDA_BLOCK_KINDS = ["cuda-libs", "native-fault", "repeat-unknown"];
+/** The block cause the old code wrote for any unexplained exit (a deadline kill read as a CUDA death): never trusted. */
+const LEGACY_DEFAULT_CAUSE = "the speech model did not run on the card";
+/** Windows native fault codes (access violation, DLL not found, stack buffer overrun, illegal instruction). */
+const NATIVE_FAULT_CODES = new Set([0xc0000005, 0xc0000135, 0xc0000409, 0xc000001d]);
+const NATIVE_FAULT_SIGNALS = new Set(["SIGSEGV", "SIGABRT", "SIGBUS", "SIGILL"]);
 let persistedRead = false;
-/** A CUDA load that ended the worker from native code: `{ at, cause }` or null. Speech then runs on the CPU. */
+/**
+ * A CUDA load that ended the worker: `{ at, cause, kind, appVersion }` or null. Speech then runs on the CPU. `memoryOnly`
+ * marks a block for this run alone (a native fault while the CUDA libraries still check ready): it is never persisted.
+ */
 let cudaBlock = null;
+/** Unexplained crashes on the card, in a row (two consecutive generations block the card for a day). */
+let unknownCardCrashes = 0;
+
+/** The running app's version (a block written by another version is dropped at start: the libraries may differ). */
+function appVersion() {
+  if (hooks.appVersion !== undefined) return String(hooks.appVersion || "");
+  try {
+    return String(require("./friday-version.cjs").displayVersion() || "");
+  } catch {
+    return "";
+  }
+}
+
+/** True for a Windows native fault exit code or a POSIX crash signal (the process died in native code). */
+function nativeFault(info) {
+  const code = Number(info?.code);
+  if (Number.isFinite(code) && NATIVE_FAULT_CODES.has(code >>> 0)) return true;
+  return NATIVE_FAULT_SIGNALS.has(String(info?.signal || ""));
+}
 
 function planFile() {
   if (hooks.planFile !== undefined) return hooks.planFile;
@@ -545,15 +580,44 @@ function machineKey() {
   ).hash;
 }
 
+function cudaBlockSpanMs(block) {
+  return block?.kind === "cuda-libs" ? CUDA_BLOCK_MS : CUDA_BLOCK_SHORT_MS;
+}
+
 function cudaBlocked() {
   loadPersistedPlan();
   if (!cudaBlock) return "";
   const age = Date.now() - Date.parse(cudaBlock.at);
-  if (!(age >= -3600 * 1000 && age <= CUDA_BLOCK_MS)) {
+  if (!(age >= -3600 * 1000 && age <= cudaBlockSpanMs(cudaBlock))) {
     cudaBlock = null;
     return "";
   }
   return cudaBlock.cause || "the GPU speech load ended the worker";
+}
+
+/** The block as the status shows it: `{ at, cause, kind }`, or null when the card is not blocked. */
+function cudaBlockInfo() {
+  if (!cudaBlocked() || !cudaBlock) return null;
+  return {
+    at: cudaBlock.at,
+    cause: cudaBlock.cause,
+    kind: cudaBlock.kind,
+    ...(cudaBlock.memoryOnly ? { thisRunOnly: true } : {}),
+  };
+}
+
+/** A persisted block worth keeping: a known kind, a real cause, written by this version of the app. */
+function persistedBlockOf(raw) {
+  if (!raw || typeof raw.at !== "string") return null;
+  const cause = String(raw.cause || "").slice(0, 200);
+  const kind = String(raw.kind || "");
+  // Migration: the old default cause (any unexplained exit, a deadline kill included) and a block with no kind were
+  // never proof that the card failed; a block from another app version is asked again (the libraries may differ).
+  if (!CUDA_BLOCK_KINDS.includes(kind)) return null;
+  if (!cause || cause === LEGACY_DEFAULT_CAUSE) return null;
+  const version = appVersion();
+  if (version && String(raw.appVersion || "") !== version) return null;
+  return { at: raw.at, cause, kind, appVersion: String(raw.appVersion || "") };
 }
 
 /** Reads the persisted plan once per run (a file for another machine, or an unreadable one, is ignored). */
@@ -565,8 +629,10 @@ function loadPersistedPlan() {
   try {
     const rec = JSON.parse(fs.readFileSync(file, "utf8"));
     if (!rec || rec.key !== machineKey()) return;
-    if (rec.cudaBlock && typeof rec.cudaBlock.at === "string") {
-      cudaBlock = { at: rec.cudaBlock.at, cause: String(rec.cudaBlock.cause || "").slice(0, 200) };
+    if (rec.cudaBlock) {
+      cudaBlock = persistedBlockOf(rec.cudaBlock);
+      // A dropped block leaves the file: the next write carries none.
+      if (!cudaBlock) migratedBlock = true;
     }
     if (!speechPlan && (rec.sttDevice === "cuda" || rec.sttDevice === "cpu")) {
       speechPlan = planFrom(rec, rec);
@@ -574,7 +640,12 @@ function loadPersistedPlan() {
   } catch {
     /* no record yet: the live budget decides */
   }
+  if (migratedBlock) {
+    migratedBlock = false;
+    persistPlan();
+  }
 }
+let migratedBlock = false;
 
 function persistPlan() {
   const file = planFile();
@@ -588,7 +659,16 @@ function persistPlan() {
       ...(speechPlan.size ? { sttSize: speechPlan.size } : {}),
       ...(speechPlan.cardVramGb !== undefined ? { cardVramGb: speechPlan.cardVramGb } : {}),
       ...(speechPlan.computeCap !== undefined ? { computeCap: speechPlan.computeCap } : {}),
-      ...(cudaBlock ? { cudaBlock } : {}),
+      ...(cudaBlock && !cudaBlock.memoryOnly
+        ? {
+            cudaBlock: {
+              at: cudaBlock.at,
+              cause: cudaBlock.cause,
+              kind: cudaBlock.kind,
+              appVersion: cudaBlock.appVersion || appVersion(),
+            },
+          }
+        : {}),
     };
     fs.writeFileSync(file, `${JSON.stringify(rec, null, 2)}\n`);
   } catch {
@@ -610,7 +690,82 @@ function planFrom(profile, card) {
       ? { cardVramGb: Math.round(total * 10) / 10 }
       : {}),
     ...(Number(card?.computeCap) > 0 ? { computeCap: Number(card.computeCap) } : {}),
+    // The size a card plan falls back to on the processor when the card is blocked, when the profile names one (a
+    // profile without it falls back to small, stepped down to the nearest installed CPU size: planSizeNow).
+    ...(typeof profile?.cpuSize === "string" && CPU_SAFE_SIZES.includes(profile.cpuSize)
+      ? { cpuSize: profile.cpuSize }
+      : {}),
   };
+}
+
+/** Sizes that only make sense on the card: on the processor they cost seconds per clip (the owner's 10 s turns). */
+const GPU_ONLY_SIZES = ["medium", "large-v3-turbo", "large-v3"];
+/** Sizes the processor runs inside the live budget, best first. */
+const CPU_SAFE_SIZES = ["small", "base", "tiny"];
+
+/** One status snapshot reads the disk once: the sizes found are kept for that snapshot only (null outside one). */
+let installedMemo = null;
+
+function installedNow() {
+  if (installedMemo?.value) return installedMemo.value;
+  let value;
+  try {
+    value = require("./voice-weights.cjs").installedSizes(paths.root() || "", (file) =>
+      fs.existsSync(file),
+    );
+  } catch {
+    value = [];
+  }
+  if (installedMemo) installedMemo.value = value;
+  return value;
+}
+
+/** True while a card plan runs on the processor (the card is blocked): the plan's GPU size is not the one to load. */
+function cpuFallbackActive() {
+  loadPersistedPlan();
+  return Boolean(speechPlan && speechPlan.planned === "cuda" && plannedDevice() !== "cuda");
+}
+
+/**
+ * The size the plan listens with on the device it really runs on: the plan's own size, except that a card plan on the
+ * processor (the card blocked) uses the profile's CPU size (`cpuSize`, small by default), stepped down to the nearest
+ * CPU size that is installed. "" without a plan.
+ */
+function planSizeNow() {
+  loadPersistedPlan();
+  const size = speechPlan?.size || "";
+  if (!size || !cpuFallbackActive() || !GPU_ONLY_SIZES.includes(size)) return size;
+  const preferred = speechPlan.cpuSize || "small";
+  const have = installedNow();
+  const from = Math.max(0, CPU_SAFE_SIZES.indexOf(preferred));
+  return CPU_SAFE_SIZES.slice(from).find((cpu) => have.includes(cpu)) || preferred;
+}
+
+/**
+ * The size that stands in for the planned one because the planned one is not on disk: `{ wanted, used, why }`, or null.
+ * On the processor a stand-in that is a card size says it is slow, so the owner reads why a short clip takes seconds.
+ */
+function sizeSubstitute() {
+  const wanted = planSizeNow();
+  if (!wanted) return null;
+  const have = installedNow();
+  if (!have.length || have.includes(wanted)) return null;
+  const used = require("./voice-weights.cjs").nearestInstalled(wanted, have);
+  if (!used || used === wanted) return null;
+  const slow = plannedDevice() !== "cuda" && GPU_ONLY_SIZES.includes(used);
+  return {
+    wanted,
+    used,
+    why: slow
+      ? `${wanted} not installed, so ${used} runs on the CPU (slow)`
+      : `${wanted} not installed`,
+  };
+}
+
+/** An explicit size asked for a turn, capped to a CPU size while a card plan runs on the processor. */
+function capExplicitSize(size) {
+  if (!size || !cpuFallbackActive() || !GPU_ONLY_SIZES.includes(size)) return size;
+  return planSizeNow() || size;
 }
 
 /** "cuda" or "cpu" once a plan is known, "auto" before (the worker then runs on the CPU: no card was asked for). */
@@ -623,12 +778,23 @@ function plannedDevice() {
 /** The device the running worker was started with (plannedDevice at its spawn); null while none was spawned. */
 let spawnedDevice = null;
 
+/** Two plans are the same when they say the same device, size, card and CPU size. */
+function samePlan(a, b) {
+  if (!a || !b) return false;
+  return ["planned", "cuda", "size", "cardVramGb", "computeCap", "cpuSize"].every(
+    (key) => a[key] === b[key],
+  );
+}
+
 function rememberSpeechPlan(profile, card) {
   const device = profile?.sttDevice;
   if (device !== "cuda" && device !== "cpu") return;
   loadPersistedPlan();
-  speechPlan = planFrom(profile, card);
+  const next = planFrom(profile, card);
   planLive = true;
+  // Every `voice:budget` read hands the plan again: the same plan changes nothing (no write, no restart of the worker).
+  if (samePlan(speechPlan, next)) return;
+  speechPlan = next;
   persistPlan();
   restartForPlan();
 }
@@ -648,9 +814,56 @@ function restartForPlan() {
   if (spawnedDevice === now || now === "auto") return;
   if (session.pending.size > 0 || streamEar.active()) return;
   spawnedDevice = now;
+  // A live Auto session is listening: the worker comes straight back on the planned device (it used to stay stopped
+  // until a request that a waiting renderer never sent, the "not running yet" deadlock). Outside Auto, or while
+  // stopped, paused or muted, the next turn starts it, as before.
+  const comeBack = rewarmAllowedNow();
+  restartNote = `Speech worker restarting on the ${now === "cuda" ? "GPU" : "CPU"} (plan changed)`;
   void getVoiceWorker()
     .stop()
-    .catch(() => undefined);
+    .catch(() => undefined)
+    .then(() => {
+      if (comeBack && rewarmAllowedNow()) rewarmNow();
+      else restartNote = "";
+    });
+}
+
+/**
+ * The re-warm after a plan restart: at most REWARM_MAX in a minute (a breaker, so a plan that flips cannot loop), never
+ * while the live hold is off, the microphone is muted, or the app gate (Stop everything, tray pause) says no. Loading is
+ * not listening: this opens no microphone.
+ */
+const REWARM_MAX = 2;
+const REWARM_WINDOW_MS = 60_000;
+let rewarmTimes = [];
+let restartNote = "";
+let rewarmGate = () => true;
+
+/** main hands the app gate here (false while Stop everything or the tray pause holds): no re-warm runs then. */
+function setRewarmGate(fn) {
+  rewarmGate = typeof fn === "function" ? fn : () => true;
+}
+
+function rewarmAllowedNow() {
+  // The hold is Auto with the microphone on (main: residency.voiceEnginesWanted): muted or paused drops it.
+  if (!voiceHold) return false;
+  try {
+    if (rewarmGate() === false) return false;
+  } catch {
+    return false;
+  }
+  const since = Date.now() - REWARM_WINDOW_MS;
+  rewarmTimes = rewarmTimes.filter((at) => at > since);
+  return rewarmTimes.length < REWARM_MAX;
+}
+
+function rewarmNow() {
+  rewarmTimes.push(Date.now());
+  void status(false, { localOnly: true, warm: true })
+    .catch(() => undefined)
+    .finally(() => {
+      restartNote = "";
+    });
 }
 
 /**
@@ -658,10 +871,81 @@ function restartForPlan() {
  * process where Python cannot catch it): speech moves to the CPU for this run and the next week, the record says why,
  * and the next start loads on the CPU. A repair of the speech engine clears it (clearCudaBlock).
  */
-function noteCudaDeath(cause) {
-  cudaBlock = { at: new Date().toISOString(), cause: String(cause || "").slice(0, 200) };
+function noteCudaDeath(cause, kind = "cuda-libs", { memoryOnly = false } = {}) {
+  cudaBlock = {
+    at: new Date().toISOString(),
+    cause: String(cause || "").slice(0, 200),
+    kind: CUDA_BLOCK_KINDS.includes(kind) ? kind : "cuda-libs",
+    appVersion: appVersion(),
+    ...(memoryOnly ? { memoryOnly: true } : {}),
+  };
   if (speechPlan) speechPlan.cuda = false;
-  persistPlan();
+  if (!memoryOnly) persistPlan();
+}
+
+/**
+ * Whether an exit of a worker started on the card proves the card failed, and how (`cuda-libs`, `native-fault`,
+ * `repeat-unknown`), or "" when it does not. FRIDAY's own kills (deadline, stall, stop) never do; nor does anything
+ * after the model loaded and warmed on the card; nor an unexplained exit with code 0 or 1. An unexplained crash counts
+ * only the second time in a row.
+ */
+function cardFailureKind(info, session) {
+  if (spawnedDevice !== "cuda" || info?.intentional) return "";
+  if (info?.killKind) {
+    unknownCardCrashes = 0;
+    return "";
+  }
+  if (session?.loaded) return "";
+  if (info?.cause === "cuda-libs") return "cuda-libs";
+  if (nativeFault(info)) return "native-fault";
+  const code = Number(info?.code);
+  if (info?.cause && info.cause !== "unknown") return "";
+  if (code === 0 || code === 1) return "";
+  unknownCardCrashes += 1;
+  return unknownCardCrashes >= 2 ? "repeat-unknown" : "";
+}
+
+/**
+ * The card died from native code: block it for this run at once (the retry starts on the CPU), then ask the CUDA
+ * libraries once. Ready libraries keep the block for this run only (a one-off fault); libraries that do not check
+ * ready persist it for a day.
+ */
+function noteNativeFault(line) {
+  noteCudaDeath(line || "the speech worker crashed in native code on the card", "native-fault", {
+    memoryOnly: true,
+  });
+  const blockAt = cudaBlock?.at;
+  cudaProbe = { job: null, at: 0, value: null };
+  // The block itself would answer "no" through cudaRuntimeVerdict: the libraries are asked directly, bounded.
+  let timer = null;
+  void Promise.race([
+    Promise.resolve().then(() => (hooks.cudaStatusFn || cudaStatus)()),
+    new Promise((resolve) => {
+      timer = setTimeout(() => resolve(null), 30_000);
+      timer.unref?.();
+    }),
+  ])
+    .then((value) => value?.cudaRuntimeReady === true)
+    .catch(() => false)
+    .then((ready) => {
+      if (timer) clearTimeout(timer);
+      if (ready || !cudaBlock || cudaBlock.at !== blockAt) return;
+      delete cudaBlock.memoryOnly;
+      persistPlan();
+    });
+}
+
+/**
+ * Setup's or the Doctor's GPU proof (`{ ok, at }`): a passed proof newer than the block clears it, so a proof run
+ * after the block put the card back. main calls this once at start, after the plan source is set.
+ */
+function noteGpuProof(proof = {}) {
+  loadPersistedPlan();
+  if (!cudaBlock || proof?.ok !== true) return false;
+  const provedAt = Date.parse(String(proof.at || ""));
+  if (!Number.isFinite(provedAt) || !(provedAt > Date.parse(cudaBlock.at))) return false;
+  clearCudaBlock();
+  return true;
 }
 
 /**
@@ -676,6 +960,7 @@ function lastExitCause() {
 function clearCudaBlock() {
   loadPersistedPlan();
   cudaProbe = { job: null, at: 0, value: null };
+  unknownCardCrashes = 0;
   if (!cudaBlock) return;
   cudaBlock = null;
   if (speechPlan) speechPlan.cuda = speechPlan.planned === "cuda";
@@ -732,10 +1017,15 @@ async function awaitSpeechPlan() {
 function speechGpuEnv() {
   loadPersistedPlan();
   if (!speechPlan) return {};
-  const size = speechPlan.size ? { FRIDAY_STT_PLAN_SIZE: speechPlan.size } : {};
+  // On the processor a card plan sends its CPU size: the kernel never opens a card-only size on the CPU by plan.
+  const planSize = planSizeNow();
+  const size = planSize ? { FRIDAY_STT_PLAN_SIZE: planSize } : {};
   if (plannedDevice() !== "cuda") return { FRIDAY_STT_CUDA: "0", ...size };
   return {
     FRIDAY_GPU: "1",
+    // CUDA numbers the cards in nvidia-smi's (PCI bus) order, so kernel/stt.py opens the card it measured: on a PC with two
+    // NVIDIA cards, the one with the most video memory, the card this plan sized the ear for (speech_gpu_index).
+    CUDA_DEVICE_ORDER: "PCI_BUS_ID",
     ...size,
     ...(speechPlan.cardVramGb !== undefined
       ? { FRIDAY_STT_VRAM_GB: String(speechPlan.cardVramGb) }
@@ -1132,6 +1422,8 @@ function run(exe, args, timeout = 120000, extraEnv = {}) {
           ok: !error,
           stdout: stdout || "",
           stderr: stderr || String(error?.message || ""),
+          // execFile ends a child that ran past `timeout` (killed): a slow check, not a missing engine.
+          ...(error && error.killed ? { timedOut: true } : {}),
         }),
     );
   });
@@ -1243,6 +1535,8 @@ async function initWorker(send, info) {
     }
     return;
   }
+  if (ping?.dependency === "ready" || ping?.available === true)
+    lastLocalLayers.dependency = "ready";
   if (!plan.loadModel) return;
   lastLocalLayers.dependency = "ready";
   warmTracker.setStage("model");
@@ -1257,6 +1551,7 @@ async function initWorker(send, info) {
     return;
   }
   everLoaded = true;
+  noteLoaded(loaded);
   session.loaded = true;
   session.modelName = plan.wanted;
   session.modelPath = plan.modelPath;
@@ -1276,12 +1571,102 @@ async function initWorker(send, info) {
   };
 }
 
-/** The deadlines of one load op: the hard cap kills, the soft miss only tells the warm view that it is still going. */
+/**
+ * What the last load reported (kernel/stt.py `loadStages`: device, compute type, the free-memory probe, the open and
+ * the warm-up times): the status names the real device and precision from it, never a guess.
+ */
+let lastLoadStages = null;
+function noteLoaded(reply) {
+  const stages = reply?.loadStages && typeof reply.loadStages === "object" ? reply.loadStages : {};
+  const num = (value) => (Number.isFinite(Number(value)) ? Math.round(Number(value)) : undefined);
+  lastLoadStages = {
+    device: stages.device === "cuda" || stages.device === "cpu" ? stages.device : "",
+    computeType: String(stages.computeType || "").slice(0, 32),
+    ...(num(stages.vramProbeMs) !== undefined ? { vramProbeMs: num(stages.vramProbeMs) } : {}),
+    ...(num(stages.openMs) !== undefined ? { openMs: num(stages.openMs) } : {}),
+    ...(num(stages.warmMs ?? reply?.warmMs) !== undefined
+      ? { warmMs: num(stages.warmMs ?? reply?.warmMs) }
+      : {}),
+    ...(lastQueueWaitMs > 0 ? { queueMs: lastQueueWaitMs } : {}),
+  };
+  if (lastLoadStages.device === "cuda") unknownCardCrashes = 0;
+  restartNote = "";
+}
+
+/** How far a first load may run while it keeps showing progress (60 s steps, 600 s in all), past LOAD_FIRST_MS. */
+const LOAD_EXTEND_STEP_MS = 60_000;
+const LOAD_EXTEND_MAX_MS = 600_000;
+/** A worker that wrote nothing at all for this long during a load counts as stalled (no heartbeat). */
+const LOAD_STALL_MS = 90_000;
+
+/**
+ * Whether a load past its deadline is still going: the child wrote something lately (a stream line, a log line), or
+ * its processor time moved since the last check. A worker that is silent and idle is a true stall and is killed.
+ */
+function loadProgressCheck() {
+  let lastCpu = null;
+  return async ({ sinceOutputMs, pid }) => {
+    if (hooks.loadProgress) return hooks.loadProgress({ sinceOutputMs, pid });
+    // A test's fake child has no process of its own to read.
+    if (hooks.spawn) return false;
+    if (sinceOutputMs < LOAD_STALL_MS) return true;
+    const cpu = await processCpuMs(pid);
+    if (cpu === null) return false;
+    const moved = lastCpu === null ? cpu > 0 : cpu > lastCpu + 500;
+    lastCpu = cpu;
+    return moved;
+  };
+}
+
+/** The processor time of a process in ms (Linux /proc; Windows through one short PowerShell read), or null. */
+async function processCpuMs(pid) {
+  if (!pid) return null;
+  try {
+    if (process.platform === "linux") {
+      const stat = await fs.promises.readFile(`/proc/${pid}/stat`, "utf8");
+      const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      const ticks = Number(fields[11]) + Number(fields[12]);
+      return Number.isFinite(ticks) ? ticks * 10 : null;
+    }
+    if (process.platform === "win32") {
+      const out = await run(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          `(Get-Process -Id ${Number(pid)} -ErrorAction Stop).TotalProcessorTime.TotalMilliseconds`,
+        ],
+        10_000,
+      );
+      const ms = Number(String(out.stdout || "").trim());
+      return out.ok && Number.isFinite(ms) ? ms : null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * The deadlines of one load op: the hard cap kills, the soft miss only tells the warm view that it is still going. The
+ * first load of a run may go past its cap in 60 s steps while it shows progress (a cold disk, an antivirus scan, a
+ * weight conversion on a small card), up to 600 s; a silent, idle worker is still killed at the cap.
+ */
 function loadLimits() {
   return {
     hardMs: everLoaded ? LOAD_MS : LOAD_FIRST_MS,
     softMs: LOAD_SOFT_MS,
     onSlow: () => warmTracker.noteSlow(),
+    ...(everLoaded
+      ? {}
+      : {
+          extend: {
+            stepMs: LOAD_EXTEND_STEP_MS,
+            maxMs: LOAD_EXTEND_MAX_MS,
+            progress: loadProgressCheck(),
+          },
+        }),
   };
 }
 
@@ -1306,15 +1691,28 @@ function onWorkerExit(info) {
       ? `STT worker exited — ${scrubPaths(tail)}`
       : `STT worker exited (code ${info.code ?? "none"}, no message from the speech engine)`;
   lastLocalLayers.exitCause = String(info.cause || "unknown");
-  // Started on the card and gone before its model ran (a CUDA library that does not load ends the process from native
-  // code): speech moves to the CPU, so the next start hears instead of crashing again the same way.
+  // The kill kind of this exit only: a later crash with no kill of FRIDAY's own must not read as the old deadline.
+  if (info.killKind) lastLocalLayers.killKind = String(info.killKind);
+  else delete lastLocalLayers.killKind;
+  // Started on the card and gone before its model ran because the card failed (a CUDA library that did not load, a
+  // native fault, or an unexplained crash twice in a row): speech moves to the CPU, so the next start hears instead of
+  // crashing again the same way. FRIDAY's own deadline or stall kill is not the card's failure and never blocks it.
   const session = worker && worker.generation === info.generation ? worker : null;
-  if (
-    spawnedDevice === "cuda" &&
-    (info.cause === "cuda-libs" || (!session?.loaded && (!info.cause || info.cause === "unknown")))
-  ) {
-    noteCudaDeath(line || "the speech model did not run on the card");
+  const kind = cardFailureKind(info, session);
+  if (kind === "native-fault") {
+    noteNativeFault(line);
     lastLocalLayers.reason += "; speech now runs on the CPU";
+  } else if (kind) {
+    noteCudaDeath(
+      line ||
+        (kind === "repeat-unknown"
+          ? "the speech worker crashed twice on the card with no message"
+          : "a CUDA library did not load"),
+      kind,
+    );
+    lastLocalLayers.reason += "; speech now runs on the CPU";
+  } else if (info.killKind === "deadline" || info.killKind === "stalled") {
+    lastLocalLayers.reason = `STT worker stopped: it ${info.killKind === "deadline" ? "missed its deadline" : "stalled"} (${info.killKind}); it starts again on the next try`;
   }
   cachedStatus = null;
 }
@@ -1341,6 +1739,7 @@ async function workerRequest(session, payload, hardMs, onStream, limits = {}) {
       ...(limits.stallMisses ? { stallMisses: limits.stallMisses } : {}),
       ...(typeof onStream === "function" ? { onStream } : {}),
       ...(typeof limits.onSlow === "function" ? { onSlow: limits.onSlow } : {}),
+      ...(limits.extend ? { extend: limits.extend } : {}),
     });
   } finally {
     session.pending.delete(key);
@@ -1486,7 +1885,7 @@ function cachedSizes() {
     // and the plan of this PC (persisted, or read live by main): Auto listens with the largest installed size that does
     // not pass the plan.
     installed: have,
-    ...(speechPlan?.size ? { planned: speechPlan.size } : {}),
+    ...(planSizeNow() ? { planned: planSizeNow() } : {}),
     ramGb: Math.round((os.totalmem() / 1024 ** 3) * 10) / 10,
     language: listeningPref,
   };
@@ -1497,7 +1896,7 @@ function nextModelLabel() {
   try {
     return require("./voice-install.cjs").bootModel({ requested: "auto", ...cachedSizes() }).model;
   } catch {
-    return speechPlan?.size || DEFAULT_MODEL;
+    return planSizeNow() || DEFAULT_MODEL;
   }
 }
 
@@ -1508,6 +1907,24 @@ function nextModelLabel() {
 const askedSizes = new Set();
 function noteSizeAsked(size) {
   if (MODELS.includes(size)) askedSizes.add(size);
+}
+
+/**
+ * The processor's own ear on disk: while speech runs on the CPU (a CPU plan or a blocked card), `small` (the CPU live
+ * ear) and `base` (the light model of the language cue) are fetched in the background when they are missing. Fix voice
+ * calls this; Auto never starts a download of its own. Returns the sizes queued.
+ */
+function ensureCpuEar() {
+  const onCpu = plannedDevice() === "cpu" || Boolean(cudaBlocked());
+  if (!onCpu) return { queued: [] };
+  const have = installedNow();
+  const queued = [];
+  for (const size of ["small", "base"]) {
+    if (have.includes(size)) continue;
+    noteSizeAsked(size);
+    if (fetchInBackground(size)) queued.push(size);
+  }
+  return { queued };
 }
 
 const backgroundFetches = new Map();
@@ -1738,13 +2155,59 @@ async function leaseSpeechLoad(wanted) {
  * model loads (chat priority, a longer wait) and still runs when the wait ends, so voice is never left without an ear.
  */
 async function guardedLoad(run, model = DEFAULT_MODEL) {
-  if (!loadLeases) return run();
-  // The pinned size is the one this PC's plan listens with (large-v3-turbo on a verified card), or small without a plan.
-  const pinned = !model || model === (speechPlan?.size || DEFAULT_MODEL);
-  const slot = pinned
-    ? await loadLeases.runLoad("voice", run)
-    : await loadLeases.runLoad("chat", run, { waitMs: 30_000 });
-  return slot.ran ? slot.value : run();
+  loadsInFlight += 1;
+  const asked = Date.now();
+  lastQueueWaitMs = 0;
+  // The hard deadline of the load starts when the load is sent (workerRequest inside `run`), so time spent waiting for
+  // the slot never counts against it; while it waits the status says what holds the slot ("waiting-slot").
+  const load = run;
+  run = () => {
+    lastQueueWaitMs = Date.now() - asked;
+    waitingFor = "";
+    if (warmTracker.view()?.stage === "waiting-slot") warmTracker.setStage("model");
+    // The load itself counts as in flight until it settles (the wait above counts through the outer counter).
+    loadsInFlight += 1;
+    return Promise.resolve()
+      .then(load)
+      .finally(() => {
+        loadsInFlight -= 1;
+      });
+  };
+  try {
+    if (!loadLeases) return await run();
+    const busy = typeof loadLeases.slotHolders === "function" ? loadLeases.slotHolders() : [];
+    if (busy.length) {
+      waitingFor = String(busy[0]?.label || "another model load").slice(0, 80);
+      warmTracker.setStage("waiting-slot");
+    }
+    // The pinned size is the one this PC's plan listens with (large-v3-turbo on a verified card), or small without a plan.
+    const pinned = !model || model === (planSizeNow() || DEFAULT_MODEL);
+    const slot = pinned
+      ? await loadLeases.runLoad("voice", run)
+      : await loadLeases.runLoad("chat", run, { waitMs: 30_000 });
+    return slot.ran ? slot.value : run();
+  } finally {
+    loadsInFlight -= 1;
+    waitingFor = "";
+  }
+}
+
+/** Loads in flight through guardedLoad, the holder a load waits behind, and the last wait for the slot (ms). */
+let loadsInFlight = 0;
+let waitingFor = "";
+let lastQueueWaitMs = 0;
+
+/**
+ * True while the speech ear is being started or loaded: the shared warm runs, the child is starting, or a load is in
+ * flight. A self-check reads this and starts no load of its own beside it.
+ */
+function loadingNow() {
+  if (warmTracker.active() || loadsInFlight > 0) return true;
+  try {
+    return getVoiceWorker().status().state === "starting";
+  } catch {
+    return false;
+  }
 }
 
 async function ensureWorker(model, onEvent, options = {}) {
@@ -1812,12 +2275,13 @@ async function loadWorker(model, onEvent, options = {}) {
           { op: "load", model: wanted, model_path: modelPath },
           limits.hardMs,
           undefined,
-          { softMs: limits.softMs, onSlow: limits.onSlow },
+          { softMs: limits.softMs, onSlow: limits.onSlow, extend: limits.extend },
         ),
       wanted,
     );
     if (!loaded?.ok) throw new Error(loaded?.error || "STT model reload failed");
     everLoaded = true;
+    noteLoaded(loaded);
     session.loaded = true;
     session.modelName = wanted;
     session.modelPath = modelPath;
@@ -2481,8 +2945,12 @@ const streamClose = (payload) => streamEar.close(payload || {});
  * empty reason, so no caller has to guess ("speech recognition is not verified yet") what the ear is waiting for.
  */
 function notReadyReason(layers, loading) {
+  if (restartNote && !loading) return restartNote;
   if (loading) {
     const seconds = Math.round((loading.elapsedMs || 0) / 1000);
+    if (loading.stage === "waiting-slot") {
+      return `The speech model is waiting for ${waitingFor || "another model load"} to finish (${seconds} s).`;
+    }
     const part = loading.stage === "model" ? "speech model" : "speech engine";
     return loading.slow
       ? `The ${part} is still loading (${seconds} s). The first start on this PC can take a few minutes.`
@@ -2492,11 +2960,23 @@ function notReadyReason(layers, loading) {
     return "The speech worker stopped; it starts again on the next try.";
   if (layers.inference === "failed") return "The speech model could not load.";
   if (layers.worker === "stopped")
-    return "The speech worker is not running yet; it starts when listening starts.";
+    return voiceHold
+      ? "The speech worker is not running; it starts again for Auto mode."
+      : "The speech worker is not running yet; it starts when listening starts.";
   return "The speech model is not loaded (it unloads when idle); it loads again when listening starts.";
 }
 
-function snapshotStatus({ localOnly, py, probeReason, pythonPath }) {
+/** The status snapshot, with the installed sizes read from the disk once for the whole snapshot (main-thread work). */
+function snapshotStatus(args) {
+  installedMemo = { value: null };
+  try {
+    return snapshotStatusNow(args);
+  } finally {
+    installedMemo = null;
+  }
+}
+
+function snapshotStatusNow({ localOnly, py, probeReason, pythonPath }) {
   const layers = { ...lastLocalLayers };
   // Still starting after the soft deadline: the stage and seconds, so the caller polls instead of waiting blind.
   const loading = warmTracker.view();
@@ -2538,7 +3018,14 @@ function snapshotStatus({ localOnly, py, probeReason, pythonPath }) {
       worker: layers.worker,
       inference: layers.inference,
       loadCount: layers.loadCount,
-      reason: layers.reason || probeReason || "The FRIDAY Ear speech engine is not installed yet.",
+      reason:
+        layers.reason ||
+        probeReason ||
+        (layers.dependency === "unknown"
+          ? loading
+            ? notReadyReason(layers, loading)
+            : "Checking the speech engine on this PC."
+          : "The FRIDAY Ear speech engine is not installed yet."),
     };
   }
   if (loading && !value.ready) value.loading = loading;
@@ -2558,11 +3045,20 @@ function snapshotStatus({ localOnly, py, probeReason, pythonPath }) {
   const windowsRefused = value.windowsSpeech ? onlineSpeechForbidden() : "";
   if (windowsRefused) value.windowsSpeechBlocked = windowsRefused;
   if (!value.available && (value.moonshineReady || (value.windowsSpeech && !windowsRefused))) {
-    value.available = true;
-    value.ready = false;
-    value.engine = value.moonshineReady ? "moonshine" : "windows-speech";
-    if (!value.moonshineReady) value.engineLabel = WINDOWS_SPEECH_ONLINE_LABEL;
+    const rung = value.moonshineReady ? "moonshine" : "windows-speech";
+    // The FRIDAY Ear is installed and only checking or loading: it stays the engine, and the rung is named as the
+    // fallback that hears meanwhile (the owner's "engine windows-speech" while the real ear loaded). Only a speech
+    // engine that is really missing hands the engine name to the rung.
+    if (layers.dependency !== "missing" && installedNow().length > 0) {
+      value.fallback = rung;
+    } else {
+      value.available = true;
+      value.ready = false;
+      value.engine = rung;
+      if (!value.moonshineReady) value.engineLabel = WINDOWS_SPEECH_ONLINE_LABEL;
+    }
   }
+  Object.assign(value, earFacts(value, layers, loading));
   // The cloud ear as the status of this PC: the local ear stays the safety net (`localReady`).
   const withCloudEar = (engine) => ({
     ...value,
@@ -2591,6 +3087,53 @@ function snapshotStatus({ localOnly, py, probeReason, pythonPath }) {
   if (typeof value.reason === "string") value.reason = scrubPaths(value.reason);
   if (typeof value.python === "string") value.python = scrubPaths(value.python);
   return value;
+}
+
+/** The warm stage words of electron/stt-warm.cjs as the status contract's stages. */
+const STAGE_OF_WARM = {
+  engine: "starting",
+  "waiting-slot": "waiting-slot",
+  model: "loading",
+  warming: "warming",
+  [ADOPTION_STAGE]: "loading",
+};
+
+/**
+ * The named facts of the ear for the status line and diagnostics: the model, the device it runs on and its precision,
+ * the stage and its seconds, what a load waits for, the CUDA block, a stand-in size and the plan. The device is the one
+ * the last load reported; before a load it is the device the worker is planned on ("unknown" with no plan).
+ */
+function earFacts(value, layers, loading) {
+  const worker = getVoiceWorker().status();
+  let stage;
+  if (value.ready === true && layers.inference === "verified") stage = "ready";
+  else if (loading) stage = STAGE_OF_WARM[loading.stage] || "loading";
+  else if (worker.state === "starting") stage = "starting";
+  else if (layers.worker === "crashed" || layers.inference === "failed") stage = "failed";
+  else stage = "resting";
+  const planned = plannedDevice();
+  const loadedDevice =
+    worker.state === "cold" || worker.state === "stopped" ? "" : lastLoadStages?.device;
+  const device = loadedDevice || (planned === "auto" ? "unknown" : planned);
+  const seconds = loading
+    ? Math.round((Number(loading.stageElapsedMs ?? loading.elapsedMs) || 0) / 1000)
+    : 0;
+  loadPersistedPlan();
+  return {
+    model: value.model || layers.model || planSizeNow() || nextModelLabel(),
+    device,
+    computeType: (loadedDevice && lastLoadStages?.computeType) || "",
+    stage,
+    stageSeconds: seconds,
+    ...(stage === "waiting-slot" && waitingFor ? { waitingFor } : {}),
+    cudaBlock: cudaBlockInfo(),
+    substitute: sizeSubstitute(),
+    planned: speechPlan
+      ? { device: speechPlan.planned === "cuda" ? "cuda" : "cpu", size: speechPlan.size || "" }
+      : null,
+    ...(lastLoadStages ? { loadStages: { ...lastLoadStages } } : {}),
+    ...(restartNote ? { restarting: restartNote } : {}),
+  };
 }
 
 /**
@@ -2725,10 +3268,12 @@ async function status(force = false, options = {}) {
         await ensureWorker(boot.model);
       } catch (error) {
         const voiceInstall = require("./voice-install.cjs");
-        lastLocalLayers.reason = scrubPaths(
-          voiceInstall.classifyDownloadError(String(error?.message || error)).line,
-        );
-        if (lastLocalLayers.dependency !== "ready") lastLocalLayers.dependency = "missing";
+        const message = String(error?.message || error);
+        lastLocalLayers.reason = scrubPaths(voiceInstall.classifyDownloadError(message).line);
+        // Only a missing speech package makes the engine "missing"; a slow or failed load keeps what is known.
+        if (/No module named ['"]?faster_whisper/i.test(message)) {
+          lastLocalLayers.dependency = "missing";
+        }
         if (lastLocalLayers.inference !== "verified") lastLocalLayers.inference = "failed";
       }
     });
@@ -2740,7 +3285,15 @@ async function status(force = false, options = {}) {
     const probe = await run(py[0], [...py[1], scriptPath(), "--probe"], 30000);
     const parsed = parse(probe.stdout);
     copyLadder(parsed);
-    if (parsed?.ok && parsed.dependency !== "missing" && parsed.available !== false) {
+    if (probe.timedOut && !parsed) {
+      // A slow check (a cold Python, an antivirus scan) proves nothing: unknown, said plainly, asked again in the
+      // background with the first start's 90 s budget.
+      lastLocalLayers.dependency = "unknown";
+      lastLocalLayers.reason = "The speech check timed out; trying again.";
+      lastLocalLayers.worker = "stopped";
+      lastLocalLayers.inference = "unverified";
+      probeAgainSoon(py);
+    } else if (parsed?.ok && parsed.dependency !== "missing" && parsed.available !== false) {
       lastLocalLayers.dependency = "ready";
       lastLocalLayers.reason = null;
       // A probe has no model open: the label is the size Auto will load (the plan's, or the installed one that
@@ -2770,6 +3323,46 @@ async function status(force = false, options = {}) {
   const value = snapshotStatus({ localOnly, py, pythonPath: py[0] });
   if (!localOnly) cachedStatus = { at: Date.now(), value, lanes: laneStateKey() };
   return value;
+}
+
+/**
+ * The ear's named facts now (engine, model, device, stage and its seconds, the card block, a stand-in size, the plan),
+ * from what the last status, load and warm left behind: no probe process, no ping, no load. The Auto strip's named
+ * status line polls this while it is on screen, so watching the ear never costs the ear anything.
+ */
+function earFactsNow() {
+  return snapshotStatus({ localOnly: true, py: null, pythonPath: null });
+}
+
+/** One background re-check after a probe timed out, with the first start's budget (single flight). */
+let probeRetry = null;
+function probeAgainSoon(py) {
+  if (probeRetry) return probeRetry;
+  probeRetry = run(py[0], [...py[1], scriptPath(), "--probe"], INIT_FIRST_MS)
+    .then((probe) => {
+      const parsed = parse(probe.stdout);
+      // A worker that started meanwhile answers for itself.
+      if (worker?.alive || lastLocalLayers.dependency !== "unknown") return;
+      copyLadder(parsed);
+      if (parsed?.ok && parsed.dependency !== "missing" && parsed.available !== false) {
+        lastLocalLayers.dependency = "ready";
+        lastLocalLayers.reason = null;
+        lastLocalLayers.model = nextModelLabel();
+      } else if (parsed) {
+        lastLocalLayers.dependency = "missing";
+        lastLocalLayers.reason = scrubPaths(
+          parsed.error || "The FRIDAY Ear speech engine is not installed yet.",
+        );
+      } else {
+        lastLocalLayers.reason = "The speech check timed out again; it is asked on the next start.";
+      }
+      cachedStatus = null;
+    })
+    .catch(() => undefined)
+    .finally(() => {
+      probeRetry = null;
+    });
+  return probeRetry;
 }
 
 /** How long a CUDA answer of the light probe stands within a run (a repair of the libraries asks again: clearCudaBlock). */
@@ -3061,6 +3654,11 @@ function decodeExtras(req) {
     // The worker's own Windows-speech fallback may be served online: it stays off while Local or privacy mode is on.
     ...(onlineSpeechForbidden() ? { no_online_speech: true } : {}),
     ...(req.multilingual === true ? { multilingual: true } : {}),
+    // The owner's Hinglish script (Settings, Voice): "roman" keeps a mixed turn off the Devanagari Hindi ear. Only
+    // the two known values are passed on.
+    ...(req.script === "roman" || req.script === "devanagari" ? { script: req.script } : {}),
+    // A caller that knows the language (the hearing self-test reads English) locks the decode: "en" or "hi" only.
+    ...(req.lock === "en" || req.lock === "hi" ? { lock: req.lock } : {}),
     // The opt-in Hinglish ear: only the one named engine is passed on; anything else sends nothing.
     ...(req.hinglishEar === "trelis" ? { hinglishEar: "trelis" } : {}),
     // A provisional pass is a not-final read of the audio so far: the worker never counts or records it, and it
@@ -3300,6 +3898,67 @@ async function hybridUpgrade(req, heard, file, asLocalOnly) {
   return heard;
 }
 
+/** How long the last local transcribe took (ms): over RACE_SLOW_MS the local ear counts as slow for the Hybrid race. */
+let lastLocalTranscribeMs = 0;
+const RACE_SLOW_MS = 2500;
+/** The cloud leg of a race gets this long before the local answer stands alone (the cloud ear's deadline). */
+const RACE_DEADLINE_MS = 15_000;
+
+/** True while the local ear is known slow: a card plan running on the CPU, or the last transcribe over 2.5 s. */
+function localEarSlow() {
+  return cpuFallbackActive() || lastLocalTranscribeMs > RACE_SLOW_MS;
+}
+
+/**
+ * The cloud engine to race against a slow local ear, or null: Hybrid only, never a local-only, speculative or sensitive
+ * turn, only through the cloud-voice gate (consent, provider, privacy mode, billing), and only when the race exists.
+ * The race uploads the clip before its words are known, so the privacy firewall cannot read them first (the second
+ * reading of hybridUpgrade does): it runs only when the caller says the turn is NOT sensitive (`sensitive: false`,
+ * the conversation's own classification). A turn that says nothing stays local first, as before.
+ */
+function raceWanted(req, asLocalOnly) {
+  if (asLocalOnly || currentMode() !== "hybrid" || req.provisional === true) return null;
+  if (req.sensitive !== false || req.privacy === true) return null;
+  if (typeof earSafety.raceRead !== "function" || !localEarSlow()) return null;
+  const engine = cloudEngine();
+  // The gate, a cooling lane and an offline PC all say no before a clip leaves (askCloudEar asks the gate again with
+  // the clip's length, so the quota sees it).
+  if (!engine || !cloudUsable(engine)) return null;
+  return engine;
+}
+
+/** The race itself: resolves the cloud's answer when the cloud won with text, or null when the local answer stands. */
+async function raceCloud(engine, req, session, localCall, file, bytes, ext) {
+  try {
+    const raced = await earSafety.raceRead({
+      // The local leg is the decode already sent. A cloud win drops its answer; the kernel cancels only provisional
+      // decodes (kernel/stt.py begin_decode), so a final one runs to its end in the worker and is then ignored.
+      local: (signal) => {
+        signal?.addEventListener?.("abort", () => cancelTranscribe(req, session), { once: true });
+        return localCall;
+      },
+      cloud: {
+        lane: engine.id,
+        args: { model: engine.model, language: String(req.language || "") },
+        run: () => askCloudEar(engine, file, req.language, earSafety.clipMinutes(bytes, ext)),
+      },
+      deadlineMs: RACE_DEADLINE_MS,
+    });
+    if (raced?.by !== "cloud" || !String(raced.text || "").trim()) return null;
+    return {
+      ok: true,
+      text: String(raced.text),
+      language: String(raced.result?.language || raced.language || ""),
+      model: engine.model,
+      engine: `cloud:${engine.id}`,
+      hybrid: "race",
+      heardBy: engine.id,
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function transcribeNow(req = {}, onPartial) {
   noteListeningPref(req);
   const asLocalOnly = req.localOnly !== false || currentMode() === "local";
@@ -3430,7 +4089,8 @@ async function transcribeNow(req = {}, onPartial) {
     }
     const voiceInstall = require("./voice-install.cjs");
     const liveWith = liveModel(req, worker);
-    const explicit = MODELS.includes(req.model) ? req.model : "";
+    // An explicit card size while the card is blocked is capped to the CPU size (never a 10 s turn by request).
+    const explicit = MODELS.includes(req.model) ? capExplicitSize(req.model) : "";
     if (explicit) noteSizeAsked(explicit);
     if (!explicit && !liveWith) await awaitSpeechPlan();
     const boot = voiceInstall.bootModel({ requested: explicit || "auto", ...cachedSizes() });
@@ -3442,7 +4102,8 @@ async function transcribeNow(req = {}, onPartial) {
     const ladderEngine = state.engine === "moonshine" || state.engine === "windows-speech";
     try {
       const session = await ensureWorker(model, undefined, { load: !ladderEngine && !liveWith });
-      parsed = await workerRequest(
+      const askedAt = Date.now();
+      const localCall = workerRequest(
         session,
         {
           op: "transcribe",
@@ -3459,6 +4120,18 @@ async function transcribeNow(req = {}, onPartial) {
         transcribeDeadlineMs(loadBudget, file, bytes.length),
         onPartial,
       );
+      // Hybrid, with the local ear known slow: the cloud reads the same clip in a race and the first confident answer
+      // wins (electron/stt-cloud-ear.cjs raceRead); the other is cancelled. Never for a local-only or sensitive turn.
+      const raceEngine = raceWanted(req, asLocalOnly);
+      if (raceEngine) {
+        const raced = await raceCloud(raceEngine, req, session, localCall, file, bytes, ext);
+        if (raced) {
+          localCall.catch(() => undefined);
+          return { ...raced, elapsedMs: Date.now() - started };
+        }
+      }
+      parsed = await localCall;
+      if (parsed?.ok) lastLocalTranscribeMs = Date.now() - askedAt;
     } catch (error) {
       lastLocalLayers.worker = "crashed";
       lastLocalLayers.inference = "failed";
@@ -3781,8 +4454,19 @@ function useForTests(overrides = {}) {
   planLive = false;
   planWaited = false;
   persistedRead = false;
+  migratedBlock = false;
   cudaBlock = null;
+  unknownCardCrashes = 0;
   cudaProbe = { job: null, at: 0, value: null };
+  rewarmTimes = [];
+  restartNote = "";
+  rewarmGate = () => true;
+  loadsInFlight = 0;
+  waitingFor = "";
+  lastQueueWaitMs = 0;
+  lastLoadStages = null;
+  probeRetry = null;
+  lastLocalTranscribeMs = 0;
   crashLoopClear();
   provisionals.clear();
   if (previous) void previous.stop();
@@ -3825,8 +4509,16 @@ function sweep(maxAgeMs = 6 * 60 * 60 * 1000) {
 module.exports = {
   status,
   cudaRuntimeVerdict,
+  earFactsNow,
   cudaBlocked,
+  cudaBlockInfo,
   clearCudaBlock,
+  noteGpuProof,
+  loadingNow,
+  setRewarmGate,
+  planSizeNow,
+  sizeSubstitute,
+  ensureCpuEar,
   lastExitCause,
   scrubPaths,
   cleanStreamEars,

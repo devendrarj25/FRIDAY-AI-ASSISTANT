@@ -873,7 +873,7 @@ const venv = path.dirname(path.dirname(venvPython));
 const brokenVenv = runtime.setAsideBrokenVenv({ dest: venvPython });
 if (brokenVenv)
   log(
-    `the isolated environment no longer starts or was built on a non-x64 Python (its Python was removed or upgraded, or it is a 32-bit or ARM64 build); it was moved to ${brokenVenv} and a new one is created`,
+    `the isolated environment no longer starts, was built on a non-x64 Python or is below the supported floor (its Python was removed or upgraded, it is a 32-bit or ARM64 build, or older than ${versions.pythonMinimum}); it was moved to ${brokenVenv} and a new one is created`,
   );
 if (!fs.existsSync(venvPython)) {
   log(`creating isolated virtual environment ${venv} ...`);

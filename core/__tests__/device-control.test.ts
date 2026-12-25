@@ -5,7 +5,7 @@
  * no stored unlock codes, approval-gated actions, LAN listening only when the
  * user turned the companion on, and manifests that actually exist on disk.
  */
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -46,22 +46,47 @@ describe("device kernel modules", () => {
 });
 
 describe("device tool manifests", () => {
-  const categories = ["android", "bluetooth", "network"];
-
-  it("ships a real manifest per tool with a permission prompt", () => {
-    for (const category of categories) {
-      const dir = join(root, "tools", "devices", category);
-      const entries = readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory());
-      expect(entries.length).toBeGreaterThan(0);
-      for (const entry of entries) {
-        const manifest = JSON.parse(
-          readFileSync(join(dir, entry.name, "tool.json"), "utf8"),
-        ) as Record<string, unknown>;
-        expect(manifest["kernelTool"]).toBeTruthy();
-        expect(manifest["approvalPrompt"]).toBeTruthy();
-        expect(manifest["enabled"]).toBe(false);
-        expect(["safe", "write", "exec"]).toContain(manifest["risk"]);
+  it("ships one Devices toolkit whose every action runs through a kernel device tool, with a permission prompt", () => {
+    const manifest = JSON.parse(read("tools/devices/devices-hub/tool.json")) as {
+      approvalPrompt: string;
+      actions: Record<
+        string,
+        { kernelTool: string | null; risk: string; default: string; approvalPrompt: string | null }
+      >;
+    };
+    const kernel = read("kernel/tools.py");
+    const actions = Object.entries(manifest.actions);
+    expect(actions.length).toBeGreaterThanOrEqual(11);
+    const reached = new Set<string>();
+    for (const [name, action] of actions) {
+      expect(action.kernelTool, name).toBeTruthy();
+      reached.add(String(action.kernelTool));
+      expect(["safe", "write", "exec"]).toContain(action.risk);
+      // The kernel's own tier is the floor; acting on another device is exec, off by default and asks every time.
+      const tier = new RegExp(
+        `"${String(action.kernelTool).replace(".", "\\.")}": "(safe|write|exec)"`,
+      ).exec(kernel)?.[1];
+      expect(tier, name).toBeTruthy();
+      if (tier === "exec") {
+        expect(action.risk, name).toBe("exec");
+        expect(action.default, name).toBe("off");
+        expect(String(action.approvalPrompt || manifest.approvalPrompt), name).toMatch(/Allow/);
       }
+    }
+    for (const name of [
+      "android.list",
+      "android.open_app",
+      "android.input",
+      "android.transfer",
+      "android.mirror",
+      "bluetooth.list",
+      "bluetooth.scan",
+      "bluetooth.media",
+      "bluetooth.send_file",
+      "network.discover",
+      "network.cast",
+    ]) {
+      expect(reached.has(name), name).toBe(true);
     }
   });
 });

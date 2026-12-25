@@ -38,8 +38,9 @@ const USER_STATE_SEGMENTS = { workflows: new Set(["active", "schedules", "histor
  * The starter kit the app seeds into a checkout that is also the FRIDAY folder (src/lib/friday/capability-seed.ts), as
  * `<segment>/<id>` per tree. It shares a segment with shipped content (skills/custom, plugins/installed), so it is
  * listed by item. The same ids are in .gitignore and in the electron-builder.yml filters, so the manifest and the
- * package agree (core/__tests__/builtins-manifest.test.ts keeps the three equal). tools/network/dns-lookup is a
- * tracked, shipped tool and is not here. plugins/data is runtime data, not an item, but never ships either.
+ * package agree (core/__tests__/builtins-manifest.test.ts keeps the three equal). Every tool is a tracked, shipped
+ * toolkit; the tools listed are what older starter kits seeded (RETIRED_SEED_ITEMS). plugins/data is runtime data,
+ * not an item, but never ships either.
  */
 const USER_STATE_ITEMS = {
   agents: [
@@ -82,6 +83,8 @@ const USER_STATE_ITEMS = {
     "custom/web.readable",
     "custom/web.rss",
   ],
+  // The starter kit seeds no tool any more (the tools ship as toolkits); a FRIDAY folder seeded by an older kit may
+  // still hold these, which stay the owner's and never ship (RETIRED_SEED_ITEMS).
   tools: [
     "developer/log-tailer",
     "filesystem/fs-archive",
@@ -96,6 +99,9 @@ const USER_STATE_ITEMS = {
     "templates/workspace-cleanup",
   ],
 };
+
+/** Items an older starter kit seeded that the current one no longer does: still the owner's, still never shipped. */
+const RETIRED_SEED_ITEMS = { tools: USER_STATE_ITEMS.tools };
 
 /** True for an item folder (or anything inside one) the seed wrote, given its path under the program folder. */
 function isUserStateItem(tree, relPath) {
@@ -221,6 +227,7 @@ module.exports = {
   SCHEMA,
   USER_STATE_SEGMENTS,
   USER_STATE_ITEMS,
+  RETIRED_SEED_ITEMS,
   isUserStateItem,
   generate,
   write,

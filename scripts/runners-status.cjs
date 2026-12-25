@@ -528,6 +528,12 @@ const bTag = (tag) => {
   return hit ? hit[0] : String(tag || "");
 };
 
+/** The certificate name runner `id`'s installer must be signed by (config/local-runners.json `source.verify`), or "". */
+function expectedSigner(config, id) {
+  const row = ((config && config.runners) || []).find((r) => r && r.id === id);
+  return String(row?.source?.verify?.authenticode?.publisher || row?.source?.signer || "");
+}
+
 /** The Ollama notice: required (category 6), recorded when no Ollama answers after a failed update. */
 const OLLAMA_NOTICE = "runtime:ollama";
 
@@ -573,6 +579,9 @@ function defaultSteps({
   const base = engines.ENGINES["llama.cpp"];
   const engineRoot = root ? path.join(root, "runtime", "engines", base.dirName) : "";
   const before = new Map();
+  // Runners whose update stopped before anything on this PC changed (the download was refused or stopped, so no
+  // installer ran and nothing was closed): their restore has nothing to put back.
+  const untouched = new Set();
   const detectNow = () => (detect ? detect() : engines.detectEngine(root, base));
   const installNow = (ctx) =>
     install ? install(ctx) : require("./prefetch-models.cjs").installLlamaEngine(root, ctx);
@@ -711,13 +720,21 @@ function defaultSteps({
         return now.tag ? { tag: bTag(now.tag), version: String(now.version || "") } : undefined;
       }
       const dir = path.join(root, "runtime", "installers", "ollama", String(resolved.version));
+      untouched.delete(id);
       const got = await pins.download(resolved, {
         dest: path.join(dir, "OllamaSetup.exe"),
         root,
         fetchImpl: fetchWithSignal(fetchImpl, signal),
       });
-      if (!got.ok) throw new Error(String(got.reason || "the download was refused"));
-      if (signal?.aborted) throw new Error("the time limit of the update was reached");
+      if (!got.ok || signal?.aborted) {
+        // Nothing was stopped or installed yet: the Ollama in use is exactly as it was.
+        untouched.add(id);
+        throw new Error(
+          got.ok
+            ? "the time limit of the update was reached"
+            : String(got.reason || "the download was refused"),
+        );
+      }
       before.set(id, { path: got.path });
       // The running app must not hold its files: stop it, then run the signed installer silently.
       for (const name of ["ollama app.exe", "ollama.exe"])
@@ -737,7 +754,10 @@ function defaultSteps({
       }
       for (let i = 0; i < 20; i += 1) {
         try {
-          const response = await (fetchImpl || fetch)("http://127.0.0.1:11434/api/version");
+          // Each look is bounded, as in the repair: a port that takes the connection and never answers cannot hold it.
+          const response = await (fetchImpl || fetch)("http://127.0.0.1:11434/api/version", {
+            signal: AbortSignal.timeout(5000),
+          });
           const body = JSON.parse(await response.text());
           if (body?.version) {
             return plain(body.version) === plain(resolved.version)
@@ -801,6 +821,8 @@ function defaultSteps({
         if (!checked.ok) throw new Error(`${now.tag} does not start (${checked.reason})`);
         return;
       }
+      // The update stopped before any change: nothing is reinstalled, and the restore says so instead of "restored".
+      if (untouched.has(id)) return { untouched: true };
       const stamp = pins.stampOf(id, { root });
       const old = stamp?.previous?.path;
       if (!old) throw new Error("no earlier installer was kept");
@@ -996,9 +1018,17 @@ async function runUpdate(config, options = {}) {
     const backend = typeof steps.backend === "function" ? steps.backend(row.id) || null : null;
     // A release that was already rolled back on this PC is not downloaded again on every run: it waits for a newer one.
     const tried = readFailed(root)[row.id];
+    const signer = expectedSigner(config, row.id);
+    // A release refused for its signature is tried again once the expected publisher changed (a corrected name): the
+    // refusal was about the name FRIDAY expected, and the new name decides again, as strictly.
+    const signerChanged =
+      !!tried &&
+      /signature was refused/i.test(String(tried.reason || "")) &&
+      (tried.signer || "") !== signer;
     if (
       !retryFailed &&
       tried &&
+      !signerChanged &&
       plain(tried.tag) === plain(row.latest) &&
       (!tried.backend || !backend || tried.backend === backend)
     ) {
@@ -1029,6 +1059,7 @@ async function runUpdate(config, options = {}) {
       limitMs,
     );
     let applied = null;
+    let restored = null;
     let out;
     try {
       out = await pins.withRollback(row.id, {
@@ -1045,7 +1076,9 @@ async function runUpdate(config, options = {}) {
           }
         },
         health: () => steps.health(row.id, resolved),
-        restore: () => steps.restore(row.id, resolved),
+        restore: async () => {
+          restored = (await steps.restore(row.id, resolved)) || null;
+        },
       });
     } finally {
       clearTimeout(timer);
@@ -1059,6 +1092,7 @@ async function runUpdate(config, options = {}) {
         id: row.id,
         tag: String(resolved.tag || resolved.version || row.latest || ""),
         backend,
+        ...(signer ? { signer } : {}),
         at: new Date(clock()).toISOString(),
         reason: String(reason || "rolled back").slice(0, 200),
       });
@@ -1105,10 +1139,16 @@ async function runUpdate(config, options = {}) {
       continue;
     }
     if (out.state === "KEPT") {
-      // The restore found the old build again and it started (the default restore checks it before it returns).
-      noteRunner(row.id, root, "");
+      // An update that stopped before any change restored nothing: the runner in use was never touched, and that is said.
+      const untouched = Boolean(restored && restored.untouched);
+      // The restore found the old build again and it started (the default restore checks it before it returns). An
+      // untouched runner was not checked here, so an earlier "does not start" notice stays as it was.
+      if (!untouched) noteRunner(row.id, root, "");
       remember(out.reason || out.notice);
-      done("KEPT", out.notice || out.reason || null, { attention: true });
+      const notice = untouched
+        ? `${row.id} ${resolved.tag || resolved.version || row.latest} ${out.reason}; nothing was changed, ${row.installed} stays in use as it was`
+        : out.notice || out.reason || null;
+      done("KEPT", notice, { attention: true });
       continue;
     }
     if (out.state !== "FAILED") {
@@ -1227,6 +1267,7 @@ module.exports = {
   MIN_UPDATE_MS,
   RESTORE_RESERVE_MS,
   readFailed,
+  expectedSigner,
   stepDeadline,
   tagNumbers,
   compareTags,

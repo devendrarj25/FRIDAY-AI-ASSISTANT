@@ -36,6 +36,15 @@ const idx = require("./capability-index.cjs");
 const { drain, runSliced } = require("./slice.cjs");
 
 const RISKS = new Set(["safe", "write", "exec"]);
+const RISK_RANK = { safe: 0, write: 1, exec: 2 };
+/** The higher of two tiers; an unknown tier counts as exec. */
+const maxRisk = (a, b) => {
+  const top = (RISK_RANK[a] ?? 2) >= (RISK_RANK[b] ?? 2) ? a : b;
+  return RISKS.has(top) ? top : "exec";
+};
+/** A declared tier: missing reads as safe (as before), anything unknown as exec. */
+const tierOf = (value) =>
+  value == null || value === "" ? "safe" : RISKS.has(String(value)) ? String(value) : "exec";
 const STATE_FILE = path.join("config", "capabilities.json");
 
 function readJson(file) {
@@ -87,8 +96,11 @@ const RESERVED_KEYS = new Set([
   "removedBuiltins",
   "lastBuiltins",
   "prunedToggles",
+  "_toolsSchema",
 ]);
 const PROVENANCE = new Set(["user", "import", "marketplace", "forge", "release-content"]);
+/** Where a pack came from when the owner did not write it: it may not reach the kernel. */
+const UNTRUSTED_PROVENANCE = new Set(["import", "marketplace", "forge"]);
 /** What a pack body may say about itself; every other mark needs a trusted caller. */
 const BODY_PROVENANCE = new Set(["forge"]);
 const isPlain = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -279,6 +291,410 @@ function packSchedule(m) {
   return "";
 }
 
+/* ------------------------------------------------------------- tool actions */
+// A tool pack (tools/<category>/<slug>/tool.json) is a toolkit of named actions. Schema 2
+// declares them in an `actions` map; a schema-1 pack is read as one action, `run`. Each action
+// carries its own tier, its default (on, ask or off) and its parameter schema, and legacy ids
+// reach their new home through the toolkit's `aliases`. The owner's switches live in the same
+// record as every other toggle: `<toolkitId>` and `<toolkitId>#<action>`.
+
+const ACTION_DEFAULTS = new Set(["on", "ask", "off"]);
+const ACTION_NAME = /^[a-z][a-z0-9_]{0,47}$/;
+/** Keys the runtime adds to every call; they are never part of an action's parameters. */
+const RUNTIME_KEYS = Object.freeze(["root", "probe", "previous", "prompt"]);
+
+const plainCopy = (value) => {
+  try {
+    return isPlain(value) ? JSON.parse(JSON.stringify(value)) : null;
+  } catch {
+    return null;
+  }
+};
+
+/** The default an action of this tier may have: exec is always off, write never plain on. */
+function clampDefault(risk, wanted, sensitive) {
+  if (sensitive || risk === "exec") return "off";
+  const value = ACTION_DEFAULTS.has(wanted) ? wanted : risk === "write" ? "ask" : "on";
+  if (value === "off") return "off";
+  return risk === "write" ? "ask" : "on";
+}
+
+/** Schema-1 `inputs` as a loose parameter schema (no type is known, extra keys pass). */
+function looseParams(inputs) {
+  const properties = {};
+  for (const name of Array.isArray(inputs) ? inputs : []) {
+    const key = String(name || "").trim();
+    if (key && !NOT_AN_ID.has(key)) properties[key] = {};
+  }
+  return { type: "object", properties, loose: true };
+}
+
+/** The `presetByInput` rule of an alias: one input value picks the action (and its preset). */
+function normalizePresetByInput(raw) {
+  if (!isPlain(raw)) return null;
+  const input = String(raw.input || raw.key || raw.field || "").trim();
+  const table = isPlain(raw.map) ? raw.map : isPlain(raw.cases) ? raw.cases : raw.values;
+  if (!input || !isPlain(table)) return null;
+  const map = {};
+  for (const [value, target] of Object.entries(table)) {
+    if (NOT_AN_ID.has(value)) continue;
+    if (typeof target === "string" && target) map[value] = { action: target, preset: {} };
+    else if (isPlain(target) && target.action)
+      map[value] = { action: String(target.action), preset: plainCopy(target.preset) || {} };
+  }
+  const fallback = raw.default == null ? null : String(raw.default);
+  return Object.keys(map).length ? { input, map, default: fallback } : null;
+}
+
+const BIN_NAME = /^[A-Za-z0-9._+-]{1,64}$/;
+const PY_MODULE = /^[A-Za-z_][A-Za-z0-9_.]{0,63}$/;
+const SECRET_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+const PLATFORMS = new Set(["win32", "darwin", "linux"]);
+
+/**
+ * What an action needs on this PC (manifest v2 `requires`): `{ bins: [{ bin, catalogId }], python: [module],
+ * platform: ["win32"], network, secrets: [id] }`, or null when nothing is declared. `catalogId` names the Install
+ * Manager row (config/agent-toolkit.json) that brings the program. An array `requires` is the older pack-dependency
+ * list (read by `health`), not this.
+ */
+function normalizeRequires(raw) {
+  if (!isPlain(raw)) return null;
+  const out = {};
+  const binList = (list) => {
+    const bins = [];
+    for (const entry of list) {
+      const bin = typeof entry === "string" ? entry : isPlain(entry) ? String(entry.bin || "") : "";
+      if (!BIN_NAME.test(bin)) continue;
+      const catalogId =
+        isPlain(entry) && typeof entry.catalogId === "string" && entry.catalogId.trim()
+          ? entry.catalogId.trim().slice(0, 80)
+          : null;
+      if (!bins.some((have) => have.bin === bin)) bins.push({ bin, catalogId });
+    }
+    return bins.slice(0, 8);
+  };
+  if (Array.isArray(raw.bins)) out.bins = binList(raw.bins);
+  // "Either one": the action runs when at least one of these programs is on this PC (Pandoc or LibreOffice).
+  if (Array.isArray(raw.anyBins)) {
+    const any = binList(raw.anyBins);
+    if (any.length) out.anyBins = any;
+  }
+  if (Array.isArray(raw.python))
+    out.python = [...new Set(raw.python.map(String).filter((mod) => PY_MODULE.test(mod)))].slice(
+      0,
+      16,
+    );
+  if (Array.isArray(raw.platform))
+    out.platform = [...new Set(raw.platform.map(String).filter((name) => PLATFORMS.has(name)))];
+  if (typeof raw.network === "boolean") out.network = raw.network;
+  if (Array.isArray(raw.secrets))
+    out.secrets = [...new Set(raw.secrets.map(String).filter((id) => SECRET_ID.test(id)))].slice(
+      0,
+      8,
+    );
+  return Object.keys(out).length ? out : null;
+}
+
+/** An action's own `requires` over its toolkit's: each key the action declares replaces the toolkit's key. */
+function mergeRequires(toolkit, action) {
+  if (!toolkit && !action) return null;
+  return { ...(toolkit || {}), ...(action || {}) };
+}
+
+/** Up to 8 example phrasings of an action (English, Hinglish, Devanagari), for the router and "Ask FRIDAY". */
+function normalizePhrases(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const entry of raw) {
+    const text = String(entry == null ? "" : entry)
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 160);
+    if (text && !out.includes(text)) out.push(text);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+/** `{ timeoutMs, maxOutputChars }` an action runs within (tools.cjs enforces them), or null. */
+function normalizeLimits(raw, fallback = null) {
+  const base = fallback ? { ...fallback } : {};
+  if (isPlain(raw)) {
+    const timeoutMs = Number(raw.timeoutMs);
+    if (Number.isFinite(timeoutMs) && timeoutMs > 0)
+      base.timeoutMs = Math.round(Math.min(Math.max(timeoutMs, 1000), 30 * 60_000));
+    const maxOutputChars = Number(raw.maxOutputChars);
+    if (Number.isFinite(maxOutputChars) && maxOutputChars > 0)
+      base.maxOutputChars = Math.round(Math.min(Math.max(maxOutputChars, 1000), 8_000_000));
+  }
+  return Object.keys(base).length ? base : null;
+}
+
+/**
+ * The actions and aliases of one tool manifest. `trustKernel` is false for a pack that came from
+ * outside (an import, the marketplace, a forge): such a pack can never name a kernel tool, as its
+ * own action or as a mirror, and never claims a legacy id as an alias.
+ */
+function parseToolSpec(m, { trustKernel = true } = {}) {
+  const manifest = m || {};
+  const toolkitPrompt = String(manifest.approvalPrompt || "").trim();
+  const toolkitRequires = normalizeRequires(manifest.requires);
+  const toolkitLimits = normalizeLimits(manifest.limits);
+  const actions = [];
+  const declared = isPlain(manifest.actions) ? manifest.actions : null;
+  if (declared) {
+    for (const [rawName, rawAction] of Object.entries(declared)) {
+      const name = String(rawName || "").trim();
+      if (!ACTION_NAME.test(name) || !isPlain(rawAction)) continue;
+      const risk = tierOf(rawAction.risk ?? manifest.risk);
+      const sensitive = rawAction.sensitive === true;
+      const params = plainCopy(rawAction.params) || {
+        type: "object",
+        properties: {},
+        additionalProperties: false,
+      };
+      actions.push({
+        name,
+        summary: String(rawAction.summary || rawAction.description || name),
+        description: String(rawAction.description || rawAction.summary || ""),
+        risk,
+        default: clampDefault(risk, rawAction.default, sensitive),
+        sensitive,
+        keywords: Array.isArray(rawAction.keywords)
+          ? rawAction.keywords.map(String).slice(0, 24)
+          : [],
+        kernelTool:
+          trustKernel && typeof rawAction.kernelTool === "string" && rawAction.kernelTool
+            ? rawAction.kernelTool
+            : null,
+        mirrors:
+          trustKernel && Array.isArray(rawAction.mirrors)
+            ? rawAction.mirrors.map(String).filter(Boolean)
+            : [],
+        params,
+        example: plainCopy(rawAction.example),
+        approvalPrompt: String(rawAction.approvalPrompt || toolkitPrompt || "").trim(),
+        ...actionExtras(manifest, rawAction, toolkitRequires, toolkitLimits),
+      });
+    }
+  } else {
+    // Schema 1: the whole pack is one action. Its default follows the manifest's `enabled`.
+    const risk = tierOf(manifest.risk);
+    const selfTest = isPlain(manifest.selfTest) ? manifest.selfTest : null;
+    actions.push({
+      name: "run",
+      summary: String(manifest.summary || manifest.description || manifest.name || "run"),
+      description: String(manifest.description || manifest.summary || ""),
+      risk,
+      default: manifest.enabled === false ? "off" : clampDefault(risk, undefined, false),
+      sensitive: false,
+      keywords: [],
+      kernelTool:
+        trustKernel && typeof manifest.kernelTool === "string" && manifest.kernelTool
+          ? manifest.kernelTool
+          : null,
+      mirrors: [],
+      params: looseParams(manifest.inputs),
+      example: selfTest ? plainCopy(selfTest.input) : null,
+      approvalPrompt: toolkitPrompt,
+      ...actionExtras(manifest, {}, toolkitRequires, toolkitLimits),
+    });
+  }
+  const names = new Set(actions.map((action) => action.name));
+  const aliases = {};
+  if (trustKernel && isPlain(manifest.aliases)) {
+    for (const [legacy, rawAlias] of Object.entries(manifest.aliases)) {
+      const key = String(legacy || "").trim();
+      if (!key.startsWith("tools/") || NOT_AN_ID.has(key) || RESERVED_KEYS.has(key)) continue;
+      const alias = isPlain(rawAlias) ? rawAlias : { action: rawAlias };
+      const action = alias.action == null ? null : String(alias.action);
+      const presetByInput = normalizePresetByInput(alias.presetByInput);
+      if (action && !names.has(action)) continue;
+      if (!action && !presetByInput) continue;
+      aliases[key] = { action, preset: plainCopy(alias.preset) || {}, presetByInput };
+    }
+  }
+  return {
+    schema: declared ? 2 : 1,
+    actions,
+    aliases,
+    requires: toolkitRequires,
+    limits: toolkitLimits,
+  };
+}
+
+/**
+ * The manifest v2 flags of one action: `requires` (its own keys over the toolkit's), `private` (the output is shown
+ * to the owner only, never to a model or a log), `network` (it reaches the internet), `phrases` and `limits`.
+ */
+function actionExtras(manifest, rawAction, toolkitRequires, toolkitLimits) {
+  const requires = mergeRequires(toolkitRequires, normalizeRequires(rawAction.requires));
+  const network =
+    rawAction.network === true ||
+    (rawAction.network !== false && manifest.network === true) ||
+    Boolean(requires && requires.network === true);
+  return {
+    requires,
+    private: rawAction.private === true,
+    network,
+    phrases: normalizePhrases(rawAction.phrases),
+    limits: normalizeLimits(rawAction.limits, toolkitLimits),
+    secretParams: normalizeSecretParams(rawAction),
+  };
+}
+
+/**
+ * The parameters of an action that carry a secret the owner types (a PDF password): `secretParams` names them, and
+ * only names of real parameters count. Their values are masked in the approval question and never reach a log.
+ */
+function normalizeSecretParams(rawAction) {
+  if (!Array.isArray(rawAction.secretParams)) return [];
+  const properties =
+    isPlain(rawAction.params) && isPlain(rawAction.params.properties)
+      ? rawAction.params.properties
+      : {};
+  return [
+    ...new Set(
+      rawAction.secretParams
+        .map(String)
+        .filter((name) => Object.prototype.hasOwnProperty.call(properties, name)),
+    ),
+  ].slice(0, 8);
+}
+
+/* Kernel tiers, as the kernel reports them (`tool.list`). Main pushes them in once the kernel is
+ * up; until then an action backed by a kernel tool counts as exec. */
+const kernelRisk = { map: new Map(), version: 0 };
+
+/** `{ name: tier }` or `[{ name, risk }]` from kernel `tool.list`. Returns how many were kept. */
+function setKernelRisk(entries) {
+  const next = new Map();
+  const list = Array.isArray(entries)
+    ? entries
+    : isPlain(entries)
+      ? Object.entries(entries).map(([name, risk]) => ({ name, risk }))
+      : [];
+  for (const entry of list) {
+    const name = String(entry?.name || "");
+    const risk = String(entry?.risk || "");
+    if (name && RISKS.has(risk)) next.set(name, risk);
+  }
+  const changed =
+    next.size !== kernelRisk.map.size ||
+    [...next].some(([name, risk]) => kernelRisk.map.get(name) !== risk);
+  if (changed) {
+    kernelRisk.map = next;
+    kernelRisk.version += 1;
+  }
+  return next.size;
+}
+
+/** Bumps each time the kernel's reported tiers change, so callers know to re-read effective tiers. */
+function kernelRiskVersion() {
+  return kernelRisk.version;
+}
+
+/** An action's tier once its kernel tool is counted: max(declared, kernel), exec if unknown. */
+function effectiveRiskOf(action) {
+  if (!action) return "exec";
+  if (!action.kernelTool) return tierOf(action.risk);
+  return maxRisk(tierOf(action.risk), kernelRisk.map.get(action.kernelTool) || "exec");
+}
+
+/** The legacy keys of a toolkit that point at one action. */
+function legacyKeysFor(item, actionName) {
+  const aliases = item && isPlain(item.aliasTargets) ? item.aliasTargets : {};
+  return Object.keys(aliases).filter((key) => aliases[key] === actionName);
+}
+
+/**
+ * The resolved state of every action of a tool item under the owner's record:
+ * `{ name, enabled, effectiveRisk, default, sensitive, … }`. Precedence: the action's own key,
+ * then a toolkit-wide off, then (for a record not yet migrated) the legacy ids that point at
+ * the action, then the action's default. A toolkit-wide on never enables an action whose
+ * default is off: that takes the action's own switch.
+ */
+function actionState(item, overrides = {}) {
+  const record = isPlain(overrides) ? overrides : {};
+  const spec = item && Array.isArray(item.actions) ? item.actions : [];
+  const id = String(item?.id || "");
+  const single = item?.toolSchema === 1;
+  return spec.map((action) => {
+    const effectiveRisk = effectiveRiskOf(action);
+    const own = record[`${id}#${action.name}`];
+    let enabled;
+    let source;
+    if (typeof own === "boolean") {
+      enabled = own;
+      source = "action";
+    } else if (record[id] === false) {
+      enabled = false;
+      source = "toolkit";
+    } else if (single && record[id] === true) {
+      // A schema-1 pack is one action: its old on switch still means on.
+      enabled = true;
+      source = "toolkit";
+    } else {
+      const legacy = legacyKeysFor(item, action.name)
+        .map((key) => record[key])
+        .filter((value) => typeof value === "boolean");
+      const merged = legacy.length ? mergeLegacy(legacy, effectiveRisk, action.sensitive) : null;
+      if (typeof merged === "boolean") {
+        enabled = merged;
+        source = "legacy";
+      } else {
+        enabled = action.default !== "off";
+        source = "default";
+      }
+    }
+    return {
+      ...action,
+      key: `${id}#${action.name}`,
+      enabled,
+      source,
+      effectiveRisk,
+    };
+  });
+}
+
+/**
+ * Several legacy switches folded into one action: for a safe action any on wins; for write and
+ * exec it is on only when every legacy switch was on; a sensitive action is never switched on
+ * by a migration. `null` means "no opinion" (the default applies).
+ */
+function mergeLegacy(values, risk, sensitive) {
+  if (!values.length) return null;
+  const anyOn = values.some(Boolean);
+  const allOn = values.every(Boolean);
+  if (sensitive) return allOn ? null : false;
+  if (risk === "safe") return anyOn;
+  return allOn;
+}
+
+/** "on", "asks", "partly" or "off" for a toolkit's resolved actions. */
+function stateSummaryOf(actions) {
+  const on = actions.filter((action) => action.enabled);
+  if (!on.length) return "off";
+  if (on.length < actions.length) return "partly";
+  return on.some((action) => action.effectiveRisk !== "safe") ? "asks" : "on";
+}
+
+/** A tool item with its actions resolved against the owner's record. */
+function decorateTool(item, overrides) {
+  const actions = actionState(item, overrides);
+  const risk = actions.reduce((tier, action) => maxRisk(tier, action.effectiveRisk), "safe");
+  return {
+    ...item,
+    actions,
+    risk: actions.length ? risk : item.risk,
+    enabled: actions.some((action) => action.enabled),
+    stateSummary: stateSummaryOf(actions),
+    // False until the kernel has named its tool tiers: the Tools page shows "Reading kernel tiers…" for a
+    // kernel-backed action instead of the exec placeholder.
+    kernelTiersKnown: kernelRisk.version > 0,
+  };
+}
+
 function normalize(
   tree,
   segment,
@@ -291,8 +707,19 @@ function normalize(
   manifestHash = null,
 ) {
   const m = manifest || {};
-  const risk = String(m.risk || "safe");
   const state = health(tree, segment, target, manifest, manifestFile, roots);
+  // A pack in the owner's workspace that does not stand in for a built-in may not name kernel
+  // tools: its code runs in the sandbox, never through the kernel. A fork or override of a
+  // built-in keeps them (the kernel still checks its own tier, token and argument policy).
+  const toolSpec =
+    tree === "tools"
+      ? parseToolSpec(m, {
+          trustKernel: origin !== "workspace" || !UNTRUSTED_PROVENANCE.has(m.provenance),
+        })
+      : null;
+  const risk = toolSpec
+    ? toolSpec.actions.reduce((tier, action) => maxRisk(tier, action.risk), "safe")
+    : tierOf(m.risk);
   const name = String(m.name || path.basename(target, path.extname(target)));
   // A hook is a name, or { hook, when } (the filters are read by electron/plugins.cjs from the manifest file).
   const hooks = Array.isArray(m.hooks)
@@ -345,11 +772,28 @@ function normalize(
     uiPage: m.ui && typeof m.ui === "object" && !Array.isArray(m.ui) ? String(m.ui.page || "") : "",
     uiIcon: m.ui && typeof m.ui === "object" && !Array.isArray(m.ui) ? String(m.ui.icon || "") : "",
     keywords: Array.isArray(m.keywords) ? m.keywords.map(String).slice(0, 24) : [],
-    risk: RISKS.has(risk) ? risk : "safe",
+    risk,
     // Who put a workspace item there; a missing value reads as the owner's own.
     provenance:
       origin === "workspace" ? (PROVENANCE.has(m.provenance) ? m.provenance : "user") : null,
     enabled: m.enabled !== false,
+    ...(toolSpec
+      ? {
+          toolSchema: toolSpec.schema,
+          actions: toolSpec.actions,
+          // Legacy id -> { action, preset, presetByInput }, as the manifest declares it.
+          aliases: toolSpec.aliases,
+          aliasTargets: Object.fromEntries(
+            Object.entries(toolSpec.aliases)
+              .filter(([, alias]) => alias.action)
+              .map(([key, alias]) => [key, alias.action]),
+          ),
+          verification: verificationOf(m.verification),
+          // What the whole toolkit needs (manifest v2 `requires` object); each action carries its merged copy.
+          toolRequires: toolSpec.requires,
+          toolLimits: toolSpec.limits,
+        }
+      : {}),
     configured: Boolean(manifest),
     requires: state.requires,
     missingDependencies: state.missingDependencies,
@@ -364,6 +808,18 @@ function normalize(
         return 0;
       }
     })(),
+  };
+}
+
+/** What the last sandbox check of an installed pack found, kept with the pack. */
+function verificationOf(raw) {
+  if (!isPlain(raw)) return null;
+  const status = String(raw.status || "");
+  return {
+    ok: status === "verified" ? true : status === "pending" || !status ? null : false,
+    status: status || null,
+    error: raw.error == null ? null : String(raw.error).slice(-1200),
+    at: Number(raw.at) || null,
   };
 }
 
@@ -692,10 +1148,22 @@ const index = {
 const rootsKey = (appRoot, workspaceRoot) =>
   `${appRoot ? path.resolve(appRoot) : ""}\u0000${workspaceRoot ? path.resolve(workspaceRoot) : ""}`;
 
-const fingerprintOf = (appRoot, workspaceRoot) => {
-  const ctx = { trees: TREES, skip: SKIP_SCAN };
-  return `${idx.fingerprintRoot(appRoot, ctx)}|${idx.fingerprintRoot(workspaceRoot, ctx)}`;
-};
+/**
+ * The stat fingerprint of both roots, one tree at a time: each tree is a step of its own, so `listAsync` (the window's
+ * `capabilities:list`) slices a validation without a watcher as it slices a scan, and the main thread keeps answering.
+ */
+function* fingerprintSteps(appRoot, workspaceRoot) {
+  const parts = [];
+  for (const root of [appRoot, workspaceRoot]) {
+    const trees = [];
+    for (const [tree, config] of Object.entries(TREES)) {
+      trees.push(idx.fingerprintRoot(root, { trees: { [tree]: config }, skip: SKIP_SCAN }));
+      yield;
+    }
+    parts.push(trees.join(","));
+  }
+  return parts.join("|");
+}
 const treeSigOf = (appRoot, workspaceRoot) =>
   `${idx.treeSignature(appRoot, TREES)}|${idx.treeSignature(workspaceRoot, TREES)}`;
 
@@ -789,7 +1257,8 @@ function flushSnapshot() {
 function* build(key, appRoot, workspaceRoot, watched) {
   // The fingerprint is taken BEFORE the scan: a change made while scanning shows as a mismatch
   // at the next validation instead of being baked in.
-  const fingerprint = !watched || index.cacheDir ? fingerprintOf(appRoot, workspaceRoot) : null;
+  const fingerprint =
+    !watched || index.cacheDir ? yield* fingerprintSteps(appRoot, workspaceRoot) : null;
   const generation = index.generation;
   const roots = [appRoot, workspaceRoot].filter(Boolean);
   const entry = {
@@ -819,7 +1288,7 @@ function* scansSteps(appRoot, workspaceRoot) {
     } else if (entry.fingerprint) {
       index.stats.validations += 1;
       if (
-        entry.fingerprint === fingerprintOf(appRoot, workspaceRoot) &&
+        entry.fingerprint === (yield* fingerprintSteps(appRoot, workspaceRoot)) &&
         (yield* shadowStampsOk(entry))
       ) {
         index.stats.hits += 1;
@@ -829,7 +1298,7 @@ function* scansSteps(appRoot, workspaceRoot) {
   }
   if (!entry) {
     // First call for these roots: the persisted snapshot, validated by stat, replaces the scan.
-    const fingerprint = index.cacheDir ? fingerprintOf(appRoot, workspaceRoot) : null;
+    const fingerprint = index.cacheDir ? yield* fingerprintSteps(appRoot, workspaceRoot) : null;
     const loaded = fingerprint
       ? yield* loadSnapshot(key, appRoot, workspaceRoot, fingerprint)
       : null;
@@ -852,7 +1321,8 @@ const scansFor = (appRoot, workspaceRoot) => drain(scansSteps(appRoot, workspace
 /** What the merged view depends on besides the scans: the owner's record and the shipped manifest. */
 function stateToken(appRoot, workspaceRoot, state) {
   const built = builtinsSync.readBuiltins(appRoot);
-  const shipped = built.ok ? built.sha256 : built.reason;
+  // Tool tiers follow the kernel's own table, so a new table is a new merged view.
+  const shipped = `${built.ok ? built.sha256 : built.reason}:k${kernelRisk.version}`;
   if (state) return `s:${shipped}:${JSON.stringify(state)}`;
   if (!workspaceRoot) return `n:${shipped}`;
   const file = overridesFile(workspaceRoot);
@@ -878,9 +1348,14 @@ function* finalSteps(entry, appRoot, workspaceRoot, state) {
   }
   entry.shadowHashes = shadowHashes;
   const items = merged.map((item) =>
-    overrides[item.id] === undefined ? item : { ...item, enabled: Boolean(overrides[item.id]) },
+    item.tree === "tools" && Array.isArray(item.actions)
+      ? decorateTool(item, overrides)
+      : overrides[item.id] === undefined
+        ? item
+        : { ...item, enabled: Boolean(overrides[item.id]) },
   );
   items.sort((a, b) => a.id.localeCompare(b.id));
+  const aliasIndex = buildAliasIndex(items);
   const counts = {};
   for (const item of items) {
     counts[item.tree] = counts[item.tree] || { total: 0, enabled: 0 };
@@ -894,6 +1369,7 @@ function* finalSteps(entry, appRoot, workspaceRoot, state) {
     result: {
       items,
       counts,
+      aliasIndex,
       scannedAt: Date.now(),
       appRoot: appRoot || null,
       workspaceRoot: workspaceRoot || null,
@@ -903,6 +1379,32 @@ function* finalSteps(entry, appRoot, workspaceRoot, state) {
     derived: new Map(),
   };
   return entry.final;
+}
+
+/**
+ * Legacy tool id -> `{ toolkitId, action, preset, presetByInput }`. A real id is never an alias,
+ * and a shipped toolkit's alias wins over a workspace one with the same key.
+ */
+function buildAliasIndex(items) {
+  const real = new Set(items.map((item) => item.id));
+  const index = {};
+  const tools = items.filter((item) => item.tree === "tools" && isPlain(item.aliases));
+  const ordered = [
+    ...tools.filter((item) => item.origin !== "workspace"),
+    ...tools.filter((item) => item.origin === "workspace"),
+  ];
+  for (const item of ordered) {
+    for (const [key, alias] of Object.entries(item.aliases)) {
+      if (real.has(key) || own(index, key)) continue;
+      index[key] = Object.freeze({
+        toolkitId: item.id,
+        action: alias.action,
+        preset: alias.preset || {},
+        presetByInput: alias.presetByInput || null,
+      });
+    }
+  }
+  return Object.freeze(index);
 }
 
 const finalFor = (entry, appRoot, workspaceRoot, state) =>
@@ -1077,20 +1579,233 @@ function resetIndex() {
 
 const NOT_AN_ID = new Set(["__proto__", "constructor", "prototype"]);
 
-function setEnabled({ workspaceRoot }, id, enabled) {
-  if (!workspaceRoot) return { ok: false, error: "no workspace root selected" };
-  const key = String(id);
-  if (RESERVED_KEYS.has(key) || NOT_AN_ID.has(key))
-    return { ok: false, error: "not a capability id" };
-  const written = editState(workspaceRoot, (overrides) => {
-    overrides[key] = Boolean(enabled);
-  });
-  return {
-    ok: written.ok,
-    id,
-    enabled: Boolean(enabled),
-    error: written.ok ? undefined : written.error,
+/**
+ * A tool id as the owner or a caller wrote it -> `{ toolkitId, action, preset, presetByInput,
+ * item }`, or null. Order: the exact id (with an optional `#action`), a legacy alias, then an
+ * id or alias that ends with `/<id>`.
+ */
+function resolveToolIdIn(listing, id) {
+  const raw = String(id || "").trim();
+  if (!raw || !listing) return null;
+  const hash = raw.indexOf("#");
+  const base = hash === -1 ? raw : raw.slice(0, hash);
+  const wantedAction = hash === -1 ? null : raw.slice(hash + 1);
+  const tools = (listing.items || []).filter((item) => item.tree === "tools");
+  const aliases = isPlain(listing.aliasIndex) ? listing.aliasIndex : {};
+  const byId = (key) => tools.find((item) => item.id === key) || null;
+  const finish = (item, action, preset, presetByInput) => {
+    if (!item) return null;
+    if (action && !(item.actions || []).some((entry) => entry.name === action)) return null;
+    return {
+      toolkitId: item.id,
+      action: action || null,
+      preset: preset || {},
+      presetByInput: presetByInput || null,
+      item,
+    };
   };
+  const exact = byId(base);
+  if (exact) return finish(exact, wantedAction);
+  if (own(aliases, base) && !wantedAction) {
+    const alias = aliases[base];
+    return finish(byId(alias.toolkitId), alias.action, alias.preset, alias.presetByInput);
+  }
+  const tail = `/${base}`;
+  const suffix = tools.find((item) => item.id.endsWith(tail));
+  if (suffix) return finish(suffix, wantedAction);
+  if (!wantedAction) {
+    const key = Object.keys(aliases).find((name) => name.endsWith(tail));
+    if (key) {
+      const alias = aliases[key];
+      return finish(byId(alias.toolkitId), alias.action, alias.preset, alias.presetByInput);
+    }
+  }
+  return null;
+}
+
+/** `resolveToolIdIn` over the merged list for these roots. */
+function resolveToolId(roots, id) {
+  return resolveToolIdIn(list(roots || {}), id);
+}
+
+/** The record key for a toggle of `id`: a legacy tool id is rewritten to its toolkit action. */
+function toggleKey(listing, id) {
+  const key = String(id ?? "");
+  if (!key.startsWith("tools/") || !listing) return { key };
+  const resolved = resolveToolIdIn(listing, key);
+  if (!resolved) return { key, unknownTool: key.includes("#") };
+  const target = resolved.action ? `${resolved.toolkitId}#${resolved.action}` : resolved.toolkitId;
+  return {
+    key: target,
+    item: resolved.item,
+    action: resolved.action
+      ? resolved.item.actions.find((entry) => entry.name === resolved.action)
+      : null,
+  };
+}
+
+/**
+ * Applies one change to the record in place. A toolkit-wide change also clears its actions'
+ * own switches, so "off" turns every action off and "on" brings the toolkit back to its
+ * defaults; an action whose default is off is never switched on that way.
+ */
+function applyToggle(record, change, resolved) {
+  const { key, item } = resolved;
+  if (change.enabled === null || change.reset === true) {
+    delete record[key];
+    if (item && key === item.id)
+      for (const action of item.actions || []) delete record[`${item.id}#${action.name}`];
+    return;
+  }
+  const on = Boolean(change.enabled);
+  record[key] = on;
+  if (item && key === item.id) {
+    for (const action of item.actions || []) {
+      const actionKey = `${item.id}#${action.name}`;
+      if (!own(record, actionKey)) continue;
+      if (!on || record[actionKey] === false) delete record[actionKey];
+    }
+  }
+}
+
+/** Why a change is refused, or null. */
+function refusalOf(change, resolved) {
+  const key = String(change?.id ?? "");
+  if (!key || RESERVED_KEYS.has(key) || NOT_AN_ID.has(key) || RESERVED_KEYS.has(resolved.key))
+    return "not a capability id";
+  if (resolved.unknownTool) return "unknown tool action";
+  const action = resolved.action;
+  if (action && change.enabled === true && action.default === "off" && change.explicit !== true)
+    return action.sensitive
+      ? "this action is sensitive and is only turned on from its own switch"
+      : "this action is off by default and is only turned on from its own switch";
+  return null;
+}
+
+function setEnabled(roots, id, enabled, options = {}) {
+  const { workspaceRoot } = roots || {};
+  if (!workspaceRoot) return { ok: false, error: "no workspace root selected" };
+  const done = setEnabledMany(roots, [{ id, enabled, explicit: options.explicit === true }]);
+  if (!done.ok && !done.applied?.length)
+    return {
+      ok: false,
+      id,
+      enabled: Boolean(enabled),
+      error: done.error || done.refused?.[0]?.reason,
+    };
+  const refused = done.refused?.[0];
+  return {
+    ok: !refused,
+    id,
+    key: done.applied?.[0]?.key || String(id),
+    enabled: Boolean(enabled),
+    error: refused ? refused.reason : undefined,
+  };
+}
+
+/**
+ * Many switches in one guarded write of the record. `changes` is `[{ id, enabled, explicit? }]`
+ * (`enabled: null` removes the switch). Legacy tool ids are rewritten to their toolkit action;
+ * an action whose default is off is only switched on with `explicit: true` (the owner's own
+ * per-action switch). Returns `{ ok, applied: [{ id, key, enabled }], refused: [{ id, reason }] }`.
+ */
+function setEnabledMany(roots, changes) {
+  const { workspaceRoot } = roots || {};
+  if (!workspaceRoot)
+    return { ok: false, error: "no workspace root selected", applied: [], refused: [] };
+  const wanted = Array.isArray(changes) ? changes.filter(isPlain) : [];
+  const needsCatalog = wanted.some((change) => String(change.id ?? "").startsWith("tools/"));
+  let listing = null;
+  if (needsCatalog) {
+    try {
+      listing = list(roots);
+    } catch {
+      listing = null;
+    }
+  }
+  const applied = [];
+  const refused = [];
+  const plan = [];
+  for (const change of wanted) {
+    const resolved = toggleKey(listing, change.id);
+    // Without the catalogue a tool switch cannot be checked against its action's default, so
+    // nothing in the tools tree is switched on blind.
+    const blind =
+      needsCatalog &&
+      !listing &&
+      change.enabled === true &&
+      String(change.id ?? "").startsWith("tools/")
+        ? "the tool catalogue could not be read, so this tool is not turned on"
+        : null;
+    const reason = blind || refusalOf(change, resolved);
+    if (reason) {
+      refused.push({ id: String(change.id ?? ""), reason });
+      continue;
+    }
+    plan.push({ change, resolved });
+  }
+  if (!plan.length) return { ok: refused.length === 0, applied, refused };
+  const written = editState(workspaceRoot, (record) => {
+    if (listing && !own(record, "_toolsSchema")) migrateToolToggles(record, listing);
+    for (const { change, resolved } of plan) {
+      applyToggle(record, change, resolved);
+      applied.push({
+        id: String(change.id),
+        key: resolved.key,
+        enabled: change.enabled === null || change.reset === true ? null : Boolean(change.enabled),
+      });
+    }
+  });
+  if (!written.ok) return { ok: false, error: written.error, applied: [], refused };
+  return { ok: refused.length === 0, applied, refused };
+}
+
+/**
+ * Folds the record's legacy tool switches (one per old single-purpose pack) into the toolkit
+ * actions they now point at, once (`_toolsSchema: 2` marks it). The owner's own switch on the
+ * action wins; see mergeLegacy for how several legacy switches meet. Mutates and returns `record`.
+ */
+function migrateToolToggles(record, listing) {
+  if (!isPlain(record) || !listing) return record;
+  const aliases = isPlain(listing.aliasIndex) ? listing.aliasIndex : {};
+  const byId = new Map((listing.items || []).map((item) => [item.id, item]));
+  const groups = new Map();
+  for (const key of Object.keys(record)) {
+    if (!own(aliases, key) || byId.has(key) || typeof record[key] !== "boolean") continue;
+    const alias = aliases[key];
+    const target = alias.action ? `${alias.toolkitId}#${alias.action}` : alias.toolkitId;
+    if (!groups.has(target)) groups.set(target, { alias, keys: [] });
+    groups.get(target).keys.push(key);
+  }
+  for (const [target, { alias, keys }] of groups) {
+    const values = keys.map((key) => record[key]);
+    for (const key of keys) delete record[key];
+    if (typeof record[target] === "boolean") continue;
+    const item = byId.get(alias.toolkitId);
+    const action = alias.action
+      ? (item?.actions || []).find((entry) => entry.name === alias.action)
+      : null;
+    if (!action) {
+      // A legacy id that stood for a whole toolkit: only an off carries over.
+      if (values.every((value) => value === false)) record[target] = false;
+      continue;
+    }
+    const merged = mergeLegacy(values, effectiveRiskOf(action), action.sensitive);
+    if (typeof merged === "boolean") record[target] = merged;
+  }
+  record._toolsSchema = 2;
+  return record;
+}
+
+/** Every record key a toggle of a listed item may use: the item ids and the tool action keys. */
+function toggleIds(listing) {
+  const ids = new Set();
+  for (const item of listing?.items || []) {
+    ids.add(item.id.toLowerCase());
+    for (const action of item.tree === "tools" ? item.actions || [] : [])
+      ids.add(`${item.id}#${action.name}`.toLowerCase());
+  }
+  return ids;
 }
 
 /**
@@ -1279,6 +1994,46 @@ function packDir(workspaceRoot, tree, segment, slug) {
   return path.join(workspaceRoot, tree, segment, slug);
 }
 
+const toolPackHelpers = () => require("./tool-pack.cjs");
+
+/**
+ * The `actions` map an installed (imported, forged or written) tool pack gets: every action
+ * off, no kernel tool, no mirror, each tier raised to what the code does. Null for a schema-1
+ * pack, which stays one `run` action.
+ */
+function installedToolActions(pack, derived) {
+  if (!isPlain(pack.actions)) return null;
+  const out = {};
+  for (const action of parseToolSpec({ ...pack, enabled: false }, { trustKernel: false }).actions) {
+    const risk = maxRisk(action.risk, derived);
+    out[action.name] = {
+      summary: action.summary,
+      ...(action.description ? { description: action.description } : {}),
+      risk,
+      default: "off",
+      ...(action.sensitive ? { sensitive: true } : {}),
+      ...(action.keywords.length ? { keywords: action.keywords } : {}),
+      params: action.params,
+      ...(action.example ? { example: action.example } : {}),
+      ...(action.approvalPrompt ? { approvalPrompt: action.approvalPrompt } : {}),
+      // Detection facts and output limits travel with the pack; they never raise what it may do.
+      ...(action.private ? { private: true } : {}),
+      ...(action.network ? { network: true } : {}),
+      ...(action.phrases.length ? { phrases: action.phrases } : {}),
+      ...(action.secretParams.length ? { secretParams: action.secretParams } : {}),
+      ...(action.limits ? { limits: action.limits } : {}),
+      ...(action.requires
+        ? {
+            requires: Object.fromEntries(
+              Object.entries(action.requires).filter(([key]) => key !== "secrets"),
+            ),
+          }
+        : {}),
+    };
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 /** Writes one capability pack into the workspace. Returns { ok, id, path }. */
 function installPack({ workspaceRoot }, pack, hint, options = {}) {
   invalidate(); // the tree changes in here; the index re-reads it at the next list()
@@ -1292,6 +2047,23 @@ function installPack({ workspaceRoot }, pack, hint, options = {}) {
       error:
         "This pack does not say which capability tree it belongs to (agents, skills, tools, modules, plugins, workflows or models).",
     };
+
+  // A catalogue entry for one of FRIDAY's shipped toolkits (or one action of it) is already
+  // installed: nothing is written, and the Tools switch turns it on.
+  if (tree === "tools" && typeof pack.builtin === "string" && pack.builtin) {
+    const builtin = pack.builtin.trim();
+    if (!/^tools\/[a-z0-9-]+\/[a-z0-9-]+(?:#[a-z][a-z0-9_]*)?$/.test(builtin))
+      return { ok: false, error: "That built-in tool id is not valid." };
+    return {
+      ok: true,
+      builtin,
+      id: builtin.split("#")[0],
+      tree: "tools",
+      written: false,
+      enabled: false,
+      needsVerification: false,
+    };
+  }
 
   const segment = TREES[tree].segments.includes(pack.segment)
     ? pack.segment
@@ -1359,16 +2131,29 @@ function installPack({ workspaceRoot }, pack, hint, options = {}) {
     } else if (tree === "tools") {
       const name = pack.name || slug;
       const description = String(pack.description || pack.summary || "").trim();
+      const permissions = Array.isArray(pack.permissions) ? pack.permissions.map(String) : [];
+      // The tier is never lower than what the code itself does (tool-pack.cjs deriveRisk).
+      const derived = toolPackHelpers().deriveRisk(String(pack.code || ""), permissions);
+      const actions = installedToolActions(pack, derived);
+      const risk = actions
+        ? Object.values(actions).reduce((tier, action) => maxRisk(tier, action.risk), "safe")
+        : maxRisk(tierOf(pack.risk), derived);
       const manifest = {
+        ...(actions ? { schema: 2 } : {}),
         name,
         version: String(pack.version || "1.0.0"),
+        ...(pack.summary ? { summary: String(pack.summary).trim() } : {}),
         description,
         category: pack.category || segment,
         entry: "index.cjs",
         inputs: Array.isArray(pack.inputs) ? pack.inputs.map(String) : [],
-        permissions: Array.isArray(pack.permissions) ? pack.permissions.map(String) : [],
-        risk: pack.risk || "safe",
+        permissions,
+        risk,
+        ...(risk !== tierOf(pack.risk) ? { riskDerived: risk } : {}),
+        // Installed tools start off, every action with them, until the sandbox check passes
+        // and the owner turns on what may write or run.
         enabled: false,
+        ...(actions ? { actions } : {}),
         approvalPrompt: String(
           pack.approvalPrompt || `FRIDAY wants to run the tool “${name}”. Allow this?`,
         ).trim(),
@@ -1582,13 +2367,44 @@ function markVerified({ workspaceRoot }, id, result) {
     installedDependencies: Array.isArray(result?.installed) ? result.installed : [],
   };
   writeJson(file, manifest);
+  // A tool pack is a toolkit of actions: a pass turns on only its safe actions (by the tier
+  // FRIDAY derived, never a lower one the pack claims); write and exec actions wait for the
+  // owner's own switch. A failure turns every action off.
+  const derived =
+    tree === "tools"
+      ? toolPackHelpers().deriveRisk(
+          (() => {
+            try {
+              const entry = path.join(dir, String(manifest.entry || "index.cjs"));
+              return contains(dir, entry) ? fs.readFileSync(entry, "utf8") : "";
+            } catch {
+              return "";
+            }
+          })(),
+          manifest.permissions,
+        )
+      : "safe";
+  const toolActions =
+    tree === "tools"
+      ? parseToolSpec(manifest, { trustKernel: false }).actions.map((action) => ({
+          name: action.name,
+          on: ok && maxRisk(effectiveRiskOf(action), derived) === "safe" && !action.sensitive,
+        }))
+      : [];
   const recorded = editState(workspaceRoot, (overrides) => {
     overrides[id] = ok;
+    for (const action of toolActions) overrides[`${id}#${action.name}`] = action.on;
   });
   return {
     ok: true,
     id,
     enabled: ok,
+    ...(tree === "tools"
+      ? {
+          enabledActions: toolActions.filter((action) => action.on).map((action) => action.name),
+          waitingActions: toolActions.filter((action) => !action.on).map((action) => action.name),
+        }
+      : {}),
     verification: manifest.verification,
     ...(recorded.ok ? {} : { warning: recorded.error }),
   };
@@ -1618,8 +2434,10 @@ function uninstallPack({ workspaceRoot }, id) {
   const recorded = editState(workspaceRoot, (overrides) => {
     const hadFork = isPlain(overrides.forks) && own(overrides.forks, id);
     if (hadFork) delete overrides.forks[id];
-    if (overrides[id] === undefined && !hadFork) return false;
+    const actionKeys = Object.keys(overrides).filter((key) => key.startsWith(`${id}#`));
+    if (overrides[id] === undefined && !hadFork && !actionKeys.length) return false;
     delete overrides[id];
+    for (const key of actionKeys) delete overrides[key];
     return true;
   });
   return { ok: true, id, ...(recorded.ok ? {} : { warning: recorded.error }) };
@@ -1836,6 +2654,21 @@ module.exports = {
   list,
   listAsync,
   setEnabled,
+  setEnabledMany,
+  resolveToolId,
+  resolveToolIdIn,
+  parseToolSpec,
+  normalizeRequires,
+  normalizeLimits,
+  normalizePhrases,
+  actionState,
+  effectiveRiskOf,
+  kernelRiskVersion,
+  setKernelRisk,
+  migrateToolToggles,
+  toggleIds,
+  maxRisk,
+  RUNTIME_KEYS,
   watch,
   scanRoot,
   installPack,

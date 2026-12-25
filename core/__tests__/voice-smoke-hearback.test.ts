@@ -2,7 +2,7 @@
  * The voice smoke test hears its own English line back, runs the installed denoiser and Silero on it, and says exactly
  * what was proven. Every run here is a stand-in: no model, no microphone, no GPU, no Windows.
  */
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -142,6 +142,109 @@ describe("the English line is heard back", () => {
     expect(smoke.wordMatch("FRIDAY voice check.", "friday voice chat")).toBeCloseTo(2 / 3);
     expect(smoke.wordMatch("FRIDAY voice check.", "")).toBe(0);
     expect(smoke.wordMatch("", "anything")).toBe(0);
+  });
+});
+
+describe("the round trip listens with the ear setup really installed, and the plan decides what is INFO", () => {
+  // Setup stores the speech sizes in <root>/cache/stt/<size> and records its plan in <root>/runtime/setup-plan.json.
+  const sttOnDisk =
+    (root: string, ...sizes: string[]) =>
+    (file: string) =>
+      sizes.some((size) =>
+        ["config.json", "model.bin"].some(
+          (name) => file === path.join(root, "cache", "stt", size, name),
+        ),
+      );
+  const recordPlan = (root: string, ids: string[]) => {
+    mkdirSync(path.join(root, "runtime"), { recursive: true });
+    writeFileSync(
+      path.join(root, "runtime", "setup-plan.json"),
+      JSON.stringify({ schema: 2, planData: { required: ids.map((id) => ({ id })) } }),
+    );
+  };
+  const runAt = (root: string, replies: Replies, exists: (file: string) => boolean) => {
+    const seen: string[] = [];
+    const calls: string[][] = [];
+    const result = smoke.voiceSmoke({
+      python: "py",
+      fridayRoot: root,
+      run: stand(replies, calls),
+      log: (line: string) => seen.push(line),
+      langs: false,
+      exists,
+    });
+    return { result, calls, text: seen.join("\n") };
+  };
+
+  it("a GPU PC with large-v3-turbo in cache/stt and no Moonshine hears the line back with large-v3-turbo", () => {
+    const root = temp();
+    recordPlan(root, ["supertonic-3", "stt-small", "stt-large-v3-turbo", "hindi-ear"]);
+    const { result, calls, text } = runAt(
+      root,
+      { ear: { ok: true, text: "Friday voice check." } },
+      sttOnDisk(root, "small", "large-v3-turbo"),
+    );
+    const decode = calls.find((a) => a.some((arg) => arg.endsWith("stt.py")))!;
+    expect(decode[decode.indexOf("--model") + 1]).toBe("large-v3-turbo");
+    expect(text).toContain("English ear round trip: the spoken test line was heard back");
+    expect(text).not.toContain("no speech ear is on disk yet");
+    expect(result.notes).toEqual([]);
+  });
+
+  it("without a plan the lightest installed size answers; with none on disk the old no-ear line stays", () => {
+    const root = temp();
+    expect(smoke.englishEar(root, sttOnDisk(root, "large-v3-turbo", "small"), null)).toEqual({
+      found: true,
+      size: "small",
+    });
+    expect(
+      smoke.englishEar(root, sttOnDisk(root, "large-v3-turbo"), new Set(["stt-tiny"])),
+    ).toEqual({ found: true, size: "large-v3-turbo" });
+    expect(smoke.englishEar(root, () => false, null)).toEqual({ found: false, size: "" });
+    expect(smoke.plannedVoiceIds(root)).toBeNull();
+  });
+
+  it("an optional voice model the plan leaves out is an INFO line and no note; a planned one that is missing stays a NOTICE", () => {
+    const lines = [
+      "OPTIONAL hindi-light-tts optional - not installed",
+      "OPTIONAL hindi-fallback-ear optional - not installed",
+      "OPTIONAL hinglish-ear optional - not installed",
+      "OPTIONAL vad-silero optional - not installed",
+    ];
+    const planned = new Set(["hinglish-ear"]);
+    expect(smoke.plainRow(lines[0], planned)).toBe(
+      "INFO hindi-light-tts not in this PC's voice plan; FRIDAY Voice (Supertonic) in Hindi is in use",
+    );
+    expect(smoke.plainRow(lines[1], planned)).toMatch(
+      /^INFO hindi-fallback-ear not in this PC's voice plan/,
+    );
+    expect(smoke.plainRow(lines[2], planned)).toBe("NOTICE hinglish-ear not installed");
+    expect(smoke.plainRow(lines[3], planned)).toBe("NOTICE vad-silero not installed");
+    // No plan recorded: nothing says the optional model is wanted, so it is INFO as well.
+    expect(smoke.plainRow(lines[0], null)).toMatch(/^INFO hindi-light-tts/);
+    expect(smoke.notesIn(lines, planned)).toEqual([
+      "hinglish-ear not installed",
+      "vad-silero not installed",
+    ]);
+    for (const row of lines) expect(smoke.plainRow(row, planned)).not.toMatch(/optional/i);
+  });
+
+  it("the whole run prints the unplanned voice models as INFO and keeps them out of the voice notes", () => {
+    const root = temp();
+    recordPlan(root, ["stt-large-v3-turbo", "hindi-ear", "hinglish-ear"]);
+    const check =
+      CHECK +
+      "OPTIONAL hindi-light-tts optional - not installed\nOPTIONAL hindi-fallback-ear optional - not installed\n";
+    const { result, text } = runAt(
+      root,
+      { check, ear: { ok: true, text: "Friday voice check." } },
+      sttOnDisk(root, "large-v3-turbo"),
+    );
+    expect(text).toContain("voice runtime: INFO hindi-light-tts not in this PC's voice plan");
+    expect(text).toContain("voice runtime: INFO hindi-fallback-ear not in this PC's voice plan");
+    expect(text).not.toMatch(/NOTICE hindi-(light-tts|fallback-ear)/);
+    expect(result.notes).toEqual([]);
+    expect(result.ok).toBe(true);
   });
 });
 

@@ -12,7 +12,13 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { installFakeWorker, settle, STATUS_OK, type Msg } from "./helpers/fake-stt-worker";
+import {
+  installFakeWorker,
+  settle,
+  settleUntil,
+  STATUS_OK,
+  type Msg,
+} from "./helpers/fake-stt-worker";
 
 const req = createRequire(import.meta.url);
 const stt = req("../../electron/stt.cjs");
@@ -58,7 +64,11 @@ describe("init ping deadline: 90 s for the first ready of a run, 30 s after", ()
     r.control.respond = (msg) => (msg.op === "status" ? undefined : healthy(msg));
     const turn = stt.transcribe({ audioBytes: WAV, localOnly: true });
     turn.catch(() => {});
-    await settle();
+    // The clip is written to disk before the worker starts: wait for the ping to be sent, so the clock moves from the
+    // start the deadline belongs to.
+    await settleUntil(() => r.sent("status").length >= 1);
+    expect(r.spawn).toHaveBeenCalledTimes(1);
+    expect(r.sent("status")).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(35_000);
     expect(r.killTree).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(56_000);
@@ -76,7 +86,9 @@ describe("init ping deadline: 90 s for the first ready of a run, 30 s after", ()
       return healthy(msg);
     };
     const turn = stt.transcribe({ audioBytes: WAV, localOnly: true });
-    await settle();
+    await settleUntil(() => held !== null);
+    expect(r.children).toHaveLength(1);
+    expect(held).not.toBeNull();
     await vi.advanceTimersByTimeAsync(40_000);
     r.children[0]!.emitLine({ id: held!.id, ...STATUS_OK });
     await vi.advanceTimersByTimeAsync(10);
@@ -94,7 +106,10 @@ describe("init ping deadline: 90 s for the first ready of a run, 30 s after", ()
     r.control.respond = (msg) => (msg.op === "status" ? undefined : healthy(msg));
     const turn = stt.transcribe({ audioBytes: WAV, localOnly: true });
     turn.catch(() => {});
-    await settle();
+    await settleUntil(
+      () => r.children.length >= 2 && r.children[1]!.seen.some((m) => m.op === "status"),
+    );
+    expect(r.spawn).toHaveBeenCalledTimes(2);
     r.killTree.mockClear();
     await vi.advanceTimersByTimeAsync(29_000);
     expect(r.killTree).not.toHaveBeenCalled();
@@ -493,7 +508,12 @@ describe("the speaker's idle unload follows the voice budget", () => {
     expect(neural.setIdleUnloadMs(0)).toBe(false);
     expect(neural.setIdleUnloadMs("soon")).toBe(false);
     expect(neural.ttsIdleUnloadMs()).toBe(600_000);
-    expect(neural.setIdleUnloadMs(180_000)).toBe(true);
-    expect(neural.ttsIdleUnloadMs()).toBe(180_000);
+    try {
+      expect(neural.setIdleUnloadMs(180_000)).toBe(true);
+      expect(neural.ttsIdleUnloadMs()).toBe(180_000);
+    } finally {
+      // The module keeps the profile for the run: put the ten-minute default back so a repeat starts where this did.
+      neural.setIdleUnloadMs(600_000);
+    }
   });
 });

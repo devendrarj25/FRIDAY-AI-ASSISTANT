@@ -29,6 +29,33 @@ const toolchain = require("./toolchain.cjs");
 const sandbox = require("./sandbox.cjs");
 const engines = require("./sandbox-engines.cjs");
 
+/** Proxy and certificate names a networked lab run keeps, so npm and pip work behind a proxy. */
+const NETWORK_ENV_KEYS = new Set(
+  [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "ALL_PROXY",
+    "NODE_EXTRA_CA_CERTS",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "REQUESTS_CA_BUNDLE",
+    "PIP_CERT",
+    "NPM_CONFIG_CAFILE",
+  ].map((key) => key.toUpperCase()),
+);
+
+/** The environment of a lab command's host shell: sandbox.sandboxEnv, plus proxy settings when networked. */
+function hostSpawnEnv(source, network) {
+  const env = sandbox.sandboxEnv(source);
+  if (network) {
+    for (const [key, value] of Object.entries(source || {})) {
+      if (typeof value === "string" && NETWORK_ENV_KEYS.has(key.toUpperCase())) env[key] = value;
+    }
+  }
+  return env;
+}
+
 const WIN = process.platform === "win32";
 
 /* ------------------------------------------------------------------ paths */
@@ -974,11 +1001,24 @@ async function runCommand(root, options = {}, emit = () => {}) {
     }
   }
 
+  const network = options.network ?? config(root).network;
   const wrapped = engines.wrap(engineId, {
     command: line,
     dir: workdir,
     image: options.image || config(root).image,
-    network: options.network ?? config(root).network,
+    network,
+    // A container or WSL shell does not inherit the spawn environment: only the sandbox
+    // markers cross, by name. The run folder is the one the guest works in (it maps to
+    // the guest path), so no host path and nothing else of the host environment crosses.
+    env: {
+      CI: "1",
+      FORCE_COLOR: "0",
+      FRIDAY_SANDBOX: "1",
+      FRIDAY_SANDBOX_PROJECT: id,
+      FRIDAY_SANDBOX_DIR: workdir,
+      FRIDAY_SANDBOX_ENGINE: engineId,
+      FRIDAY_SANDBOX_ISOLATED: engines.isOsIsolated(engineId) ? "1" : "0",
+    },
   });
   if (!wrapped.ok) return { ok: false, error: wrapped.error, engine: engineId };
   const executed = wrapped.line;
@@ -1021,8 +1061,11 @@ async function runCommand(root, options = {}, emit = () => {}) {
       cwd: workdir,
       windowsHide: true,
       windowsVerbatimArguments: WIN,
+      // The host shell gets the scrubbed sandbox environment (locations and locale only), never
+      // the API keys, tokens or passwords the main process holds. A run with network on also keeps
+      // the proxy and certificate settings, so a package install works behind a proxy.
       env: {
-        ...process.env,
+        ...hostSpawnEnv(process.env, network),
         CI: "1",
         FORCE_COLOR: "0",
         FRIDAY_SANDBOX: "1",
@@ -1463,4 +1506,5 @@ module.exports = {
   TEMPLATES,
   RUNTIME,
   safeJoin,
+  hostSpawnEnv,
 };

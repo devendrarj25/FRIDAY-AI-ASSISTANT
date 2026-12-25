@@ -111,3 +111,49 @@ describe("document formats", () => {
     expect(doc.extract({ filename: "x.unknownext", bytes: Buffer.from("x") }).kind).toBe("unknown");
   });
 });
+
+/** A one-member ZIP whose member is deflated (method 8): a few KB that inflate to `size` bytes of zeros. */
+function deflatedZip(size: number): Buffer {
+  const zlib = require_("node:zlib") as typeof import("node:zlib");
+  const name = Buffer.from("word/document.xml");
+  const packed = zlib.deflateRawSync(Buffer.alloc(size));
+  const local = Buffer.alloc(30);
+  local.write("PK\x03\x04", 0, "binary");
+  local.writeUInt16LE(8, 8);
+  local.writeUInt32LE(packed.length, 18);
+  local.writeUInt32LE(size, 22);
+  local.writeUInt16LE(name.length, 26);
+  const central = Buffer.alloc(46);
+  central.write("PK\x01\x02", 0, "binary");
+  central.writeUInt16LE(8, 10);
+  central.writeUInt32LE(packed.length, 20);
+  central.writeUInt32LE(size, 24);
+  central.writeUInt16LE(name.length, 28);
+  central.writeUInt32LE(0, 42);
+  const cdOffset = local.length + name.length + packed.length;
+  const end = Buffer.alloc(22);
+  end.write("PK\x05\x06", 0, "binary");
+  end.writeUInt16LE(1, 8);
+  end.writeUInt16LE(1, 10);
+  end.writeUInt32LE(central.length + name.length, 12);
+  end.writeUInt32LE(cdOffset, 16);
+  return Buffer.concat([local, name, packed, central, name, end]);
+}
+
+describe("unzip never inflates past its cap", () => {
+  it("reads a deflated member within the cap", () => {
+    const files = doc.unzip(deflatedZip(4096), { maxMemberBytes: 8192, maxTotalBytes: 8192 });
+    expect(files.get("word/document.xml")?.length).toBe(4096);
+  });
+
+  it("refuses a member that would inflate past the cap (a ZIP bomb), deflated or stored", () => {
+    expect(() =>
+      doc.unzip(deflatedZip(1024 * 1024), { maxMemberBytes: 64 * 1024, maxTotalBytes: 1e9 }),
+    ).toThrow("The archive expands too far to read safely.");
+    const stored = zip({ "a.txt": "x".repeat(600), "b.txt": "y".repeat(600) });
+    expect(() => doc.unzip(stored, { maxMemberBytes: 1000, maxTotalBytes: 1000 })).toThrow(
+      "The archive expands too far to read safely.",
+    );
+    expect(doc.unzip(stored).size).toBe(2);
+  });
+});

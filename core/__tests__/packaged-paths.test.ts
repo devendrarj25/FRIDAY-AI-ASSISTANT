@@ -7,7 +7,15 @@
  */
 import { afterEach, describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -147,12 +155,14 @@ describe("the modules that used to miss the packaged kernel now find it", () => 
     expect(Object.keys(catalog.loadKernelRisk()).length).toBeGreaterThan(20);
   });
 
-  it("the three modules take their paths from resource-paths, not from __dirname alone", () => {
+  it("the modules that read kernel and docs files take their paths from resource-paths, not from __dirname alone", () => {
     const read = (file: string) => readFileSync(path.join(root, file), "utf8");
     expect(read("electron/document-extract.cjs")).toContain(
       'resolveResourceFile("kernel/document_ocr.py")',
     );
-    expect(read("electron/kernel-tool-run.cjs")).toContain('resolveResourceDir("kernel")');
+    // Catalog toolkit actions reach kernel tools only through kernel `tool.exec` (the main process's own gate and
+    // signed token), so no module of the app starts kernel Python from a path of its own any more.
+    expect(existsSync(path.join(root, "electron/kernel-tool-run.cjs"))).toBe(false);
     // The end-of-turn score runs in the warm worker; the bridge no longer starts voice_runtime.py itself.
     expect(read("electron/stt.cjs")).not.toMatch(/__dirname[^\n]*voice_runtime/);
     expect(read("electron/mcp-catalog.cjs")).toContain('resolveResourceFile("kernel/tools.py")');

@@ -161,6 +161,13 @@ describe("FRIDAY capability registry", () => {
     expect(snapshot.resources.find((resource) => resource.ref === "tool-catalog")?.type).toBe(
       "tool",
     );
+    // The catalog is toolkits of actions: only safe, on, non-sensitive actions are routed; write/exec ask.
+    const catalogTools = snapshot.resources.find((resource) => resource.ref === "tool-catalog");
+    expect(catalogTools?.capabilities).toEqual(
+      expect.arrayContaining(["tools", "toolkits", "actions"]),
+    );
+    expect(catalogTools?.detail).toMatch(/only actions that are on, safe and not sensitive/);
+    expect(catalogTools?.detail).toMatch(/write\/exec actions ask before every run/);
     expect(snapshot.resources.find((resource) => resource.ref === "module-catalog")?.type).toBe(
       "module",
     );

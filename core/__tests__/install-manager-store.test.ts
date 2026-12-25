@@ -126,6 +126,46 @@ afterEach(() => {
   store.state.online = true;
 });
 
+describe("a toolkit's install request (installer:enqueue-request)", () => {
+  const gate = (job: { consent?: { granted: boolean } }): ToolJobResult =>
+    job.consent?.granted
+      ? { ok: true, version: "14.1.0" }
+      : { ok: false, allowed: false, needsConsent: true, reason: "needs your OK" };
+
+  it("queues the row without the owner's OK, so it waits at 'Needs OK'", async () => {
+    const fake = desktop(gate, [{ id: PKG, version: null }]);
+    store.state.probed = [PKG];
+    const job = await installer.acceptToolkitRequest({
+      pkg: PKG,
+      action: "install",
+      caller: "tools/filesystem/code-search#grep",
+    });
+    const waiting = await settle(job);
+    expect(fake.runToolJob).toHaveBeenLastCalledWith({ id: PKG, action: "install" });
+    expect(waiting?.phase).toBe("Needs OK");
+  });
+
+  it("takes only an install of a known row, and leaves an installed program alone", async () => {
+    desktop(gate);
+    store.state.probed = [PKG];
+    expect(await installer.acceptToolkitRequest({ pkg: PKG, action: "uninstall" })).toBeNull();
+    expect(
+      await installer.acceptToolkitRequest({ pkg: "no-such-row", action: "install" }),
+    ).toBeNull();
+    expect(await installer.acceptToolkitRequest("ripgrep")).toBeNull();
+    store.state.installed = { [PKG]: "14.0.0" };
+    expect(await installer.acceptToolkitRequest({ pkg: PKG, action: "install" })).toBeNull();
+    expect(store.state.jobs).toEqual([]);
+  });
+
+  it("is subscribed at load, whatever page is open", () => {
+    const src = readFileSync(path.join(root, "src/lib/friday/installer-engine.ts"), "utf8");
+    expect(src).toContain(
+      "onInstallerEnqueueRequest?.((request) => void installer.acceptToolkitRequest(request))",
+    );
+  });
+});
+
 describe("the owner's OK reaches the autonomy gate", () => {
   const gate = (job: { consent?: { granted: boolean } }): ToolJobResult =>
     job.consent?.granted

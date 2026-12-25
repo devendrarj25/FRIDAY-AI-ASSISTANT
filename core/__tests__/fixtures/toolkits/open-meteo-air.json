@@ -1,0 +1,14 @@
+{
+  "latitude": 26.9,
+  "longitude": 75.8,
+  "current": {
+    "time": "2026-12-20T14:00",
+    "us_aqi": 162,
+    "european_aqi": 88,
+    "pm2_5": 75.4,
+    "pm10": 140.2,
+    "ozone": 61.0,
+    "nitrogen_dioxide": 22.1,
+    "carbon_monoxide": 540.0
+  }
+}

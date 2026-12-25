@@ -24,7 +24,7 @@ from failure_guard import (  # noqa: E402
     startup_within,
 )
 from planner import Planner  # noqa: E402
-from tests.test_planner_resume import FakeAuthority, FakeMemory, FakeRouter, drain  # noqa: E402
+from test_planner_resume import FakeAuthority, FakeMemory, FakeRouter, drain  # noqa: E402
 
 
 class FlakyTools:

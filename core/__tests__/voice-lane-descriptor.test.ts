@@ -70,7 +70,7 @@ const request = (over: Partial<RouteRequest> = {}): RouteRequest => ({
 describe("the PROVIDERS table carries a lane descriptor on every cloud row", () => {
   const cloudRows = PROVIDERS.filter((p) => p.kind === "cloud");
 
-  it("has the eleven cloud rows and each descriptor has exactly the four keys with known values", () => {
+  it("has the twelve cloud rows and each descriptor has exactly the four keys with known values", () => {
     expect(cloudRows.map((p) => p.id).sort()).toEqual(
       [
         "anthropic",
@@ -82,6 +82,7 @@ describe("the PROVIDERS table carries a lane descriptor on every cloud row", () 
         "google-chirp",
         "groq",
         "openai",
+        "openrouter",
         "sarvam",
         "xai",
       ].sort(),
@@ -122,6 +123,7 @@ describe("the PROVIDERS table carries a lane descriptor on every cloud row", () 
       deepgram: "none",
       elevenlabs: "none",
       cloudflare: "none",
+      openrouter: "none",
     });
     for (const id of PAID_BY_DEFAULT) expect(proof[id], id).toBe("none");
   });
@@ -394,6 +396,7 @@ describe("visibleLanes lists what a settings page may show", () => {
     const shown = visibleLanes(PROVIDERS, DEFAULT_CLOUD_SETTINGS).map((p) => p.id);
     expect(shown.sort()).toEqual(["azure-speech", "gemini"]);
     const all = visibleLanes(PROVIDERS, { ...DEFAULT_CLOUD_SETTINGS, paidAllowed: true });
-    expect(all).toHaveLength(11);
+    expect(all).toHaveLength(12);
+    expect(shown).not.toContain("openrouter");
   });
 });

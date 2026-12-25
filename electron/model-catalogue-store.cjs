@@ -176,19 +176,50 @@ function envelope(providerId, records, fetchedAt, routable, changes) {
  * The last verified document per file, keyed by its time and size. A catalogue file is hundreds of KB to MB of JSON,
  * and its check is a parse plus a SHA-256 over the whole body: done on every refresh, on the thread that owns the
  * window, it stalled the HUD. An unchanged file is now answered from here; any change of time or size reads it again.
+ *
+ * A file timestamp has a coarse tick on some volumes (a Windows runner showed it): a same-size edit inside the tick
+ * keeps the time and the size. So an entry whose file time is within RACY_MS of the moment it was remembered is
+ * "racy" (the rule git uses for its index): it keeps the text it was checked with, and a hit reads the file again
+ * and compares the text (no parse, no SHA-256). Once a compare happens after the window, the entry is settled and
+ * the text is dropped; from then on time and size answer alone.
  */
 const verified = new Map();
 const VERIFIED_LIMIT = 64;
+const RACY_MS = 3000;
 
-function rememberVerified(file, stat, doc) {
+function rememberVerified(file, stat, doc, text) {
   verified.delete(file);
-  verified.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, doc });
+  const recordedAt = Date.now();
+  const racy = recordedAt - stat.mtimeMs <= RACY_MS;
+  verified.set(file, {
+    mtimeMs: stat.mtimeMs,
+    size: stat.size,
+    doc,
+    recordedAt,
+    text: racy && typeof text === "string" ? text : null,
+    racy,
+  });
   while (verified.size > VERIFIED_LIMIT) verified.delete(verified.keys().next().value);
 }
 
+/** The entry for an unchanged time and size: `{ doc }` when settled, `{ doc, text }` when it must be compared. */
 function verifiedHit(file, stat) {
   const hit = verified.get(file);
-  return hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size ? hit.doc : null;
+  if (!hit || hit.mtimeMs !== stat.mtimeMs || hit.size !== stat.size) return null;
+  if (!hit.racy) return { doc: hit.doc, text: null };
+  if (hit.text === null) return null;
+  return { doc: hit.doc, text: hit.text };
+}
+
+/** A racy entry whose text still matches: settle it when the window has passed since the file time. */
+function confirmRacy(file, stat) {
+  const hit = verified.get(file);
+  if (!hit) return;
+  hit.recordedAt = Date.now();
+  if (hit.recordedAt - stat.mtimeMs > RACY_MS) {
+    hit.racy = false;
+    hit.text = null;
+  }
 }
 
 function checkEnvelopeText(text) {
@@ -216,14 +247,18 @@ function readEnvelope(file) {
   try {
     stat = fs.statSync(file);
     const hit = verifiedHit(file, stat);
-    if (hit) return { ok: true, doc: hit };
+    if (hit && hit.text === null) return { ok: true, doc: hit.doc };
     text = fs.readFileSync(file, "utf8");
+    if (hit && text === hit.text) {
+      confirmRacy(file, stat);
+      return { ok: true, doc: hit.doc };
+    }
   } catch (error) {
     verified.delete(file);
     return readFailure(error);
   }
   const read = checkEnvelopeText(text);
-  if (read.ok) rememberVerified(file, stat, read.doc);
+  if (read.ok) rememberVerified(file, stat, read.doc, text);
   else verified.delete(file);
   return read;
 }
@@ -235,14 +270,18 @@ async function readEnvelopeAsync(file) {
   try {
     stat = await fs.promises.stat(file);
     const hit = verifiedHit(file, stat);
-    if (hit) return { ok: true, doc: hit };
+    if (hit && hit.text === null) return { ok: true, doc: hit.doc };
     text = await fs.promises.readFile(file, "utf8");
+    if (hit && text === hit.text) {
+      confirmRacy(file, stat);
+      return { ok: true, doc: hit.doc };
+    }
   } catch (error) {
     verified.delete(file);
     return readFailure(error);
   }
   const read = checkEnvelopeText(text);
-  if (read.ok) rememberVerified(file, stat, read.doc);
+  if (read.ok) rememberVerified(file, stat, read.doc, text);
   else verified.delete(file);
   return read;
 }
@@ -438,16 +477,17 @@ async function atomicWriteAsync(file, doc) {
   await fs.promises.mkdir(path.dirname(file), { recursive: true });
   tmpCounter += 1;
   const tmp = `${file}.${process.pid}.${tmpCounter}.tmp`;
+  const written = JSON.stringify(doc);
   verified.delete(file);
   try {
-    await fs.promises.writeFile(tmp, JSON.stringify(doc));
+    await fs.promises.writeFile(tmp, written);
     await fs.promises.rename(tmp, file);
   } catch (error) {
     await fs.promises.rm(tmp, { force: true }).catch(() => {});
     throw error;
   }
   try {
-    rememberVerified(file, await fs.promises.stat(file), doc);
+    rememberVerified(file, await fs.promises.stat(file), doc, written);
   } catch {
     /* read and checked again next time */
   }

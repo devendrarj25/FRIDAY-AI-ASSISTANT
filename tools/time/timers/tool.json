@@ -1,0 +1,319 @@
+{
+  "schema": 2,
+  "name": "Timers & Alarms",
+  "version": "2.0.0",
+  "category": "time",
+  "summary": "Timers, a stopwatch and pomodoro cycles that end with a notification; alarms that persist; local notifications.",
+  "description": "Timers, stopwatches and pomodoro focus cycles run in FRIDAY only: they change nothing on the PC, can be cancelled, and end on Stop everything; when one ends you get a notification (spoken only in Auto mode). Alarms are saved with your reminders, so the personal desk fires them even after a restart, and can repeat daily or on weekdays; setting and removing an alarm asks first.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": [],
+  "risk": "write",
+  "keywords": [
+    "timer",
+    "alarm",
+    "stopwatch",
+    "pomodoro",
+    "countdown",
+    "wake me",
+    "notify",
+    "focus"
+  ],
+  "inputs": [
+    "minutes",
+    "seconds",
+    "label",
+    "id",
+    "op",
+    "name",
+    "work",
+    "rest",
+    "cycles",
+    "at",
+    "repeat",
+    "title",
+    "body"
+  ],
+  "approvalPrompt": "FRIDAY wants to use the Timers & Alarms toolkit. Allow this?",
+  "actions": {
+    "timer": {
+      "summary": "Start a timer",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["timer", "countdown", "set timer"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "minutes": {
+            "type": "number",
+            "description": "Minutes.",
+            "minimum": 0,
+            "maximum": 1440
+          },
+          "seconds": {
+            "type": "number",
+            "description": "Seconds.",
+            "minimum": 0,
+            "maximum": 86400
+          },
+          "label": {
+            "type": "string",
+            "description": "What it is for.",
+            "maxLength": 80
+          }
+        }
+      },
+      "example": {
+        "minutes": 1,
+        "label": "Tea"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "set a timer for {minutes} minutes",
+        "{minutes} minute ka timer lagao",
+        "{minutes} मिनट का टाइमर"
+      ]
+    },
+    "timers": {
+      "summary": "List running timers",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["timers", "how long left", "kitna time bacha"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": ["how much time is left", "timer me kitna time bacha hai"]
+    },
+    "cancel": {
+      "summary": "Cancel a timer",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["cancel timer", "stop timer", "timer band karo"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The timer's id.",
+            "maxLength": 20
+          }
+        }
+      },
+      "example": {
+        "id": "t1"
+      },
+      "approvalPrompt": null,
+      "phrases": ["cancel the timer", "timer band karo"]
+    },
+    "stopwatch": {
+      "summary": "Start, lap, stop or read a stopwatch",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["stopwatch", "lap", "measure time"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["op"],
+        "properties": {
+          "op": {
+            "type": "string",
+            "enum": ["start", "lap", "stop", "read", "reset"],
+            "description": "What to do."
+          },
+          "name": {
+            "type": "string",
+            "description": "Which stopwatch (default main).",
+            "maxLength": 40
+          }
+        }
+      },
+      "example": {
+        "op": "read"
+      },
+      "approvalPrompt": null,
+      "phrases": ["start the stopwatch", "stopwatch band karo", "lap"]
+    },
+    "pomodoro": {
+      "summary": "Run pomodoro focus cycles",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["pomodoro", "study timer", "padhai timer", "focus timer"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "work": {
+            "type": "integer",
+            "description": "Focus minutes (default 25).",
+            "minimum": 1,
+            "maximum": 120
+          },
+          "rest": {
+            "type": "integer",
+            "description": "Break minutes (default 5).",
+            "minimum": 1,
+            "maximum": 60
+          },
+          "cycles": {
+            "type": "integer",
+            "description": "How many cycles, 1 to 8.",
+            "minimum": 1,
+            "maximum": 8
+          }
+        }
+      },
+      "example": {
+        "work": 25,
+        "rest": 5,
+        "cycles": 1
+      },
+      "approvalPrompt": null,
+      "phrases": ["start a pomodoro", "{work} minute focus timer", "padhai ke liye pomodoro lagao"]
+    },
+    "alarm": {
+      "summary": "Set an alarm",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["alarm", "wake me", "jagana", "alarm lagao"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["at"],
+        "properties": {
+          "at": {
+            "type": "string",
+            "description": "\"HH:MM\" (24-hour) or an ISO date and time.",
+            "maxLength": 40
+          },
+          "label": {
+            "type": "string",
+            "description": "What it is for.",
+            "maxLength": 80
+          },
+          "repeat": {
+            "type": "string",
+            "enum": ["none", "daily", "weekdays"],
+            "description": "none, daily or weekdays."
+          }
+        }
+      },
+      "example": {
+        "at": "07:00",
+        "label": "Wake up",
+        "repeat": "weekdays"
+      },
+      "approvalPrompt": "FRIDAY wants to SET an alarm at {at}. Allow this?",
+      "phrases": [
+        "set an alarm for {at}",
+        "subah {at} baje alarm lagao",
+        "wake me up at {at}",
+        "{at} बजे अलार्म"
+      ]
+    },
+    "alarms": {
+      "summary": "List alarms",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["alarms", "my alarms", "alarm list"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": ["which alarms are set", "mere alarm dikhao"]
+    },
+    "remove_alarm": {
+      "summary": "Remove an alarm",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["remove alarm", "delete alarm", "alarm hatao"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The alarm's id.",
+            "maxLength": 60
+          }
+        }
+      },
+      "example": {
+        "id": "alarm-example"
+      },
+      "approvalPrompt": "FRIDAY wants to REMOVE the alarm {id}. Allow this?",
+      "phrases": ["remove the alarm", "alarm hatao"]
+    },
+    "notify": {
+      "summary": "Show a local notification",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["notify", "notification", "toast", "popup"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title"],
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "The title.",
+            "maxLength": 120
+          },
+          "body": {
+            "type": "string",
+            "description": "The text.",
+            "maxLength": 400
+          }
+        }
+      },
+      "example": {
+        "title": "FRIDAY",
+        "body": "This is a test notification."
+      },
+      "approvalPrompt": null,
+      "phrases": ["notify me {title}", "ek notification dikhao"]
+    }
+  },
+  "aliases": {}
+}

@@ -1,0 +1,318 @@
+{
+  "schema": 2,
+  "name": "Documents",
+  "version": "2.0.0",
+  "category": "documents",
+  "summary": "Read PDF, Word, Excel and CSV files; make documents and merge, split or clean them.",
+  "description": "Pulls the text out of PDF, DOCX, XLSX, PPTX and CSV files on this PC, names a file's type from its extension, and makes or reworks documents through the kernel (merge or split PDFs, clean a table, write an invoice). Making a file asks first.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.read", "fs.write"],
+  "risk": "write",
+  "keywords": [
+    "document",
+    "pdf",
+    "docx",
+    "word",
+    "excel",
+    "xlsx",
+    "csv",
+    "invoice",
+    "merge pdf",
+    "split pdf",
+    "extract text"
+  ],
+  "inputs": [
+    "path",
+    "text",
+    "name",
+    "kind",
+    "spec",
+    "overwrite",
+    "op",
+    "paths",
+    "pages",
+    "out",
+    "data"
+  ],
+  "approvalPrompt": "FRIDAY wants to use the Documents toolkit inside the FRIDAY folder. Allow this?",
+  "actions": {
+    "extract": {
+      "summary": "Extract the text of a document",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["extract", "text", "read document"],
+      "kernelTool": null,
+      "mirrors": ["fs.extract"],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Document relative to the FRIDAY folder.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "path": "rows.csv"
+      },
+      "approvalPrompt": null
+    },
+    "docx_text": {
+      "summary": "Read the text of a Word file",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["docx", "word"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Path relative to the FRIDAY folder.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "path": "sample.txt"
+      },
+      "approvalPrompt": null
+    },
+    "pdf_text": {
+      "summary": "Read the text of a PDF",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["pdf"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Path relative to the FRIDAY folder.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "path": "sample.txt"
+      },
+      "approvalPrompt": null
+    },
+    "xlsx_sheets": {
+      "summary": "List the sheets and cells of an Excel file",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["xlsx", "excel", "sheet", "spreadsheet"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Path relative to the FRIDAY folder.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "path": "sample.txt"
+      },
+      "approvalPrompt": null
+    },
+    "csv_preview": {
+      "summary": "Preview a CSV file or CSV text",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["csv", "preview", "table"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Path relative to the FRIDAY folder.",
+            "maxLength": 4096
+          },
+          "text": {
+            "type": "string",
+            "description": "CSV text instead of a file.",
+            "maxLength": 200000
+          }
+        }
+      },
+      "example": {
+        "path": "rows.csv"
+      },
+      "approvalPrompt": null
+    },
+    "mime": {
+      "summary": "Name a file's type from its extension",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["mime", "extension", "file type"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "File name.",
+            "maxLength": 1024
+          }
+        }
+      },
+      "example": {
+        "name": "notes.docx"
+      },
+      "approvalPrompt": null
+    },
+    "make": {
+      "summary": "Make a document (docx, xlsx, pdf, md, csv)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["make", "create document", "write document"],
+      "kernelTool": "fs.make",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "spec"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "File to make.",
+            "maxLength": 4096
+          },
+          "kind": {
+            "type": "string",
+            "description": "Document kind when the extension does not say.",
+            "maxLength": 20
+          },
+          "spec": {
+            "type": "object",
+            "description": "The content; see kernel/doc_writer.py for each kind."
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing file."
+          }
+        }
+      },
+      "example": {
+        "path": "notes/plan.md",
+        "spec": {
+          "title": "Plan",
+          "blocks": []
+        }
+      },
+      "approvalPrompt": "FRIDAY wants to MAKE the document “{path}” inside the FRIDAY folder. Allow this?"
+    },
+    "work": {
+      "summary": "Merge, split or clean documents, or write an invoice",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["merge", "split", "clean", "invoice"],
+      "kernelTool": "doc.work",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["op"],
+        "properties": {
+          "op": {
+            "type": "string",
+            "enum": ["merge", "split", "clean", "invoice"],
+            "description": "The job."
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "Path relative to the FRIDAY folder.",
+              "maxLength": 4096
+            },
+            "description": "merge: the PDFs, in order."
+          },
+          "path": {
+            "type": "string",
+            "description": "split or clean: the input file.",
+            "maxLength": 4096
+          },
+          "pages": {
+            "type": "string",
+            "description": "split: pages to cut out, like 1-3, 5, 7-.",
+            "maxLength": 200
+          },
+          "out": {
+            "type": "string",
+            "description": "merge, clean, invoice: the file to make. split: a folder.",
+            "maxLength": 4096
+          },
+          "data": {
+            "type": "object",
+            "description": "invoice: number, date, from, to, currency, tax_percent, notes, items."
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing output file."
+          }
+        }
+      },
+      "example": {
+        "op": "split",
+        "path": "report.pdf",
+        "pages": "1-2",
+        "out": "parts"
+      },
+      "approvalPrompt": "FRIDAY wants to {op} documents inside the FRIDAY folder. Allow this?"
+    }
+  },
+  "aliases": {
+    "tools/filesystem/docs-extract": {
+      "action": "extract"
+    },
+    "tools/documents/docx-text": {
+      "action": "docx_text"
+    },
+    "tools/documents/pdf-text": {
+      "action": "pdf_text"
+    },
+    "tools/documents/xlsx-sheets": {
+      "action": "xlsx_sheets"
+    },
+    "tools/documents/mime-from-name": {
+      "action": "mime"
+    },
+    "tools/filesystem/csv-preview": {
+      "action": "csv_preview"
+    }
+  }
+}

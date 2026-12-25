@@ -24,6 +24,72 @@ const SILENCE_PROBABILITY = 0.5;
 
 const STAGES = Object.freeze(["ear", "speaker"]);
 
+/** The local ear is slow when its last read took longer than this (the TS twin has the same number). */
+const LOCAL_EAR_SLOW_MS = 2_500;
+
+/**
+ * The local ear as one small fact for the Auto cloud fill: `{ ready, loading, slow, failed }`, read from the speech
+ * engine status (electron/stt.cjs: `stage`, `engine`, `device`, `planned`, `substitute`, `inference`, `ready`) and the
+ * last local read time. A status that cannot be read is "not known" (null), and Auto then stays local.
+ */
+function localEarState(status, lastTranscribeMs) {
+  if (!status || typeof status !== "object") return null;
+  const stage = String(status.stage || "");
+  const failed = stage === "failed" || status.inference === "failed";
+  const loading = ["starting", "waiting-slot", "loading", "warming"].includes(stage);
+  const ready =
+    !failed &&
+    !loading &&
+    (stage === "ready" ||
+      (stage === "" && status.ready === true && status.engine === "faster-whisper"));
+  const cpuFallback =
+    status.device === "cpu" && (status.planned?.device === "cuda" || Boolean(status.substitute));
+  const ms = Number(lastTranscribeMs ?? status.lastTranscribeMs);
+  const slow = cpuFallback || (Number.isFinite(ms) && ms > LOCAL_EAR_SLOW_MS);
+  return { ready, loading, slow, failed };
+}
+
+/**
+ * Auto mode: may a cloud ear fill in for this clip? Only while the local ear is not ready (loading or failed) or is
+ * known slow. An unknown local ear (no fact) stays local. Privacy mode and SENSITIVE text are decided before this.
+ */
+function autoCloudFill(localEar) {
+  if (!localEar || typeof localEar !== "object") return false;
+  return (
+    localEar.ready !== true ||
+    localEar.loading === true ||
+    localEar.failed === true ||
+    localEar.slow === true
+  );
+}
+
+/**
+ * FRIDAY's fixed default voice on each cloud provider, so a cloud lane never speaks in a provider default. Hindi and
+ * English share one identity; the owner can change each one (`voice.cloudVoiceByProvider`). No real person's or
+ * character's voice is copied: each is a stock voice of that provider. The TS twin has the same table.
+ *   · gemini      "Kore" (the voice the Live and speech-generation pages use as their example, read 2026-12-20)
+ *   · openai      "marin" (OpenAI's recommended realtime voice; paid gate)
+ *   · azure-speech / edge-tts  the Indian female pair, Swara (hi-IN) and Neerja (en-IN)
+ *   · sarvam      "priya" (gender unverified on Sarvam's page)
+ *   · xai, elevenlabs  "" = the first female stock voice the provider's own list names at run time (unverified)
+ */
+const DEFAULT_CLOUD_VOICE_BY_PROVIDER = Object.freeze({
+  gemini: "Kore",
+  openai: "marin",
+  "azure-speech": "hi-IN-SwaraNeural",
+  "edge-tts": "hi-IN-SwaraNeural",
+  sarvam: "priya",
+  xai: "",
+  elevenlabs: "",
+});
+
+/** The voice to ask a provider for: the owner's pick for that provider, else FRIDAY's default there, else "". */
+function cloudVoiceFor(voice, provider) {
+  const picked = voice?.cloudVoiceByProvider?.[provider];
+  if (typeof picked === "string" && /^[A-Za-z0-9_.-]{2,64}$/.test(picked)) return picked;
+  return DEFAULT_CLOUD_VOICE_BY_PROVIDER[provider] || "";
+}
+
 /** The words a result carries when a stage stayed on this PC (the TS twin has the same text). */
 const STAYED_LOCAL_NOTE = Object.freeze({
   sensitive: "stayed local, sensitive",
@@ -62,6 +128,13 @@ const CLOUD_LANES = Object.freeze([
   },
   { id: "groq", stage: "ear", label: "Groq Whisper", connected: true, unverified: false },
   {
+    id: "openrouter",
+    stage: "ear",
+    label: "OpenRouter speech to text",
+    connected: true,
+    unverified: false,
+  },
+  {
     id: "sarvam",
     stage: "ear",
     label: "Sarvam speech to text",
@@ -80,6 +153,13 @@ const CLOUD_LANES = Object.freeze([
     id: "azure-speech",
     stage: "speaker",
     label: "Azure Speech voice",
+    connected: true,
+    unverified: false,
+  },
+  {
+    id: "gemini",
+    stage: "speaker",
+    label: "Gemini speech generation",
     connected: true,
     unverified: false,
   },
@@ -135,13 +215,27 @@ function modeGates(modeInput, facts = {}) {
             : "voice mode is Local",
     };
   }
+  // Auto with a known local ear: the cloud only fills in while this PC's ear is loading, failed or slow.
+  if (mode === "auto" && facts.localEar && !autoCloudFill(facts.localEar)) {
+    return {
+      mode,
+      cloudAllowed: false,
+      cloudFirst: false,
+      cloudOnHardOnly: false,
+      stayedLocal: null,
+      reason: "voice mode is Auto and this PC's ear is ready",
+    };
+  }
   return {
     mode,
     cloudAllowed: true,
     cloudFirst: mode === "cloud",
     cloudOnHardOnly: mode === "hybrid",
     stayedLocal: null,
-    reason: `voice mode is ${mode}`,
+    reason:
+      mode === "auto" && facts.localEar
+        ? "voice mode is Auto: the cloud fills in while this PC's ear is not ready"
+        : `voice mode is ${mode}`,
   };
 }
 
@@ -166,10 +260,14 @@ function isHardClip(result) {
  *   realGate?: (provider: string, stage: string) => { ok?: boolean, error?: string },
  *   laneHealth?: () => Record<string, { state: string, retryInS?: number, lastError?: string }>,
  *   localState?: () => Promise<{ stt?: object, tts?: object }>,
+ *   localEar?: () => ({ ready: boolean, loading: boolean, slow: boolean, failed: boolean } | null),
  * }} deps
  * `realGate` is the gate the speech engine itself asks before an upload (electron/voice-cloud.cjs `gate`): when it is
  * wired, a lane is Ready only if that gate says yes, so the page can never say Ready where the upload is refused.
  * `laneHealth` is the ear's own cooldown view (electron/stt.cjs `cloudEarLanes`), shown next to each ear lane.
+ * `localEar` is this PC's ear right now (`localEarState(stt.status(), lastMs)`): in Auto an ear upload is allowed only
+ * while it is loading, failed or slow. Without it (or when it cannot be read) Auto keeps its earlier rule, and a
+ * caller's own `facts.localEar` always wins.
  */
 function createVoiceMode({
   prefs,
@@ -179,6 +277,7 @@ function createVoiceMode({
   realGate = null,
   laneHealth = () => ({}),
   localState = async () => ({}),
+  localEar = null,
 }) {
   const voice = () => {
     try {
@@ -192,9 +291,25 @@ function createVoiceMode({
   const speakerMode = () => stageMode(voice(), "speaker");
 
   /** The settings part of a cloud gate for one stage (ear by default). `{ ok: true }` or the plain reason it is refused. */
+  /** The local ear fact for an ear gate: the caller's, else the injected reader's, else none. */
+  const earFact = (facts, stage) => {
+    if (stage !== "ear" || Object.hasOwn(facts, "localEar") || typeof localEar !== "function")
+      return {};
+    try {
+      const fact = localEar();
+      return fact && typeof fact === "object" ? { localEar: fact } : {};
+    } catch {
+      return {};
+    }
+  };
+
   function sttGate(provider, facts = {}, stage = "ear") {
     const v = voice();
-    const gates = modeGates(stageMode(v, stage), { privacyMode: v.privacyMode === true, ...facts });
+    const gates = modeGates(stageMode(v, stage), {
+      privacyMode: v.privacyMode === true,
+      ...earFact(facts, stage),
+      ...facts,
+    });
     if (!gates.cloudAllowed)
       return { ok: false, reason: gates.reason, stayedLocal: gates.stayedLocal };
     const cloud = v.cloudVoice || {};
@@ -233,6 +348,7 @@ function createVoiceMode({
     const gates = modeGates(stageMode(v, stage), {
       privacyMode: v.privacyMode === true,
       sensitive,
+      ...earFact({}, stage),
     });
     return {
       stage,
@@ -281,7 +397,8 @@ function createVoiceMode({
         if (lane.connected && hasCloudKey(lane.id)) waitingPaid[lane.stage].push(lane.id);
         continue;
       }
-      const gate = sttGate(lane.id, {}, lane.stage);
+      // The page shows whether a lane could be used when it is needed, so this PC's ear state is left out here.
+      const gate = sttGate(lane.id, { localEar: null }, lane.stage);
       // The engine's own gate has the last word (it also checks the spend approval, the quotas and the connection).
       let real = null;
       if (gate.ok && lane.connected && realGate) {
@@ -339,6 +456,11 @@ module.exports = {
   MODES,
   DEFAULT_MODE,
   HYBRID_LOW_CONFIDENCE,
+  LOCAL_EAR_SLOW_MS,
+  localEarState,
+  autoCloudFill,
+  DEFAULT_CLOUD_VOICE_BY_PROVIDER,
+  cloudVoiceFor,
   CLOUD_STT_LANES,
   CLOUD_LANES,
   STAGES,

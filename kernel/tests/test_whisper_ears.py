@@ -205,7 +205,7 @@ def test_the_hindi_fallback_is_never_used_outside_hindi(monkeypatch, tmp_path, p
 def test_without_the_fallback_installed_hindi_keeps_the_generic_model(monkeypatch):
     spy = Spy(monkeypatch)
     assert _hear("hi-IN", "hi-IN")["engine"] == "faster-whisper"
-    assert spy.decodes[0]["language"] is None
+    assert spy.decodes[0]["language"] == "hi"  # Hindi chosen: the generic model is locked to Hindi
 
 
 # ---- faster-whisper 1.2.1 options --------------------------------------------------------------------------
@@ -239,10 +239,15 @@ def test_multilingual_is_a_setting_and_only_applies_when_no_language_is_locked()
 
 def test_the_options_reach_the_decoder_and_the_old_ones_stay(monkeypatch):
     spy = Spy(monkeypatch)
-    _hear("en-IN", "en-IN", {"hotwords": "Friday, Rahul", "multilingual": True})
+    monkeypatch.setattr(stt.hindi_ear, "ready", lambda: False)
+    _hear("auto", "auto", {"hotwords": "Friday, Rahul", "multilingual": True})
     first = spy.decodes[0]
     assert first["hotwords"] == "Friday, Rahul"
     assert first["multilingual"] is True
+    locked = Spy(monkeypatch)
+    _hear("en-IN", "en-IN", {"hotwords": "Friday, Rahul", "multilingual": True})
+    assert locked.decodes[0]["hotwords"] == "Friday, Rahul" and locked.decodes[0]["language"] == "en"
+    assert "multilingual" not in locked.decodes[0]  # English chosen is locked: no per-segment guess
     assert first["beam_size"] == 1 and first["vad_filter"] is True
     assert first["condition_on_previous_text"] is False
     plain = Spy(monkeypatch)
@@ -482,7 +487,7 @@ def test_a_named_ear_that_is_not_installed_falls_back_and_says_why(monkeypatch, 
     spy = TrelisSpy(monkeypatch)
     result = _hear("hi-IN", "hi-IN", ASK)
     assert result["engine"] == "faster-whisper" and result["hinglishEarSkipped"] == "not-installed"
-    assert spy.decodes[0]["language"] is None  # today's generic path
+    assert spy.decodes[0]["language"] == "hi"  # today's generic path, locked to the Hindi chosen
 
 
 def test_an_ear_that_cannot_open_is_remembered_and_the_roman_ear_or_generic_model_answers(monkeypatch, tmp_path, gpu):
@@ -509,7 +514,7 @@ def test_an_ear_that_cannot_decode_hands_the_utterance_to_the_engine_of_today(mo
     spy = TrelisSpy(monkeypatch, fail_decode=True)
     result = _hear("hi-IN", "hi-IN", ASK)
     assert result["engine"] == "faster-whisper" and result["text"] and "marker" not in result
-    assert [d["language"] for d in spy.decodes[:2]] == ["hi", None]
+    assert [d["language"] for d in spy.decodes[:2]] == ["hi", "hi"]  # the ear, then the generic model locked
     assert _hear("hi-IN", "hi-IN", ASK)["engine"] == "faster-whisper"  # remembered as failed
 
 
@@ -517,7 +522,7 @@ def test_a_model_that_cannot_carry_the_prompt_never_hears(monkeypatch, tmp_path,
     _stage_trelis(tmp_path, monkeypatch)
     spy = TrelisSpy(monkeypatch, own_tokenizer=False)  # its model is a bare object: no tokenizer of its own
     assert _hear("hi-IN", "hi-IN", ASK)["engine"] == "faster-whisper"
-    assert spy.decodes[0]["language"] is None
+    assert spy.decodes[0]["language"] == "hi"
 
 
 def test_roman_hindi_from_the_ear_breaks_the_script_policy_and_today_reads_again(monkeypatch, tmp_path, gpu):
@@ -525,7 +530,7 @@ def test_roman_hindi_from_the_ear_breaks_the_script_policy_and_today_reads_again
     spy = TrelisSpy(monkeypatch, text="mujhe kal ka kaam nahi hai")
     result = _hear("hi-IN", "hi-IN", ASK)
     assert result["engine"] == "faster-whisper" and "marker" not in result
-    assert [d["language"] for d in spy.decodes[:2]] == ["hi", None]
+    assert [d["language"] for d in spy.decodes[:2]] == ["hi", "hi"]
     assert whisper_ears.script_violation("mujhe kal ka kaam nahi hai") is True
     assert whisper_ears.script_violation("kal मेरी meeting है") is False
     assert whisper_ears.script_violation("schedule the meeting for tomorrow") is False

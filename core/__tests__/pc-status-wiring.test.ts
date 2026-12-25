@@ -102,16 +102,16 @@ describe("main process: leases at the heavy load sites", () => {
   it("warms the fast chat model only through the prefetch slot", () => {
     // The warm is a prewarm request; the prewarm's own `warm` goes through the prefetch slot and never waits on a real load.
     expect(main).toMatch(
-      /warm: \(\{ tag \}\) => \{[\s\S]{0,200}loadLeases\s*\.runLoad\("prefetch", \(\) => modelsApi\.ollamaWarm\(tag\)\)/,
+      /warm: \(\{ tag \}\) => \{[\s\S]{0,200}loadLeases\s*\.runLoad\("prefetch", \(\) => modelsApi\.ollamaWarm\(tag\), \{\s*\/\/[^\n]*\n\s*cancel: \(\) => modelsApi\.ollamaUnload\(tag\),/,
     );
     expect(main).toMatch(
       /void stt\s*\.afterEarWarm\(\(\) => localChatTag\(\)\)\s*\.then\(\(tag\) => \{\s*if \(tag\) modelPrewarm\.request\(\{ trigger: "voice-mode"[\s\S]{0,120}\.catch\(\(\) => \{/,
     );
     // The prefetch slot is the only fire-and-forget warm; the one other call is the lease's own load, which
     // uses the shared plan keep_alive, never a hard-coded duration.
-    expect(main.match(/runLoad\("prefetch", \(\) => modelsApi\.ollamaWarm\(tag\)\)/g)?.length).toBe(
-      1,
-    );
+    expect(
+      main.match(/runLoad\("prefetch", \(\) => modelsApi\.ollamaWarm\(tag\), \{/g)?.length,
+    ).toBe(1);
     expect(main.match(/modelsApi\.ollamaWarm\(tag\)/g)?.length).toBe(2);
     expect(main).not.toMatch(/ollamaWarm\(tag, /);
     expect(main).not.toMatch(/void modelsApi\.ollamaWarm\(tag\)/);

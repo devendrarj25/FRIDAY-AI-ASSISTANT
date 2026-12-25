@@ -29,7 +29,11 @@ const mode = req("../../electron/voice-mode.cjs") as {
 const cloud = req("../../electron/voice-cloud.cjs") as {
   SECRET_IDS: Record<string, string>;
   MODEL_KEY_EARS: Set<string>;
+  MODEL_KEY_SPEAKERS: Set<string>;
   PAID_PROVIDERS: Set<string>;
+};
+const earSafety = req("../../electron/stt-cloud-ear.cjs") as {
+  CLOUD_EAR_LANES: readonly { id: string; model: string }[];
 };
 const ROOT = path.resolve(__dirname, "..", "..");
 
@@ -64,15 +68,17 @@ describe("the registry's lane rows are the main process lane table", () => {
     expect(voiceEngineById.get("sarvam-codemix-stt")!.status).toBe("cloud-lane");
   });
 
-  it("the ears that upload a clip with the Models-store key are the connected OpenAI and Groq ear lanes", () => {
+  it("the ears that upload a clip with the Models-store key are the connected OpenAI, Groq and OpenRouter ear lanes", () => {
     const ids = cloudSttIds();
-    expect(ids).toEqual(["openai", "groq"]);
+    expect(ids).toEqual(["openai", "groq", "openrouter"]);
+    // The uploader's literal and the cloud ear's own lane table name the same ears, in the same order.
+    expect(earSafety.CLOUD_EAR_LANES.map((lane) => lane.id)).toEqual(ids);
     expect([...cloud.MODEL_KEY_EARS].sort()).toEqual([...ids].sort());
     for (const id of ids) expect(laneConnected(id, "ear"), id).toBe(true);
   });
 
-  it("the providers with their own saved key are the connected speaker lanes", () => {
-    expect(Object.keys(cloud.SECRET_IDS).sort()).toEqual(
+  it("the providers with their own saved key, and the Models-key speakers, are the connected speaker lanes", () => {
+    expect([...Object.keys(cloud.SECRET_IDS), ...cloud.MODEL_KEY_SPEAKERS].sort()).toEqual(
       cloudLanes()
         .filter((row) => row.lane!.stage === "speaker" && row.lane!.connected)
         .map((row) => row.lane!.id)
@@ -91,10 +97,13 @@ describe("the registry's lane rows are the main process lane table", () => {
 });
 
 describe("the preview and the ranking never name a lane the main process refuses", () => {
-  it("OpenAI hears but does not speak; Gemini has no ear; Azure speaks but has no ear here", () => {
+  it("OpenAI hears but does not speak; Gemini speaks but has no ear; OpenRouter only hears; Azure speaks but has no ear here", () => {
     expect(laneBacksNeed("openai", "stt")).toBe(true);
     expect(laneBacksNeed("openai", "tts")).toBe(false);
     expect(laneBacksNeed("gemini", "stt")).toBe(false);
+    expect(laneBacksNeed("gemini", "tts")).toBe(true);
+    expect(laneBacksNeed("openrouter", "stt")).toBe(true);
+    expect(laneBacksNeed("openrouter", "tts")).toBe(false);
     expect(laneBacksNeed("azure-speech", "stt")).toBe(false);
     expect(laneBacksNeed("azure-speech", "tts")).toBe(true);
     expect(laneBacksNeed("sarvam", "stt")).toBe(true);
@@ -145,6 +154,6 @@ describe("the preview and the ranking never name a lane the main process refuses
 
   it("the cloud voice ranking holds only the speaker lanes", () => {
     const ids = cloudTtsInfos().map((info) => info.id);
-    expect(ids.sort()).toEqual(["azure-speech", "sarvam"]);
+    expect(ids.sort()).toEqual(["azure-speech", "gemini", "sarvam"]);
   });
 });

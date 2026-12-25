@@ -191,7 +191,19 @@ const GEMINI_FREE_TIER = Object.freeze({
   // price was "Free of charge" on the 2026-10-13 page. Image, Omni, Veo, and
   // Lyria rows were "Not available" and are not listed. 3.7, 3.5 Flash (not
   // Lite), live-translate, and 3.1 Flash TTS were not on that page.
+  // 2026-12-20 (the page now redirects to aistudio.google.com/docs/pricing): the Live rows gemini-live-1,
+  // gemini-4-live, gemini-transcribe-live-1, gemini-3.1-flash-live-preview and
+  // gemini-2.5-flash-native-audio-preview-12-2025, and the speech-generation rows gemini-3.8-flash-tts,
+  // gemini-3.8-flash-lite-tts and gemini-3.1-flash-tts-preview, were "Free of charge" on the Free tier. The daily
+  // re-read keeps this list honest; the checked date above moves only with a full re-read of the table.
   freeTierPrefixes: Object.freeze([
+    "gemini-live-1",
+    "gemini-4-live",
+    "gemini-transcribe-live-1",
+    "gemini-2.5-flash-native-audio",
+    "gemini-3.1-flash-live-preview",
+    "gemini-3.1-flash-tts",
+    "gemini-3.8-flash-lite-tts",
     "gemini-3.8-flash",
     "gemini-3.8-live",
     "gemini-3.8-flash-tts",
@@ -578,6 +590,24 @@ function coarseAccess(record) {
   // usable, and the record keeps verification UNVERIFIED until a probe.
   if (officialFreeUsable(record)) return "free";
   return "unknown";
+}
+
+/**
+ * One model of one provider is free on official evidence right now (the per-model billing firewall of the voice lanes:
+ * Gemini speech generation and Gemini Live). A model with no proof, a paid one, or a stale snapshot answers false, so
+ * the caller asks for paid access instead. Never throws.
+ */
+function modelFreeOnEvidence(providerId, modelId, now = Date.now()) {
+  const model = String(modelId || "").trim();
+  if (!model) return false;
+  try {
+    return (
+      coarseAccess(classifyModel({ providerId: String(providerId || ""), modelId: model }, now)) ===
+      "free"
+    );
+  } catch {
+    return false;
+  }
 }
 
 /** Candidate for free-only *filtering* of a catalogue (not yet verified). */
@@ -2376,6 +2406,7 @@ module.exports = {
   effectiveStatus,
   coarseAccess,
   officialFreeUsable,
+  modelFreeOnEvidence,
   isFreeCandidate,
   isVerifiedFree,
   isFreeOnlyEligible,

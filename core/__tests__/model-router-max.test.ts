@@ -226,7 +226,9 @@ describe("per-model breaker and score", () => {
     // Exactly the known history hits are ignored, nothing else: four fake fixtures, and two public SHA-256 pins of
     // files whose name holds `token` (`tokenizer.bin` in electron/voice-weights.cjs, `conversion/wavtokenizer.py` in
     // config/training-envs.json) that the scanner's key-value rule read as a key, and four decoy `GITHUB_TOKEN` values in the update tests of
-    // commit 37c590c (the tests now build the decoy from parts; the pushed commit cannot be rewritten).
+    // commit 37c590c (the tests now build the decoy from parts; the pushed commit cannot be rewritten), and three fake
+    // fixtures of the toolkit tests of commit b066293 (a made-up password and an api-key and curl-user decoy), and the same
+    // public `conversion/wavtokenizer.py` pin again in commit ab18150, where the file grew and the line moved to 2865.
     expect(ignore.split("\n")).toEqual([
       "1fc8c6073be152b1f676ac56d813a1b676e35c02:core/__tests__/model-router-max.test.ts:generic-api-key:178",
       "9be8ad49459946516ffff49efa683067b52f28ab:core/__tests__/voice-turn-brain.test.ts:generic-api-key:558",
@@ -238,6 +240,10 @@ describe("per-model breaker and score", () => {
       "37c590ca1cfa70c5826d2a45d406470edeb86d85:core/__tests__/update-root.test.ts:generic-api-key:1410",
       "37c590ca1cfa70c5826d2a45d406470edeb86d85:core/__tests__/update-methods-matrix.test.ts:generic-api-key:349",
       "37c590ca1cfa70c5826d2a45d406470edeb86d85:core/__tests__/update-methods-matrix.test.ts:generic-api-key:1104",
+      "b0662939ae48a1786992ca9a3578f9d3c446d9b5:core/__tests__/tool-result-voice-summary.test.ts:generic-api-key:101",
+      "b0662939ae48a1786992ca9a3578f9d3c446d9b5:core/__tests__/toolkits-data-dev.test.ts:curl-auth-user:820",
+      "b0662939ae48a1786992ca9a3578f9d3c446d9b5:core/__tests__/toolkits-data-dev.test.ts:generic-api-key:721",
+      "ab18150f2520f3f42ab62ccadb7db5c3984fd0bc:config/training-envs.json:generic-api-key:2865",
     ]);
   });
 

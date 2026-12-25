@@ -57,8 +57,18 @@ def test_the_first_reading_stays_when_the_second_is_not_clearly_better():
         assert stt.choose_language_pass(first, second)[0] is first
 
 
-@pytest.mark.parametrize("language", ["en-IN", "hi-IN", "auto"])
-def test_the_pipeline_rereads_a_weak_guess_and_reports_the_language_it_used(monkeypatch, language):
+@pytest.mark.parametrize(
+    ("language", "decodes", "switched"),
+    [
+        # English chosen: a locked read first; it scores under the declared floor, so the open escape guesses, and its
+        # weak guess is read again in Hindi.
+        ("en-IN", ["en", None, "hi"], True),
+        # Hindi chosen (no Hindi ear on this machine): Whisper is locked to Hindi from the start, one decode.
+        ("hi-IN", ["hi"], False),
+        ("auto", [None, "hi"], True),
+    ],
+)
+def test_the_pipeline_rereads_a_weak_guess_and_reports_the_language_it_used(monkeypatch, language, decodes, switched):
     calls: list[str | None] = []
 
     class FakeModel:
@@ -72,9 +82,33 @@ def test_the_pipeline_rereads_a_weak_guess_and_reports_the_language_it_used(monk
 
     monkeypatch.setattr(stt, "get_model", lambda *a, **k: FakeModel())
     monkeypatch.setattr(stt, "_consume_whisper", fake_consume)
+    monkeypatch.setattr(stt.hindi_ear, "ready", lambda: False)
     result = stt._transcribe_prepared("x.wav", None, "base", language, "", None, language)
     assert result["text"] == "chrome kholo"
     assert result["language"] == "hi"
-    assert "switched from en to hi" in result["languageNote"]
-    assert calls[0] is None
-    assert "hi" in calls
+    assert ("switched from en to hi" in result["languageNote"]) is switched
+    assert calls == decodes
+
+
+def test_a_recheck_never_runs_on_a_roman_script_turn_or_after_a_clear_english_cue(monkeypatch):
+    calls: list[str | None] = []
+
+    def fake_consume(model, payload, kwargs, on_partial):
+        calls.append(kwargs.get("language"))
+        return _pass("chrome kholo", "en", 0.62, -0.5)
+
+    monkeypatch.setattr(stt, "get_model", lambda *a, **k: object())
+    monkeypatch.setattr(stt, "_consume_whisper", fake_consume)
+    monkeypatch.setattr(stt.hindi_ear, "ready", lambda: False)
+    result = stt._transcribe_prepared("x.wav", None, "base", "auto", "", None, "auto", extras={"script": "roman"})
+    assert calls == [None] and result["text"] == "chrome kholo"  # the Roman Hinglish line is kept as heard
+
+
+def test_a_latin_first_reading_needs_the_wider_margin_before_it_becomes_hindi():
+    first = _pass("open the chrome", "en", 0.7, -0.5)
+    near = _pass("ओपन द क्रोम", "hi", 0.9, -0.38)  # 0.12 better: enough for Devanagari, not for a Latin line
+    assert stt.choose_language_pass(first, near)[0] is first
+    clear = _pass("ओपन द क्रोम", "hi", 0.9, -0.25)
+    assert stt.choose_language_pass(first, clear)[0]["text"] == "ओपन द क्रोम"
+    mixed = _pass("open द क्रोम", "en", 0.7, -0.5)
+    assert stt.choose_language_pass(mixed, near)[0]["text"] == "ओपन द क्रोम"  # not a Latin line: the old margin

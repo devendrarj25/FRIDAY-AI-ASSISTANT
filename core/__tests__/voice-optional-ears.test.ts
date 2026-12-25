@@ -233,8 +233,10 @@ describe("the default path never uses the Hinglish ear", () => {
 
   it("does not lock Whisper's language for the Roman mode (the kernel decodes it as English itself)", () => {
     expect(whisperLanguageArg("hi-Latn")).toBe("");
-    expect(whisperLanguageArg("hi-IN")).toBe("");
+    expect(whisperLanguageArg("hinglish-roman")).toBe("");
     expect(whisperLanguageArg("auto")).toBe("");
+    // A declared Hindi locks hi (the Hindi ear's Whisper fallback); only the Roman and Auto modes stay open.
+    expect(whisperLanguageArg("hi-IN")).toBe("hi");
   });
 
   it("the kernel reaches it only for hi-Latn and hinglish-roman", () => {

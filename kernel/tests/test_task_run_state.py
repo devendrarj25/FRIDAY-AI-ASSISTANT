@@ -262,7 +262,7 @@ def test_run_without_a_key_keeps_the_old_behaviour(monkeypatch):
 
 class _OneStepTools:
     def __init__(self):
-        from tests.test_planner_resume import FakeAuthority
+        from test_planner_resume import FakeAuthority
 
         self.authority = FakeAuthority()
 
@@ -279,7 +279,7 @@ class _OneStepTools:
 def _own_planner(monkeypatch, router):
     """A planner over the kernel's own storage with fake model, memory and tools, installed as main.planner."""
     from planner import Planner
-    from tests.test_planner_resume import FakeMemory
+    from test_planner_resume import FakeMemory
 
     own = Planner(router, _OneStepTools(), FakeMemory(), main.storage)
     monkeypatch.setattr(main, "planner", own)
@@ -302,7 +302,7 @@ def test_existing_task_running_without_live_executor_reports_interrupted(monkeyp
 
 
 def test_existing_task_running_with_live_executor_reports_running(monkeypatch):
-    from tests.test_planner_lifecycle import GateRouter
+    from test_planner_lifecycle import GateRouter
 
     router = GateRouter(_PLAN_ONE)
     own = _own_planner(monkeypatch, router)
@@ -325,7 +325,7 @@ def test_existing_task_running_with_live_executor_reports_running(monkeypatch):
 
 
 def test_live_set_cleared_after_run_ends_or_is_closed(monkeypatch):
-    from tests.test_planner_lifecycle import GateRouter, ScriptedRouter
+    from test_planner_lifecycle import GateRouter, ScriptedRouter
 
     async def drain(gen):
         return [e async for e in gen]
@@ -372,7 +372,7 @@ def test_repeated_key_returns_existing_task_in_any_state(monkeypatch, state):
 
 @pytest.mark.parametrize("state", ["failed", "cancelled", "done", "interrupted"])
 def test_existing_event_reports_real_state(monkeypatch, state):
-    from tests.test_planner_lifecycle import ScriptedRouter
+    from test_planner_lifecycle import ScriptedRouter
 
     key, task_id = f"k-ev-{state}", f"t-ev-{state}"
     main.storage.create_task(task_id, "g", idempotency_key=key)
@@ -474,7 +474,7 @@ def test_cancelled_step_without_a_tool_has_no_in_flight():
 
 
 def test_existing_event_outcome_marks_existing(monkeypatch):
-    from tests.test_planner_lifecycle import ScriptedRouter
+    from test_planner_lifecycle import ScriptedRouter
 
     _seed_checkpoint("t-ev-risk", "k-ev-risk", "interrupted", 1, [_WROTE])
     own = _own_planner(monkeypatch, ScriptedRouter([_PLAN_ONE]))
@@ -511,7 +511,7 @@ def test_approved_task_reports_interrupted_after_a_restart(allow):
 
 
 def test_live_set_empty_after_resume_and_cancel(monkeypatch):
-    from tests.test_planner_lifecycle import ScriptedRouter
+    from test_planner_lifecycle import ScriptedRouter
 
     own = _own_planner(monkeypatch, ScriptedRouter([_PLAN_ONE]))
     one = [{"title": "one", "tool": "read", "args": {}}]
@@ -566,7 +566,7 @@ def _approved_task(own, task_id, key):
 
 def test_approve_without_a_resume_does_not_leak_the_live_flag(monkeypatch):
     from planner import APPROVE_LIVE_GRACE
-    from tests.test_planner_lifecycle import ScriptedRouter
+    from test_planner_lifecycle import ScriptedRouter
 
     own = _own_planner(monkeypatch, ScriptedRouter([_PLAN_ONE]))
     own.clock = clock = _Clock()
@@ -582,7 +582,7 @@ def test_approve_without_a_resume_does_not_leak_the_live_flag(monkeypatch):
 
 def test_resume_after_the_grace_still_runs_the_approved_step(monkeypatch):
     from planner import APPROVE_LIVE_GRACE
-    from tests.test_planner_lifecycle import ScriptedRouter
+    from test_planner_lifecycle import ScriptedRouter
 
     own = _own_planner(monkeypatch, ScriptedRouter([_PLAN_ONE]))
     own.clock = clock = _Clock()
@@ -599,7 +599,7 @@ def test_resume_after_the_grace_still_runs_the_approved_step(monkeypatch):
 
 
 def test_resume_within_the_grace_clears_the_deadline(monkeypatch):
-    from tests.test_planner_lifecycle import ScriptedRouter
+    from test_planner_lifecycle import ScriptedRouter
 
     own = _own_planner(monkeypatch, ScriptedRouter([_PLAN_ONE]))
     own.clock = clock = _Clock()

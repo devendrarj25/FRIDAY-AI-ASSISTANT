@@ -81,7 +81,7 @@ describe("what the block says", () => {
     const text = formatVoiceInventory(facts());
     expect(text).toContain("Cloud voice is off; allowed: none");
     const ears = /both firewalls\): ([^;]*); listed but not connected: ([^.]*)\./.exec(text)!;
-    expect(ears[1]!.split(", ").sort()).toEqual(["groq", "openai", "sarvam"]);
+    expect(ears[1]!.split(", ").sort()).toEqual(["groq", "openai", "openrouter", "sarvam"]);
     expect(ears[2]).toContain("deepgram");
     expect(text).toMatch(/Online voices: .*edge.*sarvam/);
     expect(text).toContain("needs the owner's own key and both firewalls");
@@ -106,6 +106,12 @@ describe("what the block says", () => {
   it("says the cloud realtime voice is a separate chat without tools or memory", () => {
     expect(formatVoiceInventory(facts())).toMatch(
       /cloud realtime voice .* separate chat: it has no tools, no memory and no approvals/,
+    );
+  });
+
+  it("says the Live conversation is off by default, free-proven or paid only, filtered, safe tools only and closes on mute", () => {
+    expect(formatVoiceInventory(facts())).toMatch(
+      /Live conversation \(Settings, Voice, off by default\) .*proves free .*sensitive lines removed, may run only the safe tools that are on, through the one tool gate \(a write or exec action waits for a normal turn and the owner's yes\), and closes on mute, pause, Stop everything, leaving Auto or a privacy change/,
     );
   });
 

@@ -13,14 +13,14 @@ type Row = Record<EarLang, string>;
 
 export const EAR_LINES = {
   "getting-ready": {
-    en: "Getting my ears ready",
-    hi: "मैं अपने कान तैयार कर रही हूँ",
-    hinglish: "Main apne kaan taiyaar kar rahi hoon",
+    en: "Getting the speech model ready",
+    hi: "मैं बोली मॉडल तैयार कर रही हूँ",
+    hinglish: "Main speech model taiyaar kar rahi hoon",
   },
   "getting-ready-pct": {
-    en: "Getting my ears ready, {pct}%",
-    hi: "मैं अपने कान तैयार कर रही हूँ, {pct}%",
-    hinglish: "Main apne kaan taiyaar kar rahi hoon, {pct}%",
+    en: "Getting the speech model ready, {pct}%",
+    hi: "मैं बोली मॉडल तैयार कर रही हूँ, {pct}%",
+    hinglish: "Main speech model taiyaar kar rahi hoon, {pct}%",
   },
   "checking-model": {
     en: "Checking the speech model",
@@ -108,16 +108,16 @@ export const EAR_LINES = {
     hinglish: "Bade model ki repair hone tak chhote speech model se sun rahi hoon",
   },
   "wake-only": {
-    en: "Wake word only: I can hear my name, but I can't understand what you say until my ears are ready.",
-    hi: "सिर्फ़ वेक वर्ड: मैं अपना नाम सुन सकती हूँ, पर कान तैयार होने तक आपकी बात समझ नहीं सकती।",
+    en: "Wake word only: I can hear my name, but I can't understand what you say until the speech model is ready.",
+    hi: "सिर्फ़ वेक वर्ड: मैं अपना नाम सुन सकती हूँ, पर बोली मॉडल तैयार होने तक आपकी बात समझ नहीं सकती।",
     hinglish:
-      "Sirf wake word: main apna naam sun sakti hoon, par kaan taiyaar hone tak aapki baat samajh nahi sakti.",
+      "Sirf wake word: main apna naam sun sakti hoon, par speech model taiyaar hone tak aapki baat samajh nahi sakti.",
   },
   "wake-notice": {
-    en: "I can tell that someone spoke, but I can't understand it until my ears are ready.",
-    hi: "मुझे पता चल रहा है कि किसी ने कुछ कहा, पर कान तैयार होने तक मैं उसे समझ नहीं सकती।",
+    en: "I can tell that someone spoke, but I can't understand it until the speech model is ready.",
+    hi: "मुझे पता चल रहा है कि किसी ने कुछ कहा, पर बोली मॉडल तैयार होने तक मैं उसे समझ नहीं सकती।",
     hinglish:
-      "Mujhe pata chal raha hai ki kisi ne kuch kaha, par kaan taiyaar hone tak main use samajh nahi sakti.",
+      "Mujhe pata chal raha hai ki kisi ne kuch kaha, par speech model taiyaar hone tak main use samajh nahi sakti.",
   },
   "next-try": {
     en: "Next automatic try in {n} s",
@@ -154,4 +154,174 @@ export function earLine(
   return text.replace(/\{(\w+)\}/g, (whole, name: string) =>
     name in vars ? String(vars[name]) : whole,
   );
+}
+
+/**
+ * The ear's named facts from the main process (electron/stt.cjs earFacts): which engine and model, on which device and
+ * precision, the load stage and its seconds, what a load waits behind, the speech card block and a stand-in size.
+ */
+export type EarNamedFacts = {
+  engine?: string | undefined;
+  model?: string | undefined;
+  device?: string | undefined;
+  computeType?: string | undefined;
+  stage?: string | undefined;
+  stageSeconds?: number | undefined;
+  waitingFor?: string | undefined;
+  cudaBlock?: { at?: string; cause?: string; kind?: string } | null | undefined;
+  substitute?: { wanted?: string; used?: string; why?: string } | null | undefined;
+  fallback?: string | undefined;
+  restarting?: string | undefined;
+};
+
+const ENGINE_NAMES: Record<string, string> = {
+  "faster-whisper": "faster-whisper",
+  "windows-speech": "Windows speech",
+  moonshine: "Moonshine",
+  cloud: "cloud ear",
+  "whisper-cpp": "whisper.cpp",
+};
+
+/** The device in plain words: GPU, CPU, or nothing while it is not known. */
+function deviceWord(device: string | undefined): string {
+  if (device === "cuda") return "GPU";
+  if (device === "cpu") return "CPU";
+  return "";
+}
+
+/** "since 21 Dec" from an ISO time; empty when it cannot be read. */
+function sinceDay(at: string | undefined): string {
+  const t = Date.parse(String(at || ""));
+  if (!Number.isFinite(t)) return "";
+  const d = new Date(t);
+  const months = [
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+  ];
+  return `${d.getUTCDate()} ${months[d.getUTCMonth()]}`;
+}
+
+const STAGE_WORDS: Record<string, Record<EarLang, string>> = {
+  starting: { en: "starting engine", hi: "इंजन शुरू हो रहा है", hinglish: "engine start ho raha hai" },
+  "waiting-slot": {
+    en: "waiting for {holder} to finish loading",
+    hi: "{holder} के लोड होने का इंतज़ार",
+    hinglish: "{holder} ke load hone ka intezaar",
+  },
+  loading: {
+    en: "loading model {n} s",
+    hi: "मॉडल लोड हो रहा है, {n} s",
+    hinglish: "model load ho raha hai, {n} s",
+  },
+  warming: { en: "warming", hi: "वार्म हो रहा है", hinglish: "warm ho raha hai" },
+  ready: { en: "ready", hi: "तैयार", hinglish: "taiyaar" },
+  resting: {
+    en: "resting, loads when needed",
+    hi: "आराम में, ज़रूरत पर लोड होगा",
+    hinglish: "aaram mein, zaroorat par load hoga",
+  },
+  failed: { en: "did not load", hi: "लोड नहीं हुआ", hinglish: "load nahi hua" },
+};
+
+/**
+ * The ear in named words, for the Auto strip, its tooltip and the diagnostics: never "my ears", always the engine,
+ * the model, the device and the stage. English reads
+ * `Speech-to-text: faster-whisper large-v3-turbo · GPU (int8_float16) — loading model 12 s`; on the CPU after a card
+ * failure `… · CPU because <cause> (since <day>)`, and a stand-in size says `small not installed — large-v3-turbo on
+ * CPU (slow)`. Hinglish and Hindi name the same facts. Null when nothing is known yet (no engine and no model).
+ */
+export function namedEarLine(
+  facts: EarNamedFacts | null | undefined,
+  lang: EarLang = "en",
+): string | null {
+  if (!facts) return null;
+  const engine = ENGINE_NAMES[String(facts.engine || "")] ?? String(facts.engine || "");
+  const model = String(facts.model || "").trim();
+  if (!engine && !model) return null;
+  const device = deviceWord(facts.device);
+  const block = facts.cudaBlock && facts.device !== "cuda" ? facts.cudaBlock : null;
+  const where = block
+    ? `CPU because ${String(block.cause || "the card failed").slice(0, 80)}${sinceDay(block.at) ? ` (since ${sinceDay(block.at)})` : ""}`
+    : device
+      ? `${device}${facts.computeType ? ` (${facts.computeType})` : ""}`
+      : "";
+  const name = [engine || "faster-whisper", model].filter(Boolean).join(" ");
+  const stageRow = STAGE_WORDS[String(facts.stage || "")];
+  const holder =
+    String(facts.waitingFor || "").trim() || (lang === "en" ? "another model" : "doosre model");
+  const stage = stageRow
+    ? (stageRow[lang] ?? stageRow.en)
+        .replace("{holder}", holder)
+        .replace("{n}", String(Math.max(0, Math.round(Number(facts.stageSeconds) || 0))))
+    : "";
+  const sub =
+    facts.substitute && facts.substitute.wanted && facts.substitute.used
+      ? `${facts.substitute.wanted} not installed — ${facts.substitute.used} on ${device || "CPU"} (slow)`
+      : "";
+  const restarting = facts.restarting ? String(facts.restarting).slice(0, 80) : "";
+  if (lang === "en") {
+    return [
+      `Speech-to-text: ${name}${where ? ` · ${where}` : ""}${stage ? ` — ${stage}` : ""}`,
+      sub,
+      restarting,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }
+  const lead = lang === "hi" ? "बोली पहचान" : "Speech-to-text";
+  return [
+    `${lead}: ${[name, where].filter(Boolean).join(", ")}${stage ? ` — ${stage}` : ""}`,
+    sub,
+    restarting,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** The speaking engine in named words: `Voice: FRIDAY Voice (Supertonic-3) · local`, `Voice: Gemini TTS Kore · cloud`. */
+export function namedSpeakerLine(input: {
+  engine: string | null | undefined;
+  voice?: string | null | undefined;
+}): string | null {
+  const engine = String(input.engine || "");
+  const voice = String(input.voice || "").trim();
+  const name = (label: string) => (voice && !label.includes(voice) ? `${label} ${voice}` : label);
+  switch (engine) {
+    case "supertonic":
+    case "supertonic-3":
+    case "friday-voice":
+      return "Voice: FRIDAY Voice (Supertonic-3) · local";
+    case "kokoro":
+      return `Voice: ${name("Kokoro")} · local`;
+    case "hindi-light":
+      return "Voice: Hindi light voice · local";
+    case "sapi":
+    case "system":
+      return `Voice: ${name("Windows voice")} · local`;
+    case "formant":
+      return "Voice: formant voice · local";
+    case "neural":
+    case "edge-tts":
+      return `Voice: ${name("Edge neural voice")} · online`;
+    case "gemini":
+      return `Voice: ${name("Gemini TTS")} · cloud`;
+    case "sarvam":
+      return `Voice: ${name("Sarvam bulbul")} · cloud`;
+    case "azure":
+      return `Voice: ${name("Azure Speech")} · cloud`;
+    case "elevenlabs":
+      return `Voice: ${name("ElevenLabs")} · cloud`;
+    default:
+      return null;
+  }
 }

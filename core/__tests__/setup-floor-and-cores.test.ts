@@ -45,6 +45,42 @@ describe("the floor and the ceiling live in config/setup-thresholds.json (R12)",
     expect(thresholds.planRamGb(0)).toBe(8);
   });
 
+  it("the floor reads the RAM installed: an 8 GB APU laptop with a graphics reserve is at the floor, 4 GB stays below", () => {
+    for (const usable of [5.9, 7.2, 7.4])
+      expect(
+        thresholds.floorCheck({ osBuild: 22631, ramGb: usable, ramInstalledGb: 8 }),
+      ).toMatchObject({
+        supported: true,
+      });
+    expect(thresholds.floorCheck({ osBuild: 22631, ramGb: 3.9, ramInstalledGb: 4 })).toMatchObject({
+      supported: false,
+      reasons: [{ kind: "ram", measured: 4, floor: 8 }],
+    });
+    // an unmeasured or nonsense installed figure leaves the usable total in charge
+    expect(thresholds.floorCheck({ ramGb: 7.2, ramInstalledGb: null }).supported).toBe(false);
+    expect(thresholds.floorCheck({ ramGb: 7.2, ramInstalledGb: 2 }).supported).toBe(false);
+    // the setup plan uses the same rule: the installed figure lifts the floor, the usable one still sizes the model
+    const plan = setupPlan.buildSetupPlan(
+      {
+        ramGb: 7.2,
+        ramFreeGb: 5,
+        ramInstalledGb: 8,
+        diskFreeGb: 200,
+        gpus: [],
+        cpuClass: "mid",
+        os: { build: 22631 },
+      },
+      {
+        root: path.join(require("node:os").tmpdir(), "friday-floor"),
+        exists: () => false,
+        installedModels: [],
+      },
+    );
+    expect(plan.supported).toBe(true);
+    // the static probe asks Windows for the installed memory modules
+    expect(hw.CAPABILITY_SCRIPTS.STATIC_SCRIPT).toContain("Win32_PhysicalMemory");
+  });
+
   it("the floor check: Windows below build 22000 or RAM below 8 GB (7.7 reported by an 8 GB PC is at the floor) is one true notice", () => {
     for (const build of [17763, 19045, 21999])
       expect(thresholds.floorCheck({ osBuild: build, ramGb: 8 })).toMatchObject({
@@ -87,10 +123,16 @@ describe("the floor and the ceiling live in config/setup-thresholds.json (R12)",
     const diagPath = require.resolve("../../electron/diagnostics.cjs");
     const real = require(hwPath);
     const measured = await real.detectHardware({});
-    const ramRow = async (totalGb: number) => {
+    // Both memory facts are injected: the floor counts the RAM installed when it was measured, so a host's own installed
+    // figure (a Windows runner reads it from the firmware) must never stand in for the PC this test describes.
+    const ramRow = async (totalGb: number, ramInstalledGb: number | null = null) => {
       require.cache[hwPath]!.exports = {
         ...real,
-        detectHardware: async () => ({ ...measured, memory: { ...measured.memory, totalGb } }),
+        detectHardware: async () => ({
+          ...measured,
+          memory: { ...measured.memory, totalGb },
+          capabilities: { ...measured.capabilities, ramInstalledGb },
+        }),
       };
       delete require.cache[diagPath];
       const out = await require(diagPath).runDiagnostics({}, {});
@@ -102,6 +144,10 @@ describe("the floor and the ceiling live in config/setup-thresholds.json (R12)",
       const low = await ramRow(7.2);
       expect(low.status).toBe("Warning");
       expect(low.cause).toMatch(/Less than 8 GB RAM, the floor FRIDAY needs/);
+      // An 8 GB APU laptop that shows 7.2 GB usable is at the floor (the graphics reserve does not warn) ...
+      expect(await ramRow(7.2, 8)).toMatchObject({ status: "Ready", cause: null });
+      // ... and a measured installed figure below the floor warns, whatever the usable total says.
+      expect(await ramRow(3.9, 4)).toMatchObject({ status: "Warning" });
     } finally {
       require.cache[hwPath]!.exports = real;
       delete require.cache[diagPath];

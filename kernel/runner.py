@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
@@ -52,6 +53,36 @@ def resolve_command(
     """`command` with its program replaced by its full path when one is found."""
     found = find_program(command[0], which, windows) if command else None
     return [found, *command[1:]] if found else list(command)
+
+
+# The ONNX Runtime guard of FRIDAY's pip roads (kernel/toolchain_gate.py, run as a script inside the interpreter it
+# installs into; the gate module itself is imported by the agent tool layer alone).
+GATE_SCRIPT = Path(__file__).resolve().parent / "toolchain_gate.py"
+ORT_SAFE_FLAG = "--ort-safe-pip"
+
+
+def _same_file(left: str, right: str) -> bool:
+    try:
+        return Path(left).resolve() == Path(right).resolve()
+    except OSError:
+        return False
+
+
+def ort_safe_install_command(
+    command: list[str],
+    which: Callable[[str], str | None] | None = None,
+    windows: bool | None = None,
+    own: str = sys.executable,
+) -> list[str]:
+    """A project's `python -m pip install ...` that would run in FRIDAY's own interpreter goes through the ONNX Runtime
+    guard there, so a project's requirements never put the CPU onnxruntime wheel over FRIDAY's GPU build. Any other
+    command (another interpreter, another program) comes back as it is."""
+    if len(command) < 4 or command[1:4] != ["-m", "pip", "install"]:
+        return list(command)
+    found = find_program(command[0], which, windows)
+    if not found or not own or not _same_file(found, own):
+        return list(command)
+    return [found, str(GATE_SCRIPT), ORT_SAFE_FLAG, *command[4:]]
 
 
 # fingerprint -> (language, runtime executable, run command, dependency command)
@@ -189,7 +220,8 @@ class ProjectRunner:
             }
         steps = []
         if install and project.get("install"):
-            steps.append({"step": "dependencies", **self._spawn(project["install"], project["path"], timeout)})
+            deps = ort_safe_install_command(project["install"])
+            steps.append({"step": "dependencies", **self._spawn(deps, project["path"], timeout)})
             if not steps[-1]["ok"]:
                 return {"ok": False, "project": project_id, "steps": steps}
         steps.append({"step": "run", **self._spawn(project["command"], project["path"], timeout)})

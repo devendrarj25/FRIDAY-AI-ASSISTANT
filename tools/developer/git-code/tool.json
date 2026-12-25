@@ -1,0 +1,443 @@
+{
+  "schema": 2,
+  "name": "Git & Code",
+  "version": "2.0.0",
+  "category": "developer",
+  "summary": "Git status, diff, log, branches and remotes; a code map and impact; commit asks; push and merge are off.",
+  "description": "Reads a Git repository (status, diff, log, a commit, branches, remotes, stashes, the GitHub settings), summarises a project, drafts a changelog, maps code and the files a change touches. Committing asks first. Pushing and merging are sensitive and off; pushing to main or master is always refused.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.read", "fs.write"],
+  "risk": "exec",
+  "keywords": [
+    "git",
+    "repo",
+    "repository",
+    "commit",
+    "diff",
+    "branch",
+    "log",
+    "push",
+    "merge",
+    "code",
+    "changelog",
+    "project"
+  ],
+  "inputs": [
+    "statOnly",
+    "limit",
+    "rev",
+    "path",
+    "budget",
+    "focus",
+    "file",
+    "message",
+    "paths",
+    "remote",
+    "branch"
+  ],
+  "approvalPrompt": "FRIDAY wants to use Git in this project. Allow this?",
+  "actions": {
+    "status": {
+      "summary": "Show git status",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["status", "changes"],
+      "kernelTool": null,
+      "mirrors": ["git.status"],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "diff": {
+      "summary": "Show the diff",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["diff", "what changed"],
+      "kernelTool": null,
+      "mirrors": ["git.diff"],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "statOnly": {
+            "type": "boolean",
+            "description": "Only the file summary."
+          }
+        }
+      },
+      "example": {
+        "statOnly": true
+      },
+      "approvalPrompt": null
+    },
+    "log": {
+      "summary": "Show recent commits",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["log", "history", "commits"],
+      "kernelTool": null,
+      "mirrors": ["git.log"],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "description": "Most commits.",
+            "minimum": 1,
+            "maximum": 50
+          }
+        }
+      },
+      "example": {
+        "limit": 3
+      },
+      "approvalPrompt": null
+    },
+    "show": {
+      "summary": "Show one commit",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["show commit"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "rev": {
+            "type": "string",
+            "description": "Commit, branch or tag.",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": {
+        "rev": "HEAD"
+      },
+      "approvalPrompt": null
+    },
+    "branches": {
+      "summary": "List branches",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["branches"],
+      "kernelTool": null,
+      "mirrors": ["git.branch"],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "remotes": {
+      "summary": "List remotes",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["remotes", "origin"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "stashes": {
+      "summary": "List stashes",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["stash"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "code_map": {
+      "summary": "Map the code of a folder",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["code map", "symbols", "structure"],
+      "kernelTool": "code.map",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Folder to map.",
+            "maxLength": 4096
+          },
+          "budget": {
+            "type": "integer",
+            "description": "Token budget for the map.",
+            "minimum": 200,
+            "maximum": 20000
+          },
+          "focus": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "File or symbol."
+            },
+            "description": "Rank these first."
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "code_impact": {
+      "summary": "Show what a change to a file touches",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["impact", "who uses"],
+      "kernelTool": "code.impact",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Folder the file lives in.",
+            "maxLength": 4096
+          },
+          "file": {
+            "type": "string",
+            "description": "File inside that folder.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "file": "src/main.ts"
+      },
+      "approvalPrompt": null
+    },
+    "project_summary": {
+      "summary": "Summarise a project folder",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["summarise project", "summarize project"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "changelog_draft": {
+      "summary": "Draft a changelog from recent commits",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["changelog", "release notes"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "description": "Most commits.",
+            "minimum": 1,
+            "maximum": 200
+          }
+        }
+      },
+      "example": {
+        "limit": 5
+      },
+      "approvalPrompt": null
+    },
+    "github_config": {
+      "summary": "Show the GitHub settings",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["github"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "commit": {
+      "summary": "Commit changes",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["commit", "save changes"],
+      "kernelTool": null,
+      "mirrors": ["git.commit", "git"],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["message"],
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Commit message.",
+            "maxLength": 2000
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "Path."
+            },
+            "description": "Files to stage first."
+          }
+        }
+      },
+      "example": {
+        "message": "update notes",
+        "paths": ["notes.md"]
+      },
+      "approvalPrompt": "FRIDAY wants to COMMIT with the message “{message}”. Allow this?"
+    },
+    "push": {
+      "summary": "Push a branch (never main or master)",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": true,
+      "keywords": ["push", "publish"],
+      "kernelTool": null,
+      "mirrors": ["git.push", "git"],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["branch"],
+        "properties": {
+          "remote": {
+            "type": "string",
+            "description": "Remote name.",
+            "maxLength": 200
+          },
+          "branch": {
+            "type": "string",
+            "description": "Branch to push; main and master are refused.",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": {
+        "remote": "origin",
+        "branch": "feature/notes"
+      },
+      "approvalPrompt": "FRIDAY wants to PUSH “{branch}” to “{remote}” (this publishes your commits). Allow this?"
+    },
+    "merge": {
+      "summary": "Merge a branch into the current one",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": true,
+      "keywords": ["merge"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["branch"],
+        "properties": {
+          "branch": {
+            "type": "string",
+            "description": "Branch to merge.",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": {
+        "branch": "feature/notes"
+      },
+      "approvalPrompt": "FRIDAY wants to MERGE “{branch}” into the current branch. Allow this?"
+    }
+  },
+  "aliases": {
+    "tools/developer/git-status": {
+      "action": "status"
+    },
+    "tools/developer/git-diff": {
+      "action": "diff"
+    },
+    "tools/developer/git-log": {
+      "action": "log"
+    },
+    "tools/developer/git-show": {
+      "action": "show"
+    },
+    "tools/developer/git-branch": {
+      "action": "branches"
+    },
+    "tools/developer/git-remote": {
+      "action": "remotes"
+    },
+    "tools/developer/git-stash-list": {
+      "action": "stashes"
+    },
+    "tools/developer/project-summarise": {
+      "action": "project_summary"
+    },
+    "tools/developer/changelog-draft": {
+      "action": "changelog_draft"
+    },
+    "tools/developer/github-config": {
+      "action": "github_config"
+    },
+    "tools/developer/git-commit": {
+      "action": "commit"
+    },
+    "tools/developer/git-push": {
+      "action": "push"
+    },
+    "tools/developer/git-merge": {
+      "action": "merge"
+    }
+  }
+}

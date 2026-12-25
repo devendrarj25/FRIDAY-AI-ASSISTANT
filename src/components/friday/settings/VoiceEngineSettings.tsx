@@ -143,9 +143,9 @@ function RealtimeCloudSession({
       <p className="text-foreground">Cloud realtime voice (paid, experimental)</p>
       <p>
         Needs Auto mode ({autoOn ? "on" : "off now"}), paid use allowed and approved above, a saved
-        OpenAI key ({keys[provider] ? "saved" : "none"}), and privacy mode off. Microphone audio
-        leaves this PC while it runs. It is a separate chat with the provider: it has no FRIDAY
-        tools, memory or approvals, and it is not part of Auto mode.
+        key for the chosen provider ({keys[provider] ? "saved" : "none"}), and privacy mode off.
+        Microphone audio leaves this PC while it runs. It is a separate chat with the provider: it
+        has no FRIDAY tools, memory or approvals, and it is not part of Auto mode.
       </p>
       <label className="flex items-center gap-2">
         <span>Provider</span>

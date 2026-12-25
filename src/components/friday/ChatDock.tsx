@@ -121,7 +121,7 @@ import {
   readAttachmentDiagrams,
 } from "@/lib/friday/flow-diagram";
 import { flowStudio } from "@/lib/friday/flow-studio-store";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import { mergeTurnExtra, turnAwarenessExtra } from "@/lib/friday/turn-awareness";
 import { library, looksLikeLibraryTeach, shouldAutoTeach } from "@/lib/friday/library-engine";
 import { projectWorkspaces } from "@/lib/friday/project-workspace-engine";
@@ -591,6 +591,23 @@ export function ChatDock() {
   const renaming = chatHistory.renamingId
     ? (sessions.find((x) => x.id === chatHistory.renamingId) ?? null)
     : null;
+
+  // A draft from a link (`/?draft=`, the Tools page's Ask FRIDAY, validated by the route) lands in the box once when
+  // the dock mounts, and is never sent on its own: an empty box takes it, a box with the owner's words keeps them
+  // first. The link is then dropped from the address, so a reload never fills the box again.
+  const router = useRouter({ warn: false }) as ReturnType<typeof useRouter> | null;
+  useEffect(() => {
+    const match = router?.state.matches.find((m) => m.routeId === "/");
+    const draft = (match?.search as { draft?: unknown } | undefined)?.draft;
+    const textarea = inputRef.current;
+    if (typeof draft !== "string" || !draft || !textarea) return;
+    textarea.value = textarea.value.trim() ? `${textarea.value}\n${draft}` : draft;
+    fitInput(textarea);
+    setHasInput(true);
+    textarea.focus({ preventScroll: true });
+    textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+    void navigate({ to: "/", search: {}, replace: true });
+  }, [router, navigate]);
 
   const appendTranscript = (text: string) => {
     const value = text.trim();
@@ -1073,6 +1090,8 @@ export function ChatDock() {
                 : "FRIDAY is online. Ask anything — attach models, tools, skills or plugins below."
             }
             onEditLast={editLast}
+            extras={state.turnExtras}
+            onChip={(prompt) => void brain.send(prompt)}
             className={transcriptClass}
           />
 

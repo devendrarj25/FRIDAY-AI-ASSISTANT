@@ -335,6 +335,13 @@ export const VOICE_KEY_WRITERS: Record<string, KeyWriter> = {
   sttSize: { files: [`${SETTINGS}VoiceAudioPickers.tsx`], label: "Speech model size" },
   sttMultilingual: { files: [PAGE], label: "Check the language on every phrase (experimental)" },
   hinglishEar: { files: [`${SETTINGS}VoiceEarsSettings.tsx`], label: "Use the large Hinglish ear" },
+  hinglishScript: { files: [PAGE], label: "Hinglish script" },
+  stageModes: { files: [`${SETTINGS}VoiceModePicker.tsx`], label: "Brain for voice mode" },
+  cloudVoiceByProvider: {
+    files: [`${SETTINGS}VoiceModePicker.tsx`],
+    label: "Cloud voice (Gemini speech)",
+  },
+  liveConversation: { files: [`${SETTINGS}VoiceModePicker.tsx`], label: "Live conversation" },
   addressName: { files: [PAGE], label: "Address name" },
   addressMode: { files: [PAGE], label: "When FRIDAY answers" },
   listenStyle: { files: [PAGE], label: "How Auto mode listens" },

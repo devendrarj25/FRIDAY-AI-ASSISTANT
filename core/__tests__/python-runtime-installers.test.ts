@@ -242,7 +242,12 @@ describe("only the x64 Windows Python is used, the build python-fit judges", () 
     expect(seen[0]![1]).toContain("sysconfig.get_platform()");
     expect(seen[0]![1]).toContain("'win-amd64'");
     rt.interpreterRuns("python", { spawn: spawn(0), log, host: "linux" });
-    expect(seen[2]![1]).toBe("import sys");
+    expect(seen[2]![1]).toMatch(
+      /^import sys;sys\.exit\(87 if sys\.version_info\[:3\]<\(\d+,\d+,\d+\) else 0\)$/,
+    );
+    // a venv below the floor exits 87 on every host: not usable, so it is set aside
+    expect(seen[0]![1]).toContain("87 if sys.version_info[:3]<(");
+    expect(rt.interpreterRuns("python", { spawn: spawn(87), log, host: "win32" })).toBe(false);
   });
 
   it("winget is asked for the x64 build", () => {

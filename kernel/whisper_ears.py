@@ -3,7 +3,8 @@
 * The Hinglish ear: a Whisper-base fine-tune (Apache-2.0, 78 MB, CTranslate2 int8) that writes Hindi speech in
   Roman letters. It must be decoded with ``language="en"`` (with ``"hi"`` it falls back to Devanagari). Roman
   Hinglish conflicts with the default script policy (Hindi stays in Devanagari), so it is used ONLY when the owner
-  picks the explicit ``hi-Latn`` listening mode. No other setting, language or fallback ever reaches it.
+  picks the explicit ``hi-Latn`` listening mode, or chose the Roman Hinglish script (``voice.hinglishScript: "roman"``,
+  default Devanagari) for an auto turn that is not clear English. No other setting, language or fallback reaches it.
 * The Hindi fallback: Collabora's Whisper-small Hindi fine-tune (CC-BY-4.0, credit shown on the Models page). It
   stands in for generic faster-whisper small only when Hindi is chosen, the Hindi ear is missing, and these
   weights are installed.
@@ -87,12 +88,15 @@ def reset_failures() -> None:
     _failed.clear()
 
 
-def choose(language: str, speech_pref: str, hindi_ear_ready: bool, hindi_chosen: bool) -> dict | None:
+def choose(
+    language: str, speech_pref: str, hindi_ear_ready: bool, hindi_chosen: bool, roman_script: bool = False
+) -> dict | None:
     """The faster-whisper folder to listen with instead of the generic model, or None for the engine of today.
 
-    ``hindi_chosen`` is the Hindi-only test of the Hindi ear (never true in the Roman mode).
+    ``hindi_chosen`` is the Hindi-only test of the Hindi ear (never true in the Roman mode). ``roman_script`` is the
+    owner's Roman Hinglish script choice on an auto turn the language cue did not call English (``stt.decide_route``).
     """
-    if wants_roman_hinglish(language, speech_pref):
+    if wants_roman_hinglish(language, speech_pref) or (roman_script and not hindi_chosen):
         folder = None if HINGLISH_ID in _failed else model_dir(HINGLISH_ID)
         if folder is not None:
             # Decode as "en": the fine-tune writes Roman Hinglish for English-tagged decoding only.

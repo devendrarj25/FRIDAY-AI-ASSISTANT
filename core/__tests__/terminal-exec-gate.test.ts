@@ -38,8 +38,14 @@ describe("terminal:exec gate", () => {
   });
 
   it("a late Allow after Stop everything does not run the tool", () => {
-    const gate = main.slice(main.indexOf("async function authorizeToolCall"));
-    const ask = gate.indexOf("persistToolDecision(name, risk, answer.granted");
+    // authorizeToolCall asks through the one shared gate, which re-checks the stop flag after the answer.
+    const authorize = main.slice(main.indexOf("async function authorizeToolCall"));
+    expect(authorize.slice(0, authorize.indexOf("\n}\n"))).toContain(
+      "await gateToolCall(name, risk, args",
+    );
+    const gate = main.slice(main.indexOf("async function gateToolCall"));
+    const ask = gate.indexOf("persistToolDecision(name, tier, answer.granted");
+    expect(ask).toBeGreaterThan(-1);
     expect(gate.slice(ask, ask + 500)).toContain("ownerAutonomyState().halted === true");
   });
 });

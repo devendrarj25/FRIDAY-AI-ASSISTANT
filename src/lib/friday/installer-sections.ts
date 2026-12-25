@@ -62,15 +62,27 @@ export const LEGACY_INSTALL_SECTIONS: Readonly<Record<string, InstallSection>> =
   activity: "queue",
 };
 
-export type InstallLink = { section?: InstallSection | undefined };
+export type InstallLink = { section?: InstallSection | undefined; item?: string | undefined };
 
-/** `?section=` of an /install-manager link: today's key, an old key mapped, anything else dropped. Pure. */
+/** Longest package name a link may carry; anything longer is not a catalogue row. */
+const ITEM_MAX = 120;
+
+/**
+ * `?section=` and `?item=` of an /install-manager link: today's key, an old key mapped, anything else dropped. `item`
+ * names one catalogue row (the Tools page's "Install" and "Open Install Manager"); with no section it opens the
+ * Catalog, where every row is listed. Pure.
+ */
 export function parseInstallSearch(raw: Record<string, unknown>): InstallLink {
   const value = typeof raw["section"] === "string" ? raw["section"] : undefined;
-  if (!value) return {};
-  if (isInstallSection(value)) return { section: value };
-  const legacy = LEGACY_INSTALL_SECTIONS[value];
-  return legacy ? { section: legacy } : {};
+  const itemRaw = typeof raw["item"] === "string" ? raw["item"].trim() : "";
+  const item = itemRaw && itemRaw.length <= ITEM_MAX ? itemRaw : undefined;
+  const section: InstallSection | undefined = !value
+    ? undefined
+    : isInstallSection(value)
+      ? value
+      : LEGACY_INSTALL_SECTIONS[value];
+  if (item) return { section: section && isListSection(section) ? section : "catalog", item };
+  return section ? { section } : {};
 }
 
 /** Which section every panel title lives under (kept in step with the page by a test). */

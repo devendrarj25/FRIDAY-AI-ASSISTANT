@@ -8,7 +8,8 @@
  * later. Nothing here opens a socket or a microphone.
  *
  * The gate decides whether a session may start at all. A cloud engine sends microphone audio off this PC, so
- * it needs paid access, a saved key, privacy mode off, Auto mode, and the owner's yes for this session.
+ * it needs paid access (or a model free on official evidence), a saved key, privacy mode off, Auto mode, and the
+ * owner's yes for this session.
  * A local engine must be on loopback. Neither is ever on by default.
  */
 
@@ -56,7 +57,27 @@ export type SessionSettings = {
   voice?: string;
   /** Server-side turn detection. FRIDAY's own endpointing stays the default; this is for engines that insist. */
   serverVad?: boolean;
+  /** The turn's speaking language (hi-IN, en-IN); only the Gemini shape sends it, and only where the model takes it. */
+  language?: string;
+  /** Words the ear should expect (the owner's name, the wake word, FRIDAY); Gemini shape only. */
+  vocabulary?: string[];
+  /** Functions the provider may ask FRIDAY to run; every call goes through FRIDAY's own tool gate and approvals. */
+  tools?: { name: string; description?: string; parameters?: Record<string, unknown> }[];
 };
+
+/** One function call a realtime provider asked for (Gemini `toolCall.functionCalls`). */
+export type RealtimeFunctionCall = { id: string; name: string; args: Record<string, unknown> };
+
+/**
+ * How long a realtime connection is kept before FRIDAY renews it, by provider and model (electron/realtime-adapters.cjs
+ * `renewalAfterMs` has the same numbers): Gemini Live about 60 min on gemini-live-1 / gemini-4-live and about 10 min on
+ * older Live models (session-management page, 2026-12-20), OpenAI 60 min (official guide, 2026-11-08); renewed early.
+ */
+export function renewalAfterMs(provider: string, model = ""): number {
+  if (provider === "gemini")
+    return /^(gemini-live-1|gemini-4-live)(-|$)/i.test(model) ? 55 * 60_000 : 9 * 60_000;
+  return 55 * 60_000;
+}
 
 /**
  * Which `session.update` shape a server takes. `ga` is the current OpenAI Realtime interface (a `type: "realtime"`
@@ -102,6 +123,27 @@ export const clientEvents = {
         },
       },
     },
+  }),
+  /**
+   * The Gemini Live shape (translated by electron/realtime-adapters.cjs): the flat start plus the turn language, the
+   * vocabulary and the function declarations, which only the Gemini adapter reads (OpenAI would refuse the keys).
+   */
+  startGemini: (settings: SessionSettings) => {
+    const base = clientEvents.start(settings);
+    return {
+      ...base,
+      session: {
+        ...base.session,
+        ...(settings.language ? { language: settings.language } : {}),
+        ...(settings.vocabulary?.length ? { vocabulary: settings.vocabulary.slice(0, 100) } : {}),
+        ...(settings.tools?.length ? { tools: settings.tools.slice(0, 64) } : {}),
+      },
+    };
+  },
+  /** FRIDAY's answers to function calls, after its own tool gate and approvals. */
+  toolResponse: (responses: { id: string; name: string; response: Record<string, unknown> }[]) => ({
+    type: "tool.response",
+    responses,
   }),
   audio: (base64: string) => ({ type: "input_audio_buffer.append", audio: base64 }),
   commit: () => ({ type: "input_audio_buffer.commit" }),
@@ -184,6 +226,11 @@ export type GateInput = {
   surface: "auto" | "manual";
   paused: boolean;
   paidAccess: boolean;
+  /**
+   * The model is free on official evidence (electron/model-access.cjs, per model): a free-proven model needs no paid
+   * unlock. Consent, privacy mode off and a saved key are still required, and main re-checks all of it.
+   */
+  freeProven?: boolean;
   cloudKey: boolean;
   privacyMode: boolean;
   /** The owner said yes to sending microphone audio to this provider for this session. */
@@ -209,7 +256,7 @@ export function realtimeGate(input: GateInput): GateResult {
       reasons.push("a cloud session must use an encrypted wss:// address");
     if (LOOPBACK.test(input.url))
       reasons.push("that address is on this PC, so it is a local engine");
-    if (!input.paidAccess) reasons.push("paid access is off");
+    if (!input.paidAccess && input.freeProven !== true) reasons.push("paid access is off");
     if (!input.cloudKey) reasons.push("no provider key is saved");
     if (input.privacyMode)
       reasons.push("Keep speech on this PC is on, so microphone audio stays here");

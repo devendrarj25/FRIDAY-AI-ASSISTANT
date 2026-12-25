@@ -79,7 +79,6 @@ describe("production capability map", () => {
 describe("production must not present mock operational state", () => {
   it("gates every mock.ts import behind desktop/preview detection", () => {
     const files = [
-      "src/routes/tools.tsx",
       "src/routes/modules.tsx",
       "src/routes/logs.tsx",
       "src/lib/friday/use-kernel-status.ts",
@@ -89,8 +88,15 @@ describe("production must not present mock operational state", () => {
       expect(src, file).toMatch(/from ["']@\/lib\/friday\/mock["']|from ["']\.\/mock["']/);
       expect(src, file).toMatch(/isDesktopApp|supported/);
     }
-    expect(read("src/routes/tools.tsx")).toContain(": []");
-    expect(read("src/routes/tools.tsx")).toContain("sampleRuntimes");
+    // Tools shows no sample rows at all: no mock import, the honest desktop-only state for tools, and no runtime
+    // rows outside the desktop (stronger than gating the sample data).
+    const tools = read("src/routes/tools.tsx");
+    expect(tools).not.toMatch(/from ["']@\/lib\/friday\/mock["']/);
+    expect(tools).not.toMatch(/sampleRuntimes|sampleTools/);
+    expect(tools).toMatch(
+      /!supported \? \(\s*<EmptyState[\s\S]{0,120}title="Tools run in the desktop app"/,
+    );
+    expect(tools).toMatch(/const runtimes: RuntimeRow\[\] = supported\s*\?[\s\S]{0,600}: \[\];/);
     expect(read("src/lib/friday/use-friday-live.ts")).not.toMatch(/from ["']\.\/hud["']/);
   });
 });

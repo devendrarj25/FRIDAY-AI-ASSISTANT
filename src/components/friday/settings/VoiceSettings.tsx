@@ -61,6 +61,7 @@ import {
   preferences,
   sanitizeLocalVoiceStyle,
   sanitizeConfirmLevel,
+  sanitizeHinglishScript,
   type LocalVoiceStyle,
   sanitizeStreamEngine,
   sanitizeVoiceEars,
@@ -231,6 +232,26 @@ export function VoiceSettings() {
                 </option>
               ))}
             </select>
+          </label>
+          <label className="block">
+            <span className="label-xs text-muted-foreground">Hinglish script</span>
+            <select
+              value={sanitizeHinglishScript(prefs.voice.hinglishScript)}
+              onChange={(e) =>
+                preferences.setVoice({ hinglishScript: sanitizeHinglishScript(e.target.value) })
+              }
+              className="hud-tile mt-1 w-full rounded-ctl border border-primary/25 bg-transparent px-2.5 py-1.5 font-mono text-xs text-foreground"
+            >
+              <option value="devanagari" className="bg-background">
+                Devanagari (default)
+              </option>
+              <option value="roman" className="bg-background">
+                Roman letters (mixed speech never goes to the Hindi ear)
+              </option>
+            </select>
+            <span className="mt-1 block text-meta-sm text-muted-foreground">
+              How a mixed Hindi-English line is written when heard. Clear English stays English.
+            </span>
           </label>
           <VoiceRecognitionPack />
           <div className="flex flex-wrap items-center justify-between gap-2 sm:col-span-2">

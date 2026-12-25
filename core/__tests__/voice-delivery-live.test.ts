@@ -434,9 +434,10 @@ describe("wiring (source-pinned; the speaker cannot run here)", () => {
     expect(mode).toContain("this.taggedLines.add(prepared)");
     expect(mode).toMatch(/const tagged = this\.taggedLines\.delete\(spoken\)/);
     expect(mode).toMatch(/this\.spokenText = stripDeliveryTags\(spoken\)/);
-    // TEST_REWRITE_OK: a reply piece is handed to the speech queue one sentence at a time (no sentence is capped away).
+    // TEST_REWRITE_OK: a reply piece is handed to the speech queue one sentence at a time; each sentence passes the
+    // spoken cap of a voice turn first (three sentences or about 400 characters, then one tail line).
     expect(mode).toMatch(
-      /for \(const sentence of sentencesOfPiece\(piece\)\) \{[\s\S]{0,300}this\.speak\(sentence, \{ reply: true,/,
+      /for \(const sentence of sentencesOfPiece\(piece\)\) \{[\s\S]{0,700}const step = spokenCapStep\(this\.spokenCap, sentence\);[\s\S]{0,500}this\.speak\(sentence, \{ reply: true,/,
     );
     // only the streamed reply is marked as one
     expect(mode.match(/reply: true/g)?.length).toBe(1);

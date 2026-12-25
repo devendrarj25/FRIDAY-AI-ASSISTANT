@@ -1,6 +1,7 @@
 {
   "diskStopGb": 8,
   "diskLowGb": 25,
+  "buildNeedGb": 15,
   "planHeadroom": 1.3,
   "ramSlack": 0.93,
   "osMinBuild": 22000,

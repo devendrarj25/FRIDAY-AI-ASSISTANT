@@ -560,6 +560,8 @@ life.on((event, detail) => {
     (detail.state === "SHUTTING_DOWN" || detail.state === "EXITED" || detail.state === "RESTARTING")
   ) {
     appLifecycle.setQuitting(true);
+    // A quit or a restart ends every background toolkit job (a recording is finalised, a keep-awake hold released).
+    stopToolkitJobs("quit");
   }
 });
 exitNow = (code, reason) => life.exitNow(code, reason);
@@ -818,6 +820,18 @@ const modulePack = loadNamed("module-pack", () => require("./module-pack.cjs"));
 const pluginPack = loadNamed("plugin-pack", () => require("./plugin-pack.cjs"));
 const workflowPack = loadNamed("workflow-pack", () => require("./workflow-pack.cjs"));
 const fridayTools = loadNamed("tools", () => require("./tools.cjs"));
+// The shared toolkit runtime (programs, Python, PowerShell, folders, fetch, health) and the one owner of the jobs a
+// toolkit leaves running (timers, recordings, downloads, keep-awake); both read on first use.
+const toolkitRuntime = lazyModule(() => require("./toolkit-runtime.cjs"));
+const toolkitJobs = lazyModule(() => require("./toolkit-jobs.cjs"));
+// Client tools (the model's safe toolkit actions) and the PC-control action list; read on first use.
+const toolModelBridge = lazyModule(() => require("./tool-model-bridge.cjs"));
+// The catalogue last pushed to the kernel (wire name → toolkit action) and the push debounce (see pushToolCatalog).
+let toolCatalog = { tools: [], byWire: new Map() };
+let toolCatalogTimer = null;
+// The toolkit health owner (toolpacks:health) sets this to its cached read `{[toolkitId]: {ok}}`; null keeps the
+// manifest's own health.
+let toolCatalogHealthSource = null;
 const fridayModules = loadNamed("modules", () => require("./modules.cjs"));
 const connectors = loadNamed("connectors", () => require("./connectors.cjs"));
 const mcpServer = loadNamed("mcp-server", () => require("./mcp-server.cjs"));
@@ -2114,6 +2128,10 @@ function send(channel, payload) {
     return;
   }
   if (typeof channel === "string" && channel.startsWith("chat:")) chatDeltas.flush();
+  if (channel === "capabilities:changed" || channel === "installer:catalog-changed")
+    scheduleToolCatalogPush();
+  // An install, an update or a scan changed what is on this PC: every toolkit's health is read again.
+  if (channel === "installer:catalog-changed") clearToolkitHealth();
   sendNow(channel, payload);
 }
 
@@ -3032,6 +3050,7 @@ function connectSessionStream() {
       send("session:delta", message.data);
     else if (message.type === "privacy.ask") void handleCompanionPrivacyAsk(message.data || {});
     else if (message.type === "governor.lease.ask") void handleKernelLeaseAsk(message.data || {});
+    else if (message.type === "desktop.tool_call") void answerDesktopToolCall(message.data || {});
     else if (message.type === "governor.lease.release") kernelLeaseRelease(message.data?.id);
     else if (message.type === "billing.spent") {
       // The kernel spent a one-shot unlock at its own provider boundary. The
@@ -3224,7 +3243,12 @@ async function waitForKernel(timeoutMs = 20000, { fetchMs = 800 } = {}) {
             void syncKernelModels(true);
             // The desktop's enabled-module set becomes the kernel's: nothing is imported there until a module is called.
             void syncKernelModules();
+            // The owner's Tools switches become the kernel's: the planner and model schemas follow them.
+            void refreshKernelToolRisk().finally(() => syncKernelToolState());
             serviceHealth.invalidate();
+            // A GPU onnxruntime that setup proved and a later pip road replaced with the CPU wheel is put back once,
+            // in the background (electron/kernel-deps.cjs). Best effort: it never holds the boot.
+            healOnnxRuntimeOnce();
             // A start that gave up before the kernel answered ("kernel is not responding") is made true: the same flow
             // runs once more now. Only that case; a normal start is never run twice.
             if (!startupJob && lastStartup && lastStartup.kernelAlive === false) void runStartup();
@@ -3238,6 +3262,37 @@ async function waitForKernel(timeoutMs = 20000, { fetchMs = 800 } = {}) {
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
   return false;
+}
+
+/**
+ * The kernel's tool switches, derived from the one enable store by tools.cjs `kernelToolStates`: every toolkit action
+ * names its kernel tool (`kernelTool`) and the kernel tools it mirrors (`mirrors`). A kernel name is off when the owner
+ * turned off any action that maps to it, on when an action that maps to it is on, and left to the kernel's own default
+ * (null) when it is only off by default, so a fresh install keeps today's kernel behaviour.
+ */
+async function syncKernelToolState() {
+  if (!kernelReady || typeof fridayTools.kernelToolStates !== "function") return null;
+  try {
+    const states = fridayTools.kernelToolStates(capabilityRoots());
+    const synced = await kernelRequest("tool.sync_state", { states }, 8000);
+    // The client-tool catalogue follows the same switches, right after them.
+    void pushToolCatalog();
+    return synced;
+  } catch (error) {
+    log(`tool.sync_state failed: ${error?.message || error}`);
+    return null;
+  }
+}
+
+let kernelToolSyncTimer = null;
+/** Many switches in a row become one kernel sync, 500 ms after the last. */
+function scheduleKernelToolSync() {
+  if (kernelToolSyncTimer) clearTimeout(kernelToolSyncTimer);
+  kernelToolSyncTimer = setTimeout(() => {
+    kernelToolSyncTimer = null;
+    void syncKernelToolState();
+  }, 500);
+  if (kernelToolSyncTimer.unref) kernelToolSyncTimer.unref();
 }
 
 /**
@@ -5050,7 +5105,8 @@ async function streamOnceRaw({
                   : {}),
                 // How hard a steerable model should think. The kernel sends a thinking field only
                 // to a model whose record declares a control, and ignores anything else.
-                ...(["low", "medium", "high"].includes(request.reasoningEffort)
+                // "none" (a spoken reply) turns thinking off where the model can, and is the lowest effort where it cannot.
+                ...(["none", "low", "medium", "high"].includes(request.reasoningEffort)
                   ? { reasoningEffort: request.reasoningEffort }
                   : {}),
                 ...(typeof request.runId === "string" && /^[\w.-]{1,64}$/.test(request.runId)
@@ -7611,6 +7667,8 @@ ipcMain.on("voice:state", (_e, state) => {
   // (electron/model-residency.cjs).
   residency.setVoiceMode(state?.mode);
   residency.setMuted(Boolean(state?.paused || state?.muted));
+  // Leaving Auto ends a realtime voice session (Auto is the only microphone session) and forgets its resumption handle.
+  if (state && state.mode !== "auto") closeRealtimeVoice();
   // The live session holds the ear: the worker's own idle unload is off while it lasts (electron/stt.cjs setVoiceHold).
   void stt.setVoiceHold?.(residency.voiceEnginesWanted());
   // The fast model warms ahead of the first spoken turn, after the speech ear: entering Auto asks the ear for its status
@@ -7935,8 +7993,15 @@ function bootWarmNow() {
         require("./voice-weights.cjs").installedSizes(paths.root() || "", fs.existsSync).length > 0,
       // The plan of this PC (size, card) reaches the worker before it starts, as the idle voice-plan task does later.
       plan: () => readVoiceBudget(),
-      warm: () => stt.status(false, { localOnly: true, warm: true }),
+      warm: () => {
+        // The ear warmed at boot is not swept as idle before the window's first voice report (loading only).
+        residency.setBootVoiceIntent?.(storedVoiceIntent());
+        return stt.status(false, { localOnly: true, warm: true });
+      },
       peek: () => stt.status(false, { localOnly: true }),
+      // The chat warm goes after the ear only when voice comes first (Auto, or hands-free); Chat mode warms the chat model.
+      afterEarWarm: (fn) => stt.afterEarWarm(fn),
+      earFirst: () => voiceComesFirst(),
     },
     model: {
       hasIntent: () =>
@@ -7982,6 +8047,29 @@ async function localChatTag() {
   return library.installedChatModel(held, { facts })?.tag || null;
 }
 
+/**
+ * The voice mode the window last stored (`friday.assistant.mode`) and its hands-free switch, read from the state store
+ * before the window reports. Nothing stored reads as not Auto.
+ */
+function storedVoiceIntent() {
+  const read = (name) => {
+    try {
+      return stateStore.readState(stateFile(name));
+    } catch {
+      return null;
+    }
+  };
+  const mode = read("friday.assistant.mode");
+  return {
+    mode: typeof mode === "string" ? mode.toLowerCase() : "",
+    handsFree: read("friday.assistant.handsfree") === true,
+  };
+}
+/** Voice comes first at boot (the stored mode is Auto, or hands-free is on): the chat warm then waits for the ear. */
+function voiceComesFirst() {
+  const intent = storedVoiceIntent();
+  return intent.mode === "auto" || intent.handsFree;
+}
 // Every speech download (first install, a size fetched while another listens, the engine package) reports
 // through one sink, so the Auto window draws one bar from one event shape.
 loadHooks.afterLoad("stt", (engine) =>
@@ -8002,16 +8090,25 @@ loadHooks.afterLoad("stt", (engine) =>
     });
   }),
 );
+/** The speech ear's last status answer (stage, device, plan): the Auto cloud fill reads it without asking again. */
+let lastEarStatus = null;
 ipcMain.handle("voice:stt-status", (_e, request) => {
   const options = request && typeof request === "object" ? request : { force: Boolean(request) };
   const answer = stt.status(Boolean(options.force), {
     localOnly: options.localOnly,
     warm: Boolean(options.warm),
   });
+  Promise.resolve(answer)
+    .then((value) => {
+      if (value && typeof value === "object") lastEarStatus = value;
+    })
+    .catch(() => {});
   // After the status call, so the speech warm it starts is already running and the chat model waits for it.
   if (options.warm) warmFastChatModel();
   return answer;
 });
+// The ear's named facts now (electron/stt.cjs earFactsNow): no probe, no ping, no load. The Auto strip polls it.
+ipcMain.handle("voice:ear-facts", () => stt.earFactsNow());
 ipcMain.handle("voice:stt-install", (_e, request) =>
   stt.install({ upgrade: Boolean(request?.upgrade) }),
 );
@@ -8056,7 +8153,14 @@ async function runVoiceVerify(payload) {
   // The driver's card list is read asynchronously and remembered for a minute: never a blocking nvidia-smi here.
   await weights.refreshNvidiaSmi();
   // A check is read-only: `download` is never taken from the window, only the repair downloads.
-  const { download: _ignored, ...options } = payload || {};
+  const { download: _ignored, loading: _asked, ...options } = payload || {};
+  // While the live ear is loading, the check loads no second copy and spawns no test process beside it: its speech
+  // rows read "skipped: speech model loading (stage, s)" (electron/voice-verify.cjs).
+  let loading = null;
+  if (stt.loadingNow?.()) {
+    const now = await stt.status(false, { localOnly: true }).catch(() => null);
+    loading = { stage: String(now?.stage || "loading"), seconds: Number(now?.stageSeconds) || 0 };
+  }
   return voiceVerify.verifyVoiceRuntime({
     ...options,
     hardwareFacts: () => facts,
@@ -8064,6 +8168,9 @@ async function runVoiceVerify(payload) {
     cudaRuntimeReady,
     // The check tests the engine the app listens with: same device, and through the loaded worker when there is one.
     gpuEnv: stt.speechGpuEnv(),
+    ...(loading ? { loadModel: false, loading } : {}),
+    cudaBlocked: Boolean(stt.cudaBlocked?.()),
+    cudaBlock: stt.cudaBlockInfo?.() || null,
     live: {
       resident: stt.residentEar,
       speakPcm: (request) => neuralVoice.speakPcm(request),
@@ -8138,7 +8245,24 @@ async function readVoiceBudget() {
 }
 // The first speech worker start waits a moment (3 s) for this plan, so it starts on the device the plan chose.
 loadHooks.afterLoad("stt", (engine) => engine.setPlanSource(() => readVoiceBudget()));
+// A GPU speech proof of setup or Doctor that passed after the speech card block was set clears that block, once.
+loadHooks.afterLoad("stt", (engine) => {
+  try {
+    const proof = require("./voice-weights.cjs").readGpuSmoke(
+      paths.root() || getWorkspaceRoot() || "",
+    )?.proof;
+    if (proof) engine.noteGpuProof?.({ ok: proof.ok === true, at: proof.at });
+  } catch {
+    /* no proof record: the block stands until it ends or the owner retries the card */
+  }
+});
 ipcMain.handle("voice:budget", () => readVoiceBudget());
+// Retry on GPU (the Auto strip and Voice diagnostics, shown only while the speech card block is set): the block is
+// cleared and the live ear is warmed again on the card. Loading only: no microphone opens here.
+ipcMain.handle("voice:retry-gpu", async () => {
+  stt.clearCudaBlock();
+  return { ok: true, status: await stt.status(true, { localOnly: true, warm: true }) };
+});
 ipcMain.handle("voice:restore", (_e, id) => {
   if (typeof id !== "string" || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(id)) {
     return { ok: false, revision: "", error: "unknown voice model id" };
@@ -8259,18 +8383,27 @@ ipcMain.handle("plugins:dispatch", (_e, hook, payload, options) =>
 // then carries a signed, single-use authorization the kernel can verify.
 let toolRiskCache = { at: 0, risk: new Map() };
 
-async function toolRisk(name) {
-  if (Date.now() - toolRiskCache.at > 60_000) {
-    try {
-      const listed = await kernelRequest("tool.list", {}, 8000);
-      toolRiskCache = {
-        at: Date.now(),
-        risk: new Map((listed?.tools || []).map((t) => [t.name, t.risk])),
-      };
-    } catch {
-      /* keep the previous map; unknown tools stay at the strictest tier */
-    }
+/** Re-reads the kernel's tool tiers (at most once a minute); the toolkit actions' effective tiers follow them. */
+async function refreshKernelToolRisk() {
+  if (Date.now() - toolRiskCache.at <= 60_000) return;
+  try {
+    const listed = await kernelRequest("tool.list", {}, 8000);
+    toolRiskCache = {
+      at: Date.now(),
+      risk: new Map((listed?.tools || []).map((t) => [t.name, t.risk])),
+    };
+    const before = capabilityIndex.kernelRiskVersion?.();
+    capabilityIndex.setKernelRisk?.(listed?.tools || []);
+    // The Tools page, the router and the voice path re-read the effective tiers once the kernel has named them.
+    if (before !== capabilityIndex.kernelRiskVersion?.())
+      send("capabilities:changed", { kernelRisk: true });
+  } catch {
+    /* keep the previous map; unknown tools stay at the strictest tier */
   }
+}
+
+async function toolRisk(name) {
+  await refreshKernelToolRisk();
   return toolRiskCache.risk.get(name) || "exec";
 }
 
@@ -8318,7 +8451,27 @@ function routeToolAskNotice(target, name) {
   }
 }
 
-async function askOwnerForTool(name, risk, args) {
+/**
+ * A toolkit action's own approval question with its `{key}` placeholders filled from the call's arguments. The values
+ * are the caller's data: shown as plain text, one line, cut short, never read as anything else. No prompt gives "".
+ */
+function fillApprovalPrompt(prompt, args) {
+  const text = typeof prompt === "string" ? prompt.trim() : "";
+  if (!text) return "";
+  const values = args && typeof args === "object" ? args : {};
+  return text
+    .replace(/\{([A-Za-z_][\w]*)\}/g, (_match, key) => {
+      const value = values[key];
+      if (value === undefined || value === null || typeof value === "object") return "…";
+      const plain = String(value)
+        .replace(/[\u0000-\u001f\u007f]+/g, " ")
+        .trim();
+      return plain.length > 120 ? `${plain.slice(0, 119)}…` : plain || "…";
+    })
+    .slice(0, 600);
+}
+
+async function askOwnerForTool(name, risk, args, prompt = "") {
   const target = liveWin();
   if (!target) return { granted: false, remember: false };
   routeToolAskNotice(target, name);
@@ -8330,7 +8483,7 @@ async function askOwnerForTool(name, risk, args) {
       defaultId: 1,
       cancelId: 1,
       title: "FRIDAY needs your permission",
-      message: `Allow FRIDAY to run “${name}”?`,
+      message: (typeof prompt === "string" && prompt) || `Allow FRIDAY to run “${name}”?`,
       detail: toolAuthority.describe(name, risk, args),
       checkboxLabel: "Remember this choice for this tool",
       checkboxChecked: false,
@@ -8340,14 +8493,96 @@ async function askOwnerForTool(name, risk, args) {
   });
 }
 
+const RISK_RANK = { safe: 0, write: 1, exec: 2 };
+
+/** The stricter of two risk tiers; an unknown tier counts as exec, and a missing one is ignored. */
+function strongerRisk(a, b) {
+  const tier = (value) => (value in RISK_RANK ? value : "exec");
+  if (b === undefined || b === null || b === "") return tier(a);
+  return RISK_RANK[tier(a)] >= RISK_RANK[tier(b)] ? tier(a) : tier(b);
+}
+
 /**
- * The gate every tool call passes before the kernel sees it. The owner's stored rules and permission toggles decide
- * first; the autonomy dial then applies (electron/tool-gate.cjs): at Full a write or exec call runs without a prompt,
- * a stopped FRIDAY refuses it, anything else asks. What the dial never covers stays: the app's own shutdown and
- * restart always ask, and an allowed call still carries a signed authorization bound to its exact arguments, so the
- * kernel's argument policy and its secret and credential refusals apply at every dial.
+ * The owner's stored choice across every name one call goes by (a toolkit action `T#a`, its toolkit `T`, its legacy
+ * ids, a kernel tool name): a deny anywhere wins, then an ask, then an allow. Nothing stored gives "".
  */
-async function authorizeToolCall(name, args) {
+function strictestStoredChoice(keys, policy) {
+  const stored = keys.map((key) => policy[key]).filter(Boolean);
+  if (stored.includes("deny")) return "deny";
+  if (stored.includes("ask")) return "ask";
+  if (stored.includes("allow")) return "allow";
+  return "";
+}
+
+/**
+ * The one gate every tool call passes, whatever runs it (a kernel tool, a catalog toolkit action, a skill, a module).
+ * The owner's stored rules and permission toggles decide first; the autonomy dial then applies
+ * (electron/tool-gate.cjs): at Full a write or exec call runs without a prompt, a stopped FRIDAY refuses it, anything
+ * else asks, and a question nobody answers is no. A late Allow after Stop everything no longer runs it. A stored allow
+ * never covers write or exec (tool-authority.cjs). `policyKeys` are the other names the same call goes by.
+ */
+async function gateToolCall(name, risk, args, { policyKeys = [], prompt = "" } = {}) {
+  const tier = strongerRisk(risk);
+  const keys = [
+    ...new Set([name, ...(Array.isArray(policyKeys) ? policyKeys : [])].map(String)),
+  ].filter(Boolean);
+  const policy = toolPolicy();
+  const stored = strictestStoredChoice(keys, policy);
+  let owned = toolAuthority.decide(name, tier, stored ? { [name]: stored } : {});
+  for (const key of keys) owned = applyOwnerPermissionOverlay(key, tier, owned);
+  const state = ownerAutonomyState();
+  const gated = toolGate.gateDecision({
+    risk: tier,
+    decision: owned,
+    dial: state.dial,
+    halted: state.halted,
+    stored,
+  });
+  const haltedReason = `Stop everything is on, so “${name}” was not run. Resume FRIDAY to run it.`;
+  if (gated.decision === "deny") {
+    return {
+      allowed: false,
+      risk: tier,
+      halted: gated.reason === "halted",
+      reason:
+        gated.reason === "halted"
+          ? haltedReason
+          : `“${name}” is blocked by your permission settings.`,
+    };
+  }
+  if (gated.decision === "ask") {
+    const answer = await askOwnerForTool(name, tier, args || {}, prompt);
+    persistToolDecision(name, tier, answer.granted, answer.remember);
+    // Stop everything may have been pressed while the question was open: a late "allow" no longer runs it.
+    if (answer.granted && ownerAutonomyState().halted === true) {
+      return { allowed: false, risk: tier, halted: true, reason: haltedReason };
+    }
+    if (!answer.granted) {
+      return {
+        allowed: false,
+        risk: tier,
+        timedOut: answer.timedOut === true,
+        reason: answer.timedOut
+          ? `No answer in time, so “${name}” was not run.`
+          : `You denied “${name}”.`,
+      };
+    }
+    return { allowed: true, risk: tier, asked: true };
+  }
+  if (gated.reason === "full-autonomy") {
+    log(`tool ${name} (${tier}) allowed without a prompt: autonomy is Full`);
+  }
+  return { allowed: true, risk: tier, asked: false };
+}
+
+/**
+ * The gate every kernel tool call passes before the kernel sees it: `gateToolCall`, then a signed authorization.
+ * What the dial never covers stays: the app's own shutdown and restart always ask, and an allowed call still carries
+ * a signed authorization bound to its exact arguments, so the kernel's argument policy and its secret and credential
+ * refusals apply at every dial. `minRisk` raises the tier (a toolkit action may be stricter than its kernel tool);
+ * `policyKeys` adds the toolkit names the owner may have set a rule on.
+ */
+async function authorizeToolCall(name, args, options = {}) {
   if (appLifecycle.alwaysAsk(name)) {
     // Stop everything holds here too, before the question and after it (a late Allow no longer runs it).
     const halted = {
@@ -8363,55 +8598,13 @@ async function authorizeToolCall(name, args) {
     if (ownerAutonomyState().halted === true) return halted;
     return { allowed: true, risk: "exec", authorization: null, desktop: true };
   }
-  const risk = await toolRisk(name);
-  const owned = applyOwnerPermissionOverlay(
-    name,
-    risk,
-    toolAuthority.decide(name, risk, toolPolicy()),
-  );
-  const state = ownerAutonomyState();
-  const gated = toolGate.gateDecision({
-    risk,
-    decision: owned,
-    dial: state.dial,
-    halted: state.halted,
-    stored: toolPolicy()[name],
+  const risk = strongerRisk(await toolRisk(name), options.minRisk);
+  const verdict = await gateToolCall(name, risk, args, {
+    policyKeys: options.policyKeys,
+    prompt: options.prompt,
   });
-  if (risk === "safe" && gated.decision === "allow")
-    return { allowed: true, authorization: null, risk };
-  if (gated.decision === "deny") {
-    return {
-      allowed: false,
-      risk,
-      reason:
-        gated.reason === "halted"
-          ? `Stop everything is on, so “${name}” was not run. Resume FRIDAY to run it.`
-          : `“${name}” is blocked by your permission settings.`,
-    };
-  }
-  if (gated.decision === "ask") {
-    const answer = await askOwnerForTool(name, risk, args);
-    persistToolDecision(name, risk, answer.granted, answer.remember);
-    // Stop everything may have been pressed while the question was open: a late "allow" no longer runs it.
-    if (answer.granted && ownerAutonomyState().halted === true) {
-      return {
-        allowed: false,
-        risk,
-        reason: `Stop everything is on, so “${name}” was not run. Resume FRIDAY to run it.`,
-      };
-    }
-    if (!answer.granted) {
-      return {
-        allowed: false,
-        risk,
-        reason: answer.timedOut
-          ? `No answer in time, so “${name}” was not run.`
-          : `You denied “${name}”.`,
-      };
-    }
-  } else if (gated.reason === "full-autonomy") {
-    log(`tool ${name} (${risk}) allowed without a prompt: autonomy is Full`);
-  }
+  if (!verdict.allowed) return verdict;
+  if (risk === "safe" && !verdict.asked) return { allowed: true, authorization: null, risk };
   return {
     allowed: true,
     risk,
@@ -8909,7 +9102,7 @@ function applyOwnerPermissionOverlay(name, risk, decision) {
   }
   if (
     ownerPrefToggle("pcControlApproval", true) &&
-    /(mouse|keyboard|screenshot|window|desktop|pc\.)/i.test(String(name || "")) &&
+    toolModelBridge.isPcControl(name) &&
     decision === "allow"
   ) {
     return "ask";
@@ -8931,6 +9124,8 @@ ipcMain.handle("prefs:set", async (_e, value) => {
   const file = preferencesFile();
   latestPreferences = value;
   applyOwnerPreferenceEffects(value);
+  // Keep speech on this PC turned on: a realtime voice session closes at once and its resumption handle is dropped.
+  if (value?.voice?.privacyMode === true) closeRealtimeVoice();
   return persistQueue.submit("prefs", value, {
     write: async (body, { shouldCommit }) =>
       safeWrite.writeJsonSafeAsync(file, body, 2, { shouldCommit }),
@@ -10940,6 +11135,8 @@ const loadLeases = require("./load-lease.cjs").createLoadLeases({
   notify: (line) => send("governor:notice", { line }),
 });
 loadHooks.afterLoad("stt", (engine) => engine.setLoadLeases(loadLeases));
+// A plan-restart re-warm of the speech worker never runs while Stop everything is on.
+loadHooks.afterLoad("stt", (engine) => engine.setRewarmGate?.(() => !governor?.status?.().halted));
 // Core's start and the Ollama server's start take their turn in the same one-at-a-time model-load slot. While stop
 // everything is on nothing starts.
 modelsApi.setLoadLane?.(async (run, options) => {
@@ -10972,7 +11169,11 @@ modelPrewarm = require("./model-prewarm.cjs").createPrewarm({
   warm: ({ tag }) => {
     const startedAt = Date.now();
     return loadLeases
-      .runLoad("prefetch", () => modelsApi.ollamaWarm(tag))
+      .runLoad("prefetch", () => modelsApi.ollamaWarm(tag), {
+        // A voice load pre-empts a warm-up: the warm is unloaded (keep_alive 0) so the speech model gets the card.
+        cancel: () => modelsApi.ollamaUnload(tag),
+        label: `${tag} warm`,
+      })
       .then((slot) => {
         if (slot?.ran) coldLoadStats.record(tag, Date.now() - startedAt);
         return { ok: Boolean(slot?.ran) };
@@ -11988,6 +12189,9 @@ function recordInventory(scan) {
     version: productVersion(),
     // Models a local build on this PC holds get a `localSource` row in inventory.json.
     localSources: () => discoverLocalBuilds(root),
+    // One row per toolkit (kind "toolkit"), so the kernel's friday.inventory knows which toolkits are ready.
+    toolkits: () => toolkitInventoryItems(),
+    toolkitHealth: () => toolkitRuntime.healthSnapshot(),
   });
   if (readinessTrace.backgroundWorkAllowed()) void runPostUpdateModelCheck();
 }
@@ -12158,6 +12362,10 @@ ipcMain.on("autonomy:halt-sync", (event, halted) => {
     return;
   }
   event.returnValue = autonomyReader.signalHalted(halted);
+  // Stop everything ends every background toolkit job (timers, alarms, recordings, downloads, keep-awake) at once.
+  if (halted === true) stopToolkitJobs("halted");
+  // Stop everything closes a realtime voice session too, and drops its resumption handle (a fresh talk next time).
+  if (halted === true) closeRealtimeVoice();
   // Stop everything halts every lane of the resource governor; turning it off lets them move again.
   if (governor) {
     if (halted === true) void governor.haltAll("stop-everything").catch(() => {});
@@ -14353,6 +14561,35 @@ function checkUpdateHealth(attempt = 0) {
   }
 }
 
+/**
+ * The boot self-heal of the GPU onnxruntime build (electron/kernel-deps.cjs healOnnxRuntimeIfReplaced): it runs only
+ * when setup proved onnxruntime-gpu on this PC and the venv now holds the CPU wheel with no CUDA or DirectML provider.
+ * Once per app run; never throws.
+ */
+let ortHealAsked = false;
+function healOnnxRuntimeOnce() {
+  if (ortHealAsked) return;
+  ortHealAsked = true;
+  const root = getWorkspaceRoot();
+  if (!root) return;
+  resolvePython(null)
+    .then((python) =>
+      python
+        ? require("./kernel-deps.cjs").healOnnxRuntimeIfReplaced({
+            root,
+            python,
+            log: (line) => log(`[ort-heal] ${line}`),
+          })
+        : { healed: false },
+    )
+    .then((result) => {
+      if (!result?.healed) return;
+      log("[ort-heal] GPU onnxruntime restored");
+      toolchain.loadPipFreeze?.(true)?.catch?.(() => {});
+    })
+    .catch(() => {});
+}
+
 /** Packages a newer version added to kernel/requirements.txt, installed once in the background. */
 async function syncKernelDepsNow() {
   try {
@@ -15374,19 +15611,20 @@ async function rebuildRootIndexes(root, { ms = 0 } = {}) {
 }
 ipcMain.handle("root:registry", () => rebuildRootIndexes(getWorkspaceRoot()));
 
-ipcMain.handle("capabilities:list", () => capabilityIndex.list(capabilityRoots()));
+// Sliced (electron/capabilities.cjs listAsync): a large tree is scanned or validated in short steps, so the window keeps
+// its answers while the list is built, and calls made while one runs share it.
+ipcMain.handle("capabilities:list", () => capabilityIndex.listAsync(capabilityRoots()));
 ipcMain.handle("capabilities:reset-builtin", (_e, id) => {
   const result = capabilityIndex.resetBuiltin(capabilityRoots(), String(id || ""));
   if (result.ok) send("capabilities:changed", { reset: result.id });
   return result;
 });
-ipcMain.handle("capabilities:set-enabled", async (_e, id, enabled) => {
-  const key = String(id || "");
-  const result = capabilityIndex.setEnabled(capabilityRoots(), key, enabled);
-  if (result.ok && key.startsWith("plugins/")) {
+/** What turning one capability on or off also does outside the index: plugins and modules tell their own runtimes. */
+async function applyCapabilityToggle(key, enabled) {
+  if (key.startsWith("plugins/")) {
     plugins.setEnabled(capabilityRoots(), key, enabled);
   }
-  if (result.ok && key.startsWith("modules/")) {
+  if (key.startsWith("modules/")) {
     try {
       await fridayModules.setEnabled(capabilityRoots(), key, enabled, {
         kernelToggle: (name, on) => kernelRequest("module.toggle", { name, enabled: on }, 8000),
@@ -15394,6 +15632,72 @@ ipcMain.handle("capabilities:set-enabled", async (_e, id, enabled) => {
     } catch (error) {
       log(`module.toggle after Enable failed: ${error?.message || error}`);
     }
+  }
+}
+
+ipcMain.handle("capabilities:set-enabled", async (_e, id, enabled) => {
+  const key = String(id || "");
+  const result = capabilityIndex.setEnabled(capabilityRoots(), key, enabled);
+  if (result.ok) {
+    await applyCapabilityToggle(key, enabled);
+    // Every page and the brain re-read from the one store; the kernel's tool switches follow.
+    send("capabilities:changed", { id: key, enabled: Boolean(enabled) });
+    scheduleKernelToolSync();
+  }
+  return result;
+});
+
+/** At most this many switches in one bulk change (the Tools page's "Select all shown" stays far below it). */
+const BULK_ENABLE_LIMIT = 2000;
+
+/**
+ * Many switches in one write (`capabilities.setEnabledMany`), one `capabilities:changed` broadcast and one kernel sync.
+ * `explicit` (turning on an action whose default is off) is honoured only from FRIDAY's own window, where it follows the
+ * owner's confirmation in the per-action switch.
+ */
+ipcMain.handle("capabilities:set-enabled-many", async (e, changes) => {
+  if (!Array.isArray(changes))
+    return { ok: false, error: "Expected a list of changes.", applied: [], refused: [] };
+  if (changes.length > BULK_ENABLE_LIMIT)
+    return {
+      ok: false,
+      error: `At most ${BULK_ENABLE_LIMIT} changes at once.`,
+      applied: [],
+      refused: [],
+    };
+  const trusted = fromMainWindow(e);
+  const list = changes
+    .filter((change) => change && typeof change === "object" && typeof change.id === "string")
+    .map((change) => {
+      // `enabled: null` or `reset: true` removes the switch (a toolkit's reset clears its action switches too), so
+      // the item follows its defaults again: the safe direction, open to any caller.
+      const reset = change.reset === true || change.enabled === null;
+      const entry = { id: change.id, enabled: reset ? null : change.enabled === true };
+      if (change.reset === true) entry.reset = true;
+      if (!reset && trusted && change.explicit === true) entry.explicit = true;
+      return entry;
+    });
+  if (typeof capabilityIndex.setEnabledMany !== "function")
+    return {
+      ok: false,
+      error: "Bulk changes are not available in this build.",
+      applied: [],
+      refused: [],
+    };
+  const result = capabilityIndex.setEnabledMany(capabilityRoots(), list);
+  const applied = Array.isArray(result?.applied) ? result.applied : [];
+  for (const done of applied) {
+    const key = String(typeof done === "string" ? done : done?.id || "");
+    if (!key.startsWith("plugins/") && !key.startsWith("modules/")) continue;
+    const wanted =
+      typeof done === "object" && done && typeof done.enabled === "boolean"
+        ? done.enabled
+        : list.find((change) => change.id === key)?.enabled === true;
+    await applyCapabilityToggle(key, wanted);
+  }
+  if (applied.length > 0) {
+    send("capabilities:changed", { bulk: applied.length });
+    scheduleKernelToolSync();
   }
   return result;
 });
@@ -15420,6 +15724,7 @@ async function verifyInstalledCapability(id) {
   capabilityIndex.markVerified(roots, id, result);
   send("capabilities:verified", { id, ...result });
   send("capabilities:changed", { verified: id, enabled: result.ok });
+  scheduleKernelToolSync();
   return result;
 }
 
@@ -15433,6 +15738,9 @@ async function verifyInstalledCapabilities(ids) {
 ipcMain.handle("capabilities:install", async (_e, pack) => {
   const result = capabilityIndex.installPack(capabilityRoots(), pack);
   if (!result.ok) return result;
+  // A shipped toolkit (or one of its actions) is already installed: nothing was written, so there is nothing to
+  // check in the sandbox, and its switch is the Tools page's.
+  if (result.builtin) return result;
   send("capabilities:changed", { tree: result.tree, installed: result.id });
   const verification = await verifyInstalledCapability(result.id);
   return { ...result, enabled: verification.ok, verification };
@@ -16219,6 +16527,15 @@ function runStartup() {
 
 // ---- Realtime speech engine on this PC (the pipe only; the renderer decides whether a session may start) ----
 const realtimeSessions = require("./realtime-session.cjs").createRealtimeSessions();
+/** Close every realtime voice session and drop the resumption handles (privacy on, Stop everything, leaving Auto). */
+function closeRealtimeVoice() {
+  try {
+    if (realtimeSessions.count() > 0) realtimeSessions.closeAll({ forget: true });
+    else realtimeSessions.forgetResume();
+  } catch {
+    /* no session open */
+  }
+}
 ipcMain.handle("realtime:open", (e, id, url) =>
   realtimeSessions.start(String(id || ""), String(url || ""), {
     onOpen: () => e.sender.send("realtime:opened", { id }),
@@ -16226,23 +16543,57 @@ ipcMain.handle("realtime:open", (e, id, url) =>
     onClose: (reason) => e.sender.send("realtime:closed", { id, reason }),
   }),
 );
-// A cloud session is paid and sends microphone audio off this PC. The renderer gate decides first; these
-// conditions are checked again here, and the key is read here, so the renderer never holds it.
-ipcMain.handle("realtime:open-cloud", (e, id, providerId, model, consent) => {
+// A cloud session sends microphone audio off this PC. The renderer gate decides first; these conditions are checked
+// again here (electron/realtime-session.cjs cloudOpenGate: consent, Keep speech on this PC, the billing firewall per
+// model), and the key is read here, so the renderer never holds it. A Gemini Live model the billing record proves free
+// passes without the paid unlock; an empty model is the newest free-proven Live model the provider lists today.
+ipcMain.handle("realtime:open-cloud", async (e, id, providerId, model, consent) => {
   const provider = String(providerId || "");
   if (consent !== true)
     return { ok: false, error: "you have not said yes to sending audio for this session" };
   if (voicePrivacyOn()) return { ok: false, error: "Keep speech on this PC is on" };
-  const paid = billingPolicy.paidUnlocked(billingState());
-  if (!paid.allowed) return { ok: false, error: paid.reason };
   const key = modelsApi.readKeys(keyStoreRoot())?.[provider] || null;
   if (!key) return { ok: false, error: "no provider key is saved" };
-  return realtimeSessions.startCloud(String(id || ""), provider, String(model || ""), key, {
+  const isFree = (p, m) => require("./model-access.cjs").modelFreeOnEvidence(p, m);
+  let wanted = String(model || "").trim();
+  if (!wanted && provider === "gemini") wanted = (await geminiLiveDefault(key, isFree)) || "";
+  const gate = require("./realtime-session.cjs").cloudOpenGate({
+    consent,
+    privacyOn: voicePrivacyOn(),
+    paid: billingPolicy.paidUnlocked(billingState()),
+    provider,
+    model: wanted,
+    isFree,
+  });
+  if (!gate.ok) return { ok: false, error: gate.error };
+  return realtimeSessions.startCloud(String(id || ""), provider, wanted, key, {
     onOpen: () => e.sender.send("realtime:opened", { id }),
     onEvent: (event) => e.sender.send("realtime:event", { id, event }),
     onClose: (reason) => e.sender.send("realtime:closed", { id, reason }),
   });
 });
+/**
+ * The newest Gemini Live model the provider lists today that the billing record proves free (realtime-session.cjs
+ * pickLiveModel), read with the key in a header, never in the address. Null when the list cannot be read or names none.
+ */
+async function geminiLiveDefault(key, isFree) {
+  try {
+    const res = await fetch(
+      "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200",
+      {
+        headers: { "x-goog-api-key": key },
+        signal: AbortSignal.timeout(4_000),
+      },
+    );
+    if (!res.ok) return null;
+    const json = await res.json();
+    return require("./realtime-session.cjs").pickLiveModel(json?.models || json?.data, (m) =>
+      isFree("gemini", m),
+    );
+  } catch {
+    return null;
+  }
+}
 ipcMain.handle("realtime:send", (_e, id, event) => realtimeSessions.send(String(id || ""), event));
 ipcMain.handle("realtime:close", (_e, id) => realtimeSessions.close(String(id || "")));
 
@@ -16261,6 +16612,10 @@ const voiceCloudApi = voiceCloud.createVoiceCloud({
   paidUnlocked: () => billingPolicy.paidUnlocked(billingState()).allowed === true,
   getSecret: (id) => require("./credentials.cjs").getSecret(keyStoreRoot(), id),
   hasModelKey: (id) => Boolean(modelsApi.readKeys(keyStoreRoot())?.[String(id || "")]),
+  // The Gemini speaker uses the Models key, read here in main only; the billing firewall is asked per model.
+  getModelKey: (id) => modelsApi.readKeys(keyStoreRoot())?.[String(id || "")] || "",
+  modelIsFree: (provider, model) =>
+    require("./model-access.cjs").modelFreeOnEvidence(String(provider || ""), String(model || "")),
   earUsage,
   prefs: () => settingsCache.get(paths.preferencesFile(), null)?.voice || {},
 });
@@ -16275,6 +16630,11 @@ loadHooks.afterLoad("stt", (engine) =>
 // for Settings > Voice is answered below.
 const voiceModeApi = require("./voice-mode.cjs").createVoiceMode({
   prefs: () => settingsCache.get(paths.preferencesFile(), null)?.voice || {},
+  // Auto lets a cloud ear fill in only while this PC's ear is loading, failed or slow: read from its last status.
+  localEar: () =>
+    loadHooks.isLoaded("stt") && lastEarStatus
+      ? require("./voice-mode.cjs").localEarState(lastEarStatus)
+      : null,
   paidUnlocked: () => billingPolicy.paidUnlocked(billingState()).allowed === true,
   costsMoney: (id) => voiceCloud.PAID_PROVIDERS.has(String(id || "")),
   // A lane is Ready only when the gate the speech engine itself asks says yes (the same quota, approval and key checks).
@@ -16421,25 +16781,13 @@ ipcMain.handle("skills:invoke", async (_e, id, input, options) => {
     skill?.risk === "safe" || skill?.risk === "write" || skill?.risk === "exec"
       ? skill.risk
       : "exec";
-  {
-    let decision = applyOwnerPermissionOverlay(
-      skillId,
-      risk,
-      toolAuthority.decide(skillId, risk, toolPolicy()),
-    );
-    if (decision === "deny")
-      return {
-        ok: false,
-        error: `“${skillId}” is blocked by your permission settings.`,
-        denied: true,
-        risk,
-      };
-    if (decision === "ask") {
-      const answer = await askOwnerForTool(skillId, risk, args);
-      persistToolDecision(skillId, risk, answer.granted, answer.remember);
-      if (!answer.granted)
-        return { ok: false, error: `You denied “${skillId}”.`, denied: true, risk };
-    }
+  // The one gate: the owner's rules, the autonomy dial and Stop everything apply here as to every tool call.
+  const verdict = await gateToolCall(skillId, risk, args);
+  if (!verdict.allowed) {
+    const refused = { ok: false, error: verdict.reason, denied: true, risk: verdict.risk };
+    if (verdict.halted) refused.halted = true;
+    if (verdict.timedOut) refused.timedOut = true;
+    return refused;
   }
   return fridaySkills.invoke(capabilityRoots(), skillId, args, {
     allowDisabled: Boolean(options && options.allowDisabled),
@@ -16451,38 +16799,733 @@ ipcMain.handle("toolpacks:write", (_e, pack) => fridayTools.write(getWorkspaceRo
 ipcMain.handle("toolpacks:verify", (_e, candidate) =>
   fridayTools.verifyCandidate(getWorkspaceRoot(), candidate || {}),
 );
-ipcMain.handle("toolpacks:invoke", async (_e, id, input, options) => {
+/** True only for a call from FRIDAY's own main window (not the Browser, a pop-out or any other page). */
+function fromMainWindow(event) {
+  const target = liveWin();
+  return Boolean(target && event && event.sender === target.webContents);
+}
+
+/**
+ * Which toolkit and action one catalog call means. tools.cjs `resolveAction` is the one resolver (an exact id, `T#a`,
+ * a legacy id with its preset or its input-picked action, a short id), so the action the gate weighs is the action that
+ * runs: the call then goes to tools.cjs pinned as `T#a` with the resolved arguments. The risk is the action's effective
+ * tier (an unknown one is exec); `policyKeys` are every name the owner may have set a rule on (`T#a`, `T`, legacy ids).
+ */
+function resolveCatalogAction(roots, toolId, input = {}) {
+  const wanted = String(toolId || "").trim();
+  if (!wanted || typeof fridayTools.resolveAction !== "function") return null;
+  const found = fridayTools.resolveAction(roots, wanted, input);
+  if (!found || found.ok !== true) {
+    const error = String(found?.error || "Tool not found.");
+    return error === "Tool not found." ? null : { error };
+  }
+  const spec = found.action && typeof found.action === "object" ? found.action : {};
+  const declared = spec.risk || found.item?.risk;
+  return {
+    toolkitId: found.toolkitId,
+    action: found.actionName,
+    risk: strongerRisk(found.effectiveRisk || declared, declared),
+    // The manifest's own tier: a kernel-backed action adds its kernel tool's tier at the gate (authorizeToolCall).
+    declaredRisk: strongerRisk(declared),
+    kernelTool: typeof found.kernelTool === "string" && found.kernelTool ? found.kernelTool : null,
+    sensitive: found.sensitive === true,
+    // Its output is the owner's alone (never a model, the voice or the journal's error text).
+    private: found.private === true,
+    // Parameters that carry a secret the owner typed (a PDF password): masked in the question, never logged.
+    secretParams: Array.isArray(found.secretParams) ? found.secretParams.map(String) : [],
+    enabled: found.enabled === true,
+    policyKeys: Array.isArray(found.policyKeys) ? found.policyKeys.map(String) : [],
+    via: found.via || null,
+    args: found.args && typeof found.args === "object" ? found.args : {},
+    // The action's own approval question (its `{key}` placeholders are filled from the arguments when it is asked).
+    approvalPrompt: typeof found.approvalPrompt === "string" ? found.approvalPrompt : "",
+  };
+}
+
+/** The arguments as the approval question shows them: a parameter the action marks secret is masked. */
+function maskSecretParams(args, names) {
+  const out = args && typeof args === "object" ? { ...args } : {};
+  for (const name of Array.isArray(names) ? names : [])
+    if (Object.prototype.hasOwnProperty.call(out, name) && out[name] != null && out[name] !== "")
+      out[name] = "••••••";
+  return out;
+}
+
+/** Appends one catalog run to the workspace journal (tools.cjs owns the file); a journal failure never fails the run. */
+function recordCatalogRun(entry) {
+  try {
+    if (typeof fridayTools.recordRun === "function")
+      fridayTools.recordRun(getWorkspaceRoot(), entry);
+    // The Tools page's Recent runs, Used and Runs today follow runs from chat, voice and MCP live (no poll).
+    send("toolpacks:runs-changed", { at: Date.now() });
+  } catch (error) {
+    log(`tool run journal: ${error?.message || error}`);
+  }
+}
+
+/**
+ * One catalog toolkit call, through the one gate. A kernel-backed action is authorized by `authorizeToolCall` for its
+ * own kernel tool and exact kernel arguments, then runs through kernel `tool.exec` with that signed token, so the
+ * kernel's argument policy, token check, backups and the owner's Tools switch apply. Any other action passes
+ * `gateToolCall` first and then runs in tools.cjs (shipped code in-process, workspace and custom code in the sandbox).
+ * A disabled action is refused before any question; `allowDisabled` (the Tools page's Test) still passes the gate.
+ */
+async function invokeCatalogTool(id, input, { allowDisabled = false, via = null, depth = 0 } = {}) {
   const toolId = String(id || "");
-  const args = input && typeof input === "object" ? input : {};
-  const listed = fridayTools.list(capabilityRoots());
-  const tool = (listed.tools || []).find(
-    (entry) => entry.id === toolId || String(entry.id).endsWith(`/${toolId}`),
-  );
-  const risk =
-    tool?.risk === "safe" || tool?.risk === "write" || tool?.risk === "exec" ? tool.risk : "exec";
-  {
-    let decision = applyOwnerPermissionOverlay(
-      toolId,
-      risk,
-      toolAuthority.decide(toolId, risk, toolPolicy()),
-    );
-    if (decision === "deny")
+  const args = input && typeof input === "object" && !Array.isArray(input) ? { ...input } : {};
+  const roots = capabilityRoots();
+  const started = Date.now();
+  const call = resolveCatalogAction(roots, toolId, args);
+  if (!call) return { ok: false, id: toolId, error: "Tool not found." };
+  if (call.error) return { ok: false, id: toolId, error: call.error };
+  const shown = {
+    id: toolId,
+    toolkit: call.toolkitId,
+    action: call.action,
+    sensitive: call.sensitive,
+  };
+  const journal = (decision, result) =>
+    recordCatalogRun({
+      at: new Date(started).toISOString(),
+      id: call.toolkitId,
+      action: call.action,
+      risk: call.risk,
+      decision,
+      ok: Boolean(result && result.ok),
+      ms: Date.now() - started,
+      error: result && result.ok === false ? String(result.error || "").slice(0, 300) : undefined,
+      sensitive: call.sensitive,
+      private: call.private,
+      via: via || call.via || undefined,
+    });
+  if (!call.enabled && !allowDisabled) {
+    return {
+      ok: false,
+      ...shown,
+      risk: call.risk,
+      disabled: true,
+      error: "This tool is turned off in Tools.",
+    };
+  }
+  let decision = "allow";
+  // What the question shows: the arguments with any secret parameter (a password the owner typed) masked.
+  const asked = maskSecretParams(call.args, call.secretParams);
+  if (!call.kernelTool) {
+    const verdict = await gateToolCall(`${call.toolkitId}#${call.action}`, call.risk, asked, {
+      policyKeys: call.policyKeys,
+      prompt: fillApprovalPrompt(call.approvalPrompt, asked),
+    });
+    if (!verdict.allowed) {
+      const refused = {
+        ok: false,
+        ...shown,
+        error: verdict.reason,
+        denied: true,
+        risk: verdict.risk,
+      };
+      if (verdict.halted) refused.halted = true;
+      if (verdict.timedOut) refused.timedOut = true;
+      journal("deny", refused);
+      return refused;
+    }
+    if (verdict.asked) decision = "asked";
+  }
+  // Only the action's own kernel tool, with the arguments the toolkit built, under a token minted for exactly those.
+  const kernel = async (name, kernelArgs) => {
+    if (!call.kernelTool || String(name) !== call.kernelTool) {
+      decision = "deny";
       return {
         ok: false,
-        error: `“${toolId}” is blocked by your permission settings.`,
         denied: true,
-        risk,
+        error: `“${call.toolkitId}#${call.action}” may not run “${name}”.`,
       };
-    if (decision === "ask") {
-      const answer = await askOwnerForTool(toolId, risk, args);
-      persistToolDecision(toolId, risk, answer.granted, answer.remember);
-      if (!answer.granted)
-        return { ok: false, error: `You denied “${toolId}”.`, denied: true, risk };
+    }
+    const exact = kernelArgs && typeof kernelArgs === "object" ? kernelArgs : {};
+    // The question shows the action's own prompt, filled from the arguments the caller gave (the kernel's may differ).
+    const verdict = await authorizeToolCall(call.kernelTool, exact, {
+      minRisk: call.declaredRisk,
+      policyKeys: call.policyKeys,
+      prompt: fillApprovalPrompt(call.approvalPrompt, asked),
+    });
+    if (!verdict.allowed) {
+      decision = "deny";
+      return { ok: false, error: verdict.reason, denied: true, risk: verdict.risk };
+    }
+    return kernelRequest(
+      "tool.exec",
+      { name: call.kernelTool, args: exact, authorization: verdict.authorization || undefined },
+      120_000,
+    );
+  };
+  let result;
+  try {
+    // tools.cjs reports how the run ended; the journal adds what the gate decided (read when the run ends).
+    // Pinned to the action the gate weighed, with the arguments it saw (the preset is already in them).
+    result = await fridayTools.invoke(roots, `${call.toolkitId}#${call.action}`, call.args, {
+      allowDisabled,
+      kernel,
+      // What a shipped toolkit may reach (tools.cjs narrows it to this one action), how deep the call is, and whether
+      // this PC is online (an action that needs the internet then answers "offline" honestly).
+      services: await toolkitServices(),
+      depth,
+      online: isPcOnline,
+      onRun: (entry) =>
+        recordCatalogRun({ ...entry, decision, via: via || entry?.via || call.via }),
+    });
+  } catch (error) {
+    result = { ok: false, error: String(error?.message || error) };
+    journal(decision, result);
+  }
+  return {
+    ...(result && typeof result === "object" ? result : { ok: false }),
+    ...shown,
+    risk: call.risk,
+  };
+}
+
+// ------------------------------------------------------------ client tools (the kernel model's toolkit actions) --
+// The kernel's model and planner may call the toolkit actions that are on, safe, not sensitive, not private, healthy
+// and online (electron/tool-model-bridge.cjs). Main pushes that catalogue as `tool.sync_catalog` after the kernel's
+// switches (tool.sync_state), again when a capability or the Install Manager catalogue changes; the kernel's
+// `desktop.tool_call` is answered through the one gate (invokeCatalogTool, run log via "model").
+function currentToolCatalog() {
+  const listed = fridayTools.list(capabilityRoots());
+  const items = Array.isArray(listed?.tools) ? listed.tools : [];
+  let online = true;
+  try {
+    const { net } = require("electron");
+    if (net && typeof net.isOnline === "function") online = Boolean(net.isOnline());
+  } catch {
+    online = true;
+  }
+  // The toolkit health map, when the health owner offers a cached read (a missing one keeps the manifest's health).
+  let health = null;
+  try {
+    health = typeof toolCatalogHealthSource === "function" ? toolCatalogHealthSource() : null;
+  } catch {
+    health = null;
+  }
+  return toolModelBridge.buildToolCatalog(items, { online, health });
+}
+
+async function pushToolCatalog() {
+  if (!kernelReady) return null;
+  try {
+    toolCatalog = currentToolCatalog();
+    return await kernelRequest("tool.sync_catalog", { tools: toolCatalog.tools }, 8000);
+  } catch (error) {
+    log(`tool.sync_catalog failed: ${error?.message || error}`);
+    return null;
+  }
+}
+
+/** The toolkits as the inventory index lists them (install-inventory toolkitRows reads id, name, category, actions). */
+function toolkitInventoryItems() {
+  const listed = fridayTools.list(capabilityRoots());
+  return Array.isArray(listed?.tools) ? listed.tools : [];
+}
+
+/** Many changes in a row become one catalogue push, 800 ms after the last. */
+function scheduleToolCatalogPush() {
+  if (toolCatalogTimer) clearTimeout(toolCatalogTimer);
+  toolCatalogTimer = setTimeout(() => {
+    toolCatalogTimer = null;
+    void pushToolCatalog();
+  }, 800);
+  if (toolCatalogTimer.unref) toolCatalogTimer.unref();
+}
+
+/** The kernel's model asked for one catalogue action: run it through the gate and answer on the session socket. */
+async function desktopToolCall(request) {
+  return toolModelBridge.desktopToolCall(request, {
+    catalog: () => toolCatalog,
+    resolve: (id, args) => resolveCatalogAction(capabilityRoots(), id, args),
+    invoke: (id, args, options) => invokeCatalogTool(id, args, { via: options?.via || "model" }),
+  });
+}
+
+async function answerDesktopToolCall(data) {
+  const callId = String(data?.callId || "");
+  if (!callId) return;
+  let result;
+  try {
+    result = await desktopToolCall(data);
+  } catch (error) {
+    result = { ok: false, error: String(error?.message || error) };
+  }
+  sendSessionKernel("desktop.tool_result", { callId, result });
+}
+
+// The Live conversation (Gemini Live, off by default) is offered the same catalogue the kernel's model sees, and a call
+// it sends goes through the same `desktopToolCall`: only a safe, on, non-sensitive action runs, through the one gate
+// (Stop everything, the run log); anything else answers "needs the owner". Only FRIDAY's own window may ask.
+ipcMain.handle("live:tools", (e) => {
+  if (!fromMainWindow(e)) return { ok: false, tools: [] };
+  try {
+    if (!toolCatalog?.tools?.length) toolCatalog = currentToolCatalog();
+    return { ok: true, tools: toolModelBridge.liveToolDeclarations(toolCatalog.tools) };
+  } catch (error) {
+    return { ok: false, tools: [], error: String(error?.message || error) };
+  }
+});
+ipcMain.handle("live:tool-call", async (e, wire, args) => {
+  if (!fromMainWindow(e)) return { ok: false, error: "Only FRIDAY's own window may run a tool." };
+  try {
+    return await desktopToolCall({ wire: String(wire || ""), args });
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error) };
+  }
+});
+
+ipcMain.handle("toolpacks:invoke", (e, id, input, options) =>
+  invokeCatalogTool(id, input, {
+    // Running a tool that is turned off is the Tools page's Test, so only FRIDAY's own window may ask for it.
+    allowDisabled: Boolean(options && options.allowDisabled) && fromMainWindow(e),
+  }),
+);
+ipcMain.handle("toolpacks:runs", (_e, id, limit) => {
+  const wanted = Math.min(100, Math.max(1, Number(limit) || 10));
+  try {
+    if (typeof fridayTools.runs !== "function") return { ok: true, runs: [] };
+    const runs = fridayTools.runs(getWorkspaceRoot(), String(id || ""), wanted);
+    return Array.isArray(runs) ? { ok: true, runs } : runs;
+  } catch (error) {
+    return { ok: false, runs: [], error: String(error?.message || error) };
+  }
+});
+
+// ------------------------------------------------- toolkit runtime: services, health, usage, jobs, settings --
+// A shipped toolkit gets `ctx.services` from here (tools.cjs narrows each door to the one action that runs), its
+// health is read by electron/toolkit-runtime.cjs, and the work it leaves running lives in electron/toolkit-jobs.cjs:
+// Stop everything and quitting end all of it.
+// The same keys as tools.cjs TOOLKIT_SETTINGS (a test keeps them in step); a literal so tools.cjs stays lazy.
+const TOOLKIT_SETTING_KEYS = new Set([
+  "homeCity",
+  "units",
+  "language",
+  "timeZone",
+  "httpAllowLocal",
+]);
+const TOOLKIT_POWER_SAVE = new Set(["prevent-app-suspension", "prevent-display-sleep"]);
+const SECRET_HEADER = /^[A-Za-z][A-Za-z0-9-]{0,39}$/;
+const SECRET_PREFIXES = new Set(["", "Bearer", "Token", "Key", "ApiKey", "Api-Key"]);
+const TOOL_SETTINGS_MAX_BYTES = 1024 * 1024;
+let toolFoldersCache = null;
+let toolkitJobsWired = false;
+let lastToolHealthSignature = "";
+
+/** Whether this PC has a network connection (Electron's view); unknown reads as online. */
+function isPcOnline() {
+  try {
+    const { net } = require("electron");
+    return net && typeof net.isOnline === "function" ? Boolean(net.isOnline()) : true;
+  } catch {
+    return true;
+  }
+}
+
+/** The job owner, wired once: Stop everything refuses a new job, and every change reaches the Tools page. */
+function wireToolkitJobs() {
+  if (toolkitJobsWired) return;
+  toolkitJobsWired = true;
+  require("./toolkit-jobs.cjs").configure({
+    isHalted: () => ownerAutonomyState().halted === true,
+    onChange: (jobs) => send("toolpacks:jobs-changed", { jobs }),
+  });
+}
+
+/** Ends every background toolkit job ("halted" from Stop everything, "quit" when FRIDAY closes). Never throws. */
+function stopToolkitJobs(reason) {
+  try {
+    const stopped = require("./toolkit-jobs.cjs").stopAll(reason);
+    if (stopped) log(`toolkit jobs: ${stopped} stopped (${reason})`);
+    return stopped;
+  } catch (error) {
+    try {
+      log(`toolkit jobs could not be stopped (${reason}): ${error?.message || error}`);
+    } catch {
+      /* logging is not ready this early */
+    }
+    return 0;
+  }
+}
+
+/** An install, an update or a scan changed the PC: the next health read asks again, and the page is told. */
+function clearToolkitHealth() {
+  toolFoldersCache = null;
+  try {
+    toolkitRuntime.clearCaches();
+  } catch (error) {
+    log(`toolkit health cache: ${error?.message || error}`);
+  }
+  send("toolpacks:health-changed", { at: Date.now() });
+}
+
+/** The folders a toolkit may read and write: the same lists the kernel's file tools honour (cached 30 s). */
+async function toolFolders() {
+  if (toolFoldersCache && Date.now() - toolFoldersCache.at < 30_000) return toolFoldersCache.value;
+  const workspace = getWorkspaceRoot();
+  let settings = {};
+  if (kernelReady) {
+    try {
+      const answer = await kernelRequest("settings.get", {}, 5000);
+      settings =
+        answer && typeof answer.settings === "object" && answer.settings ? answer.settings : {};
+    } catch {
+      settings = {};
     }
   }
-  return fridayTools.invoke(capabilityRoots(), toolId, args, {
-    allowDisabled: Boolean(options && options.allowDisabled),
+  const list = (value) => (Array.isArray(value) ? value.map(String).filter(Boolean) : []);
+  const value = {
+    workspace: workspace || null,
+    read: [
+      ...(typeof settings.workspace_root === "string" && settings.workspace_root
+        ? [settings.workspace_root]
+        : []),
+      ...list(settings.read_roots),
+    ],
+    write: list(settings.write_roots),
+    readOnly: list(settings.read_only_roots),
+  };
+  toolFoldersCache = { at: Date.now(), value };
+  return value;
+}
+
+/**
+ * Asks the page to queue an Install Manager row (`installer:enqueue-request`). Nothing is installed here: the page
+ * queues it without the owner's consent flag, so the row waits for his OK in the Install Manager.
+ */
+function requestToolInstall(catalogId, caller = "") {
+  const row = toolkitRuntime.catalogRow(catalogId);
+  if (!row) return { ok: false, error: "Unknown package." };
+  send("installer:enqueue-request", {
+    catalogId: row.id,
+    pkg: row.pkg,
+    name: row.name,
+    action: "install",
+    caller: String(caller || ""),
+    at: Date.now(),
   });
+  return {
+    ok: true,
+    asked: true,
+    name: row.name,
+    message: `${row.name} is waiting for your OK in the Install Manager.`,
+  };
+}
+
+/** A toolkit's notice: to the page's own notification queue, and a native one when FRIDAY is not in front. */
+function toolkitNotify(title, body, { caller = "" } = {}) {
+  send("toolpacks:notice", { title, body, caller, at: Date.now() });
+  try {
+    const target = liveWin();
+    if (target && target.isVisible() && target.isFocused()) return true;
+    const { Notification } = require("electron");
+    if (!Notification.isSupported()) return true;
+    new Notification({ title: title || "FRIDAY", body, silent: false }).show();
+  } catch {
+    /* the page's notice is enough */
+  }
+  return true;
+}
+
+const PRINT_DUPLEX = new Set(["simplex", "shortEdge", "longEdge"]);
+/** Prints one file the toolkit may read, from a hidden window that runs no script; the system dialog unless silent. */
+async function toolkitPrintFile(file, options = {}) {
+  const checked = toolkitRuntime.resolveRead({ folders: await toolFolders() }, file);
+  if (!checked.ok) return checked;
+  if (!fs.existsSync(checked.path)) return { ok: false, error: "That file is not there." };
+  const printer = new BrowserWindow({
+    show: false,
+    webPreferences: {
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      javascript: false,
+      plugins: true,
+    },
+  });
+  try {
+    await printer.loadFile(checked.path);
+    return await new Promise((resolve) => {
+      printer.webContents.print(
+        {
+          silent: options.silent === true,
+          deviceName: typeof options.deviceName === "string" ? options.deviceName : undefined,
+          copies: Math.min(Math.max(Number(options.copies) || 1, 1), 99),
+          // The printers toolkit's duplex and colour choices, each only from its known values.
+          ...(PRINT_DUPLEX.has(options.duplexMode) ? { duplexMode: options.duplexMode } : {}),
+          ...(typeof options.color === "boolean" ? { color: options.color } : {}),
+          ...(typeof options.printBackground === "boolean"
+            ? { printBackground: options.printBackground }
+            : {}),
+        },
+        (success, failureReason) =>
+          resolve(
+            success ? { ok: true } : { ok: false, error: String(failureReason || "Not printed.") },
+          ),
+      );
+    });
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error) };
+  } finally {
+    if (!printer.isDestroyed()) printer.destroy();
+  }
+}
+
+/** A request with one stored secret in one header; the value never returns to the toolkit and is cut from the answer. */
+async function toolkitSecretFetch(id, url, options = {}) {
+  const credentials = require("./credentials.cjs");
+  const value = credentials.getSecret(keyStoreRoot(), id);
+  if (!value)
+    return {
+      ok: false,
+      needsSecret: true,
+      error: `Save "${id}" in the Secrets Vault first, then try again.`,
+    };
+  const header = SECRET_HEADER.test(String(options.header || ""))
+    ? String(options.header)
+    : "authorization";
+  const prefix = SECRET_PREFIXES.has(String(options.prefix ?? "Bearer"))
+    ? String(options.prefix ?? "Bearer")
+    : "Bearer";
+  let secure = false;
+  try {
+    secure = new URL(String(url)).protocol === "https:";
+  } catch {
+    secure = false;
+  }
+  // A stored secret travels only over https, and never to a site a redirect leads to (sensitiveHeaders).
+  if (!secure) return { ok: false, error: "A secret is only sent to an https address." };
+  const {
+    header: _h,
+    prefix: _p,
+    cacheKey: _c,
+    allowLocal: _l,
+    sensitiveHeaders: _s,
+    headers,
+    ...rest
+  } = options;
+  const result = await toolkitRuntime.fetchText(url, {
+    ...rest,
+    sensitiveHeaders: [header],
+    headers: {
+      ...(headers && typeof headers === "object" ? headers : {}),
+      [header]: prefix ? `${prefix} ${value}` : value,
+    },
+  });
+  const scrub = (text) => (typeof text === "string" ? text.split(value).join("[secret]") : text);
+  return { ...result, text: scrub(result.text), error: scrub(result.error) };
+}
+
+/** The raw services main offers a shipped toolkit; tools.cjs buildServices narrows them per action. */
+async function toolkitServices() {
+  wireToolkitJobs();
+  return {
+    kernelMethod: (name, args) =>
+      kernelReady
+        ? kernelRequest(name, args, 120_000)
+        : { ok: false, needsKernel: true, error: "FRIDAY's kernel is not connected." },
+    invoke: (id, args, meta = {}) =>
+      invokeCatalogTool(id, args, { depth: Number(meta.depth) || 1, via: meta.caller || null }),
+    notify: toolkitNotify,
+    // A spoken line goes to the page; Auto mode says it under its own rules, Chat and Manual stay silent.
+    speak: (text, { caller = "" } = {}) => {
+      send("toolpacks:speak", { text: String(text || "").slice(0, 300), caller, at: Date.now() });
+      return true;
+    },
+    folders: await toolFolders(),
+    jobs: require("./toolkit-jobs.cjs"),
+    powerSave: {
+      start: (type = "prevent-app-suspension") => {
+        const { powerSaveBlocker } = require("electron");
+        return powerSaveBlocker.start(
+          TOOLKIT_POWER_SAVE.has(type) ? type : "prevent-app-suspension",
+        );
+      },
+      stop: (id) => {
+        const { powerSaveBlocker } = require("electron");
+        if (powerSaveBlocker.isStarted(id)) powerSaveBlocker.stop(id);
+        return true;
+      },
+      isStarted: (id) => require("electron").powerSaveBlocker.isStarted(id),
+    },
+    connectors: {
+      call: (id, action, params) =>
+        connectors.callConnector(getWorkspaceRoot(), id, action, params),
+      risk: (id, action) => connectors.CONNECTORS?.[id]?.actions?.[action]?.risk || null,
+    },
+    printers: async () => {
+      const target = liveWin();
+      if (!target) return [];
+      const list = await target.webContents.getPrintersAsync();
+      return (Array.isArray(list) ? list : []).map((p) => ({
+        name: p.name,
+        displayName: p.displayName || p.name,
+        description: p.description || "",
+        isDefault: Boolean(p.isDefault || p.options?.["printer-is-default"] === "true"),
+      }));
+    },
+    printFile: toolkitPrintFile,
+    settings: {
+      get: (key) => {
+        if (!TOOLKIT_SETTING_KEYS.has(key)) return null;
+        const stored = readSettings().toolkitSettings;
+        const value = stored && typeof stored === "object" ? stored[key] : undefined;
+        // A security switch is on only when the owner set exactly true on the Tools page.
+        if (key === "httpAllowLocal") return value === true;
+        if (value != null && value !== "") return value;
+        if (key === "language") return app.getLocale();
+        if (key === "units") return "metric";
+        if (key === "timeZone") return Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+        return null;
+      },
+    },
+    secrets: {
+      has: (id) => require("./credentials.cjs").hasSecret(keyStoreRoot(), id),
+      fetch: toolkitSecretFetch,
+    },
+    requestInstall: requestToolInstall,
+    online: isPcOnline,
+  };
+}
+
+/** Every toolkit's health (`{[id]: {ok, missing, python, platformOk, network, actions}}`), cached 5 minutes. */
+async function readToolkitHealth(force = false) {
+  const listed = fridayTools.list(capabilityRoots());
+  const items = Array.isArray(listed?.tools) ? listed.tools : [];
+  const health = await toolkitRuntime.healthOf(items, { force: Boolean(force) });
+  // The model's tool catalogue follows health: a toolkit that became ready (or lost a program) is pushed again.
+  // Per action, as the catalogue reads it: one action gaining or losing its program changes what the model may call.
+  const signature = Object.entries(health)
+    .map(
+      ([id, entry]) =>
+        `${id}:${Object.entries(entry.actions || {})
+          .map(([name, state]) => `${name}=${state && state.ok ? 1 : 0}`)
+          .join("|")}`,
+    )
+    .sort()
+    .join(",");
+  if (signature !== lastToolHealthSignature) {
+    lastToolHealthSignature = signature;
+    if (typeof scheduleToolCatalogPush === "function") scheduleToolCatalogPush();
+  }
+  return health;
+}
+// The model's catalogue (tool.sync_catalog) reads the last health check, never computes one.
+toolCatalogHealthSource = () => toolkitRuntime.healthSnapshot();
+// One quiet health read after start, so the router and the model's catalogue know what is ready without the Tools
+// page being opened first. One `which` per program and one Python process; never a download.
+app.whenReady().then(() => {
+  if (!readinessTrace.backgroundWorkAllowed()) return;
+  startupTasks.register({
+    id: "toolkit-health",
+    phase: "idle",
+    timeoutMs: 1000,
+    readiness: false,
+    run() {
+      const timer = setTimeout(() => {
+        readToolkitHealth(false).catch((error) =>
+          log(`toolkit health: ${error?.message || error}`),
+        );
+      }, 45_000);
+      if (timer.unref) timer.unref();
+    },
+  });
+});
+
+ipcMain.handle("toolpacks:health", async (_e, force) => {
+  try {
+    return {
+      ok: true,
+      health: await readToolkitHealth(force === true),
+      online: isPcOnline(),
+      at: Date.now(),
+    };
+  } catch (error) {
+    return { ok: false, health: {}, error: String(error?.message || error) };
+  }
+});
+ipcMain.handle("toolpacks:usage", () => {
+  try {
+    return fridayTools.usage(getWorkspaceRoot());
+  } catch (error) {
+    return { ok: false, toolkits: {}, today: 0, error: String(error?.message || error) };
+  }
+});
+ipcMain.handle("toolpacks:runs-clear", (e) => {
+  // Only FRIDAY's own window (after its confirmation) may clear the journal.
+  if (!fromMainWindow(e))
+    return { ok: false, error: "Only the Tools page can clear the run history." };
+  return fridayTools.clearRuns(getWorkspaceRoot());
+});
+ipcMain.handle("toolpacks:jobs", () => {
+  wireToolkitJobs();
+  return { ok: true, jobs: require("./toolkit-jobs.cjs").list() };
+});
+ipcMain.handle("toolpacks:jobs-stop", (_e, id) => {
+  const stopped = require("./toolkit-jobs.cjs").stop(String(id || ""), "owner");
+  return stopped ? { ok: true } : { ok: false, error: "That job is no longer running." };
+});
+// The toolkit settings (home city, units, language, time zone, local addresses for the HTTP client).
+ipcMain.handle("toolpacks:toolkit-settings", () => {
+  const checked = fridayTools.sanitizeToolkitSettings({}, readSettings().toolkitSettings);
+  return { ok: true, settings: checked.ok ? checked.settings : {} };
+});
+ipcMain.handle("toolpacks:toolkit-settings-set", async (e, patch) => {
+  // Only FRIDAY's own window may change them: one of them opens local addresses to the HTTP client.
+  if (!fromMainWindow(e))
+    return { ok: false, error: "Only the Tools page can change toolkit settings." };
+  const current = readSettings();
+  const checked = fridayTools.sanitizeToolkitSettings(patch, current.toolkitSettings);
+  if (!checked.ok) return checked;
+  await writeSettingsAsync({ ...current, toolkitSettings: checked.settings });
+  return { ok: true, settings: checked.settings };
+});
+ipcMain.handle("toolpacks:settings-export", async (e, file) => {
+  if (!fromMainWindow(e))
+    return { ok: false, error: "Only the Tools page can export tool settings." };
+  const checked = fridayTools.sanitizeToolSettings(file);
+  if (!checked.ok) return checked;
+  const day = new Date().toISOString().slice(0, 10);
+  const picked = await dialog.showSaveDialog(liveWin(), {
+    title: "Export tool settings",
+    defaultPath: path.join(app.getPath("documents"), `friday-tool-settings-${day}.json`),
+    filters: [{ name: "FRIDAY tool settings", extensions: ["json"] }],
+  });
+  if (picked.canceled || !picked.filePath) return { ok: false, error: "cancelled" };
+  try {
+    require("./safe-write.cjs").writeFileSafe(
+      picked.filePath,
+      `${JSON.stringify(checked.file, null, 2)}\n`,
+    );
+    return { ok: true, path: picked.filePath };
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error) };
+  }
+});
+ipcMain.handle("toolpacks:settings-import", async (e) => {
+  if (!fromMainWindow(e))
+    return { ok: false, error: "Only the Tools page can import tool settings." };
+  const picked = await dialog.showOpenDialog(liveWin(), {
+    title: "Import tool settings",
+    properties: ["openFile"],
+    filters: [{ name: "FRIDAY tool settings", extensions: ["json"] }],
+  });
+  if (picked.canceled || !picked.filePaths?.[0]) return { ok: false, error: "cancelled" };
+  try {
+    const stat = fs.statSync(picked.filePaths[0]);
+    if (stat.size > TOOL_SETTINGS_MAX_BYTES)
+      return { ok: false, error: "That file is too large to be tool settings." };
+    const checked = fridayTools.sanitizeToolSettings(
+      JSON.parse(fs.readFileSync(picked.filePaths[0], "utf8")),
+    );
+    if (!checked.ok) return checked;
+    // The page plans the change from this, shows the diff and applies it only after the owner's OK.
+    return { ok: true, data: checked.file, text: JSON.stringify(checked.file) };
+  } catch (error) {
+    return { ok: false, error: `The file could not be read: ${String(error?.message || error)}` };
+  }
 });
 
 ipcMain.handle("agents:list", () => fridayAgents.list(capabilityRoots()));
@@ -16516,25 +17559,13 @@ ipcMain.handle("modules:invoke", async (_e, id, input, options) => {
   );
   const risk =
     pack?.risk === "safe" || pack?.risk === "write" || pack?.risk === "exec" ? pack.risk : "exec";
-  {
-    let decision = applyOwnerPermissionOverlay(
-      moduleId,
-      risk,
-      toolAuthority.decide(moduleId, risk, toolPolicy()),
-    );
-    if (decision === "deny")
-      return {
-        ok: false,
-        error: `“${moduleId}” is blocked by your permission settings.`,
-        denied: true,
-        risk,
-      };
-    if (decision === "ask") {
-      const answer = await askOwnerForTool(moduleId, risk, args);
-      persistToolDecision(moduleId, risk, answer.granted, answer.remember);
-      if (!answer.granted)
-        return { ok: false, error: `You denied “${moduleId}”.`, denied: true, risk };
-    }
+  // The one gate: the owner's rules, the autonomy dial and Stop everything apply here as to every tool call.
+  const verdict = await gateToolCall(moduleId, risk, args);
+  if (!verdict.allowed) {
+    const refused = { ok: false, error: verdict.reason, denied: true, risk: verdict.risk };
+    if (verdict.halted) refused.halted = true;
+    if (verdict.timedOut) refused.timedOut = true;
+    return refused;
   }
   return fridayModules.invoke(capabilityRoots(), moduleId, args, {
     allowDisabled: Boolean(options && options.allowDisabled),
@@ -17694,6 +18725,7 @@ app.on("window-all-closed", () => {
 });
 
 app.on("before-quit", (event) => {
+  stopToolkitJobs("quit");
   if (
     life.getState() === "SHUTTING_DOWN" ||
     life.getState() === "EXITED" ||

@@ -16,10 +16,15 @@ function createWarmTracker({ now = Date.now, softMs = SOFT_MS } = {}) {
   let inflight = null;
   let stage = "";
   let since = 0;
+  let stageSince = 0;
   let slow = false;
 
+  /** The stage of the run ("engine", "waiting-slot", "model", ...); a new stage starts its own clock (stageElapsedMs). */
   function setStage(next) {
-    if (inflight) stage = String(next || "");
+    if (!inflight) return;
+    const value = String(next || "");
+    if (value !== stage) stageSince = now();
+    stage = value;
   }
 
   /** A step of the run missed its soft deadline: it is still going (slow, not dead), and the view says so. */
@@ -34,6 +39,7 @@ function createWarmTracker({ now = Date.now, softMs = SOFT_MS } = {}) {
   async function run(start) {
     if (!inflight) {
       since = now();
+      stageSince = since;
       stage = "engine";
       slow = false;
       inflight = Promise.resolve()
@@ -61,7 +67,12 @@ function createWarmTracker({ now = Date.now, softMs = SOFT_MS } = {}) {
   /** What a status carries while the run goes on; null when nothing is loading. */
   function view() {
     return inflight
-      ? { stage, elapsedMs: Math.max(0, now() - since), ...(slow ? { slow: true } : {}) }
+      ? {
+          stage,
+          elapsedMs: Math.max(0, now() - since),
+          stageElapsedMs: Math.max(0, now() - (stageSince || since)),
+          ...(slow ? { slow: true } : {}),
+        }
       : null;
   }
 

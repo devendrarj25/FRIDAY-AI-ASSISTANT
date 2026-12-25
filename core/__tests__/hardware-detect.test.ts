@@ -81,6 +81,34 @@ describe("graphics cards on Windows", () => {
     expect(hw.parseVideoControllers("not json")).toEqual([]);
     expect(hw.parseVideoControllers("")).toEqual([]);
   });
+
+  it("keeps a real card Windows runs on the Basic Display Adapter, by its PCI vendor id, with no driver", () => {
+    const rows = hw.parseVideoControllers(
+      JSON.stringify([
+        {
+          Name: "Microsoft Basic Display Adapter",
+          AdapterRAM: 0,
+          Pnp: "PCI\\VEN_10DE&DEV_1F82&SUBSYS_1",
+        },
+        { Name: "Microsoft Basic Display Adapter", Pnp: "PCI\\VEN_1002&DEV_73BF" },
+        { Name: "Microsoft Basic Render Driver", Pnp: "ROOT\\BasicRender\\0000" },
+        { Name: "Microsoft Basic Display Adapter", Pnp: "PCI\\VEN_1234&DEV_1111" },
+        { Name: "Parsec Virtual Display Adapter", Pnp: "PCI\\VEN_10DE&DEV_0001" },
+      ]),
+    );
+    expect(rows).toEqual([
+      expect.objectContaining({
+        vendor: "nvidia",
+        driver: null,
+        vramTotalMb: null,
+        vramKnown: false,
+        driverMissing: true,
+      }),
+      expect.objectContaining({ vendor: "amd", driver: null, driverMissing: true }),
+    ]);
+    // never named "basic": the driver judge drops basic adapters, and these are real cards
+    expect(rows.map((r) => r.name).join(" ")).not.toMatch(/basic/i);
+  });
 });
 
 describe("drives and CPU cores", () => {

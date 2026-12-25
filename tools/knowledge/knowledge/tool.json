@@ -1,0 +1,486 @@
+{
+  "schema": 2,
+  "name": "Knowledge & Dictionary",
+  "version": "2.0.0",
+  "category": "knowledge",
+  "summary": "Wikipedia summaries and search, on this day, Wikidata facts, dictionary meanings, synonyms, rhymes, spelling and Hindi transliteration.",
+  "description": "Encyclopedia and word answers from public sources: Wikipedia (Action API first, REST as the fallback), the Wikimedia on-this-day feed, one fact from Wikidata, meanings from Wiktionary, and synonyms, opposites, rhymes, sound-alikes, spelling and reverse-dictionary look-ups from Datamuse (keyless until 2027-02-01, then a key from the Secrets Vault). Transliteration between Devanagari, ITRANS, Harvard-Kyoto and IAST runs offline.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["network"],
+  "risk": "safe",
+  "keywords": [
+    "wikipedia",
+    "who is",
+    "what is",
+    "meaning",
+    "dictionary",
+    "synonym",
+    "antonym",
+    "spelling",
+    "rhyme",
+    "wikidata",
+    "transliterate",
+    "matlab"
+  ],
+  "inputs": [
+    "title",
+    "lang",
+    "query",
+    "limit",
+    "month",
+    "day",
+    "entity",
+    "property",
+    "word",
+    "meaning",
+    "text",
+    "from",
+    "to"
+  ],
+  "approvalPrompt": "FRIDAY wants to use the Knowledge & Dictionary toolkit. Allow this?",
+  "requires": {
+    "network": true,
+    "secrets": ["datamuse.key"]
+  },
+  "actions": {
+    "summary": {
+      "summary": "Summarise a Wikipedia page",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["who is", "wikipedia", "tell me about", "kaun hai"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title"],
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "The topic or page title.",
+            "maxLength": 300
+          },
+          "lang": {
+            "type": "string",
+            "description": "Wikipedia language code, like en or hi.",
+            "maxLength": 10
+          }
+        }
+      },
+      "example": {
+        "title": "Jaipur"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "who is {title}",
+        "tell me about {title}",
+        "{title} kya hai",
+        "{title} के बारे में बताओ"
+      ],
+      "network": true
+    },
+    "search": {
+      "summary": "Search Wikipedia",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["search wikipedia", "find article", "look up"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "What to search for.",
+            "maxLength": 300
+          },
+          "lang": {
+            "type": "string",
+            "description": "Wikipedia language code, like en or hi.",
+            "maxLength": 10
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many results, 1 to 20.",
+            "minimum": 1,
+            "maximum": 20
+          }
+        }
+      },
+      "example": {
+        "query": "Indian space programme",
+        "limit": 3
+      },
+      "approvalPrompt": null,
+      "phrases": ["search wikipedia for {query}", "wikipedia par {query} dhoondo"],
+      "network": true
+    },
+    "sections": {
+      "summary": "List the sections of a Wikipedia page",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["sections", "contents", "outline", "table of contents"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title"],
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "The page title.",
+            "maxLength": 300
+          },
+          "lang": {
+            "type": "string",
+            "description": "Wikipedia language code, like en or hi.",
+            "maxLength": 10
+          }
+        }
+      },
+      "example": {
+        "title": "Taj Mahal"
+      },
+      "approvalPrompt": null,
+      "phrases": ["what sections does the {title} article have", "{title} page ke sections"],
+      "network": true
+    },
+    "on_this_day": {
+      "summary": "Tell what happened on this day in history",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["on this day", "today in history", "aaj ke din", "history today", "born today"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "month": {
+            "type": "integer",
+            "description": "Month 1 to 12; leave out for today.",
+            "minimum": 1,
+            "maximum": 12
+          },
+          "day": {
+            "type": "integer",
+            "description": "Day 1 to 31; leave out for today.",
+            "minimum": 1,
+            "maximum": 31
+          },
+          "lang": {
+            "type": "string",
+            "description": "Wikipedia language code, like en or hi.",
+            "maxLength": 10
+          }
+        }
+      },
+      "example": {
+        "month": 8,
+        "day": 15
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "what happened on this day",
+        "aaj ke din itihas me kya hua",
+        "on {month}/{day} in history"
+      ],
+      "network": true
+    },
+    "fact": {
+      "summary": "Look up one fact on Wikidata",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["population", "capital", "founded", "fact", "how tall", "how many people"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["entity"],
+        "properties": {
+          "entity": {
+            "type": "string",
+            "description": "The thing, place or person.",
+            "maxLength": 200
+          },
+          "property": {
+            "type": "string",
+            "description": "What to know, like population, capital, date of birth, or a P-id.",
+            "maxLength": 100
+          }
+        }
+      },
+      "example": {
+        "entity": "India",
+        "property": "capital"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "what is the population of {entity}",
+        "capital of {entity}",
+        "{entity} ki {property} kya hai"
+      ],
+      "network": true
+    },
+    "define": {
+      "summary": "Give the meaning of a word",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["define", "meaning", "definition", "matlab", "arth", "what does mean"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["word"],
+        "properties": {
+          "word": {
+            "type": "string",
+            "description": "The word.",
+            "maxLength": 100
+          },
+          "lang": {
+            "type": "string",
+            "description": "Which language's entries to show, like en or hi.",
+            "maxLength": 10
+          }
+        }
+      },
+      "example": {
+        "word": "serendipity"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "what does {word} mean",
+        "{word} ka matlab kya hai",
+        "define {word}",
+        "{word} का अर्थ"
+      ],
+      "network": true
+    },
+    "synonyms": {
+      "summary": "Find synonyms",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["synonym", "another word for", "similar word", "paryayvachi"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["word"],
+        "properties": {
+          "word": {
+            "type": "string",
+            "description": "The word.",
+            "maxLength": 100
+          }
+        }
+      },
+      "example": {
+        "word": "happy"
+      },
+      "approvalPrompt": null,
+      "phrases": ["another word for {word}", "synonyms of {word}", "{word} ka dusra shabd"],
+      "network": true
+    },
+    "antonyms": {
+      "summary": "Find opposites",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["antonym", "opposite", "vilom"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["word"],
+        "properties": {
+          "word": {
+            "type": "string",
+            "description": "The word.",
+            "maxLength": 100
+          }
+        }
+      },
+      "example": {
+        "word": "brave"
+      },
+      "approvalPrompt": null,
+      "phrases": ["opposite of {word}", "antonym of {word}", "{word} ka ulta"],
+      "network": true
+    },
+    "sounds_like": {
+      "summary": "Find words that sound alike",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["sounds like", "homophone", "similar sound"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["word"],
+        "properties": {
+          "word": {
+            "type": "string",
+            "description": "The word.",
+            "maxLength": 100
+          }
+        }
+      },
+      "example": {
+        "word": "jirraf"
+      },
+      "approvalPrompt": null,
+      "phrases": ["words that sound like {word}", "{word} jaisi awaaz wale shabd"],
+      "network": true
+    },
+    "rhymes": {
+      "summary": "Find rhymes",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["rhyme", "rhymes with", "tukbandi"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["word"],
+        "properties": {
+          "word": {
+            "type": "string",
+            "description": "The word.",
+            "maxLength": 100
+          }
+        }
+      },
+      "example": {
+        "word": "night"
+      },
+      "approvalPrompt": null,
+      "phrases": ["what rhymes with {word}", "{word} se tuk milne wale shabd"],
+      "network": true
+    },
+    "means_like": {
+      "summary": "Find a word from its meaning",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["word for", "reverse dictionary", "word that means", "tip of my tongue"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["meaning"],
+        "properties": {
+          "meaning": {
+            "type": "string",
+            "description": "Describe the meaning.",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": {
+        "meaning": "fear of heights"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "a word that means {meaning}",
+        "what's the word for {meaning}",
+        "{meaning} ke liye shabd"
+      ],
+      "network": true
+    },
+    "spell": {
+      "summary": "Check a spelling",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["spell", "spelling", "correct spelling", "how to spell"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["word"],
+        "properties": {
+          "word": {
+            "type": "string",
+            "description": "The word as you would write it.",
+            "maxLength": 100
+          }
+        }
+      },
+      "example": {
+        "word": "recieve"
+      },
+      "approvalPrompt": null,
+      "phrases": ["how do you spell {word}", "is {word} spelled right", "{word} ki spelling"],
+      "network": true
+    },
+    "transliterate": {
+      "summary": "Transliterate between Devanagari and Latin schemes",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["transliterate", "devanagari", "hindi script", "itrans", "iast", "lipyantaran"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text", "from", "to"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The text.",
+            "maxLength": 20000
+          },
+          "from": {
+            "type": "string",
+            "enum": ["devanagari", "itrans", "hk", "iast"],
+            "description": "The script it is written in."
+          },
+          "to": {
+            "type": "string",
+            "enum": ["devanagari", "itrans", "hk", "iast"],
+            "description": "The script to write it in."
+          }
+        }
+      },
+      "example": {
+        "text": "namaste duniyA",
+        "from": "itrans",
+        "to": "devanagari"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "write {text} in devanagari",
+        "{text} ko hindi lipi me likho",
+        "transliterate {text} to IAST"
+      ],
+      "requires": {
+        "python": ["indic_transliteration"]
+      }
+    }
+  },
+  "aliases": {}
+}

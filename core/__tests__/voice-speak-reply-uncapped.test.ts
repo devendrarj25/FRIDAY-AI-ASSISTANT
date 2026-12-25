@@ -1,7 +1,9 @@
 /**
- * A spoken reply, an approval prompt and a digest line are said whole: the two-sentence cap is for stray lines
- * only. A multi-sentence reply piece is handed to the speech queue one sentence at a time, and a reply that comes
- * back empty still gets one short line instead of silence.
+ * An approval prompt and a digest line are said whole: the two-sentence cap is for stray lines only. A spoken reply
+ * is handed to the speech queue one sentence at a time, up to the voice cap (three sentences or about 400
+ * characters), and then one short "the rest is on screen" line: a voice turn once read a 13 KB reply aloud (the
+ * owner's run of 2026-12-21); the caption keeps the whole reply. A reply that comes back empty still gets one short
+ * line instead of silence.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { assistantMode } from "../../src/lib/friday/assistant-mode";
@@ -48,12 +50,26 @@ afterEach(() => {
 const FOUR = "Alpha is first. Bravo is second. Charlie is third. Delta is fourth.";
 
 describe("what is said whole", () => {
-  it("a reply piece of four sentences is fully spoken, one queue item per sentence", () => {
+  it("a reply of three sentences is fully spoken, one queue item per sentence", () => {
+    d.speakStreamed("run-0", "Alpha is first. Bravo is second. Charlie is third.", true);
+    expect(said).toEqual(["Alpha is first.", "Bravo is second.", "Charlie is third."]);
+  });
+
+  it("a reply of four sentences speaks three, one queue item each, then the tail line once", () => {
     d.speakStreamed("run-1", FOUR, true);
     const all = said.join(" ");
-    expect(all).toContain("Delta is fourth");
+    expect(all).not.toContain("Delta is fourth");
     expect(said.length).toBe(4);
+    expect(said.slice(0, 3)).toEqual(["Alpha is first.", "Bravo is second.", "Charlie is third."]);
+    expect(said[3]).toBe("The rest is on screen.");
     for (const line of said) expect(line.split(/[.!?]/).filter((p) => p.trim()).length).toBe(1);
+  });
+
+  it("the cap starts afresh for the next reply", () => {
+    d.speakStreamed("run-2", FOUR, true);
+    said = [];
+    d.speakStreamed("run-3", "Echo is fifth. Foxtrot is sixth.", true);
+    expect(said).toEqual(["Echo is fifth.", "Foxtrot is sixth."]);
   });
 
   it("an approval prompt keeps every sentence", () => {

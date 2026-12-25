@@ -1,0 +1,463 @@
+{
+  "schema": 2,
+  "name": "Devices",
+  "version": "2.0.0",
+  "category": "devices",
+  "summary": "Find phones, Bluetooth and same-WiFi devices; open apps, tap, send files, play media and cast (each off and asks).",
+  "description": "Other devices over cable, Bluetooth and the same WiFi. Listing and scanning are read-only. Anything that acts on another device (open an app, tap or type on a phone, copy files, mirror its screen, control Bluetooth media, send a file, cast) runs through the kernel, is off until you turn it on, and asks every time. FRIDAY never stores or replays another device's unlock credential.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["devices", "network"],
+  "risk": "exec",
+  "keywords": [
+    "device",
+    "phone",
+    "android",
+    "adb",
+    "bluetooth",
+    "headphones",
+    "speaker",
+    "cast",
+    "tv",
+    "chromecast",
+    "dlna",
+    "wifi devices"
+  ],
+  "inputs": [
+    "seconds",
+    "kind",
+    "app",
+    "serial",
+    "gesture",
+    "text",
+    "x",
+    "y",
+    "x1",
+    "y1",
+    "x2",
+    "y2",
+    "ms",
+    "direction",
+    "local",
+    "remote",
+    "command",
+    "path",
+    "device",
+    "controlUrl",
+    "mediaUrl",
+    "stop"
+  ],
+  "approvalPrompt": "FRIDAY wants to use another device. Allow this?",
+  "actions": {
+    "android_list": {
+      "summary": "List connected Android phones",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["phones", "android", "adb devices"],
+      "kernelTool": "android.list",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "bluetooth_list": {
+      "summary": "List paired Bluetooth devices",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["bluetooth", "paired"],
+      "kernelTool": "bluetooth.list",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "bluetooth_scan": {
+      "summary": "Scan for Bluetooth devices",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["scan bluetooth"],
+      "kernelTool": "bluetooth.scan",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "seconds": {
+            "type": "number",
+            "description": "Scan duration.",
+            "minimum": 0.1,
+            "maximum": 30
+          }
+        }
+      },
+      "example": {
+        "seconds": 0.2
+      },
+      "approvalPrompt": null
+    },
+    "network_discover": {
+      "summary": "Find devices on the same WiFi",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["discover", "tv", "speakers"],
+      "kernelTool": "network.discover",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["all", "mdns", "dlna"],
+            "description": "Which discovery."
+          },
+          "seconds": {
+            "type": "number",
+            "description": "How long to listen.",
+            "minimum": 0.1,
+            "maximum": 30
+          }
+        }
+      },
+      "example": {
+        "kind": "mdns",
+        "seconds": 0.2
+      },
+      "approvalPrompt": null
+    },
+    "android_open_app": {
+      "summary": "Open an app on an Android phone",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["open on phone"],
+      "kernelTool": "android.open_app",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["app"],
+        "properties": {
+          "app": {
+            "type": "string",
+            "description": "App package or name.",
+            "maxLength": 300
+          },
+          "serial": {
+            "type": "string",
+            "description": "Phone serial.",
+            "maxLength": 100
+          }
+        }
+      },
+      "example": {
+        "app": "com.android.settings"
+      },
+      "approvalPrompt": "FRIDAY wants to OPEN “{app}” on your phone. Allow this?"
+    },
+    "android_input": {
+      "summary": "Tap, swipe or type on an Android phone",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": true,
+      "keywords": ["tap phone", "type on phone"],
+      "kernelTool": "android.input",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["gesture"],
+        "properties": {
+          "gesture": {
+            "type": "string",
+            "enum": ["tap", "swipe", "text"],
+            "description": "What to do."
+          },
+          "serial": {
+            "type": "string",
+            "description": "Phone serial.",
+            "maxLength": 100
+          },
+          "text": {
+            "type": "string",
+            "description": "text: what to type.",
+            "maxLength": 2000
+          },
+          "x": {
+            "type": "integer",
+            "description": "tap: x."
+          },
+          "y": {
+            "type": "integer",
+            "description": "tap: y."
+          },
+          "x1": {
+            "type": "integer",
+            "description": "swipe: from x."
+          },
+          "y1": {
+            "type": "integer",
+            "description": "swipe: from y."
+          },
+          "x2": {
+            "type": "integer",
+            "description": "swipe: to x."
+          },
+          "y2": {
+            "type": "integer",
+            "description": "swipe: to y."
+          },
+          "ms": {
+            "type": "integer",
+            "description": "swipe: duration in ms.",
+            "minimum": 1,
+            "maximum": 10000
+          }
+        }
+      },
+      "example": {
+        "gesture": "tap",
+        "x": 10,
+        "y": 10
+      },
+      "approvalPrompt": "FRIDAY wants to {gesture} on your phone. Allow this?"
+    },
+    "android_transfer": {
+      "summary": "Copy a file to or from an Android phone",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["send to phone", "copy from phone"],
+      "kernelTool": "android.transfer",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["direction", "local", "remote"],
+        "properties": {
+          "direction": {
+            "type": "string",
+            "enum": ["push", "pull"],
+            "description": "push: PC to phone; pull: phone to PC."
+          },
+          "local": {
+            "type": "string",
+            "description": "File on this PC.",
+            "maxLength": 4096
+          },
+          "remote": {
+            "type": "string",
+            "description": "Path on the phone.",
+            "maxLength": 4096
+          },
+          "serial": {
+            "type": "string",
+            "description": "Phone serial.",
+            "maxLength": 100
+          }
+        }
+      },
+      "example": {
+        "direction": "pull",
+        "local": "photo.jpg",
+        "remote": "/sdcard/DCIM/photo.jpg"
+      },
+      "approvalPrompt": "FRIDAY wants to {direction} a file between this PC and your phone. Allow this?"
+    },
+    "android_mirror": {
+      "summary": "Mirror an Android phone's screen",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["mirror phone", "scrcpy"],
+      "kernelTool": "android.mirror",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "serial": {
+            "type": "string",
+            "description": "Phone serial.",
+            "maxLength": 100
+          }
+        }
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to MIRROR your phone's screen. Allow this?"
+    },
+    "bluetooth_media": {
+      "summary": "Play, pause or skip on Bluetooth media",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["play", "pause", "next song"],
+      "kernelTool": "bluetooth.media",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["command"],
+        "properties": {
+          "command": {
+            "type": "string",
+            "enum": [
+              "play",
+              "pause",
+              "next",
+              "previous",
+              "stop",
+              "volume_up",
+              "volume_down",
+              "mute"
+            ],
+            "description": "Media command."
+          }
+        }
+      },
+      "example": {
+        "command": "pause"
+      },
+      "approvalPrompt": "FRIDAY wants to {command} media on a Bluetooth device. Allow this?"
+    },
+    "bluetooth_send_file": {
+      "summary": "Send a file over Bluetooth",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["send over bluetooth"],
+      "kernelTool": "bluetooth.send_file",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "File to send.",
+            "maxLength": 4096
+          },
+          "device": {
+            "type": "string",
+            "description": "Device name or address.",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": {
+        "path": "photo.jpg"
+      },
+      "approvalPrompt": "FRIDAY wants to SEND “{path}” over Bluetooth. Allow this?"
+    },
+    "cast": {
+      "summary": "Cast media to a TV or speaker",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["cast", "tv", "play on tv"],
+      "kernelTool": "network.cast",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["controlUrl"],
+        "properties": {
+          "controlUrl": {
+            "type": "string",
+            "description": "Device control URL from discover.",
+            "maxLength": 4096
+          },
+          "mediaUrl": {
+            "type": "string",
+            "description": "Media URL to play.",
+            "maxLength": 4096
+          },
+          "stop": {
+            "type": "boolean",
+            "description": "Stop playback instead."
+          }
+        }
+      },
+      "example": {
+        "controlUrl": "http://192.168.1.20:8080/control"
+      },
+      "approvalPrompt": "FRIDAY wants to CAST media to a device on your network. Allow this?"
+    }
+  },
+  "aliases": {
+    "tools/devices/android/android-list": {
+      "action": "android_list"
+    },
+    "tools/devices/android/android-open-app": {
+      "action": "android_open_app"
+    },
+    "tools/devices/android/android-input": {
+      "presetByInput": {
+        "key": "action",
+        "map": {
+          "tap": {
+            "action": "android_input",
+            "preset": {
+              "gesture": "tap"
+            }
+          },
+          "swipe": {
+            "action": "android_input",
+            "preset": {
+              "gesture": "swipe"
+            }
+          },
+          "text": {
+            "action": "android_input",
+            "preset": {
+              "gesture": "text"
+            }
+          }
+        },
+        "default": "android_input"
+      }
+    },
+    "tools/devices/android/android-transfer": {
+      "action": "android_transfer"
+    },
+    "tools/devices/android/android-mirror": {
+      "action": "android_mirror"
+    },
+    "tools/devices/bluetooth/bluetooth-list": {
+      "action": "bluetooth_list"
+    },
+    "tools/devices/bluetooth/bluetooth-scan": {
+      "action": "bluetooth_scan"
+    },
+    "tools/devices/bluetooth/bluetooth-media": {
+      "action": "bluetooth_media"
+    },
+    "tools/devices/bluetooth/bluetooth-send-file": {
+      "action": "bluetooth_send_file"
+    },
+    "tools/devices/network/network-discover": {
+      "action": "network_discover"
+    },
+    "tools/devices/network/network-cast": {
+      "action": "cast"
+    }
+  }
+}

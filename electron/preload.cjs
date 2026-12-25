@@ -85,6 +85,8 @@ contextBridge.exposeInMainWorld("friday", {
   realtimeOpen: (id, url) => ipcRenderer.invoke("realtime:open", id, url),
   realtimeOpenCloud: (id, providerId, model, consent) =>
     ipcRenderer.invoke("realtime:open-cloud", id, providerId, model, consent === true),
+  liveTools: () => ipcRenderer.invoke("live:tools"),
+  liveToolCall: (wire, args) => ipcRenderer.invoke("live:tool-call", String(wire || ""), args),
   voiceCloudSpeak: (provider, request) =>
     ipcRenderer.invoke("voice-cloud:speak", provider, request),
   voiceCloudTranscribe: (provider, request) =>
@@ -308,6 +310,10 @@ contextBridge.exposeInMainWorld("friday", {
   scoreWakeFrames: (payload) => ipcRenderer.invoke("voice:wake-frames", payload),
   verifyVoiceRuntime: (payload) => ipcRenderer.invoke("voice:verify", payload || {}),
   repairVoice: (request) => ipcRenderer.invoke("voice:repair", request || {}),
+  // Retry on GPU: clears the speech card block and warms the ear on the card again (no microphone).
+  retrySpeechGpu: () => ipcRenderer.invoke("voice:retry-gpu"),
+  // The ear's named facts now (model, device, stage, card block): no probe and no load.
+  earFacts: () => ipcRenderer.invoke("voice:ear-facts"),
   cancelVoiceRepair: () => ipcRenderer.invoke("voice:repair-cancel"),
   voiceBudget: () => ipcRenderer.invoke("voice:budget"),
   voiceModeStatus: () => ipcRenderer.invoke("voice:mode-status"),
@@ -650,6 +656,9 @@ contextBridge.exposeInMainWorld("friday", {
   listCapabilities: () => ipcRenderer.invoke("capabilities:list"),
   setCapabilityEnabled: (id, enabled) =>
     ipcRenderer.invoke("capabilities:set-enabled", id, enabled),
+  // Many switches in one write: [{ id, enabled, explicit? }] → { ok, applied, refused }.
+  setCapabilitiesEnabled: (changes) =>
+    ipcRenderer.invoke("capabilities:set-enabled-many", Array.isArray(changes) ? changes : []),
   reloadCapabilities: () => ipcRenderer.invoke("capabilities:reload"),
   resetBuiltinCapability: (id) => ipcRenderer.invoke("capabilities:reset-builtin", id),
   installCapability: (pack) => ipcRenderer.invoke("capabilities:install", pack),
@@ -820,6 +829,29 @@ contextBridge.exposeInMainWorld("friday", {
   verifyToolPack: (candidate) => ipcRenderer.invoke("toolpacks:verify", candidate),
   invokeToolPack: (id, input, options) =>
     ipcRenderer.invoke("toolpacks:invoke", id, input || {}, options || {}),
+  toolRuns: (id, limit) => ipcRenderer.invoke("toolpacks:runs", id, limit),
+  // What each toolkit still needs on this PC, how the catalogue is used, and the run journal's "Clear history".
+  toolHealth: (force) => ipcRenderer.invoke("toolpacks:health", force === true),
+  onToolHealthChanged: on("toolpacks:health-changed"),
+  toolUsage: () => ipcRenderer.invoke("toolpacks:usage"),
+  clearToolRuns: () => ipcRenderer.invoke("toolpacks:runs-clear"),
+  onToolRunsChanged: on("toolpacks:runs-changed"),
+  // "Running now": the jobs a toolkit keeps going (timers, recordings, downloads, keep-awake), each with Stop.
+  toolJobs: () => ipcRenderer.invoke("toolpacks:jobs"),
+  stopToolJob: (id) => ipcRenderer.invoke("toolpacks:jobs-stop", String(id || "")),
+  onToolJobsChanged: on("toolpacks:jobs-changed"),
+  // A toolkit's notice (a timer that rang, a download that finished) for the page's notification queue.
+  onToolNotice: on("toolpacks:notice"),
+  // A toolkit's spoken line (a timer that rang): Auto mode says it, Chat and Manual never do.
+  onToolSpeak: on("toolpacks:speak"),
+  // Export and import of the tool settings, through main's save and open dialogs (the file's shape checked both ways).
+  exportToolSettings: (file) => ipcRenderer.invoke("toolpacks:settings-export", file || {}),
+  importToolSettings: () => ipcRenderer.invoke("toolpacks:settings-import"),
+  // Toolkit settings: home city, units, language, time zone, and the HTTP client's local addresses switch.
+  toolkitSettings: () => ipcRenderer.invoke("toolpacks:toolkit-settings"),
+  setToolkitSettings: (patch) => ipcRenderer.invoke("toolpacks:toolkit-settings-set", patch || {}),
+  // A toolkit asked for a program it needs: the page queues that Install Manager row, which waits for the owner's OK.
+  onInstallerEnqueueRequest: on("installer:enqueue-request"),
 
   listAgents: () => ipcRenderer.invoke("agents:list"),
   planAgent: (id, input, options) =>

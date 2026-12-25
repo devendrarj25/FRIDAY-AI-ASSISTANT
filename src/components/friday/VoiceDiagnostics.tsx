@@ -31,6 +31,7 @@ import { echoDiagnostics } from "@/lib/friday/voice-engine/echo-live";
 import {
   earlyStartRows,
   echoReferenceRows,
+  hearingTruthRows,
   resourceRows,
   speechWorkerRows,
   thisPcRows,
@@ -144,6 +145,8 @@ export function VoiceDiagnostics({ voice }: { voice: AssistantModeState }) {
           ? { cause: status.exitCause, line: String(status.reason || "").slice(0, 200) }
           : null,
         cudaBlocked: status?.cudaBlocked || "",
+        // The ear's named facts from the same read, for the one-row-of-truth hearing rows.
+        facts: status ?? null,
       };
     } catch (error) {
       return { phase: "error", message: String((error as Error)?.message || error).slice(0, 120) };
@@ -217,6 +220,11 @@ export function VoiceDiagnostics({ voice }: { voice: AssistantModeState }) {
       label: "last wake",
       value: voice.lastWake ? `${voice.lastWake.engine} · ${voice.lastWake.detail}` : "—",
     },
+    ...hearingTruthRows({
+      facts: worker.phase === "ready" ? (worker.facts ?? null) : null,
+      budget: worker.phase === "ready" ? worker.budget : null,
+      language: preferences.getSnapshot().voice.recognitionLang || "auto",
+    }),
     {
       label: "stt",
       value: sttDiagnosticsValue(voice.stt),
@@ -341,7 +349,8 @@ export function VoiceDiagnostics({ voice }: { voice: AssistantModeState }) {
       label: "capture frames (numbered / listeners dropped)",
       value: `${captureCounters().frames} frames · ${captureCounters().samples} samples · ${captureCounters().tapsDropped} listener(s) dropped · ${captureTapCount()} listening`,
     },
-    { label: "route", value: liveVoiceRuntimeLine(voice) },
+    // The speaking route: the voice engine and the language she speaks in (not the language she hears).
+    { label: "speaking route", value: liveVoiceRuntimeLine(voice) },
     {
       label: "tts",
       value: ttsDiagnosticsValue(voice.tts),

@@ -46,6 +46,13 @@ export interface CapabilityEntry {
   workflows: string[];
   risk: "safe" | "write" | "exec";
   enabled: boolean;
+  /**
+   * Tool manifest v2 (a toolkit): its actions with their own tier and default. The entry's `risk` is the highest of
+   * them; empty for every other manifest.
+   */
+  actions?: CapabilityAction[];
+  /** Tool manifest v2: the old single-purpose ids this toolkit answers (`tools/text/base64-encode`, …). */
+  aliases?: string[];
   source: "manifest" | "folder";
   /** Set when this entry replaced an earlier source's entry with the same id. */
   shadows?: { path: string; version: string | null } | null;
@@ -71,7 +78,40 @@ const MANIFEST_NAMES: Record<CapabilityTree, string[]> = Object.fromEntries(
   ]),
 ) as Record<CapabilityTree, string[]>;
 
+export interface CapabilityAction {
+  name: string;
+  risk: "safe" | "write" | "exec";
+  default: "on" | "ask" | "off";
+  sensitive: boolean;
+}
+
 const RISKS = new Set(["safe", "write", "exec"]);
+const RANK: Record<CapabilityEntry["risk"], number> = { safe: 0, write: 1, exec: 2 };
+/** A declared tier: missing reads as safe, anything unknown as exec (electron/capabilities.cjs tierOf). */
+const tierOf = (value: unknown): CapabilityEntry["risk"] =>
+  value == null || value === ""
+    ? "safe"
+    : RISKS.has(String(value))
+      ? (String(value) as CapabilityEntry["risk"])
+      : "exec";
+
+/** The actions of a tool manifest v2 (`actions` map); none for any other manifest. */
+function actionsOf(m: Record<string, unknown>): CapabilityAction[] {
+  const raw = m["actions"];
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
+  return Object.entries(raw as Record<string, Record<string, unknown>>)
+    .filter(([, action]) => action && typeof action === "object")
+    .map(([name, action]) => {
+      const risk = tierOf(action["risk"] ?? m["risk"]);
+      const sensitive = action["sensitive"] === true;
+      const wanted = String(action["default"] ?? "");
+      // Exec is never on or asking by default, and a sensitive action is always off.
+      const allowed = { safe: ["on", "off"], write: ["ask", "off"], exec: ["off"] }[risk];
+      const fallback = { safe: "on", write: "ask", exec: "off" }[risk];
+      const chosen = sensitive ? "off" : allowed.includes(wanted) ? wanted : fallback;
+      return { name, risk, default: chosen as CapabilityAction["default"], sensitive };
+    });
+}
 /** Keys of config/capabilities.json that are records, never capability ids (and prototype keys). */
 const RESERVED_RECORD_KEYS = new Set([
   "schema",
@@ -112,7 +152,17 @@ function toEntry(
   source: CapabilityEntry["source"],
 ): CapabilityEntry {
   const m = manifest ?? {};
-  const risk = String(m["risk"] ?? "safe");
+  const actions = actionsOf(m);
+  const risk = actions.length
+    ? actions.reduce<CapabilityEntry["risk"]>(
+        (top, action) => (RANK[action.risk] > RANK[top] ? action.risk : top),
+        "safe",
+      )
+    : tierOf(m["risk"]);
+  const aliases =
+    m["aliases"] && typeof m["aliases"] === "object" && !Array.isArray(m["aliases"])
+      ? Object.keys(m["aliases"] as Record<string, unknown>)
+      : [];
   return {
     id,
     tree,
@@ -131,15 +181,19 @@ function toEntry(
     role: m["role"] == null ? "" : String(m["role"]),
     skills: Array.isArray(m["skills"]) ? (m["skills"] as unknown[]).map(String) : [],
     workflows: Array.isArray(m["workflows"]) ? (m["workflows"] as unknown[]).map(String) : [],
-    risk: (RISKS.has(risk) ? risk : "safe") as CapabilityEntry["risk"],
-    enabled: m["enabled"] !== false,
+    risk,
+    enabled: actions.length
+      ? actions.some((action) => action.default !== "off")
+      : m["enabled"] !== false,
+    ...(actions.length ? { actions } : {}),
+    ...(aliases.length ? { aliases } : {}),
     source,
     discoveredAt: Date.now(),
   };
 }
 
 /** Folder-per-capability scan: `<root>/<tree>/<segment>/<name>/manifest.json`.
- * Nested packs (for example tools/devices/bluetooth/bluetooth-list) are
+ * Nested packs (a pack inside a grouping folder, tools/<category>/<group>/<pack>) are
  * discovered too — a grouping folder without a manifest is walked, not listed.
  */
 export function scanSegment(
@@ -328,8 +382,20 @@ export class CapabilityRegistry {
     return [...merged.values()].sort((a, b) => a.id.localeCompare(b.id));
   }
 
+  /**
+   * One entry by id. A toolkit action (`tools/…/files#read`) and an old single-purpose tool id that a toolkit now
+   * answers (`tools/filesystem/file-read`) both find that toolkit.
+   */
   get(id: string): CapabilityEntry | null {
-    return this.list().find((entry) => entry.id === id) ?? null;
+    const all = this.list();
+    const exact = all.find((entry) => entry.id === id);
+    if (exact) return exact;
+    const base = id.split("#")[0] ?? id;
+    return (
+      all.find((entry) => entry.id === base) ??
+      all.find((entry) => entry.tree === "tools" && entry.aliases?.includes(id)) ??
+      null
+    );
   }
 
   counts(): Record<string, number> {

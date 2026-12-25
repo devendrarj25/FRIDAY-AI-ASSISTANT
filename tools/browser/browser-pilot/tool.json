@@ -1,0 +1,316 @@
+{
+  "schema": 2,
+  "name": "Browser Pilot",
+  "version": "2.0.0",
+  "category": "browser",
+  "summary": "Open and screenshot pages in FRIDAY's own browser, act on a page, and read browser bookmarks and history (asks first).",
+  "description": "Drives FRIDAY's built-in browser: open a page (rendered or plain), open it live, take a screenshot, click or type on a page (off until you turn it on), and read your browser bookmarks, history or how many cookies it holds. Bookmarks and history are private, so they ask. Dumping cookie values is sensitive: it is off, owner-only, and never reaches a model.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["network", "fs.read"],
+  "risk": "exec",
+  "keywords": [
+    "browser",
+    "open page",
+    "screenshot",
+    "web page",
+    "bookmarks",
+    "history",
+    "click on page",
+    "fill form",
+    "cookies"
+  ],
+  "inputs": ["url", "render", "maxChars", "step", "selector", "text", "value", "limit", "domain"],
+  "approvalPrompt": "FRIDAY wants to use the browser. Allow this?",
+  "actions": {
+    "open": {
+      "summary": "Open a web page",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["open", "visit", "go to"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["url"],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Page URL.",
+            "maxLength": 4096
+          },
+          "render": {
+            "type": "boolean",
+            "description": "Render scripts before reading."
+          },
+          "maxChars": {
+            "type": "integer",
+            "description": "Most characters.",
+            "minimum": 100,
+            "maximum": 200000
+          }
+        }
+      },
+      "example": {
+        "url": "https://example.com",
+        "maxChars": 800
+      },
+      "approvalPrompt": null
+    },
+    "live_open": {
+      "summary": "Open a page in the live browser",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["live", "show page"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["url"],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Page URL.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "url": "https://example.com"
+      },
+      "approvalPrompt": null
+    },
+    "screenshot": {
+      "summary": "Screenshot a web page",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["screenshot", "capture page"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["url"],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Page URL.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "url": "https://example.com"
+      },
+      "approvalPrompt": null
+    },
+    "interact": {
+      "summary": "Click, type or read on a web page",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["click", "fill form", "type on page", "submit"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["step", "url"],
+        "properties": {
+          "step": {
+            "type": "string",
+            "enum": ["read", "click", "type", "fill", "submit", "scroll"],
+            "description": "What to do on the page."
+          },
+          "url": {
+            "type": "string",
+            "description": "Page URL.",
+            "maxLength": 4096
+          },
+          "selector": {
+            "type": "string",
+            "description": "CSS selector.",
+            "maxLength": 1000
+          },
+          "text": {
+            "type": "string",
+            "description": "Text to type.",
+            "maxLength": 10000
+          },
+          "value": {
+            "type": "string",
+            "description": "scroll: pixels to scroll.",
+            "maxLength": 1000
+          }
+        }
+      },
+      "example": {
+        "step": "read",
+        "url": "https://example.com"
+      },
+      "approvalPrompt": "FRIDAY wants to {step} on the page “{url}”. Allow this?"
+    },
+    "bookmarks": {
+      "summary": "Read your browser bookmarks",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["bookmarks", "favourites", "favorites"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to READ your browser bookmarks (private data). Allow this?"
+    },
+    "history": {
+      "summary": "Read your browser history",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["history", "visited"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "description": "Most entries.",
+            "minimum": 1,
+            "maximum": 500
+          }
+        }
+      },
+      "example": {
+        "limit": 5
+      },
+      "approvalPrompt": "FRIDAY wants to READ your browser history (private data). Allow this?"
+    },
+    "cookie_count": {
+      "summary": "Count the browser's cookies",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["cookies", "how many cookies"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "cookie_dump": {
+      "summary": "Show the browser's cookie values for a site",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": true,
+      "keywords": ["cookie values"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Site URL.",
+            "maxLength": 4096
+          },
+          "domain": {
+            "type": "string",
+            "description": "Cookie domain.",
+            "maxLength": 500
+          }
+        }
+      },
+      "example": {
+        "domain": "example.com"
+      },
+      "approvalPrompt": "FRIDAY wants to READ the login cookies of a site in your browser. They are kept from every model and shown only to you. Allow this?"
+    }
+  },
+  "aliases": {
+    "tools/browser/web-open": {
+      "action": "open"
+    },
+    "tools/browser/web-live-open": {
+      "action": "live_open"
+    },
+    "tools/browser/web-screenshot": {
+      "action": "screenshot"
+    },
+    "tools/browser/web-interact": {
+      "presetByInput": {
+        "key": "action",
+        "map": {
+          "read": {
+            "action": "interact",
+            "preset": {
+              "step": "read"
+            }
+          },
+          "click": {
+            "action": "interact",
+            "preset": {
+              "step": "click"
+            }
+          },
+          "type": {
+            "action": "interact",
+            "preset": {
+              "step": "type"
+            }
+          },
+          "fill": {
+            "action": "interact",
+            "preset": {
+              "step": "fill"
+            }
+          },
+          "submit": {
+            "action": "interact",
+            "preset": {
+              "step": "submit"
+            }
+          },
+          "scroll": {
+            "action": "interact",
+            "preset": {
+              "step": "scroll"
+            }
+          }
+        },
+        "default": "interact"
+      }
+    },
+    "tools/browser/web-bookmarks": {
+      "action": "bookmarks"
+    },
+    "tools/browser/web-history": {
+      "action": "history"
+    },
+    "tools/browser/web-cookie-count": {
+      "action": "cookie_count"
+    },
+    "tools/browser/cookie-dump": {
+      "action": "cookie_dump"
+    }
+  }
+}

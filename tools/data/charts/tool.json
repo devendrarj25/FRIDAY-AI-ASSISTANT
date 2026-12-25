@@ -1,0 +1,447 @@
+{
+  "schema": 2,
+  "name": "Charts & Diagrams",
+  "version": "1.0.0",
+  "category": "data",
+  "summary": "Bar, line, pie, scatter and area charts, flowcharts, mind maps and Graphviz diagrams.",
+  "description": "Charts drawn as SVG by FRIDAY itself from numbers or a CSV file (PNG through ImageMagick when it is installed, otherwise the SVG is saved and the answer says so), and diagrams through Graphviz: a DOT source, a flowchart from steps, a mind map. Labels are escaped, so nothing in the data can become markup or script, and a DOT source cannot make Graphviz read files from this PC. Saving a file asks; preview_svg only returns the picture to the chat. Graphviz and ImageMagick come from the Install Manager.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.read", "fs.write", "process.exec"],
+  "risk": "write",
+  "keywords": ["chart", "graph", "plot", "diagram", "flowchart", "mind map", "graphviz", "svg"],
+  "inputs": [
+    "kind",
+    "data",
+    "title",
+    "out",
+    "path",
+    "x",
+    "y",
+    "source",
+    "format",
+    "steps",
+    "direction",
+    "topic",
+    "children"
+  ],
+  "approvalPrompt": "FRIDAY wants to save a chart or diagram with Charts & Diagrams. Allow this?",
+  "actions": {
+    "chart": {
+      "summary": "Draw a chart from numbers and save it (SVG or PNG)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["bar chart", "line chart", "pie chart", "plot", "graph"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "data"],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["bar", "line", "pie", "scatter", "area"],
+            "description": "Chart type (a pie draws the first series)."
+          },
+          "data": {
+            "type": "object",
+            "description": "labels (the x values) and series [{ name, values }].",
+            "properties": {
+              "labels": {
+                "type": "array",
+                "description": "One label per point.",
+                "items": {
+                  "type": "string",
+                  "description": "A label.",
+                  "maxLength": 200
+                }
+              },
+              "series": {
+                "type": "array",
+                "description": "One or more series (12 at most).",
+                "items": {
+                  "type": "object",
+                  "description": "A series.",
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "description": "The series name.",
+                      "maxLength": 200
+                    },
+                    "values": {
+                      "type": "array",
+                      "description": "One number per label (null for a gap).",
+                      "items": {
+                        "type": "number",
+                        "description": "A value."
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "title": {
+            "type": "string",
+            "description": "A title on top.",
+            "maxLength": 200
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save, ending in .svg or .png. Default: chart-<time>.svg in the FRIDAY folder.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "kind": "bar",
+        "data": {
+          "labels": ["Jan", "Feb", "Mar"],
+          "series": [
+            {
+              "name": "Sales",
+              "values": [12, 19, 7]
+            }
+          ]
+        },
+        "title": "Sales",
+        "out": "sales.svg"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "make a bar chart of these numbers",
+        "draw a line chart",
+        "in numbers ka chart banao",
+        "इसका पाई चार्ट बनाओ"
+      ]
+    },
+    "chart_from_csv": {
+      "summary": "Draw a chart from columns of a CSV file and save it",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["chart from csv", "plot csv", "graph a spreadsheet"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "x", "y", "kind"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The CSV file.",
+            "maxLength": 4096
+          },
+          "x": {
+            "type": "string",
+            "description": "The column for the labels.",
+            "maxLength": 200
+          },
+          "y": {
+            "type": "array",
+            "description": "One or more columns with the numbers.",
+            "items": {
+              "type": "string",
+              "description": "A column.",
+              "maxLength": 200
+            }
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["bar", "line", "pie", "scatter", "area"],
+            "description": "Chart type (a pie draws the first series)."
+          },
+          "title": {
+            "type": "string",
+            "description": "A title on top.",
+            "maxLength": 200
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save, ending in .svg or .png. Default: chart-<time>.svg in the FRIDAY folder.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "path": "rows.csv",
+        "x": "name",
+        "y": ["qty"],
+        "kind": "bar",
+        "out": "rows-chart.svg"
+      },
+      "approvalPrompt": null,
+      "phrases": ["chart {path} by {x}", "{path} ka graph banao"]
+    },
+    "dot": {
+      "summary": "Render a Graphviz DOT source to SVG, PNG or PDF",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["graphviz", "dot", "render graph"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source"],
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "The DOT text, starting with graph or digraph (200 KB at most).",
+            "maxLength": 204800
+          },
+          "format": {
+            "type": "string",
+            "enum": ["svg", "png", "pdf"],
+            "description": "File format (default svg)."
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save. Default: diagram-<time>.<format> in the FRIDAY folder.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "source": "digraph { a -> b }",
+        "format": "svg",
+        "out": "ab.svg"
+      },
+      "approvalPrompt": null,
+      "phrases": ["render this graphviz", "ye DOT diagram banao"],
+      "requires": {
+        "bins": [
+          {
+            "bin": "dot",
+            "catalogId": "Graphviz"
+          }
+        ]
+      }
+    },
+    "flowchart": {
+      "summary": "Make a flowchart from steps (a step ending in ? is a decision)",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["flowchart", "process diagram", "steps diagram"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["steps"],
+        "properties": {
+          "steps": {
+            "type": "array",
+            "description": "The steps, with the ids of the steps that follow.",
+            "items": {
+              "type": "object",
+              "description": "A step.",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "A short id.",
+                  "maxLength": 100
+                },
+                "label": {
+                  "type": "string",
+                  "description": "The text in the box.",
+                  "maxLength": 300
+                },
+                "next": {
+                  "type": "array",
+                  "description": "Ids of the next steps.",
+                  "items": {
+                    "type": "string",
+                    "description": "A step id.",
+                    "maxLength": 100
+                  }
+                }
+              }
+            }
+          },
+          "direction": {
+            "type": "string",
+            "enum": ["TB", "LR"],
+            "description": "Top to bottom (default) or left to right."
+          },
+          "format": {
+            "type": "string",
+            "enum": ["svg", "png", "pdf"],
+            "description": "File format (default svg)."
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save. Default: diagram-<time>.<format> in the FRIDAY folder.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "steps": [
+          {
+            "id": "a",
+            "label": "Start",
+            "next": ["b"]
+          },
+          {
+            "id": "b",
+            "label": "Done?",
+            "next": []
+          }
+        ],
+        "format": "svg",
+        "out": "flow.svg"
+      },
+      "approvalPrompt": null,
+      "phrases": ["make a flowchart of these steps", "process ka flowchart banao", "फ्लोचार्ट बनाओ"],
+      "requires": {
+        "bins": [
+          {
+            "bin": "dot",
+            "catalogId": "Graphviz"
+          }
+        ]
+      }
+    },
+    "mindmap": {
+      "summary": "Make a radial mind map from a topic tree",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["mind map", "brainstorm", "topic map"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["topic", "children"],
+        "properties": {
+          "topic": {
+            "type": "string",
+            "description": "The centre topic.",
+            "maxLength": 300
+          },
+          "children": {
+            "type": "object",
+            "description": "The branches: { topic: { subtopic: {} }, other: [\"a\", \"b\"] }."
+          },
+          "format": {
+            "type": "string",
+            "enum": ["svg", "png", "pdf"],
+            "description": "File format (default svg)."
+          },
+          "out": {
+            "type": "string",
+            "description": "Where to save. Default: diagram-<time>.<format> in the FRIDAY folder.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "topic": "FRIDAY",
+        "children": {
+          "Voice": {
+            "Wake": {}
+          },
+          "Tools": ["Charts", "Database"]
+        },
+        "format": "svg",
+        "out": "mind.svg"
+      },
+      "approvalPrompt": null,
+      "phrases": ["make a mind map of {topic}", "{topic} ka mind map banao"],
+      "requires": {
+        "bins": [
+          {
+            "bin": "dot",
+            "catalogId": "Graphviz"
+          }
+        ]
+      }
+    },
+    "preview_svg": {
+      "summary": "Draw a chart and show it in the chat (no file)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["show chart", "preview chart", "quick graph"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "data"],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["bar", "line", "pie", "scatter", "area"],
+            "description": "Chart type (a pie draws the first series)."
+          },
+          "data": {
+            "type": "object",
+            "description": "labels (the x values) and series [{ name, values }].",
+            "properties": {
+              "labels": {
+                "type": "array",
+                "description": "One label per point.",
+                "items": {
+                  "type": "string",
+                  "description": "A label.",
+                  "maxLength": 200
+                }
+              },
+              "series": {
+                "type": "array",
+                "description": "One or more series (12 at most).",
+                "items": {
+                  "type": "object",
+                  "description": "A series.",
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "description": "The series name.",
+                      "maxLength": 200
+                    },
+                    "values": {
+                      "type": "array",
+                      "description": "One number per label (null for a gap).",
+                      "items": {
+                        "type": "number",
+                        "description": "A value."
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "title": {
+            "type": "string",
+            "description": "A title on top.",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": {
+        "kind": "line",
+        "data": {
+          "labels": ["Mon", "Tue", "Wed"],
+          "series": [
+            {
+              "name": "Steps",
+              "values": [4000, 6500, 5200]
+            }
+          ]
+        },
+        "title": "Steps"
+      },
+      "approvalPrompt": null,
+      "phrases": ["show me a chart of these numbers", "jaldi se graph dikhao", "चार्ट दिखाओ"]
+    }
+  }
+}

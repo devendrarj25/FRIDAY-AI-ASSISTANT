@@ -169,9 +169,12 @@ describe("main wires the honest gate and the key stays in the main process", () 
     expect(gateAnswer).not.toMatch(/answer\.key/);
   });
 
-  it("the save-key channel stays Sarvam and Azure only: OpenAI and Groq keep one credential store, in Models", () => {
+  it("the save-key channel stays Sarvam and Azure only: OpenAI, Groq, OpenRouter and the Gemini speaker keep one credential store, in Models", () => {
     expect(Object.keys(voiceCloud.SECRET_IDS)).toEqual(["sarvam", "azure-speech"]);
-    expect([...voiceCloud.MODEL_KEY_EARS]).toEqual(["openai", "groq"]);
+    expect([...voiceCloud.MODEL_KEY_EARS]).toEqual(["openai", "groq", "openrouter"]);
+    expect([...voiceCloud.MODEL_KEY_SPEAKERS]).toEqual(["gemini"]);
+    for (const id of [...voiceCloud.MODEL_KEY_EARS, ...voiceCloud.MODEL_KEY_SPEAKERS])
+      expect(voiceCloud.SECRET_IDS[id], id).toBeUndefined();
   });
 
   it("the speech engine is told when this PC is offline and counts each upload", () => {

@@ -27,4 +27,136 @@ describe("Tools page customization", () => {
     expect(source).toContain("Test selected");
     expect(source).not.toContain("installSkillZip");
   });
+
+  it("keeps the git row, the runtime buttons and the forge wording", () => {
+    for (const pinned of [
+      "Clone repo",
+      "Zip",
+      "Folder",
+      "Check for updates",
+      '"Install"',
+      '"Update"',
+      '"Reinstall"',
+      "Describe a new tool FRIDAY should write…",
+      "https://github.com/owner/tools-repo",
+      'aria-label="Git repository URL"',
+      "busyId",
+    ]) {
+      expect(source, pinned).toContain(pinned);
+    }
+    expect(source).toMatch(/<ErrorState[\s\S]{0,260}onRetry=\{/);
+  });
+
+  it("is built from the shared Skills-style parts, with bulk switches behind a confirmation", () => {
+    for (const pinned of [
+      "HudPanel",
+      "StatTile",
+      "FilterTabs",
+      "DataTable",
+      "StatusPill",
+      "LoadingState",
+      "EmptyState",
+      "ConfirmDialog",
+      "setCapabilitiesEnabled",
+      "ToolBulkBar",
+      "ToolDetails",
+      "CustomToolDialog",
+      "useDeferredValue",
+      'id="tool-test-input"',
+    ]) {
+      expect(source, pinned).toContain(pinned);
+    }
+    // The old shapes are gone: no Panel alias, no shadcn Switch, no sample rows.
+    expect(source).not.toMatch(/\bPanel\b[^-]*from "@\/components\/friday\/AppShell"/);
+    expect(source).not.toContain("@/components/ui/switch");
+    expect(source).not.toContain("@/lib/friday/mock");
+  });
+
+  it("never tests a tool nobody picked, and never forges from an empty goal", () => {
+    expect(source).toMatch(/disabled=\{[^}]*!testRow[^}]*\}[\s\S]{0,400}Test selected/);
+    expect(source).toMatch(/disabled=\{[^}]*!forgeGoal\.trim\(\)[^}]*\}[\s\S]{0,400}Create tool/);
+    expect(source).not.toMatch(/\?\? tools\.find\(\(tool\) => tool\.id\)/);
+  });
+
+  it("checks what the installer queue answers before it says anything", () => {
+    expect(source).toMatch(/const job = installer\.enqueue\(/);
+    expect(source).toMatch(/if \(!job\)[\s\S]{0,120}Unknown package/);
+    expect(source).toContain("Waiting for your OK in Install Manager");
+  });
+
+  it("offers Remove on installed rows only, through the owner's approval", () => {
+    expect(source).toMatch(/t\.origin === "workspace" \? \([\s\S]{0,800}onRemove\(t\)/);
+    expect(source).toMatch(/governance\.submit\(\{[\s\S]{0,80}kind: "install"/);
+  });
+
+  it("turns a marketplace built-in on through the listed toolkit's own plan", () => {
+    const market = read("src/components/friday/CapabilityMarket.tsx");
+    expect(source).toMatch(/<CapabilityMarket[\s\S]{0,200}toolkits=\{toolkits\}/);
+    expect(market).toContain("builtinPlan(target, toolkits)");
+    expect(market).toMatch(/setCapabilitiesEnabled\(changes\)/);
+    // Without the list, only a single safe action goes on unconfirmed; a whole toolkit always asks first.
+    expect(market).toMatch(/pack\.risk === "safe" && target\.includes\("#"\)/);
+  });
+
+  it("adds the round 2 controls from the same shared parts, each wired to a real handler", () => {
+    for (const pinned of [
+      '"Needs setup"',
+      "Needs setup (",
+      "Pinned (",
+      '"Runs today"',
+      "Most used",
+      "Recently used",
+      "<ToolRunsPanel",
+      "<ToolJobsPanel",
+      "<ToolSettingsTransfer",
+      'aria-keyshortcuts="/ Escape"',
+      "safeWaiting={tiersReading}",
+      "onInstall={onInstall}",
+      "onOpenInstallManager={openInstallManager}",
+      "onAsk={(a) => onAsk(openRow, a)}",
+    ]) {
+      expect(source, pinned).toContain(pinned);
+    }
+    // Install asks first, then queues with the owner's OK, and checks what the queue answers.
+    expect(source).toMatch(
+      /title: `Install \$\{m\.name\}\?`[\s\S]{0,600}installer\.enqueue\(installPkgOf\(m\.catalogId\), "install", \{ consent: true \}\)[\s\S]{0,80}if \(!job\)[\s\S]{0,80}Unknown package/,
+    );
+    expect(source).toContain("navigate(installManagerLink(catalogId))");
+    // Health follows main's broadcast, and Refresh checks every program again.
+    expect(source).toContain("toolsBridge()?.onToolHealthChanged?.(() => void loadHealth())");
+    expect(source).toContain("await Promise.all([refresh(), loadHealth(true)]);");
+    expect(source).toMatch(/navigate\(\{ to: "\/", search: \{ draft: askPrompt\(t, a\) \} \}\)/);
+    // Clear history waits for a yes; one keydown listener, never while typing.
+    expect(source).toMatch(/title: "Clear the tool run history\?"[\s\S]{0,400}destructive: true/);
+    expect(source.match(/addEventListener\("keydown"/g)).toHaveLength(1);
+    expect(source).toContain("if (typing(event.target)) return;");
+    // No timer of its own: the clock is the shared one, jobs follow their broadcast.
+    expect(source).not.toMatch(/setInterval\(/);
+  });
+
+  it("keeps new panels honest: their own empty states, the jobs broadcast, and the one enable store", () => {
+    const runs = read("src/components/friday/tools/ToolRunsPanel.tsx");
+    const jobs = read("src/components/friday/tools/ToolJobsPanel.tsx");
+    const transfer = read("src/components/friday/tools/ToolSettingsTransfer.tsx");
+    const details = read("src/components/friday/tools/ToolDetails.tsx");
+    const bulk = read("src/components/friday/tools/ToolBulkBar.tsx");
+    expect(runs).toContain('"No runs yet"');
+    expect(runs).toContain('hint="inputs are not kept"');
+    expect(runs).toMatch(/<ErrorState[\s\S]{0,120}onRetry=\{onRetry\}/);
+    expect(runs).toContain("Run again");
+    expect(jobs).toContain("onToolJobsChanged");
+    expect(jobs).toContain("stopToolJob");
+    expect(jobs).not.toMatch(/setInterval\(/);
+    expect(transfer).toContain("setCapabilitiesEnabled(plan.changes)");
+    expect(transfer).toContain("setToolPolicy");
+    expect(transfer).toContain('confirmLabel: "Import"');
+    expect(details).toContain("Ask FRIDAY");
+    expect(details).toContain("Open Install Manager");
+    expect(details).toContain('"Reading kernel tiers…"');
+    expect(details).toMatch(/disabled=\{[^}]*a\.risk !== "safe"[^}]*\}[\s\S]{0,800}Try/);
+    expect(bulk).toMatch(/disabled=\{off \|\| safeWaiting\}/);
+    // Pins live in preferences, not in a second enable store.
+    expect(source).toContain('preferences.setField("toolsPinned"');
+    expect(source).not.toMatch(/capabilities\.json|localStorage/);
+  });
 });

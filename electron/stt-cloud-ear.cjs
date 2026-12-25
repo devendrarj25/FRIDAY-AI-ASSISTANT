@@ -141,16 +141,149 @@ function pickTranscribeModel(provider, rows, exclude = []) {
   const fits =
     provider === "groq"
       ? (id) => /^whisper/i.test(id) && !/(distil|\.en$)/i.test(id)
-      : (id) => /transcribe/i.test(id) && !NOT_A_PLAIN_EAR.test(id);
+      : provider === "openrouter"
+        ? // OpenRouter names a model `<maker>/<model>`: a transcribe or Whisper model, never a live or realtime one.
+          (id) =>
+            /(transcribe|whisper)/i.test(id) &&
+            !NOT_A_PLAIN_EAR.test(id.split("/").pop() || id) &&
+            !/realtime|live/i.test(id)
+        : (id) => /transcribe/i.test(id) && !NOT_A_PLAIN_EAR.test(id);
   const found = (Array.isArray(rows) ? rows : [])
     .map((row) => ({ id: String(row?.id || ""), created: Number(row?.created) || 0 }))
     .filter((row) => row.id && fits(row.id) && !exclude.includes(row.id));
   if (!found.length) return null;
   const weight = (id) => (/mini/i.test(id) ? 1 : 0);
+  // Groq: the turbo Whisper answers several times faster than the full one at the same accuracy class (Groq
+  // speech-to-text page, read 2026-12-20), so it is preferred for a spoken turn; the newest still wins among equals.
+  const speed = (id) => (provider === "groq" && !/turbo/i.test(id) ? 1 : 0);
   found.sort(
-    (a, b) => weight(a.id) - weight(b.id) || b.created - a.created || a.id.localeCompare(b.id),
+    (a, b) =>
+      weight(a.id) - weight(b.id) ||
+      speed(a.id) - speed(b.id) ||
+      b.created - a.created ||
+      a.id.localeCompare(b.id),
   );
   return found[0].id;
+}
+
+/**
+ * The cloud ears that upload a clip to an OpenAI-compatible `/audio/transcriptions` with a key from the Models store,
+ * in the order they are tried, each with its conservative default (used only until the provider's own list is read).
+ *   · openai      gpt-4o-transcribe
+ *   · groq        whisper-large-v3-turbo (the fast one; the resolver still reads the newest listed id at run time)
+ *   · openrouter  an OpenAI-compatible `/api/v1/audio/transcriptions` (openrouter.ai/docs/features/multimodal/audio,
+ *                 read 2026-12-20) with its own list at `/api/v1/audio/transcriptions/models`; the default id is
+ *                 unverified against a live account and is replaced by the list as soon as it is read.
+ * electron/stt.cjs keeps its `CLOUD_STT` literal in step with this table (a test reads both).
+ */
+const CLOUD_EAR_LANES = Object.freeze([
+  Object.freeze({ id: "openai", model: "gpt-4o-transcribe" }),
+  Object.freeze({ id: "groq", model: "whisper-large-v3-turbo" }),
+  Object.freeze({ id: "openrouter", model: "openai/whisper-1" }),
+]);
+
+/** The model-list address of one ear lane: OpenRouter lists its transcription models apart from its chat models. */
+function earModelListUrl(id, fallback = "") {
+  if (id === "openrouter") return "https://openrouter.ai/api/v1/audio/transcriptions/models";
+  return String(fallback || "");
+}
+
+/** The rows of a model list answer, whatever key the provider puts them under (`data`, `models`, or a bare array). */
+function listRows(json) {
+  if (Array.isArray(json)) return json;
+  if (Array.isArray(json?.data)) return json.data;
+  if (Array.isArray(json?.models)) return json.models;
+  return null;
+}
+
+/** The local ear is slow when its last read took longer than this, or when it runs on the CPU fallback. */
+const LOCAL_EAR_SLOW_MS = 2_500;
+
+/** A read is confident: it has text and the local ear's own hard-clip rule does not call it unsure. */
+function confidentRead(result) {
+  if (!result || result.ok === false) return false;
+  if (!String(result.text ?? "").trim()) return false;
+  return !require("./voice-mode.cjs").isHardClip(result);
+}
+
+/**
+ * Hybrid race: the local ear and one cloud ear read the same clip at once, and the first confident answer wins; the
+ * other one is cancelled (its AbortSignal fires) and its late answer is ignored. When the first answer is not
+ * confident the other one is awaited; when neither is confident the local words stand (they never left this PC),
+ * else the cloud's. The cloud leg is bounded by `deadlineMs` (a missed deadline is a failed cloud read), the local
+ * leg is not (the local ear is the safety net and always answers). The caller asks every gate (privacy mode,
+ * SENSITIVE context, mode, consent, billing, key, lane health) before it calls this: nothing here opens a lane.
+ * @param {{
+ *   local: Promise<any> | ((signal: AbortSignal) => Promise<any>),
+ *   cloud: { lane: string, run: (signal: AbortSignal) => Promise<any> },
+ *   deadlineMs?: number,
+ *   confident?: (result: any) => boolean,
+ *   cancelLocal?: () => void,
+ * }} input
+ * `cancelLocal` stops a local read that was handed in as a bare promise (the speech worker's own cancel); a local read
+ * given as a function gets the AbortSignal instead. Either one only runs when the cloud answer won.
+ * @returns {Promise<{ ok: boolean, text: string, language: string, by: "local" | "cloud" | "none", cancelled: "local" | "cloud" | null, lane: string, result: any, other: any }>}
+ */
+async function raceRead({
+  local,
+  cloud,
+  deadlineMs = EAR_DEADLINE_MS,
+  confident = confidentRead,
+  cancelLocal = null,
+}) {
+  const localAbort = new AbortController();
+  const cloudAbort = new AbortController();
+  if (typeof cancelLocal === "function")
+    localAbort.signal.addEventListener("abort", () => {
+      try {
+        cancelLocal();
+      } catch {
+        /* a local read that cannot be stopped is simply ignored when it answers */
+      }
+    });
+  const lane = String(cloud?.lane || "");
+  const settle = (promise) =>
+    Promise.resolve(promise).then(
+      (value) => value,
+      (error) => ({ ok: false, error: String(error?.message || error) }),
+    );
+  const localRun = settle(typeof local === "function" ? local(localAbort.signal) : local);
+  const cloudRun =
+    cloud && typeof cloud.run === "function"
+      ? withDeadline(settle(cloud.run(cloudAbort.signal)), deadlineMs, () => {
+          cloudAbort.abort();
+          return { ok: false, error: "the provider did not answer in time" };
+        })
+      : Promise.resolve({ ok: false, error: "no cloud lane" });
+  const tagged = [
+    localRun.then((result) => ({ by: "local", result })),
+    cloudRun.then((result) => ({ by: "cloud", result })),
+  ];
+  const answer = (by, result, other, cancelled) => ({
+    ok: Boolean(result && result.ok !== false && String(result.text ?? "").trim()),
+    text: String(result?.text ?? "").trim(),
+    language: String(result?.language ?? ""),
+    by: result && String(result.text ?? "").trim() ? by : "none",
+    cancelled,
+    lane,
+    result,
+    other,
+  });
+  const first = await Promise.race(tagged);
+  if (confident(first.result)) {
+    const cancelled = first.by === "local" ? "cloud" : "local";
+    (cancelled === "cloud" ? cloudAbort : localAbort).abort();
+    return answer(first.by, first.result, null, cancelled);
+  }
+  const second = await (first.by === "local" ? tagged[1] : tagged[0]);
+  if (confident(second.result)) return answer(second.by, second.result, first.result, null);
+  const localResult = first.by === "local" ? first.result : second.result;
+  const cloudResult = first.by === "cloud" ? first.result : second.result;
+  if (String(localResult?.text ?? "").trim())
+    return answer("local", localResult, cloudResult, null);
+  if (cloudResult?.ok !== false && String(cloudResult?.text ?? "").trim())
+    return answer("cloud", cloudResult, localResult, null);
+  return answer("local", localResult, cloudResult, null);
 }
 
 /**
@@ -205,4 +338,10 @@ module.exports = {
   withDeadline,
   pickTranscribeModel,
   createModelResolver,
+  CLOUD_EAR_LANES,
+  earModelListUrl,
+  listRows,
+  LOCAL_EAR_SLOW_MS,
+  confidentRead,
+  raceRead,
 };

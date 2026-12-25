@@ -1,0 +1,631 @@
+{
+  "schema": 2,
+  "name": "Files",
+  "version": "2.0.0",
+  "category": "filesystem",
+  "summary": "List, read, search, hash and organise files inside the FRIDAY folder; write, copy, move and delete with backups.",
+  "description": "Everything FRIDAY does with files in the FRIDAY folder. Reading actions run on their own; anything that changes a file asks first and runs through the kernel, which keeps a backup and moves deleted files to the workspace trash so they can be put back.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.read", "fs.write"],
+  "risk": "write",
+  "keywords": [
+    "file",
+    "files",
+    "folder",
+    "directory",
+    "path",
+    "read",
+    "list",
+    "search",
+    "find",
+    "hash",
+    "copy",
+    "move",
+    "rename",
+    "delete",
+    "write",
+    "organise",
+    "organize"
+  ],
+  "inputs": [
+    "path",
+    "depth",
+    "folder",
+    "maxEntries",
+    "maxChars",
+    "format",
+    "query",
+    "maxHits",
+    "algorithm",
+    "content",
+    "from",
+    "to",
+    "overwrite",
+    "name",
+    "find",
+    "replace",
+    "dryRun"
+  ],
+  "approvalPrompt": "FRIDAY wants to use the Files toolkit inside the FRIDAY folder. Allow this?",
+  "actions": {
+    "list": {
+      "summary": "List a folder",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["ls", "dir", "contents"],
+      "kernelTool": null,
+      "mirrors": ["fs.list"],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Folder relative to the FRIDAY folder.",
+            "maxLength": 4096
+          },
+          "depth": {
+            "type": "integer",
+            "description": "How many levels to list (1-6).",
+            "minimum": 1,
+            "maximum": 6
+          }
+        }
+      },
+      "example": {
+        "path": "."
+      },
+      "approvalPrompt": null
+    },
+    "tree": {
+      "summary": "Show a folder tree",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["tree", "structure"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["folder"],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "description": "Folder relative to the FRIDAY folder.",
+            "maxLength": 4096
+          },
+          "maxEntries": {
+            "type": "integer",
+            "description": "Most entries to show.",
+            "minimum": 1,
+            "maximum": 5000
+          }
+        }
+      },
+      "example": {
+        "folder": "."
+      },
+      "approvalPrompt": null
+    },
+    "read": {
+      "summary": "Read a text file",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["open", "show", "contents", "cat"],
+      "phrases": [
+        "read {path}",
+        "open {path} and show it",
+        "show me what is in {path}",
+        "what does {path} say",
+        "{path} padh ke batao",
+        "{path} kholo aur dikhao",
+        "{path} पढ़ो"
+      ],
+      "kernelTool": null,
+      "mirrors": ["fs.read"],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Path relative to the FRIDAY folder.",
+            "maxLength": 4096
+          },
+          "maxChars": {
+            "type": "integer",
+            "description": "Most characters to return.",
+            "minimum": 1,
+            "maximum": 2000000
+          },
+          "format": {
+            "type": "string",
+            "enum": ["text", "json"],
+            "description": "Return plain text or parsed JSON."
+          }
+        }
+      },
+      "example": {
+        "path": "sample.txt"
+      },
+      "approvalPrompt": null
+    },
+    "stat": {
+      "summary": "Show a file's size and dates",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["size", "modified", "info", "details"],
+      "kernelTool": null,
+      "mirrors": ["fs.info"],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Path relative to the FRIDAY folder.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "path": "sample.txt"
+      },
+      "approvalPrompt": null
+    },
+    "identify": {
+      "summary": "Identify what kind of file this is",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["type", "kind", "format"],
+      "kernelTool": "fs.identify",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Path relative to the FRIDAY folder.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "path": "sample.txt"
+      },
+      "approvalPrompt": null
+    },
+    "search": {
+      "summary": "Search file names and contents",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["grep", "find", "look for"],
+      "kernelTool": null,
+      "mirrors": ["fs.find"],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["folder", "query"],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "description": "Folder to search.",
+            "maxLength": 4096
+          },
+          "query": {
+            "type": "string",
+            "description": "Words to find.",
+            "maxLength": 500
+          },
+          "maxHits": {
+            "type": "integer",
+            "description": "Most hits to return.",
+            "minimum": 1,
+            "maximum": 1000
+          }
+        }
+      },
+      "example": {
+        "folder": ".",
+        "query": "hello"
+      },
+      "approvalPrompt": null
+    },
+    "hash": {
+      "summary": "Hash a file",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["checksum", "sha256", "md5"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Path relative to the FRIDAY folder.",
+            "maxLength": 4096
+          },
+          "algorithm": {
+            "type": "string",
+            "enum": ["sha256", "sha1", "md5"],
+            "description": "Hash algorithm."
+          }
+        }
+      },
+      "example": {
+        "path": "sample.txt"
+      },
+      "approvalPrompt": null
+    },
+    "find_duplicates": {
+      "summary": "Find duplicate files",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["duplicate", "same", "copies"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["folder"],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "description": "Folder to scan.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "folder": "."
+      },
+      "approvalPrompt": null
+    },
+    "text_stats": {
+      "summary": "Count lines, words and characters of a file",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["lines", "words", "count"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Path relative to the FRIDAY folder.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "path": "sample.txt"
+      },
+      "approvalPrompt": null
+    },
+    "write": {
+      "summary": "Write a text file",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["save", "create", "write"],
+      "kernelTool": "fs.write",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "content"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Path relative to the FRIDAY folder.",
+            "maxLength": 4096
+          },
+          "content": {
+            "type": "string",
+            "description": "What the file should contain.",
+            "maxLength": 200000
+          }
+        }
+      },
+      "example": {
+        "path": "notes/written.txt",
+        "content": "hello"
+      },
+      "approvalPrompt": "FRIDAY wants to WRITE the file “{path}” inside the FRIDAY folder (the previous version is kept as a backup). Allow this?"
+    },
+    "mkdir": {
+      "summary": "Make a folder",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["mkdir", "new folder"],
+      "kernelTool": "fs.mkdir",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Folder to create.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "path": "notes/new-folder"
+      },
+      "approvalPrompt": "FRIDAY wants to CREATE the folder “{path}” inside the FRIDAY folder. Allow this?"
+    },
+    "copy": {
+      "summary": "Copy a file or folder",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["duplicate", "copy"],
+      "kernelTool": "fs.copy",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["from", "to"],
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "Source.",
+            "maxLength": 4096
+          },
+          "to": {
+            "type": "string",
+            "description": "Destination.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing destination."
+          }
+        }
+      },
+      "example": {
+        "from": "sample.txt",
+        "to": "copied.txt"
+      },
+      "approvalPrompt": "FRIDAY wants to COPY “{from}” to “{to}” inside the FRIDAY folder. Allow this?"
+    },
+    "move": {
+      "summary": "Move a file or folder",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["move"],
+      "kernelTool": "fs.move",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["from", "to"],
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "Source.",
+            "maxLength": 4096
+          },
+          "to": {
+            "type": "string",
+            "description": "Destination.",
+            "maxLength": 4096
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing destination."
+          }
+        }
+      },
+      "example": {
+        "from": "to-move.txt",
+        "to": "moved.txt"
+      },
+      "approvalPrompt": "FRIDAY wants to MOVE “{from}” to “{to}” inside the FRIDAY folder. Allow this?"
+    },
+    "rename": {
+      "summary": "Rename a file or folder",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["rename"],
+      "kernelTool": "fs.move",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "name"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Path relative to the FRIDAY folder.",
+            "maxLength": 4096
+          },
+          "name": {
+            "type": "string",
+            "description": "New name, without a folder.",
+            "maxLength": 255
+          }
+        }
+      },
+      "example": {
+        "path": "to-rename.txt",
+        "name": "renamed.txt"
+      },
+      "approvalPrompt": "FRIDAY wants to RENAME “{path}” to “{name}” inside the FRIDAY folder. Allow this?"
+    },
+    "replace": {
+      "summary": "Find and replace text in a file",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["replace", "substitute", "edit"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "find", "replace"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Path relative to the FRIDAY folder.",
+            "maxLength": 4096
+          },
+          "find": {
+            "type": "string",
+            "description": "Text to find.",
+            "maxLength": 10000
+          },
+          "replace": {
+            "type": "string",
+            "description": "Replacement text.",
+            "maxLength": 10000
+          },
+          "dryRun": {
+            "type": "boolean",
+            "description": "Only report what would change."
+          }
+        }
+      },
+      "example": {
+        "path": "sample.txt",
+        "find": "hello",
+        "replace": "hello",
+        "dryRun": true
+      },
+      "approvalPrompt": "FRIDAY wants to REPLACE text inside “{path}”. Allow this?"
+    },
+    "organize": {
+      "summary": "Sort a folder's files into folders by type",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["organise", "organize", "tidy", "sort", "clean up"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["folder"],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "description": "Folder to tidy.",
+            "maxLength": 4096
+          },
+          "dryRun": {
+            "type": "boolean",
+            "description": "Only report the plan."
+          }
+        }
+      },
+      "example": {
+        "folder": ".",
+        "dryRun": true
+      },
+      "approvalPrompt": "FRIDAY wants to MOVE files inside “{folder}” into folders by type. Allow this?"
+    },
+    "delete": {
+      "summary": "Delete a file or folder to the workspace trash",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["delete", "remove", "trash"],
+      "kernelTool": "fs.delete",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Path relative to the FRIDAY folder.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "path": "to-delete.txt"
+      },
+      "approvalPrompt": "FRIDAY wants to DELETE “{path}” (it goes to the workspace trash and can be put back). Allow this?"
+    }
+  },
+  "aliases": {
+    "tools/filesystem/file-list": {
+      "action": "list"
+    },
+    "tools/filesystem/file-tree": {
+      "action": "tree"
+    },
+    "tools/filesystem/file-read": {
+      "action": "read"
+    },
+    "tools/filesystem/file-stat": {
+      "action": "stat"
+    },
+    "tools/filesystem/file-search": {
+      "action": "search"
+    },
+    "tools/filesystem/file-hash": {
+      "action": "hash"
+    },
+    "tools/filesystem/find-duplicates": {
+      "action": "find_duplicates"
+    },
+    "tools/filesystem/text-stats": {
+      "action": "text_stats"
+    },
+    "tools/filesystem/file-write": {
+      "action": "write"
+    },
+    "tools/filesystem/file-mkdir": {
+      "action": "mkdir"
+    },
+    "tools/filesystem/file-copy": {
+      "action": "copy"
+    },
+    "tools/filesystem/file-move": {
+      "action": "move"
+    },
+    "tools/filesystem/file-rename": {
+      "action": "rename"
+    },
+    "tools/filesystem/file-delete": {
+      "action": "delete"
+    },
+    "tools/automation/replace-in-file": {
+      "action": "replace"
+    },
+    "tools/automation/file-organizer": {
+      "action": "organize"
+    }
+  }
+}

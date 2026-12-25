@@ -228,3 +228,49 @@ def test_a_load_records_its_stages_so_the_owners_diagnostics_show_the_split(monk
     assert stages["vramProbeMs"] == 250 and stages["openMs"] == 2750
     assert stages["device"] == "cuda" and stages["computeType"] == "int8_float16" and stages["converted"] is True
     assert stt.cache_status()["loadStages"]["openMs"] == 2750
+
+
+def _smi(monkeypatch, text: str) -> list[list[str]]:
+    """nvidia-smi answers `text`; the argument lists it was run with are returned."""
+    import subprocess
+
+    calls: list[list[str]] = []
+
+    def run(args, **_kwargs):
+        calls.append(list(args))
+        return SimpleNamespace(stdout=text, returncode=0)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    return calls
+
+
+def test_two_cards_in_pci_order_measure_and_open_the_one_with_the_most_memory(monkeypatch):
+    # A GTX 1050 2 GB in the first slot drives the display; the RTX 3090 24 GB is the card the plan sized the ear for.
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+    calls = _smi(monkeypatch, "0, 2048, 300\n1, 24576, 20480\n")
+    free = stt.free_vram_gb()
+    assert free is not None and abs(free - 20.0) < 0.001
+    assert stt.speech_gpu_index() == 1
+    assert all("--query-gpu=index,memory.total,memory.free" in c for c in calls)
+    opened: list[dict] = []
+
+    class Whisper:
+        def __init__(self, target, **kwargs):
+            opened.append({"target": target, **kwargs})
+
+    spec = {"device": "cuda", "compute_type": "float16", "download_root": "x", "local_files_only": True}
+    stt.open_whisper(Whisper, "large-v3-turbo", spec)
+    assert opened and opened[0]["device"] == "cuda" and opened[0]["device_index"] == 1
+
+
+def test_one_card_or_cuda_s_own_order_keeps_device_zero_and_the_first_line(monkeypatch):
+    monkeypatch.delenv("CUDA_DEVICE_ORDER", raising=False)
+    _smi(monkeypatch, "0, 2048, 300\n1, 24576, 20480\n")
+    free = stt.free_vram_gb()
+    assert free is not None and abs(free - 300 / 1024) < 0.001
+    assert stt.speech_gpu_index() is None
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+    _smi(monkeypatch, "0, 6144, 5000\n")
+    assert stt.speech_gpu_index() is None
+    _smi(monkeypatch, "not a table\n")
+    assert stt.free_vram_gb() is None

@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import boot_hang_dump  # arms the start-up hang dump (FRIDAY_KERNEL_HANG_DUMP) before the heavy imports
+import desktop_tools
 import devices_network
 import embedder
 import folder_access
@@ -35,7 +36,14 @@ import uvicorn
 import win_console
 import yaml
 from authority import Authority
-from companion import _PHONE_SENDER, CompanionStore, build_router, phone_broadcast, phones_connected
+from companion import (
+    _PHONE_SENDER,
+    CompanionStore,
+    build_router,
+    phone_broadcast,
+    phones_connected,
+    with_toolkit_actions,
+)
 from db import Storage
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from http_contract import HealthBody, VersionBody, product_version
@@ -468,6 +476,20 @@ def settle_lease_ask(ask_id: str, granted: bool, reason: str = "") -> None:
         fut.set_result((bool(granted), str(reason or "")))
 
 
+async def send_desktop_tool_call(frame: dict) -> int:
+    """Send one ``desktop.tool_call`` to the desktop. Like ``privacy.ask`` it is broadcast: only the desktop's session
+    socket handles unsolicited frames (its request sockets ignore a frame without their id), so it runs once.
+
+    Returns how many clients it reached: 0 when none is connected, so ``desktop_tools.call`` fails closed."""
+    if not DESKTOP_CLIENTS:
+        return 0
+    await broadcast(frame)
+    return len(DESKTOP_CLIENTS)
+
+
+desktop_tools.set_sender(send_desktop_tool_call)
+
+
 def settle_privacy_ask(ask_id: str, allowed: bool) -> None:
     fut = _PRIVACY_ASKS.get(str(ask_id or ""))
     if fut is not None and not fut.done():
@@ -831,7 +853,8 @@ def companion_features_path() -> Path:
 def companion_capability_list() -> list[dict]:
     """Live models / tools / skills / agents / … exactly as the brain sees them."""
     caps = companion_payload().get("capabilities", [])
-    return caps if isinstance(caps, list) else []
+    # Each toolkit carries its safe actions that are on (the desktop's client-tool catalogue), for the phone menu.
+    return with_toolkit_actions(caps, desktop_tools.catalog()) if isinstance(caps, list) else []
 
 
 def companion_live() -> dict:
@@ -1269,7 +1292,20 @@ async def dispatch(method: str, params: dict, send) -> dict:
         return router.billing_state()
     if method == "tool.list":
         return {"tools": tools.describe()}
+    if method == "tool.sync_state":
+        # The desktop's Tools page is the one enable store; it pushes the derived kernel switches here so the
+        # planner, shortlist and model schemas follow the owner. Unknown names are ignored.
+        known = frozenset(str(row["name"]) for row in tools.describe())
+        return await asyncio.to_thread(storage.set_tool_state, params.get("states") or {}, known)
+    if method == "tool.sync_catalog":
+        # The desktop's safe, on, healthy toolkit actions (client tools). Main-only, like tool.sync_state: the kernel's
+        # model and planner get a short list of them by intent, and every call goes back to the desktop's gate.
+        return desktop_tools.sync(params.get("tools"))
     if method == "tool.exec":
+        # The owner turned this tool off in Tools: refuse before any gate. Only an explicit off row counts, so a
+        # fresh install keeps today's defaults.
+        if (await asyncio.to_thread(storage.enabled_tools)).get(str(params.get("name"))) is False:
+            return {"ok": False, "error": "Turned off in Tools", "disabled": True}
         # No caller-supplied approval flag: a non-safe tool runs only with a
         # signed, single-use authorization from the desktop permission gate.
         return await tools.execute(params["name"], params.get("args", {}), authorization=params.get("authorization"))
@@ -1510,6 +1546,11 @@ async def bridge(ws: WebSocket) -> None:
                     str((params or {}).get("askId") or ""),
                     bool((params or {}).get("allowed")),
                 )
+                await send({"id": req_id, "type": "result", "data": {"ok": True}})
+                return
+            if incoming == "desktop.tool_result":
+                payload = params or {}
+                desktop_tools.settle(str(payload.get("callId") or ""), payload.get("result"))
                 await send({"id": req_id, "type": "result", "data": {"ok": True}})
                 return
             if incoming == "governor.lease.decide":

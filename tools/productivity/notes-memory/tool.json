@@ -1,0 +1,224 @@
+{
+  "schema": 2,
+  "name": "Notes & Memory",
+  "version": "2.0.0",
+  "category": "productivity",
+  "summary": "Recall what FRIDAY remembers, keep notes, remember and forget facts, through FRIDAY's own memory.",
+  "description": "FRIDAY's own memory, through the kernel: recall by meaning, list the newest rows, remember a fact, forget one, add and list notes, and the memory status. Text is classified first; personal-sensitive words are sealed in the memory vault and a private row only ever answers as \"[private row]\". Remembering, forgetting and adding notes ask first.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["memory.read", "memory.write"],
+  "risk": "write",
+  "keywords": ["memory", "remember", "recall", "note", "notes", "yaad", "forget", "bhool"],
+  "inputs": ["query", "limit", "text", "tags", "id", "title"],
+  "approvalPrompt": "FRIDAY wants to use the Notes & Memory toolkit. Allow this?",
+  "actions": {
+    "recall": {
+      "summary": "Recall what FRIDAY remembers about something",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["recall", "what do you remember", "yaad hai", "do you know my"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "What to recall.",
+            "maxLength": 500
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many rows, 1 to 20.",
+            "minimum": 1,
+            "maximum": 20
+          }
+        }
+      },
+      "example": {
+        "query": "favourite food"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "what do you remember about {query}",
+        "{query} ke baare me kya yaad hai",
+        "मुझे {query} के बारे में क्या बताया था"
+      ]
+    },
+    "recent": {
+      "summary": "List the newest memories",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["recent memories", "latest notes", "what did I tell you"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "description": "How many rows, 1 to 50.",
+            "minimum": 1,
+            "maximum": 50
+          }
+        }
+      },
+      "example": {
+        "limit": 5
+      },
+      "approvalPrompt": null,
+      "phrases": ["what did I tell you recently", "haal me kya yaad rakha"]
+    },
+    "remember": {
+      "summary": "Remember a fact",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["remember", "yaad rakhna", "note that", "keep in mind"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "What to remember.",
+            "maxLength": 4000
+          },
+          "tags": {
+            "type": "array",
+            "description": "Short tags.",
+            "items": {
+              "type": "string",
+              "description": "A tag.",
+              "maxLength": 40
+            }
+          }
+        }
+      },
+      "example": {
+        "text": "My car service is due in March."
+      },
+      "approvalPrompt": "FRIDAY wants to REMEMBER: “{text}”. Allow this?",
+      "phrases": ["remember that {text}", "yaad rakhna ki {text}", "याद रखना {text}"]
+    },
+    "forget": {
+      "summary": "Forget one memory row",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["forget", "bhool jao", "delete memory"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The id of the memory row.",
+            "maxLength": 120
+          }
+        }
+      },
+      "example": {
+        "id": "tool-mem-example"
+      },
+      "approvalPrompt": "FRIDAY wants to FORGET the memory row {id}. Allow this?",
+      "phrases": ["forget memory {id}", "ye bhool jao"]
+    },
+    "note_add": {
+      "summary": "Add a note",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["add note", "take a note", "note likho"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title", "text"],
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "The note's title.",
+            "maxLength": 120
+          },
+          "text": {
+            "type": "string",
+            "description": "The note.",
+            "maxLength": 4000
+          }
+        }
+      },
+      "example": {
+        "title": "Groceries",
+        "text": "Milk, atta, dal"
+      },
+      "approvalPrompt": "FRIDAY wants to SAVE the note “{title}”. Allow this?",
+      "phrases": ["take a note {title}: {text}", "note likho {text}"]
+    },
+    "note_list": {
+      "summary": "List or find notes",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["my notes", "find note", "notes dikhao"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Words to look for; leave out for all.",
+            "maxLength": 300
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many notes, 1 to 50.",
+            "minimum": 1,
+            "maximum": 50
+          }
+        }
+      },
+      "example": {
+        "query": "groceries"
+      },
+      "approvalPrompt": null,
+      "phrases": ["show my notes", "find my note about {query}", "meri notes dikhao"]
+    },
+    "status": {
+      "summary": "Tell the memory status",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["memory status", "how many memories"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": ["how much do you remember", "memory ka status"]
+    }
+  },
+  "aliases": {}
+}

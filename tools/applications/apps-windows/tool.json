@@ -1,0 +1,191 @@
+{
+  "schema": 2,
+  "name": "Apps & Windows",
+  "version": "2.0.0",
+  "category": "applications",
+  "summary": "Find where a program is installed; list, start, focus and close windows (each asks first).",
+  "description": "Finds programs on this PC, and through the kernel lists open windows, starts an application, brings a window to the front or closes it. Everything except finding a program runs real code on this PC, so it is off until you turn it on and then asks every time.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["process.exec"],
+  "risk": "exec",
+  "keywords": [
+    "app",
+    "application",
+    "program",
+    "open app",
+    "launch",
+    "start",
+    "window",
+    "focus",
+    "close window",
+    "switch to"
+  ],
+  "inputs": ["app", "cmd", "args", "cwd", "title", "hwnd"],
+  "approvalPrompt": "FRIDAY wants to control applications on this PC. Allow this?",
+  "actions": {
+    "which": {
+      "summary": "Find where a program is installed",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["which", "where", "installed", "path"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "app": {
+            "type": "string",
+            "description": "Program or command name.",
+            "maxLength": 200
+          },
+          "cmd": {
+            "type": "string",
+            "description": "Same as app (the older name).",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": {
+        "app": "node"
+      },
+      "approvalPrompt": null
+    },
+    "list_windows": {
+      "summary": "List the open windows",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["windows", "open windows"],
+      "kernelTool": "app.list_windows",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "FRIDAY wants to LIST the open windows on this PC. Allow this?"
+    },
+    "launch": {
+      "summary": "Start an application",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["open", "launch", "start", "run app"],
+      "kernelTool": "app.launch",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["app"],
+        "properties": {
+          "app": {
+            "type": "string",
+            "description": "Application name or full path.",
+            "maxLength": 1024
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "Argument."
+            },
+            "description": "Arguments."
+          },
+          "cwd": {
+            "type": "string",
+            "description": "Start folder.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": {
+        "app": "notepad"
+      },
+      "approvalPrompt": "FRIDAY wants to START an application on this PC: “{app}”. Starting a program runs real code on your machine with your account's rights. Allow this launch?"
+    },
+    "focus": {
+      "summary": "Bring a window to the front",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["focus", "switch to", "bring to front"],
+      "kernelTool": "app.focus",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "Window title (part of it).",
+            "maxLength": 500
+          },
+          "hwnd": {
+            "type": "integer",
+            "description": "Window handle."
+          }
+        }
+      },
+      "example": {
+        "title": "Notepad"
+      },
+      "approvalPrompt": "FRIDAY wants to FOCUS the window “{title}”. Allow this?"
+    },
+    "close": {
+      "summary": "Close a window",
+      "risk": "exec",
+      "default": "off",
+      "sensitive": false,
+      "keywords": ["close", "quit"],
+      "kernelTool": "app.close",
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "Window title (part of it).",
+            "maxLength": 500
+          },
+          "hwnd": {
+            "type": "integer",
+            "description": "Window handle."
+          }
+        }
+      },
+      "example": {
+        "title": "Notepad"
+      },
+      "approvalPrompt": "FRIDAY wants to CLOSE the window “{title}” (unsaved work in it may be lost). Allow this?"
+    }
+  },
+  "aliases": {
+    "tools/applications/which-app": {
+      "action": "which"
+    },
+    "tools/developer/which-tool": {
+      "action": "which"
+    },
+    "tools/applications/app-launch": {
+      "action": "launch"
+    },
+    "tools/applications/app-focus": {
+      "action": "focus"
+    },
+    "tools/applications/app-close": {
+      "action": "close"
+    },
+    "tools/system/window-list": {
+      "action": "list_windows"
+    }
+  }
+}

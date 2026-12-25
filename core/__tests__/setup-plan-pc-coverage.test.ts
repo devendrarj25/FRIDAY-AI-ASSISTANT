@@ -29,6 +29,7 @@ const llama = require_(path.join(root, "electron/llama-runtime.cjs"));
 const identity = require_(path.join(root, "electron/pc-identity.cjs"));
 const install = require_(path.join(root, "electron/engine-install.cjs"));
 const prefetch = require_(path.join(root, "scripts/prefetch-models.cjs"));
+const hardware = require_(path.join(root, "electron/hardware.cjs"));
 
 const GIB = 1024 ** 3;
 const PIN = {
@@ -82,6 +83,32 @@ describe("PC-2: a discrete card with a missing, old or unread driver is never ca
     expect(reasons(plan)["llama.cpp:cuda"]).toBe(why);
     expect(plan.llama.install.backend).not.toBe("cuda");
   });
+  it("a card with no driver at all (the Basic Display Adapter) gets the missing-driver notice, chat on the CPU", () => {
+    for (const [ven, vendor] of [
+      ["10DE", "nvidia"],
+      ["1002", "amd"],
+      ["8086", "intel"],
+    ] as const) {
+      const gpus = hardware.parseVideoControllers(
+        JSON.stringify([{ Name: "Microsoft Basic Display Adapter", Pnp: `PCI\\VEN_${ven}&DEV_1` }]),
+      );
+      const facts = hardware.hardwareFacts({
+        arch: "x64",
+        cpu: { model: "Test CPU", cores: 8, threads: 16, physicalCores: 8 },
+        memory: { totalGb: 16, freeGb: 12 },
+        disk: { freeGb: 400, totalGb: 1000 },
+        gpus,
+        cuda: { driverAvailable: false },
+      });
+      const plan = planOf(facts);
+      const row = (plan.platform as Array<Record<string, unknown>>).find(
+        (r) => r["id"] === "gpu-driver",
+      );
+      expect(row).toMatchObject({ vendor, state: "missing", action: "notice" });
+      expect(String(row?.["reason"])).toMatch(/has no driver installed/);
+      expect(plan.chat.backend).toBe("cpu");
+    }
+  });
   it("a real PC without a card still says exactly no GPU available", () => {
     expect(reasons(planOf(noGpu(16)))["cuda-libs"]).toBe("no GPU available");
   });
@@ -132,6 +159,26 @@ describe("PC-5: ARM64 is printed, its cap is named, CUDA is hidden and the emula
       ).toMatch(/ARM64/);
     });
   }
+  it("the real probe shape (x64 Node on ARM64: only cpu.arch says so) plans as ARM64 by emulation", () => {
+    // Setup installs the x64 Node on Windows on ARM, so the process arch is x64 and only the probe's cpu.arch names ARM64.
+    const facts = hardware.hardwareFacts({
+      arch: "x64",
+      cpu: { model: "Snapdragon X", cores: 12, threads: 12, physicalCores: 12 },
+      memory: { totalGb: 16, freeGb: 12 },
+      disk: { freeGb: 400, totalGb: 1000 },
+      gpus: [],
+      cuda: { driverAvailable: false },
+      capabilities: { cpuArch: "x64-emulated-on-arm64" },
+    });
+    expect(facts.arch).toBe("x64");
+    expect(facts.cpu.arch).toBe("x64-emulated-on-arm64");
+    expect(llama.archOf(facts)).toBe("arm64");
+    const plan = planOf(facts);
+    expect(plan.pc.arch).toBe("arm64");
+    expect(plan.pc.emulated).toBe(true);
+    expect(plan.chat.reason).toMatch(/lowered by the ARM64 cap/);
+    expect(plan.llama.reason).toMatch(/runs the x64 build by x64 emulation/);
+  });
   it("an ARM64 PC with an NVIDIA card plans no CUDA libraries", () => {
     const plan = planOf(onArch(nvidia(8, 7.7), "arm64"));
     expect(plan.packages.cudaLibs.action).toBe("skip");

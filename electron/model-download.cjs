@@ -1164,6 +1164,12 @@ const FALLBACK_STALL_MS = { model: 20_000, installer: 30_000, wheel: 30_000, "hf
 const RATE_WAIT_MS = 5_000; // the wait before the one retry of a 429 that names no reset time
 const RATE_WAIT_CAP_MS = 60_000;
 const RENAME_BACKOFF_MS = [250, 500, 1000, 2000, 2000]; // six tries in all (antivirus and indexers hold new files)
+// A connection cut in the middle of a file is resumed on the same host from the kept `.part` (a Range request), after these
+// waits: three tries in a row that add no byte end it, a try that adds bytes starts the count again (a 2 GB wheel on a line
+// that drops now and then still finishes in the same run instead of being fetched again from byte 0 later).
+const RESUME_BACKOFF_MS = [1000, 3000, 9000];
+const RESUME_TRIES_CAP = 24; // a hard ceiling on resumes of one source, progress or not
+const RESUMABLE_KINDS = new Set(["reset", "network", "timeout", "stall", "other"]);
 const RENAME_RETRY_CODES = new Set(["EBUSY", "EPERM", "EACCES"]);
 const EXECUTABLE_FILE =
   /\.(?:exe|msi|msix|msixbundle|appx|appxbundle|dll|sys|bat|cmd|com|scr|ps1|psm1|vbs|jar|lnk)$/i;
@@ -1498,6 +1504,15 @@ const sizeOf = (file, io = fs) => {
     return 0;
   }
 };
+
+/** The bytes a part really holds: its range table's count for a sparse pool part, else its size. */
+function keptOf(part, table, io = fs) {
+  const saved = readJson(table, io);
+  if (Array.isArray(saved?.segments)) {
+    return saved.segments.reduce((n, row) => n + (Number(row?.got) > 0 ? Number(row.got) : 0), 0);
+  }
+  return sizeOf(part, io);
+}
 
 function readJson(file, io = fs) {
   try {
@@ -1864,6 +1879,12 @@ async function fetchFromSources(opts, deps, guard) {
         ? Math.max(1, Number(line.connections) || MAX_SEGMENTS)
         : MAX_SEGMENTS;
     let waited = false;
+    // Resumes of a cut connection on this source: in a row without progress, in all; the furthest byte count the transfer
+    // reported (a pool part is sparse, its size says nothing) and that count before the last try.
+    let resumesIdle = 0;
+    let resumes = 0;
+    let reached = 0;
+    let reachedBefore = 0;
     for (;;) {
       const control = new AbortController();
       const link = () => control.abort(opts.signal.reason);
@@ -1883,6 +1904,7 @@ async function fetchFromSources(opts, deps, guard) {
           lastDone = got;
           lastAt = at;
         }
+        if (got > reached) reached = got;
         // The first report may carry bytes a resumed part already held: speed is measured from it, not from zero.
         if (sampleDone === null || got < sampleDone) {
           sampleDone = got;
@@ -2041,6 +2063,41 @@ async function fetchFromSources(opts, deps, guard) {
           /* an older runtime keeps its own order */
         }
         continue;
+      }
+      // A cut mid-file keeps its bytes: resume them on this host (another host cannot continue this part). A stall with
+      // another host left still switches, as before; a cut before any byte arrived (a pool part is sparse, so its size alone
+      // is no proof: its range table says what it holds), a refusal or wrong bytes never come here.
+      if (
+        RESUMABLE_KINDS.has(kind) &&
+        keptOf(part, table, io) > 0 &&
+        (kind !== "other" || failure?.keepPart === true) &&
+        !(kind === "stall" && next)
+      ) {
+        if (reached > reachedBefore) resumesIdle = 0;
+        reachedBefore = reached;
+        if (resumesIdle < RESUME_BACKOFF_MS.length && resumes < RESUME_TRIES_CAP) {
+          const pause = RESUME_BACKOFF_MS[resumesIdle];
+          resumesIdle += 1;
+          resumes += 1;
+          notice(
+            `${FAILURE_LABEL[kind] || "connection lost"} after ${(reached / 1e6).toFixed(1)} MB, resuming from ${source.host} in ${Math.round(pause / 1000)} s (${resumesIdle}/${RESUME_BACKOFF_MS.length})`,
+          );
+          // A stop during the wait ends it at once (the real wait is up to 9 s); the part stays for the next run.
+          await new Promise((resume) => {
+            if (opts.signal?.aborted) return resume();
+            const over = () => {
+              opts.signal?.removeEventListener("abort", over);
+              resume();
+            };
+            opts.signal?.addEventListener("abort", over, { once: true });
+            Promise.resolve(wait(pause)).then(over, over);
+          });
+          if (opts.signal?.aborted) {
+            entry.outcome = "aborted";
+            return done(false, { error: "stopped", code: opts.signal.reason?.code || "CANCEL" });
+          }
+          continue;
+        }
       }
       entry.outcome = kind;
       if (kind === "hash" || kind === "size") dropPart();

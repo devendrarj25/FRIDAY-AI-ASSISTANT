@@ -1,0 +1,281 @@
+{
+  "schema": 2,
+  "name": "Regex Lab",
+  "version": "1.0.0",
+  "category": "data",
+  "summary": "Test, match, replace, split and explain regular expressions, safely.",
+  "description": "Regular expressions without the guesswork: test a pattern, list every match with its groups, replace (with $1 and $<name>), split, explain a pattern step by step in plain English, escape text, and a library of checked patterns (e-mail, URL, IPv4, ISO date, Indian mobile, PIN, PAN, GSTIN, hex colour). Every evaluation runs in a separate worker with a hard 1.5 second limit, so a pattern that would backtrack for ever is stopped and never slows FRIDAY.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": [],
+  "risk": "safe",
+  "keywords": ["regex", "regular expression", "pattern", "match", "replace", "split", "validate"],
+  "inputs": ["pattern", "flags", "text", "limit", "replacement", "kind"],
+  "approvalPrompt": "FRIDAY wants to use Regex Lab. Allow this?",
+  "actions": {
+    "test": {
+      "summary": "Does the pattern match the text? (first match and groups)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["test regex", "does it match"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["pattern", "text"],
+        "properties": {
+          "pattern": {
+            "type": "string",
+            "description": "The regular expression (JavaScript syntax), without slashes.",
+            "maxLength": 2000
+          },
+          "flags": {
+            "type": "string",
+            "description": "Flags: any of d g i m s u v y, each once.",
+            "maxLength": 8
+          },
+          "text": {
+            "type": "string",
+            "description": "The text to work on (200,000 characters at most).",
+            "maxLength": 200000
+          }
+        }
+      },
+      "example": {
+        "pattern": "(\\d{4})-(\\d{2})",
+        "text": "Due 2026-12",
+        "flags": ""
+      },
+      "approvalPrompt": null,
+      "phrases": ["does {pattern} match {text}", "ye regex match karta hai kya"]
+    },
+    "match_all": {
+      "summary": "List every match with its position and groups",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["find all", "all matches", "extract"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["pattern", "text"],
+        "properties": {
+          "pattern": {
+            "type": "string",
+            "description": "The regular expression (JavaScript syntax), without slashes.",
+            "maxLength": 2000
+          },
+          "flags": {
+            "type": "string",
+            "description": "Flags: any of d g i m s u v y, each once.",
+            "maxLength": 8
+          },
+          "text": {
+            "type": "string",
+            "description": "The text to work on (200,000 characters at most).",
+            "maxLength": 200000
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Most matches to list (default 100).",
+            "minimum": 1,
+            "maximum": 1000
+          }
+        }
+      },
+      "example": {
+        "pattern": "\\b\\w+@\\w+\\.com\\b",
+        "text": "a@x.com, b@y.com",
+        "flags": "g"
+      },
+      "approvalPrompt": null,
+      "phrases": ["find every {pattern} in this text", "saare matches nikalo"]
+    },
+    "replace": {
+      "summary": "Replace matches ($1, $<name> and $& work)",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["regex replace", "substitute"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["pattern", "text", "replacement"],
+        "properties": {
+          "pattern": {
+            "type": "string",
+            "description": "The regular expression (JavaScript syntax), without slashes.",
+            "maxLength": 2000
+          },
+          "flags": {
+            "type": "string",
+            "description": "Flags: any of d g i m s u v y, each once.",
+            "maxLength": 8
+          },
+          "text": {
+            "type": "string",
+            "description": "The text to work on (200,000 characters at most).",
+            "maxLength": 200000
+          },
+          "replacement": {
+            "type": "string",
+            "description": "The replacement text.",
+            "maxLength": 20000
+          }
+        }
+      },
+      "example": {
+        "pattern": "(\\w+)@",
+        "text": "owner@example.com",
+        "replacement": "[$1]@",
+        "flags": "g"
+      },
+      "approvalPrompt": null,
+      "phrases": ["replace {pattern} with {replacement}", "regex se replace karo"]
+    },
+    "split": {
+      "summary": "Split text on a pattern",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["split", "tokenize"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["pattern", "text"],
+        "properties": {
+          "pattern": {
+            "type": "string",
+            "description": "The regular expression (JavaScript syntax), without slashes.",
+            "maxLength": 2000
+          },
+          "flags": {
+            "type": "string",
+            "description": "Flags: any of d g i m s u v y, each once.",
+            "maxLength": 8
+          },
+          "text": {
+            "type": "string",
+            "description": "The text to work on (200,000 characters at most).",
+            "maxLength": 200000
+          }
+        }
+      },
+      "example": {
+        "pattern": "[,;]\\s*",
+        "text": "a, b;c",
+        "flags": ""
+      },
+      "approvalPrompt": null,
+      "phrases": ["split this text on {pattern}"]
+    },
+    "explain": {
+      "summary": "Explain a pattern step by step",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["explain regex", "what does this regex do"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["pattern"],
+        "properties": {
+          "pattern": {
+            "type": "string",
+            "description": "The regular expression (JavaScript syntax), without slashes.",
+            "maxLength": 2000
+          }
+        }
+      },
+      "example": {
+        "pattern": "^(?<year>\\d{4})-\\d{2}$"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "what does {pattern} mean",
+        "explain this regex",
+        "ye regex kya karta hai",
+        "इस regex का मतलब बताओ"
+      ]
+    },
+    "escape": {
+      "summary": "Escape text so it matches literally",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["escape", "literal"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The text to work on (200,000 characters at most).",
+            "maxLength": 200000
+          }
+        }
+      },
+      "example": {
+        "text": "price (USD) $5.00"
+      },
+      "approvalPrompt": null,
+      "phrases": ["escape {text} for a regex"]
+    },
+    "build": {
+      "summary": "A checked pattern for a common format",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": [
+        "email regex",
+        "phone regex",
+        "pan regex",
+        "gstin",
+        "pincode",
+        "validation pattern"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind"],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "email",
+              "url",
+              "ipv4",
+              "date_iso",
+              "phone_in",
+              "pincode_in",
+              "pan_in",
+              "gstin_in",
+              "hex_color"
+            ],
+            "description": "Which format."
+          }
+        }
+      },
+      "example": {
+        "kind": "pan_in"
+      },
+      "approvalPrompt": null,
+      "phrases": ["give me a regex for {kind}", "{kind} ka regex do", "ईमेल का regex दो"]
+    }
+  }
+}

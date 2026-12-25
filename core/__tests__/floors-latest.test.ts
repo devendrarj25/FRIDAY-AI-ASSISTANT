@@ -111,7 +111,14 @@ describe("Python requirements are floors", () => {
       .sort();
     // aec-audio-processing: a marker for the missing cp314 wheel; indic-transliteration: `<2.4`, 2.5.0 and newer have
     // no Windows file. Each one is a cap of config/version-caps.json.
-    expect(capped).toEqual(["aec-audio-processing", "indic-transliteration"]);
+    expect([...new Set(capped)]).toEqual(["aec-audio-processing", "indic-transliteration"]);
+    // The test-only copy in kernel/requirements-dev.txt carries the very same cap, never a second one.
+    const indicLines = allRequirements
+      .filter((r) => r.line.startsWith("indic-transliteration"))
+      .map((r) => r.line.replace(/\s+#.*$/, ""));
+    expect(indicLines.length).toBe(2);
+    // A Dependabot floor bump may move the floor; the cap stays the one documented cap.
+    for (const line of indicLines) expect(line).toMatch(/^indic-transliteration>=2\.3\.\d+,<2\.4$/);
     const capIds = json<{ caps: Array<{ id: string }> }>("config/version-caps.json").caps.map(
       (c) => c.id,
     );
@@ -158,10 +165,22 @@ describe("npm dependencies are caret floors", () => {
     // `typescript` is the official TypeScript 6 compat package (the JavaScript API); the type check runs 7.
     expect(all["typescript"]).toBe("npm:@typescript/typescript6@^6.0.2");
     expect(all["typescript-native"]).toBe("npm:typescript@^7.0.2");
-    expect(all["@xyflow/react"]).toBe("^13.0.3");
-    expect(all["nitro"]).toBe("^3.0.261103-rc");
-    expect(all["elkjs"]).toBe("^0.12.2");
-    expect(all["electron-builder"]).toBe("^26.18.1");
+    // The rest follow the newest release: each stays on its major line and never drops below the floor it reached,
+    // so a Dependabot minor or patch bump passes and a downgrade or a silent major jump fails.
+    const floors: Array<[string, RegExp, string]> = [
+      ["@xyflow/react", /^\^13\.\d+\.\d+$/, "13.0.3"],
+      ["nitro", /^\^3\.\d+\.\d+-rc$/, "3.0.261103"],
+      ["elkjs", /^\^0\.12\.\d+$/, "0.12.2"],
+      ["electron-builder", /^\^26\.\d+\.\d+$/, "26.18.1"],
+    ];
+    for (const [name, line, floor] of floors) {
+      const range = String(all[name]);
+      expect(range, name).toMatch(line);
+      expect(
+        atLeast(range.replace(/^\^/, "").replace(/-.*$/, ""), floor),
+        `${name} ${range} vs floor ${floor}`,
+      ).toBe(true);
+    }
     expect(all["vite"]).toMatch(/^\^8\./);
     expect(all["electron"]).toMatch(/^\^45\./);
   });

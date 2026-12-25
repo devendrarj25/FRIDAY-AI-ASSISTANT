@@ -39,6 +39,11 @@
       "id": "PYSEC-2026-4406",
       "expires": "2027-02-01",
       "reason": "orjson 3.13.0 is the newest release on PyPI and OSV lists it as the last affected version, so there is no fixed version. orjson reaches FRIDAY only through chromadb (no kernel code imports it) and the offline training-memory environment. FRIDAY runs the embedded chromadb PersistentClient with no Chroma server and no port, and passes it no untrusted JSON. Re-read the advisory and PyPI before the entry expires; when a fixed orjson is published, delete these entries and refresh the training environment lock."
+    },
+    {
+      "id": "CVE-2026-137940",
+      "expires": "2027-02-01",
+      "reason": "Pillow 13.0.0 is the newest release on PyPI and the advisory lists it as the last affected version; the upstream fix (python-pillow/Pillow pull 10641) is not released yet. The flaw is in ImageMath integer divide and modulo on mode I images. FRIDAY never calls ImageMath: kernel/document_ocr.py and kernel/control.py only open and convert images for OCR. Re-read the advisory and PyPI before the entry expires; when a fixed Pillow is published, delete this entry and raise the Pillow floor in kernel/requirements-capabilities.txt."
     }
   ],
   "licenseEntries": []

@@ -75,6 +75,8 @@ const TOOL_SEGMENTS = new Set([
   "media",
   "time",
   "math",
+  "knowledge",
+  "productivity",
   "health",
   "custom",
 ]);
@@ -172,6 +174,29 @@ function codeExports(code) {
   return { plan, run, cjs, esm };
 }
 
+/**
+ * A schema-2 tool pack: an `actions` map of named actions, each with its own tier or
+ * parameter schema. That shape belongs to no other tree.
+ */
+function isToolkit(pack) {
+  const actions = pack && pack.actions;
+  if (!actions || typeof actions !== "object" || Array.isArray(actions)) return false;
+  return Object.values(actions).some(
+    (action) =>
+      action &&
+      typeof action === "object" &&
+      !Array.isArray(action) &&
+      (action.params !== undefined ||
+        action.risk !== undefined ||
+        action.default !== undefined ||
+        // Manifest v2 action flags (electron/capabilities.cjs actionExtras) belong to no other tree either.
+        Array.isArray(action.phrases) ||
+        (action.limits && typeof action.limits === "object") ||
+        typeof action.private === "boolean" ||
+        typeof action.network === "boolean"),
+  );
+}
+
 function isToolish(pack) {
   const entry = String(pack.entry || "").trim();
   const approval = String(pack.approvalPrompt || "").trim();
@@ -241,6 +266,10 @@ function detectPackShape(pack) {
   }
   if (fromFile === "agents") {
     return { tree: "agents", reason: "the pack is an agent.json / agent manifest" };
+  }
+
+  if (isToolkit(pack) && !plan) {
+    return { tree: "tools", reason: "the pack declares a tool actions map (schema 2)" };
   }
 
   if (isToolish(pack) && !plan) {
@@ -408,5 +437,6 @@ module.exports = {
   firstMismatchIn,
   codeExports,
   isModuleish,
+  isToolkit,
   packUi,
 };

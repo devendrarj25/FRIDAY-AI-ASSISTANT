@@ -1,0 +1,155 @@
+{
+  "schema": 2,
+  "name": "Reminders & Calendar",
+  "version": "2.0.0",
+  "category": "time",
+  "summary": "List, add and finish reminders on the personal desk; read events out of an .ics calendar.",
+  "description": "Reminders FRIDAY keeps in the FRIDAY folder (the personal desk shows them and fires them when due), plus reading the events of an .ics calendar file. Adding or finishing a reminder asks first.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.write"],
+  "risk": "write",
+  "keywords": ["reminder", "remind me", "calendar", "ics", "events", "due", "todo", "schedule"],
+  "inputs": ["text", "limit", "dueAt", "id"],
+  "approvalPrompt": "FRIDAY wants to use the Reminders toolkit. Allow this?",
+  "actions": {
+    "list": {
+      "summary": "List reminders",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["list reminders", "my reminders"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "due": {
+      "summary": "List reminders that are due now",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["due", "overdue"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null
+    },
+    "read_ics": {
+      "summary": "Read the events of an .ics calendar",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["ics", "calendar", "events"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": ".ics calendar text.",
+            "maxLength": 200000
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Most events.",
+            "minimum": 1,
+            "maximum": 500
+          }
+        }
+      },
+      "example": {
+        "text": "BEGIN:VEVENT\nSUMMARY:Meet\nDTSTART:20260906T090000\nEND:VEVENT\n"
+      },
+      "approvalPrompt": null
+    },
+    "add": {
+      "summary": "Add a reminder",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["remind me", "add reminder"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "What to remember, optionally with a time like “in 2 hours”.",
+            "maxLength": 400
+          },
+          "dueAt": {
+            "type": "string",
+            "description": "When it is due (ISO time or words).",
+            "maxLength": 100
+          }
+        }
+      },
+      "example": {
+        "text": "call the accountant in 2 hours"
+      },
+      "approvalPrompt": "FRIDAY wants to ADD the reminder “{text}”. Allow this?"
+    },
+    "remove": {
+      "summary": "Mark a reminder done so it stops showing",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["done", "finish", "remove reminder"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Reminder id from list.",
+            "maxLength": 100
+          }
+        }
+      },
+      "example": {
+        "id": "rem-unknown"
+      },
+      "approvalPrompt": "FRIDAY wants to FINISH the reminder “{id}”. Allow this?"
+    }
+  },
+  "aliases": {
+    "tools/time/reminder-engine": {
+      "presetByInput": {
+        "key": "action",
+        "map": {
+          "list": "list",
+          "due": "due",
+          "add": "add",
+          "done": "remove",
+          "remove": "remove"
+        },
+        "default": "list"
+      }
+    },
+    "tools/automation/ics-events": {
+      "action": "read_ics"
+    }
+  }
+}

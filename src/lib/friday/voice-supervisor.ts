@@ -27,6 +27,11 @@ export type SupervisorInput = {
   downloading: boolean;
   /** How long since sound last came out of the speaker (unset when no sound was ever stamped). */
   silentMs?: number;
+  /**
+   * The speech engine is getting ready (starting, waiting for the load slot, loading, warming, resting, or an idle or
+   * loading reason): a first start is slow on purpose, so neither "transcribing" nor "error" is stuck while it lasts.
+   */
+  earGettingReady?: boolean;
 };
 
 export type SupervisorVerdict =
@@ -83,7 +88,7 @@ export function superviseVoice(input: SupervisorInput): SupervisorVerdict {
       };
     case "TRANSCRIBING":
       // A model that is still being fetched or loaded for the first time is slow, not stuck.
-      if (input.downloading) return { act: false };
+      if (input.downloading || input.earGettingReady) return { act: false };
       return {
         act: true,
         state: input.state,
@@ -125,6 +130,9 @@ export function superviseVoice(input: SupervisorInput): SupervisorVerdict {
       };
     }
     case "ERROR":
+      // "Error" with the ear only getting ready is the waiting state of a slow start: a self-check now would start a
+      // second load beside the live one (the owner's run of 2026-12-21).
+      if (input.earGettingReady) return { act: false };
       return {
         act: true,
         state: input.state,

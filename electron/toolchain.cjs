@@ -858,6 +858,8 @@ async function llamaCppStrategy(deps = {}) {
   const { chain, skipped } = llamaRuntime.backendChain(facts, {
     computeCap,
     cudaFloor: llamaRuntime.MIN_COMPUTE_CAP,
+    // the wheel index has a cu121 build for a CUDA 12.0 to 12.3 driver: the llama.cpp release floor (12.4) is not this one's
+    cudaBuildMin: null,
   });
   // Without facts (a script, a first run before the probe) the old rule holds, with the compute-capability guard:
   // any NVIDIA card nvidia-smi can read gets the CUDA 12 wheel unless it is known to be too old.
@@ -1114,6 +1116,49 @@ async function detectOrtGpuCu12() {
     version: ours ? version : null,
     path: ours ? "site-packages" : null,
     status: ours ? "Ready" : "Missing",
+  };
+}
+
+/**
+ * The distributions that hold the `onnxruntime` module, best first: a GPU or DirectML build provides the module the CPU
+ * row names, so the CPU row reads Ready with either one (the same reading as scripts/doctor-probes.cjs).
+ */
+const ONNX_MODULE_HOLDERS = Object.freeze([
+  Object.freeze({ dist: "onnxruntime-gpu", build: "GPU build" }),
+  Object.freeze({ dist: "onnxruntime-directml", build: "DirectML build" }),
+  Object.freeze({ dist: "onnxruntime", build: "" }),
+]);
+
+/** Which installed distribution holds the `onnxruntime` module (`{ dist, version, build }`), or null. Pure. */
+function onnxRuntimeHolder(freeze) {
+  for (const holder of ONNX_MODULE_HOLDERS) {
+    const version = freeze?.get?.(holder.dist) || null;
+    if (version) return { ...holder, version };
+  }
+  return null;
+}
+
+/**
+ * The "ONNX Runtime" row: Ready when any build holds the module. With the GPU or DirectML build it says so
+ * ("Ready (GPU build)"), so the row never offers the CPU wheel that would replace it.
+ */
+async function detectOnnxRuntimeModule({ freeze } = {}) {
+  const holder = onnxRuntimeHolder(
+    freeze && typeof freeze.get === "function" ? freeze : await loadPipFreeze(false),
+  );
+  if (!holder) return { installed: false, status: "Missing" };
+  return {
+    installed: true,
+    version: holder.version,
+    path: "site-packages",
+    status: "Ready",
+    ...(holder.build
+      ? {
+          providedBy: holder.dist,
+          build: holder.build,
+          note: `Ready (${holder.build}): ${holder.dist} ${holder.version} provides onnxruntime`,
+        }
+      : {}),
   };
 }
 
@@ -3054,6 +3099,7 @@ const TOOLS = [
     pipDist: "onnxruntime",
     pip: "onnxruntime",
     pipBundle: "ort-cpu",
+    detect: detectOnnxRuntimeModule,
     url: "https://onnxruntime.ai/",
     source: "pypi.org",
     latest: { kind: "pypi", ref: "onnxruntime" },
@@ -3785,7 +3831,7 @@ async function probeTool(tool, freeze, installedPackages = "", root = "") {
   if (typeof tool.detect === "function") {
     let found = null;
     try {
-      found = await tool.detect({ root });
+      found = await tool.detect({ root, freeze });
     } catch (err) {
       found = { installed: false, status: "Error", note: String(err && err.message) };
     }
@@ -3804,6 +3850,8 @@ async function probeTool(tool, freeze, installedPackages = "", root = "") {
       // A feature this Windows edition cannot have (Windows Sandbox on Home) is not a failed install.
       ...(found.unsupported ? { unsupported: true } : {}),
       ...(found.note ? { note: found.note } : {}),
+      // Another distribution provides this row's module (the GPU build of ONNX Runtime for the CPU row).
+      ...(found.providedBy ? { providedBy: found.providedBy, build: found.build || "" } : {}),
     };
   }
   if (tool.pythonStdlib) {
@@ -4604,8 +4652,9 @@ function pipInstallCommand(python, args) {
  * Right before a row's pip install runs: with a GPU or DirectML build of ONNX Runtime in the venv, the install is kept
  * clear of the CPU onnxruntime wheel (supertonic, onnx-asr, moonshine-voice, piper-tts and faster-whisper declare it), and
  * `restore()` after the run puts the GPU build back if the CPU wheel landed beside it anyway. The guard is the one every
- * pip road shares (electron/kernel-deps.cjs). Any other command comes back as it is. `deps` (tests): the guard's
- * `capture`, `run`, `fsx` and `engines`. Never throws.
+ * pip road shares (electron/kernel-deps.cjs). Any other command comes back as it is. `refused` (a reason) when the venv
+ * could not be read at all: the caller runs nothing. `deps` (tests): the guard's `capture`, `run`, `fsx`, `engines`,
+ * `ledger` and `readDistInfo`. Never throws.
  */
 async function guardPipCommand(cmd, { root, log = () => {}, what = "", deps = {} } = {}) {
   const python = cmd?.pipPython;
@@ -4615,7 +4664,9 @@ async function guardPipCommand(cmd, { root, log = () => {}, what = "", deps = {}
     const kernelDeps = require("./kernel-deps.cjs");
     const lead = [...(python.prefix || []), "-m", "pip", "install"];
     const args = cmd[1].slice(lead.length);
-    const guard = await kernelDeps.guardPipInstallArgs({ ...deps, python, args, log, what });
+    const guard = await kernelDeps.guardPipInstallArgs({ ...deps, python, args, log, what, root });
+    // The venv could not be read at all: nothing runs, the job reports why.
+    if (guard.refuse) return { ...none, refused: guard.reason };
     if (!guard.before.gpu.length) return none;
     // Everything else is in place already: the row's own package is asked with --no-deps (pip says it is satisfied).
     const next = guard.nothing ? [...args, "--no-deps"] : guard.args;
@@ -6212,6 +6263,106 @@ function execCapture(exe, args, { timeoutMs = 60_000 } = {}) {
 }
 
 /**
+ * The owner removed a GPU or DirectML build of ONNX Runtime from its own row: setup's proof of that build
+ * (runtime/setup-ledger.json `package:<dist>`) is set to skipped, so neither the pip guard nor the boot self-heal
+ * (electron/kernel-deps.cjs provenGpuOnnxRuntime) puts back a build the owner took out. Setup proves it again when it
+ * installs it. `ledger` replaces the writer (tests). Best effort, never throws.
+ */
+function forgetProvenOnnxBuild(bundle, root, ledger = null) {
+  try {
+    const dists = (bundle?.parts || [])
+      .map((part) => String(part.dist || "").toLowerCase())
+      .filter((dist) => dist === "onnxruntime-gpu" || dist === "onnxruntime-directml");
+    if (!root || !dists.length) return;
+    const file = ledger
+      ? null
+      : require("./resource-paths.cjs").resolveResourceFile("scripts/setup-ledger.cjs");
+    const book = ledger || (file ? require(file) : null);
+    if (!book || typeof book.setItem !== "function") return;
+    const items =
+      typeof book.readLedger === "function" ? book.readLedger({ root })?.items || {} : {};
+    for (const dist of dists)
+      if (items[`package:${dist}`]?.state === "verified")
+        book.setItem(
+          `package:${dist}`,
+          { state: "skipped", reason: "removed from the Install Manager by the owner" },
+          { root },
+        );
+  } catch {
+    /* the record is a courtesy; the removal itself is done */
+  }
+}
+
+/**
+ * The job of the CPU ONNX Runtime row while a GPU or DirectML build provides the module: `{ skipped, version, line }`
+ * (nothing runs), `{ refused, line }` when the venv could not be read at all (nothing runs, the job fails), or null when
+ * no such build is installed and the job goes ahead. A CPU wheel found beside that build
+ * is the broken state the GPU build's restore repairs (electron/kernel-deps.cjs), so that runs here. Never throws.
+ */
+async function keptOnnxVariant(
+  bundle,
+  { root, freeze, restore, python, read, say = () => {} } = {},
+) {
+  let frozen = null;
+  try {
+    frozen = await freeze();
+  } catch {
+    frozen = null;
+  }
+  // An empty freeze is pip not answering (a venv always lists pip), not an empty venv: the one reader the guard uses
+  // (pip list, else the `*.dist-info` folder names) decides, and a venv it cannot read at all installs nothing.
+  if (!frozen || typeof frozen.get !== "function" || !frozen.size) {
+    let venv = null;
+    try {
+      venv = python || (await resolvePython(path.join(__dirname, "..")));
+    } catch {
+      venv = null;
+    }
+    if (venv) {
+      let state = null;
+      try {
+        state = await (read || require("./kernel-deps.cjs").installedOnnxRuntimes)(venv);
+      } catch {
+        state = null;
+      }
+      if (!state || state.unreadable)
+        return {
+          refused: "could not read the installed onnxruntime build",
+          line: "not installed: could not read the installed onnxruntime build (pip list and the site-packages folders did not answer)",
+        };
+      frozen = new Map();
+      for (const row of state.gpu || [])
+        frozen.set(String(row.name).toLowerCase(), String(row.version || ""));
+      if (state.plain) frozen.set("onnxruntime", state.plainVersion || "?");
+    }
+  }
+  const holder = frozen ? onnxRuntimeHolder(frozen) : null;
+  if (!holder?.build || !bundle.conflicts.includes(holder.dist)) return null;
+  const skipped = `the ${holder.build} provides onnxruntime`;
+  if (frozen.get("onnxruntime")) {
+    say(`the CPU onnxruntime wheel sits beside ${holder.dist}; putting ${holder.dist} back`);
+    try {
+      const venv = python || (await resolvePython(path.join(__dirname, "..")));
+      const kernelDeps = require("./kernel-deps.cjs");
+      const put = await (restore || kernelDeps.restoreGpuOnnxRuntime)({
+        python: venv,
+        before: { gpu: [{ name: holder.dist, version: holder.version }], plain: true },
+        root,
+        log: say,
+      });
+      if (put?.restored && put.ok) loadPipFreeze(true).catch(() => {});
+    } catch {
+      /* the GPU row's repair stays the way back */
+    }
+  }
+  return {
+    skipped,
+    version: holder.version,
+    line: `${skipped} (${holder.dist} ${holder.version}); the CPU build is not installed over it. Update or repair the ${holder.build} from its own row.`,
+  };
+}
+
+/**
  * Install, update, repair or remove a row that installs through electron/engine-install.cjs: a zip engine
  * (`tool.engine`: llama.cpp, FFmpeg LGPL build, stable-diffusion.cpp) or a bundle of pinned wheels
  * (`tool.pipBundle`: the CUDA runtime pair, the ONNX Runtime variants). The new copy is built next to the old one
@@ -6355,6 +6506,23 @@ async function runEngineJob({ tool, action, root }, emit, hooks = {}) {
     // A bundle of pinned wheels.
     const bundle = engineInstall.PIP_BUNDLES[tool.pipBundle];
     if (!bundle) return fail(`${id} has no wheel bundle`);
+    // The CPU ONNX Runtime row never installs, updates, repairs or removes anything while a GPU or DirectML build provides
+    // the module: its wheel would replace that build's files (the bulk bar and update-all reach this same job).
+    if (bundle.keepsVariants) {
+      const kept = await keptOnnxVariant(bundle, {
+        root,
+        freeze: hooks.freeze || (() => loadPipFreeze(true)),
+        restore: hooks.restoreGpu,
+        ...(hooks.python ? { python: hooks.python } : {}),
+        ...(hooks.readOnnx ? { read: hooks.readOnnx } : {}),
+        say,
+      });
+      if (kept?.refused) return fail(kept.line);
+      if (kept) {
+        emit({ id, action, ok: true, phase: "Done", version: kept.version, line: kept.line });
+        return { ok: true, skipped: kept.skipped, version: kept.version };
+      }
+    }
     let python = await resolvePython(path.join(__dirname, ".."));
     if (!python && action !== "uninstall") python = await ensureManagedPython();
     if (!python) return fail("no Python runtime is available; run Setup first");
@@ -6371,6 +6539,7 @@ async function runEngineJob({ tool, action, root }, emit, hooks = {}) {
       loadPipFreeze(true).catch(() => {});
       if (gone.code !== 0)
         return fail(`pip could not remove it: ${gone.output.trim().slice(-200)}`);
+      forgetProvenOnnxBuild(bundle, root, hooks.ledger);
       emit({ id, action, ok: true, phase: "Done", line: "removed" });
       return { ok: true };
     }
@@ -6795,6 +6964,10 @@ async function runRollback({ tool, id, root }, emit, deps = {}) {
           what: name,
           log: (line) => emit({ id, action, phase: "Running", line: `[rollback] ${line}` }),
         });
+        if (pipGuard.refused) {
+          emit({ id, action, phase: "Running", line: `[rollback] not run: ${pipGuard.refused}` });
+          return 1;
+        }
         const exit = await launchRollback(`${id}:${action}`, pipGuard.cmd);
         await pipGuard.restore();
         return exit;
@@ -7163,6 +7336,16 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
         what: tool.name || id,
         log: (line) => emit({ id, action, phase: "Running", line: `[${label}] ${line}` }),
       });
+      if (pipGuard.refused) {
+        emit({ id, action, phase: "Running", line: `[${label}] not run: ${pipGuard.refused}` });
+        const probe = await probeTool(
+          tool,
+          await loadPipFreeze(true),
+          await loadWingetList(false),
+          root,
+        );
+        return { code: 1, probe, ok: false };
+      }
       const cmd = pipGuard.cmd;
       let command = cmd;
       // Installers that write to Program Files need administrator rights. FRIDAY
@@ -8471,6 +8654,11 @@ module.exports = {
   readComputeCap,
   runEngineJob,
   resolveWheelAnswers,
+  onnxRuntimeHolder,
+  detectOnnxRuntimeModule,
+  loadPipFreeze,
+  keptOnnxVariant,
+  forgetProvenOnnxBuild,
   runCoreJob,
   repairedWingetSource,
   ensureManagedPython,

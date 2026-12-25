@@ -400,7 +400,13 @@ async function hearingSelfTest(env) {
   }
   const runResult = await run(
     found.exe,
-    [...(found.prefix || []), sttScript(), "--hearing-self-test"],
+    [
+      ...(found.prefix || []),
+      sttScript(),
+      "--hearing-self-test",
+      // FRIDAY's own voice speaks the test clip when its folder is known (else the kernel finds it under FRIDAY_ROOT).
+      ...(env?.FRIDAY_VOICE_DIR ? ["--voice-dir", String(env.FRIDAY_VOICE_DIR)] : []),
+    ],
     600000,
     env,
   );
@@ -427,15 +433,61 @@ async function hearingSelfTest(env) {
       },
     ];
   }
-  return (parsed.levels || []).map((row) => ({
+  const rows = (parsed.levels || []).map((row) => hearingRow(row, parsed.engine));
+  // The live clean-up chain of a real turn reads the middle level once more: never required, it says what the chain did.
+  if (parsed.chain && typeof parsed.chain === "object") {
+    rows.push({
+      ...hearingRow(parsed.chain, parsed.engine),
+      id: "hearing-chain",
+      label: `hearing through the live clean-up chain (${parsed.engine})`,
+      required: false,
+    });
+  }
+  return rows;
+}
+
+/**
+ * The facts a hearing row reads back: model, device, language with its probability, the average log probability and
+ * the gain the clean-up applied. Missing facts are left out.
+ */
+function hearingFacts(row) {
+  const parts = [];
+  const model = String(row.model || "").slice(0, 40);
+  const device = String(row.device || "").slice(0, 12);
+  if (model || device) parts.push([model, device].filter(Boolean).join(" on "));
+  if (row.language) {
+    const p = Number(row.languageProbability);
+    parts.push(
+      `language ${String(row.language).slice(0, 8)}${Number.isFinite(p) ? ` ${p.toFixed(2)}` : ""}`,
+    );
+  }
+  const logprob = Number(row.avgLogprob);
+  if (row.avgLogprob !== null && row.avgLogprob !== undefined && Number.isFinite(logprob))
+    parts.push(`avg logprob ${logprob.toFixed(2)}`);
+  const gain = Number(row.gainDb);
+  if (row.gainDb !== undefined && Number.isFinite(gain)) parts.push(`gain ${gain.toFixed(1)} dB`);
+  return parts.join(" · ");
+}
+
+/**
+ * One row of the process-based hearing test. A row the kernel marks `advice` (a robotic espeak clip that was not
+ * heard) is advice: it never fails the check.
+ */
+function hearingRow(row, engine) {
+  const facts = hearingFacts(row);
+  const advice = row.advice === true;
+  return {
     id: `hearing-level-${row.level}`,
-    label: `hearing at peak ${row.level} (${parsed.engine})`,
-    ok: Boolean(row.ok),
-    required: levelRequired(row.level),
-    detail: row.ok
-      ? `heard "${String(row.text).slice(0, 80)}" in ${row.ms}ms${row.denoiseNote ? ` · ${row.denoiseNote}` : ""}`
-      : `${row.dropCode || row.sttClass || "empty"}: ${String(row.error || row.text || "nothing heard").slice(0, 120)}${row.recogniser ? ` · ${row.recogniser}${row.model ? ` ${row.model}` : ""}` : ""}`,
-  }));
+    label: `hearing at peak ${row.level} (${engine})`,
+    ok: Boolean(row.ok) || advice,
+    required: advice ? false : levelRequired(row.level),
+    ...(advice ? { advice: true } : {}),
+    detail: `${
+      row.ok
+        ? `heard "${String(row.text).slice(0, 80)}" in ${row.ms}ms${row.denoiseNote ? ` · ${row.denoiseNote}` : ""}`
+        : `${advice ? "advice (robotic test voice): " : ""}${row.dropCode || row.sttClass || "empty"}: ${String(row.error || row.text || "nothing heard").slice(0, 120)}${row.recogniser ? ` · ${row.recogniser}${row.model ? ` ${row.model}` : ""}` : ""}`
+    }${facts ? ` · ${facts}` : ""}`.slice(0, 400),
+  };
 }
 
 const LOOP_PHRASE = "Friday, what time is it";
@@ -518,6 +570,8 @@ async function loopbackHearing({ speakPcm, transcribe, levels = LOOP_LEVELS } = 
         audioBytes: wavAtPeak(clip, level),
         mime: "audio/wav",
         language: "en",
+        // The test phrase is English: the decode is locked to English (no language guess, no Hindi ear).
+        lock: "en",
         localOnly: true,
         provisional: true,
         utteranceId: "voice-selftest",
@@ -603,12 +657,17 @@ async function verifyVoiceRuntime({
   loadModel = true,
   model = "",
   download = false,
+  loading = null,
+  cudaBlocked = false,
+  cudaBlock = null,
   hardwareFacts,
   nvidiaSmi,
   cudaRuntimeReady,
   gpuEnv,
   live,
 } = {}) {
+  // A speech model load in flight (the live ear starting): nothing here loads a second copy beside it.
+  if (loading && typeof loading === "object") loadModel = false;
   // The resident ear's own size when one is loaded, else the size Auto loads on this PC.
   const residentModel = typeof live?.resident === "function" ? live.resident()?.model : "";
   let size = STT_SIZES.includes(model)
@@ -657,6 +716,8 @@ async function verifyVoiceRuntime({
         ...(typeof hardwareFacts === "function" ? { hardwareFacts } : {}),
         ...(typeof nvidiaSmi === "function" ? { nvidiaSmi } : {}),
         ...(cudaRuntimeReady === true ? { cudaRuntimeReady: true } : {}),
+        // A CUDA death of the speech worker keeps this row on the CPU too, as the live plan does.
+        ...(cudaBlocked ? { cudaBlocked: true } : {}),
       }),
       {
         exists: (file) => fs.existsSync(file),
@@ -679,6 +740,18 @@ async function verifyVoiceRuntime({
     });
   } catch {
     /* the budget is advice; the checks below do not depend on it */
+  }
+
+  // The speech card block (electron/stt.cjs cudaBlockInfo): when, why and which kind. Advice: the Retry on GPU button clears it.
+  if (cudaBlock && typeof cudaBlock === "object") {
+    checks.push({
+      id: "gpu-speech",
+      label: "GPU speech",
+      ok: true,
+      required: false,
+      optional: true,
+      detail: `the speech model runs on the CPU: ${String(cudaBlock.cause || "the card failed").slice(0, 160)} (${String(cudaBlock.kind || "unknown")}, since ${String(cudaBlock.at || "").slice(0, 19)}); Retry on GPU clears it`,
+    });
   }
 
   const whisperImport = await run(
@@ -877,7 +950,7 @@ async function verifyVoiceRuntime({
 
   // Through the running engine when it is loaded (silent, no second load); otherwise the process-based tests, on the same
   // device the live worker uses.
-  const loop = resident ? await loopbackHearing(live) : null;
+  const loop = resident && !loading ? await loopbackHearing(live) : null;
   let speech = { ok: true, skipped: true, detail: "", av: null };
   if (loop?.rows) {
     const answered = loop.rows.some((row) => row.transcribed);
@@ -899,7 +972,11 @@ async function verifyVoiceRuntime({
     checks.push(...loopbackRows(loop));
   } else if (loop?.busy || (!loadModel && !resident)) {
     // Busy, or the caller asked for no model load (a load of the live ear is in flight): a visible skip, never a pass.
-    const detail = `skipped: ${loop?.skipped || "the speech engine is loading; the check runs again when it is ready"}`;
+    const loadingLine =
+      loading && typeof loading === "object"
+        ? `speech model loading (${String(loading.stage || "loading").slice(0, 20)}${Number.isFinite(Number(loading.seconds)) ? `, ${Math.round(Number(loading.seconds))} s` : ""})`
+        : "";
+    const detail = `skipped: ${loop?.skipped || loadingLine || "the speech engine is loading; the check runs again when it is ready"}`;
     checks.push({
       id: "stt-transcribe",
       label: "speech transcription",
@@ -970,6 +1047,7 @@ module.exports = {
   restoreVoiceModel,
   speechSelfTest,
   hearingSelfTest,
+  hearingRow,
   loopbackHearing,
   loopbackRows,
   loopbackSummary,

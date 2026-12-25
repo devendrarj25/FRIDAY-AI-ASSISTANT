@@ -272,6 +272,7 @@ describe("optional kernel packages are audited too", () => {
       fs.readFileSync(path.join(root, "config", "advisory-allow.json"), "utf8"),
     ) as { entries: Array<{ id: string; expires: string; reason: string }> };
     expect(doc.entries.map((entry) => entry.id).sort()).toEqual([
+      "CVE-2026-137940",
       "PYSEC-2026-311",
       "PYSEC-2026-3813",
       "PYSEC-2026-3814",
@@ -296,6 +297,19 @@ describe("optional kernel packages are audited too", () => {
       expect(entry.reason).toMatch(/orjson/);
       expect(entry.reason).toMatch(/no fixed version/);
       expect(entry.reason).toMatch(/chromadb/);
+    }
+    // the Pillow ImageMath finding (CVE-2026-137940, alias GHSA-rr9w-vmjp-9cg9): no fixed release yet, and FRIDAY never calls ImageMath
+    const pillow = doc.entries.filter((e) => e.id === "CVE-2026-137940");
+    expect(pillow).toHaveLength(1);
+    for (const entry of pillow) {
+      expect(entry.reason).toMatch(/Pillow 13\.0\.0 is the newest release/);
+      expect(entry.reason).toMatch(/never calls ImageMath/);
+    }
+    const kernelSources = fs
+      .readdirSync(path.join(root, "kernel"), { recursive: true, encoding: "utf8" })
+      .filter((rel) => rel.endsWith(".py") && !rel.split(/[\\/]/).includes("tests"));
+    for (const rel of kernelSources) {
+      expect(fs.readFileSync(path.join(root, "kernel", rel), "utf8"), rel).not.toMatch(/ImageMath/);
     }
     // node-tar is not listed any more: the override `tar@>=7.0.0 <8.0.2` moves electron-builder and node-gyp to tar 8
     expect(doc.entries.some((entry) => entry.id.startsWith("GHSA-"))).toBe(false);

@@ -51,6 +51,10 @@ const HOMES = {
     label: "Ollama's own model store (OLLAMA_MODELS, else the user's .ollama/models)",
   },
   "npm-global": { inRoot: false, label: "npm global packages (the user's npm prefix)" },
+  "friday-toolkits": {
+    inRoot: false,
+    label: "Toolkits of the Tools page (the app's tools/ and added ones)",
+  },
 };
 
 const inside = (child, parent) => {
@@ -949,6 +953,44 @@ function withLocalSources(items, { localSources, verifyLocal, root = null, pinOf
  * `voiceOnDisk`, `speechState`, `core`. `keepTools`: tool rows of the last index, used when this scan has none (the
  * index written before the first Install Manager scan keeps what an earlier scan found).
  */
+/**
+ * One row per toolkit of the Tools page (`kind: "toolkit"`), so the kernel's `friday.inventory` answers "which
+ * toolkits are ready" from the same index: installed is the last health check (null when none ran yet), and the label
+ * counts its actions and how many are on. `toolkits` is `[{id, name, category, actions: [{enabled}], healthy}]` with
+ * `health` `{[id]: {ok}}`, both optional.
+ */
+function toolkitRows(toolkits, health) {
+  const list = Array.isArray(toolkits) ? toolkits : [];
+  const map = health && typeof health === "object" ? health : {};
+  return list
+    .filter((item) => item && typeof item.id === "string" && item.id)
+    .map((item) => {
+      const actions = Array.isArray(item.actions) ? item.actions : [];
+      const on = actions.filter((action) => action && action.enabled).length;
+      const checked = map[item.id];
+      const installed =
+        checked && typeof checked.ok === "boolean"
+          ? checked.ok
+          : item.healthy === false
+            ? false
+            : null;
+      const missing = Array.isArray(checked?.missing)
+        ? checked.missing.map((row) => String(row?.name || row?.bin || "")).filter(Boolean)
+        : [];
+      return {
+        id: item.id,
+        name: String(item.name || item.id),
+        kind: "toolkit",
+        category: String(item.category || ""),
+        home: "friday-toolkits",
+        installed,
+        status: installed === true ? "ready" : installed === false ? "needs setup" : "not checked",
+        label: `${actions.length} actions, ${on} on${missing.length ? `; needs ${missing.slice(0, 3).join(", ")}` : ""}`,
+        manager: "tools",
+      };
+    });
+}
+
 function buildInventory(
   root,
   {
@@ -969,6 +1011,8 @@ function buildInventory(
     ocr,
     ledger,
     keepTools = [],
+    toolkits = null,
+    toolkitHealth = null,
   } = {},
 ) {
   const scanned = tools.filter((tool) => !tool.aliasOf).map((tool) => toolRow(tool, root, latest));
@@ -1005,6 +1049,10 @@ function buildInventory(
     ...venvRows(root),
     ...ollamaRows(root, ollama || {}),
     ...ocrRows(root, ocr || {}),
+    ...toolkitRows(
+      typeof toolkits === "function" ? safeCall(toolkits) : toolkits,
+      typeof toolkitHealth === "function" ? safeCall(toolkitHealth) : toolkitHealth,
+    ),
   );
   const setup = setupRecords(root, ledger === undefined ? {} : { ledger });
   const items = withLocalSources(mergeSetup(rows, setup), {
@@ -1025,6 +1073,15 @@ function buildInventory(
     totals: totalsOf(items),
     items,
   };
+}
+
+/** A provider's answer, or null when it throws (an index is still written). */
+function safeCall(fn) {
+  try {
+    return fn();
+  } catch {
+    return null;
+  }
 }
 
 const stable = (inventory) => JSON.stringify({ ...inventory, scannedAt: null });
@@ -1404,6 +1461,7 @@ module.exports = {
   HOMES,
   homeOf,
   buildInventory,
+  toolkitRows,
   writeInventory,
   readInventory,
   readIndex,

@@ -89,9 +89,91 @@ export type ModeGates = {
   reason: string;
 };
 
+/** The local ear is slow when its last read took longer than this (electron/voice-mode.cjs has the same number). */
+export const LOCAL_EAR_SLOW_MS = 2_500;
+
+/** The local ear as one fact for the Auto cloud fill. */
+export type LocalEarFacts = { ready: boolean; loading: boolean; slow: boolean; failed: boolean };
+
+/**
+ * The local ear from the speech engine status (`stage`, `engine`, `device`, `planned`, `substitute`, `inference`,
+ * `ready`) and the last local read time; null when there is no status (Auto then stays local). Same rule as the twin.
+ */
+export function localEarState(
+  status:
+    | {
+        stage?: unknown;
+        engine?: unknown;
+        device?: unknown;
+        planned?: { device?: unknown } | null;
+        substitute?: unknown;
+        inference?: unknown;
+        ready?: unknown;
+        lastTranscribeMs?: unknown;
+      }
+    | null
+    | undefined,
+  lastTranscribeMs?: number | null,
+): LocalEarFacts | null {
+  if (!status || typeof status !== "object") return null;
+  const stage = String(status.stage ?? "");
+  const failed = stage === "failed" || status.inference === "failed";
+  const loading = ["starting", "waiting-slot", "loading", "warming"].includes(stage);
+  const ready =
+    !failed &&
+    !loading &&
+    (stage === "ready" ||
+      (stage === "" && status.ready === true && status.engine === "faster-whisper"));
+  const cpuFallback =
+    status.device === "cpu" && (status.planned?.device === "cuda" || Boolean(status.substitute));
+  const ms = Number(lastTranscribeMs ?? status.lastTranscribeMs);
+  const slow = cpuFallback || (Number.isFinite(ms) && ms > LOCAL_EAR_SLOW_MS);
+  return { ready, loading, slow, failed };
+}
+
+/** Auto mode: a cloud ear may fill in only while the local ear is not ready, failed or slow; unknown stays local. */
+export function autoCloudFill(localEar: Partial<LocalEarFacts> | null | undefined): boolean {
+  if (!localEar || typeof localEar !== "object") return false;
+  return (
+    localEar.ready !== true ||
+    localEar.loading === true ||
+    localEar.failed === true ||
+    localEar.slow === true
+  );
+}
+
+/**
+ * FRIDAY's fixed default voice on each cloud provider (electron/voice-mode.cjs has the same table). Stock voices
+ * only, never a copy of a real person or a character; "" means the first female stock voice the provider lists at
+ * run time (unverified). The owner's pick per provider is `voice.cloudVoiceByProvider`.
+ */
+export const DEFAULT_CLOUD_VOICE_BY_PROVIDER: Readonly<Record<string, string>> = Object.freeze({
+  gemini: "Kore",
+  openai: "marin",
+  "azure-speech": "hi-IN-SwaraNeural",
+  "edge-tts": "hi-IN-SwaraNeural",
+  sarvam: "priya",
+  xai: "",
+  elevenlabs: "",
+});
+
+/** The voice to ask a provider for: the owner's pick there, else FRIDAY's default, else "". */
+export function cloudVoiceFor(
+  voice: { cloudVoiceByProvider?: Record<string, unknown> | null } | null | undefined,
+  provider: string,
+): string {
+  const picked = voice?.cloudVoiceByProvider?.[provider];
+  if (typeof picked === "string" && /^[A-Za-z0-9_.-]{2,64}$/.test(picked)) return picked;
+  return DEFAULT_CLOUD_VOICE_BY_PROVIDER[provider] || "";
+}
+
 export function modeGates(
   modeInput: unknown,
-  facts: { privacyMode?: boolean; sensitive?: boolean } = {},
+  facts: {
+    privacyMode?: boolean;
+    sensitive?: boolean;
+    localEar?: Partial<LocalEarFacts> | null;
+  } = {},
 ): ModeGates {
   const mode = sanitizeEngineMode(modeInput);
   if (facts.privacyMode === true || facts.sensitive === true || mode === "local") {
@@ -109,6 +191,16 @@ export function modeGates(
             : "voice mode is Local",
     };
   }
+  if (mode === "auto" && facts.localEar && !autoCloudFill(facts.localEar)) {
+    return {
+      mode,
+      cloudAllowed: false,
+      cloudFirst: false,
+      cloudOnHardOnly: false,
+      localAllowed: true,
+      reason: "voice mode is Auto and this PC's ear is ready",
+    };
+  }
   return {
     mode,
     cloudAllowed: true,
@@ -116,11 +208,13 @@ export function modeGates(
     cloudOnHardOnly: mode === "hybrid",
     localAllowed: true,
     reason:
-      mode === "cloud"
-        ? "voice mode is Cloud: an allowed lane first, local when none passes"
-        : mode === "hybrid"
-          ? "voice mode is Hybrid: local first, cloud for a hard clip"
-          : "voice mode is Auto: this PC and the router decide",
+      mode === "auto" && facts.localEar
+        ? "voice mode is Auto: the cloud fills in while this PC's ear is not ready"
+        : mode === "cloud"
+          ? "voice mode is Cloud: an allowed lane first, local when none passes"
+          : mode === "hybrid"
+            ? "voice mode is Hybrid: local first, cloud for a hard clip"
+            : "voice mode is Auto: this PC and the router decide",
   };
 }
 
@@ -134,7 +228,7 @@ export function modeSummary(mode: EngineMode): string {
     case "hybrid":
       return "This PC listens and speaks first; an allowed cloud lane is asked only for a clip that was hard to hear.";
     default:
-      return "FRIDAY decides from this PC's hardware and the router: local by default, cloud only where you allowed it.";
+      return "This PC listens and speaks while it is ready; an allowed cloud lane fills in only while this PC's ear is loading, failed or slow.";
   }
 }
 
@@ -176,7 +270,15 @@ export function isHardClip(result: {
  *     with no wake word never leaves this PC to be checked for one.
  */
 export function earLocalOnly(
-  voice: { earMode?: unknown; engineMode?: unknown; privacyMode?: unknown } | null | undefined,
+  voice:
+    | {
+        earMode?: unknown;
+        engineMode?: unknown;
+        privacyMode?: unknown;
+        cloudVoice?: { cloudEnabled?: unknown } | null;
+      }
+    | null
+    | undefined,
   facts: {
     start?: boolean;
     speculative?: boolean;
@@ -184,13 +286,18 @@ export function earLocalOnly(
     handsFree?: boolean;
     conversationOpen?: boolean;
     sensitive?: boolean;
+    /** The local ear right now (`localEarState`); without it Auto stays on this PC. */
+    localEar?: Partial<LocalEarFacts> | null;
   } = {},
 ): boolean {
   if (voice?.privacyMode === true || facts.speculative === true || facts.sensitive === true) {
     return true;
   }
   const mode = stageMode(voice, "ear");
-  if (mode !== "cloud" && mode !== "hybrid") return true;
+  // Auto: the cloud fills in only while this PC's ear is loading, failed or slow, and only with cloud voice on.
+  if (mode === "auto") {
+    if (voice?.cloudVoice?.cloudEnabled !== true || !autoCloudFill(facts.localEar)) return true;
+  } else if (mode !== "cloud" && mode !== "hybrid") return true;
   if (facts.start === true) return false;
   return !(facts.wakeHeard === true || facts.handsFree === true || facts.conversationOpen === true);
 }

@@ -42,6 +42,10 @@ type Bridge = {
 export type RealtimeHandle = {
   session: () => RealtimeSession;
   sendAudio: (base64: string) => Promise<void>;
+  /** FRIDAY's answers to function calls, sent only after its own tool gate and approvals (cloud engines that take them). */
+  sendToolResponse?: (
+    responses: { id: string; name: string; response: Record<string, unknown> }[],
+  ) => Promise<void>;
   bargeIn: (playedMs: number) => Promise<void>;
   stop: () => Promise<void>;
 };
@@ -60,6 +64,8 @@ export async function startRealtime(input: {
   onStop?: (reason: string) => void;
   /** Called the moment the owner speaks over the answer: stop the speaker and return the milliseconds played. */
   onBargeIn?: () => number | void;
+  /** Every engine event, after the session state moved (function calls, go-away notices). */
+  onEvent?: (event: RealtimeServerEvent) => void;
   bridge?: Bridge | undefined;
   id?: string;
 }): Promise<StartResult> {
@@ -68,7 +74,10 @@ export async function startRealtime(input: {
   const isCloud = input.gate.engine === "cloud-realtime";
   if (isCloud && !input.cloud?.provider.trim())
     return { ok: false, reasons: ["name the cloud provider for a cloud realtime session"] };
-  if (isCloud && !input.cloud?.model.trim())
+  // A paid model is never chosen for the owner. A free-proven Gemini Live session may leave it empty: the main
+  // process then takes the newest free-proven Live model the provider lists (model-access, per model, at run time).
+  const freeDefault = input.cloud?.provider === "gemini" && input.gate.freeProven === true;
+  if (isCloud && !input.cloud?.model.trim() && !freeDefault)
     return {
       ok: false,
       reasons: ["name the realtime model; none is chosen for you because it costs money"],
@@ -100,6 +109,7 @@ export async function startRealtime(input: {
         seenAudio = session.audio.length;
       } else if (session.audio.length === 0) seenAudio = 0;
       input.onText?.(session.assistantText, session.heardText);
+      input.onEvent?.(event);
       if (over) {
         const played = input.onBargeIn?.();
         void handle.bargeIn(typeof played === "number" ? played : session.playedMs);
@@ -136,9 +146,14 @@ export async function startRealtime(input: {
   }
   const dialect: SessionDialect =
     isCloud && input.cloud?.provider === "openai" ? openaiDialect(input.cloud.model) : "beta";
+  const gemini = isCloud && input.cloud?.provider === "gemini";
   await bridge.realtimeSend(
     id,
-    dialect === "ga" ? clientEvents.startGa(input.settings) : clientEvents.start(input.settings),
+    dialect === "ga"
+      ? clientEvents.startGa(input.settings)
+      : gemini
+        ? clientEvents.startGemini(input.settings)
+        : clientEvents.start(input.settings),
   );
 
   const handle: RealtimeHandle = {
@@ -146,6 +161,10 @@ export async function startRealtime(input: {
     sendAudio: async (base64) => {
       if (session.state === "closed" || session.state === "failed") return;
       await bridge.realtimeSend!(id, clientEvents.audio(base64));
+    },
+    sendToolResponse: async (responses) => {
+      if (session.state === "closed" || session.state === "failed" || !responses.length) return;
+      await bridge.realtimeSend!(id, clientEvents.toolResponse(responses));
     },
     bargeIn: async (playedMs) => {
       session = { ...session, playedMs };

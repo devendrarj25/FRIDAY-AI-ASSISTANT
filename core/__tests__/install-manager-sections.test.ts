@@ -105,6 +105,22 @@ describe("sections and deep links", () => {
     expect(parseInstallSearch({ section: "bogus" })).toEqual({});
     expect(parseInstallSearch({ section: 3 })).toEqual({});
     expect(parseInstallSearch({})).toEqual({});
+    // ?item= names one catalogue row and lands on a list (the Catalog unless a list was named).
+    expect(parseInstallSearch({ section: "catalog", item: " ripgrep " })).toEqual({
+      section: "catalog",
+      item: "ripgrep",
+    });
+    expect(parseInstallSearch({ item: "FFmpeg" })).toEqual({ section: "catalog", item: "FFmpeg" });
+    expect(parseInstallSearch({ section: "queue", item: "Git" })).toEqual({
+      section: "catalog",
+      item: "Git",
+    });
+    expect(parseInstallSearch({ section: "installed", item: "Git" })).toEqual({
+      section: "installed",
+      item: "Git",
+    });
+    expect(parseInstallSearch({ item: "x".repeat(121) })).toEqual({});
+    expect(parseInstallSearch({ item: 7 })).toEqual({});
     for (const target of Object.values(LEGACY_INSTALL_SECTIONS))
       expect(isInstallSection(target)).toBe(true);
   });
@@ -119,6 +135,12 @@ describe("sections and deep links", () => {
     expect(PAGE).toMatch(
       /validateSearch: \(search: Record<string, unknown>\): InstallLink => \(\{\s*section: parseInstallSearch\(search\)\.section/,
     );
+    // The linked row is picked once per link, and focused once it is drawn.
+    expect(PAGE).toContain("item: parseInstallSearch(search).item");
+    expect(PAGE).toMatch(
+      /if \(link\.item && appliedItem !== link\.item\)[\s\S]{0,200}setSelectedPkg\(link\.item\)/,
+    );
+    expect(PAGE).toMatch(/focusedItem\.current === item\) return;[\s\S]{0,400}target\.focus\(/);
     expect(PAGE).toContain("<InstallTabs");
     expect(PAGE).toContain('role="tabpanel"');
     expect(PAGE).toContain('id="install-panel"');

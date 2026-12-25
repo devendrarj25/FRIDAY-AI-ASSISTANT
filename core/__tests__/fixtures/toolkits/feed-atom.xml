@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom"><title>FRIDAY Atom</title><id>urn:friday:atom</id><updated>2026-12-20T10:00:00Z</updated>
+<entry><title>Rust 2.0 notes</title><id>urn:friday:e1</id><link rel="alternate" href="https://atom.example.org/e1"/><updated>2026-12-20T10:00:00Z</updated><summary type="html">&lt;i&gt;Faster&lt;/i&gt; builds</summary></entry>
+</feed>

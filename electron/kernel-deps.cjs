@@ -261,20 +261,131 @@ function pythonOf(python) {
   return python?.exe ? { exe: python.exe, prefix: python.prefix || [] } : null;
 }
 
-/** The ONNX Runtime wheels of this Python right now (one `pip list`); none when pip does not answer. Never throws. */
-async function installedOnnxRuntimes(python, capture = runPip) {
+/**
+ * The site-packages folders of a Python, from its interpreter path (`executable`, else `exe`): a Windows venv or the
+ * embedded runtime (`<dir>/Lib/site-packages` beside or above the interpreter) and a POSIX venv
+ * (`<venv>/lib/python3.x/site-packages`). Only folders that exist. Never throws.
+ */
+function sitePackagesOf(python, fsx = fs) {
   const py = pythonOf(python);
-  if (!py) return onnxRuntimesIn([]);
+  const exe = String((python && !Array.isArray(python) && python.executable) || py?.exe || "");
+  if (!exe || !path.isAbsolute(exe)) return [];
+  const dir = path.dirname(exe);
+  const found = [];
+  for (const base of [dir, path.dirname(dir)]) {
+    found.push(path.join(base, "Lib", "site-packages"));
+    try {
+      for (const entry of fsx.readdirSync(path.join(base, "lib"))) {
+        if (/^python\d/.test(String(entry)))
+          found.push(path.join(base, "lib", String(entry), "site-packages"));
+      }
+    } catch {
+      /* no POSIX lib folder */
+    }
+  }
+  return [...new Set(found)].filter((folder) => {
+    try {
+      return fsx.statSync(folder).isDirectory();
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
+ * scripts/python-runtime.cjs distInfoVersions (the one reader of `*.dist-info` folder names), from the packaged copy beside
+ * the archive (resources/scripts) or the checkout. null when it cannot be loaded.
+ */
+function defaultDistInfoReader() {
+  try {
+    const file =
+      require("./resource-paths.cjs").resolveResourceFile("scripts/python-runtime.cjs") ||
+      path.join(__dirname, "..", "scripts", "python-runtime.cjs");
+    const reader = require(file).distInfoVersions;
+    return typeof reader === "function" ? reader : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What the venv holds, as `pip list` rows `[{ name, version }]`, and where the answer came from: `pip` (one
+ * `pip list`), `dist-info` (pip did not answer: the `*.dist-info` folder names of its site-packages, no process started)
+ * or `none` (neither could be read). Never throws.
+ */
+async function readVenvRows(python, capture = runPip, { fsx = fs, readDistInfo } = {}) {
+  const py = pythonOf(python);
+  if (!py) return { rows: [], source: "none" };
   try {
     const listed = await capture(
       py.exe,
       [...py.prefix, "-m", "pip", "list", "--format=json", "--disable-pip-version-check"],
       { timeoutMs: 120_000 },
     );
-    if (listed?.code !== 0) return onnxRuntimesIn([]);
-    return onnxRuntimesIn(JSON.parse(String(listed.stdout ?? listed.out ?? "[]")));
+    if (listed?.code === 0) {
+      const rows = JSON.parse(String(listed.stdout ?? listed.out ?? "[]"));
+      if (Array.isArray(rows)) return { rows, source: "pip" };
+    }
   } catch {
-    return onnxRuntimesIn([]);
+    /* the folder names below */
+  }
+  const sites = sitePackagesOf(python, fsx);
+  const reader = readDistInfo === undefined ? defaultDistInfoReader() : readDistInfo;
+  if (!sites.length || typeof reader !== "function") return { rows: [], source: "none" };
+  try {
+    const versions = reader(sites, fsx) || {};
+    return {
+      rows: Object.entries(versions).map(([name, version]) => ({ name, version })),
+      source: "dist-info",
+    };
+  } catch {
+    return { rows: [], source: "none" };
+  }
+}
+
+/**
+ * The ONNX Runtime wheels of this Python right now: `{ gpu, plain, plainVersion, cu12Libs, source, unreadable? }`.
+ * `pip list` first; when pip does not answer (an error, a 120 s timeout while the disk is scanned), the `*.dist-info`
+ * folder names of its site-packages. `unreadable` when neither could be read: the guard then refuses an install rather
+ * than run one that could put the CPU wheel over a GPU build. `cu12Libs`: the CUDA 12 runtime wheel the feed build of
+ * onnxruntime-gpu needs is installed (PyPI's onnxruntime-gpu is the CUDA 13 build under the same version numbers).
+ * Never throws.
+ */
+async function installedOnnxRuntimes(python, capture = runPip, opts = {}) {
+  const { rows, source } = await readVenvRows(python, capture, opts);
+  const plainRow = rows.find((row) => pipName(row?.name) === "onnxruntime");
+  return {
+    ...onnxRuntimesIn(rows),
+    plainVersion: plainRow ? String(plainRow.version || "") : "",
+    cu12Libs: rows.some((row) => pipName(row?.name) === "nvidia-cuda-runtime-cu12"),
+    source,
+    ...(source === "none" && pythonOf(python) ? { unreadable: true } : {}),
+  };
+}
+
+/**
+ * The GPU build of ONNX Runtime that setup installed and proved on this PC (runtime/setup-ledger.json, item
+ * `package:onnxruntime-gpu`, state verified, recorded for this PC): `{ name, version }`, or null. `ledger` replaces the
+ * reader (tests). Never throws.
+ */
+function provenGpuOnnxRuntime(root, { ledger } = {}) {
+  if (!root) return null;
+  try {
+    let book = ledger;
+    if (book === undefined) {
+      const file = require("./resource-paths.cjs").resolveResourceFile("scripts/setup-ledger.cjs");
+      book = file ? require(file) : null;
+    }
+    if (!book || typeof book.readLedger !== "function") return null;
+    const read = book.readLedger({ root });
+    if (read?.stale) return null;
+    for (const name of GPU_ONNX_RUNTIMES) {
+      const item = read?.items?.[`package:${name}`];
+      if (item?.state === "verified") return { name, version: String(item.version || "") };
+    }
+    return null;
+  } catch {
+    return null;
   }
 }
 
@@ -283,7 +394,10 @@ async function installedOnnxRuntimes(python, capture = runPip) {
  * `{ args, before, guarded?, nothing? }`: `args` unchanged when no GPU build is installed, the install already pins
  * (`--no-deps`, `--require-hashes`), the closure holds no CPU wheel, or pip could not resolve ahead (the restore after the
  * install still puts the GPU build back then); `nothing` when every package is in place already. `before` is what the
- * venv held, for `restoreGpuOnnxRuntime`. Never throws.
+ * venv held, for `restoreGpuOnnxRuntime`. `refuse` (with `reason`) when the venv could be read neither by `pip list` nor
+ * by its `*.dist-info` folders: the caller reports it and runs nothing, because an unguarded install could put the CPU
+ * wheel over a GPU build. A GPU build setup proved on this PC (`root`, the setup ledger) that is no longer listed counts
+ * as `before` (`proven`), so the restore after the install puts it back. Never throws.
  */
 async function guardPipInstallArgs({
   python,
@@ -293,9 +407,31 @@ async function guardPipInstallArgs({
   dir = require("node:os").tmpdir(),
   log = () => {},
   what = "these packages",
+  root = "",
+  ledger,
+  readDistInfo,
 }) {
   const list = Array.isArray(args) ? args.map(String) : [];
-  const before = await installedOnnxRuntimes(python, capture);
+  let before = await installedOnnxRuntimes(python, capture, {
+    fsx,
+    ...(readDistInfo !== undefined ? { readDistInfo } : {}),
+  });
+  if (before.unreadable) {
+    const reason = "could not read the installed onnxruntime build";
+    log(
+      `${what}: not installed: ${reason} (pip list and the site-packages folders did not answer)`,
+    );
+    return { args: list, before, refuse: true, reason };
+  }
+  if (!before.gpu.length) {
+    const proven = provenGpuOnnxRuntime(root, { ledger });
+    if (proven?.version) {
+      log(
+        `${what}: setup proved ${proven.name} ${proven.version} on this PC and it is no longer installed; it is put back after the install`,
+      );
+      before = { ...before, gpu: [proven], proven: true };
+    }
+  }
   const same = { args: list, before };
   const py = pythonOf(python);
   if (!py || !before.gpu.length) return same;
@@ -361,16 +497,21 @@ function ortGpuWheelsDir(root) {
 
 /**
  * The pinned wheel (electron/engine-install.cjs PINNED_WHEELS, SHA-256 from the index) of a GPU build at this exact
- * version: `{ key, dist, version, asset, indexes, local }`, `local` being the verified file in `<root>/temporary/downloads/
- * ort-gpu/wheels` when it is there. null when no pin names that version. Never throws.
+ * version: `{ key, dist, version, asset, hashes, indexes, local }` (`hashes`: every verified SHA-256 of the pin), `local` being the verified file in `<root>/temporary/downloads/
+ * ort-gpu/wheels` when it is there. `variant` narrows onnxruntime-gpu to one build: `cu12` (the feed build) or `cu13`
+ * (PyPI's); without it both pins are read. null when no pin names that version. Never throws.
  */
-function pinnedGpuWheel(gpu, { root, engines, fsx = fs } = {}) {
+function pinnedGpuWheel(gpu, { root, engines, fsx = fs, variant } = {}) {
   try {
     const tables = engines || require("./engine-install.cjs");
     const keys =
       gpu?.name === "onnxruntime-directml"
         ? ["onnxruntime-directml"]
-        : ["onnxruntime-gpu", "onnxruntime-gpu-cu12"];
+        : variant === "cu12"
+          ? ["onnxruntime-gpu-cu12"]
+          : variant === "cu13"
+            ? ["onnxruntime-gpu"]
+            : ["onnxruntime-gpu", "onnxruntime-gpu-cu12"];
     const wheels = ortGpuWheelsDir(root);
     let fallback = null;
     for (const key of keys) {
@@ -379,10 +520,14 @@ function pinnedGpuWheel(gpu, { root, engines, fsx = fs } = {}) {
       const dist = pin.dist || key;
       if (pipName(dist) !== pipName(gpu.name)) continue;
       const indexes = tables.WHEEL_FEEDS?.[key]?.indexes || [];
-      for (const asset of pin.assets || []) {
-        if (!/^[a-f0-9]{64}$/.test(String(asset?.sha256 || "")) || !asset.name) continue;
+      const valid = (pin.assets || []).filter(
+        (asset) => /^[a-f0-9]{64}$/.test(String(asset?.sha256 || "")) && asset.name,
+      );
+      // Every verified hash of the pin: pip picks the wheel of this Python and platform, and any of them matches.
+      const hashes = [...new Set(valid.map((asset) => String(asset.sha256)))];
+      for (const asset of valid) {
         const file = wheels ? path.join(wheels, asset.name) : "";
-        const hit = { key, dist, version: pin.version, asset, indexes };
+        const hit = { key, dist, version: pin.version, asset, hashes, indexes };
         if (file && fsx.existsSync(file)) return { ...hit, local: file };
         fallback = fallback || hit;
       }
@@ -394,10 +539,48 @@ function pinnedGpuWheel(gpu, { root, engines, fsx = fs } = {}) {
 }
 
 /**
+ * Which onnxruntime-gpu build a venv held: `cu12` when the CUDA 12 runtime wheel the feed build needs is installed
+ * (electron/toolchain.cjs detectOrtGpuCu12 reads the same wheel), else `cu13`; the DirectML build has no variant. Pure.
+ */
+function gpuVariantOf(gpu, ...states) {
+  if (pipName(gpu?.name) !== "onnxruntime-gpu") return undefined;
+  return states.some((state) => state?.cu12Libs) ? "cu12" : "cu13";
+}
+
+/** The setup notice of a GPU build that could not be put back (scripts/setup-notices.cjs), best effort. */
+function defaultRestoreNotice(root, gpu, reason) {
+  if (!root) return;
+  try {
+    const file = require("./resource-paths.cjs").resolveResourceFile("scripts/setup-notices.cjs");
+    if (!file) return;
+    require(file).recordNotice(
+      {
+        id: `package:${gpu.name}`,
+        kind: "package",
+        label: `${gpu.name} ${gpu.version}`.trim(),
+        reason: `GPU onnxruntime could not be restored: ${reason}`,
+        installManagerId: "onnxruntime",
+        repair: "node scripts/setup-python.cjs --phase gpu-libs",
+      },
+      { root, print: false },
+    );
+  } catch {
+    /* the notice is a courtesy; the log line stays */
+  }
+}
+
+/**
  * After a pip road: when a GPU build was there before (`before`, from guardPipInstallArgs) and the CPU wheel sits beside
- * it now, the CPU wheel is removed and the GPU build reinstalled at the same version, from its verified wheel on disk when
- * it is there (nothing downloaded), else from its pinned index with the hash, else by name. Resolves
- * `{ restored: false }` (nothing to do) or `{ restored: true, ok, source, reason? }`. Never throws.
+ * it now (or the GPU build is gone while setup proved it, `before.proven`, or the caller forces the heal), the GPU build
+ * is put back at the same version. The order keeps the module importable whatever fails:
+ *   1. the GPU wheel is made ready first: its verified wheel on disk (nothing downloaded), else its pinned wheel fetched
+ *      from its index into a temporary folder with the hash, else (only when no pin names the version, and never for the
+ *      CUDA 12 feed build, whose name on PyPI is the CUDA 13 build) fetched by name;
+ *   2. only then is the CPU wheel uninstalled and the GPU wheel installed offline from that folder;
+ *   3. when that install fails, the CPU wheel is installed again so `import onnxruntime` still works, and a setup notice
+ *      says the GPU build could not be restored.
+ * Nothing fetched means nothing is uninstalled. Resolves `{ restored: false }` (nothing to do) or
+ * `{ restored: true, ok, source, reason? }`. Never throws.
  */
 async function restoreGpuOnnxRuntime({
   python,
@@ -408,71 +591,142 @@ async function restoreGpuOnnxRuntime({
   fsx = fs,
   engines,
   log = () => {},
+  notice = defaultRestoreNotice,
+  dir = require("node:os").tmpdir(),
+  readDistInfo,
+  force = false,
 }) {
   const py = pythonOf(python);
   if (!py || !before?.gpu?.length) return { restored: false };
-  const now = await installedOnnxRuntimes(python, capture);
-  if (!now.plain) return { restored: false };
   const gpu = before.gpu[0];
-  log(`the CPU onnxruntime wheel sits beside ${gpu.name}; restoring ${gpu.name} ${gpu.version}`);
+  const now = await installedOnnxRuntimes(python, capture, {
+    fsx,
+    ...(readDistInfo !== undefined ? { readDistInfo } : {}),
+  });
+  if (now.unreadable) return { restored: false };
+  const gpuGone = !now.gpu.some((row) => pipName(row.name) === pipName(gpu.name));
+  if (!now.plain && !(gpuGone && (before.proven || force))) return { restored: false };
+  log(
+    now.plain
+      ? `the CPU onnxruntime wheel sits beside ${gpu.name}; restoring ${gpu.name} ${gpu.version}`
+      : `${gpu.name} ${gpu.version} is gone from the venv; restoring it`,
+  );
   const pip = (...args) =>
     run(py.exe, [...py.prefix, "-m", "pip", ...args, "--disable-pip-version-check"]);
-  await pip("uninstall", "--yes", "onnxruntime");
-  const exact = ["install", "--force-reinstall", "--no-deps"];
-  const pin = gpu.version ? pinnedGpuWheel(gpu, { root, engines, fsx }) : null;
-  let source = "";
-  if (pin) {
-    let req = "";
-    try {
-      req = path.join(
-        require("node:os").tmpdir(),
-        `friday-ort-gpu-${process.pid}-${crypto.randomBytes(4).toString("hex")}.txt`,
-      );
-      fsx.writeFileSync(req, `${pin.dist}==${pin.version} --hash=sha256:${pin.asset.sha256}\n`);
-      const hashed = [...exact, "--require-hashes", "-r", req];
-      if (pin.local) {
-        const local = await pip(...hashed, "--no-index", "--find-links", path.dirname(pin.local));
-        if (local?.code === 0) source = "the verified wheel on disk";
+  const failed = (reason) => {
+    log(
+      `${gpu.name} ${gpu.version} could not be restored (${reason}); the Install Manager repairs it`,
+    );
+    notice(root, gpu, reason);
+    return { restored: true, ok: false, reason: `${gpu.name} could not be restored` };
+  };
+  const variant = gpuVariantOf(gpu, before, now);
+  const pin = gpu.version ? pinnedGpuWheel(gpu, { root, engines, fsx, variant }) : null;
+  const spec = gpu.version ? `${gpu.name}==${gpu.version}` : gpu.name;
+  let stage = "";
+  try {
+    stage = fsx.mkdtempSync(path.join(dir, "friday-ort-gpu-"));
+  } catch {
+    stage = "";
+  }
+  try {
+    // 1. The GPU wheel, ready before anything is removed.
+    let from = "";
+    let source = "";
+    let lines = [spec];
+    if (pin) {
+      const req = stage ? path.join(stage, "requirements.txt") : "";
+      if (req) {
+        const hashes = (pin.hashes?.length ? pin.hashes : [pin.asset.sha256])
+          .map((sha) => `--hash=sha256:${sha}`)
+          .join(" ");
+        fsx.writeFileSync(req, `${pin.dist}==${pin.version} ${hashes}\n`);
+        lines = ["--require-hashes", "-r", req];
       }
-      if (!source) {
+      if (pin.local && req) {
+        from = path.dirname(pin.local);
+        source = "the verified wheel on disk";
+      } else if (req) {
+        const wheels = path.join(stage, "wheels");
         for (const index of pin.indexes.length ? pin.indexes : [null]) {
-          const got = await pip(...hashed, ...(index ? ["--index-url", index] : []));
+          const got = await pip(
+            "download",
+            "--no-deps",
+            ...lines,
+            "--dest",
+            wheels,
+            ...(index ? ["--index-url", index] : []),
+          );
           if (got?.code === 0) {
+            from = wheels;
             source = "its pinned wheel";
             break;
           }
         }
       }
-    } catch {
-      /* the plain install below */
-    } finally {
-      if (req) {
-        try {
-          fsx.rmSync(req, { force: true });
-        } catch {
-          /* a temporary file */
-        }
+    } else if (variant === "cu12") {
+      return failed(
+        "no pinned CUDA 12 wheel names this version, and PyPI's onnxruntime-gpu is the CUDA 13 build",
+      );
+    } else if (stage) {
+      const wheels = path.join(stage, "wheels");
+      const got = await pip("download", "--no-deps", spec, "--dest", wheels);
+      if (got?.code === 0) {
+        from = wheels;
+        source = "the package index (no hash check)";
+      }
+    }
+    if (!from) return failed("its wheel could not be fetched; nothing was removed");
+    // 2. The CPU wheel out, the GPU wheel in, offline from the folder that holds it.
+    if (now.plain) await pip("uninstall", "--yes", "onnxruntime");
+    const put = await pip(
+      "install",
+      "--force-reinstall",
+      "--no-deps",
+      "--no-index",
+      "--find-links",
+      from,
+      ...lines,
+    );
+    if (put?.code === 0) {
+      log(`${gpu.name} ${gpu.version} restored from ${source}`);
+      return { restored: true, ok: true, source };
+    }
+    // 3. The module stays importable: the CPU wheel goes back.
+    if (now.plain) {
+      const back = await pip(
+        "install",
+        "--force-reinstall",
+        "--no-deps",
+        now.plainVersion ? `onnxruntime==${now.plainVersion}` : "onnxruntime",
+      );
+      log(
+        back?.code === 0
+          ? "the CPU onnxruntime wheel was installed again so onnxruntime still imports"
+          : "the CPU onnxruntime wheel could not be installed again either",
+      );
+    }
+    return failed("its install did not finish");
+  } catch (error) {
+    return failed(String(error?.message || error).slice(0, 200));
+  } finally {
+    if (stage) {
+      try {
+        fsx.rmSync(stage, { recursive: true, force: true });
+      } catch {
+        /* a temporary folder */
       }
     }
   }
-  if (!source) {
-    const spec = gpu.version ? `${gpu.name}==${gpu.version}` : gpu.name;
-    const got = await pip(...exact, spec);
-    if (got?.code === 0) source = "the package index (no hash check)";
-  }
-  if (!source) {
-    log(`${gpu.name} ${gpu.version} could not be restored; the Install Manager repairs it`);
-    return { restored: true, ok: false, reason: `${gpu.name} could not be restored` };
-  }
-  log(`${gpu.name} ${gpu.version} restored from ${source}`);
-  return { restored: true, ok: true, source };
 }
 
 /**
  * One pip install road with the guard around it: the arguments are cleared of the CPU onnxruntime wheel first and the
  * GPU build is put back after. `install(args)` runs the real install (the caller's own runner and result shape) and its
  * result is returned as it is; when nothing is left to install it is not called and `{ skipped: true }` is returned
- * (with `nothingResult` merged in). Never throws on the guard's part.
+ * (with `nothingResult` merged in). When the guard refuses (the venv could not be read at all) nothing runs and a failed
+ * result is returned in every shape the callers read (`{ ok: false, code: 1, out, stdout, stderr, refused, reason }`,
+ * with `refusedResult` merged in). Never throws on the guard's part.
  */
 async function withGpuOnnxRuntimeKept({
   python,
@@ -487,9 +741,16 @@ async function withGpuOnnxRuntimeKept({
   log = () => {},
   what,
   nothingResult = {},
+  refusedResult = {},
+  ledger,
+  readDistInfo,
 }) {
   // No way to read the venv (a caller with only a fake runner): the install runs as asked.
   if (typeof capture !== "function") return install(Array.isArray(args) ? args.map(String) : []);
+  const reading = {
+    ...(ledger !== undefined ? { ledger } : {}),
+    ...(readDistInfo !== undefined ? { readDistInfo } : {}),
+  };
   const guard = await guardPipInstallArgs({
     python,
     args,
@@ -497,8 +758,23 @@ async function withGpuOnnxRuntimeKept({
     fsx,
     log,
     what,
+    root,
+    ...reading,
     ...(dir ? { dir } : {}),
   });
+  if (guard.refuse) {
+    const reason = `not installed: ${guard.reason}`;
+    return {
+      ok: false,
+      code: 1,
+      out: reason,
+      stdout: "",
+      stderr: reason,
+      refused: true,
+      reason,
+      ...refusedResult,
+    };
+  }
   const result = guard.nothing ? { skipped: true, ...nothingResult } : await install(guard.args);
   await restoreGpuOnnxRuntime({
     python,
@@ -509,8 +785,109 @@ async function withGpuOnnxRuntimeKept({
     fsx,
     engines,
     log,
+    ...(readDistInfo !== undefined ? { readDistInfo } : {}),
+    ...(dir ? { dir } : {}),
   });
   return result;
+}
+
+/** The execution providers the venv's onnxruntime lists, as one JSON line (the same question kernel/runtimes.py asks). */
+const PROVIDERS_PROBE = [
+  "import json",
+  "try:",
+  "    import onnxruntime as o",
+  "    print(json.dumps(list(o.get_available_providers())))",
+  "except Exception:",
+  "    print(json.dumps(None))",
+].join("\n");
+
+let healing = null;
+
+/**
+ * Boot self-heal, once after the kernel is ready (electron/main.cjs): when onnxruntime runs with no CUDA or DirectML
+ * provider, the CPU wheel took the place of the GPU build (or the GPU build is gone), and setup proved that GPU build on
+ * this PC (the setup ledger), the GPU build is put back through restoreGpuOnnxRuntime (fetched and verified first, the
+ * CPU wheel kept when that fails). `report` is the kernel's runtimes answer when the caller has it (`{ providers }`, the
+ * `onnx` part of kernel/runtimes.py); otherwise the venv is asked once. A GPU build that is installed but lists no GPU
+ * provider is left alone: its CUDA libraries are the Doctor's repair, not a reinstall. One heal at a time. Resolves
+ * `{ healed, reason?, source? }` and never throws.
+ */
+function healOnnxRuntimeIfReplaced(opts = {}) {
+  if (healing) return healing;
+  healing = healOnce(opts)
+    .catch((error) => ({ healed: false, reason: String(error?.message || error).slice(0, 200) }))
+    .finally(() => {
+      healing = null;
+    });
+  return healing;
+}
+
+async function healOnce({
+  root,
+  python,
+  report,
+  capture = runPip,
+  run = runPip,
+  fsx = fs,
+  engines,
+  ledger,
+  readDistInfo,
+  notice,
+  dir,
+  log = () => {},
+} = {}) {
+  const py = pythonOf(python);
+  if (!py) return { healed: false, reason: "no managed Python found" };
+  const proven = provenGpuOnnxRuntime(root, { ledger });
+  if (!proven?.version)
+    return { healed: false, reason: "setup did not prove a GPU build of onnxruntime on this PC" };
+  let providers = Array.isArray(report?.providers) ? report.providers.map(String) : null;
+  if (!providers) {
+    const asked = await capture(py.exe, [...py.prefix, "-I", "-c", PROVIDERS_PROBE], {
+      timeoutMs: 120_000,
+    });
+    try {
+      const line = String(asked?.stdout ?? asked?.out ?? "")
+        .trim()
+        .split(/\r?\n/)
+        .pop();
+      const parsed = asked?.code === 0 ? JSON.parse(line || "null") : null;
+      providers = Array.isArray(parsed) ? parsed.map(String) : [];
+    } catch {
+      providers = [];
+    }
+  }
+  if (providers.some((name) => /^(CUDA|Dml)ExecutionProvider$/.test(name)))
+    return { healed: false, reason: "onnxruntime already lists its GPU provider" };
+  const reading = { fsx, ...(readDistInfo !== undefined ? { readDistInfo } : {}) };
+  const state = await installedOnnxRuntimes(python, capture, reading);
+  if (state.unreadable) return { healed: false, reason: "the venv could not be read" };
+  const gpuThere = state.gpu.some((row) => pipName(row.name) === pipName(proven.name));
+  if (gpuThere && !state.plain)
+    return {
+      healed: false,
+      reason: `${proven.name} is installed but lists no GPU provider; its CUDA libraries are the Doctor's repair`,
+    };
+  log(
+    `onnxruntime lists no GPU provider and ${state.plain ? "the CPU wheel took the place of" : "is missing"} ${proven.name} ${proven.version}, which setup proved on this PC; putting it back`,
+  );
+  const out = await restoreGpuOnnxRuntime({
+    python,
+    before: { ...state, gpu: [proven], proven: true },
+    root,
+    run,
+    capture,
+    engines,
+    log,
+    force: true,
+    ...reading,
+    ...(notice ? { notice } : {}),
+    ...(dir ? { dir } : {}),
+  });
+  if (!out.restored) return { healed: false, reason: "nothing to put back" };
+  return out.ok
+    ? { healed: true, source: out.source }
+    : { healed: false, reason: out.reason || "the GPU build could not be put back" };
 }
 
 /**
@@ -643,6 +1020,11 @@ module.exports = {
   ortGpuWheelsDir,
   restoreGpuOnnxRuntime,
   withGpuOnnxRuntimeKept,
+  healOnnxRuntimeIfReplaced,
+  provenGpuOnnxRuntime,
+  readVenvRows,
+  sitePackagesOf,
+  gpuVariantOf,
   hashRequirements,
   installedPackages,
   status,

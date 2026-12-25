@@ -62,6 +62,33 @@ describe("sandbox isolation engines", () => {
     expect(podman.line).not.toContain("--user");
   });
 
+  it("hands the sandbox markers, and only those, into a container or WSL shell", () => {
+    const env = {
+      FRIDAY_SANDBOX: "1",
+      FRIDAY_SANDBOX_DIR: projectDir,
+      FRIDAY_SANDBOX_ENGINE: "docker",
+      "BAD NAME": "x",
+      DROPPED: undefined,
+    };
+    for (const id of ["docker", "podman"]) {
+      const wrapped = engines.wrap(id, { command: "node main.mjs", dir: projectDir, env });
+      expect(wrapped.ok).toBe(true);
+      expect(wrapped.line).toContain(" -e FRIDAY_SANDBOX=1 ");
+      expect(wrapped.line).toContain(" -e FRIDAY_SANDBOX_ENGINE=docker ");
+      // The run folder is /work inside the container, not the host path.
+      expect(wrapped.line).toContain(" -e FRIDAY_SANDBOX_DIR=/work ");
+      expect(wrapped.line).not.toContain("BAD NAME");
+      expect(wrapped.line).not.toContain("DROPPED");
+      expect(wrapped.line.indexOf(" -e ")).toBeLessThan(wrapped.line.indexOf(" sh -lc "));
+    }
+    const bare = engines.wrap("docker", { command: "node main.mjs", dir: projectDir });
+    expect(bare.line).not.toContain(" -e ");
+    const wsl = engines.wrap("wsl", { command: "node main.mjs", dir: projectDir, env });
+    expect(wsl.line).toContain("export FRIDAY_SANDBOX=");
+    expect(wsl.line).toContain("export FRIDAY_SANDBOX_ENGINE=");
+    expect(wsl.line).not.toContain("BAD NAME");
+  });
+
   it("keeps host PATH runtimes visible inside a bwrap wrap", () => {
     const wrapped = engines.wrap("bwrap", { command: "node -v", dir: projectDir, network: false });
     expect(wrapped.ok).toBe(true);

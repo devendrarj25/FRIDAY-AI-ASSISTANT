@@ -62,7 +62,8 @@ export const ESSENTIAL_SLUGS: Record<Exclude<CapabilityTree, "models">, string[]
     "time.schedule-plan",
     "memory.digest",
   ],
-  tools: ["fs-search", "fs-archive", "http-client", "dns-lookup", "clipboard", "log-tailer"],
+  // Tools ship built in as toolkits (tools/<category>/<toolkit>), their safe actions on: nothing to seed.
+  tools: [],
   agents: [
     "research-agent",
     "writer-agent",

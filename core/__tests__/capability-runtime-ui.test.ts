@@ -176,6 +176,8 @@ describe("every control is wired to a real channel", () => {
       "models:set-keep-loaded",
       "capabilities:start",
       "capabilities:stop",
+      "capabilities:set-enabled-many",
+      "toolpacks:runs",
     ]) {
       expect(preload).toContain(`"${channel}"`);
       expect(main).toContain(`ipcMain.handle("${channel}"`);

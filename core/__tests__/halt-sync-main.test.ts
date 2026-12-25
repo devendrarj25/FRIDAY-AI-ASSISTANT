@@ -228,7 +228,9 @@ describe("the synchronous halt message is wired end to end", () => {
 
   it("the app-restart and shutdown question checks the halt before and after it", () => {
     const body = main.slice(main.indexOf("async function authorizeToolCall"));
-    const branch = body.slice(0, body.indexOf("const risk = await toolRisk(name)"));
+    const end = body.indexOf("const risk = strongerRisk(await toolRisk(name)");
+    expect(end).toBeGreaterThan(-1);
+    const branch = body.slice(0, end);
     expect(branch).toContain("appLifecycle.alwaysAsk(name)");
     const before = branch.indexOf("ownerAutonomyState().halted === true");
     const ask = branch.indexOf("askOwnerForTool(name");

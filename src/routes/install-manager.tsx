@@ -140,6 +140,7 @@ export const Route = createFileRoute("/install-manager")({
   // out would let ?section=bogus through to the page. Old keys (software, health, activity) land on their new section.
   validateSearch: (search: Record<string, unknown>): InstallLink => ({
     section: parseInstallSearch(search).section,
+    item: parseInstallSearch(search).item,
   }),
   component: InstallManagerPage,
 });
@@ -198,6 +199,16 @@ function InstallManagerPage() {
   const [follow, setFollow] = useState(true);
   const [ask, setAsk] = useState("");
   const [selectedPkg, setSelectedPkg] = useState<string | null>(null);
+  // A link that names one row (/install-manager?section=catalog&item=ffmpeg, from the Tools page's Install) narrows
+  // the list to it and opens its details, once per link, while rendering like the tab above.
+  const [appliedItem, setAppliedItem] = useState("");
+  if (link.item && appliedItem !== link.item) {
+    setAppliedItem(link.item);
+    setQuery(link.item);
+    setTab("all");
+    setCategory("all");
+    setSelectedPkg(link.item);
+  }
   const logRef = useRef<HTMLUListElement | null>(null);
   const desktop = state.bridge === "desktop";
 
@@ -277,6 +288,20 @@ function InstallManagerPage() {
       return matchesQuery(e, deferredQuery, state.probe[e.pkg]?.path ?? "");
     });
   }, [entries, statuses, section, tab, category, deferredQuery, state.probe]);
+
+  // The linked row takes focus once, after it is drawn: the list may still be reading this PC on the first pass.
+  const focusedItem = useRef("");
+  useEffect(() => {
+    const item = link.item;
+    if (!item || focusedItem.current === item) return;
+    const target = Array.from(
+      document.querySelectorAll<HTMLButtonElement>("#install-panel button"),
+    ).find((button) => button.textContent?.trim() === item);
+    if (!target) return;
+    focusedItem.current = item;
+    target.scrollIntoView?.({ block: "center" });
+    target.focus({ preventScroll: true });
+  }, [link.item, rows]);
 
   const perCategory = useMemo(
     () =>

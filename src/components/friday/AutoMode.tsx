@@ -4,6 +4,7 @@ import {
   ArrowDown,
   Check,
   Copy,
+  Cpu,
   Ear,
   Eraser,
   Hand,
@@ -90,6 +91,8 @@ import {
   type DeleteStep,
 } from "@/components/friday/auto-bar-model";
 import { pttKeyHint } from "@/lib/friday/push-to-talk-key";
+import { namedEarLine, namedSpeakerLine, type EarLang } from "@/lib/friday/ear-lines";
+import { useEarFacts } from "@/lib/friday/use-ear-facts";
 
 /**
  * Auto Mode main screen.
@@ -270,6 +273,9 @@ const selectBar = (state: AssistantModeState) => ({
   // a caption never re-renders the bar.
   stopped: state.stopped,
   mode: state.mode,
+  // The engine that spoke the last line, named on the bar (primitives, so the shallow compare holds).
+  ttsEngine: state.tts.engine,
+  ttsVoice: state.tts.voice,
 });
 
 const selectFooter = (state: AssistantModeState) => ({
@@ -364,6 +370,50 @@ const RunChip = memo(function RunChip() {
 });
 
 /** The control bar. The microphone state and Stop everything are on it at every level. */
+/** The owner's language for the named ear line: Hinglish when the fault language is Hinglish, else English or Hindi. */
+function earLangOf(faultLang: string): EarLang {
+  return faultLang === "hinglish" || faultLang === "hi" ? (faultLang as EarLang) : "en";
+}
+
+/**
+ * The named speech-to-text line (engine, model, device, stage and seconds; on the CPU the reason and the day of the
+ * card block) and, while the card is blocked, the Retry on GPU control. Read on the shared poller only while Auto is on.
+ */
+const EarNamedChip = memo(function EarNamedChip({ on, lang }: { on: boolean; lang: EarLang }) {
+  const { facts, retryGpu } = useEarFacts(on);
+  const [retrying, setRetrying] = useState(false);
+  const line = on ? namedEarLine(facts, lang) : null;
+  if (!line) return null;
+  const blocked = Boolean(facts?.cudaBlock) && facts?.device !== "cuda";
+  return (
+    <>
+      <span
+        role="status"
+        aria-live="polite"
+        aria-label={line}
+        data-ear-stage={facts?.stage || ""}
+        title={facts?.reason ? `${line}\n${facts.reason}` : line}
+        className="voice-ear-chip inline-flex h-6 max-w-full items-center gap-1.5 truncate rounded-ctl border border-primary/25 bg-primary/5 px-2 text-muted-foreground"
+      >
+        <Ear className="size-3 shrink-0" aria-hidden="true" />
+        <span className="min-w-0 truncate">{line}</span>
+      </span>
+      {blocked ? (
+        <HudButton
+          icon={Cpu}
+          label={retrying ? "Retrying on GPU" : "Retry on GPU"}
+          title="Clear the speech card block and load the speech model on the GPU again"
+          disabled={retrying}
+          onClick={() => {
+            setRetrying(true);
+            void retryGpu().finally(() => setRetrying(false));
+          }}
+        />
+      ) : null}
+    </>
+  );
+});
+
 const ControlBar = memo(function ControlBar({
   level,
   panel,
@@ -413,10 +463,11 @@ const ControlBar = memo(function ControlBar({
         tts: heard.tts,
       }),
     );
+    // A speech model that is still loading is a live session getting ready (no error line), so it opens the watch.
     const live =
       heard.mode === "auto" &&
       heard.voiceState !== "OFF" &&
-      heard.voiceState !== "ERROR" &&
+      !(heard.voiceState === "ERROR" && heard.error) &&
       heard.voiceState !== "PAUSED";
     flowStudio.openBoard(graph, live ? "watch" : "chart");
   };
@@ -566,13 +617,12 @@ const ControlBar = memo(function ControlBar({
           voiceState={voice.voiceState}
           pending={voice.pending !== null}
         />
+        <EarNamedChip on={voice.mode === "auto"} lang={earLangOf(faultLang)} />
         <HudButton
           icon={Ear}
           onClick={() => assistantMode.toggleHandsFree()}
-          title="Hands-free: speak without repeating the wake word"
-          active={voice.handsFree}
-          stableLabel="Hands-free"
-          label={
+          // The label says the switch's state; how to talk now goes to the tooltip.
+          title={`Hands-free: speak without repeating the wake word. Now: ${
             voice.handsFree && !voice.error
               ? "hands-free · just talk"
               : voice.awake && !voice.error
@@ -580,7 +630,10 @@ const ControlBar = memo(function ControlBar({
                 : wakeWord
                   ? sayWake
                   : "say your wake word …"
-          }
+          }`}
+          active={voice.handsFree}
+          stableLabel="Hands-free"
+          label={voice.handsFree ? "Hands-free on" : "Hands-free off"}
         />
         {assistantMode.listenStyle() === "push-to-talk" ? (
           <HudButton
@@ -650,6 +703,17 @@ const ControlBar = memo(function ControlBar({
                 }
                 label={voice.muted ? "Unmute voice" : "Mute voice"}
               />
+            ) : null}
+            {quickOn && namedSpeakerLine({ engine: voice.ttsEngine, voice: voice.ttsVoice }) ? (
+              <span
+                role="status"
+                className="voice-speaker-chip inline-flex h-6 max-w-full items-center gap-1.5 truncate rounded-ctl border border-primary/25 bg-primary/5 px-2 text-muted-foreground"
+              >
+                <Volume2 className="size-3 shrink-0" aria-hidden="true" />
+                <span className="min-w-0 truncate">
+                  {namedSpeakerLine({ engine: voice.ttsEngine, voice: voice.ttsVoice })}
+                </span>
+              </span>
             ) : null}
             {quickOn ? <SpeakQuickControls voice={voice} /> : null}
           </HudGroup>

@@ -188,6 +188,10 @@ describe("build-windows.cmd is three parts", () => {
     expect(label).toContain("Get-Process -Id $p -ErrorAction SilentlyContinue");
     expect(label).toContain("AddSeconds(900)");
     expect(label).not.toContain("Wait-Process");
+    // a lock older than 15 minutes (a reboot, a closed window: its pid may now be another PowerShell) is never waited for
+    expect(label).toContain(".LastWriteTime).TotalSeconds");
+    expect(label).toContain("-match 'powershell' -and $age -lt 900");
+    expect(label).toContain("$p -ne $PID");
   });
 
   it("names only files a failed build really leaves in the failure line", () => {

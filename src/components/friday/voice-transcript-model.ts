@@ -19,7 +19,7 @@ export type EmptyTranscriptInput = {
   stopped?: boolean;
   /**
    * The ear's own line from the one listening status (`listeningStatus().empty`), given only while the speech ear is
-   * on its way or cannot hear. It wins over a generic error: "Getting my ears ready" is not "something broke".
+   * on its way or cannot hear. It wins over a generic error: "Getting the speech model ready" is not "something broke".
    */
   ear?: string | null;
 };

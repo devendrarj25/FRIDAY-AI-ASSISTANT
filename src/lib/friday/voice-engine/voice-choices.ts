@@ -178,7 +178,8 @@ export type ModeRow = {
   id: string;
   label: string;
   group: "ear" | "voice" | "cloud";
-  state: "ready" | "in-use" | "missing" | "blocked";
+  /** `loading`: installed and getting ready (a load is not a block, and it is never shown as one). */
+  state: "ready" | "in-use" | "missing" | "blocked" | "loading";
   detail: string;
 };
 
@@ -214,7 +215,7 @@ export function modeRows(
       id: "ear",
       label: "Listening ear",
       group: "ear",
-      state: ear.ready ? "in-use" : ear.available ? "blocked" : "missing",
+      state: ear.ready ? "in-use" : ear.available ? "loading" : "missing",
       detail: ear.ready
         ? `Ready on this PC${where}`
         : ear.available

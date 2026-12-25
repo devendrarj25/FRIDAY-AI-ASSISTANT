@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from db import Storage  # noqa: E402
 from planner import MAX_STEP_ATTEMPTS, Planner  # noqa: E402
-from tests.test_planner_resume import (  # noqa: E402
+from test_planner_resume import (  # noqa: E402
     FakeAuthority,
     FakeMemory,
     FakeRouter,

@@ -609,6 +609,15 @@ async function loadMenu(){
         if(!c.available) b.style.opacity='.55';
         b.onclick=()=>{ box.classList.remove('open'); useCapability(c); };
         box.appendChild(b);
+        /* A toolkit's safe actions that are on (write and exec never reach the phone). A tap is a chat turn, so the
+           desktop routes and gates it exactly like a typed one. */
+        (Array.isArray(c.actions)?c.actions:[]).forEach(a=>{
+          const ab=document.createElement('button'); ab.type='button';
+          ab.textContent='  › '+String(a.name||'').replace(/_/g,' ');
+          ab.title=String(a.summary||'');
+          ab.onclick=()=>{ box.classList.remove('open'); runToolAction(a); };
+          box.appendChild(ab);
+        });
       });
     });
     applyLive(data.live);
@@ -633,6 +642,13 @@ function openFeature(f){
 function isRunnable(c){
   if(typeof c.runnable==='boolean') return c.runnable;
   return c.type!=='model';
+}
+function runToolAction(a){
+  if(!ws||ws.readyState!==1){ fail('Not connected to FRIDAY.'); return; }
+  const prompt=String(a.run||'');
+  if(!prompt) return;
+  add(prompt,'me'); setState('working…'); armWatchdog(prompt);
+  ws.send(JSON.stringify({type:'chat',prompt}));
 }
 function useCapability(c){
   if(!ws||ws.readyState!==1){ fail('Not connected to FRIDAY.'); return; }
@@ -860,6 +876,48 @@ async def phone_broadcast(payload: dict, exclude_ws: Any = None) -> None:
 
 def phones_connected() -> int:
     return len(PHONE_SOCKETS)
+
+
+#: The most actions one toolkit shows on the phone.
+PHONE_ACTIONS_PER_TOOLKIT = 12
+
+
+def with_toolkit_actions(capabilities: list, catalog: list[dict]) -> list:
+    """The published capabilities, each toolkit entry with an ``actions`` list: only its safe actions that are on.
+
+    ``catalog`` is the desktop's client-tool catalogue (``desktop_tools.catalog()``), which already holds only actions
+    that are on, safe, not sensitive, not private, healthy and online, so a write or exec action never reaches the
+    phone. A tap sends ``run`` as a chat turn; the desktop routes and gates it as it would a typed one."""
+    by_toolkit: dict[str, list[dict]] = {}
+    for entry in catalog if isinstance(catalog, list) else []:
+        if not isinstance(entry, dict) or entry.get("risk", "safe") != "safe":
+            continue
+        toolkit = str(entry.get("toolkit") or "")
+        action = str(entry.get("action") or "")
+        if toolkit and action:
+            by_toolkit.setdefault(toolkit, []).append(entry)
+    out: list = []
+    for cap in capabilities if isinstance(capabilities, list) else []:
+        if not isinstance(cap, dict):
+            out.append(cap)
+            continue
+        ref = str(cap.get("ref") or "")
+        rows = by_toolkit.get(ref) if cap.get("type") == "tool" else None
+        if not rows:
+            out.append({k: v for k, v in cap.items() if k != "actions"})
+            continue
+        name = str(cap.get("name") or ref.rsplit("/", 1)[-1])
+        actions = [
+            {
+                "name": str(row["action"]),
+                "summary": str(row.get("summary") or row.get("description") or row["action"])[:120],
+                # "run the Weather tool rain check": the tool manager reads it exactly (the toolkit, then its action).
+                "run": f"run the {name} tool {str(row['action']).replace('_', ' ')}",
+            }
+            for row in rows[:PHONE_ACTIONS_PER_TOOLKIT]
+        ]
+        out.append({**cap, "actions": actions})
+    return out
 
 
 def summarise(label: str, result: dict, field: str) -> str:

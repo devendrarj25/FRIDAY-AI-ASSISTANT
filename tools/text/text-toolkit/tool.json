@@ -1,0 +1,627 @@
+{
+  "schema": 2,
+  "name": "Text Toolkit",
+  "version": "2.0.0",
+  "category": "text",
+  "summary": "Encode, decode, slug, wrap, sort, diff, count, extract and hash text, all in memory.",
+  "description": "Every small text job in one toolkit: base64, hex, URL, HTML and JSON encoding, case, slugs, wrapping, line sorting and joining, diffs, word counts, e-mail/URL/number extraction, markdown or HTML stripping, templates, query strings and hashes. Nothing leaves this PC.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": [],
+  "risk": "safe",
+  "keywords": [
+    "text",
+    "encode",
+    "decode",
+    "base64",
+    "hex",
+    "url",
+    "slug",
+    "case",
+    "wrap",
+    "sort lines",
+    "unique",
+    "diff",
+    "word count",
+    "extract",
+    "markdown",
+    "hash",
+    "template"
+  ],
+  "inputs": [
+    "text",
+    "codec",
+    "mode",
+    "width",
+    "lines",
+    "op",
+    "sep",
+    "prefix",
+    "unique",
+    "left",
+    "right",
+    "kind",
+    "limit",
+    "html",
+    "values",
+    "algorithm"
+  ],
+  "approvalPrompt": "FRIDAY wants to use the Text Toolkit on text in memory. Allow this?",
+  "actions": {
+    "encode": {
+      "summary": "Encode text",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["encode", "base64", "hex", "urlencode", "escape"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text", "codec"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The text to work on.",
+            "maxLength": 200000
+          },
+          "codec": {
+            "type": "string",
+            "enum": ["base64", "hex", "url", "html", "json"],
+            "description": "How to encode."
+          }
+        }
+      },
+      "example": {
+        "text": "hello",
+        "codec": "base64"
+      },
+      "approvalPrompt": null
+    },
+    "decode": {
+      "summary": "Decode text",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["decode", "unescape"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text", "codec"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The text to work on.",
+            "maxLength": 200000
+          },
+          "codec": {
+            "type": "string",
+            "enum": ["base64", "hex", "url", "html"],
+            "description": "How to decode."
+          }
+        }
+      },
+      "example": {
+        "text": "aGVsbG8=",
+        "codec": "base64"
+      },
+      "approvalPrompt": null
+    },
+    "case": {
+      "summary": "Change the case of text",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["lowercase", "uppercase", "title case"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The text to work on.",
+            "maxLength": 200000
+          },
+          "mode": {
+            "type": "string",
+            "enum": ["lower", "upper", "title"],
+            "description": "Target case."
+          }
+        }
+      },
+      "example": {
+        "text": "FrIdAy",
+        "mode": "lower"
+      },
+      "approvalPrompt": null
+    },
+    "slug": {
+      "summary": "Make a URL slug",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["slug", "slugify"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The text to work on.",
+            "maxLength": 200000
+          }
+        }
+      },
+      "example": {
+        "text": "Hello FRIDAY"
+      },
+      "approvalPrompt": null
+    },
+    "wrap": {
+      "summary": "Wrap text to a width",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["wrap", "fold"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The text to work on.",
+            "maxLength": 200000
+          },
+          "width": {
+            "type": "integer",
+            "description": "Column width.",
+            "minimum": 20,
+            "maximum": 200
+          }
+        }
+      },
+      "example": {
+        "text": "hello friday from the tools catalog",
+        "width": 20
+      },
+      "approvalPrompt": null
+    },
+    "lines": {
+      "summary": "Sort, de-duplicate, split, join or prefix lines",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["sort lines", "unique lines", "join", "split", "prefix"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["op"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The text to work on.",
+            "maxLength": 200000
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "A line."
+            },
+            "description": "Lines to join."
+          },
+          "op": {
+            "type": "string",
+            "enum": ["sort", "unique", "split", "join", "prefix"],
+            "description": "What to do with the lines."
+          },
+          "sep": {
+            "type": "string",
+            "description": "Join separator.",
+            "maxLength": 100
+          },
+          "prefix": {
+            "type": "string",
+            "description": "Prefix for each line.",
+            "maxLength": 100
+          },
+          "unique": {
+            "type": "boolean",
+            "description": "sort: drop repeated lines."
+          }
+        }
+      },
+      "example": {
+        "text": "b\na\n",
+        "op": "sort"
+      },
+      "approvalPrompt": null
+    },
+    "diff": {
+      "summary": "Compare two texts line by line",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["diff", "compare"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["left", "right"],
+        "properties": {
+          "left": {
+            "type": "string",
+            "description": "First text.",
+            "maxLength": 200000
+          },
+          "right": {
+            "type": "string",
+            "description": "Second text.",
+            "maxLength": 200000
+          }
+        }
+      },
+      "example": {
+        "left": "a\nb",
+        "right": "a\nc"
+      },
+      "approvalPrompt": null
+    },
+    "extract": {
+      "summary": "Pull e-mail addresses, URLs or numbers out of text",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["extract", "emails", "urls", "numbers", "links"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text", "kind"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The text to work on.",
+            "maxLength": 200000
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["emails", "urls", "numbers"],
+            "description": "What to extract."
+          }
+        }
+      },
+      "example": {
+        "text": "see https://example.com/docs",
+        "kind": "urls"
+      },
+      "approvalPrompt": null
+    },
+    "count": {
+      "summary": "Count words or rank word frequency",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["word count", "frequency", "count"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The text to work on.",
+            "maxLength": 200000
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["words", "frequency"],
+            "description": "Totals or a ranked list."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "frequency: how many words to rank.",
+            "minimum": 1,
+            "maximum": 200
+          }
+        }
+      },
+      "example": {
+        "text": "hello friday",
+        "kind": "words"
+      },
+      "approvalPrompt": null
+    },
+    "strip": {
+      "summary": "Strip markdown or HTML down to plain text",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["strip", "plain text", "markdown", "html"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The text to work on.",
+            "maxLength": 200000
+          },
+          "html": {
+            "type": "string",
+            "description": "HTML to strip.",
+            "maxLength": 200000
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["markdown", "html"],
+            "description": "What to strip."
+          }
+        }
+      },
+      "example": {
+        "text": "# Hello **FRIDAY**",
+        "kind": "markdown"
+      },
+      "approvalPrompt": null
+    },
+    "template": {
+      "summary": "Fill {{name}} placeholders",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["template", "placeholders", "mustache"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text", "values"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Template text.",
+            "maxLength": 200000
+          },
+          "values": {
+            "type": "object",
+            "description": "Values by placeholder name."
+          }
+        }
+      },
+      "example": {
+        "text": "hi {{name}}",
+        "values": {
+          "name": "FRIDAY"
+        }
+      },
+      "approvalPrompt": null
+    },
+    "query_parse": {
+      "summary": "Parse a URL query string",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["query string", "parameters"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Query string or URL.",
+            "maxLength": 200000
+          }
+        }
+      },
+      "example": {
+        "text": "q=friday&lang=en"
+      },
+      "approvalPrompt": null
+    },
+    "hash": {
+      "summary": "Hash text",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["hash", "sha256", "checksum"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The text to work on.",
+            "maxLength": 200000
+          },
+          "algorithm": {
+            "type": "string",
+            "enum": ["sha256", "sha1", "md5"],
+            "description": "Hash algorithm."
+          }
+        }
+      },
+      "example": {
+        "text": "friday"
+      },
+      "approvalPrompt": null
+    }
+  },
+  "aliases": {
+    "tools/text/base64-decode": {
+      "action": "decode",
+      "preset": {
+        "codec": "base64"
+      }
+    },
+    "tools/text/base64-encode": {
+      "action": "encode",
+      "preset": {
+        "codec": "base64"
+      }
+    },
+    "tools/text/case-fold": {
+      "action": "case"
+    },
+    "tools/text/diff-lines": {
+      "action": "diff"
+    },
+    "tools/text/extract-emails": {
+      "action": "extract",
+      "preset": {
+        "kind": "emails"
+      }
+    },
+    "tools/text/extract-numbers": {
+      "action": "extract",
+      "preset": {
+        "kind": "numbers"
+      }
+    },
+    "tools/text/extract-urls": {
+      "action": "extract",
+      "preset": {
+        "kind": "urls"
+      }
+    },
+    "tools/text/hex-decode": {
+      "action": "decode",
+      "preset": {
+        "codec": "hex"
+      }
+    },
+    "tools/text/hex-encode": {
+      "action": "encode",
+      "preset": {
+        "codec": "hex"
+      }
+    },
+    "tools/text/html-entities": {
+      "preset": {
+        "codec": "html"
+      },
+      "presetByInput": {
+        "key": "mode",
+        "map": {
+          "encode": "encode",
+          "decode": "decode"
+        },
+        "default": "decode"
+      }
+    },
+    "tools/text/join-lines": {
+      "action": "lines",
+      "preset": {
+        "op": "join"
+      }
+    },
+    "tools/text/json-escape": {
+      "action": "encode",
+      "preset": {
+        "codec": "json"
+      }
+    },
+    "tools/text/line-sort": {
+      "action": "lines",
+      "preset": {
+        "op": "sort"
+      }
+    },
+    "tools/text/markdown-strip": {
+      "action": "strip",
+      "preset": {
+        "kind": "markdown"
+      }
+    },
+    "tools/text/prefix-lines": {
+      "action": "lines",
+      "preset": {
+        "op": "prefix"
+      }
+    },
+    "tools/text/query-parse": {
+      "action": "query_parse"
+    },
+    "tools/text/slugify-text": {
+      "action": "slug"
+    },
+    "tools/text/split-lines": {
+      "action": "lines",
+      "preset": {
+        "op": "split"
+      }
+    },
+    "tools/text/template-fill": {
+      "action": "template"
+    },
+    "tools/text/unique-lines": {
+      "action": "lines",
+      "preset": {
+        "op": "unique"
+      }
+    },
+    "tools/text/url-decode": {
+      "action": "decode",
+      "preset": {
+        "codec": "url"
+      }
+    },
+    "tools/text/url-encode": {
+      "action": "encode",
+      "preset": {
+        "codec": "url"
+      }
+    },
+    "tools/text/word-count": {
+      "action": "count",
+      "preset": {
+        "kind": "words"
+      }
+    },
+    "tools/text/word-frequency": {
+      "action": "count",
+      "preset": {
+        "kind": "frequency"
+      }
+    },
+    "tools/text/wrap-text": {
+      "action": "wrap"
+    },
+    "tools/browser/html-strip": {
+      "action": "strip",
+      "preset": {
+        "kind": "html"
+      }
+    },
+    "tools/automation/text-hash": {
+      "action": "hash"
+    }
+  }
+}
