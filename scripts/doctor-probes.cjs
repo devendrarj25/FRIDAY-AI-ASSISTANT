@@ -918,7 +918,11 @@ function ortMismatch(probe, planRow) {
   const planned = String(planRow?.variant || "").trim();
   if (!probe || !planned) return "";
   if (probe.flavour === "none") return `planned ${planned}, not installed`;
-  return probe.flavour === planned ? "" : `planned ${planned}, installed ${probe.flavour}`;
+  // The build the plan recommends (DirectML, the GPU build) is the target the Install Manager installs later: once it is
+  // here the PC is set up as planned, never a lasting warning (ortRow already treats `recommended` as the target).
+  const recommended = String(planRow?.recommended || "").trim();
+  if (probe.flavour === planned || (recommended && probe.flavour === recommended)) return "";
+  return `planned ${planned}, installed ${probe.flavour}`;
 }
 
 /** The engine row's wording: honest while FRIDAY Core is off, and the repair that unpacks the pinned build (setup's own step). */

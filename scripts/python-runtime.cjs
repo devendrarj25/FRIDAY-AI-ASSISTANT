@@ -360,7 +360,8 @@ function platformLabel(platform) {
 }
 
 /**
- * False only on a REAL non-zero exit: a venv whose base Python is gone keeps its folder but fails this way. On Windows a
+ * False only on a REAL non-zero exit: a venv whose base Python is gone keeps its folder but fails this way. A venv on a
+ * Python below the floor (config/toolchain-versions.json pythonMinimum) exits 87. On Windows a
  * venv built on a 32-bit or ARM64 Python exits non-zero too (it cannot take FRIDAY's x64 packages), so setup sets it aside
  * and builds a new one on the x64 Python. A timeout, a signal or a spawn error (a slow antivirus scan) proves nothing, so
  * the venv is kept and one line says so.
@@ -369,10 +370,14 @@ function interpreterRuns(
   exe,
   { spawn = spawnSync, log = console.log, host = process.platform } = {},
 ) {
+  // Exit 87: the venv runs on a Python below the floor (an old FRIDAY folder, a hand-made .venv); findPython never picks
+  // such a Python, so its venv is set aside and built again on the chosen one, instead of pip installing into it forever.
+  const floor = `(${parts(MINIMUM).slice(0, 3).join(",")})`;
+  const old = `sys.version_info[:3]<${floor}`;
   const check =
     host === "win32"
-      ? `import sys,sysconfig;sys.exit(0 if sysconfig.get_platform().lower()=='${WINDOWS_PYTHON_PLATFORM}' else 86)`
-      : "import sys";
+      ? `import sys,sysconfig;sys.exit(87 if ${old} else 0 if sysconfig.get_platform().lower()=='${WINDOWS_PYTHON_PLATFORM}' else 86)`
+      : `import sys;sys.exit(87 if ${old} else 0)`;
   const result = spawn(exe, ["-c", check], {
     stdio: "ignore",
     cwd: root,

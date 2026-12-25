@@ -8698,6 +8698,7 @@ module.exports = {
   setupCudaVerdict,
   setupProbe,
   thisPcPlan,
+  buildReserveGbFor,
   ollamaHeldFromManifests,
   onnxruntimeInstalled,
   useLatestInstaller,
@@ -9854,6 +9855,25 @@ function platformRuntimes(root, env, options = {}) {
 }
 
 /**
+ * The free space the build needs after this setup (`buildNeedGb` of config/setup-thresholds.json, the number
+ * scripts/build-pipeline.cjs refuses to start without), held back from the plan's
+ * downloads when setup runs for the CMD build (FRIDAY_RUN_BY=build) and the FRIDAY folder is on the checkout's drive, so
+ * the models never take the room `build:win` then refuses to start without. 0 for any other run, drive or system.
+ */
+function buildReserveGbFor(root, env = process.env, options = {}) {
+  if (String(env.FRIDAY_RUN_BY || "").trim() !== "build") return 0;
+  if ((options.platform || process.platform) !== "win32") return 0;
+  const drive = (p) => path.win32.parse(path.win32.resolve(String(p || ""))).root.toLowerCase();
+  const checkout = options.checkout || path.resolve(__dirname, "..");
+  if (!root || drive(root) !== drive(checkout)) return 0;
+  try {
+    return Number(electronModule.load("setup-thresholds.cjs").load().buildNeedGb) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
  * The ONE plan of this PC (electron/setup-plan.cjs buildSetupPlan), from its measured facts, the chat models Ollama
  * already holds and what is already installed. Returns the plan, the voice install plan it was built from (the very
  * object the speech jobs read, so setup and Doctor cannot disagree), the facts, and `rechat(list)`, which plans the chat
@@ -9904,10 +9924,12 @@ async function thisPcPlan(root, options = {}) {
   // The GPU libraries that already sit in the venv (read once for every plan of this call).
   const gpuLibs = options.gpuLibs ?? gpuLibsOnDisk(env, { python: options.python });
   const real = { sizes: {}, partialBytes: 0 };
+  const buildReserveGb = buildReserveGbFor(root, env, options);
   const deps = (installedModels, llamaHeld = llamaHere) => ({
     root,
     env,
     installedModels,
+    ...(buildReserveGb > 0 ? { buildReserveGb } : {}),
     installed: {
       onnxruntime: onnxruntimeInstalled(env, { spawnSync: options.spawnSync }),
       onnxruntimeGpu: onnxruntimeGpuReady(env, { spawnSync: options.spawnSync }),

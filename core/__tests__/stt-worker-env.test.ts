@@ -84,8 +84,11 @@ describe("speech worker GPU environment follows the last budget", () => {
       expect(env["FRIDAY_STT_CUDA"]).toBe("0");
       expect(env["FRIDAY_GPU"]).toBeUndefined();
       expect(env["FRIDAY_STT_VRAM_GB"]).toBeUndefined();
+      expect(env["CUDA_DEVICE_ORDER"]).toBe(process.env["CUDA_DEVICE_ORDER"]);
     } else {
       expect(env["FRIDAY_GPU"]).toBe("1");
+      // CUDA numbers the cards as nvidia-smi does, so kernel/stt.py opens the card it measured (two NVIDIA cards)
+      expect(env["CUDA_DEVICE_ORDER"]).toBe("PCI_BUS_ID");
       expect(env["FRIDAY_STT_VRAM_GB"]).toBe(left);
       expect(env["FRIDAY_STT_CUDA"]).toBeUndefined();
     }

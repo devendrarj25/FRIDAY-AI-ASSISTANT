@@ -553,3 +553,41 @@ describe("installPinnedLlama with no release handed in: the newest one is resolv
       expect(out).toMatchObject({ ok: false, error: expect.stringContaining("resolved") });
   });
 });
+
+describe("a bigger AMD or Intel card beside a small NVIDIA card", () => {
+  const mixed = (otherGb: number, vendor = "amd") => ({
+    gpus: [
+      { vendor, name: "big card", vramGb: otherGb, integrated: false },
+      {
+        vendor: "nvidia",
+        name: "RTX 3050",
+        vramGb: 4,
+        driver: "610.88",
+        computeCap: 8.6,
+        integrated: false,
+      },
+    ],
+    driverVersion: "610.88",
+    cudaReady: true,
+    vulkan: true,
+    cpu: { avx2: true },
+    cuda: { driverCuda: "13.0" },
+  });
+  it("puts Vulkan first (it drives the bigger card), CUDA stays the next step, the CPU build last", () => {
+    for (const vendor of ["amd", "intel"]) {
+      const chain = llama.backendChain(mixed(24, vendor)).chain;
+      expect(chain.map((s: { backend: string }) => s.backend)).toEqual(["vulkan", "cuda", "cpu"]);
+      expect(chain[0].reason).toMatch(
+        /has more video memory than the NVIDIA card \(4 GB\); Vulkan is used first/,
+      );
+      expect(llama.nextStep(chain, "vulkan")?.backend).toBe("cuda");
+    }
+  });
+  it("keeps CUDA first when the NVIDIA card is the bigger one", () => {
+    expect(llama.backendChain(mixed(2)).chain.map((s: { backend: string }) => s.backend)).toEqual([
+      "cuda",
+      "vulkan",
+      "cpu",
+    ]);
+  });
+});

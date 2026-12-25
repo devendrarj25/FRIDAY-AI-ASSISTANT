@@ -75,11 +75,40 @@ const WMI_CAPPED_NOTE =
  * from the driver's 64-bit registry figure (Qw), then the DXGI adapter record (Dx); the 32-bit AdapterRAM is the last
  * resort and is marked `wmi-capped` (never reported as the card's memory when it sits at the 4 GB ceiling).
  */
+// A real card whose vendor driver was never installed: Windows names it the Basic Display Adapter, and only its PCI
+// vendor id (PNPDeviceID "PCI\VEN_10DE&...") says it is an NVIDIA, AMD or Intel part.
+const BASIC_ADAPTER = /basic (render|display)/i;
+const PCI_VEN = { "10de": "nvidia", 1002: "amd", 1022: "amd", 8086: "intel" };
+const DRIVERLESS_NAME = { nvidia: "NVIDIA", amd: "AMD", intel: "Intel" };
+
+/** The card behind a Basic Display Adapter row, from its PCI vendor id: a row with no driver, or null. */
+function driverlessCard(name, pnp) {
+  if (!BASIC_ADAPTER.test(name)) return null;
+  const ven = /^PCI\\VEN_([0-9A-F]{4})/i.exec(String(pnp || "").trim())?.[1]?.toLowerCase();
+  const vendor = ven ? PCI_VEN[ven] : null;
+  if (!vendor) return null;
+  return {
+    vendor,
+    // Never the word "basic": the driver judge drops basic adapters, and this one is a real card.
+    name: `${DRIVERLESS_NAME[vendor]} graphics card without its driver`,
+    vramTotalMb: null,
+    vramKnown: false,
+    vramUsedMb: null,
+    vramSource: null,
+    driver: null,
+    driverMissing: true,
+    pnpDeviceId: String(pnp).trim(),
+  };
+}
+
 function parseVideoControllers(text) {
   return asRows(text)
     .map((row) => {
       const name = String(row?.Name || "").trim();
-      if (!name || VIRTUAL_ADAPTER.test(name)) return null;
+      if (!name) return null;
+      const driverless = driverlessCard(name, row?.Pnp ?? row?.PNPDeviceID);
+      if (driverless) return driverless;
+      if (VIRTUAL_ADAPTER.test(name)) return null;
       const qw = qwNumber(row.Qw);
       const dx = qwNumber(row.Dx);
       const ram = Number(row.AdapterRAM);
@@ -417,7 +446,7 @@ async function detectNvidia(deps = {}) {
 const PS_VIDEO =
   "$vram=@{}; Get-ChildItem 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue | ForEach-Object { $p=Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue; if ($p -and $p.DriverDesc) { $vram[$p.DriverDesc]=$p.'HardwareInformation.qwMemorySize' } }; " +
   "$dx=@{}; Get-ChildItem 'HKLM:\\SOFTWARE\\Microsoft\\DirectX' -ErrorAction SilentlyContinue | ForEach-Object { $p=Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue; if ($p -and $p.Description -and $p.DedicatedVideoMemory) { $dx[[string]$p.Description]=$p.DedicatedVideoMemory } }; " +
-  "Get-CimInstance Win32_VideoController | ForEach-Object { [pscustomobject]@{ Name=$_.Name; AdapterRAM=$_.AdapterRAM; Qw=$vram[$_.Name]; Dx=$dx[$_.Name]; Driver=$_.DriverVersion } } | ConvertTo-Json -Compress";
+  "Get-CimInstance Win32_VideoController | ForEach-Object { [pscustomobject]@{ Name=$_.Name; AdapterRAM=$_.AdapterRAM; Qw=$vram[$_.Name]; Dx=$dx[$_.Name]; Driver=$_.DriverVersion; Pnp=$_.PNPDeviceID } } | ConvertTo-Json -Compress";
 
 // Every probe below gets at most this long, and a failure is an empty answer, never an exception.
 const PROBE_TIMEOUT_MS = 8000;
@@ -1404,7 +1433,7 @@ function thermalOf(state) {
 // One PowerShell start answers every Windows-only question of its group. Each part sits in its own try block, so a
 // part that fails leaves its key out (read as "not measured") instead of ending the whole answer.
 
-const STATIC_SCRIPT = String.raw`$ErrorActionPreference='Stop'; $o=@{}; try { $k=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'; $a=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\WindowsSelfHost\Applicability' -ErrorAction SilentlyContinue; $o.os=@{ProductName=$k.ProductName;DisplayVersion=$k.DisplayVersion;CurrentBuildNumber=$k.CurrentBuildNumber;UBR=$k.UBR;EditionID=$k.EditionID;BranchName=[string]$a.BranchName;Ring=[string]$a.Ring;ContentType=[string]$a.ContentType} } catch {}; try { $g='{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'; $pv=@(); foreach($p in @('HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\','HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\','HKCU:\Software\Microsoft\EdgeUpdate\Clients\')){ $r=Get-ItemProperty ($p+$g) -ErrorAction SilentlyContinue; if($r -and $r.pv){ $pv+=[string]$r.pv } }; $o.webview2=@($pv) } catch {}; try { $v=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64' -ErrorAction SilentlyContinue; $o.vc=@{installed=[int]($v.Installed -eq 1);version=[string]$v.Version} } catch {}; try { $c=@(Get-CimInstance Win32_Processor); $f=@{avx=$null;avx2=$null;avx512=$null;fma=$null;src=$null}; try { $f.avx=[bool][System.Runtime.Intrinsics.X86.Avx]::IsSupported; $f.avx2=[bool][System.Runtime.Intrinsics.X86.Avx2]::IsSupported; $f.fma=[bool][System.Runtime.Intrinsics.X86.Fma]::IsSupported; $f.src='intrinsics'; try { $f.avx512=[bool][System.Runtime.Intrinsics.X86.Avx512F]::IsSupported } catch {} } catch { try { Add-Type -Namespace Fr -Name Pf -MemberDefinition ('[DllImport(' + [char]34 + 'kernel32.dll' + [char]34 + ')] public static extern bool IsProcessorFeaturePresent(uint f);'); $f.avx=[bool][Fr.Pf]::IsProcessorFeaturePresent(39); $f.avx2=[bool][Fr.Pf]::IsProcessorFeaturePresent(40); $f.avx512=[bool][Fr.Pf]::IsProcessorFeaturePresent(41); $f.src='IsProcessorFeaturePresent' } catch {} }; $o.cpu=@{name=$c[0].Name;cores=($c|Measure-Object NumberOfCores -Sum).Sum;logical=($c|Measure-Object NumberOfLogicalProcessors -Sum).Sum;maxMhz=$c[0].MaxClockSpeed;arch=$c[0].Architecture;feat=$f} } catch {}; try { $pds=@(Get-PhysicalDisk); $s=@(); foreach($p in @(Get-Partition | Where-Object { [string]$_.DriveLetter -match '[A-Za-z]' })){ $d=$pds | Where-Object { [string]$_.DeviceId -eq [string]$p.DiskNumber } | Select-Object -First 1; $s+=@{letter=([string]$p.DriveLetter)+':';media=[string]$d.MediaType;bus=[string]$d.BusType} }; $o.storage=@($s) } catch {}; try { $vk=Get-Item 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -ErrorAction SilentlyContinue; $o.vulkanIcds=if($vk){ @($vk.Property | Where-Object { (Get-ItemPropertyValue -Path $vk.PSPath -Name $_ -ErrorAction SilentlyContinue) -eq 0 }).Count } else { $null } } catch {}; try { $va=$null; $pd=@{}; try { $pi=@(Get-PnpDevice -PresentOnly -Class Display,SoftwareComponent -ErrorAction SilentlyContinue | ForEach-Object { [string]$_.InstanceId } | Where-Object { $_ }); if($pi.Count -gt 0){ foreach($pp in @(Get-PnpDeviceProperty -InstanceId $pi -KeyName DEVPKEY_Device_Driver -ErrorAction SilentlyContinue)){ $pk=[string]$pp.Data; if($pk){ $pd[$pk.ToLowerInvariant()]=1 } } } } catch {}; foreach($vg in @('{4d36e968-e325-11ce-bfc1-08002be10318}','{5c4c3332-344d-483c-8739-259e934c9cc8}')){ $vp='HKLM:\SYSTEM\CurrentControlSet\Control\Class\'+$vg; if(Test-Path -LiteralPath $vp){ $vn=0; foreach($vs in @(Get-ChildItem -LiteralPath $vp -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^[0-9]{4}$' })){ try { $vd=(Get-ItemProperty -LiteralPath $vs.PSPath -Name VulkanDriverName -ErrorAction SilentlyContinue).VulkanDriverName; if(([string](@($vd) -join '')).Trim() -and ($pd.Count -eq 0 -or $pd.ContainsKey(($vg+'\'+$vs.PSChildName).ToLowerInvariant()))){ $vn++ } } catch {} }; $va=[int]$va+$vn } }; $o.vulkanAdapterIcds=$va } catch {}; try { $o.video=@(Get-CimInstance Win32_VideoController | ForEach-Object { @{name=$_.Name;driverDate=$(if($_.DriverDate){ $_.DriverDate.ToString('yyyy-MM-dd',[System.Globalization.CultureInfo]::InvariantCulture) } else { $null })} }) } catch {}; try { $cs=Get-CimInstance Win32_ComputerSystem; $o.vm=@{manufacturer=[string]$cs.Manufacturer;model=[string]$cs.Model;hypervisor=[bool]$cs.HypervisorPresent} } catch {}; try { $o.virt=@{firmware=$c[0].VirtualizationFirmwareEnabled} } catch {}; try { $e=@(); foreach($p in @(([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')),$env:ProgramFiles)){ if($p){ $e+=Test-Path (Join-Path $p 'Microsoft\Edge\Application\msedge.exe') } }; $o.edge=[bool]($e -contains $true) } catch {}; try { $n=@(Get-PnpDevice -Class NeuralProcessors -PresentOnly -ErrorAction SilentlyContinue | ForEach-Object { @{name=[string]$_.FriendlyName;present=$true;cls='NeuralProcessors'} }); if($n.Count -eq 0){ $n=@(Get-CimInstance Win32_PnPEntity | Where-Object { $_.Present -and $_.Name -match 'AMD IPU|Hexagon|AI Boost|Neural' } | ForEach-Object { @{name=[string]$_.Name;present=$true;cls='name'} }) }; $o.npu=$n } catch {}; try { $o.display=@(Get-PnpDevice -Class Display -ErrorAction SilentlyContinue | ForEach-Object { @{name=[string]$_.FriendlyName;present=[bool]$_.Present;status=[string]$_.Status} }) } catch {}; try { if([Environment]::Is64BitProcess -and $env:PROCESSOR_ARCHITECTURE -ne 'ARM64'){ Add-Type -Namespace Fr -Name Xs -MemberDefinition ('[DllImport(' + [char]34 + 'kernel32.dll' + [char]34 + ')] public static extern ulong GetEnabledXStateFeatures();'); $m=[Fr.Xs]::GetEnabledXStateFeatures(); $o.amx=[bool](($m -band 393216) -eq 393216) } } catch {}; $o | ConvertTo-Json -Depth 5 -Compress`;
+const STATIC_SCRIPT = String.raw`$ErrorActionPreference='Stop'; $o=@{}; try { $k=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'; $a=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\WindowsSelfHost\Applicability' -ErrorAction SilentlyContinue; $o.os=@{ProductName=$k.ProductName;DisplayVersion=$k.DisplayVersion;CurrentBuildNumber=$k.CurrentBuildNumber;UBR=$k.UBR;EditionID=$k.EditionID;BranchName=[string]$a.BranchName;Ring=[string]$a.Ring;ContentType=[string]$a.ContentType} } catch {}; try { $g='{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'; $pv=@(); foreach($p in @('HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\','HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\','HKCU:\Software\Microsoft\EdgeUpdate\Clients\')){ $r=Get-ItemProperty ($p+$g) -ErrorAction SilentlyContinue; if($r -and $r.pv){ $pv+=[string]$r.pv } }; $o.webview2=@($pv) } catch {}; try { $v=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64' -ErrorAction SilentlyContinue; $o.vc=@{installed=[int]($v.Installed -eq 1);version=[string]$v.Version} } catch {}; try { $c=@(Get-CimInstance Win32_Processor); $f=@{avx=$null;avx2=$null;avx512=$null;fma=$null;src=$null}; try { $f.avx=[bool][System.Runtime.Intrinsics.X86.Avx]::IsSupported; $f.avx2=[bool][System.Runtime.Intrinsics.X86.Avx2]::IsSupported; $f.fma=[bool][System.Runtime.Intrinsics.X86.Fma]::IsSupported; $f.src='intrinsics'; try { $f.avx512=[bool][System.Runtime.Intrinsics.X86.Avx512F]::IsSupported } catch {} } catch { try { Add-Type -Namespace Fr -Name Pf -MemberDefinition ('[DllImport(' + [char]34 + 'kernel32.dll' + [char]34 + ')] public static extern bool IsProcessorFeaturePresent(uint f);'); $f.avx=[bool][Fr.Pf]::IsProcessorFeaturePresent(39); $f.avx2=[bool][Fr.Pf]::IsProcessorFeaturePresent(40); $f.avx512=[bool][Fr.Pf]::IsProcessorFeaturePresent(41); $f.src='IsProcessorFeaturePresent' } catch {} }; $o.cpu=@{name=$c[0].Name;cores=($c|Measure-Object NumberOfCores -Sum).Sum;logical=($c|Measure-Object NumberOfLogicalProcessors -Sum).Sum;maxMhz=$c[0].MaxClockSpeed;arch=$c[0].Architecture;feat=$f} } catch {}; try { $pds=@(Get-PhysicalDisk); $s=@(); foreach($p in @(Get-Partition | Where-Object { [string]$_.DriveLetter -match '[A-Za-z]' })){ $d=$pds | Where-Object { [string]$_.DeviceId -eq [string]$p.DiskNumber } | Select-Object -First 1; $s+=@{letter=([string]$p.DriveLetter)+':';media=[string]$d.MediaType;bus=[string]$d.BusType} }; $o.storage=@($s) } catch {}; try { $vk=Get-Item 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -ErrorAction SilentlyContinue; $o.vulkanIcds=if($vk){ @($vk.Property | Where-Object { (Get-ItemPropertyValue -Path $vk.PSPath -Name $_ -ErrorAction SilentlyContinue) -eq 0 }).Count } else { $null } } catch {}; try { $va=$null; $pd=@{}; try { $pi=@(Get-PnpDevice -PresentOnly -Class Display,SoftwareComponent -ErrorAction SilentlyContinue | ForEach-Object { [string]$_.InstanceId } | Where-Object { $_ }); if($pi.Count -gt 0){ foreach($pp in @(Get-PnpDeviceProperty -InstanceId $pi -KeyName DEVPKEY_Device_Driver -ErrorAction SilentlyContinue)){ $pk=[string]$pp.Data; if($pk){ $pd[$pk.ToLowerInvariant()]=1 } } } } catch {}; foreach($vg in @('{4d36e968-e325-11ce-bfc1-08002be10318}','{5c4c3332-344d-483c-8739-259e934c9cc8}')){ $vp='HKLM:\SYSTEM\CurrentControlSet\Control\Class\'+$vg; if(Test-Path -LiteralPath $vp){ $vn=0; foreach($vs in @(Get-ChildItem -LiteralPath $vp -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^[0-9]{4}$' })){ try { $vd=(Get-ItemProperty -LiteralPath $vs.PSPath -Name VulkanDriverName -ErrorAction SilentlyContinue).VulkanDriverName; if(([string](@($vd) -join '')).Trim() -and ($pd.Count -eq 0 -or $pd.ContainsKey(($vg+'\'+$vs.PSChildName).ToLowerInvariant()))){ $vn++ } } catch {} }; $va=[int]$va+$vn } }; $o.vulkanAdapterIcds=$va } catch {}; try { $o.video=@(Get-CimInstance Win32_VideoController | ForEach-Object { @{name=$_.Name;driverDate=$(if($_.DriverDate){ $_.DriverDate.ToString('yyyy-MM-dd',[System.Globalization.CultureInfo]::InvariantCulture) } else { $null })} }) } catch {}; try { $cs=Get-CimInstance Win32_ComputerSystem; $o.vm=@{manufacturer=[string]$cs.Manufacturer;model=[string]$cs.Model;hypervisor=[bool]$cs.HypervisorPresent} } catch {}; try { $o.virt=@{firmware=$c[0].VirtualizationFirmwareEnabled} } catch {}; try { $e=@(); foreach($p in @(([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')),$env:ProgramFiles)){ if($p){ $e+=Test-Path (Join-Path $p 'Microsoft\Edge\Application\msedge.exe') } }; $o.edge=[bool]($e -contains $true) } catch {}; try { $n=@(Get-PnpDevice -Class NeuralProcessors -PresentOnly -ErrorAction SilentlyContinue | ForEach-Object { @{name=[string]$_.FriendlyName;present=$true;cls='NeuralProcessors'} }); if($n.Count -eq 0){ $n=@(Get-CimInstance Win32_PnPEntity | Where-Object { $_.Present -and $_.Name -match 'AMD IPU|Hexagon|AI Boost|Neural' } | ForEach-Object { @{name=[string]$_.Name;present=$true;cls='name'} }) }; $o.npu=$n } catch {}; try { $o.display=@(Get-PnpDevice -Class Display -ErrorAction SilentlyContinue | ForEach-Object { @{name=[string]$_.FriendlyName;present=[bool]$_.Present;status=[string]$_.Status} }) } catch {}; try { if([Environment]::Is64BitProcess -and $env:PROCESSOR_ARCHITECTURE -ne 'ARM64'){ Add-Type -Namespace Fr -Name Xs -MemberDefinition ('[DllImport(' + [char]34 + 'kernel32.dll' + [char]34 + ')] public static extern ulong GetEnabledXStateFeatures();'); $m=[Fr.Xs]::GetEnabledXStateFeatures(); $o.amx=[bool](($m -band 393216) -eq 393216) } } catch {}; try { $o.ramInstalled=[double](@(Get-CimInstance Win32_PhysicalMemory) | Measure-Object -Property Capacity -Sum).Sum } catch {}; $o | ConvertTo-Json -Depth 5 -Compress`;
 
 const DYNAMIC_HEAD = String.raw`$ErrorActionPreference='Stop'; $o=@{}; try { $w=Get-CimInstance Win32_OperatingSystem; $o.mem=@{totalKb=$w.TotalVisibleMemorySize;freeKb=$w.FreePhysicalMemory;commitLimitKb=$w.TotalVirtualMemorySize;commitFreeKb=$w.FreeVirtualMemory} } catch {}; try { $pf=@(Get-CimInstance Win32_PageFileUsage); $o.pagefile=@{count=$pf.Count;allocatedMb=($pf|Measure-Object AllocatedBaseSize -Sum).Sum} } catch {}; try { $b=@(Get-CimInstance Win32_Battery); $o.battery=@{present=($b.Count -gt 0);percent=$b[0].EstimatedChargeRemaining;status=$b[0].BatteryStatus} } catch {}; try { $pp=Get-CimInstance -Namespace root\cimv2\power -ClassName Win32_PowerPlan | Where-Object { $_.IsActive } | Select-Object -First 1; $o.plan=@{name=$pp.ElementName;id=$pp.InstanceID} } catch {}; try { [void][Windows.System.Power.PowerManager,Windows.System.Power,ContentType=WindowsRuntime]; $o.saver=[int][Windows.System.Power.PowerManager]::EnergySaverStatus } catch {};`;
 
@@ -1521,6 +1550,11 @@ async function probeStaticCapabilities(d) {
     oem: win ? parseOem(sv.vm) : null,
     virtualization: win ? parseVirtualization(sv.vm, sv.virt) : null,
     edge: win ? boolOrNull(sv.edge) : null,
+    // The RAM installed (Win32_PhysicalMemory), for the floor: an APU's graphics reserve lowers the usable total only.
+    ramInstalledGb:
+      win && Number(sv.ramInstalled) > 0
+        ? Math.round((Number(sv.ramInstalled) / GB) * 10) / 10
+        : null,
     systemDrive: win ? textOrNull(d.env["SystemDrive"]) : null,
     displayDevices: win ? parseDisplayDevices(sv.display) : [],
     storage: parseStorageMedia(sv.storage),
@@ -1657,6 +1691,7 @@ async function detectCapabilities(options = {}) {
       oem: st.oem,
       virtualization: st.virtualization,
       edge: st.edge,
+      ramInstalledGb: st.ramInstalledGb,
       systemDrive: st.systemDrive,
       displayDevices: st.displayDevices,
       memory: dy.memory,
@@ -1808,6 +1843,8 @@ function hardwareFacts(hw, deps = {}) {
         // The figure exists but only from the capped 32-bit AdapterRAM reading: a lower bound, not the card's memory.
         capped: total !== null && !known,
         driver: typeof raw.driver === "string" && raw.driver ? raw.driver : null,
+        // A real card Windows lists as the Basic Display Adapter: its vendor driver was never installed.
+        ...(raw.driverMissing === true ? { driverMissing: true } : {}),
         // CUDA compute capability ("7.5"), NVIDIA only, from nvidia-smi on driver 510 and newer; null when unknown.
         computeCap: vendor === "nvidia" ? parseComputeCap(raw.computeCap) : null,
         fromSmi: vendor === "nvidia" && raw.vramKnown === true,
@@ -1969,6 +2006,8 @@ function hardwareFacts(hw, deps = {}) {
         vramNote: g.vramNote,
         // Unified-memory APU (Ryzen AI Max): the share of RAM a model may use (total minus the OS reserve), else null.
         unifiedUsableGb: g.unifiedUsableGb,
+        // Windows runs this card on the Basic Display Adapter: its vendor driver was never installed.
+        ...(g.driverMissing === true ? { driverMissing: true } : {}),
       })),
       cudaReady,
       driverVersion: best ? best.driver : null,
@@ -2032,6 +2071,7 @@ function emptyCapabilityFacts() {
     oem: null,
     virtualization: null,
     edge: null,
+    ramInstalledGb: null,
     systemDrive: null,
     amx: null,
     hybrid: { integrated: null, discrete: null, discreteVisible: null, warning: null },
@@ -2274,6 +2314,7 @@ function capabilityFacts({ src, deps, caps, best, gpuCount, facts }) {
         }
       : null,
     edge: boolOrNull(c.edge),
+    ramInstalledGb: positive(c.ramInstalledGb),
     systemDrive: (() => {
       const letter = textOrNull(c.systemDrive)?.toUpperCase() ?? null;
       const row = letter ? drives.find((x) => x.letter?.toUpperCase() === letter) : null;

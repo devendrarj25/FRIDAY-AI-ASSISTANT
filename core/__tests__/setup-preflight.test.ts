@@ -37,6 +37,24 @@ describe("setup-windows.ps1 stays a 7-bit ASCII CRLF file", () => {
   });
 });
 
+describe("a 32-bit host never runs setup in the 32-bit PowerShell", () => {
+  it("re-runs itself in the 64-bit PowerShell (Sysnative) with the same switches before anything is measured", () => {
+    const at = ps1.indexOf(
+      "if ((-not [Environment]::Is64BitProcess) -and [Environment]::Is64BitOperatingSystem) {",
+    );
+    expect(at).toBeGreaterThan(-1);
+    const block = ps1.slice(at, ps1.indexOf("\r\n}\r\n", at));
+    expect(block).toContain("Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe");
+    expect(block).toContain("$PSBoundParameters");
+    expect(block).toContain("-File', $PSCommandPath");
+    expect(block).toContain("exit $LASTEXITCODE");
+    // ahead of the TLS set, the environment and every measurement of the PC
+    expect(at).toBeLessThan(ps1.indexOf("SecurityProtocol"));
+    expect(at).toBeLessThan(ps1.indexOf("function Test-PcPreflight"));
+    expect(at).toBeLessThan(ps1.indexOf("\r\n  Test-PcPreflight\r\n"));
+  });
+});
+
 describe("the preflight seed goes to the data root Node.js reads (F2)", () => {
   const body = fn("Write-PcSeed");
 
@@ -66,6 +84,11 @@ describe("the PC preflight runs before Step 1 and is not a step", () => {
     expect(body).toContain("Get-FloorThresholds");
     expect(body).toContain("Setup stops here");
     expect(fn("Get-PcFacts")).toContain("Get-RamGb");
+    // the floor reads the RAM installed (the memory modules), never only the usable total an APU's reserve lowers
+    expect(fn("Get-PcFacts")).toContain("RamInstalledGb = Get-InstalledRamGb");
+    expect(fn("Get-InstalledRamGb")).toContain("Win32_PhysicalMemory");
+    expect(fn("Get-InstalledRamGb")).toContain("Capacity -Sum");
+    expect(fn("Test-PcPreflight")).toContain("$Facts.RamInstalledGb");
     expect(fn("Get-FloorThresholds")).toContain("osMinBuild");
     expect(fn("Get-FloorThresholds")).toContain("ramFloorGb");
     // the built-in fallback of the script is the same floor as config/setup-thresholds.json (never a second number)
@@ -135,10 +158,24 @@ describe("the proxy settings Windows already has reach the tools setup starts", 
   const head = ps1.slice(0, ps1.indexOf("$Root = Split-Path"));
 
   it("trusts the Windows certificate store for Node.js only when the user has not chosen", () => {
-    expect(head).toMatch(
-      /if \(-not \$env:NODE_USE_SYSTEM_CA\) \{ \$env:NODE_USE_SYSTEM_CA = '1' \}/,
-    );
+    const line = head.split("\r\n").find((l) => l.includes("$env:NODE_USE_SYSTEM_CA = '1'")) ?? "";
+    expect(line).toContain("(-not $env:NODE_USE_SYSTEM_CA)");
+    // a CA choice of the user's own is kept: Node.js exits 9 when two CA sources are asked for
+    expect(line).toContain("(-not $env:NODE_EXTRA_CA_CERTS)");
+    expect(line).toContain(`"$env:NODE_OPTIONS" -notmatch '--use-(openssl|system|bundled)-ca\\b'`);
   });
+
+  it.skipIf(!hasCommand("node"))(
+    "why the guard exists: Node.js refuses NODE_USE_SYSTEM_CA=1 beside --use-openssl-ca (exit 9)",
+    () => {
+      const run = spawnSync(process.execPath, ["-e", "0"], {
+        env: { ...process.env, NODE_USE_SYSTEM_CA: "1", NODE_OPTIONS: "--use-openssl-ca" },
+        encoding: "utf8",
+      });
+      expect(run.status).toBe(9);
+      expect(run.stderr).toMatch(/--use-openssl-ca or --use-system-ca/);
+    },
+  );
 
   it("gives the web proxy the signed-in user's credentials before the first download", () => {
     const tls = ps1.indexOf("SecurityProtocol");
@@ -278,6 +315,16 @@ describe.runIf(pwsh !== null && process.platform !== "win32")(
       expect(run(facts("$f.RamGb = 15.8"))).not.toMatch(/Setup stops here/);
       expect(run(facts("$f.RamGb = 128"))).not.toMatch(/Setup stops here/);
       expect(run(facts("$f.RamGb = -1"))).not.toMatch(/Setup stops here/);
+    }, 30_000);
+
+    it("reads the RAM installed for the floor: an 8 GB APU laptop that shows 7.2 GB usable passes, 4 GB still stops", () => {
+      expect(run(facts("$f.RamGb = 7.2; $f.RamInstalledGb = 8"))).not.toMatch(/Setup stops here/);
+      expect(run(facts("$f.RamGb = 5.9; $f.RamInstalledGb = 8"))).not.toMatch(/Setup stops here/);
+      const small = run(facts("$f.RamGb = 3.9; $f.RamInstalledGb = 4"));
+      expect(small).toContain("4 GB of RAM");
+      expect(small).toMatch(/Setup stops here/);
+      // an unmeasured installed figure leaves the usable one in charge
+      expect(run(facts("$f.RamGb = 7.2; $f.RamInstalledGb = -1"))).toMatch(/Setup stops here/);
     }, 30_000);
 
     it("names no Node.js major in the old-Windows message and points at the official platform list", () => {

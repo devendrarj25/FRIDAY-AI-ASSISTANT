@@ -144,6 +144,25 @@ describe("free space on the drive the build writes to", () => {
     expect(pipeline.buildDiskProblem("/s", { platform: "linux", freeBytes: () => 1 })).toBe("");
   });
 
+  it("counts the old release and dist-desktop the build deletes first as free space", () => {
+    const sized = (bytes: Record<string, number>) => (dir: string) =>
+      bytes[path.basename(dir)] ?? 0;
+    expect(
+      pipeline.buildDiskProblem("C:\\s", {
+        platform: "win32",
+        freeBytes: () => 12e9,
+        outputBytes: sized({ release: 4e9 }),
+      }),
+    ).toBe("");
+    expect(
+      pipeline.buildDiskProblem("C:\\s", {
+        platform: "win32",
+        freeBytes: () => 12e9,
+        outputBytes: sized({ release: 1e9, "dist-desktop": 0.5e9 }),
+      }),
+    ).toMatch(/free 13\.5 GB on .*the build needs/);
+  });
+
   it("runs before the first step of the prepare phase", () => {
     const source = fs.readFileSync(path.join(ROOT, "scripts/build-pipeline.cjs"), "utf8");
     const at = source.indexOf('if (phase === "prepare-environment") {');

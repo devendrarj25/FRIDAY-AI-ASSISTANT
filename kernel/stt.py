@@ -732,8 +732,57 @@ def ear_vram_gb(model_name: str, compute_type: str) -> float:
     return EAR_VRAM_GB.get((ear_size_class(model_name), compute_type), EAR_VRAM_GB[("large", "float16")])
 
 
+def _smi_cards() -> list[tuple[int, float, float]]:
+    """(index, total MiB, free MiB) of every NVIDIA card, in nvidia-smi's own (PCI bus) order; [] when unknown."""
+    try:
+        import subprocess  # noqa: PLC0415
+
+        out = subprocess.run(  # noqa: S603 — a fixed argument list, no shell
+            ["nvidia-smi", "--query-gpu=index,memory.total,memory.free", "--format=csv,noheader,nounits"],  # noqa: S607
+            capture_output=True,
+            text=True,
+            timeout=4,
+            check=False,
+            **win_console.hidden(),
+        )
+    except Exception:  # noqa: BLE001 — no card or no nvidia-smi is unknown
+        return []
+    cards: list[tuple[int, float, float]] = []
+    for line in (out.stdout or "").strip().splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        try:
+            cards.append((int(parts[0]), float(parts[1]), float(parts[2])))
+        except (IndexError, ValueError):
+            continue
+    return cards
+
+
+def _pci_order() -> bool:
+    """True when CUDA numbers the cards in nvidia-smi's order (electron/stt.cjs starts the worker so)."""
+    return os.environ.get("CUDA_DEVICE_ORDER", "").strip().upper() == "PCI_BUS_ID"
+
+
+def _speech_card(cards: list[tuple[int, float, float]]) -> tuple[int, float, float] | None:
+    """The card a speech load opens: with two or more NVIDIA cards in PCI order, the one with the most video memory
+    (the card the plan sized the ear for); else the first (CUDA's own device 0)."""
+    if not cards:
+        return None
+    if len(cards) > 1 and _pci_order():
+        return max(cards, key=lambda c: c[1])
+    return cards[0]
+
+
+def speech_gpu_index() -> int | None:
+    """The CUDA device index a speech load passes (`device_index`), or None for CUDA's own device 0: only a PC with two
+    or more NVIDIA cards, numbered in PCI order, gets one, so the load and the free-memory guard read the same card."""
+    cards = _smi_cards() if _pci_order() else []
+    card = _speech_card(cards)
+    return card[0] if card is not None and len(cards) > 1 else None
+
+
 def free_vram_gb(nvml: Any = None) -> float | None:
-    """FREE video memory of the first NVIDIA card in GB, or None when it cannot be told (then no guard applies).
+    """FREE video memory of the card a speech load opens, in GB (`speech_gpu_index`: the first NVIDIA card, or on a PC
+    with two the one with the most memory), or None when it cannot be told (then no guard applies).
 
     `nvml` is a pynvml-shaped module (`nvmlInit`, `nvmlDeviceGetHandleByIndex`, `nvmlDeviceGetMemoryInfo`,
     `nvmlShutdown`); a test hands in a fake. FRIDAY adds no NVML package: without one the answer is one short
@@ -750,18 +799,8 @@ def free_vram_gb(nvml: Any = None) -> float | None:
         except Exception:  # noqa: BLE001 — an unreadable card is unknown, never an error
             return None
     try:
-        import subprocess  # noqa: PLC0415
-
-        out = subprocess.run(  # noqa: S603 — a fixed argument list, no shell
-            ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],  # noqa: S607
-            capture_output=True,
-            text=True,
-            timeout=4,
-            check=False,
-            **win_console.hidden(),
-        )
-        first = (out.stdout or "").strip().splitlines()[:1]
-        return float(first[0]) / 1024.0 if first else None
+        card = _speech_card(_smi_cards())
+        return card[2] / 1024.0 if card is not None else None
     except Exception:  # noqa: BLE001 — no card or no nvidia-smi is unknown
         return None
 
@@ -1247,6 +1286,9 @@ def open_whisper(cls, wanted: str, spec: dict):
     _step_down = None  # a record of an earlier load never outlives a new one (a CUDA load that works leaves none)
     step_down = bool(spec.get("step_down"))
     cpu_reason = "cuda-libraries-not-loaded"
+    # Two NVIDIA cards: the load opens the card the free-memory guard measured (none: CUDA's own device 0).
+    index = speech_gpu_index() if spec["device"] == "cuda" else None
+    on_card: dict = {"device_index": index} if index is not None else {}
     if spec["device"] == "cuda":
         probe_started = _now()  # the probe is the cost here (a short nvidia-smi run); the plan itself is arithmetic
         plan = cuda_load_plan(wanted, spec["compute_type"], free_vram_gb())
@@ -1279,6 +1321,7 @@ def open_whisper(cls, wanted: str, spec: dict):
                 compute_type="int8_float16",
                 download_root=spec["download_root"],
                 local_files_only=spec["local_files_only"],
+                **on_card,
             ), "cuda"
         except Exception:  # noqa: BLE001 — the card may not support int8_float16: float16 is the next step
             spec["compute_type"] = "float16"
@@ -1291,6 +1334,7 @@ def open_whisper(cls, wanted: str, spec: dict):
             compute_type=spec["compute_type"],
             download_root=spec["download_root"],
             local_files_only=spec["local_files_only"],
+            **on_card,
         ), spec["device"]
     except Exception:  # noqa: BLE001 — a failed CUDA load must fall back to CPU
         return _open_cpu_int8(cls, wanted, spec, step_down, "cuda-load-failed")

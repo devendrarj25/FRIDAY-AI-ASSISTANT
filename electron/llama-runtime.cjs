@@ -244,11 +244,13 @@ const BACKENDS = Object.freeze(["cuda", "rocm", "sycl", "openvino", "vulkan", "o
  * is its own process, so the native arm64 build runs there at full speed beside the emulated app; when no arm64
  * build is pinned, the setup plan falls back to the x64 zip and says so.
  */
+const ARM_ARCH = /^(arm64|aarch64|x64-emulated-on-arm64)$/i;
 const archOf = (facts) => {
-  const raw = facts && typeof facts === "object" ? (facts.arch ?? facts.os?.arch) : null;
-  return /^(arm64|aarch64|x64-emulated-on-arm64)$/i.test(String(raw ?? "").trim())
-    ? "arm64"
-    : "x64";
+  if (!facts || typeof facts !== "object") return "x64";
+  // The probe's `cpu.arch` knows about emulation; the top-level `arch` is the process arch, which reads "x64" for the
+  // x64 Node that setup installs on Windows on ARM. Any of the three naming ARM64 makes this an ARM64 PC.
+  const raws = [facts.cpu?.arch, facts.arch, facts.os?.arch];
+  return raws.some((r) => ARM_ARCH.test(String(r ?? "").trim())) ? "arm64" : "x64";
 };
 
 const finite = (v) => {
@@ -278,6 +280,24 @@ const DRIVER_FLOORS = (() => {
 })();
 const CUDA13_MIN_DRIVER = Math.floor(Number(DRIVER_FLOORS.cuda13));
 const CUDA12_MIN_DRIVER = Object.freeze(DRIVER_FLOORS.cuda12.split(".").map(Number));
+/**
+ * The oldest CUDA build llama.cpp ships for Windows (cuda-12.4, the build the plan names below CUDA 13) and the driver it
+ * needs, from config/gpu-driver-floors.json. A driver that offers CUDA 12.0 to 12.3 only runs no llama.cpp CUDA build: the
+ * plan, the installer and Doctor then agree on the next step (Vulkan) instead of the plan naming a build the installer refuses.
+ */
+const LLAMA_CUDA_MIN = Object.freeze(
+  (() => {
+    try {
+      const row = require("./gpu-driver.cjs")
+        .loadFloors()
+        .nvidia.cuda.find((r) => String(r.cuda) === "12.4");
+      if (row && row.minDriver) return { cuda: 12.4, driver: String(row.minDriver) };
+    } catch {
+      /* the built-in figure below */
+    }
+    return { cuda: 12.4, driver: "551.61" };
+  })(),
+);
 /** `cudaReady` is the hardware probe's "this driver runs CUDA 12 applications": the level when no number says more. */
 const CUDA_READY_LEVEL = 12;
 /** The driver number the vendor prints ("551.61"): a Windows WMI string such as 31.0.15.5161 or 32.0.15.8088 is read first. */
@@ -302,6 +322,19 @@ function cudaLevelFromDriver(value) {
   )
     return 12;
   return null;
+}
+
+/**
+ * True when the card's driver runs CUDA 12 but no CUDA build llama.cpp ships (below 12.4): nvidia-smi's own level when it
+ * printed one, else the driver number against the 12.4 floor. An unread driver is never called too old here.
+ */
+function belowLlamaCuda(card, facts) {
+  const f = facts && typeof facts === "object" ? facts : {};
+  const smi = cudaLevel(f.cuda?.driverCuda);
+  if (smi !== null) return smi >= 12 && smi < 13 && smi < LLAMA_CUDA_MIN.cuda;
+  const number = nvidiaDriverNumber(card?.driver ?? f.driverVersion);
+  if (!driverParts(number)) return false;
+  return !require("./cuda-tags.cjs").driverAtLeast(String(number), LLAMA_CUDA_MIN.driver);
 }
 
 /**
@@ -481,6 +514,12 @@ function backendChain(facts, options = {}) {
         reason:
           driver.state === "ok" ? "the NVIDIA driver does not support CUDA 12" : driver.reason,
       });
+    else if (options.cudaBuildMin !== null && belowLlamaCuda(nvidia, f))
+      // `options.cudaBuildMin: null` is a caller whose CUDA build runs from CUDA 12.0 (the llama-cpp-python cu121 wheel).
+      skipped.push({
+        backend: "cuda",
+        reason: `the NVIDIA driver supports CUDA 12.x below ${LLAMA_CUDA_MIN.cuda} only; the CUDA build needs driver ${LLAMA_CUDA_MIN.driver} or newer`,
+      });
     else if (cap !== null && cap < floor)
       skipped.push({
         backend: "cuda",
@@ -549,8 +588,23 @@ function backendChain(facts, options = {}) {
     });
   else if (noGpu) skipped.push({ backend: "openvino", reason: NO_GPU });
 
-  if (vulkanAnswers) chain.push({ backend: "vulkan", variant: "vulkan", assetId: "vulkan-x64" });
-  else
+  if (vulkanAnswers) {
+    const vulkanStep = { backend: "vulkan", variant: "vulkan", assetId: "vulkan-x64" };
+    // A bigger AMD or Intel card beside a small NVIDIA one: a CUDA build reaches only the NVIDIA card, while the Vulkan
+    // build drives the bigger card the chat plan sized the model for. Vulkan goes first; CUDA stays the next step.
+    const nvidiaGb = finite(nvidia?.vramGb);
+    const other = gpus
+      .filter((g) => (g.vendor === "amd" || g.vendor === "intel") && g.integrated !== true)
+      .sort((a, b) => (finite(b.vramGb) ?? -1) - (finite(a.vramGb) ?? -1))[0];
+    const otherGb = finite(other?.vramGb);
+    const cudaAt = chain.findIndex((s) => s.backend === "cuda");
+    if (cudaAt >= 0 && nvidiaGb !== null && otherGb !== null && otherGb > nvidiaGb) {
+      chain.splice(cudaAt, 0, {
+        ...vulkanStep,
+        reason: `the ${other.vendor.toUpperCase()} card (${otherGb} GB) has more video memory than the NVIDIA card (${nvidiaGb} GB); Vulkan is used first`,
+      });
+    } else chain.push(vulkanStep);
+  } else
     skipped.push({
       backend: "vulkan",
       reason: noGpu
@@ -2611,6 +2665,7 @@ module.exports = {
   cpuVariant,
   CUDA13_MIN_DRIVER,
   cudaLevelFromDriver,
+  LLAMA_CUDA_MIN,
   cudaBuildFits,
   backendChain,
   rocmListed,

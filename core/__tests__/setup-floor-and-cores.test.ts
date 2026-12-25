@@ -45,6 +45,42 @@ describe("the floor and the ceiling live in config/setup-thresholds.json (R12)",
     expect(thresholds.planRamGb(0)).toBe(8);
   });
 
+  it("the floor reads the RAM installed: an 8 GB APU laptop with a graphics reserve is at the floor, 4 GB stays below", () => {
+    for (const usable of [5.9, 7.2, 7.4])
+      expect(
+        thresholds.floorCheck({ osBuild: 22631, ramGb: usable, ramInstalledGb: 8 }),
+      ).toMatchObject({
+        supported: true,
+      });
+    expect(thresholds.floorCheck({ osBuild: 22631, ramGb: 3.9, ramInstalledGb: 4 })).toMatchObject({
+      supported: false,
+      reasons: [{ kind: "ram", measured: 4, floor: 8 }],
+    });
+    // an unmeasured or nonsense installed figure leaves the usable total in charge
+    expect(thresholds.floorCheck({ ramGb: 7.2, ramInstalledGb: null }).supported).toBe(false);
+    expect(thresholds.floorCheck({ ramGb: 7.2, ramInstalledGb: 2 }).supported).toBe(false);
+    // the setup plan uses the same rule: the installed figure lifts the floor, the usable one still sizes the model
+    const plan = setupPlan.buildSetupPlan(
+      {
+        ramGb: 7.2,
+        ramFreeGb: 5,
+        ramInstalledGb: 8,
+        diskFreeGb: 200,
+        gpus: [],
+        cpuClass: "mid",
+        os: { build: 22631 },
+      },
+      {
+        root: path.join(require("node:os").tmpdir(), "friday-floor"),
+        exists: () => false,
+        installedModels: [],
+      },
+    );
+    expect(plan.supported).toBe(true);
+    // the static probe asks Windows for the installed memory modules
+    expect(hw.CAPABILITY_SCRIPTS.STATIC_SCRIPT).toContain("Win32_PhysicalMemory");
+  });
+
   it("the floor check: Windows below build 22000 or RAM below 8 GB (7.7 reported by an 8 GB PC is at the floor) is one true notice", () => {
     for (const build of [17763, 19045, 21999])
       expect(thresholds.floorCheck({ osBuild: build, ramGb: 8 })).toMatchObject({

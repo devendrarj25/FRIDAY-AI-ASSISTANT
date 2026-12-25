@@ -111,6 +111,7 @@ describe("hardwareFacts shape and sources", () => {
     "oem",
     "os",
     "power",
+    "ramInstalledGb",
     "systemDrive",
     "virtualization",
     "vm",

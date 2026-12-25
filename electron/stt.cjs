@@ -1023,6 +1023,9 @@ function speechGpuEnv() {
   if (plannedDevice() !== "cuda") return { FRIDAY_STT_CUDA: "0", ...size };
   return {
     FRIDAY_GPU: "1",
+    // CUDA numbers the cards in nvidia-smi's (PCI bus) order, so kernel/stt.py opens the card it measured: on a PC with two
+    // NVIDIA cards, the one with the most video memory, the card this plan sized the ear for (speech_gpu_index).
+    CUDA_DEVICE_ORDER: "PCI_BUS_ID",
     ...size,
     ...(speechPlan.cardVramGb !== undefined
       ? { FRIDAY_STT_VRAM_GB: String(speechPlan.cardVramGb) }

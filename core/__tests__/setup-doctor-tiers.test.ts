@@ -785,6 +785,14 @@ describe("the reach order and the this-PC rows", () => {
     );
     expect(probes.ortMismatch(null, { variant: "cpu" })).toBe("");
     expect(probes.ortMismatch(probe("cpu"), undefined)).toBe("");
+    // the recommended build installed later (DirectML on AMD or Intel, the GPU build after a deferral) is as planned
+    expect(probes.ortMismatch(probe("directml"), { variant: "cpu", recommended: "directml" })).toBe(
+      "",
+    );
+    expect(probes.ortMismatch(probe("gpu"), { variant: "cpu", recommended: "gpu" })).toBe("");
+    expect(probes.ortMismatch(probe("gpu"), { variant: "cpu", recommended: "directml" })).toBe(
+      "planned cpu, installed gpu",
+    );
   });
 
   it("the llama.cpp row says 'planned X, installed Y' and warns only on a different recorded build", () => {

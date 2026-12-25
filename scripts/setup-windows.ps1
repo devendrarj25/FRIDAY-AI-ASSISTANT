@@ -23,6 +23,26 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+# A 32-bit host (a 32-bit file manager, launcher or IDE) starts the 32-bit PowerShell, where System32, Program Files and
+# HKLM are redirected to their 32-bit views (the x64 Visual C++ runtime, the x64 Node.js and their registry keys are not
+# seen). Setup runs itself again in the 64-bit PowerShell, with the same switches, and ends with its exit code.
+if ((-not [Environment]::Is64BitProcess) -and [Environment]::Is64BitOperatingSystem) {
+  $native64 = Join-Path $env:WINDIR 'Sysnative\WindowsPowerShell\v1.0\powershell.exe'
+  if (Test-Path -LiteralPath $native64) {
+    $relaunch = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath)
+    foreach ($key in @($PSBoundParameters.Keys)) {
+      $value = $PSBoundParameters[$key]
+      if ($value -is [System.Management.Automation.SwitchParameter]) {
+        if ($value.IsPresent) { $relaunch += "-$key" }
+      } elseif ("$value") {
+        $relaunch += "-$key"
+        $relaunch += "$value"
+      }
+    }
+    & $native64 @relaunch
+    exit $LASTEXITCODE
+  }
+}
 # The switches become the environment variables every child process (the plan, the phases, the training step) reads.
 if ($Candidates) { $env:FRIDAY_SETUP_CANDIDATES = '1' }
 if ($Training) { $env:FRIDAY_SETUP_TRAINING = '1' }
@@ -45,7 +65,9 @@ if (-not $env:npm_config_fetch_retries) { $env:npm_config_fetch_retries = '4' }
 if (-not $env:npm_config_fetch_retry_mintimeout) { $env:npm_config_fetch_retry_mintimeout = '1000' }
 # Behind a company proxy that re-signs HTTPS, the certificate it uses is in the Windows store, not in Node.js's own list:
 # Node.js (the build scripts) is told to read the Windows store, unless the user has chosen. Node.js reads it at start.
-if (-not $env:NODE_USE_SYSTEM_CA) { $env:NODE_USE_SYSTEM_CA = '1' }
+# A CA choice of the user's own (a --use-*-ca flag in NODE_OPTIONS, an extra CA file) is kept: Node.js refuses to start
+# (exit 9) when two CA sources are asked for. The same rule as scripts\net-env.cjs useSystemCa.
+if ((-not $env:NODE_USE_SYSTEM_CA) -and (-not $env:NODE_EXTRA_CA_CERTS) -and ("$env:NODE_OPTIONS" -notmatch '--use-(openssl|system|bundled)-ca\b')) { $env:NODE_USE_SYSTEM_CA = '1' }
 # Windows PowerShell 5.1 uses the Internet Options proxy but sends no proxy credentials: the signed-in Windows user's
 # are given to it, so a proxy that wants single sign-on answers the downloads of this script too.
 try {
@@ -679,6 +701,16 @@ function Get-RamGb {
   try { return [math]::Round((Get-CimInstance -ClassName Win32_ComputerSystem).TotalPhysicalMemory / 1GB, 1) } catch { return -1 }
 }
 
+# The RAM installed in the PC (the memory modules), for the floor only: Get-RamGb is the memory Windows can use, which
+# an APU's graphics reserve lowers (an 8 GB laptop shows 5.9 to 7.4 GB usable). The plan keeps budgeting with Get-RamGb.
+function Get-InstalledRamGb {
+  try {
+    $sum = (@(Get-CimInstance -ClassName Win32_PhysicalMemory) | Measure-Object -Property Capacity -Sum).Sum
+    if ($sum -gt 0) { return [math]::Round($sum / 1GB, 1) }
+  } catch { }
+  return -1
+}
+
 function Get-PcFacts {
   $admin = $false
   try { $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch { }
@@ -719,6 +751,7 @@ function Get-PcFacts {
   return @{
     Build = [Environment]::OSVersion.Version.Build
     RamGb = Get-RamGb
+    RamInstalledGb = Get-InstalledRamGb
     Root = $Root
     RootFreeGb = Get-FreeGb $Root
     TempPath = $temp
@@ -759,6 +792,8 @@ function Test-PcPreflight([hashtable]$Facts = $null) {
   $floor = Get-FloorThresholds
   $ram = -1.0
   if ($Facts.ContainsKey('RamGb')) { $ram = [double]$Facts.RamGb }
+  # The floor is the RAM installed: a graphics reserve that lowers the usable figure does not make the PC smaller.
+  if ($Facts.ContainsKey('RamInstalledGb') -and [double]$Facts.RamInstalledGb -gt $ram) { $ram = [double]$Facts.RamInstalledGb }
   $below = @()
   if ([int]$Facts.Build -lt $floor.OsBuild) { $below += "Windows build $($Facts.Build), the floor is Windows 11 (build $($floor.OsBuild), any edition)" }
   if ($ram -gt 0 -and $ram -lt ($floor.RamGb * $floor.Slack)) { $below += "$ram GB of RAM, the floor is $($floor.RamGb) GB (CPU-only is enough)" }

@@ -239,3 +239,31 @@ describe("setup plan download total: EXE packs and extra stages", () => {
     expect(plan.describePlan(p).join("\n")).toMatch(/voice:/);
   });
 });
+
+describe("the room the CMD build needs after setup (deps.buildReserveGb)", () => {
+  const GB = 1e9;
+  const tight = () => base({ diskFreeGb: 20 });
+  const disk = { statfs: () => ({ bavail: (20 * GB) / 1024, bsize: 1024 }) };
+  it("holds the build's free space back from every download of the plan", () => {
+    const free = plan.buildSetupPlan(tight(), deps(disk));
+    const held = plan.buildSetupPlan(tight(), deps({ ...disk, buildReserveGb: 15 }));
+    // 20 GB free, 1 GB reserve, 15 GB for the build: what is left, with the plan's headroom, bounds the download
+    expect(held.downloadBytes).toBeLessThanOrEqual(((20 - 1 - 15) * GB) / 1.3);
+    expect(held.downloadBytes).toBeLessThan(free.downloadBytes);
+    expect(held.chat.tag).toBeTruthy();
+  });
+  it("prefetch asks for it only when setup runs for the build on the checkout's drive, on Windows", () => {
+    const prefetch = require_(path.join(root, "scripts/prefetch-models.cjs"));
+    const pipeline = require_(path.join(root, "scripts/build-pipeline.cjs"));
+    const on = { platform: "win32", checkout: "C:\\src\\FRIDAY" };
+    expect(prefetch.buildReserveGbFor("C:\\FRIDAY", { FRIDAY_RUN_BY: "build" }, on)).toBe(
+      pipeline.BUILD_NEED_GB,
+    );
+    expect(prefetch.buildReserveGbFor("D:\\FRIDAY", { FRIDAY_RUN_BY: "build" }, on)).toBe(0);
+    expect(prefetch.buildReserveGbFor("C:\\FRIDAY", { FRIDAY_RUN_BY: "setup" }, on)).toBe(0);
+    expect(prefetch.buildReserveGbFor("C:\\FRIDAY", {}, on)).toBe(0);
+    expect(
+      prefetch.buildReserveGbFor("C:\\FRIDAY", { FRIDAY_RUN_BY: "build" }, { platform: "linux" }),
+    ).toBe(0);
+  });
+});

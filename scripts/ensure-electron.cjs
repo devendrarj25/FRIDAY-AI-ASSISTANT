@@ -147,19 +147,22 @@ const isPresent = () => {
  * keeps it headless (no window, no display server) while still starting the
  * actual electron.exe.
  *
- * Returns { present, runnable, version, error, systemLibs }.
+ * Returns { present, runnable, version, error, systemLibs, inconclusive }. `inconclusive` is true when the binary gave
+ * no answer at all (a timeout, a signal, a spawn error such as EBUSY while a scanner holds the file): that proves
+ * nothing about the download, so the binary is kept, never deleted. `deps.spawnSync` and `deps.isPresent` are for tests.
  */
-const verifyBinary = () => {
+const verifyBinary = (deps = {}) => {
   const result = {
-    present: isPresent(),
+    present: (deps.isPresent || isPresent)(),
     runnable: false,
     version: null,
     error: "",
     systemLibs: false,
+    inconclusive: false,
   };
   if (!result.present) return result;
   try {
-    const r = spawnSync(
+    const r = (deps.spawnSync || spawnSync)(
       binaryPath(),
       ["-e", "process.stdout.write(process.versions.electron||'')"],
       {
@@ -170,7 +173,12 @@ const verifyBinary = () => {
         env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
       },
     );
-    result.error = `${r.stderr || ""}`.trim().split(/\r?\n/)[0] || "";
+    result.error =
+      `${r.stderr || ""}`.trim().split(/\r?\n/)[0] ||
+      (r.error ? String(r.error.code || r.error.message || r.error) : "");
+    // It timed out (spawnSync's ETIMEDOUT) or never started (EBUSY, EPERM while a scanner holds the file): not a verdict
+    // on the binary. A crash still has an exit code, or a signal with no error, and is reinstalled as before.
+    result.inconclusive = Boolean(r.error);
     const reported = `${r.stdout || ""}`.trim();
     if (r.status === 0 && reported) {
       result.runnable = true;
@@ -178,7 +186,9 @@ const verifyBinary = () => {
     }
   } catch (error) {
     result.error = String(error && error.message ? error.message : error);
+    result.inconclusive = true;
   }
+  if (result.runnable) result.inconclusive = false;
   // Missing desktop system libraries are an OS limitation (never Windows),
   // not a bad download.
   result.systemLibs = /shared librar|libglib|libgtk|libnss|\.so\.\d/i.test(result.error);
@@ -801,7 +811,7 @@ async function ensureElectron(deps = {}) {
   }
   if (seenThisRun("electron-binary", deps)) return true;
   let version = declaredVersion();
-  const initial = verifyBinary();
+  const initial = verifyBinary(deps.probe || {});
   if (initial.runnable || (initial.present && initial.systemLibs && process.platform !== "win32")) {
     log(
       initial.runnable
@@ -826,6 +836,14 @@ async function ensureElectron(deps = {}) {
         deps,
       );
     }
+    return true;
+  }
+  if (initial.present && initial.inconclusive) {
+    // A slow disk or an antivirus scan held the first start past its time: the binary is kept (offline it could not be
+    // fetched again) and is not recorded as verified, so the next run asks it again.
+    log(
+      `note     electron binary did not answer in time (slow scan?); it is kept as it is (${initial.error || "no answer"})`,
+    );
     return true;
   }
   if (initial.present) {

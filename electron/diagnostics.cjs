@@ -544,7 +544,10 @@ async function runDiagnostics(ctx = {}, { deep = false } = {}) {
   const hw = await detectHardware({ root: fridayRoot });
   // The floor of FRIDAY (config/setup-thresholds.json): an 8 GB PC reports about 7.7 GB and is at the floor, not below it.
   const floorRam = require("./setup-thresholds.cjs").load();
-  const ramWarn = hw.memory.totalGb < floorRam.ramFloorGb * floorRam.ramSlack;
+  // The one floor rule (setup-thresholds floorCheck): the RAM installed counts, so an APU's graphics reserve does not warn.
+  const ramWarn = require("./setup-thresholds.cjs")
+    .floorCheck({ ramGb: hw.memory.totalGb, ramInstalledGb: hw.capabilities?.ramInstalledGb })
+    .reasons.some((r) => r.kind === "ram");
   checks.push(
     check({
       id: "cpu",

@@ -179,3 +179,41 @@ describe("one CUDA 13 driver floor for the plan and the install chain", () => {
     expect(at(`${floor}.0`)).toBe("cuda-13.5-x64");
   });
 });
+
+describe("a driver that runs CUDA 12 but no CUDA build llama.cpp ships (12.0 to 12.3)", () => {
+  const why = /CUDA 12\.x below 12\.4 only; the CUDA build needs driver 551\.61 or newer/;
+  it("skips the CUDA step with the driver named, measured by nvidia-smi or by the driver number alone", () => {
+    for (const [driver, line] of [
+      ["536.23", "12.2"],
+      ["536.23", null],
+      ["546.33", "12.3"],
+      ["31.0.15.3623", null],
+    ] as const) {
+      const chain = llama.backendChain(facts(driver, line, { vulkan: true }));
+      expect(chain.chain[0], `${driver} ${line}`).not.toBe("cuda");
+      const skip = chain.skipped.find((s: { backend: string }) => s.backend === "cuda");
+      expect(skip?.reason).toMatch(why);
+    }
+  });
+  it("from 551.61 (or a printed 12.4) the CUDA 12.4 build is planned and the installer finds it", () => {
+    for (const [driver, line] of [
+      ["551.61", null],
+      ["551.61", "12.4"],
+    ] as const) {
+      const f = facts(driver, line);
+      expect(firstStep(f).backend).toBe("cuda");
+      const got = planned(f);
+      expect(got.ok).toBe(true);
+    }
+  });
+  it("the plan never names a CUDA build the installer would refuse", () => {
+    for (const [driver, line] of [
+      ["536.23", "12.2"],
+      ["536.23", null],
+    ] as const) {
+      const f = facts(driver, line, { vulkan: true });
+      const p = plan.buildSetupPlan(f, { root: "/tmp/friday-cuda-floor", exists: () => false });
+      expect(String(p.llama.install?.assetId ?? "")).not.toMatch(/^cuda-/);
+    }
+  });
+});

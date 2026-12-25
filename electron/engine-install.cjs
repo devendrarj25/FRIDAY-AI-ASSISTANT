@@ -2334,10 +2334,15 @@ const CUDA12_DRIVER_FLOOR = Math.floor(Number(llama.DRIVER_FLOORS.cuda129));
  * Which GPU stack a driver can run: CUDA 13 libraries with the newest ONNX Runtime of PyPI (driver 580+), the CUDA 12.9 set with
  * the newest final CUDA 12 ONNX Runtime of its feed (576-579), DirectML below that or when the driver is unknown. `bundles` is the install order.
  */
-function gpuStackFor(driverVersion) {
+function gpuStackFor(driverVersion, computeCap) {
   // A Windows driver text (32.0.15.8088) is read as the number the vendor prints (580.88) before it is compared.
   const major = Number.parseFloat(String(llama.nvidiaDriverNumber(driverVersion) ?? ""));
-  if (Number.isFinite(major) && major >= CUDA13_DRIVER_FLOOR)
+  // CUDA 13 dropped Maxwell, Pascal and Volta (compute capability below 7.5): such a card stays on the CUDA 12 set, whatever
+  // the driver offers. An unknown capability keeps the driver's answer.
+  const cap =
+    computeCap === null || computeCap === undefined || computeCap === "" ? NaN : Number(computeCap);
+  const preCuda13 = Number.isFinite(cap) && cap < 7.5;
+  if (Number.isFinite(major) && major >= CUDA13_DRIVER_FLOOR && !preCuda13)
     return { tier: "cuda13", bundles: ["cuda13-libs", "ort-gpu"] };
   if (Number.isFinite(major) && major >= CUDA12_DRIVER_FLOOR)
     return { tier: "cuda12", bundles: ["cuda-libs", "cuda12-ort-libs", "ort-gpu-cu12"] };

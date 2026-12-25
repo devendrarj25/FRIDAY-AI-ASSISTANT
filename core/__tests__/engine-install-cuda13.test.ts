@@ -229,6 +229,16 @@ describe("gpuStackFor: the driver picks the stack", () => {
       expect(pick(driver)).toMatchObject({ tier: "directml", bundles: ["ort-directml"] });
     }
   });
+  it("a card below compute capability 7.5 (Maxwell, Pascal, Volta) never gets CUDA 13, whatever the driver", () => {
+    for (const cap of [5.2, 6.1, 7.0, "6.1"])
+      expect(engines.gpuStackFor("581.57", cap)).toMatchObject({
+        tier: "cuda12",
+        bundles: ["cuda-libs", "cuda12-ort-libs", "ort-gpu-cu12"],
+      });
+    expect(engines.gpuStackFor("575.00", 6.1).tier).toBe("directml");
+    for (const cap of [7.5, 8.6, 12.0, null, undefined])
+      expect(engines.gpuStackFor("581.57", cap).tier).toBe("cuda13");
+  });
   it("names the floors and every bundle it returns exists", () => {
     expect(engines.CUDA13_DRIVER_FLOOR).toBe(580);
     expect(engines.CUDA12_DRIVER_FLOOR).toBe(576);

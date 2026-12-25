@@ -858,6 +858,8 @@ async function llamaCppStrategy(deps = {}) {
   const { chain, skipped } = llamaRuntime.backendChain(facts, {
     computeCap,
     cudaFloor: llamaRuntime.MIN_COMPUTE_CAP,
+    // the wheel index has a cu121 build for a CUDA 12.0 to 12.3 driver: the llama.cpp release floor (12.4) is not this one's
+    cudaBuildMin: null,
   });
   // Without facts (a script, a first run before the probe) the old rule holds, with the compute-capability guard:
   // any NVIDIA card nvidia-smi can read gets the CUDA 12 wheel unless it is known to be too old.

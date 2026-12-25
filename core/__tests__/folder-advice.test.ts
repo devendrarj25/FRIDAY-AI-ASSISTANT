@@ -13,6 +13,32 @@ const advice = require_("../../scripts/folder-advice.cjs") as {
   assess: (root: string) => { ok: boolean; note: string; fix: string };
 };
 
+describe("the folder rules setup's preflight warns about reach Doctor too", () => {
+  it("a non-ASCII or over-80-character Windows folder is reported with the move-folder fix", () => {
+    const accented = advice.assess("C:\\Users\\D\u00e9v\u00e9\\FRIDAY");
+    expect(accented).toMatchObject({ ok: false });
+    expect(accented.note).toMatch(/letters outside plain ASCII/);
+    expect(accented.fix).toMatch(/Move FRIDAY to a folder with an ASCII name/);
+    const long = `C:\\${"a".repeat(78)}`;
+    expect(long.length).toBe(81);
+    const longRow = advice.assess(long);
+    expect(longRow).toMatchObject({ ok: false });
+    expect(longRow.note).toMatch(/81 characters long: paths over 80 characters break the build/);
+    expect(longRow.fix).toMatch(/Move FRIDAY to a shorter folder/);
+    expect(advice.assess(`C:\\${"a".repeat(77)}`).ok).toBe(true);
+    expect(advice.assess("C:\\FRIDAY").ok).toBe(true);
+  });
+  it("uses the same 80 as setup-windows.ps1 Get-RootPathProblem", () => {
+    const ps1 = readFileSync(path.join(root, "scripts", "setup-windows.ps1"), "latin1");
+    expect(ps1).toContain(
+      `if ($Path.Length -gt ${require_("../../scripts/folder-advice.cjs").MAX_ROOT_CHARS})`,
+    );
+  });
+  it("a POSIX checkout (CI, a cloud machine) is judged by the sync and Program Files rules only", () => {
+    expect(advice.assess(`/home/runner/${"a".repeat(90)}`).ok).toBe(true);
+  });
+});
+
 describe("the FRIDAY folder location", () => {
   it.each([
     "C:\\FRIDAY",

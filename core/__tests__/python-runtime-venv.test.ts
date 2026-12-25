@@ -90,6 +90,37 @@ describe("a venv whose interpreter no longer starts", () => {
     expect(lines).toHaveLength(3);
   });
 
+  it("a venv on a Python below the floor is moved aside (never deleted); one at or above the floor stays", () => {
+    const versions = JSON.parse(
+      require_("node:fs").readFileSync(
+        path.resolve(__dirname, "../../config/toolchain-versions.json"),
+        "utf8",
+      ),
+    );
+    const floor = String(versions.pythonMinimum).split(".").map(Number);
+    // a fake interpreter answering for its own version, the way the probe's exit code does
+    const python = (version: number[]) => (_exe: string, args: string[]) => {
+      const m = /<\((\d+),(\d+),(\d+)\)/.exec(args[1] ?? "");
+      const want = m ? [Number(m[1]), Number(m[2]), Number(m[3])] : [0, 0, 0];
+      const below = version[0]! - want[0]! || version[1]! - want[1]! || version[2]! - want[2]!;
+      return { status: below < 0 ? 87 : 0 };
+    };
+    const moved: string[] = [];
+    const aside = (version: number[]) =>
+      runtime.setAsideBrokenVenv({
+        dest: __filename,
+        usable: (exe: string) =>
+          runtime.interpreterRuns(exe, { spawn: python(version), log: () => {}, host: "linux" }),
+        rename: (from: string, to: string) => moved.push(`${from} -> ${to}`),
+        now: () => 1,
+      });
+    expect(aside([3, 11, 9])).toMatch(/\.old-1$/);
+    expect(moved).toHaveLength(1);
+    expect(aside(floor)).toBe("");
+    expect(aside([3, 14, 2])).toBe("");
+    expect(moved).toHaveLength(1);
+  });
+
   it("setup-python repairs it before it decides whether to create the venv (source)", () => {
     const src = require_("node:fs").readFileSync(
       path.resolve(__dirname, "../../scripts/setup-python.cjs"),

@@ -1,6 +1,6 @@
 /**
  * The numbers setup judges a PC by, in ONE place (config/setup-thresholds.json): the two disk lines of the preflight and
- * Doctor, the 30 percent plan headroom, the share of the nominal memory a PC must report, the training-kit floors and
+ * Doctor, the free space the build needs, the 30 percent plan headroom, the share of the nominal memory a PC must report, the training-kit floors and
  * the display-driver floors. electron/setup-plan.cjs, electron/plan-platform.cjs, scripts/setup-training.cjs and
  * scripts/doctor-probes.cjs all read it here, so a floor is never a second copy that can drift.
  */
@@ -9,6 +9,8 @@
 const DEFAULTS = Object.freeze({
   diskStopGb: 8,
   diskLowGb: 25,
+  // free space the CMD build needs on the checkout's drive (scripts/build-pipeline.cjs); setup run by the build keeps it
+  buildNeedGb: 15,
   planHeadroom: 1.3,
   ramSlack: 0.93,
   osMinBuild: 22000,
@@ -80,6 +82,7 @@ function load(raw) {
   const out = {
     diskStopGb: positive(f.diskStopGb, DEFAULTS.diskStopGb),
     diskLowGb: positive(f.diskLowGb, DEFAULTS.diskLowGb),
+    buildNeedGb: positive(f.buildNeedGb, DEFAULTS.buildNeedGb),
     planHeadroom: positive(f.planHeadroom, DEFAULTS.planHeadroom),
     ramSlack: positive(f.ramSlack, DEFAULTS.ramSlack),
     osMinBuild: positive(f.osMinBuild, DEFAULTS.osMinBuild),
@@ -121,7 +124,12 @@ function planRamGb(measuredGb, raw) {
 function floorCheck(facts, raw) {
   const t = load(raw);
   const build = Number(facts?.osBuild ?? facts?.build);
-  const ram = Number(facts?.ramGb ?? facts?.ramTotal);
+  // The RAM installed wins over the usable total when it was measured: an APU's graphics reserve (an 8 GB laptop that
+  // shows 5.9 to 7.4 GB usable) does not put a PC below the floor. The plan keeps budgeting with the usable figure.
+  const usable = Number(facts?.ramGb ?? facts?.ramTotal);
+  const installed = Number(facts?.ramInstalledGb);
+  const ram =
+    Number.isFinite(installed) && installed > 0 && !(installed < usable) ? installed : usable;
   const reasons = [];
   if (Number.isFinite(build) && build > 0 && build < t.osMinBuild) {
     reasons.push({ kind: "os", measured: build, floor: t.osMinBuild });

@@ -1856,8 +1856,11 @@ function cleanOutputs(root, deps = {}) {
   }
 }
 
-/** Free space the build needs on the checkout's drive: release (installer, portable, unpacked), caches and the self-check. */
-const BUILD_NEED_GB = 15;
+/**
+ * Free space the build needs on the checkout's drive: release (installer, portable, unpacked), caches and the self-check.
+ * The one number is `buildNeedGb` of config/setup-thresholds.json, which setup's plan also holds back when the build runs it.
+ */
+const BUILD_NEED_GB = require("../electron/setup-thresholds.cjs").load().buildNeedGb;
 
 /**
  * Stops a Windows build early, before any download or pack, when the drive the build writes to is too small.
@@ -1866,8 +1869,17 @@ const BUILD_NEED_GB = 15;
 function buildDiskProblem(root, deps = {}) {
   const platform = deps.platform || process.platform;
   if (platform !== "win32") return "";
-  const free = (deps.freeBytes || require("./doctor-probes.cjs").freeBytesSync)(root);
-  if (typeof free !== "number" || !Number.isFinite(free)) return "";
+  const measured = (deps.freeBytes || require("./doctor-probes.cjs").freeBytesSync)(root);
+  if (typeof measured !== "number" || !Number.isFinite(measured)) return "";
+  // The old release\ and dist-desktop\ are deleted by this build before it writes (cleanOutputs): their bytes are free
+  // space to it, so a rebuild on a near-full drive is not refused for its own previous output.
+  const outputs = deps.outputBytes || ((dir) => folderBytes(dir));
+  let reclaim = 0;
+  for (const dir of [path.join(root, "release"), path.join(root, "dist-desktop")]) {
+    const bytes = fs.existsSync(dir) || deps.outputBytes ? outputs(dir) : 0;
+    if (typeof bytes === "number" && Number.isFinite(bytes) && bytes > 0) reclaim += bytes;
+  }
+  const free = measured + reclaim;
   const freeGb = free / 1e9;
   if (freeGb >= BUILD_NEED_GB) return "";
   const drive = path.parse(path.resolve(root)).root || root;
