@@ -1066,7 +1066,10 @@ describe("Developer Environment", () => {
     expect(text).toMatch(/Listed twice[^"]*API_URL/);
     expect(text).toMatch(/not KEY=value: 5\./);
     expect(text).not.toMatch(/very-private|again-private|changeme|INNER|BEGIN/);
-    expect((await dev.run({ action: "env_file_check", folder: "." }, here())).ok).toBe(false);
+    expect(await dev.run({ action: "env_file_check", folder: "." }, here())).toMatchObject({
+      ok: true,
+      found: false,
+    });
   });
 
   it("starts projects that pass their own test at once", async () => {
