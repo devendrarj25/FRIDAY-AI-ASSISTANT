@@ -9,12 +9,12 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
-const csv = require("./lib/csv.cjs");
-const xlsx = require("./lib/xlsx.cjs");
 const table = require("./lib/table.cjs");
 
 const TITLE = "Spreadsheets";
 const ELECTRON = path.join(__dirname, "..", "..", "..", "electron");
+const csv = require(path.join(ELECTRON, "csv-table.cjs"));
+const xlsx = require(path.join(ELECTRON, "xlsx-book.cjs"));
 const runtime = () => require(path.join(ELECTRON, "toolkit-runtime.cjs"));
 const MAX_BYTES = 50 * 1024 * 1024;
 const XLSX = /\.(xlsx|xlsm)$/i;
@@ -333,7 +333,10 @@ async function fromCsv(rt, c, p) {
   const parsed = csv.parse(text);
   const rows = parsed.rows.map((row, r) => (r === 0 ? row : row.map(xlsx.typed)));
   if (p.probe) return { ok: true, probe: true, would: "from_csv", rows: rows.length };
-  await save(out.path, xlsx.writeWorkbook([{ name: p.sheet || "Sheet1", rows }]));
+  await save(
+    out.path,
+    xlsx.writeWorkbook([{ name: p.sheet || "Sheet1", rows, dates: xlsx.markDates(rows) }]),
+  );
   return { ok: true, file: shown(c, out.path), rows: rows.length, columns: (rows[0] || []).length };
 }
 
@@ -369,7 +372,9 @@ async function appendRows(rt, c, p) {
   fs.mkdirSync(backupDir, { recursive: true });
   const backup = path.join(backupDir, path.basename(at.abs));
   fs.copyFileSync(at.abs, backup);
+  const from = sheet.rows.length;
   sheet.rows.push(...rows);
+  sheet.dates = xlsx.markDates(sheet.rows, { from, like: sheet.dates });
   await save(at.abs, xlsx.writeWorkbook(book.sheets));
   return {
     ok: true,
@@ -377,7 +382,7 @@ async function appendRows(rt, c, p) {
     sheet: sheet.name,
     added: rows.length,
     backup: shown(c, backup),
-    note: "Values were kept; cell formatting, formulas and charts were not. The original is in the backup.",
+    note: "Values and dates were kept; other cell formatting, formulas and charts were not. The original is in the backup.",
   };
 }
 

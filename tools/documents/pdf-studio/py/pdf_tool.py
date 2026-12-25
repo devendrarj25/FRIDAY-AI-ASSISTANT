@@ -1,7 +1,8 @@
 """FRIDAY PDF Studio helper (tools/documents/pdf-studio).
 
 Run by the toolkit with the kernel's Python (`-I`): one JSON request on stdin, one JSON answer on stdout.
-Uses only the default PDF stack FRIDAY bundles (pypdfium2, pdfplumber, Pillow; no AGPL PyMuPDF).
+Uses only the default PDF stack FRIDAY bundles (pypdfium2, pdfplumber, Pillow, and RapidOCR for scans; no AGPL
+PyMuPDF). electron/document-extract.cjs reads PDFs through the same helper.
 
 Pages arrive as segments: a list of [start, end] (1-based, end null = the last page), already parsed and
 checked by the toolkit's page-range parser, so this file only expands them against the page count.
@@ -9,13 +10,17 @@ checked by the toolkit's page-range parser, so this file only expands them again
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
+import logging
 import os
 import sys
 import tempfile
+import time
 
 MAX_TEXT = 200_000
+MAX_PARTS = 500
 
 
 def _emit(payload: dict) -> None:
@@ -86,22 +91,165 @@ def op_info(req: dict) -> dict:
         pdf.close()
 
 
-def op_page_text(req: dict) -> dict:
-    import pdfplumber
+def _pdfium_text(page) -> str:
+    textpage = page.get_textpage()
+    try:
+        return (textpage.get_text_range() or "").replace("\r\n", "\n").replace("\r", "\n").replace("\ufffe", "-")
+    finally:
+        textpage.close()
 
-    with pdfplumber.open(req["path"], password=req.get("password") or None) as doc:
-        indices = expand(req.get("segments"), len(doc.pages))
+
+def op_page_text(req: dict) -> dict:
+    """Text of the chosen pages. pdfplumber keeps columns apart better; pdfium (`fast`) reads a whole book in seconds
+    and knows fonts pdfplumber can only show as "(cid:12)" (common in Hindi PDFs), so it also repairs those pages."""
+    limit = max(1, min(5_000_000, int(req.get("maxChars") or MAX_TEXT)))
+    password = req.get("password") or None
+    pdf = _open(req["path"], password)
+    plumber = None
+    try:
+        if not req.get("fast"):
+            try:
+                import pdfplumber
+
+                plumber = pdfplumber.open(req["path"], password=password)
+            except Exception:  # noqa: BLE001 - pdfium already opened the file and reads it alone
+                plumber = None
+        indices = expand(req.get("segments"), len(pdf))
         pages = []
         total = 0
+        truncated = False
         for index in indices:
-            text = doc.pages[index].extract_text() or ""
-            if total + len(text) > MAX_TEXT:
-                text = text[: max(0, MAX_TEXT - total)]
+            text = ""
+            if plumber is not None:
+                text = plumber.pages[index].extract_text() or ""
+            if plumber is None or "(cid:" in text or not text.strip():
+                page = pdf[index]
+                try:
+                    text = _pdfium_text(page) or text
+                finally:
+                    page.close()
+            if total + len(text) > limit:
+                text = text[: limit - total]
+                truncated = True
             total += len(text)
             pages.append({"page": index + 1, "text": text})
-            if total >= MAX_TEXT:
+            if truncated:
                 break
-        return {"ok": True, "count": len(doc.pages), "pages": pages, "truncated": total >= MAX_TEXT}
+        return {
+            "ok": True,
+            "count": len(pdf),
+            "pages": pages,
+            "truncated": truncated,
+            "engine": "pdfium" if plumber is None else "pdfplumber",
+        }
+    finally:
+        if plumber is not None:
+            plumber.close()
+        pdf.close()
+
+
+def op_ocr(req: dict) -> dict:
+    """Read scanned pages with the bundled RapidOCR, up to `maxPages` and about `budgetSeconds`."""
+    import numpy
+    from rapidocr import RapidOCR
+
+    logging.disable(logging.CRITICAL)
+    pdf = _open(req["path"], req.get("password") or None)
+    try:
+        indices = expand(req.get("segments"), len(pdf))
+        wanted = indices[: max(1, min(200, int(req.get("maxPages") or 15)))]
+        started = time.monotonic()
+        budget = float(req.get("budgetSeconds") or 60)
+        with contextlib.redirect_stdout(io.StringIO()):
+            engine = RapidOCR()
+        pages = []
+        for index in wanted:
+            if pages and time.monotonic() - started > budget:
+                break
+            page = pdf[index]
+            try:
+                # A very large page (a poster, a plan) is drawn smaller, so it cannot fill the memory.
+                scale = min(200 / 72.0, 4000 / max(1.0, *page.get_size()))
+                image = page.render(scale=scale).to_pil().convert("RGB")
+            finally:
+                page.close()
+            with contextlib.redirect_stdout(io.StringIO()):
+                result = engine(numpy.asarray(image)[:, :, ::-1])
+            lines = [str(line) for line in (getattr(result, "txts", None) or ())]
+            pages.append({"page": index + 1, "text": "\n".join(lines)})
+        return {
+            "ok": True,
+            "engine": "rapidocr",
+            "count": len(pdf),
+            "pages": pages,
+            "truncated": len(pages) < len(indices),
+        }
+    finally:
+        pdf.close()
+
+
+def op_merge(req: dict) -> dict:
+    """Every page of each PDF, in the order given, in one new PDF."""
+    import pypdfium2 as pdfium
+
+    out = pdfium.PdfDocument.new()
+    try:
+        counts = []
+        for path in req["paths"]:
+            try:
+                src = _open(path)
+            except PermissionError as error:
+                raise PermissionError(f"{os.path.basename(path)} is password-protected; unlock it first.") from error
+            except pdfium.PdfiumError as error:
+                raise ValueError(f"{os.path.basename(path)} could not be opened as a PDF.") from error
+            try:
+                out.import_pages(src)
+                counts.append(len(src))
+            finally:
+                src.close()
+        _save(out, req["out"])
+        return {"ok": True, "pages": len(out), "counts": counts, "engine": "pdfium"}
+    finally:
+        out.close()
+
+
+def op_split(req: dict) -> dict:
+    """One PDF per part in `outDir`: each given segment, or every `every` pages."""
+    import pypdfium2 as pdfium
+
+    src = _open(req["path"])
+    try:
+        count = len(src)
+        segments = req.get("segments")
+        if segments:
+            parts = [expand([segment], count) for segment in segments]
+        else:
+            every = max(1, int(req.get("every") or 1))
+            parts = [list(range(at, min(at + every, count))) for at in range(0, count, every)]
+        if len(parts) > MAX_PARTS:
+            return {
+                "ok": False,
+                "error": f"That makes {len(parts)} files; the most is {MAX_PARTS}. Use more pages each.",
+            }
+        width = max(3, len(str(count)))
+        folder = req["outDir"]
+        os.makedirs(folder, exist_ok=True)
+        files = []
+        for indices in parts:
+            first, last = indices[0] + 1, indices[-1] + 1
+            pages = f"{first:0{width}d}" if first == last else f"{first:0{width}d}-{last:0{width}d}"
+            name = f"{req['stem']}-p{pages}.pdf"
+            out = pdfium.PdfDocument.new()
+            try:
+                out.import_pages(src, indices)
+                _save(out, os.path.join(folder, name))
+            finally:
+                out.close()
+            if name not in files:
+                files.append(name)
+        return {"ok": True, "files": files, "count": len(files), "of": count, "engine": "pdfium"}
+    finally:
+        src.close()
 
 
 def op_render(req: dict) -> dict:
@@ -266,12 +414,15 @@ def op_unlock(req: dict) -> dict:
 def op_probe(_req: dict) -> dict:
     import importlib.util as util
 
-    return {"ok": True, "modules": {m: bool(util.find_spec(m)) for m in ("pypdfium2", "pdfplumber", "PIL")}}
+    return {"ok": True, "modules": {m: bool(util.find_spec(m)) for m in ("pypdfium2", "pdfplumber", "PIL", "rapidocr")}}
 
 
 OPS = {
     "info": op_info,
     "page_text": op_page_text,
+    "ocr": op_ocr,
+    "merge": op_merge,
+    "split": op_split,
     "render": op_render,
     "rotate": op_rotate,
     "select": op_select,
@@ -302,7 +453,9 @@ def main() -> int:
                 "error": f"The Python package {error.name} is missing; run Setup or Doctor.",
             }
         )
-    except (ValueError, PermissionError, FileNotFoundError) as error:
+    except PermissionError as error:
+        _emit({"ok": False, "locked": True, "error": str(error)})
+    except (ValueError, FileNotFoundError) as error:
         _emit({"ok": False, "error": str(error)})
     except Exception as error:  # noqa: BLE001 - the toolkit shows the message, never a traceback
         _emit({"ok": False, "error": f"{type(error).__name__}: {error}"[:400]})

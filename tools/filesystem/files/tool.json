@@ -78,7 +78,14 @@
       "example": {
         "path": "."
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "list the files in {path}",
+        "what is in the folder {path}",
+        "{path} me kaun si files hain",
+        "{path} folder ki files dikhao",
+        "{path} में कौन सी फाइलें हैं"
+      ]
     },
     "tree": {
       "summary": "Show a folder tree",
@@ -109,7 +116,13 @@
       "example": {
         "folder": "."
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "show the folder tree of {folder}",
+        "{folder} ka folder tree dikhao",
+        "folder structure of {folder}",
+        "{folder} का फोल्डर ट्री दिखाओ"
+      ]
     },
     "read": {
       "summary": "Read a text file",
@@ -179,7 +192,14 @@
       "example": {
         "path": "sample.txt"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "when was {path} modified",
+        "file size of {path}",
+        "size and dates of the file {path}",
+        "{path} kab modify hui",
+        "{path} file ka size kitna hai"
+      ]
     },
     "identify": {
       "summary": "Identify what kind of file this is",
@@ -204,7 +224,12 @@
       "example": {
         "path": "sample.txt"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "identify the file {path}",
+        "what kind of file is {path} by its name",
+        "{path} file ka type pehchano"
+      ]
     },
     "search": {
       "summary": "Search file names and contents",
@@ -241,7 +266,15 @@
         "folder": ".",
         "query": "hello"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "search {folder} for {query}",
+        "find files about {query} in {folder}",
+        "{folder} me {query} naam ki file dhundo",
+        "{query} naam ki file dhundo",
+        "find the file named {query}",
+        "{query} नाम की फाइल खोजो"
+      ]
     },
     "hash": {
       "summary": "Hash a file",
@@ -271,7 +304,14 @@
       "example": {
         "path": "sample.txt"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "hash the file {path}",
+        "{algorithm} of file {path}",
+        "{algorithm} checksum of {path}",
+        "{path} file ka hash nikalo",
+        "{path} फाइल का हैश निकालो"
+      ]
     },
     "find_duplicates": {
       "summary": "Find duplicate files",
@@ -296,7 +336,13 @@
       "example": {
         "folder": "."
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "find duplicate files in {folder}",
+        "{folder} me duplicate files dhundo",
+        "are there duplicate files in {folder}",
+        "{folder} में डुप्लीकेट फाइलें खोजो"
+      ]
     },
     "text_stats": {
       "summary": "Count lines, words and characters of a file",
@@ -321,7 +367,13 @@
       "example": {
         "path": "sample.txt"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "how many lines are in the file {path}",
+        "count the words in the file {path}",
+        "{path} file me kitni lines hain",
+        "{path} फाइल में कितनी लाइनें हैं"
+      ]
     },
     "write": {
       "summary": "Write a text file",
@@ -352,7 +404,14 @@
         "path": "notes/written.txt",
         "content": "hello"
       },
-      "approvalPrompt": "FRIDAY wants to WRITE the file “{path}” inside the FRIDAY folder (the previous version is kept as a backup). Allow this?"
+      "approvalPrompt": "FRIDAY wants to WRITE the file “{path}” inside the FRIDAY folder (the previous version is kept as a backup). Allow this?",
+      "phrases": [
+        "write {content} to {path}",
+        "save {content} in {path}",
+        "{path} me {content} likho",
+        "write a text file {path}",
+        "{path} में {content} लिखो"
+      ]
     },
     "mkdir": {
       "summary": "Make a folder",
@@ -377,7 +436,14 @@
       "example": {
         "path": "notes/new-folder"
       },
-      "approvalPrompt": "FRIDAY wants to CREATE the folder “{path}” inside the FRIDAY folder. Allow this?"
+      "approvalPrompt": "FRIDAY wants to CREATE the folder “{path}” inside the FRIDAY folder. Allow this?",
+      "phrases": [
+        "make a folder {path}",
+        "create a new folder {path}",
+        "{path} naam ka folder banao",
+        "{path} नाम का फोल्डर बनाओ",
+        "make a folder called {path}"
+      ]
     },
     "copy": {
       "summary": "Copy a file or folder",
@@ -412,7 +478,13 @@
         "from": "sample.txt",
         "to": "copied.txt"
       },
-      "approvalPrompt": "FRIDAY wants to COPY “{from}” to “{to}” inside the FRIDAY folder. Allow this?"
+      "approvalPrompt": "FRIDAY wants to COPY “{from}” to “{to}” inside the FRIDAY folder. Allow this?",
+      "phrases": [
+        "copy {from} to {to}",
+        "copy the file {from} to {to}",
+        "{from} ko {to} me copy karo",
+        "{from} को {to} में कॉपी करो"
+      ]
     },
     "move": {
       "summary": "Move a file or folder",
@@ -447,7 +519,13 @@
         "from": "to-move.txt",
         "to": "moved.txt"
       },
-      "approvalPrompt": "FRIDAY wants to MOVE “{from}” to “{to}” inside the FRIDAY folder. Allow this?"
+      "approvalPrompt": "FRIDAY wants to MOVE “{from}” to “{to}” inside the FRIDAY folder. Allow this?",
+      "phrases": [
+        "move {from} to {to}",
+        "move the file {from} into {to}",
+        "{from} ko {to} me move karo",
+        "{from} को {to} में ले जाओ"
+      ]
     },
     "rename": {
       "summary": "Rename a file or folder",
@@ -478,7 +556,13 @@
         "path": "to-rename.txt",
         "name": "renamed.txt"
       },
-      "approvalPrompt": "FRIDAY wants to RENAME “{path}” to “{name}” inside the FRIDAY folder. Allow this?"
+      "approvalPrompt": "FRIDAY wants to RENAME “{path}” to “{name}” inside the FRIDAY folder. Allow this?",
+      "phrases": [
+        "rename {path} to {name}",
+        "rename the file {path} as {name}",
+        "{path} ka naam {name} karo",
+        "{path} का नाम {name} करो"
+      ]
     },
     "replace": {
       "summary": "Find and replace text in a file",
@@ -520,7 +604,12 @@
         "replace": "hello",
         "dryRun": true
       },
-      "approvalPrompt": "FRIDAY wants to REPLACE text inside “{path}”. Allow this?"
+      "approvalPrompt": "FRIDAY wants to REPLACE text inside “{path}”. Allow this?",
+      "phrases": [
+        "replace {find} with {replace} in {path}",
+        "{path} me {find} ko {replace} se badlo",
+        "{path} में {find} को {replace} से बदलो"
+      ]
     },
     "organize": {
       "summary": "Sort a folder's files into folders by type",
@@ -550,7 +639,14 @@
         "folder": ".",
         "dryRun": true
       },
-      "approvalPrompt": "FRIDAY wants to MOVE files inside “{folder}” into folders by type. Allow this?"
+      "approvalPrompt": "FRIDAY wants to MOVE files inside “{folder}” into folders by type. Allow this?",
+      "phrases": [
+        "organize the folder {folder}",
+        "organise my downloads folder",
+        "{folder} folder ko organize karo",
+        "sort the files in {folder} by type",
+        "{folder} फोल्डर को व्यवस्थित करो"
+      ]
     },
     "delete": {
       "summary": "Delete a file or folder to the workspace trash",
@@ -575,7 +671,14 @@
       "example": {
         "path": "to-delete.txt"
       },
-      "approvalPrompt": "FRIDAY wants to DELETE “{path}” (it goes to the workspace trash and can be put back). Allow this?"
+      "approvalPrompt": "FRIDAY wants to DELETE “{path}” (it goes to the workspace trash and can be put back). Allow this?",
+      "phrases": [
+        "delete the file {path}",
+        "delete {path}",
+        "{path} ko delete karo",
+        "{path} file hata do",
+        "{path} को डिलीट करो"
+      ]
     }
   },
   "aliases": {

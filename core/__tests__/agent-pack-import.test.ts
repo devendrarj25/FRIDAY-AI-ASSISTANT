@@ -299,7 +299,10 @@ describe("Agents page zip/folder/git wiring", () => {
     expect(main).toContain('ipcMain.handle("capabilities:install-agent-git"');
     expect(main).toContain("agentPack.prepareAgentsOnly");
     expect(main).toContain("collectAgentPacksFromDir");
-    expect(main.match(/installCapabilityPayload\(payload, hint\)/g)?.length).toBe(4);
+    expect(main.match(/function installCapabilityPayload\(/g)?.length).toBe(1);
+    expect(
+      main.match(/installCapabilityPayload\((?:payload, hint|found\.packs, "tools")/g),
+    ).toHaveLength(5);
 
     const preload = read("electron/preload.cjs");
     expect(preload).toContain("capabilities:install-agent-zip");

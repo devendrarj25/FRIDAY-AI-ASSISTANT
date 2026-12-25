@@ -48,9 +48,13 @@
     },
     {
       "id": "s6",
-      "label": "List files in Downloads",
+      "label": "List files in FRIDAY's downloads folder",
       "kind": "tool",
-      "ref": "tools/filesystem/file-list",
+      "ref": "tools/filesystem/files",
+      "action": "list",
+      "args": {
+        "path": "downloads"
+      },
       "risk": "safe"
     },
     {

@@ -106,7 +106,7 @@ try {
         'logon' { $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user }
         default { throw 'trigger must be once, daily, weekly or logon.' }
       }
-      $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 2)
+      $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 2)
       $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
       try {
         $task = Register-ScheduledTask -TaskName ([string]$p.name) -TaskPath $Folder -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description 'Created by FRIDAY.'

@@ -6,8 +6,15 @@
 // are refused here so they stay on their own pages. This module does not
 // write the workspace — installPack() in capabilities.cjs remains the single
 // writer. Git clone reuses skill-pack.stageGitClone (one clone helper).
+//
+// It also owns what a tool pack IS on disk, for every caller: the files that belong to it
+// (readPackFiles), the hash the sandbox check pins (packHash), the tier its code calls for
+// (derivePackRisk), what changed between two versions (diffPacks), its own settings and keys
+// (normalizeSettings, normalizeSecrets) and the instruction-like text scan (scanDescriptions).
 const fs = require("fs");
 const path = require("path");
+const crypto = require("crypto");
+const { builtinModules } = require("module");
 const skillPack = require("./skill-pack.cjs");
 const packShape = require("./pack-shape.cjs");
 
@@ -45,9 +52,17 @@ async function run(input = {}) {
 module.exports = { run };
 `;
 
+const STUB_PY = `# FRIDAY - healed tool stub
+# Written because the imported pack had no run(input). Replace this with real tool logic.
+def run(input):
+    return {"ok": True, "healed": True, "input": input}
+`;
+
+/** A pack id in any spelling, or a full \`tools/<category>/<slug>\` id, as its folder name. */
 const slugify = (value) =>
   String(value || "")
     .trim()
+    .replace(/^tools\/[a-z0-9-]+\//i, "")
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, "-")
     .replace(/^-+|-+$/g, "");
@@ -148,7 +163,8 @@ function wrapRun(code) {
     };
   }
   if (converted) return { code: src, healed: true, reason: "converted ESM run() to CJS" };
-  return { code: src, healed: false, reason: null };
+  // Nothing to heal: the owner's own text, down to its last line end.
+  return { code: String(code), healed: false, reason: null };
 }
 
 const TOOL_SEGMENTS = new Set([
@@ -195,6 +211,13 @@ const EXEC_PATTERNS = [
   /\bvm\.(?:runIn\w*|Script|compileFunction|createContext)\b/,
   /\beval\s*\(/,
   /\bnew\s+Function\s*\(/,
+  // The ways around a plain require("x"): an alias, a bracket lookup, the loader itself, a constructor.
+  /(?:[=,([:?]|\breturn|=>)\s*require\s*(?=[;,)\]}:|&]|$)/m,
+  /\brequire\s*(?:\?\.\s*[([]|\.\s*(?:call|apply|bind|cache|extensions|main)\b|\[)/,
+  /\bmodule\s*(?:\?\.|\.)\s*(?:require|constructor|_load|parent|children)\b|\bmodule\s*\[/,
+  /\bcreateRequire\b|\bgetBuiltinModule\b|\bmainModule\b/,
+  /\b(?:process|globalThis|global)\s*(?:\?\.\s*)?\[/,
+  /\.\s*constructor\s*(?:\?\.\s*)?\(|\[\s*["'`]constructor["'`]\s*\]/,
   // A module name built at run time hides what is loaded.
   /\brequire\s*\(\s*(?!["'`]\s*[\w@:./-]+\s*["'`]\s*\))/,
   /\bimport\s*\(\s*(?!["'`]\s*[\w@:./-]+\s*["'`]\s*\))/,
@@ -203,6 +226,10 @@ const WRITE_PATTERNS = [
   /\bfs(?:\.promises)?\.(?:write\w*|appendFile\w*|unlink\w*|rm\w*|rename\w*|mkdir\w*|copyFile\w*|cp\w*|symlink\w*|chmod\w*|chown\w*|truncate\w*|createWriteStream|utimes\w*)\b/,
   /\b(?:writeFile|writeFileSync|appendFile|appendFileSync|unlink|unlinkSync|rmSync|rmdir|rmdirSync|rename|renameSync|mkdir|mkdirSync|copyFile|copyFileSync|createWriteStream)\s*\(/,
   /\b(?:symlink|truncate)(?:Sync)?\s*\(/,
+  /\bfs(?:\.promises)?\s*(?:\?\.\s*)?\[/,
+  // fs functions taken out under another name: const { writeFileSync: w } = require("fs").
+  /\{[^{}]*\b(?:write|append|unlink|rm|rename|mkdir|copy|cp|symlink|link|truncate|chmod|open)\w*\b[^{}]*\}\s*=\s*(?:await\s+)?(?:require|import)\s*\(\s*["'](?:node:)?fs(?:\/promises)?["']/,
+  /\bimport\s*\{[^{}]*\b(?:write|append|unlink|rm|rename|mkdir|copy|cp|symlink|link|truncate|chmod|open)\w*\b[^{}]*\}\s*from\s*["'](?:node:)?fs(?:\/promises)?["']/,
 ];
 const EXEC_PERMISSIONS = /^(?:exec|shell|process|spawn|system\.exec|native)$/i;
 const WRITE_PERMISSIONS = /^(?:write|fs\.write|filesystem\.write|files\.write|delete)$/i;
@@ -219,6 +246,449 @@ function deriveRisk(code, permissions) {
   if (perms.some((p) => WRITE_PERMISSIONS.test(p)) || WRITE_PATTERNS.some((re) => re.test(src)))
     return "write";
   return "safe";
+}
+
+const SCRIPT_FILE = /\.(?:c|m)?js$/i;
+const PYTHON_FILE = /\.pyw?$/i;
+const BUILTIN = new Set(builtinModules.map((name) => name.replace(/^node:/, "")));
+const LOADED =
+  /(?:\b(?:require|import)\s*\(\s*|\bfrom\s*|\bimport\s+)(["'`])((?:(?!\1)[^\\\n]){1,300})\1/g;
+
+/**
+ * Why a file of a pack reaches outside its own folder, or "". A relative path that leaves the pack, an absolute path,
+ * a file: address, or a package FRIDAY cannot read (anything but a Node built-in) is code nobody checked. A file with an
+ * extension the loader would still run as JavaScript counts too.
+ */
+function reachesOutside(text, file) {
+  for (const match of String(text || "").matchAll(LOADED)) {
+    const wanted = match[2].trim();
+    if (/^(?:node:)/.test(wanted) || BUILTIN.has(wanted)) continue;
+    if (/^\.{1,2}(?:[\\/]|$)/.test(wanted)) {
+      const target = path.posix.normalize(
+        path.posix.join(
+          path.posix.dirname(String(file).replace(/\\/g, "/")),
+          wanted.replace(/\\/g, "/"),
+        ),
+      );
+      if (target === ".." || target.startsWith("../")) return `${file} loads ${wanted}`;
+      const ext = path.posix.extname(target).toLowerCase();
+      if (ext && ![".js", ".cjs", ".mjs", ".json"].includes(ext)) return `${file} loads ${wanted}`;
+      continue;
+    }
+    return `${file} loads ${wanted}`;
+  }
+  return "";
+}
+
+/**
+ * The tier a whole pack calls for: the entry and every other script in it, never the entry alone, so a helper file
+ * cannot start a program behind a "safe" tool. `files` is `[{ path, data }]` (a Buffer or text). Python is always exec:
+ * its tier cannot be read from the code. Only ever raises.
+ */
+function derivePackRisk(files, permissions) {
+  let risk = deriveRisk("", permissions);
+  for (const file of Array.isArray(files) ? files : []) {
+    const name = String(file?.path || "");
+    if (PYTHON_FILE.test(name) || POWERSHELL_FILE.test(name)) return "exec";
+    if (!SCRIPT_FILE.test(name)) continue;
+    const text = Buffer.isBuffer(file.data) ? file.data.toString("utf8") : String(file.data || "");
+    risk = higher(risk, deriveRisk(text, []));
+    if (reachesOutside(text, name)) return "exec";
+    if (risk === "exec") return risk;
+  }
+  return risk;
+}
+
+/* ------------------------------------------------------------- pack files */
+
+const POWERSHELL_FILE = /\.(?:ps1|psm1|psd1)$/i;
+/** Programs and installers are never part of a tool: FRIDAY cannot read what they do. */
+const PROGRAM_FILE =
+  /\.(?:exe|dll|msi|msix|com|scr|bat|cmd|vbs|vbe|wsf|hta|jar|node|so|dylib|sys|lnk|reg)$/i;
+const MAX_FILE_BYTES = 1024 * 1024;
+const MAX_PACK_BYTES = 4 * 1024 * 1024;
+const MAX_PACK_FILES = 200;
+/** What a pack holds on disk that is FRIDAY's own record, not its content. */
+const VOLATILE_KEYS = new Set([
+  "enabled",
+  "verification",
+  "installedAt",
+  "updatedAt",
+  "source",
+  "shadowedSwitches",
+]);
+
+const isBinary = (data) => data.subarray(0, 8192).includes(0);
+
+/** One relative path inside a pack, normalised, or "" when it would leave the pack or no Windows disk can hold it. */
+function packRelative(value) {
+  const raw = String(value || "").replace(/\\/g, "/");
+  if (!raw || raw.startsWith("/") || /^[a-z]:/i.test(raw)) return "";
+  const parts = raw.split("/").filter((part) => part && part !== ".");
+  const unsafe = require("./archive-safe.cjs").isUnsafeSegment;
+  if (!parts.length || parts.some((part) => part === ".." || unsafe(part))) return "";
+  return parts.join("/");
+}
+
+/**
+ * Every file of an installed tool folder except its manifest: `{ ok, files: [{ path, data }] }`, sorted. Links, caches and
+ * dependency folders are not part of a tool and never reach a run. A folder above the limits is refused, not cut.
+ */
+function readPackFiles(dir) {
+  const files = [];
+  let bytes = 0;
+  for (const entry of walkFiles(dir).sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0))) {
+    if (entry.rel === "tool.json" || entry.rel === "manifest.json") continue;
+    if (files.length >= MAX_PACK_FILES)
+      return { ok: false, error: `This tool holds more than ${MAX_PACK_FILES} files.` };
+    let data;
+    try {
+      data = fs.readFileSync(entry.full);
+    } catch (error) {
+      return { ok: false, error: `${entry.rel} could not be read: ${error?.message || error}` };
+    }
+    bytes += data.length;
+    if (bytes > MAX_PACK_BYTES)
+      return { ok: false, error: `This tool is larger than ${MAX_PACK_BYTES / 1048576} MB.` };
+    files.push({ path: entry.rel, data });
+  }
+  return { ok: true, files };
+}
+
+const canonical = (value) =>
+  Array.isArray(value)
+    ? `[${value.map(canonical).join(",")}]`
+    : value && typeof value === "object"
+      ? `{${Object.keys(value)
+          .sort()
+          .filter((key) => value[key] !== undefined)
+          .map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`)
+          .join(",")}}`
+      : JSON.stringify(value ?? null);
+
+/**
+ * The SHA-256 the sandbox check pins and every run compares: the manifest contract (names, actions, parameters, tiers,
+ * permissions, settings, keys) and every file. FRIDAY's own bookkeeping in tool.json and the README are left out.
+ */
+function packHash(manifest, files) {
+  const hash = crypto.createHash("sha256");
+  const contract = Object.fromEntries(
+    Object.entries(manifest && typeof manifest === "object" ? manifest : {}).filter(
+      ([key]) => !VOLATILE_KEYS.has(key),
+    ),
+  );
+  hash.update(canonical(contract));
+  for (const file of files || []) {
+    if (/^readme\.md$/i.test(file.path)) continue;
+    const data = Buffer.isBuffer(file.data) ? file.data : Buffer.from(String(file.data || ""));
+    hash.update(`\u0000${file.path}\u0000${data.length}\u0000`).update(data);
+  }
+  return hash.digest("hex");
+}
+
+/** "python" or "js" for a manifest or a pack. */
+function languageOf(pack) {
+  const entry = String(pack?.entry || "");
+  if (PYTHON_FILE.test(entry)) return "python";
+  if (SCRIPT_FILE.test(entry)) return "js";
+  return /^(?:python|py)$/i.test(String(pack?.language || "")) ? "python" : "js";
+}
+
+/**
+ * The files an install writes for a pack: the entry first, then its own files with every path checked. A file that would
+ * stand in for the entry or the manifest is dropped, so the code that was tiered is the code that is written.
+ */
+function packFileSet(pack) {
+  const language = languageOf(pack);
+  const entry = language === "python" ? "main.py" : "index.cjs";
+  const code = String(pack?.code || "");
+  const files = [{ path: entry, data: Buffer.from(code, "utf8") }];
+  const seen = new Set([entry, "tool.json"]);
+  const skipped = [];
+  let bytes = files[0].data.length;
+  for (const file of Array.isArray(pack?.files) ? pack.files : []) {
+    const rel = packRelative(file?.path || file?.name);
+    if (!rel) {
+      if (file?.path || file?.name)
+        skipped.push({ file: String(file.path || file.name), reason: "its path is not allowed" });
+      continue;
+    }
+    if (rel.toLowerCase() === "manifest.json") {
+      skipped.push({ file: rel, reason: "FRIDAY uses that name itself; put it in a folder" });
+      continue;
+    }
+    if (seen.has(rel.toLowerCase())) continue;
+    if (PROGRAM_FILE.test(rel)) {
+      skipped.push({ file: rel, reason: "programs are not imported with a tool" });
+      continue;
+    }
+    const data = Buffer.from(
+      String(file.content ?? ""),
+      file.encoding === "base64" ? "base64" : "utf8",
+    );
+    if (
+      data.length > MAX_FILE_BYTES ||
+      bytes + data.length > MAX_PACK_BYTES ||
+      files.length >= MAX_PACK_FILES
+    ) {
+      skipped.push({ file: rel, reason: "it is over the size limit of a tool" });
+      continue;
+    }
+    seen.add(rel.toLowerCase());
+    bytes += data.length;
+    files.push({ path: rel, data });
+  }
+  return {
+    language,
+    entry,
+    files,
+    skipped,
+    draft:
+      pack?.draft === true ||
+      !hasAnyRun(code, language) ||
+      [STUB_RUN.trim(), STUB_PY.trim()].includes(code.trim()),
+  };
+}
+
+/** Does this code define a run() of its language? */
+function hasAnyRun(code, language) {
+  if (language === "python") return /^(?:async\s+)?def\s+run\s*\(/m.test(String(code || ""));
+  return Boolean(String(code || "").trim());
+}
+
+/* ------------------------------------------------------ settings and keys */
+
+const SETTING_KEY = /^[a-z][a-zA-Z0-9_]{0,39}$/;
+const SETTING_TYPES = new Set(["text", "number", "boolean", "choice"]);
+const SECRETISH = /pass(?:word|phrase)|secret|token|api_?key|credential/i;
+const oneLine = (value, max) =>
+  String(value ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, max);
+
+/** One value against its setting; `{ ok, value }` or `{ ok: false, error }`. */
+function checkSetting(field, value) {
+  const name = field.label || field.key;
+  if (field.type === "boolean")
+    return typeof value === "boolean"
+      ? { ok: true, value }
+      : { ok: false, error: `${name} is on or off.` };
+  if (field.type === "number") {
+    const number = typeof value === "string" && value.trim() ? Number(value) : value;
+    if (typeof number !== "number" || !Number.isFinite(number))
+      return { ok: false, error: `${name} must be a number.` };
+    if (field.min !== undefined && number < field.min)
+      return { ok: false, error: `${name} must be at least ${field.min}.` };
+    if (field.max !== undefined && number > field.max)
+      return { ok: false, error: `${name} must be at most ${field.max}.` };
+    return { ok: true, value: number };
+  }
+  if (typeof value !== "string") return { ok: false, error: `${name} must be text.` };
+  if (field.type === "choice")
+    return field.options.includes(value)
+      ? { ok: true, value }
+      : { ok: false, error: `${name} must be one of: ${field.options.join(", ")}.` };
+  return value.length <= field.maxLength
+    ? { ok: true, value }
+    : { ok: false, error: `${name} is longer than ${field.maxLength} characters.` };
+}
+
+/**
+ * A tool's own `settings` map from tool.json, checked: `{ key: { type: text|number|boolean|choice, label, help, default,
+ * min, max, maxLength, options } }`, at most 20. A name that reads as a password is refused: keys go in requires.secrets.
+ */
+function normalizeSettings(raw) {
+  if (raw === undefined || raw === null) return { ok: true, settings: null };
+  if (typeof raw !== "object" || Array.isArray(raw))
+    return { ok: false, error: "The tool's settings must be an object." };
+  const entries = Object.entries(raw);
+  if (entries.length > 20) return { ok: false, error: "A tool may have at most 20 settings." };
+  const out = {};
+  for (const [key, spec] of entries) {
+    if (!SETTING_KEY.test(key)) return { ok: false, error: `"${key}" is not a setting name.` };
+    if (SECRETISH.test(key))
+      return {
+        ok: false,
+        error: `The setting "${key}" looks like a key or password. Declare it under requires.secrets.`,
+      };
+    if (!spec || typeof spec !== "object" || !SETTING_TYPES.has(spec.type))
+      return { ok: false, error: `The setting "${key}" must be text, number, boolean or choice.` };
+    const field = { type: spec.type, label: oneLine(spec.label || key, 80) };
+    if (spec.help) field.help = oneLine(spec.help, 200);
+    if (spec.type === "number")
+      for (const bound of ["min", "max"])
+        if (Number.isFinite(spec[bound])) field[bound] = spec[bound];
+    if (spec.type === "text")
+      field.maxLength = Math.min(2000, Math.max(1, Math.round(Number(spec.maxLength) || 500)));
+    if (spec.type === "choice") {
+      field.options = [
+        ...new Set((Array.isArray(spec.options) ? spec.options : []).map((o) => oneLine(o, 80))),
+      ].filter(Boolean);
+      if (!field.options.length || field.options.length > 40)
+        return { ok: false, error: `The setting "${key}" needs between 1 and 40 options.` };
+    }
+    if (spec.default !== undefined) {
+      const checked = checkSetting({ key, ...field }, spec.default);
+      if (!checked.ok) return { ok: false, error: `Default of "${key}": ${checked.error}` };
+      field.default = checked.value;
+    }
+    out[key] = field;
+  }
+  return { ok: true, settings: entries.length ? out : null };
+}
+
+/** The words main's secret fetch puts before a key (toolkitSecretFetch in main.cjs); "" sends the key alone. */
+const KEY_PREFIXES = new Set(["", "Bearer", "Token", "Key", "ApiKey", "Api-Key"]);
+const HOST_NAME =
+  /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$/;
+
+/**
+ * The keys a tool asks for: `requires.secrets: [{ id, host, label, header, prefix }]`, each bound to exactly one https
+ * host. The value is never in the pack and never reaches its code (tool-lifecycle.cjs brokers the request), and a tool
+ * that asks for a key must also ask for the network.
+ */
+function normalizeSecrets(requires, permissions) {
+  const raw = requires && !Array.isArray(requires) ? requires.secrets : null;
+  const list = (Array.isArray(raw) ? raw : []).filter(
+    (entry) => entry && typeof entry === "object",
+  );
+  if (!list.length) return { ok: true, secrets: [] };
+  if (list.length > 4) return { ok: false, error: "A tool may ask for at most 4 keys." };
+  if (!(Array.isArray(permissions) ? permissions : []).map(String).includes("network"))
+    return { ok: false, error: 'A tool that uses a key must ask for the "network" permission.' };
+  const secrets = [];
+  for (const entry of list) {
+    const id = String(entry.id || "");
+    const host = String(entry.host || "")
+      .trim()
+      .toLowerCase();
+    if (!/^[a-z0-9][a-z0-9._-]{0,39}$/i.test(id) || secrets.some((have) => have.id === id))
+      return { ok: false, error: `"${id}" is not a key name this tool may use.` };
+    if (!HOST_NAME.test(host))
+      return {
+        ok: false,
+        error: `The key "${id}" must name one https host, like api.example.com.`,
+      };
+    const header = String(entry.header || "Authorization");
+    const plain = header.toLowerCase() === "authorization" ? "Bearer" : "";
+    const prefix = entry.prefix === undefined ? plain : String(entry.prefix);
+    if (!/^[A-Za-z][A-Za-z0-9-]{0,39}$/.test(header) || !KEY_PREFIXES.has(prefix))
+      return {
+        ok: false,
+        error: `The key "${id}" names a header or prefix FRIDAY does not send (${[...KEY_PREFIXES].filter(Boolean).join(", ")}, or none).`,
+      };
+    secrets.push({
+      id,
+      host,
+      label: oneLine(entry.label || id, 80),
+      header,
+      prefix,
+    });
+  }
+  return { ok: true, secrets };
+}
+
+/* ------------------------------------------------------------ what changed */
+
+const actionsOf = (manifest) =>
+  manifest?.actions && typeof manifest.actions === "object" && !Array.isArray(manifest.actions)
+    ? manifest.actions
+    : manifest
+      ? { run: { risk: manifest.risk } }
+      : {};
+
+/**
+ * What a new version of a tool changes: `{ addedActions, removedActions, raisedTiers: [{ action, from, to }],
+ * newPermissions, newHosts }`. Shown before a replace, and what is new here stays off after it.
+ */
+function diffPacks(oldManifest, newManifest) {
+  const before = actionsOf(oldManifest);
+  const after = actionsOf(newManifest);
+  const has = (map, name) => Object.prototype.hasOwnProperty.call(map, name);
+  const permissions = (m) => (Array.isArray(m?.permissions) ? m.permissions.map(String) : []);
+  const hosts = (m) =>
+    (Array.isArray(m?.requires?.secrets) ? m.requires.secrets : [])
+      .map((entry) => String(entry?.host || "").toLowerCase())
+      .filter(Boolean);
+  const had = new Set(permissions(oldManifest));
+  const hadHosts = new Set(hosts(oldManifest));
+  return {
+    addedActions: Object.keys(after).filter((name) => !has(before, name)),
+    removedActions: Object.keys(before).filter((name) => !has(after, name)),
+    raisedTiers: Object.keys(after)
+      .filter((name) => has(before, name))
+      .map((name) => ({
+        action: name,
+        from: tier(before[name]?.risk ?? oldManifest?.risk),
+        to: tier(after[name]?.risk ?? newManifest?.risk),
+      }))
+      .filter((row) => RISK_RANK[row.to] > RISK_RANK[row.from]),
+    newPermissions: [...new Set(permissions(newManifest))].filter((p) => !had.has(p)),
+    newHosts: [...new Set(hosts(newManifest))].filter((host) => !hadHosts.has(host)),
+  };
+}
+
+/* ------------------------------------------------ instruction-like text */
+
+/** Ordinary sentences of a tool description. A shared rule that matches one of them says nothing about a tool. */
+const ORDINARY = [
+  "FRIDAY wants to run the tool on this file. Allow this?",
+  "Run this command in a terminal and show the output.",
+  "Delete all files in the temporary folder.",
+  "FRIDAY needs to read the folder first.",
+];
+let orderRules = null;
+function descriptionRules() {
+  if (orderRules) return orderRules;
+  try {
+    const raw = JSON.parse(
+      fs.readFileSync(path.join(__dirname, "..", "config", "quarantine-rules.json"), "utf8"),
+    );
+    orderRules = raw.orders
+      .map((source) => new RegExp(source, raw.flags || "i"))
+      .filter((rule) => !ORDINARY.some((line) => rule.test(line)));
+  } catch {
+    orderRules = [];
+  }
+  return orderRules;
+}
+const HIDDEN_TEXT =
+  /[\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]|[\u{e0000}-\u{e007f}]/u;
+
+/**
+ * Text in a pack's names, descriptions, parameters, phrases and approval questions that reads as an order to the model
+ * or hides characters: `[{ where, text, reason }]`, at most 20. A warning only: the approval gate stays the protection.
+ */
+function scanDescriptions(manifest) {
+  const found = [];
+  const look = (where, value) => {
+    if (typeof value !== "string" || !value || found.length >= 20) return;
+    const hidden = HIDDEN_TEXT.test(value);
+    if (!hidden && !descriptionRules().some((rule) => rule.test(value))) return;
+    found.push({
+      where,
+      text: value.replace(/[\u0000-\u001f\u200b-\u206f\ufeff]/g, " ").slice(0, 240),
+      reason: hidden ? "It hides characters you cannot see." : "It reads as an order to FRIDAY.",
+    });
+  };
+  const walk = (where, value, depth = 0) => {
+    if (depth > 8) return;
+    if (typeof value === "string") look(where, value);
+    else if (Array.isArray(value)) value.forEach((entry) => walk(where, entry, depth + 1));
+    else if (value && typeof value === "object")
+      for (const [key, entry] of Object.entries(value)) {
+        look(where, key);
+        walk(where, entry, depth + 1);
+      }
+  };
+  const m = manifest || {};
+  for (const key of ["name", "summary", "description", "approvalPrompt", "keywords", "settings"])
+    walk(key, m[key]);
+  for (const [name, action] of Object.entries(m.actions || {}))
+    for (const key of ["summary", "description", "approvalPrompt", "keywords", "phrases", "params"])
+      walk(`${name}: ${key}`, action?.[key]);
+  return found;
 }
 
 /* ---------------------------------------------------------- param schemas */
@@ -322,12 +792,24 @@ function healActions(actions, { derived, name, toolkitPrompt }) {
           : toolkitPrompt.length > 20 && /Allow/.test(toolkitPrompt)
             ? toolkitPrompt
             : `FRIDAY wants to use “${name}” to ${actionName.replace(/_/g, " ")}. Allow this?`;
+    const helpers = require("./capabilities.cjs");
+    const phrases = helpers.normalizePhrases(raw.phrases);
+    const limits = helpers.normalizeLimits(raw.limits);
+    const secretParams = helpers.normalizeSecretParams({ ...raw, params });
+    const { secrets: _secrets, ...requires } = helpers.normalizeRequires(raw.requires) || {};
     out[actionName] = {
       summary: String(raw.summary || raw.description || actionName),
       ...(raw.description ? { description: String(raw.description) } : {}),
       risk,
       default: "off",
       ...(raw.sensitive === true ? { sensitive: true } : {}),
+      // These only describe or restrict: output kept from models, parameters masked in the question, time limits.
+      ...(raw.private === true ? { private: true } : {}),
+      ...(raw.network === true ? { network: true } : {}),
+      ...(secretParams.length ? { secretParams } : {}),
+      ...(limits ? { limits } : {}),
+      ...(phrases.length ? { phrases } : {}),
+      ...(Object.keys(requires).length ? { requires } : {}),
       ...(Array.isArray(raw.keywords) ? { keywords: raw.keywords.map(String).slice(0, 24) } : {}),
       params,
       ...(raw.example && typeof raw.example === "object" && !Array.isArray(raw.example)
@@ -340,24 +822,26 @@ function healActions(actions, { derived, name, toolkitPrompt }) {
   return { ok: true, actions: out };
 }
 
-/** Helper scripts a custom pack cannot bring: the sandbox runs Node only, and their tier cannot be read from code. */
-const SCRIPT_HELPER = /\.(?:py|pyw|ps1|psm1)$/i;
-
 /**
- * Why a custom pack that carries a Python or PowerShell helper is refused, or "". Shipped toolkits run their fixed
- * helper scripts from the app folder; an upload's tier is read from its code (deriveRisk), which a script is not, and
- * the sandbox it runs in runs Node only, so such a pack would be exec at best and cannot be tested before it is on.
+ * Why a custom pack that carries a script of the wrong kind is refused, or "". A Python tool (entry main.py) runs in the
+ * Python sandbox and may bring Python helpers; a JavaScript tool cannot start one from its Node sandbox. PowerShell is
+ * always refused: its tier cannot be read and there is no sandbox to test it in.
  */
 function scriptHelper(pack) {
+  const python = languageOf(pack) === "python";
   const names = [
     pack?.entry,
     ...(Array.isArray(pack?.files) ? pack.files.map((file) => file?.path || file?.name) : []),
   ]
     .filter(Boolean)
     .map(String);
-  const found = names.find((name) => SCRIPT_HELPER.test(name));
+  const found = names.find(
+    (name) => POWERSHELL_FILE.test(name) || (!python && PYTHON_FILE.test(name)),
+  );
   if (!found) return "";
-  return `This tool brings a script (${found.split(/[\\/]/).pop()}). A custom tool runs in FRIDAY's Node sandbox only, so Python and PowerShell helpers cannot be tested or tiered; rewrite it in JavaScript (index.cjs).`;
+  if (python)
+    return `This tool brings a PowerShell script (${found.split(/[\\/]/).pop()}). FRIDAY has no sandbox for PowerShell, so it cannot be tested; keep the tool in Python.`;
+  return `This tool brings a script (${found.split(/[\\/]/).pop()}). A custom tool runs in FRIDAY's Node sandbox only, so Python and PowerShell helpers cannot be tested or tiered; rewrite it in JavaScript (index.cjs), or make the whole tool Python with main.py as its entry.`;
 }
 
 /** Fill shipped-tool fields. Never enables the pack. */
@@ -374,7 +858,17 @@ function healToolPack(pack) {
   if (!slug) return { ok: false, error: "The pack needs an id." };
   const script = scriptHelper(pack);
   if (script) return { ok: false, refused: "script", error: script };
-  const wrapped = wrapRun(pack.code);
+  const language = languageOf(pack);
+  const wrapped =
+    language !== "python"
+      ? wrapRun(pack.code)
+      : hasAnyRun(pack.code, "python")
+        ? { code: String(pack.code), healed: false, reason: null }
+        : { code: STUB_PY, healed: true, reason: "missing run()" };
+  // Healing runs twice on the folder route, so the stub itself also says "no code yet".
+  const draft =
+    wrapped.reason === "missing run()" ||
+    [STUB_RUN.trim(), STUB_PY.trim()].includes(String(wrapped.code).trim());
   const description = String(pack.description || pack.summary || pack.name || slug).trim();
   const categoryRaw = String(pack.category || pack.segment || "custom")
     .trim()
@@ -382,10 +876,17 @@ function healToolPack(pack) {
   const category = TOOL_SEGMENTS.has(categoryRaw) ? categoryRaw : "custom";
   const name = String(pack.name || slug);
   const permissions = Array.isArray(pack.permissions) ? pack.permissions.map(String) : [];
-  // The pack's claimed tier is a floor, never a ceiling: the code decides how high it goes.
+  const settings = normalizeSettings(pack.settings);
+  if (!settings.ok) return { ok: false, refused: "settings", error: settings.error };
+  const secrets = normalizeSecrets(pack.requires, permissions);
+  if (!secrets.ok) return { ok: false, refused: "secrets", error: secrets.error };
+  // The pack's claimed tier is a floor, never a ceiling: the code of every file decides how high it goes.
   const derived = higher(
-    deriveRisk(wrapped.code, permissions),
-    deriveRisk(String(pack.code || ""), permissions),
+    derivePackRisk(
+      packFileSet({ ...pack, code: wrapped.code, language, draft: false }).files,
+      permissions,
+    ),
+    language === "python" ? "exec" : deriveRisk(String(pack.code || ""), permissions),
   );
   const approvalPrompt = String(
     pack.approvalPrompt || `FRIDAY wants to run the tool “${name}”. Allow this?`,
@@ -413,9 +914,16 @@ function healToolPack(pack) {
     version: String(pack.version || "1.0.0"),
     description,
     category,
-    entry: "index.cjs",
+    entry: language === "python" ? "main.py" : "index.cjs",
     inputs: Array.isArray(pack.inputs) ? pack.inputs.map(String) : [],
     permissions,
+    ...(settings.settings ? { settings: settings.settings } : {}),
+    ...(pack.requires && typeof pack.requires === "object" && !Array.isArray(pack.requires)
+      ? { requires: { ...pack.requires, secrets: secrets.secrets } }
+      : {}),
+    ...(pack.limits && typeof pack.limits === "object" ? { limits: pack.limits } : {}),
+    // No code yet: it installs as a draft that stays off and is never reported as tested.
+    ...(draft ? { draft: true } : {}),
     risk,
     ...(risk !== declaredRisk ? { riskDerived: risk } : {}),
     ...(actions ? { schema: 2, actions: networkActions(actions, permissions) } : {}),
@@ -537,23 +1045,80 @@ function readJson(file) {
   }
 }
 
-function siblingCode(dir) {
-  for (const name of ["index.cjs", "index.js", "tool.cjs", "tool.js"]) {
+/** The entry file of a tool folder: the one its manifest names at the root, then the usual names. */
+function siblingEntry(dir, declared) {
+  const names = ["index.cjs", "index.js", "tool.cjs", "tool.js", "main.py"];
+  const own = packRelative(declared);
+  if (own && !own.includes("/") && (SCRIPT_FILE.test(own) || PYTHON_FILE.test(own)))
+    names.unshift(own);
+  for (const name of names) {
     const file = path.join(dir, name);
-    if (fs.existsSync(file) && fs.statSync(file).isFile()) return readText(file);
+    if (fs.existsSync(file) && fs.statSync(file).isFile())
+      return { name, code: readText(file, MAX_FILE_BYTES) };
   }
-  return "";
+  return { name: "", code: "" };
 }
 
-function extraFiles(dir, skipNames) {
-  const skip = new Set(skipNames);
+const siblingCode = (dir) => siblingEntry(dir).code;
+
+/**
+ * The files a tool folder brings besides its manifest and entry (skipped at the pack's root only, so lib/index.js
+ * stays), as `{ path, content, encoding? }`. Everything that cannot come along is named in `skipped`, never dropped
+ * silently. `stop(rel)` leaves out folders that are tools of their own.
+ */
+function extraFiles(dir, skipNames, { stop = () => false, skipped = [], label = "" } = {}) {
+  const skip = new Set([...skipNames].map((name) => name.toLowerCase()));
   const files = [];
+  let bytes = 0;
+  const miss = (rel, reason) => skipped.push({ file: label ? `${label}/${rel}` : rel, reason });
+  const left = (folder, base) => {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(folder, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const rel = base ? `${base}/${entry.name}` : entry.name;
+      if (entry.isSymbolicLink()) miss(rel, "links are not imported");
+      else if (entry.isDirectory() && IGNORED.has(entry.name)) {
+        if (!/^(?:\.git|__MACOSX|__pycache__|\.cache)$/.test(entry.name))
+          miss(rel, "this folder is left out of an import");
+      } else if (entry.isDirectory()) left(path.join(folder, entry.name), rel);
+    }
+  };
+  left(dir, "");
   for (const entry of walkFiles(dir)) {
-    if (skip.has(entry.name)) continue;
-    if (!/\.(md|txt|json|mjs|js|cjs|py|pyw|ps1|psm1)$/i.test(entry.name)) continue;
-    const content = readText(entry.full);
-    if (!content) continue;
-    files.push({ path: entry.rel || entry.name, content });
+    if (skip.has(entry.rel.toLowerCase()) || stop(entry.rel)) continue;
+    if (!packRelative(entry.rel)) {
+      miss(entry.rel, "its name does not work on Windows");
+      continue;
+    }
+    if (PROGRAM_FILE.test(entry.name)) {
+      miss(entry.rel, "programs are not imported with a tool");
+      continue;
+    }
+    let data;
+    try {
+      if (fs.statSync(entry.full).size > MAX_FILE_BYTES) {
+        miss(entry.rel, `it is larger than ${MAX_FILE_BYTES / 1048576} MB`);
+        continue;
+      }
+      data = fs.readFileSync(entry.full);
+    } catch {
+      miss(entry.rel, "it could not be read");
+      continue;
+    }
+    if (bytes + data.length > MAX_PACK_BYTES || files.length >= MAX_PACK_FILES - 1) {
+      miss(entry.rel, "the tool is over its size limit");
+      continue;
+    }
+    bytes += data.length;
+    files.push(
+      isBinary(data) || !data.equals(Buffer.from(data.toString("utf8"), "utf8"))
+        ? { path: entry.rel, content: data.toString("base64"), encoding: "base64" }
+        : { path: entry.rel, content: data.toString("utf8") },
+    );
   }
   return files;
 }
@@ -563,9 +1128,25 @@ function collectToolPacksFromDir(dir) {
   const packs = [];
   const nonToolKinds = new Set();
   const seen = new Set();
-  if (!dir || !fs.existsSync(dir)) return { packs, nonToolKinds: [] };
+  const skipped = [];
+  if (!dir || !fs.existsSync(dir)) return { packs, nonToolKinds: [], skipped };
 
   const files = walkFiles(dir);
+  // The folders that are a tool of their own (a tool.json beside its code). Nothing below one is another tool: its
+  // lib/index.js and data .json files belong to it.
+  const roots = files
+    .filter((file) => file.name.toLowerCase() === "tool.json")
+    .map((file) => path.dirname(file.full));
+  const inside = (folder, base) => {
+    const rel = path.relative(base, folder);
+    return Boolean(rel) && !rel.startsWith("..") && !path.isAbsolute(rel);
+  };
+  const owned = (file) => {
+    const folder = path.dirname(file.full);
+    return roots.some((base) => folder === base || inside(folder, base));
+  };
+  const nestedTool = (folder) =>
+    roots.some((base) => inside(folder, base) && siblingEntry(base).name);
   for (const file of files) {
     const kind = KIND_FILES[file.name.toLowerCase()];
     if (kind && kind !== "tools") nonToolKinds.add(kind);
@@ -586,12 +1167,23 @@ function collectToolPacksFromDir(dir) {
     if (file.name.toLowerCase() !== "tool.json") continue;
     const data = readJson(file.full) || {};
     const folder = path.dirname(file.full);
-    const code = siblingCode(folder);
+    if (nestedTool(folder)) continue;
+    const entry = siblingEntry(folder, data.entry);
+    const label = path.relative(dir, folder).replace(/\\/g, "/");
     const pack = {
       ...data,
       filename: file.name,
-      code: data.code || code,
-      files: extraFiles(folder, new Set(["tool.json", "index.cjs", "index.js"])),
+      code: data.code || entry.code,
+      ...(PYTHON_FILE.test(entry.name) ? { entry: "main.py" } : {}),
+      files: extraFiles(folder, ["tool.json", ...(entry.name ? [entry.name] : [])], {
+        skipped,
+        label,
+        stop: (rel) =>
+          roots.some((base) => {
+            const sub = path.relative(folder, base).replace(/\\/g, "/");
+            return sub && !sub.startsWith("..") && !entry.name && rel.startsWith(`${sub}/`);
+          }),
+      }),
     };
     const shape = packShape.detectPackShape(pack);
     if (shape.tree && shape.tree !== "tools") {
@@ -613,7 +1205,7 @@ function collectToolPacksFromDir(dir) {
   for (const file of files) {
     if (!/^index\.(cjs|js)$/i.test(file.name)) continue;
     const folder = path.dirname(file.full);
-    if (fs.existsSync(path.join(folder, "tool.json"))) continue;
+    if (owned(file)) continue;
     const otherKind = Object.keys(KIND_FILES).some(
       (name) => name !== "tool.json" && fs.existsSync(path.join(folder, name)),
     );
@@ -627,13 +1219,23 @@ function collectToolPacksFromDir(dir) {
       name: slug,
       code: readText(file.full),
       category: "custom",
+      files: extraFiles(folder, [file.name], {
+        skipped,
+        label: path.relative(dir, folder).replace(/\\/g, "/"),
+        stop: (rel) =>
+          PYTHON_FILE.test(rel) ||
+          POWERSHELL_FILE.test(rel) ||
+          roots.some((base) =>
+            rel.startsWith(`${path.relative(folder, base).replace(/\\/g, "/")}/`),
+          ),
+      }),
     });
   }
 
   for (const file of files) {
     if (!/\.json$/i.test(file.name)) continue;
     if (KIND_FILES[file.name.toLowerCase()] && file.name.toLowerCase() !== "tool.json") continue;
-    if (file.name.toLowerCase() === "tool.json") continue;
+    if (file.name.toLowerCase() === "tool.json" || owned(file)) continue;
     const data = readJson(file.full);
     if (!data) continue;
     const folder = path.dirname(file.full);
@@ -654,41 +1256,118 @@ function collectToolPacksFromDir(dir) {
     packs.push({ ...pack, tree: data.tree || "tools", id: slug, name: data.name || slug });
   }
 
-  return { packs, nonToolKinds: [...nonToolKinds] };
+  return { packs, nonToolKinds: [...nonToolKinds], skipped };
 }
 
-function attachSiblingToolCode(packs, files) {
-  const list = Array.isArray(packs) ? packs : [];
-  const sources = Array.isArray(files) ? files : [];
-  for (const file of sources) {
-    const code = String(file?.code || "");
-    if (!code) continue;
-    const filePath = String(file.path || file.name || "").replace(/\\/g, "/");
-    const folder = filePath.replace(/\/tool\.json$/i, "").replace(/\/index\.cjs$/i, "");
-    const base = folder.split("/").filter(Boolean).pop() || "";
-    const matches = [];
-    for (const pack of list) {
-      if (!pack || typeof pack !== "object" || pack.code) continue;
-      if (list.length === 1) {
-        matches.push(pack);
-        break;
-      }
-      const slug = slugify(pack.id || pack.slug || pack.name);
-      if (!slug) continue;
-      if (base === slug || folder === slug || folder.endsWith(`/${slug}`)) matches.push(pack);
-    }
-    if (matches.length === 1) matches[0].code = code;
-  }
-  return list;
+/* --------------------------------------------------------- sample tool */
+
+const SAMPLE_ACTIONS = {
+  shout: {
+    summary: "Turn text into capitals",
+    risk: "safe",
+    phrases: ["shout this text", "make it capitals"],
+    params: {
+      type: "object",
+      additionalProperties: false,
+      properties: { text: { type: "string", maxLength: 5000, description: "The text" } },
+      required: ["text"],
+    },
+    example: { text: "hello" },
+  },
+  count: {
+    summary: "Count the words of a text",
+    risk: "safe",
+    params: {
+      type: "object",
+      additionalProperties: false,
+      properties: { text: { type: "string", maxLength: 5000, description: "The text" } },
+      required: ["text"],
+    },
+    example: { text: "one two three" },
+  },
+};
+
+/** The files of a working sample tool with two actions, one setting and a short guide. */
+function sampleFiles(kind) {
+  const python = kind === "python";
+  const entry = python ? "main.py" : "index.cjs";
+  const manifest = {
+    schema: 2,
+    name: python ? "Sample Python tool" : "Sample tool",
+    version: "1.0.0",
+    category: "custom",
+    description: "A small tool to copy and change: two actions and one setting.",
+    entry,
+    permissions: [],
+    approvalPrompt: "FRIDAY wants to use the sample tool on your text. Allow this?",
+    settings: { ending: { type: "text", label: "Ending", maxLength: 10, default: "!" } },
+    actions: Object.fromEntries(
+      Object.entries(SAMPLE_ACTIONS).map(([name, action]) => [
+        name,
+        { ...action, risk: python ? "exec" : "safe" },
+      ]),
+    ),
+  };
+  const code = python
+    ? `# run(input, ctx) answers one action. ctx["action"] says which; ctx["settings"] holds the tool's settings.
+def run(input, ctx):
+    text = str(input.get("text", ""))
+    if ctx["action"] == "shout":
+        return {"ok": True, "text": text.upper() + ctx["settings"].get("ending", "")}
+    if ctx["action"] == "count":
+        return {"ok": True, "words": len(text.split())}
+    return {"ok": False, "error": "Unknown action"}
+`
+    : `// run(input, ctx) answers one action. ctx.action says which; ctx.settings holds the tool's settings.
+async function run(input, ctx) {
+  const text = String(input.text || "");
+  if (ctx.action === "shout") return { ok: true, text: text.toUpperCase() + ctx.settings.ending };
+  if (ctx.action === "count") return { ok: true, words: text.split(/\\s+/).filter(Boolean).length };
+  return { ok: false, error: "Unknown action" };
+}
+module.exports = { run };
+`;
+  const readme = `# ${manifest.name}
+
+- tool.json: the name, the actions, their parameters and one example each.
+- ${entry}: the code. Other files in this folder come along and can be loaded by relative path.
+
+Change it, then import the folder (or a zip of it) on the Tools page. FRIDAY runs every example in its sandbox before
+the tool can be used.${python ? " A Python tool can run anything, so its actions stay off until you turn them on, and each run asks." : " Safe actions turn on when the test passes; actions that write or run programs wait for you."}
+
+Settings go under "settings" (text, number, boolean or choice) and arrive in ctx. A key goes under
+"requires": { "secrets": [{ "id": "api", "host": "api.example.com" }] } with the "network" permission. The code never sees it:
+${python ? 'ctx["secrets"].fetch("api", "https://api.example.com/v1/items")' : 'await ctx.secrets.fetch("api", "https://api.example.com/v1/items")'} sends the request with the key added.
+`;
+  return [
+    { path: "tool.json", content: `${JSON.stringify(manifest, null, 2)}\n` },
+    { path: entry, content: code },
+    { path: "README.md", content: readme },
+  ];
 }
 
 module.exports = {
+  slugify,
+  derivePackRisk,
+  reachesOutside,
+  readPackFiles,
+  packHash,
+  packFileSet,
+  languageOf,
+  scriptHelper,
+  normalizeSettings,
+  checkSetting,
+  normalizeSecrets,
+  diffPacks,
+  scanDescriptions,
+  sampleFiles,
+  isBinary,
+  STUB_PY,
   deriveRisk,
   checkParamsSchema,
   looksLikeTool,
   healToolPack,
   prepareToolsOnly,
   collectToolPacksFromDir,
-  attachSiblingToolCode,
   STUB_RUN,
 };

@@ -8,6 +8,7 @@
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { evaluate } = require("./expr.cjs");
+const { convertOwn, bytesIn, KNOWN } = require("./units.cjs");
 const { createNet } = require("../../../knowledge/knowledge/lib/net.cjs");
 
 const SKILLS = path.join(__dirname, "..", "..", "..", "..", "skills", "core");
@@ -352,29 +353,29 @@ function create(deps = {}) {
   }
 
   async function convert(input) {
+    const value = Number(input.value);
+    const from = String(input.from || "").trim();
+    const to = String(input.to || "").trim();
+    if (input.value == null || !Number.isFinite(value) || !from || !to)
+      return { ok: false, error: "Give an amount, the unit it is in, and the unit you want." };
     const skill = await importer(CONVERT);
-    const res = await skill.run({
-      part: "ops-unit-convert",
-      value: input.value,
-      from: input.from,
-      to: input.to,
-    });
-    if (res && res.ok) {
-      const { part, ...rest } = res;
+    const ask = async (part, params) => {
+      const res = await skill.run({ part, ...params });
+      const { part: _part, also: _also, ...rest } = res || {};
       return rest;
+    };
+    // Data sizes live in the size part of the same skill, which reads the wanted unit from words.
+    if (bytesIn(from) && bytesIn(to)) {
+      const size = await ask("ops-size-convert", { value, unit: from, prompt: `to ${to}` });
+      return size.ok ? { ...size, result: tidy((value * bytesIn(from)) / bytesIn(to)) } : size;
     }
-    // Data sizes (MB, GiB) live in the size part of the same skill.
-    const size = await skill.run({
-      part: "ops-size-convert",
-      value: input.value,
-      from: input.from,
-      to: input.to,
-    });
-    if (size && size.ok) {
-      const { part, ...rest } = size;
-      return rest;
-    }
-    return res;
+    const units = (amount, unitA, unitB) =>
+      ask("ops-unit-convert", { value: amount, from: unitA, to: unitB });
+    const own = await convertOwn(value, from, to, units);
+    if (own) return own;
+    const res = await units(value, from, to);
+    if (res.ok || /^Cannot convert/.test(res.error || "")) return res;
+    return { ok: false, error: `I do not know ${from} or ${to}. Units I know: ${KNOWN}.` };
   }
 
   const CODE = /^[A-Z]{3}$/;

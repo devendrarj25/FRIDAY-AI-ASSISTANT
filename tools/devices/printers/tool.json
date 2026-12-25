@@ -32,7 +32,13 @@
       },
       "example": {},
       "approvalPrompt": null,
-      "phrases": ["which printers do I have", "printer online hai kya"]
+      "phrases": [
+        "which printers do I have",
+        "printer online hai kya",
+        "list my printers",
+        "mere printers dikhao",
+        "प्रिंटर दिखाओ"
+      ]
     },
     "default_printer": {
       "summary": "Show the default printer",
@@ -74,7 +80,13 @@
       },
       "example": {},
       "approvalPrompt": null,
-      "phrases": ["what is in the print queue", "print queue dikhao"]
+      "phrases": [
+        "what is in the print queue",
+        "print queue dikhao",
+        "show the print queue",
+        "printer me kya atka hai",
+        "प्रिंट क्यू दिखाओ"
+      ]
     },
     "print": {
       "summary": "Print a file (text, web page, image, PDF or office file)",
@@ -120,7 +132,15 @@
         "path": "notes.txt"
       },
       "approvalPrompt": "FRIDAY wants to print a file. Allow this?",
-      "phrases": ["print this pdf", "ye file print karo", "print two copies"]
+      "phrases": [
+        "print this pdf",
+        "ye file print karo",
+        "print two copies",
+        "print {path}",
+        "print {copies} copies of {path}",
+        "{path} print karo",
+        "{path} प्रिंट करो"
+      ]
     },
     "cancel_job": {
       "summary": "Cancel a print job",
@@ -152,7 +172,12 @@
         "jobId": 1
       },
       "approvalPrompt": "FRIDAY wants to cancel a print job. Allow this?",
-      "phrases": ["cancel the stuck print job", "print job cancel karo"]
+      "phrases": [
+        "cancel the stuck print job",
+        "print job cancel karo",
+        "cancel print job {jobId}",
+        "cancel all printing"
+      ]
     },
     "set_default": {
       "summary": "Make a printer the default",
@@ -178,7 +203,12 @@
         "printer": "Microsoft Print to PDF"
       },
       "approvalPrompt": "FRIDAY wants to change the default printer. Allow this?",
-      "phrases": ["make the office printer the default", "default printer badlo"]
+      "phrases": [
+        "make the office printer the default",
+        "default printer badlo",
+        "make {printer} the default printer",
+        "{printer} ko default printer banao"
+      ]
     }
   }
 }

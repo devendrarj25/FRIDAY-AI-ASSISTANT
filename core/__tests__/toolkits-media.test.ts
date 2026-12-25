@@ -1296,5 +1296,14 @@ describe.skipIf(!FFMPEG)("Audio & Video Studio with the real FFmpeg on this mach
     const loud = await studio.run({ action: "loudness", path: norm.out }, ctx);
     expect(loud.ok).toBe(true);
     expect(Math.abs(loud.integratedLufs - -16)).toBeLessThan(2);
+
+    // A clip under the asked size is left alone; it never becomes a bigger "compressed" copy.
+    const small = await studio.run(
+      { action: "compress_video", path: "clip.mp4", targetMB: 25 },
+      ctx,
+    );
+    expect(small.ok).toBe(false);
+    expect(small.error).toMatch(/already .* MB, under the 25 MB/);
+    expect(fs.existsSync(path.join(ws, "clip-small.mp4"))).toBe(false);
   }, 60000);
 });

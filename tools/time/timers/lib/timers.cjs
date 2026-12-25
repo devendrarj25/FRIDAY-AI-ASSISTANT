@@ -34,18 +34,17 @@ const fmt = (ms) => {
   return h ? `${h} h ${m} min` : m ? `${m} min${r ? ` ${r} s` : ""}` : `${r} s`;
 };
 
-/** The next moment for "HH:MM" (today if still ahead, else tomorrow) or an ISO time; null when it cannot be read. */
+/**
+ * The next moment for "07:00", "7:00 am", "kal 7 baje" or an ISO time, by the reader reminders use (a time without a day
+ * is today if still ahead, else tomorrow); null when it cannot be read.
+ */
 function parseAt(at, now) {
-  const text = String(at || "").trim();
-  const clock = /^([01]?\d|2[0-3])[:.]([0-5]\d)$/.exec(text);
-  if (clock) {
-    const d = new Date(now);
-    d.setHours(Number(clock[1]), Number(clock[2]), 0, 0);
-    if (d.getTime() <= now) d.setDate(d.getDate() + 1);
-    return d.getTime();
-  }
-  const iso = Date.parse(text);
-  return Number.isNaN(iso) ? null : iso;
+  // "7.30" is a time here, where the whole text is one.
+  const text = String(at || "")
+    .trim()
+    .replace(/^(\d{1,2})\.(\d{2})(?=$|\s*[ap]\.?m)/i, "$1:$2");
+  const read = electronModule("when-text.cjs").readWhen(text, now);
+  return read.repeat ? null : read.at;
 }
 
 /** The following occurrence of a repeating alarm. */
@@ -445,7 +444,10 @@ function create(deps = {}, state = SHARED) {
     if (!reminders || !root) return { ok: false, error: "No FRIDAY workspace is selected." };
     let dueAt = parseAt(input.at, now());
     if (dueAt == null)
-      return { ok: false, error: 'Give the time as "HH:MM" or an ISO date and time.' };
+      return {
+        ok: false,
+        error: 'I could not read that time. Say it like "07:00", "7 am" or "2027-01-05 07:00".',
+      };
     if (dueAt <= now()) return { ok: false, error: "That time has already passed." };
     const repeat = ["daily", "weekdays"].includes(String(input.repeat))
       ? String(input.repeat)

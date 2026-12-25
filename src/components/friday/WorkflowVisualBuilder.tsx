@@ -38,6 +38,7 @@ import {
 import {
   blankWorkflowDraft,
   listWorkflowStepCatalog,
+  normalizeWorkflowSteps,
   runWorkflowPack,
   saveWorkflowPack,
   type WorkflowDraft,
@@ -116,13 +117,7 @@ function itemToPack(item: CapabilityItem): VisualPack {
     summary: item.summary || item.description || "",
     risk: item.risk,
     origin: item.origin,
-    steps: (item.steps || []).map((step, index) => ({
-      id: step.id || `s${index + 1}`,
-      label: step.label,
-      kind: step.kind,
-      ref: step.ref,
-      risk: step.risk,
-    })),
+    steps: normalizeWorkflowSteps(item.steps),
   };
 }
 

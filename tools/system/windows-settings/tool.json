@@ -43,7 +43,13 @@
       },
       "example": {},
       "approvalPrompt": null,
-      "phrases": ["what is the volume", "awaaz kitni hai", "volume kitna hai"]
+      "phrases": [
+        "what is the volume",
+        "awaaz kitni hai",
+        "volume kitna hai",
+        "how loud is the volume",
+        "आवाज़ कितनी है"
+      ]
     },
     "set_volume": {
       "summary": "Set the speaker volume",
@@ -70,7 +76,15 @@
         "level": 40
       },
       "approvalPrompt": "FRIDAY wants to change this PC's speaker volume. Allow this?",
-      "phrases": ["set volume to 40", "volume kam karo", "awaaz badhao"]
+      "phrases": [
+        "set volume to 40",
+        "volume kam karo",
+        "awaaz badhao",
+        "set the volume to {level}",
+        "volume {level} karo",
+        "आवाज़ {level} करो",
+        "awaaz {level} karo"
+      ]
     },
     "mute": {
       "summary": "Mute or unmute the speakers",
@@ -95,7 +109,14 @@
         "on": true
       },
       "approvalPrompt": "FRIDAY wants to mute or unmute this PC's speakers. Allow this?",
-      "phrases": ["mute the speakers", "awaaz band karo", "unmute"]
+      "phrases": [
+        "mute the speakers",
+        "awaaz band karo",
+        "unmute",
+        "mute the sound",
+        "mute karo",
+        "आवाज़ बंद करो"
+      ]
     },
     "brightness": {
       "summary": "Show the screen brightness",
@@ -113,7 +134,12 @@
       },
       "example": {},
       "approvalPrompt": null,
-      "phrases": ["how bright is the screen", "brightness kitni hai"]
+      "phrases": [
+        "how bright is the screen",
+        "brightness kitni hai",
+        "what is the brightness",
+        "ब्राइटनेस कितनी है"
+      ]
     },
     "set_brightness": {
       "summary": "Set the screen brightness (built-in display)",
@@ -140,7 +166,15 @@
         "level": 70
       },
       "approvalPrompt": "FRIDAY wants to change the screen brightness. Allow this?",
-      "phrases": ["set brightness to 70", "brightness kam karo", "screen dim karo"]
+      "phrases": [
+        "set brightness to 70",
+        "brightness kam karo",
+        "screen dim karo",
+        "set the brightness to {level}",
+        "brightness {level} karo",
+        "brightness badhao",
+        "ब्राइटनेस {level} करो"
+      ]
     },
     "power_plans": {
       "summary": "List the power plans and the active one",
@@ -184,7 +218,12 @@
         "plan": "Balanced"
       },
       "approvalPrompt": "FRIDAY wants to switch this PC's power plan. Allow this?",
-      "phrases": ["switch to high performance", "power saver on karo"]
+      "phrases": [
+        "switch to high performance",
+        "power saver on karo",
+        "set the power plan to {plan}",
+        "{plan} power plan lagao"
+      ]
     },
     "battery": {
       "summary": "Show the battery charge, state and health",
@@ -202,7 +241,13 @@
       },
       "example": {},
       "approvalPrompt": null,
-      "phrases": ["how much battery is left", "battery kitni hai", "battery health"]
+      "phrases": [
+        "how much battery is left",
+        "battery kitni hai",
+        "battery health",
+        "battery status",
+        "बैटरी कितनी है"
+      ]
     },
     "theme": {
       "summary": "Show whether Windows and apps use dark or light mode",
@@ -254,7 +299,14 @@
         "mode": "dark"
       },
       "approvalPrompt": "FRIDAY wants to switch Windows between dark and light mode. Allow this?",
-      "phrases": ["turn on dark mode", "dark mode on karo", "light mode lagao"]
+      "phrases": [
+        "turn on dark mode",
+        "dark mode on karo",
+        "light mode lagao",
+        "switch to {mode} mode",
+        "{mode} mode on karo",
+        "डार्क मोड चालू करो"
+      ]
     },
     "display": {
       "summary": "Show the displays and graphics adapters",
@@ -272,7 +324,7 @@
       },
       "example": {},
       "approvalPrompt": null,
-      "phrases": ["what is my screen resolution", "display details"]
+      "phrases": ["what is my screen resolution", "display details", "screen ka resolution kya hai"]
     },
     "open_page": {
       "summary": "Open a Windows Settings page",
@@ -310,7 +362,14 @@
         "page": "display"
       },
       "approvalPrompt": "FRIDAY wants to open a Windows Settings page. Allow this?",
-      "phrases": ["open bluetooth settings", "night light settings kholo", "windows update kholo"]
+      "phrases": [
+        "open bluetooth settings",
+        "night light settings kholo",
+        "windows update kholo",
+        "open the {page} settings",
+        "{page} settings kholo",
+        "{page} सेटिंग खोलो"
+      ]
     },
     "wifi_status": {
       "summary": "Show the Wi-Fi connection (network, signal, band); never the password",
@@ -328,7 +387,12 @@
       },
       "example": {},
       "approvalPrompt": null,
-      "phrases": ["which wifi am I on", "wifi signal kaisa hai"]
+      "phrases": [
+        "which wifi am I on",
+        "wifi signal kaisa hai",
+        "which wifi am I connected to",
+        "kaunsa wifi connected hai"
+      ]
     },
     "wifi_networks": {
       "summary": "List the Wi-Fi networks in range",
@@ -346,7 +410,12 @@
       },
       "example": {},
       "approvalPrompt": null,
-      "phrases": ["which wifi networks are around", "aas paas ke wifi dikhao"]
+      "phrases": [
+        "which wifi networks are around",
+        "aas paas ke wifi dikhao",
+        "show nearby wifi networks",
+        "आस पास के वाईफाई दिखाओ"
+      ]
     },
     "keep_awake": {
       "summary": "Keep the PC awake for a while",
@@ -377,7 +446,13 @@
         "minutes": 30
       },
       "approvalPrompt": "FRIDAY wants to keep this PC from sleeping for a while. Allow this?",
-      "phrases": ["keep the pc awake for an hour", "pc ko sone mat do"]
+      "phrases": [
+        "keep the pc awake for an hour",
+        "pc ko sone mat do",
+        "keep the pc awake for {minutes} minutes",
+        "do not let the pc sleep",
+        "pc ko sone mat dena"
+      ]
     },
     "allow_sleep": {
       "summary": "Let the PC sleep again (ends keep awake)",

@@ -283,7 +283,7 @@ const BUILTIN: Omit<CapabilityResource, "id" | "available" | "health">[] = [
     cost: "free",
     permission: "open",
     detail:
-      "toolkits from the Tools page, each a set of actions that are on, ask or off; the tool-router runs only actions that are on, safe and not sensitive (at most 3, arguments read from the request and checked against the action's params); write/exec actions ask before every run through the one gate; the tool manager lists, switches, runs, creates and removes tools by chat and voice",
+      "toolkits from the Tools page, each a set of actions that are on, ask or off; the tool-router runs only actions that are on, safe and not sensitive (at most 3, arguments read from the request and checked against the action's params); write/exec actions ask before every run through the one gate; the tool manager lists, explains, switches, runs, tests, fixes, creates, edits, rolls back and removes tools by chat and voice",
   },
   {
     type: "module",
@@ -688,15 +688,74 @@ export type ToolkitSummaryInput = {
   category?: string;
   enabled?: boolean;
   healthy?: boolean;
-  actions?: { name: string; enabled?: boolean }[];
+  origin?: "app" | "workspace";
+  actions?: { name: string; enabled?: boolean; risk?: string; effectiveRisk?: string }[];
 };
+
+/** What is known about one toolkit beside its switches: read by the runtime from health, the sandbox and the index. */
+export type ToolkitCondition = {
+  /** Programs or packages it waits for. */
+  needs?: string[];
+  /** Why it stays off or is not trusted: changed files, a failed test, no code yet, the wrong PC. */
+  blocked?: string;
+  /** When its files last changed (added tools: when it was added or updated). */
+  updatedAt?: number;
+};
+
+/** The catalogue at a glance, for "what do you know about your tools". */
+export type ToolPicture = {
+  toolkits: number;
+  actions: number;
+  on: number;
+  asks: number;
+  off: string[];
+  setup: { name: string; needs: string[] }[];
+  blocked: { name: string; why: string }[];
+  added: string[];
+  newest: string[];
+};
+
+export function toolPictureOf(
+  tools: ToolkitSummaryInput[],
+  condition: Record<string, ToolkitCondition> = {},
+): ToolPicture {
+  const list = Array.isArray(tools) ? tools : [];
+  const actions = list.flatMap((tool) => tool.actions ?? []);
+  const on = actions.filter((action) => action.enabled);
+  const asks = on.filter((action) => (action.effectiveRisk ?? action.risk ?? "safe") !== "safe");
+  const added = list.filter((tool) => tool.origin === "workspace");
+  const isOff = (tool: ToolkitSummaryInput) =>
+    tool.actions?.length ? tool.actions.every((a) => !a.enabled) : tool.enabled === false;
+  return {
+    toolkits: list.length,
+    actions: actions.length,
+    on: on.length,
+    asks: asks.length,
+    off: list.filter(isOff).map((tool) => tool.name),
+    setup: list
+      .filter((tool) => condition[tool.id]?.needs?.length)
+      .map((tool) => ({ name: tool.name, needs: condition[tool.id]!.needs! })),
+    blocked: list
+      .filter((tool) => condition[tool.id]?.blocked)
+      .map((tool) => ({ name: tool.name, why: condition[tool.id]!.blocked! })),
+    added: added.map((tool) => tool.name),
+    newest: added
+      .filter((tool) => condition[tool.id]?.updatedAt)
+      .sort((a, b) => condition[b.id]!.updatedAt! - condition[a.id]!.updatedAt!)
+      .slice(0, 3)
+      .map((tool) => tool.name),
+  };
+}
 
 /**
  * One registry row per tool category (never one per action): its toolkit count, how many actions are on, and the
  * category words plus the toolkit names as capabilities, so "what can you do" and the self-model read a compact list.
  * The phone gets each toolkit and its actions on their own (the companion's toolkit rows).
  */
-export function toolCategoryResources(tools: ToolkitSummaryInput[]): CapabilityResource[] {
+export function toolCategoryResources(
+  tools: ToolkitSummaryInput[],
+  condition: Record<string, ToolkitCondition> = {},
+): CapabilityResource[] {
   const byCategory = new Map<string, ToolkitSummaryInput[]>();
   for (const tool of Array.isArray(tools) ? tools : []) {
     if (!tool || typeof tool.id !== "string") continue;
@@ -709,6 +768,9 @@ export function toolCategoryResources(tools: ToolkitSummaryInput[]): CapabilityR
       const actions = list.flatMap((tool) => tool.actions ?? []);
       const on = actions.filter((action) => action.enabled).length;
       const ready = list.filter((tool) => tool.enabled !== false && tool.healthy !== false).length;
+      const waiting = list.filter(
+        (tool) => condition[tool.id]?.needs?.length || condition[tool.id]?.blocked,
+      );
       return {
         id: `tool:category:${category}`,
         type: "tool" as const,
@@ -729,19 +791,27 @@ export function toolCategoryResources(tools: ToolkitSummaryInput[]): CapabilityR
         detail: `${list.length} toolkit(s), ${actions.length} action(s), ${on} on: ${list
           .map((tool) => tool.name)
           .slice(0, 8)
-          .join(", ")}${list.length > 8 ? ", …" : ""}`,
+          .join(
+            ", ",
+          )}${list.length > 8 ? ", …" : ""}${waiting.length ? `; needs a look: ${waiting.map((tool) => tool.name).join(", ")}` : ""}`,
         // A category is something to ask about, not one thing to run.
         runnable: false,
       };
     });
 }
 
-/** The "Catalog tools" line with the live count and categories. */
-export function toolCatalogDetail(tools: ToolkitSummaryInput[]): string {
+/** The "Catalog tools" line with the live count, categories and how many need the owner (a count, never details). */
+export function toolCatalogDetail(
+  tools: ToolkitSummaryInput[],
+  condition: Record<string, ToolkitCondition> = {},
+): string {
   const list = Array.isArray(tools) ? tools : [];
   const actions = list.flatMap((tool) => tool.actions ?? []);
   const categories = [...new Set(list.map((tool) => String(tool.category || "other")))].sort();
-  return `${list.length} toolkits with ${actions.length} actions (${actions.filter((a) => a.enabled).length} on) in ${categories.length} categories: ${categories.join(", ")}`;
+  const waiting = list.filter(
+    (tool) => condition[tool.id]?.needs?.length || condition[tool.id]?.blocked,
+  ).length;
+  return `${list.length} toolkits with ${actions.length} actions (${actions.filter((a) => a.enabled).length} on) in ${categories.length} categories: ${categories.join(", ")}${waiting ? `; ${waiting} need a look` : ""}`;
 }
 
 class CapabilityRegistry {
@@ -749,6 +819,8 @@ class CapabilityRegistry {
   private toolRows: CapabilityResource[] = [];
   private toolDetail = "";
   private toolSignature = "";
+  private toolList: ToolkitSummaryInput[] = [];
+  private toolCondition: Record<string, ToolkitCondition> = {};
   private snapshot: CapabilitySnapshot = {
     resources: [],
     counts: EMPTY_COUNTS(),
@@ -924,12 +996,16 @@ class CapabilityRegistry {
   }
 
   /**
-   * The tool catalogue as the tool router just listed it. The category rows and the "Catalog tools" line follow it;
-   * the snapshot is rebuilt only when the catalogue really changed (toolkits, categories, actions or switches).
+   * The tool catalogue as the tool router or the runtime just listed it, with each toolkit's condition when the caller
+   * read one (without it the last known condition stays). The category rows and the "Catalog tools" line follow it;
+   * the snapshot is rebuilt only when something really changed (toolkits, categories, actions, switches, condition).
    */
-  noteToolCatalog(tools: ToolkitSummaryInput[]): void {
+  noteToolCatalog(
+    tools: ToolkitSummaryInput[],
+    condition: Record<string, ToolkitCondition> = this.toolCondition,
+  ): void {
     const list = Array.isArray(tools) ? tools : [];
-    const signature = list
+    const signature = `${list
       .map(
         (tool) =>
           `${tool.id}:${tool.category ?? ""}:${tool.enabled === false ? 0 : 1}:${tool.healthy === false ? 0 : 1}:${(
@@ -938,12 +1014,24 @@ class CapabilityRegistry {
             .map((a) => (a.enabled ? 1 : 0))
             .join("")}`,
       )
-      .join("|");
+      .join("|")}#${JSON.stringify(condition)}`;
     if (signature === this.toolSignature) return;
     this.toolSignature = signature;
-    this.toolRows = toolCategoryResources(list);
-    this.toolDetail = list.length ? toolCatalogDetail(list) : "";
+    this.toolList = list;
+    this.toolCondition = condition;
+    this.toolRows = toolCategoryResources(list, condition);
+    this.toolDetail = list.length ? toolCatalogDetail(list, condition) : "";
     this.refresh();
+  }
+
+  /** The catalogue at a glance, or null before it was first read. */
+  toolPicture(): ToolPicture | null {
+    return this.toolList.length ? toolPictureOf(this.toolList, this.toolCondition) : null;
+  }
+
+  /** What is known about one toolkit's condition (what it needs, why it is held back). */
+  toolConditionOf(id: string): ToolkitCondition | undefined {
+    return this.toolCondition[id];
   }
 
   /** Compact line for prompts and logs. */

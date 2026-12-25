@@ -34,9 +34,16 @@
     },
     {
       "id": "s4",
-      "label": "Search files by pattern",
+      "label": "List PDF names to check against the naming rule",
       "kind": "tool",
-      "ref": "tools/filesystem/file-search",
+      "ref": "tools/filesystem/code-search",
+      "action": "files",
+      "args": {
+        "glob": "*.pdf",
+        "path": ".",
+        "type": "file",
+        "maxHits": 200
+      },
       "risk": "safe"
     },
     {

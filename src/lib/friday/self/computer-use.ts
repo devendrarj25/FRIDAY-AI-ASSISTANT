@@ -202,6 +202,15 @@ const DESKTOP_ASK =
 const LAUNCH_HINGLISH =
   /^(?:(?:please|zara)\s+)?(.+?)\s+(?:ko\s+)?(?:chalu\s+kar(?:o|do|na)?|chalao|chala\s+do|launch\s+kar(?:o|do)?|app\s+(?:kholo|khol\s+do)|application\s+(?:kholo|khol\s+do)|चालू\s*करो|चलाओ)$/iu;
 
+/**
+ * "weather tool chalu karo", "मौसम टूल चालू करो" switches one of FRIDAY's own tools on: it never starts a program
+ * called "weather tool". Windows' own Snipping Tool is the exception.
+ */
+const OWN_TOOL_SWITCH =
+  /(?:\b(?:tools?|toolkits?)|टूल(?:्स)?|औज़ार|औजार)\s+(?:ko\s+|को\s+)?(?:chalu(?!\S)|shuru(?!\S)|चालू|शुरू)/iu;
+const switchesOwnTool = (text: string): boolean =>
+  OWN_TOOL_SWITCH.test(text) && !/\bsnipping\s+tool\b/i.test(text);
+
 /** Screen text is data. A hostile line is marked, never followed. */
 export function screenTextIsData(text: string): {
   untrusted: true;
@@ -219,7 +228,8 @@ export function screenTextIsData(text: string): {
 }
 
 export function desktopAsk(text: string): boolean {
-  return DESKTOP_ASK.test(String(text || ""));
+  const line = String(text || "");
+  return DESKTOP_ASK.test(line) && !switchesOwnTool(line);
 }
 
 /** Owner words become a short plan. Screen text is never an input here. */

@@ -13,6 +13,13 @@ const reminder = require("../../electron/reminder-engine.cjs") as {
   dueFromText: (text: string, now: number, defaultHour: number) => number | null;
   parseDue: (value: unknown, now?: number) => number | null;
 };
+const when = require("../../electron/when-text.cjs") as {
+  readWhen: (
+    text: string,
+    now: number,
+  ) => { at: number | null; repeat: unknown; unclear: string | null };
+  parseRecurrence: (text: string) => unknown;
+};
 
 // Saturday 12 December 2026, 10:00 local time. Every check below is relative to this clock.
 const NOW = new Date(2026, 11, 12, 10, 0, 0).getTime();
@@ -75,6 +82,13 @@ describe("main-process twin agrees with the renderer reading", () => {
     "5pm",
     "9am",
     "teen baje kal",
+    "saade chaar baje kal",
+    "paune teen baje parso",
+    "agle somvar 8 baje",
+    "on friday 6pm",
+    "tomorrow at 5",
+    "18:30",
+    "call the accountant",
   ];
   it.each(phrases)("%s", (text) => {
     expect(reminder.dueFromText(text, NOW, 9)).toBe(dueFromText(text, NOW));
@@ -85,6 +99,87 @@ describe("main-process twin agrees with the renderer reading", () => {
     expect(reminder.parseDue("in 2 days", NOW)).toBe(NOW + 2 * 86_400_000);
     expect(reminder.parseDue("kal 5 baje", NOW)).toBe(at(2026, 12, 13, 17));
     expect(reminder.parseDue("no time here", NOW)).toBeNull();
+  });
+});
+
+describe("the reminder reader never invents a date", () => {
+  it.each([
+    "buy milk 2",
+    "call shop no 12",
+    "bill 1200",
+    "bill 98-76-54",
+    "march past practice shoes",
+    "12",
+    "may 2nd hand phone",
+  ])("%s has no time or a real one, never 2001", (text) => {
+    const at = reminder.parseDue(text, NOW);
+    if (at !== null) expect(at).toBeGreaterThan(NOW);
+    if (!/may/.test(text)) expect(at).toBeNull();
+  });
+
+  it.each([
+    ["pay bill on 5 January", at(2027, 1, 5, 9)],
+    ["doctor 10 Jan 11am", at(2027, 1, 10, 11)],
+    ["exam Feb 3rd at 2 pm", at(2027, 2, 3, 14)],
+    ["renew 5/1/2027 at 4", at(2027, 1, 5, 16)],
+    ["renew 25/12/26", at(2026, 12, 25, 9)],
+    ["meeting on monday at 5pm", at(2026, 12, 14, 17)],
+    ["aaj shaam 5:30 baje", at(2026, 12, 12, 17, 30)],
+    ["dedh baje chai", at(2026, 12, 12, 13, 30)],
+    ["kal shaam doodh", at(2026, 12, 13, 18)],
+    ["raat 12 baje dawa", at(2026, 12, 13)],
+    ["20 tarikh ko kiraya", at(2026, 12, 20, 9)],
+    ["2 ghante baad call", NOW + 2 * 3_600_000],
+    ["in 2 days at 5 pm", at(2026, 12, 14, 17)],
+    ["कल शाम ५ बजे दूध लाना", at(2026, 12, 13, 17)],
+    ["५ जनवरी को बिल", at(2027, 1, 5, 9)],
+    ["2027-01-05", at(2027, 1, 5, 9)],
+    ["2027-01-05T10:30:00Z", Date.parse("2027-01-05T10:30:00Z")],
+    ["29 Feb", at(2028, 2, 29, 9)],
+  ])("%s", (text, want) => {
+    expect(reminder.parseDue(text, NOW)).toBe(want);
+  });
+
+  it("reads a repeat, and names what it cannot read instead of guessing", () => {
+    expect(when.readWhen("take the pill every day at 9 pm", NOW)).toEqual({
+      at: at(2026, 12, 12, 21),
+      repeat: { every: "day", hour: 21, minute: 0 },
+      unclear: null,
+    });
+    expect(when.readWhen("har somvar subah 8 baje", NOW).at).toBe(at(2026, 12, 14, 8));
+    expect(when.readWhen("every day from tomorrow at 9 pm", NOW).at).toBe(at(2026, 12, 13, 21));
+    expect(when.readWhen("har saal 5 january ko", NOW)).toMatchObject({
+      at: at(2027, 1, 5, 9),
+      repeat: { every: "year", month: 0, dayOfMonth: 5 },
+    });
+    expect(when.readWhen("send the daily report tomorrow", NOW)).toMatchObject({
+      at: at(2026, 12, 13, 9),
+      repeat: null,
+    });
+    for (const text of [
+      "pay on 30 feb",
+      "rent at the end of the month",
+      "every 2 days",
+      "call in a few days",
+    ])
+      expect(when.readWhen(text, NOW), text).toMatchObject({
+        at: null,
+        unclear: expect.any(String),
+      });
+  });
+
+  it("agrees with the renderer on every shared schedule", () => {
+    for (const text of [
+      "daily 9am",
+      "har roz shaam 6 baje",
+      "every monday at 8:30am",
+      "weekdays at 7pm",
+      "monthly on the 5th at 10am",
+      "har mahine 3 tarikh",
+      "weekly",
+      "hourly",
+    ])
+      expect(when.parseRecurrence(text), text).toEqual(parseRecurrence(text));
   });
 });
 

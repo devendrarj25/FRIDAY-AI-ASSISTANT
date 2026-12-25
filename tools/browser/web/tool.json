@@ -55,7 +55,18 @@
         "query": "FRIDAY assistant",
         "limit": 2
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "search the web for {query}",
+        "google {query}",
+        "look up {query} online",
+        "internet par {query} dhundo",
+        "{query} ke baare me net par search karo",
+        "इंटरनेट पर {query} खोजो",
+        "net par search karo {query}",
+        "find {query} online"
+      ],
+      "network": true
     },
     "research": {
       "summary": "Research a question across several pages",
@@ -87,7 +98,15 @@
         "query": "example domain",
         "depth": 1
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "research {query}",
+        "do a deep research on {query}",
+        "{query} par research karo",
+        "find out everything about {query} from several pages",
+        "{query} पर रिसर्च करो"
+      ],
+      "network": true
     },
     "extract_text": {
       "summary": "Read the text of a web page",
@@ -119,7 +138,16 @@
         "url": "https://example.com",
         "maxChars": 800
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "get the text of {url}",
+        "read the article at {url}",
+        "{url} ka text nikalo",
+        "{url} ka article padho",
+        "{url} का टेक्स्ट निकालो",
+        "what does this article say {url}"
+      ],
+      "network": true
     },
     "extract_links": {
       "summary": "List the links on a web page",
@@ -144,7 +172,14 @@
       "example": {
         "url": "https://example.com"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "list the links on {url}",
+        "{url} ke saare links nikalo",
+        "{url} के सारे लिंक निकालो",
+        "all the links from {url}"
+      ],
+      "network": true
     },
     "preview": {
       "summary": "Preview a URL",
@@ -176,7 +211,9 @@
         "url": "https://example.com",
         "maxChars": 200
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": ["preview {url}", "give me a quick preview of {url}", "{url} ka preview dikhao"],
+      "network": true
     },
     "download": {
       "summary": "Download a file into the FRIDAY folder",
@@ -207,7 +244,13 @@
         "url": "https://example.com",
         "name": "example.html"
       },
-      "approvalPrompt": "FRIDAY wants to DOWNLOAD “{url}” into the FRIDAY folder. Allow this?"
+      "approvalPrompt": "FRIDAY wants to DOWNLOAD “{url}” into the FRIDAY folder. Allow this?",
+      "phrases": [
+        "save {url} into the friday folder",
+        "download the page file {url} into the workspace",
+        "{url} ko friday folder me save karo"
+      ],
+      "network": true
     }
   },
   "aliases": {

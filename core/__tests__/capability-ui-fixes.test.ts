@@ -31,6 +31,7 @@ import {
   type CapabilityIndex,
 } from "../../src/lib/friday/capability-trees";
 import { updatesSource } from "./helpers/updates-source";
+import { toolsPageSource } from "./helpers/tools-page-source";
 
 const read = (file: string) =>
   readFileSync(path.join(import.meta.dirname, "..", "..", file), "utf8").replace(/\r\n/g, "\n");
@@ -267,18 +268,20 @@ describe("rows keep their identity when the list shifts", () => {
   it.each(["skills", "agents", "plugins", "workflows", "tools"])(
     "%s keys its rows by capability id",
     (route) => {
-      const source = read(`src/routes/${route}.tsx`);
+      const source = route === "tools" ? toolsPageSource() : read(`src/routes/${route}.tsx`);
       expect(source).toMatch(/<DataTable[\s\S]{0,400}rowKey=\{/);
     },
   );
 });
 
 describe("tools passes the toggle-busy flag to the reset button", () => {
-  it("the toggle is guarded while it runs, and Reset follows the same flag", () => {
-    const source = read("src/routes/tools.tsx");
-    expect(source).toMatch(/const \[busyId, setBusyId\]/);
-    expect(source).toMatch(/<ResetBuiltinButton[\s\S]{0,300}disabled=\{Boolean\(busyId\)\}/);
-    expect(source).toMatch(/finally\b[\s\S]{0,40}setBusyId\(null\)/);
+  it("each toolkit's switch is guarded while it runs, and Reset follows the same flag", () => {
+    const source = toolsPageSource();
+    // Busy is per toolkit: a slow switch, or a removal that waits for an approval, never holds the other rows.
+    expect(source).toMatch(/const \[busyIds, setBusyIds\] = useState<ReadonlySet<string>>/);
+    expect(source).toMatch(/busy=\{bulkBusy !== null \|\| busyIds\.has\(openRow\.id\)\}/);
+    expect(source).toMatch(/<ResetBuiltinButton[\s\S]{0,300}disabled=\{busy\}/);
+    expect(source).toMatch(/finally\b[\s\S]{0,60}setBusy\((?:row|t\.id), false\)/);
   });
 });
 

@@ -71,8 +71,16 @@ try {
       }
     }
     'display' {
+      # Win32_VideoController.AdapterRAM is a 32-bit number, wrong above 4 GB; the driver's registry key holds the real one.
+      $memory = @{}
+      $class = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
+      foreach ($key in @(Get-ChildItem -Path $class -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^\d{4}$' })) {
+        $row = Get-ItemProperty -Path $key.PSPath -ErrorAction SilentlyContinue
+        # A driver may keep something else there; then the size is left unknown.
+        try { if ($row.DriverDesc -and $row.'HardwareInformation.qwMemorySize') { $memory[[string]$row.DriverDesc] = [long]$row.'HardwareInformation.qwMemorySize' } } catch { }
+      }
       $adapters = @(Get-CimInstance -ClassName 'Win32_VideoController' | ForEach-Object {
-        @{ name = $_.Name; driver = $_.DriverVersion; width = $_.CurrentHorizontalResolution; height = $_.CurrentVerticalResolution; refreshHz = $_.CurrentRefreshRate; bitsPerPixel = $_.CurrentBitsPerPixel; ramBytes = $_.AdapterRAM }
+        @{ name = $_.Name; driver = $_.DriverVersion; width = $_.CurrentHorizontalResolution; height = $_.CurrentVerticalResolution; refreshHz = $_.CurrentRefreshRate; bitsPerPixel = $_.CurrentBitsPerPixel; ramBytes = $memory[[string]$_.Name] }
       })
       Send @{ ok = $true; adapters = $adapters }
     }

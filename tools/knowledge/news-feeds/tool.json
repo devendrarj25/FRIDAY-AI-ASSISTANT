@@ -82,7 +82,12 @@
         "name": "Hacker News"
       },
       "approvalPrompt": "FRIDAY wants to SAVE the feed {url} to your feed list. Allow this?",
-      "phrases": ["subscribe to {url}", "ye feed add karo {url}"],
+      "phrases": [
+        "subscribe to {url}",
+        "ye feed add karo {url}",
+        "add the feed {url}",
+        "follow the blog {url}"
+      ],
       "network": true
     },
     "remove_feed": {
@@ -152,7 +157,12 @@
         "limit": 5
       },
       "approvalPrompt": null,
-      "phrases": ["what's new on {name}", "meri feeds me kya naya hai", "read my feeds"],
+      "phrases": [
+        "what's new on {name}",
+        "meri feeds me kya naya hai",
+        "read my feeds",
+        "read the newest items of my feeds"
+      ],
       "network": true
     },
     "headlines": {
@@ -198,9 +208,13 @@
       "approvalPrompt": null,
       "phrases": [
         "latest news on {topic}",
-        "aaj ki khabar",
         "{topic} ki taaza khabar",
-        "आज की खबरें"
+        "आज की खबरें",
+        "today's news headlines",
+        "aaj ki taaza khabar sunao",
+        "आज की ताज़ा खबर बताओ",
+        "{topic} ki khabar",
+        "any news about {topic}"
       ],
       "network": true
     },

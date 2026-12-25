@@ -106,6 +106,8 @@ class _Gui:
 def gui(monkeypatch):
     fake = _Gui()
     monkeypatch.setattr(control, "_pyautogui", lambda: fake)
+    # On Windows the characters go out through SendInput; here they land in the same record.
+    monkeypatch.setattr(control, "_send_text", lambda g, text, interval: g.typewrite(text) or len(text))
     return fake
 
 
@@ -253,7 +255,7 @@ class _Ocr:
 
         self.mss = types.SimpleNamespace(mss=lambda: Sct())
         self.py = types.SimpleNamespace(
-            pytesseract=Tess, image_to_string=lambda _image, lang: "Enter your password: secret"
+            pytesseract=Tess, image_to_string=lambda _image, lang, timeout: "Enter your password: secret"
         )
 
     def run(self, **kwargs):

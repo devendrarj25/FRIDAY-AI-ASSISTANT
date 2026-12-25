@@ -3,7 +3,15 @@
  * (`setCapabilitiesEnabled`, one IPC call, one `capabilities:changed`). The page owns the plan and the
  * confirmation; this bar only names the choices.
  */
-import { Loader2, RotateCcw, ShieldCheck, ToggleLeft, ToggleRight, PowerOff } from "lucide-react";
+import {
+  Loader2,
+  PowerOff,
+  RotateCcw,
+  ShieldCheck,
+  ToggleLeft,
+  ToggleRight,
+  X,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import type { BulkKind } from "./tool-model";
@@ -11,8 +19,10 @@ import type { BulkKind } from "./tool-model";
 export function ToolBulkBar({
   shown,
   selected,
+  hidden,
   allShownSelected,
   onSelectShown,
+  onClearSelection,
   onBulk,
   onRestore,
   busy,
@@ -23,8 +33,11 @@ export function ToolBulkBar({
   shown: number;
   /** Rows ticked, across filters. */
   selected: number;
+  /** Ticked rows the filters do not show. */
+  hidden: number;
   allShownSelected: boolean;
   onSelectShown: (checked: boolean) => void;
+  onClearSelection: () => void;
   onBulk: (kind: BulkKind) => void;
   onRestore: () => void;
   busy: BulkKind | "restore" | null;
@@ -48,12 +61,28 @@ export function ToolBulkBar({
           disabled={off || shown === 0}
           aria-label="Select all shown"
         />
-        <span>{selected ? `${selected} selected` : "Select all shown"}</span>
+        <span>
+          {selected
+            ? `${selected} selected${hidden ? `, ${hidden} hidden by filters` : ""}`
+            : "Select all shown"}
+        </span>
       </label>
+      {selected ? (
+        <Button
+          size="sm"
+          variant="ghost"
+          className="h-7 px-2 text-note"
+          disabled={off}
+          onClick={() => onClearSelection()}
+        >
+          <X className="size-3.5" />
+          Clear selection
+        </Button>
+      ) : null}
       <span className="mx-1 hidden h-4 w-px bg-border sm:block" aria-hidden="true" />
       <Button
         size="sm"
-        variant="outline"
+        variant={selected ? "default" : "outline"}
         className="h-7 px-2 text-note"
         disabled={off || selected === 0}
         onClick={() => onBulk("on-selected")}

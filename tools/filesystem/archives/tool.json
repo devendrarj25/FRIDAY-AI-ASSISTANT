@@ -41,7 +41,13 @@
       "example": {
         "archive": "pack.zip"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "what is inside the zip {archive}",
+        "list the files in the archive {archive}",
+        "{archive} zip me kya hai",
+        "{archive} ज़िप में क्या है"
+      ]
     },
     "extract": {
       "summary": "Extract an archive",
@@ -72,7 +78,14 @@
         "archive": "pack.zip",
         "dest": "extracted"
       },
-      "approvalPrompt": "FRIDAY wants to EXTRACT “{archive}” inside the FRIDAY folder. Allow this?"
+      "approvalPrompt": "FRIDAY wants to EXTRACT “{archive}” inside the FRIDAY folder. Allow this?",
+      "phrases": [
+        "unzip {archive}",
+        "extract {archive} to {dest}",
+        "extract the archive {archive}",
+        "{archive} ko unzip karo",
+        "{archive} को अनज़िप करो"
+      ]
     },
     "create": {
       "summary": "Pack files into an archive",
@@ -103,7 +116,15 @@
         "source": "sample.txt",
         "dest": "pack.tar.gz"
       },
-      "approvalPrompt": "FRIDAY wants to PACK “{source}” into “{dest}” inside the FRIDAY folder. Allow this?"
+      "approvalPrompt": "FRIDAY wants to PACK “{source}” into “{dest}” inside the FRIDAY folder. Allow this?",
+      "phrases": [
+        "zip {source} to {dest}",
+        "zip the folder {source}",
+        "pack {source} into {dest}",
+        "{source} ka zip banao",
+        "{source} ko zip karke {dest} me rakho",
+        "{source} की ज़िप बनाओ"
+      ]
     }
   },
   "aliases": {

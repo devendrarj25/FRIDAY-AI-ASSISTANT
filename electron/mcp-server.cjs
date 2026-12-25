@@ -13,6 +13,7 @@ const billing = require("./billing-firewall.cjs");
 const catalog = require("./mcp-catalog.cjs");
 const proto = require("./mcp-protocol.cjs");
 const awareness = require("./mcp-awareness.cjs");
+const toolkits = require("./mcp-toolkits.cjs");
 
 const PAIR_TTL_MS = 5 * 60 * 1000;
 const APPROVAL_TTL_MS = 2 * 60 * 1000;
@@ -20,6 +21,13 @@ const RATE_LIMIT = 30;
 const RATE_WINDOW_MS = 10_000;
 const BODY_CAP = 1_000_000;
 const LIST_TTL_MS = 60_000;
+/** How long friday.run_task waits before it answers with the state the task has now. */
+const TASK_WAIT_MS = 20_000;
+const MAX_TASKS = 200;
+/** Task states that no longer change; anything else is asked of the kernel again. */
+const TASK_ENDED = new Set(["done", "failed", "cancelled"]);
+/** An awareness answer is already bounded and scrubbed; a cut JSON text would be no use to a client. */
+const AWARENESS_CAP = 64_000;
 const PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 function nowOf(server) {
@@ -56,6 +64,9 @@ function createServer(options = {}) {
     memory: [],
     thread: [],
     tasks: [],
+    // The kernel runs this process started: task id -> {promise, cancel}. Never saved.
+    running: new Map(),
+    taskWaitMs: Number(options.taskWaitMs) > 0 ? Number(options.taskWaitMs) : TASK_WAIT_MS,
     reminders: [],
     calendar: [],
     activity: [],
@@ -173,6 +184,7 @@ function halt(server) {
   server.halted = true;
   for (const id of server.inflight) server.cancelled.add(id);
   server.inflight.clear();
+  for (const run of server.running.values()) run.cancel();
   record(server, "", "halt", "stop everything");
   return { ok: true, halted: true };
 }
@@ -317,6 +329,22 @@ function notifyChanged(server) {
   pushListen(server, "notifications/resources/list_changed", {});
 }
 
+/**
+ * One resource has a new answer: the clients that subscribed to it are told, once until they read their notices.
+ * Main calls this for friday://catalog when a switch, a tool or its health changes.
+ */
+function notifyResource(server, uri) {
+  const method = "notifications/resources/updated";
+  for (const [clientId, uris] of server.subs) {
+    if (!uris.has(uri)) continue;
+    const waiting = server.notes.some(
+      (note) => note.clientId === clientId && note.method === method && note.params?.uri === uri,
+    );
+    if (!waiting) server.notes.push({ clientId, method, params: { uri } });
+  }
+  pushListen(server, method, { uri });
+}
+
 function sseFrame(message) {
   return `data: ${JSON.stringify(message)}\n\n`;
 }
@@ -335,8 +363,10 @@ function honoredNotifications(asked) {
   return honored;
 }
 
-function listenWants(sub, method) {
+function listenWants(sub, method, params) {
   const honored = sub.honored || {};
+  if (method === "notifications/resources/updated")
+    return (honored.resourceSubscriptions || []).includes(String(params?.uri || ""));
   if (method === "notifications/tools/list_changed") return honored.toolsListChanged === true;
   if (method === "notifications/prompts/list_changed") return honored.promptsListChanged === true;
   if (method === "notifications/resources/list_changed") {
@@ -349,7 +379,7 @@ function listenWants(sub, method) {
 
 function pushListen(server, method, params) {
   for (const sub of server.listens.values()) {
-    if (sub.closed || !listenWants(sub, method)) continue;
+    if (sub.closed || !listenWants(sub, method, params)) continue;
     const note = {
       jsonrpc: "2.0",
       method,
@@ -458,31 +488,32 @@ async function fridayTool(server, client, name, args, ctx) {
       steps.map((step) => `${step.n}. ${step.text}`).join("\n"),
     );
   }
-  if (name === "friday.run_task") {
-    const taskId = String(args.taskId || nextId(server, "task"));
-    const existing = server.tasks.find((task) => task.id === taskId);
-    if (existing && existing.status === "done") {
-      return textResult(ctx.version, existing, `Task ${taskId} is ${existing.status}.`);
-    }
-    const task = existing || {
-      id: taskId,
-      goal: String(args.goal || ""),
-      status: "running",
-      steps: 0,
-    };
-    if (!existing) server.tasks.push(task);
-    for (let step = task.steps + 1; step <= 3; step += 1) {
-      if (server.halted || server.cancelled.has(ctx.requestId)) {
-        task.status = "cancelled";
-        return errorResult(ctx.version, `Task ${taskId} was cancelled.`);
-      }
-      task.steps = step;
-      ctx.progress?.(step, 3);
-    }
-    task.status = "done";
-    task.finishedAt = nowOf(server);
-    return textResult(ctx.version, { ...task, instruction: false }, `Task ${taskId} finished.`);
+  if (name === "friday.tools.search") {
+    if (typeof server.deps.toolkits?.items !== "function")
+      return errorResult(
+        ctx.version,
+        "FRIDAY's tools are not connected. Open FRIDAY and try again.",
+      );
+    const source = server.deps.toolkits;
+    const found = toolkits.searchTools(source.items(), {
+      query: String(args.query || "").slice(0, 200),
+      limit: args.limit,
+      online: typeof source.online === "function" ? source.online() !== false : true,
+      health: typeof source.health === "function" ? source.health() : null,
+      scopes: client.scopes,
+    });
+    return textResult(
+      ctx.version,
+      { ...found, instruction: false },
+      found.tools.length
+        ? found.tools
+            .map((row) => `${row.tool} ${row.action} (${row.risk}): ${row.summary}`)
+            .join("\n")
+        : "No tool that is on matches. The owner turns tools on in FRIDAY, Tools.",
+    );
   }
+  if (name === "friday.tools.call") return callToolkit(server, client, ctx);
+  if (name === "friday.run_task") return runTask(server, client, args, ctx);
   if (name === "friday.task.result") {
     const task = server.tasks.find((row) => row.id === args.taskId);
     if (!task)
@@ -490,7 +521,8 @@ async function fridayTool(server, client, name, args, ctx) {
         ctx.version,
         "That task is not on this PC. Start it with friday.run_task.",
       );
-    return textResult(ctx.version, task, `Task ${task.id} is ${task.status}.`);
+    await refreshTask(server, task);
+    return textResult(ctx.version, taskView(task), taskText(task));
   }
   if (name === "friday.memory.search" || name === "friday.memory.read") {
     const rows = server.memory.filter((row) => !row.sensitive);
@@ -570,8 +602,14 @@ async function fridayTool(server, client, name, args, ctx) {
       "The message is in the conversation. Nothing was spoken.",
     );
   }
-  if (name === "friday.tasks.list")
-    return textResult(ctx.version, { tasks: server.tasks }, `${server.tasks.length} tasks.`);
+  if (name === "friday.tasks.list") {
+    await refreshTasks(server);
+    return textResult(
+      ctx.version,
+      { tasks: server.tasks.map(taskView) },
+      `${server.tasks.length} tasks.`,
+    );
+  }
   if (name === "friday.reminders.list")
     return textResult(
       ctx.version,
@@ -695,6 +733,226 @@ async function fridayTool(server, client, name, args, ctx) {
   return errorResult(ctx.version, `Unknown tool ${name}.`);
 }
 
+/* ------------------------------------------------------------------ toolkits */
+
+/** Runs the toolkit action dispatchTool resolved and approved, through the desktop's own gate and run log. */
+async function callToolkit(server, client, ctx) {
+  const call = ctx.toolkitCall;
+  if (!call) return errorResult(ctx.version, "That tool could not be resolved. Search again.");
+  let result;
+  try {
+    result = await server.deps.toolkits.invoke(call.id, call.input);
+  } catch (error) {
+    result = { ok: false, error: String(error?.message || error) };
+  }
+  record(server, client.id, "tool.exec", call.id);
+  if (!result || typeof result !== "object")
+    return errorResult(ctx.version, "The tool gave no answer.");
+  const base = { tool: call.id, risk: call.risk, provenance: "tool", instruction: false };
+  // The desktop decides again after the run: an answer it marks as the owner's own never leaves.
+  if (result.private === true || result.sensitive === true)
+    return textResult(
+      ctx.version,
+      { ...base, status: result.ok ? "ok" : "error", withheld: true },
+      "The tool ran. Its output is for the owner only.",
+      { isError: result.ok !== true },
+    );
+  if (result.ok !== true) {
+    const inner = result.value && typeof result.value === "object" ? result.value : {};
+    const message = String(result.error || "The tool failed.").slice(0, 600);
+    const install = result.needsInstall || inner.needsInstall;
+    return textResult(
+      ctx.version,
+      {
+        ...base,
+        status: "error",
+        message,
+        ...(result.denied ? { denied: true } : {}),
+        ...(result.offline || inner.offline ? { offline: true } : {}),
+        ...(result.unsupported || inner.unsupported ? { unsupported: true } : {}),
+        ...(install ? { needsInstall: String(install.name || install.catalogId || "") } : {}),
+      },
+      message,
+      { isError: true },
+    );
+  }
+  const text =
+    typeof result.value === "string" ? result.value : JSON.stringify(result.value ?? null);
+  // What a tool read from the owner's files or memory follows the same rule as friday.files.read.
+  if (call.scopes.some((scope) => scope === "files" || scope === "memory") && sensitive(text))
+    return textResult(
+      ctx.version,
+      { ...base, status: "ok", withheld: true },
+      "The tool ran, but its result looks sensitive and was not returned.",
+    );
+  const capped = proto.capText(text);
+  return textResult(
+    ctx.version,
+    {
+      ...base,
+      status: "ok",
+      // The value itself while it is small; a long or redacted answer is given once, as text.
+      ...(capped.text === text
+        ? { value: result.value ?? null }
+        : { text: capped.text, truncated: capped.truncated }),
+    },
+    text,
+  );
+}
+
+/* --------------------------------------------------------------------- tasks */
+
+/** What a client reads about a task: no client id and no kernel id. */
+function taskView(task) {
+  const view = { ...task, instruction: false };
+  delete view.clientId;
+  delete view.kernelTaskId;
+  return view;
+}
+
+function taskText(task) {
+  if (task.status === "waiting-approval")
+    return `Task ${task.id} waits for the owner's yes in FRIDAY. Read it later with friday.task.result.`;
+  if (task.status === "done")
+    return `Task ${task.id} is done.${task.output ? `\n${task.output}` : ""}`;
+  if (TASK_ENDED.has(task.status) || task.error)
+    return `Task ${task.id} is ${task.status}${task.error ? `: ${task.error}` : ""}.`;
+  return `Task ${task.id} is ${task.status}. Read it later with friday.task.result.`;
+}
+
+/** Copies the kernel's own word about a task; nothing is guessed, and a finished task does not change again. */
+function applyTaskState(server, task, outcome) {
+  if (!outcome || typeof outcome !== "object") return;
+  if (outcome.taskId) task.kernelTaskId = String(outcome.taskId);
+  const status = String(outcome.state || "");
+  if (status) task.status = status;
+  if (Number.isFinite(outcome.steps)) task.steps = Number(outcome.steps);
+  if (outcome.error) task.error = proto.redactSecrets(String(outcome.error)).slice(0, 400);
+  else delete task.error;
+  if (outcome.results !== undefined && outcome.results !== null) {
+    const text = JSON.stringify(outcome.results);
+    if (text !== "[]")
+      task.output = sensitive(text)
+        ? "The result looks sensitive, so it is only shown in FRIDAY."
+        : proto.capText(text).text;
+  }
+  if (TASK_ENDED.has(task.status) && !task.finishedAt) task.finishedAt = nowOf(server);
+}
+
+/** Asks the kernel for the state of a task that has not ended and that no run in this process is following. */
+async function refreshTask(server, task) {
+  if (TASK_ENDED.has(task.status) || server.running.has(task.id)) return;
+  if (!task.kernelTaskId || typeof server.deps.taskState !== "function") {
+    task.status = "unknown";
+    task.error = "FRIDAY's kernel has no record of this task";
+    return;
+  }
+  try {
+    applyTaskState(server, task, await server.deps.taskState(task.kernelTaskId));
+  } catch {
+    /* the kernel does not answer now: the last known state stands */
+  }
+}
+
+async function refreshTasks(server) {
+  for (const task of server.tasks) await refreshTask(server, task);
+}
+
+/**
+ * friday.run_task: the kernel's planner runs the goal (its own gates, approvals and Stop everything apply), and the
+ * answer is the state the kernel reports. A run that is longer than the wait answers `running`; the run goes on.
+ */
+async function runTask(server, client, args, ctx) {
+  const stopped = () => server.halted || server.cancelled.has(ctx.requestId);
+  const goal = String(args.goal || "").trim();
+  const asked = String(args.taskId || "").slice(0, 80);
+  const existing = asked ? server.tasks.find((row) => row.id === asked) : null;
+  if (existing) {
+    await refreshTask(server, existing);
+    return textResult(ctx.version, taskView(existing), taskText(existing));
+  }
+  if (stopped()) return errorResult(ctx.version, "The task was cancelled before it started.");
+  if (!goal) return errorResult(ctx.version, "Give a goal to run.");
+  if (sensitive(goal)) return errorResult(ctx.version, "Sensitive text is not sent to a model.");
+  if (typeof server.deps.runTask !== "function")
+    return errorResult(
+      ctx.version,
+      "The task runner is not connected, so nothing was started. Open FRIDAY and try again.",
+    );
+  const task = {
+    id: asked || nextId(server, "task"),
+    goal,
+    status: "running",
+    steps: 0,
+    startedAt: nowOf(server),
+    clientId: client.id,
+  };
+  server.tasks.push(task);
+  if (server.tasks.length > MAX_TASKS) server.tasks.shift();
+  let total = 0;
+  let open = true;
+  let cancelWanted = false;
+  const cancelNow = () => {
+    if (task.kernelTaskId && typeof server.deps.cancelTask === "function")
+      Promise.resolve(server.deps.cancelTask(task.kernelTaskId)).catch(() => undefined);
+  };
+  const onEvent = (event) => {
+    if (!event || typeof event !== "object") return;
+    if (event.taskId && !task.kernelTaskId) {
+      task.kernelTaskId = String(event.taskId);
+      if (cancelWanted) cancelNow();
+    }
+    if (event.type === "planned" && Array.isArray(event.steps)) total = event.steps.length;
+    if (event.type === "done" && event.stepId) {
+      task.steps += 1;
+      if (open) ctx.progress?.(task.steps, Math.max(total, task.steps));
+    }
+  };
+  let settleWait = () => undefined;
+  const cancelled = new Promise((resolve) => {
+    settleWait = resolve;
+  });
+  const run = {
+    clientId: client.id,
+    requestId: ctx.requestId,
+    cancel() {
+      if (cancelWanted) return;
+      cancelWanted = true;
+      cancelNow();
+      settleWait("cancelled");
+    },
+  };
+  server.running.set(task.id, run);
+  const work = Promise.resolve()
+    .then(() => server.deps.runTask({ goal, key: `mcp-${crypto.randomUUID()}` }, onEvent))
+    .then(
+      (outcome) => applyTaskState(server, task, { state: "failed", ...outcome }),
+      (error) =>
+        applyTaskState(server, task, {
+          // The connection ended, not necessarily the task: the kernel is asked for its state on the next read.
+          state: task.kernelTaskId ? "unknown" : "failed",
+          error: String(error?.message || error),
+        }),
+    )
+    .finally(() => {
+      server.running.delete(task.id);
+      record(server, client.id, `task.${task.status}`, task.id);
+    });
+  let timer = null;
+  const waited = new Promise((resolve) => {
+    timer = setTimeout(() => resolve("waited"), server.taskWaitMs);
+    if (timer.unref) timer.unref();
+  });
+  const why = await Promise.race([work, waited, cancelled]);
+  clearTimeout(timer);
+  open = false;
+  if (why === "cancelled")
+    return errorResult(ctx.version, `Task ${task.id} was asked to stop. It is being cancelled.`);
+  return textResult(ctx.version, taskView(task), taskText(task), {
+    isError: task.status === "failed" || task.status === "cancelled",
+  });
+}
+
 async function fileTool(server, client, name, args, ctx) {
   const located = proto.confinePath(server.workspace, args.path || ".");
   if (!located.ok) return errorResult(ctx.version, located.error);
@@ -762,13 +1020,33 @@ async function fileTool(server, client, name, args, ctx) {
   }
 }
 
-function openApproval(server, client, tool, args) {
+/** JSON with sorted keys, so the same call always gives the same text. */
+function stableJson(value) {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  if (value && typeof value === "object")
+    return `{${Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableJson(value[key])}`)
+      .join(",")}}`;
+  return JSON.stringify(value) ?? "null";
+}
+
+/** What one approval is for: this tool, this tier and exactly these arguments. */
+function approvalHash(tool, args, call) {
+  const rest = { ...args };
+  delete rest._fridayApproval;
+  return proto.sha256(stableJson([tool.name, tool._friday.risk, call ? call.id : "", rest]));
+}
+
+function openApproval(server, client, tool, args, call) {
   const id = nextId(server, "apr");
   const row = {
     id,
     clientId: client.id,
-    tool: tool.name,
-    args,
+    // The owner reads which action it is, with a secret argument masked.
+    tool: call ? `${tool.name} ${call.id}` : tool.name,
+    args: call ? call.shown : args,
+    hash: approvalHash(tool, args, call),
     risk: tool._friday.risk,
     at: nowOf(server),
     expiresAt: nowOf(server) + APPROVAL_TTL_MS,
@@ -781,7 +1059,8 @@ function openApproval(server, client, tool, args) {
 
 function decideApproval(server, id, status) {
   const row = server.approvals.get(id);
-  if (!row) return { ok: false, error: "That approval is not waiting." };
+  if (!row || row.status !== "pending")
+    return { ok: false, error: "That approval is not waiting." };
   if (nowOf(server) > row.expiresAt) {
     row.status = "expired";
     return { ok: false, error: "That approval has expired." };
@@ -791,16 +1070,39 @@ function decideApproval(server, id, status) {
   return { ok: true, approval: row };
 }
 
-async function dispatchTool(server, client, tool, args, params, ctx) {
+async function dispatchTool(server, client, asked, args, params, ctx) {
   if (server.halted)
     return errorResult(ctx.version, "Stop everything is on. Resume FRIDAY before calling tools.");
-  if (!scopeAllows(client, tool))
+  if (!scopeAllows(client, asked))
     return errorResult(ctx.version, "This client does not have that scope.");
+  let tool = asked;
+  let call = null;
+  if (asked.name === "friday.tools.call") {
+    // The action it names decides the tier, the scopes and whether the owner is asked.
+    try {
+      call = toolkits.resolveToolCall(server.deps.toolkits, args);
+    } catch (error) {
+      call = { ok: false, error: String(error?.message || error).slice(0, 300) };
+    }
+    if (!call.ok) return errorResult(ctx.version, call.error);
+    tool = { ...asked, _friday: { ...asked._friday, risk: call.risk, scopes: call.scopes } };
+    if (!scopeAllows(client, tool))
+      return errorResult(
+        ctx.version,
+        `This client does not have that scope. ${call.id} needs: ${call.scopes.join(", ")}.`,
+      );
+    ctx.toolkitCall = call;
+  }
   if (needsApproval(server, client, tool)) {
     const id = String(args?._fridayApproval || params?.requestState || "");
     const row = id ? server.approvals.get(id) : null;
     const caps = params?._meta?.[proto.META_CLIENT_CAPS] || ctx.capabilities || {};
     if (row && row.clientId === client.id) {
+      // A yes covers the one call the owner read: the same tool with the same arguments, once.
+      if (row.hash !== approvalHash(tool, args, call))
+        return errorResult(ctx.version, "That approval is for a different call. Ask again.");
+      if (row.status === "used")
+        return errorResult(ctx.version, "That approval was already used. Ask again.");
       if (nowOf(server) > row.expiresAt) {
         row.status = "expired";
         return errorResult(ctx.version, "That approval has expired. Ask again.");
@@ -810,8 +1112,9 @@ async function dispatchTool(server, client, tool, args, params, ctx) {
         return errorResult(ctx.version, "The owner denied that call.");
       }
       if (row.status !== "approved") return pendingResult(ctx.version, row, caps);
+      row.status = "used";
     } else {
-      return pendingResult(ctx.version, openApproval(server, client, tool, args), caps);
+      return pendingResult(ctx.version, openApproval(server, client, tool, args, call), caps);
     }
   }
   const requestId = ctx.requestId;
@@ -834,6 +1137,8 @@ async function dispatchTool(server, client, tool, args, params, ctx) {
     return result;
   } finally {
     server.inflight.delete(requestId);
+    // A client numbers its calls again after it reconnects: an old cancel must not stop a new call.
+    server.cancelled.delete(requestId);
   }
 }
 
@@ -928,7 +1233,10 @@ async function readResource(server, uri) {
   if (uri === "friday://thread/recent")
     return { text: JSON.stringify(server.thread.slice(-20)), mimeType: "application/json" };
   if (uri === "friday://tasks")
-    return { text: JSON.stringify(server.tasks), mimeType: "application/json" };
+    return refreshTasks(server).then(() => ({
+      text: JSON.stringify(server.tasks.map(taskView)),
+      mimeType: "application/json",
+    }));
   if (uri.startsWith("friday://memory/")) {
     const row = server.memory.find((item) => item.id === uri.slice("friday://memory/".length));
     if (!row || row.sensitive) return null;
@@ -986,6 +1294,14 @@ async function handleMessage(server, message, ctx = {}) {
   if (message.id == null) {
     if (message.method === "notifications/cancelled") {
       server.cancelled.add(message.params?.requestId);
+      // Only the client that started a task ends it.
+      const sender = clientFromToken(
+        server,
+        ctx.token || message.params?._meta?.[proto.META_FRIDAY_TOKEN] || "",
+      );
+      for (const run of server.running.values())
+        if (sender && run.clientId === sender.id && run.requestId === message.params?.requestId)
+          run.cancel();
       const sub = server.listens.get(message.params?.requestId);
       if (sub) closeListen(server, sub, "cancelled");
     }
@@ -1112,7 +1428,10 @@ async function handleMessage(server, message, ctx = {}) {
         "That resource was not found.",
       );
     }
-    const capped = proto.capText(body.text);
+    const capped =
+      awareness.topicOf(uri) && body.text.length <= AWARENESS_CAP
+        ? { text: proto.redactSecrets(body.text) }
+        : proto.capText(body.text);
     return proto.jsonRpcResult(
       message.id,
       proto.listCache(version, {
@@ -1494,6 +1813,11 @@ function deskServer() {
   return shared;
 }
 
+/** The desk server's clients learn that a resource changed; nothing is created or loaded while the server is off. */
+function notifyDesk(uri) {
+  if (shared && shared.enabled) notifyResource(shared, uri);
+}
+
 function resetDesk() {
   stopDesk();
   shared = null;
@@ -1625,6 +1949,8 @@ module.exports = {
   exportState,
   importState,
   forgetMatching,
+  notifyResource,
+  notifyDesk,
   agentCard,
   handleDesk,
   deskServer,

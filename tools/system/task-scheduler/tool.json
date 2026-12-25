@@ -45,7 +45,13 @@
         "folder": "\\FRIDAY\\"
       },
       "approvalPrompt": null,
-      "phrases": ["list my scheduled tasks", "scheduled tasks dikhao"]
+      "phrases": [
+        "list my scheduled tasks",
+        "scheduled tasks dikhao",
+        "show the scheduled tasks",
+        "windows ke scheduled tasks dikhao",
+        "शेड्यूल किए टास्क दिखाओ"
+      ]
     },
     "task": {
       "summary": "Show one task: triggers, actions, last and next run",
@@ -76,7 +82,12 @@
         "name": "\\Microsoft\\Windows\\Defrag\\ScheduledDefrag"
       },
       "approvalPrompt": null,
-      "phrases": ["when does the defrag task run next"]
+      "phrases": [
+        "when does the defrag task run next",
+        "show the scheduled task {name}",
+        "{name} scheduled task kab chalega",
+        "when does the scheduled task {name} run"
+      ]
     },
     "history": {
       "summary": "Show a task's recent runs",
@@ -114,7 +125,11 @@
         "limit": 5
       },
       "approvalPrompt": null,
-      "phrases": ["when did the backup task last run", "task ki history dikhao"]
+      "phrases": [
+        "when did the backup task last run",
+        "task ki history dikhao",
+        "history of the scheduled task {name}"
+      ]
     },
     "enable": {
       "summary": "Turn on a FRIDAY scheduled task",
@@ -140,7 +155,12 @@
         "name": "Morning brief"
       },
       "approvalPrompt": "FRIDAY wants to turn on one of its scheduled tasks. Allow this?",
-      "phrases": ["turn on my FRIDAY task", "task chalu karo"]
+      "phrases": [
+        "turn on my FRIDAY task",
+        "task chalu karo",
+        "enable the scheduled task {name}",
+        "{name} scheduled task chalu karo"
+      ]
     },
     "disable": {
       "summary": "Turn off a FRIDAY scheduled task",
@@ -166,7 +186,12 @@
         "name": "Morning brief"
       },
       "approvalPrompt": "FRIDAY wants to turn off one of its scheduled tasks. Allow this?",
-      "phrases": ["turn off my FRIDAY task", "task band karo"]
+      "phrases": [
+        "turn off my FRIDAY task",
+        "task band karo",
+        "disable the scheduled task {name}",
+        "{name} scheduled task band karo"
+      ]
     },
     "run_now": {
       "summary": "Run a FRIDAY scheduled task now",
@@ -192,7 +217,12 @@
         "name": "Morning brief"
       },
       "approvalPrompt": "FRIDAY wants to run one of its scheduled tasks now. Allow this?",
-      "phrases": ["run my FRIDAY task now", "task abhi chalao"]
+      "phrases": [
+        "run my FRIDAY task now",
+        "task abhi chalao",
+        "run the scheduled task {name} now",
+        "{name} scheduled task abhi chalao"
+      ]
     },
     "create": {
       "summary": "Schedule a document to open, or a FRIDAY workflow to run (in \\FRIDAY\\ only)",
@@ -244,7 +274,7 @@
         "trigger": "daily",
         "at": "08:30",
         "kind": "run_friday_workflow",
-        "target": "morning-brief"
+        "target": "morning-briefing"
       },
       "approvalPrompt": "FRIDAY wants to create a scheduled task in its \\FRIDAY\\ folder. Allow this?",
       "phrases": [
@@ -276,7 +306,12 @@
         "name": "Morning brief"
       },
       "approvalPrompt": "FRIDAY wants to delete one of its scheduled tasks. Allow this?",
-      "phrases": ["delete my FRIDAY task", "task hata do"]
+      "phrases": [
+        "delete my FRIDAY task",
+        "task hata do",
+        "delete the scheduled task {name}",
+        "{name} scheduled task hatao"
+      ]
     }
   }
 }

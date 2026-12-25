@@ -8,7 +8,9 @@ async function run({ app } = {}) {
   if (!app) return { ok: false, error: "An application name is required." };
   const toolchain = require(path.join(ELECTRON, "toolchain.cjs"));
   const resolved = await toolchain.which(String(app));
-  return { ok: Boolean(resolved), app: String(app), path: resolved };
+  return resolved
+    ? { ok: true, app: String(app), path: resolved }
+    : { ok: false, app: String(app), path: null, error: `${app} was not found on this PC.` };
 }
 
 module.exports = { run };

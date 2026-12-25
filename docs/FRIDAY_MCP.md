@@ -154,6 +154,8 @@ Protocol `2026-07-28`. Kernel tools in the risk table: 80.
 | `friday.tasks.list` | safe | read |
 | `friday.thread.append` | write | write |
 | `friday.thread.read` | safe | read |
+| `friday.tools.call` | exec | read |
+| `friday.tools.search` | safe | read |
 | `friday.web.search` | safe | read |
 | `kernel.archive.create` | write | write, files |
 | `kernel.archive.extract` | write | write, files |

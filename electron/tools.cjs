@@ -10,11 +10,11 @@ const path = require("path");
 const capabilities = require("./capabilities.cjs");
 const { lazyModule } = require("./lazy-module.cjs");
 
-// Loaded by the first workspace tool that needs the sandbox, not when this file is read.
-const sandbox = lazyModule(() => require("./sandbox.cjs"));
 const toolPack = lazyModule(() => require("./tool-pack.cjs"));
 // The shared helpers a shipped toolkit runs with (programs, Python, PowerShell, folders, fetch, health).
 const toolkitRuntime = lazyModule(() => require("./toolkit-runtime.cjs"));
+// What an added tool's folder holds now, its run in the sandbox, its settings and its versions.
+const lifecycle = lazyModule(() => require("./tool-lifecycle.cjs"));
 
 function isRoots(value) {
   return Boolean(
@@ -37,9 +37,56 @@ function normalizeRoots(rootOrRoots) {
  * shared: the runnable check and the id lookup are no longer repeated for every call.
  */
 function decorated(roots) {
-  return capabilities.derived(roots, "tools:runnable", (report) =>
+  const items = capabilities.derived(roots, "tools:runnable", (report) =>
     (report.items || []).filter((item) => item.tree === "tools").map(withRunnable),
   );
+  return items.some(isAdded) ? items.map((item) => (isAdded(item) ? asOnDisk(item) : item)) : items;
+}
+
+const isAdded = (item) => item.origin === "workspace" && Boolean(item.manifestFile);
+const liveItems = new WeakMap();
+
+/**
+ * An added tool as its files are now, never only as its manifest says: every action's tier raised to what the code of every
+ * file does, off when its files changed since the sandbox check (`changedOnDisk`), off while it has no code (`draft`). The
+ * catalogue is cached until a folder changes, and an edited helper file does not change one, so this reads the file stamps.
+ */
+function asOnDisk(item) {
+  const state = lifecycle.diskState(item.path);
+  const known = liveItems.get(item);
+  if (known && known.state === state) return known.item;
+  const blocked = Boolean(state.problem) || state.draft;
+  const actions = (item.actions || []).map((action) => {
+    const effectiveRisk = action.kernelTool
+      ? action.effectiveRisk
+      : capabilities.maxRisk(action.effectiveRisk || action.risk, state.derived);
+    // A tier raised to exec is off until the owner turns it on, as any exec action is.
+    const byDefault =
+      action.source === "default" && effectiveRisk === "exec" && action.effectiveRisk !== "exec";
+    return {
+      ...action,
+      ...(action.kernelTool ? {} : { risk: effectiveRisk }),
+      effectiveRisk,
+      enabled: Boolean(action.enabled) && !blocked && !byDefault,
+    };
+  });
+  const enabled = actions.some((action) => action.enabled);
+  const live = {
+    ...item,
+    actions,
+    risk: actions.reduce((top, action) => capabilities.maxRisk(top, action.effectiveRisk), "safe"),
+    enabled,
+    runnable: item.runnable && !state.draft,
+    language: state.language,
+    ...(state.installedAt ? { installedAt: state.installedAt } : {}),
+    ...(enabled ? {} : { stateSummary: "off" }),
+    ...(state.source ? { source: state.source } : {}),
+    ...(state.draft ? { draft: true } : {}),
+    ...(state.problem ? { changedOnDisk: true, changedReason: state.problem } : {}),
+    ...(state.warnings.length ? { warnings: state.warnings } : {}),
+  };
+  liveItems.set(item, { state, item: live });
+  return live;
 }
 
 function list(rootOrRoots) {
@@ -63,7 +110,7 @@ function entryFile(item) {
   if (!item || !item.path) return null;
   const declared = item.entry ? path.join(item.path, item.entry) : null;
   if (declared && fs.existsSync(declared) && fs.statSync(declared).isFile()) return declared;
-  for (const name of ["index.cjs", "index.js", "tool.cjs"]) {
+  for (const name of ["index.cjs", "index.js", "tool.cjs", "main.py"]) {
     const file = path.join(item.path, name);
     if (fs.existsSync(file) && fs.statSync(file).isFile()) return file;
   }
@@ -441,6 +488,9 @@ function resolveAction(rootOrRoots, id, input = {}) {
     action,
     args: { ...preset, ...raw },
     enabled: Boolean(action.enabled),
+    // The files of an added tool changed since its check, or it has no code yet: it does not run, and this says why.
+    ...(item.changedOnDisk ? { changed: true, blocked: item.changedReason } : {}),
+    ...(item.draft ? { draft: true, blocked: lifecycle.NO_CODE } : {}),
     effectiveRisk: firstRunAsk ? capabilities.maxRisk(tierNow, "write") : tierNow,
     ...(firstRunAsk ? { firstRunAsk: true } : {}),
     sensitive: Boolean(action.sensitive),
@@ -517,6 +567,34 @@ const RUN_LOG = path.join("logs", "tool-runs.jsonl");
 const RUN_LOG_OLD = path.join("logs", "tool-runs.1.jsonl");
 const RUN_LOG_MAX = 1024 * 1024;
 
+/** Why a run failed. Only "tool" and "timeout" say something about the tool itself. */
+const FAILURE_CLASSES = new Set([
+  "tool",
+  "timeout",
+  "input",
+  "offline",
+  "needsInstall",
+  "unsupported",
+  "denied",
+  "cancelled",
+]);
+const COUNTED_FAILURES = new Set(["tool", "timeout"]);
+
+/** The failure class of a result, from what the runtime said about it; never guessed from the text of an error. */
+function failureClass(result) {
+  if (!result || result.ok) return null;
+  const value = result.value && typeof result.value === "object" ? result.value : {};
+  const says = (key) => Boolean(result[key] || value[key]);
+  if (says("cancelled") || says("halted") || says("aborted")) return "cancelled";
+  if (says("denied") || result.disabled || result.changed || result.draft) return "denied";
+  if (says("invalid")) return "input";
+  if (says("needsInstall") || says("needsSecret")) return "needsInstall";
+  if (says("unsupported") || result.needsKernel) return "unsupported";
+  if (says("offline")) return "offline";
+  if (says("timedOut")) return "timeout";
+  return "tool";
+}
+
 /**
  * Appends one run to `<workspace>/logs/tool-runs.jsonl` (rotated at 1 MB, two files kept).
  * A run records what ran and how it went; never its input or its output.
@@ -540,6 +618,16 @@ function recordRun(workspaceRoot, entry) {
           ? null
           : String(entry.error).slice(0, 300),
     ...(entry.via ? { via: String(entry.via) } : {}),
+    ...(entry.ok
+      ? {}
+      : {
+          failure:
+            entry.decision === "deny"
+              ? "denied"
+              : FAILURE_CLASSES.has(entry.failure)
+                ? entry.failure
+                : "tool",
+        }),
   };
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -596,14 +684,18 @@ function runs(workspaceRoot, id, limit = 10, { unbounded = false } = {}) {
  * Does this toolkit still owe its first-run question? Only a workspace (custom) pack that asked for the "network"
  * permission does, until the run log holds one run of it that the owner let through (asked or allowed, and ok). The
  * sandbox cannot tell what such a pack sends, so its first run asks once even when its code reads as safe. Clearing the
- * run history makes it ask once more, never less.
+ * run history makes it ask once more, never less, and so does a new version: other code may send something else.
  */
 function firstRunPending(workspaceRoot, item) {
   if (!workspaceRoot || !item || item.origin !== "workspace") return false;
   const permissions = Array.isArray(item.permissions) ? item.permissions.map(String) : [];
   if (!permissions.includes("network")) return false;
   return !runs(workspaceRoot, item.id, 0, { unbounded: true }).some(
-    (row) => row && row.ok === true && (row.decision === "asked" || row.decision === "allow"),
+    (row) =>
+      row &&
+      row.ok === true &&
+      (Number(row.at) || 0) >= (Number(item.installedAt) || 0) &&
+      (row.decision === "asked" || row.decision === "allow"),
   );
 }
 
@@ -628,9 +720,54 @@ const startOfDay = (at) => {
   return day.getTime();
 };
 
+const RELIABILITY_WINDOW = 20;
+const RELIABILITY_MIN = 5;
+const RELIABILITY_COOL_MS = 10 * 60_000;
+
+/**
+ * How far one action can be trusted right now, from its newest runs (newest first): `{ state, score, failures, counted,
+ * lastError, lastFailAt, until }`. Over the last 20 runs, 3 failures in a row or half of at least 5 pauses automatic use
+ * for 10 minutes ("cooling"); then one trial is allowed ("trial"), and a success ends it. Only a failure of the tool itself
+ * counts: a refusal, bad input, no internet or a missing program says nothing about it, and an old row without a class is
+ * not guessed. It decides what FRIDAY offers by herself; the owner's own Run always works. Pure.
+ */
+function reliability(rows, now = Date.now()) {
+  const counted = (Array.isArray(rows) ? rows : [])
+    .slice(0, RELIABILITY_WINDOW)
+    .filter((row) => row && (row.ok === true || COUNTED_FAILURES.has(row.failure)));
+  const failed = counted.filter((row) => !row.ok);
+  const streak = counted.findIndex((row) => row.ok);
+  const inRow = streak === -1 ? counted.length : streak;
+  const lastFailAt = failed.length ? Number(failed[0].at) || 0 : null;
+  const tripped =
+    inRow > 0 &&
+    (inRow >= 3 || (counted.length >= RELIABILITY_MIN && failed.length * 2 >= counted.length));
+  const until = tripped ? lastFailAt + RELIABILITY_COOL_MS : null;
+  return {
+    state: tripped
+      ? now < until
+        ? "cooling"
+        : "trial"
+      : counted.length < RELIABILITY_MIN
+        ? "new"
+        : "ready",
+    score: Math.round(((counted.length - failed.length + 1) / (counted.length + 2)) * 100) / 100,
+    failures: failed.length,
+    counted: counted.length,
+    lastError: failed.length ? failed[0].error || null : null,
+    lastFailAt,
+    until,
+  };
+}
+
+/** Forgets the recent failures of a tool or one action (`id#action`); the run history stays. */
+function resetReliability(workspaceRoot, id) {
+  return lifecycle.resetReliability(workspaceRoot, id);
+}
+
 /**
  * How the catalogue is used, from the run journal: per toolkit and per `toolkit#action`, `{ runs, ok, okPct, lastAt,
- * avgMs }`, and `today` (runs since local midnight). Nothing about inputs or outputs exists to read.
+ * avgMs }`, `today` (runs since local midnight), and `reliability` per `toolkit#action`. Nothing about inputs or outputs exists to read.
  */
 function usage(workspaceRoot, { now = Date.now() } = {}) {
   const rows = runs(workspaceRoot, "", 0, { unbounded: true });
@@ -644,11 +781,18 @@ function usage(workspaceRoot, { now = Date.now() } = {}) {
     entry.lastAt = Math.max(entry.lastAt, Number(row.at) || 0);
   };
   const midnight = startOfDay(now);
+  const resets = lifecycle.reliabilityResets(workspaceRoot);
+  const recent = {};
   let today = 0;
   for (const row of rows) {
     if (!row || !row.id) continue;
     bump(toolkits, row.id, row);
-    if (row.action) bump(actions, `${row.id}#${row.action}`, row);
+    if (row.action) {
+      const key = `${row.id}#${row.action}`;
+      bump(actions, key, row);
+      const since = Math.max(resets[row.id] || 0, resets[key] || 0);
+      if ((Number(row.at) || 0) > since) (recent[key] ||= []).push(row);
+    }
     if ((Number(row.at) || 0) >= midnight) today += 1;
   }
   const finish = (map) =>
@@ -672,7 +816,16 @@ function usage(workspaceRoot, { now = Date.now() } = {}) {
     for (const [key, row] of Object.entries(perAction))
       if (key.startsWith(`${id}#`)) entry.actions[key.slice(id.length + 1)] = row;
   }
-  return { ok: true, total: rows.length, today, toolkits: perToolkit, actions: perAction };
+  return {
+    ok: true,
+    total: rows.length,
+    today,
+    toolkits: perToolkit,
+    actions: perAction,
+    reliability: Object.fromEntries(
+      Object.keys(actions).map((key) => [key, reliability(recent[key], now)]),
+    ),
+  };
 }
 
 /* ------------------------------------------------------- settings transfer */
@@ -825,29 +978,6 @@ function kernelToolStates(rootOrRoots) {
 
 /* ------------------------------------------------------------------ invoke */
 
-function harness(code, input, ctx = {}) {
-  // Sandbox always writes main.mjs (ESM). Shipped / forged tools are CJS
-  // (module.exports = { run }), so the harness writes tool.cjs beside it and
-  // require()s that file instead of evaluating CJS inside ESM.
-  return `import { createRequire } from "node:module";
-import { writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-
-const require = createRequire(import.meta.url);
-const __dir = dirname(fileURLToPath(import.meta.url));
-writeFileSync(join(__dir, "tool.cjs"), ${JSON.stringify(String(code || ""))});
-const __mod = require("./tool.cjs");
-const __fn = typeof __mod?.run === "function" ? __mod.run : typeof __mod === "function" ? __mod : null;
-if (!__fn) { console.error("tool does not define run(input)"); process.exit(1); }
-const __input = ${JSON.stringify(input ?? {})};
-const __ctx = ${JSON.stringify(ctx ?? {})};
-const __out = await __fn(__input, __ctx);
-writeFileSync("result.json", JSON.stringify({ ok: true, value: __out ?? null }));
-console.log("tool finished");
-`;
-}
-
 /** An honest "not on this machine" answer (`needsInstall`, `unsupported`, `offline`), or "" for any other answer. */
 function environmentAnswer(value) {
   if (!value || typeof value !== "object") return "";
@@ -857,28 +987,50 @@ function environmentAnswer(value) {
   return "";
 }
 
+/**
+ * Runs a candidate (the forge's or a dialog's `{ code, files, language, sample }`) once in the sandbox, without installing
+ * it, laid out as an installed tool is, and says which tier its code calls for.
+ */
 async function verifyCandidate(
   root,
-  { code, sample = {}, allowNetwork = false, risk, permissions } = {},
+  { code, sample = {}, allowNetwork = false, risk, permissions, files, language, settings } = {},
 ) {
+  const set = toolPack.packFileSet({ code, files, language });
   const derivedRisk = capabilities.maxRisk(
     risk == null || risk === "" ? "safe" : String(risk),
-    toolPack.deriveRisk(code, permissions),
+    toolPack.derivePackRisk(set.files, permissions),
   );
-  const result = await sandbox.runIsolated({
+  const manifest = {
+    entry: set.entry,
+    permissions: allowNetwork ? ["network"] : [],
+    ...(settings ? { settings } : {}),
+  };
+  const refused = toolPack.scriptHelper({ files, entry: set.entry });
+  if (refused || !String(code || "").trim())
+    return { ok: false, output: refused || lifecycle.NO_CODE, value: null, ms: 0, derivedRisk };
+  const input = sample && typeof sample === "object" ? sample : {};
+  const result = await lifecycle.runPack({
     root,
-    code: harness(code, sample),
-    language: "node",
+    pack: { manifest, files: set.files, entry: set.entry, language: set.language },
+    calls: [
+      {
+        name: "run",
+        input,
+        ctx: {
+          ...(typeof input.action === "string" ? { action: input.action } : {}),
+          ...lifecycle.runContext(manifest, null, ""),
+        },
+      },
+    ],
     timeoutMs: 30000,
-    allowNetwork,
   });
   const value = result.result?.value ?? null;
   // An answer of {ok:false} to its own sample fails the candidate, unless it is an honest answer about this machine.
-  const refused =
+  const failed =
     value && typeof value === "object" && value.ok === false && !environmentAnswer(value);
   return {
-    ok: Boolean(result.ok && result.result?.ok) && !refused,
-    output: refused
+    ok: Boolean(result.ok && result.result?.ok) && !failed,
+    output: failed
       ? `${result.output || ""}\nThe tool answered its own example with ok:false: ${String(value.error || "no reason given").slice(0, 300)}`
       : result.output,
     value,
@@ -890,8 +1042,23 @@ async function verifyCandidate(
   };
 }
 
-function write(workspaceRoot, pack) {
-  return capabilities.installPack({ workspaceRoot }, { ...pack, tree: "tools" }, "tools");
+/**
+ * Saves a tool the owner or the forge wrote: `{ ok, id, version, replaced }`. An id that is taken is refused with
+ * `{ exists: true, name, suggestedId }` unless `opts.replace`; a replace gets a higher version and keeps the one before.
+ */
+function write(rootOrRoots, pack, opts = {}) {
+  const options = opts && typeof opts === "object" ? opts : {};
+  return capabilities.installPack(
+    normalizeRoots(rootOrRoots),
+    { ...pack, tree: "tools" },
+    "tools",
+    {
+      replace: options.replace === true,
+      bump: true,
+      reason: options.reason,
+      source: options.source || { type: pack?.provenance === "forge" ? "forge" : "dialog" },
+    },
+  );
 }
 
 /**
@@ -941,6 +1108,24 @@ function loadShipped(item) {
   return require(file);
 }
 
+/** The reason inside a failed answer: its own error, then why, a note, or the first failed part, before a generic line. */
+function failureText(value, generic) {
+  const first = (list) =>
+    Array.isArray(list)
+      ? list.find((row) => row && typeof row === "object" && row.ok !== true && row.error)?.error
+      : "";
+  for (const text of [
+    value.error?.message || value.error,
+    value.reason,
+    value.note,
+    value.message,
+    first(value.results),
+    first(value.errors) || (Array.isArray(value.errors) ? value.errors[0] : ""),
+  ])
+    if (typeof text === "string" && text.trim()) return text.trim();
+  return generic;
+}
+
 async function invokeShipped(item, input, ctx) {
   const mod = loadShipped(item);
   if (!mod) return { ok: false, error: "This tool has no index.cjs to run." };
@@ -956,36 +1141,59 @@ async function invokeShipped(item, input, ctx) {
       environment.needsInstall = value.needsInstall;
     if (value.unsupported) environment.unsupported = true;
     if (value.offline) environment.offline = true;
-    return { ok: false, error: String(value.error || "tool failed"), value, ...environment };
+    return { ok: false, error: failureText(value, "tool failed"), value, ...environment };
   }
   return { ok: true, value };
 }
 
-async function invokeCustom(item, input, workspace, ctx, timeoutMs = 0) {
-  const file = entryFile(item);
-  if (!file) return { ok: false, error: "This tool has no index.cjs to run." };
-  let code = "";
-  try {
-    code = fs.readFileSync(file, "utf8");
-  } catch (error) {
-    return { ok: false, error: String(error.message || error) };
-  }
-  // Network only for a pack that asks for exactly the "network" permission.
-  const allowNetwork = (item.permissions || []).some((p) => String(p) === "network");
-  const result = await sandbox.runIsolated({
+/**
+ * One run of an added tool in the sandbox. The bytes are read once, compared with the hash its check pinned, and those same
+ * bytes run, so a file edited since the check never does.
+ */
+async function invokeCustom(item, input, workspace, ctx, timeoutMs, fetchWithSecret) {
+  const pack = lifecycle.loadPack(item.path);
+  if (!pack.ok) return { ok: false, error: pack.error };
+  if (pack.draft) return { ok: false, draft: true, error: lifecycle.NO_CODE };
+  if (!pack.entry) return { ok: false, error: "This tool has no index.cjs or main.py to run." };
+  const problem = lifecycle.pinProblem(pack.manifest, pack.sha256);
+  if (problem) return { ok: false, changed: true, error: problem };
+  const result = await lifecycle.runPack({
     root: workspace,
-    code: harness(code, input || {}, ctx || {}),
-    language: "node",
+    pack,
+    calls: [
+      {
+        name: ctx.action,
+        input: input || {},
+        ctx: { ...ctx, ...lifecycle.runContext(pack.manifest, workspace, item.id) },
+      },
+    ],
     timeoutMs: Number(timeoutMs) > 0 ? Math.min(Number(timeoutMs), 10 * 60_000) : 60000,
-    allowNetwork,
+    broker: lifecycle.secretBroker({
+      id: item.id,
+      manifest: pack.manifest,
+      workspaceRoot: workspace,
+      fetchWithSecret,
+    }),
   });
-  const ok = Boolean(result.ok && result.result?.ok);
-  return {
-    ok,
-    value: ok ? (result.result?.value ?? null) : null,
-    error: ok ? undefined : String(result.output || result.error || "tool failed").slice(-1200),
-    ms: result.ms,
-  };
+  const ran = Boolean(result.ok && result.result?.ok);
+  const value = ran ? (result.result?.value ?? null) : null;
+  if (!ran)
+    return {
+      ok: false,
+      value: null,
+      error: String(result.output || result.error || "tool failed").slice(-1200),
+      ...(result.timedOut ? { timedOut: true } : {}),
+      ms: result.ms,
+    };
+  // The tool said it failed: that is the answer, with its own reason and any honest fact about this PC.
+  if (value && typeof value === "object" && value.ok === false) {
+    const facts = {};
+    for (const key of ["unsupported", "offline", "needsSecret"]) if (value[key]) facts[key] = true;
+    if (value.needsInstall && typeof value.needsInstall === "object")
+      facts.needsInstall = value.needsInstall;
+    return { ok: false, error: failureText(value, "tool failed"), value, ...facts, ms: result.ms };
+  }
+  return { ok: true, value, error: undefined, ms: result.ms };
 }
 
 /** The kernel's answer as a tool result. */
@@ -995,7 +1203,7 @@ function fromKernel(answer) {
   if (answer.ok === false)
     return {
       ok: false,
-      error: String(answer.error || "kernel tool failed"),
+      error: failureText(answer, "kernel tool failed"),
       value: answer,
       ...(answer.denied ? { denied: true } : {}),
     };
@@ -1060,7 +1268,7 @@ function firewallArgs(method, args) {
  * narrowed to the action that runs: the kernel methods of the allowlist up to its tier, another action only through the
  * gate and at most two deep, its own jobs, the GitHub connector up to its tier, printing only from an action that asks,
  * and a secret only when the toolkit declared it, injected into a request and never handed back. A custom (sandboxed)
- * tool never gets services.
+ * tool never gets services; a key the owner granted it goes through the broker in tool-lifecycle.cjs.
  */
 function buildServices(raw, resolution, depth = 0) {
   if (!raw || typeof raw !== "object") return null;
@@ -1294,6 +1502,7 @@ async function invoke(rootOrRoots, id, input = {}, ctx = {}) {
           ok: Boolean(out.ok),
           ms: out.ms,
           error: out.ok ? null : out.error,
+          ...(out.ok ? {} : { failure: failureClass(out) }),
           sensitive: Boolean(out.sensitive),
           private: Boolean(out.private),
           via: out.via ?? null,
@@ -1313,6 +1522,16 @@ async function invoke(rootOrRoots, id, input = {}, ctx = {}) {
         ...(resolution.actions ? { actions: resolution.actions } : {}),
       },
       null,
+    );
+  if (resolution.blocked)
+    return finish(
+      {
+        ok: false,
+        error: resolution.blocked,
+        ...(resolution.changed ? { changed: true } : {}),
+        ...(resolution.draft ? { draft: true } : {}),
+      },
+      resolution,
     );
   if (!resolution.enabled && !ctx.allowDisabled)
     return finish(
@@ -1380,7 +1599,16 @@ async function invoke(rootOrRoots, id, input = {}, ctx = {}) {
       return finish({ ...fromKernel(answer), kernelTool: resolution.kernelTool }, resolution);
     }
     if (item.origin === "workspace") {
-      const custom = await invokeCustom(item, prepared.args, workspace, runCtx, timeoutMs);
+      // The one door a sandboxed tool has: main's secret fetch, behind the broker, for a key the owner granted.
+      const fetchWithSecret = ctx.services?.secrets?.fetch;
+      const custom = await invokeCustom(
+        item,
+        prepared.args,
+        workspace,
+        runCtx,
+        timeoutMs,
+        fetchWithSecret,
+      );
       return finish(custom, resolution);
     }
     return finish(
@@ -1403,6 +1631,9 @@ module.exports = {
   runs,
   clearRuns,
   usage,
+  reliability,
+  resetReliability,
+  failureClass,
   sanitizeToolSettings,
   sanitizeToolkitSettings,
   toolkitElectronTarget,
@@ -1418,7 +1649,6 @@ module.exports = {
   environmentAnswer,
   firstRunPending,
   write,
-  harness,
   enrichInput,
   entryFile,
 };

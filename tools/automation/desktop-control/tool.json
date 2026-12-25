@@ -70,7 +70,14 @@
         }
       },
       "example": {},
-      "approvalPrompt": "FRIDAY wants to READ the text on your screen. Allow this?"
+      "approvalPrompt": "FRIDAY wants to READ the text on your screen. Allow this?",
+      "phrases": [
+        "read the text on my screen",
+        "what is written on the screen",
+        "screen par kya likha hai",
+        "screen ka text padho",
+        "स्क्रीन पर क्या लिखा है"
+      ]
     },
     "perceive_ui": {
       "summary": "Read the window's UI tree",
@@ -87,7 +94,12 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": "FRIDAY wants to READ the controls of the window in front. Allow this?"
+      "approvalPrompt": "FRIDAY wants to READ the controls of the window in front. Allow this?",
+      "phrases": [
+        "read the buttons and controls of this window",
+        "list the controls on screen",
+        "is window ke buttons dikhao"
+      ]
     },
     "type": {
       "summary": "Type text",
@@ -127,7 +139,13 @@
       "example": {
         "text": "hello"
       },
-      "approvalPrompt": "FRIDAY wants to TYPE text into the window in front. Allow this?"
+      "approvalPrompt": "FRIDAY wants to TYPE text into the window in front. Allow this?",
+      "phrases": [
+        "type {text} for me",
+        "type {text} in the active window",
+        "{text} type karo",
+        "{text} टाइप करो"
+      ]
     },
     "hotkey": {
       "summary": "Press a keyboard shortcut",
@@ -164,7 +182,13 @@
       "example": {
         "keys": ["ctrl", "s"]
       },
-      "approvalPrompt": "FRIDAY wants to PRESS a keyboard shortcut. Allow this?"
+      "approvalPrompt": "FRIDAY wants to PRESS a keyboard shortcut. Allow this?",
+      "phrases": [
+        "press the keyboard shortcut",
+        "press these keys",
+        "keyboard shortcut dabao",
+        "कीबोर्ड शॉर्टकट दबाओ"
+      ]
     },
     "click": {
       "summary": "Click the mouse",
@@ -213,7 +237,8 @@
         "x": 10,
         "y": 10
       },
-      "approvalPrompt": "FRIDAY wants to CLICK on your screen. Allow this?"
+      "approvalPrompt": "FRIDAY wants to CLICK on your screen. Allow this?",
+      "phrases": ["click at {x} {y}", "click the mouse", "mouse se click karo", "माउस क्लिक करो"]
     },
     "scroll": {
       "summary": "Scroll",
@@ -256,7 +281,13 @@
       "example": {
         "amount": -3
       },
-      "approvalPrompt": "FRIDAY wants to SCROLL on your screen. Allow this?"
+      "approvalPrompt": "FRIDAY wants to SCROLL on your screen. Allow this?",
+      "phrases": [
+        "scroll down the window",
+        "scroll up a little",
+        "neeche scroll karo",
+        "नीचे स्क्रॉल करो"
+      ]
     },
     "drag": {
       "summary": "Drag the mouse",
@@ -304,7 +335,8 @@
         "x2": 20,
         "y2": 20
       },
-      "approvalPrompt": "FRIDAY wants to DRAG on your screen. Allow this?"
+      "approvalPrompt": "FRIDAY wants to DRAG on your screen. Allow this?",
+      "phrases": ["drag the mouse from {x} {y} to {x2} {y2}", "mouse se drag karo"]
     }
   },
   "aliases": {

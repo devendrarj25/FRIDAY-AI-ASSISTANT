@@ -2,31 +2,69 @@
  * FRIDAY · tool manager
  *
  * The owner manages tools on the Tools page; this is the same management through chat and voice: "what tools do
- * you have", "show the network tools that are off", "what does the files tool do", "turn on the files tool delete
- * action", "enable all safe tools", "disable the shell tool", "run the network doctor tool dns example.com",
- * "create a tool that converts celsius to fahrenheit", "remove my csv cleaner tool". Hinglish and Hindi work the
- * same way ("network tools dikhao", "files tool band karo", "naya tool banao jo ...", "सब टूल बंद करो"). A command
- * must name the word tool (or toolkit, टूल, औज़ार), so ordinary conversation never changes anything.
+ * you have", "why is the clipboard tool off", "turn on the files tool delete action", "enable all safe tools", "run
+ * the network doctor tool dns example.com", "test / fix / pin the weather tool", "which tools failed today", "install
+ * missing tools", "create a tool that converts celsius to fahrenheit", "change my csv cleaner tool to keep the
+ * header", "roll back / export / duplicate / update my csv cleaner tool", "is my new tool ready". Hinglish and Hindi
+ * work the same way. The grammar is tool-commands.ts; this file carries a command out and says what really happened.
  *
- * Reading is free. Switching off is direct. Switching on a safe action is direct. Switching on a write or exec
- * action, any bulk switch-on, and removing a tool go through the owner's approval gate (governance), and a request
- * still waiting is reported as filed, never as done. Creating a tool goes through the tool forge, which tests it
- * in the sandbox and installs only after the owner's approval. Running goes through the main process gate like
- * every other call. A sensitive action is never switched on or run from chat: its output never reaches a model.
- * Tools that ship with FRIDAY cannot be removed, only switched off.
+ * Reading is free, and a question never changes anything. Switching off is direct. Switching on a safe action is
+ * direct. Switching on a write or exec action, any bulk switch-on, removing, restoring, updating and copying a tool go
+ * through the owner's approval gate (governance), and a request still waiting is reported as filed, never as done.
+ * Creating or changing a tool goes through the tool forge, which tests it in the sandbox and installs only after the
+ * owner's approval. Running goes through the main process gate like every other call. A sensitive action is never
+ * switched on or run from chat: its output never reaches a model. Tools that ship with FRIDAY cannot be removed or
+ * edited, only switched off. The answers are plain sentences to the owner, so they need no model.
  */
-import { uninstallPack } from "../marketplace";
+import { uninstallPack, verifyCapability } from "../marketplace";
 import {
+  listCapabilities,
   maxRisk,
   readToolHealth,
+  readToolUsage,
+  resetBuiltin,
   setCapabilitiesEnabled,
   type CapabilityEnableChange,
+  type CapabilityItem,
+  type CapabilityStatus,
+  type CapabilityVerificationState,
   type ToolActionInfo,
   type ToolkitHealth,
+  type ToolReliabilityStat,
   type ToolRisk,
+  type ToolUsageReport,
 } from "../capability-trees";
-import { defaultHost as skillHost, gateText, type GateOutcome } from "./skill-manager";
-import { forgeTool, invokeToolPack, listToolPacks, type ToolPackManifest } from "./tool-forge";
+import { routeTarget } from "../notifications";
+import { pinnedToolsOf, preferences, togglePinnedTool } from "../preferences";
+import { autonomy } from "../self/autonomy";
+import { scrubSecrets } from "../self/run-receipt";
+import type { ToolkitCondition } from "./capability-registry";
+import { defaultHost as skillHost, type GateOutcome } from "./skill-manager";
+import {
+  checkToolUpdate,
+  duplicateToolPack,
+  exportToolPack,
+  forgeTool,
+  invokeToolPack,
+  listToolPacks,
+  readToolPack,
+  resetToolReliability,
+  restoreToolPack,
+  toolForgeStore,
+  toolPackVersions,
+  toolRuns,
+  updateToolPackFromSource,
+  type ToolChangeResult,
+  type ToolFileResult,
+  type ToolForgeRun,
+  type ToolForgeSpec,
+  type ToolPackManifest,
+  type ToolPackVersion,
+  type ToolRunRecord,
+  type ToolUpdateCheck,
+  type ToolUpdateResult,
+} from "./tool-forge";
+import { parseToolCommand, type ToolCommand, type ToolListFilter } from "./tool-commands";
 import {
   actionEntries,
   candidateTools,
@@ -41,22 +79,7 @@ import {
   type ActionEntry,
 } from "./tool-router";
 
-export type ToolListFilter =
-  "" | "on" | "off" | "asks" | "safe" | "write" | "exec" | "installed" | string;
-
-export type ToolCommand =
-  | { kind: "list"; filter: ToolListFilter }
-  | { kind: "describe"; target: string }
-  | { kind: "enable" | "disable"; target: string; action?: string; plural?: boolean }
-  | { kind: "enable-category" | "disable-category"; category: string }
-  | { kind: "enable-all"; scope: "safe" | "all" }
-  | { kind: "disable-all" }
-  | { kind: "run"; target: string; rest: string }
-  | { kind: "create"; goal: string }
-  | { kind: "remove"; target: string }
-  | { kind: "can-do"; ask: string; explicit: boolean }
-  | { kind: "health" }
-  | { kind: "install-dep"; name: string };
+export { parseToolCommand, type ToolCommand, type ToolListFilter } from "./tool-commands";
 
 export type ManagedAction = {
   name: string;
@@ -91,6 +114,15 @@ export type ManagedTool = {
 /** A program a toolkit needs that the Install Manager installs. */
 export type MissingDependency = { bin: string; catalogId: string | null; name: string };
 
+/** What the capability index knows about one toolkit beside its actions. */
+export type ToolFacts = {
+  verification?: CapabilityVerificationState | null;
+  status?: CapabilityStatus | null;
+};
+
+/** The turn a command came from, so what finishes later is said there. */
+export type ToolTurn = { runId?: string };
+
 export type ToolManagerHost = {
   list(): Promise<ManagedTool[]>;
   setEnabled(changes: CapabilityEnableChange[]): Promise<{
@@ -103,11 +135,10 @@ export type ToolManagerHost = {
     id: string,
     input: Record<string, unknown>,
   ): Promise<{ ok: boolean; value?: unknown; error?: string; ms?: number }>;
-  create(spec: {
-    goal: string;
-    category?: string;
-    risk?: ToolRisk;
-  }): Promise<{ ok: boolean; detail: string }>;
+  create(
+    spec: { goal: string; category?: string; risk?: ToolRisk },
+    turn?: ToolTurn,
+  ): Promise<{ ok: boolean; detail: string }>;
   remove(tool: ManagedTool): Promise<{ ok: boolean; error?: string }>;
   gate(
     title: string,
@@ -129,356 +160,78 @@ export type ToolManagerHost = {
     result: Record<string, unknown> | null,
     voice: boolean,
   ): Promise<string> | string;
+  /** Usage and reliability from the run journal, or null when it cannot be read. */
+  usage?(): Promise<ToolUsageReport | null>;
+  /** The last runs of one toolkit, newest first. Throws with the plain reason when the journal cannot be read. */
+  runs?(id: string, limit: number): Promise<ToolRunRecord[]>;
+  /** Sandbox verification and layer of each toolkit. */
+  facts?(): Promise<Record<string, ToolFacts>>;
+  /** The toolkit's sandbox test (`capabilities:verify`). */
+  verify?(tool: ManagedTool): Promise<{ ok: boolean; error?: string }>;
+  /** Lets a paused action be used again. */
+  resetReliability?(tool: ManagedTool): Promise<{ ok: boolean; error?: string }>;
+  /** Puts the shipped version back over the owner's copy of a built-in (a backup is saved first). */
+  resetBuiltin?(tool: ManagedTool): Promise<{ ok: boolean; error?: string }>;
+  pinned?(): string[];
+  setPinned?(id: string, on: boolean): boolean;
+  /** This session's forge runs, newest first. */
+  forgeRuns?(): ToolForgeRun[];
+  /** Fix (no change named) or change an added tool through the forge. */
+  edit?(
+    tool: ManagedTool,
+    change: string,
+    turn?: ToolTurn,
+  ): Promise<{ ok: boolean; detail: string }>;
+  code?(
+    tool: ManagedTool,
+  ): Promise<{ ok: boolean; code?: string; version?: string; error?: string }>;
+  versions?(
+    tool: ManagedTool,
+  ): Promise<{ ok: boolean; versions?: ToolPackVersion[]; error?: string }>;
+  restore?(tool: ManagedTool, stamp: string): Promise<ToolChangeResult>;
+  exportPack?(tool: ManagedTool): Promise<ToolFileResult>;
+  duplicate?(tool: ManagedTool, name?: string): Promise<ToolChangeResult>;
+  checkUpdate?(tool: ManagedTool): Promise<ToolUpdateCheck>;
+  applyUpdate?(tool: ManagedTool): Promise<ToolUpdateResult>;
+  /** Shows a page of the app; false when there is no window to show it in. */
+  open?(route: string): Promise<boolean>;
+  /** Stop everything is on: nothing is started. */
+  halted?(): boolean;
+  /** One line from the Install Manager about its own programs (missing, or broken), or "". */
+  installerNote?(about: "missing" | "broken"): Promise<string>;
 };
 
 export type ToolManagementResult = {
   handled: true;
   kind: ToolCommand["kind"];
   ok: boolean;
-  /** What FRIDAY answers from: plain facts, no markup. Tool output inside it is fenced as untrusted data. */
+  /** The answer to the owner: plain facts, no markup. Tool output inside it is fenced as untrusted data. */
   text: string;
+  /** What the voice says instead of `text`, when that is long. */
+  spoken?: string;
   /** True when `text` carries a tool's output (untrusted data for the model). */
   toolOutput?: boolean;
+  /** The same answer without the fence, for the owner's own eyes when no model phrases it. */
+  shown?: string;
   /** A private action's output: shown to the owner in the chat bubble only, never in `text`, never spoken. */
   privateOutput?: string;
+  /** What `privateOutput` is ("CSV cleaner code"). */
+  privateLabel?: string;
   /** Suggested replies the chat shows as chips ("Install qpdf"); a tap sends `prompt` as the owner's next turn. */
   chips?: { label: string; prompt: string }[];
+  /** The words name no tool of FRIDAY's, so something else (an app, a program) may still be meant. */
+  unknown?: boolean;
 };
 
-/** "can you …", "kya tum … kar sakti ho", "क्या तुम … कर सकती हो": a question about what FRIDAY can do. */
-const CAN_DO_EXPLICIT = [
-  /^(?:do you have|have you got|is there)\s+(?:a|any)\s+(?:tool|toolkit)s?\s+(?:for|to|that|which|jo)\s+(.{3,200})$/i,
-  /^(?:koi|kya koi)\s+tool\s+hai\s+(?:jo|for|ke liye)?\s*(.{3,200}?)(?:\s+kar\s*(?:sake|sakta|sakti))?$/i,
-  /^kya\s+(?:tum|aap|friday)\s+(.{3,200}?)\s+kar\s+(?:sakti|sakte|sakta)\s+ho$/i,
-  /^kya\s+(?:tum|aap)\s+(.{3,200}?)\s+(?:kar\s+)?(?:sakti|sakte)\s+ho$/i,
-];
-const CAN_DO_POLITE = /^(?:can|could)\s+you\s+(.{3,200})$/i;
-const HEALTH_ASK =
-  /^(?:(?:are|is)\s+(?:all\s+)?(?:my|your|the|all)?\s*(?:tools?|toolkits?)\s+(?:ok|okay|fine|working|healthy|ready|alright|all right)|(?:check|test)\s+(?:my|your|the|all)?\s*(?:tools?|toolkits?)(?:\s+health)?|(?:tools?|toolkits?)\s+(?:health|status)(?:\s+check)?|(?:my|your|sab|saare|sare)?\s*tools?\s+(?:theek|thik|sahi)\s+(?:hain|hai|chal rahe hain)|(?:kya\s+)?(?:sab|saare|sare|mere|tumhare)\s+tools?\s+(?:theek|thik|sahi|kaam kar rahe)\s*(?:hain|hai)?)$/i;
-const INSTALL_DEP =
-  /^(?:install|set up|setup)\s+(?:the\s+)?([\w.+-]{2,40})\s+(?:for|so)\s+(?:my|your|the)\s+tools?(?:\s+can run)?$|^(?:tools?\s+ke\s+liye\s+)([\w.+-]{2,40})\s+install\s+kar(?:o|do)$/i;
-
-const TOOL_WORD = /\b(?:tools?|toolkits?)\b/i;
-
-/** Hindi words of a tool command, said in Roman letters so one grammar reads all three ways of speaking. */
-const DEVANAGARI: [RegExp, string][] = [
-  [/टूल्स|टूलों/g, "tools"],
-  [/टूल|औज़ार|औजार/g, "tool"],
-  [/कौन\s*कौन\s*से/g, "kaun kaun se"],
-  [/कौन\s*से|कौनसे/g, "kaun se"],
-  [/चालू/g, "chalu"],
-  [/शुरू/g, "shuru"],
-  [/बंद|बन्द/g, "band"],
-  [/हटा\s*दो/g, "hata do"],
-  [/हटाओ/g, "hatao"],
-  [/कर\s*दो/g, "kar do"],
-  [/करो/g, "karo"],
-  [/दिखाओ/g, "dikhao"],
-  [/बताओ/g, "batao"],
-  [/बनाओ/g, "banao"],
-  [/नया/g, "naya"],
-  [/सारे|सभी|सब/g, "sab"],
-  [/चलाओ/g, "chalao"],
-  [/हैं/g, "hain"],
-  [/है/g, "hai"],
-  [/को/g, "ko"],
-  [/जो/g, "jo"],
-  [/के\s*लिए/g, "ke liye"],
-  [/सुरक्षित/g, "safe"],
-  [/एक/g, "ek"],
-  [/क्या\s*करता\s*है/g, "kya karta hai"],
-];
-
-function normalize(prompt: string): string {
-  let text = String(prompt ?? "");
-  for (const [from, to] of DEVANAGARI) text = text.replace(from, to);
-  return text
-    .replace(/[।]/g, ".")
-    .replace(/\b(?:please|friday|can you|could you|kindly|zara|na|plz|pls)\b/gi, " ")
-    .replace(/\s+/g, " ")
-    .replace(/^[\s,;:.-]+/, "")
-    .trim();
-}
-
-/** A capability question in Roman letters: Hindi words mapped, "please"/"friday" dropped, "can you" kept. */
-function normalizeQuestion(prompt: string): string {
-  let text = String(prompt ?? "");
-  text = text
-    .replace(/क्या/g, "kya")
-    .replace(/तुम/g, "tum")
-    .replace(/आप/g, "aap")
-    .replace(/सकती/g, "sakti")
-    .replace(/सकते/g, "sakte")
-    .replace(/कर/g, "kar")
-    .replace(/हो/g, "ho");
-  for (const [from, to] of DEVANAGARI) text = text.replace(from, to);
-  return text
-    .replace(/\b(?:please|friday|kindly|zara|plz|pls)\b/gi, " ")
-    .replace(/\s+/g, " ")
-    .replace(/^[\s,;:.-]+/, "")
-    .trim();
-}
-
-const ON_WORDS = /^(?:enable|activate|turn on|switch on|on|chalu|shuru)$/;
-const OFF_WORDS = /^(?:disable|deactivate|turn off|switch off|off|band|hatao)$/;
-
-/** "the files tool" → "files". */
-function cleanTarget(raw: string): string {
-  return raw
-    .replace(/^(?:the|my|a|an|ye|woh|wo|custom)\s+/i, "")
-    .replace(/\s+(?:tools?|toolkits?)$/i, "")
-    .replace(/["'`.!?,]+$/g, "")
-    .replace(/^["'`]+/g, "")
-    .trim();
-}
-
-function cleanAction(raw: string | undefined): string | undefined {
-  const value = String(raw ?? "")
-    .replace(/\s+action$/i, "")
-    .replace(/^(?:the\s+)/i, "")
-    .trim();
-  return value ? value : undefined;
-}
-
-function cleanGoal(raw: string): string {
-  return raw
-    .replace(/^["'“`]+|["'”`.!?]+$/g, "")
-    .replace(/\s+kare$/i, "")
-    .trim();
-}
-
-function filterFrom(lower: string, word?: string): ToolListFilter {
-  if (/\b(?:on|enabled|active|chalu)\b/.test(lower) && !/\bturn on\b/.test(lower)) return "on";
-  if (/\b(?:off|disabled|band)\b/.test(lower)) return "off";
-  if (/\b(?:asks?|ask first|need approval)\b/.test(lower)) return "asks";
-  if (/\bsafe\b/.test(lower)) return "safe";
-  if (/\bwrite\b/.test(lower)) return "write";
-  if (/\bexec\b/.test(lower)) return "exec";
-  if (/\b(?:installed|custom|my own)\b/.test(lower)) return "installed";
-  const fluff =
-    /^(?:all|my|your|the|available|built|builtin|these|those|other|kaun|se|kaun se|which|what|many|tools?|toolkits?)$/;
-  if (word && !fluff.test(word)) return word;
-  return "";
-}
-
 /**
- * Phrase → command, or null. English, Hinglish and Hindi. Every command needs the word tool; a list needs a showing
- * or asking word next to it; anything that names no real tool is left to the conversation by `manageTools`.
+ * Whether the Install Manager answers this list instead: it owns "installed" and the words package, program and
+ * software. Toolkits that are missing something are the tool manager's answer, with the Install Manager's line added.
  */
-export function parseToolCommand(prompt: string): ToolCommand | null {
-  const raw = String(prompt ?? "")
-    .replace(/[?.!।]+\s*$/, "")
-    .trim();
-  const romanRaw = normalizeQuestion(raw);
-  // "are my tools OK?", "tools theek hain?"
-  if (HEALTH_ASK.test(romanRaw)) return { kind: "health" };
-  const dep = INSTALL_DEP.exec(romanRaw);
-  if (dep) return { kind: "install-dep", name: (dep[1] ?? dep[2] ?? "").toLowerCase() };
-  for (const re of CAN_DO_EXPLICIT) {
-    const m = re.exec(romanRaw);
-    if (m && m[1]) return { kind: "can-do", ask: m[1].trim(), explicit: true };
-  }
-  const polite = CAN_DO_POLITE.exec(romanRaw);
-  if (
-    polite &&
-    polite[1] &&
-    !/^(?:please\s+)?(?:turn|switch|enable|disable|run|list|show|tell)\b/i.test(polite[1])
-  )
-    return { kind: "can-do", ask: polite[1].trim(), explicit: false };
-  const text = normalize(prompt);
-  if (!text || text.length > 400) return null;
-  if (!TOOL_WORD.test(text)) return null;
-  const lower = text
-    .toLowerCase()
-    .replace(/[?!]+$/, "")
-    .trim();
-  let m: RegExpMatchArray | null;
-
-  // create
-  m =
-    lower.match(
-      /^(?:create|make|build|write|forge)\s+(?:me\s+)?(?:a\s+|an\s+)?(?:new\s+)?(?:custom\s+)?tool(?:kit)?\s+(?:that|to|which)\s+(.{3,300})$/,
-    ) ??
-    lower.match(
-      /^(?:create|make|build|write|forge)\s+(?:me\s+)?(?:a\s+|an\s+)?(?:new|custom)\s+tool(?:kit)?\s+(?:for|that|to|which)\s+(.{3,300})$/,
-    ) ??
-    lower.match(
-      /^(?:create|make|build|write|forge)\s+(?:a\s+)?(?:new\s+)?tool(?:kit)?\s*:?\s*"(.{3,300})"$/,
-    ) ??
-    lower.match(/^(?:ek\s+)?(?:naya\s+)?tool\s+banao\s+(?:jo|ke liye)\s+(.{3,300})$/) ??
-    lower.match(/^(.{3,300}?)\s+(?:ke liye|ka|wala)\s+(?:ek\s+)?(?:naya\s+)?tool\s+banao$/) ??
-    lower.match(/^(?:ek\s+)?naya\s+tool\s+banao\s+(.{3,300})$/);
-  if (m) {
-    const goal = cleanGoal(m[1]!);
-    return goal.length >= 3 ? { kind: "create", goal } : null;
-  }
-
-  // bulk
-  if (
-    /^(?:enable|turn on|switch on|activate)\s+(?:all|every)\s+(?:the\s+)?safe\s+tools?$/.test(lower)
-  )
-    return { kind: "enable-all", scope: "safe" };
-  if (
-    /^(?:sab|saare|sare|all)\s+safe\s+tools?\s+(?:on|chalu|shuru)(?:\s+kar(?:o|do|en)?)?$/.test(
-      lower,
-    )
-  )
-    return { kind: "enable-all", scope: "safe" };
-  if (
-    /^(?:enable|turn on|switch on|activate)\s+(?:all|every)\s+(?:the\s+|my\s+)?tools?$/.test(lower)
-  )
-    return { kind: "enable-all", scope: "all" };
-  if (/^(?:sab|saare|sare|all)\s+tools?\s+(?:on|chalu|shuru)(?:\s+kar(?:o|do|en)?)?$/.test(lower))
-    return { kind: "enable-all", scope: "all" };
-  if (
-    /^(?:disable|turn off|switch off|deactivate)\s+(?:all|every)\s+(?:the\s+|my\s+)?tools?$/.test(
-      lower,
-    )
-  )
-    return { kind: "disable-all" };
-  if (/^(?:sab|saare|sare|all)\s+tools?\s+(?:off|band)(?:\s+kar(?:o|do|en)?)?$/.test(lower))
-    return { kind: "disable-all" };
-
-  const VERB = "(enable|disable|activate|deactivate|turn on|turn off|switch on|switch off)";
-  // category
-  m =
-    lower.match(
-      new RegExp(
-        `^${VERB}\\s+(?:the\\s+)?(?:tools?\\s+)?category\\s+([\\w-]{2,30})(?:\\s+tools?)?$`,
-      ),
-    ) ??
-    lower.match(new RegExp(`^${VERB}\\s+(?:the\\s+)?([\\w-]{2,30})\\s+category(?:\\s+tools?)?$`)) ??
-    lower.match(new RegExp(`^${VERB}\\s+(?:the\\s+)?([\\w-]{2,30})\\s+tools?\\s+category$`)) ??
-    lower.match(new RegExp(`^${VERB}\\s+(?:all|every)\\s+(?:the\\s+)?([\\w-]{2,30})\\s+tools$`));
-  if (m) {
-    const on = ON_WORDS.test(m[1]!);
-    return { kind: on ? "enable-category" : "disable-category", category: m[2]! };
-  }
-  m = lower.match(
-    /^(?:sab|saare|sare|all)\s+([\w-]{2,30})\s+tools\s+(on|off|chalu|band|shuru)(?:\s+kar(?:o|do|en)?)?$/,
+export function installerOwns(prompt: string, command: ToolCommand): boolean {
+  return (
+    command.kind === "list" &&
+    /\b(?:installed|packages?|programs?|software|runtimes?)\b|इंस्टॉल/i.test(prompt)
   );
-  if (m)
-    return { kind: ON_WORDS.test(m[2]!) ? "enable-category" : "disable-category", category: m[1]! };
-
-  // enable / disable, English
-  m = lower.match(
-    new RegExp(
-      `^${VERB}\\s+(?:the\\s+)?([a-z0-9_ ]{2,40}?)\\s+action\\s+(?:of|in|from|on)\\s+(?:the\\s+|my\\s+)?(.{2,60}?)\\s+(tools?|toolkits?)$`,
-    ),
-  );
-  if (m) {
-    const target = cleanTarget(m[3]!);
-    const action = cleanAction(m[2]);
-    return target
-      ? { kind: ON_WORDS.test(m[1]!) ? "enable" : "disable", target, ...(action ? { action } : {}) }
-      : null;
-  }
-  m = lower.match(
-    new RegExp(
-      `^${VERB}\\s+(?:the\\s+|my\\s+)?(.{2,60}?)\\s+(tools?|toolkits?)(?:'s)?(?:\\s+([a-z0-9_ ]{2,40}?))?(?:\\s+action)?$`,
-    ),
-  );
-  if (m) {
-    const target = cleanTarget(m[2]!);
-    const action = cleanAction(m[4]);
-    if (!target) return null;
-    return {
-      kind: ON_WORDS.test(m[1]!) ? "enable" : "disable",
-      target,
-      ...(action ? { action } : {}),
-      ...(/s$/.test(m[3]!) && !action ? { plural: true } : {}),
-    };
-  }
-  m = lower.match(
-    new RegExp(`^${VERB}\\s+(?:the\\s+)?(?:tool|toolkit)\\s+(?:called\\s+|named\\s+)?(.{2,60})$`),
-  );
-  if (m) {
-    const target = cleanTarget(m[2]!);
-    return target ? { kind: ON_WORDS.test(m[1]!) ? "enable" : "disable", target } : null;
-  }
-
-  // remove, English
-  m =
-    lower.match(
-      /^(?:remove|uninstall|delete)\s+(?:the\s+|my\s+)?(?:custom\s+)?(.{2,60}?)\s+(?:tool|toolkit)$/,
-    ) ??
-    lower.match(
-      /^(?:remove|uninstall|delete)\s+(?:the\s+)?(?:custom\s+)?(?:tool|toolkit)\s+(?:called\s+|named\s+)?(.{2,60})$/,
-    );
-  if (m) {
-    const target = cleanTarget(m[1]!);
-    return target ? { kind: "remove", target } : null;
-  }
-
-  // Hinglish / Hindi: "files tool band karo", "files tool ka delete action on karo", "csv tool hata do"
-  m = lower.match(
-    /^(.{2,60}?)\s+(tools?|toolkits?)(?:\s+(?:ka|ki|ke)\s+([a-z0-9_ ]{2,40}?)(?:\s+action)?)?\s+(?:ko\s+)?(on|off|chalu|band|shuru|hata do|hatao|delete|remove)(?:\s+kar(?:o|do|na|en)?)?$/,
-  );
-  if (m) {
-    const target = cleanTarget(m[1]!);
-    const action = cleanAction(m[3]);
-    const word = m[4]!;
-    if (!target) return null;
-    if (/^(?:hata do|delete|remove)$/.test(word)) return { kind: "remove", target };
-    return {
-      kind: ON_WORDS.test(word) ? "enable" : "disable",
-      target,
-      ...(action ? { action } : {}),
-      ...(/s$/.test(m[2]!) && !action ? { plural: true } : {}),
-    };
-  }
-
-  // run
-  m = lower.match(
-    /^(?:run|use|execute)\s+(?:the\s+|my\s+)?(.{2,60}?)\s+(?:tool|toolkit)(?:'s)?(?:\s+([\s\S]*))?$/,
-  );
-  if (m) {
-    const target = cleanTarget(m[1]!);
-    // Keep the request's own letters for the arguments (paths and quoted text are case-sensitive).
-    const restStart = m[2] ? text.toLowerCase().lastIndexOf(m[2]) : -1;
-    const rest = restStart >= 0 ? text.slice(restStart, restStart + m[2]!.length) : "";
-    return target ? { kind: "run", target, rest: rest.trim() } : null;
-  }
-  m = lower.match(
-    /^(.{2,60}?)\s+(?:tool|toolkit)\s+(?:se\s+|ka\s+)?([\s\S]*?)\s*(?:chalao|chala do|use karo|run karo)$/,
-  );
-  if (m) {
-    const target = cleanTarget(m[1]!);
-    const restStart = m[2] ? text.toLowerCase().indexOf(m[2], m[1]!.length) : -1;
-    const rest = m[2] && restStart >= 0 ? text.slice(restStart, restStart + m[2].length) : "";
-    return target ? { kind: "run", target, rest: rest.trim() } : null;
-  }
-
-  // describe
-  m =
-    lower.match(
-      /^(?:what does|what is|tell me about|explain|describe|details of|info on)\s+(?:the\s+|your\s+)?(.{2,60}?)\s+(?:tool|toolkit)(?:\s+do)?$/,
-    ) ??
-    lower.match(
-      /^(.{2,60}?)\s+(?:tool|toolkit)\s+(?:kya karta hai|kya hai|ke bare mein batao|ke baare mein batao|batao)$/,
-    );
-  if (m) {
-    const target = cleanTarget(m[1]!);
-    return target ? { kind: "describe", target } : null;
-  }
-
-  // list
-  m = lower.match(
-    /^(?:list|show|display|give me|show me|tell me)\s+(?:me\s+)?(?:all\s+|my\s+|your\s+|the\s+|installed\s+|available\s+)*(?:([\w-]+)\s+)?(?:tools|toolkits)((?:\s+(?:that|which|jo)\s+(?:are|is|hain)|\s+you\s+(?:have|can use))?(?:\s+(?:on|off|enabled|disabled|active|installed|available|asking|ask first|list|hain))*)$/,
-  );
-  if (m) return { kind: "list", filter: filterFrom(`${m[1] ?? ""} ${m[2] ?? ""}`, m[1]) };
-  m = lower.match(
-    /\b(?:what|which)\s+(?:([\w-]+)\s+)?(?:tools|toolkits)\s+(?:do you have|are (?:installed|on|off|enabled|disabled|available|active)|can you use|have you got|you have)\b/,
-  );
-  if (m) return { kind: "list", filter: filterFrom(lower.replace(/^.*?tools/, ""), m[1]) };
-  m = lower.match(/\bhow many (?:([\w-]+)\s+)?(?:tools|toolkits)\b/);
-  if (m) return { kind: "list", filter: filterFrom(lower.replace(/^.*?tools/, ""), m[1]) };
-  m = lower.match(/\b(?:kaun|kon)\s+(?:kaun\s+)?se\s+(?:([\w-]+)\s+)?tools?\b(.*)$/);
-  if (m) return { kind: "list", filter: filterFrom(m[2] ?? "", m[1]) };
-  m = lower.match(/^(?:([\w-]+)\s+)?tools?\s+(?:list\s+)?(?:dikhao|batao|dikha do|bata do)$/);
-  if (m) return { kind: "list", filter: filterFrom("", m[1]) };
-  if (/^(?:your|my)\s+tools(?:\s+list)?$/.test(lower)) return { kind: "list", filter: "" };
-  return null;
 }
 
 const norm = (s: string) =>
@@ -494,14 +247,34 @@ const tailOf = (id: string) => id.split("/").filter(Boolean).pop() ?? id;
 type ToolMatch =
   { tool: ManagedTool; action?: string } | { candidates: ManagedTool[] } | { none: true };
 
-/** A tool by id, name, folder name or legacy id (which also names its action): exact first, then one partial. */
-export function resolveTool(target: string, tools: ManagedTool[]): ToolMatch {
-  const want = norm(target);
-  if (!want) return { none: true };
+/** Names of toolkits as they are said in Hinglish, in the catalogue's own word. */
+const SAID_NAMES: Record<string, string> = {
+  mausam: "weather",
+  khabar: "news",
+  khabrein: "news",
+  samachar: "news",
+  hisab: "math units",
+  anuvad: "language studio",
+  yaad: "notes memory",
+  ghadi: "timers",
+};
+
+/**
+ * A tool by id, name, folder name or legacy id (which also names its action): exact first, then one partial.
+ * `strict` is for a switch or a removal: words around a tool's name ("why is the clipboard") are then not that tool.
+ */
+export function resolveTool(target: string, tools: ManagedTool[], strict = false): ToolMatch {
+  const said = norm(target);
+  if (!said) return { none: true };
+  const want = SAID_NAMES[said] ?? said;
   const names = (t: ManagedTool) => [norm(t.id), norm(tailOf(t.id)), norm(t.name)];
   const exact = tools.filter((t) => names(t).includes(want));
   if (exact.length === 1) return { tool: exact[0]! };
   if (exact.length > 1) return { candidates: exact };
+  // "the file tool" is Files, "the timer tool" is Timers.
+  const other = want.endsWith("s") ? want.slice(0, -1) : `${want}s`;
+  const number = tools.filter((t) => names(t).includes(other));
+  if (number.length === 1) return { tool: number[0]! };
   // A legacy id ("base64-encode", "tools/text/base64-encode") resolves to its toolkit and action.
   const legacy = tools.flatMap((t) =>
     Object.entries(t.aliases)
@@ -513,12 +286,47 @@ export function resolveTool(target: string, tools: ManagedTool[]): ToolMatch {
   // ("tools/system/…"), so a category word would otherwise match every toolkit in it.
   const partial = tools.filter((t) =>
     [norm(tailOf(t.id)), norm(t.name)].some(
-      (name) => name.includes(want) || (name.length >= 4 && want.includes(name)),
+      (name) => name.includes(want) || (!strict && name.length >= 4 && want.includes(name)),
     ),
   );
   if (partial.length === 1) return { tool: partial[0]! };
   if (partial.length > 1) return { candidates: partial.slice(0, 6) };
   return { none: true };
+}
+
+/** Tools a keyword or a small slip of the pen may mean ("ocr", "wether"), for a question back; at most four. */
+export function nearTools(target: string, tools: ManagedTool[]): ManagedTool[] {
+  const want = norm(target);
+  if (want.length < 3) return [];
+  const byKeyword = tools.filter((t) =>
+    [...t.keywords, ...t.actions.map((a) => a.name)].some((word) => norm(word) === want),
+  );
+  if (byKeyword.length) return byKeyword.slice(0, 4);
+  if (want.length < 5) return [];
+  return tools
+    .filter((t) =>
+      [norm(tailOf(t.id)), norm(t.name)].some(
+        (name) => slips(name, want) <= (want.length > 8 ? 2 : 1),
+      ),
+    )
+    .slice(0, 4);
+}
+
+/** Letters to change, add or drop to make one word the other. */
+function slips(a: string, b: string): number {
+  if (Math.abs(a.length - b.length) > 2) return 3;
+  let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i += 1) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j += 1)
+      next[j] = Math.min(
+        row[j]! + 1,
+        next[j - 1]! + 1,
+        row[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1),
+      );
+    row = next;
+  }
+  return row[b.length]!;
 }
 
 /** One action of a tool by its name, a unique partial, or a legacy alias of it. */
@@ -562,6 +370,109 @@ export function needSetup(
   return tools.filter((t) => health[t.id] && health[t.id]!.ok === false);
 }
 
+/** What is wrong with one toolkit, and what settles it. */
+export type ToolProblem = {
+  tool: ManagedTool;
+  kind: "changed" | "draft" | "failed-check" | "failing" | "missing" | "python" | "platform";
+  text: string;
+  /** Programs to install, for `missing`. */
+  programs?: string[];
+};
+
+/** What the manager knows about the condition of the tools; a part that could not be read is null. */
+export type ToolCondition = {
+  health: Record<string, ToolkitHealth> | null;
+  usage: ToolUsageReport | null;
+  facts: Record<string, ToolFacts> | null;
+};
+
+const oneLine = (value: unknown, max = 160): string => {
+  const text = scrubSecrets(String(value ?? ""))
+    .replace(/\s+/g, " ")
+    .trim();
+  return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
+};
+
+/** The words of a failure, or where to read them when the action's output is private or sensitive. */
+const failureWords = (action: ManagedAction | undefined, error: unknown): string =>
+  action?.private || action?.sensitive
+    ? "the reason is on the Tools page, because its output is private"
+    : oneLine(error) || "no reason was recorded";
+
+/** The actions of a toolkit that keep failing: paused or on trial after failures. */
+function failingActions(
+  tool: ManagedTool,
+  usage: ToolUsageReport | null,
+): { action: ManagedAction; row: ToolReliabilityStat }[] {
+  return tool.actions
+    .map((action) => ({
+      action,
+      row: (usage?.reliability?.[action.key] ??
+        usage?.reliability?.[`${tool.id}#${action.name}`]) as ToolReliabilityStat | undefined,
+    }))
+    .filter(
+      (item): item is { action: ManagedAction; row: ToolReliabilityStat } =>
+        item.row?.state === "cooling" || item.row?.state === "trial",
+    );
+}
+
+/** Everything that needs the owner, worst first, in the order the Tools page lists it. */
+export function toolProblems(tools: ManagedTool[], condition: ToolCondition): ToolProblem[] {
+  const worst: ToolProblem[] = [];
+  const later: ToolProblem[] = [];
+  for (const tool of tools) {
+    const failed = condition.facts?.[tool.id]?.verification;
+    if (tool.source?.changedOnDisk)
+      worst.push({
+        tool,
+        kind: "changed",
+        text: `${tool.name}: its files changed since the sandbox test, so it stays off until they pass`,
+      });
+    else if (tool.source?.draft)
+      worst.push({ tool, kind: "draft", text: `${tool.name} has no code yet` });
+    else if (failed && failed.ok === false)
+      worst.push({
+        tool,
+        kind: "failed-check",
+        text: `${tool.name} failed its sandbox test${failed.error ? `: ${oneLine(failed.error, 120)}` : ""}`,
+      });
+    const failing = failingActions(tool, condition.usage);
+    if (failing.length)
+      later.push({
+        tool,
+        kind: "failing",
+        text: `${tool.name}: ${failing.map(({ action }) => spokenName(action.name)).join(", ")} ${failing.length === 1 ? "keeps" : "keep"} failing (${failureWords(failing[0]!.action, failing[0]!.row.lastError)})`,
+      });
+    const own = condition.health?.[tool.id];
+    if (!own || own.ok !== false) continue;
+    if (!own.platformOk) {
+      later.push({ tool, kind: "platform", text: `${tool.name} does not run on this PC` });
+      continue;
+    }
+    const programs = [
+      ...new Set((own.missing ?? []).map((dep) => dep.name || dep.catalogId || dep.bin)),
+    ];
+    if (programs.length)
+      later.push({
+        tool,
+        kind: "missing",
+        text: `${tool.name} needs ${programs.join(", ")}`,
+        programs,
+      });
+    if (own.python?.length)
+      later.push({
+        tool,
+        kind: "python",
+        text: `${tool.name} needs the Python package${own.python.length === 1 ? "" : "s"} ${own.python.join(", ")}`,
+      });
+  }
+  return [...worst, ...later];
+}
+
+const isBroken = (problem: ToolProblem) => problem.kind !== "platform";
+const needsPrograms = (problem: ToolProblem) =>
+  problem.kind === "missing" || problem.kind === "python" || problem.kind === "draft";
+
 /**
  * The catalogue answer: counts (toolkits, actions, on, need setup), then toolkits by category with a count each,
  * narrowed by a state, tier, category or word. It never lists every action unless one toolkit is asked about.
@@ -593,7 +504,12 @@ export function describeTools(
           .includes(needle),
     );
   }
-  if (filter && !pool.length) lines.push(`No tool matches "${filter}".`);
+  if (filter && !pool.length)
+    lines.push(
+      actionFilter || filter === "installed"
+        ? `No tool is ${filter === "installed" ? "one you added" : filter === "asks" ? "set to ask first" : filter}.`
+        : `No tool matches "${filter}".`,
+    );
   if (filter && pool.length) lines.push(`Matching "${filter}": ${pool.length} toolkit(s).`);
   const byCategory = new Map<string, ManagedTool[]>();
   for (const t of pool)
@@ -624,14 +540,14 @@ function describeTool(tool: ManagedTool, only?: ManagedAction | null): string {
   const legacy = Object.keys(tool.aliases).length;
   return [
     `${tool.name} (id ${tool.id}, category ${tool.category || "none"}): ${(tool.summary || "no summary").replace(/[.\s]+$/, "")}.`,
-    `It is ${stateOf(tool)}, ${tool.shipped ? "ships with FRIDAY" : "was added by the owner"}${legacy ? `, and answers to ${legacy} older tool name(s)` : ""}.`,
+    `It is ${stateOf(tool)}, ${tool.shipped ? "ships with FRIDAY" : "was added by you"}${legacy ? `, and answers to ${legacy} older tool name(s)` : ""}.`,
     `Actions: ${list.map(actionLine).join("; ")}.`,
     "Safe actions run by themselves when they are on; write and exec actions ask before every run unless autonomy is Full; sensitive ones never send their output to a model.",
   ].join(" ");
 }
 
 function ambiguous(target: string, candidates: ManagedTool[]): string {
-  return `More than one tool matches "${target}": ${candidates.map((t) => `${t.name} (${t.id})`).join("; ")}. Ask the owner which one.`;
+  return `More than one tool matches "${target}": ${candidates.map((t) => `${t.name} (${t.id})`).join("; ")}. Which one?`;
 }
 
 const gateRisk = (actions: ManagedAction[]): "review" | "risky" =>
@@ -693,10 +609,45 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
+/** The state of a change that went to the approval gate, said to the owner. */
+function gateLine(what: string, out: GateOutcome): string {
+  if (out.state === "done") return `${what}: done (${out.detail}).`;
+  if (out.state === "waiting")
+    return `${what}: this waits for your approval in Self-management. Nothing has changed yet.`;
+  if (out.state === "rejected") return `${what}: you did not approve it, so nothing changed.`;
+  return `${what}: failed (${out.detail}).`;
+}
+
+/** What the voice says of a longer answer: its first sentences, up to about a breath. */
+export function spokenAnswer(result: ToolManagementResult): string {
+  if (result.spoken) return result.spoken;
+  const flat = (result.shown ?? result.text).replace(/\s+/g, " ").trim();
+  if (flat.length <= 260) return flat;
+  const cut = flat.slice(0, 260);
+  const end = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("? "));
+  return end > 60 ? cut.slice(0, end + 1) : `${cut.slice(0, cut.lastIndexOf(" ")).trimEnd()}…`;
+}
+
+const HALTED = "Stop everything is on, so nothing was started. Turn it off first.";
+/** Commands that start work. Reading, and switching something off, still work while everything is stopped. */
+const STARTS_WORK = new Set<ToolCommand["kind"]>([
+  "create",
+  "edit",
+  "test",
+  "repair",
+  "repair-all",
+  "install-missing",
+  "install-dep",
+  "run",
+  "update",
+  "rollback",
+  "duplicate",
+]);
+
 export async function manageTools(
   prompt: string,
   host: ToolManagerHost = defaultHost,
-  options: { voice?: boolean } = {},
+  options: { voice?: boolean; runId?: string } = {},
 ): Promise<ToolManagementResult | null> {
   const command = parseToolCommand(prompt);
   if (!command) return null;
@@ -712,12 +663,40 @@ export async function manageTools(
     ...extra,
   });
   const done = (what: string, out: GateOutcome) =>
-    result(out.state === "done" || out.state === "waiting", gateText(what, out));
+    result(out.state === "done" || out.state === "waiting", gateLine(what, out));
+  if (STARTS_WORK.has(command.kind) && host.halted?.()) return result(false, HALTED);
+  const turn: ToolTurn = options.runId ? { runId: options.runId } : {};
+
+  // Answers that need no list.
+  if (command.kind === "create-ask")
+    return result(
+      true,
+      'What should the new tool do? Say it in one line, for example "create a tool that renames photos by date".',
+    );
+  if (command.kind === "forge-status") return forgeStatus(host, result);
+  if (command.kind === "import")
+    return openPage(host, "/tools?section=create", result, {
+      shown:
+        "The Tools page is open at Add & create: import a file, a zip, a folder or a GitHub link there. It is tested in the sandbox before anything turns on.",
+      hidden:
+        "Open the Tools page and choose Add & create: it imports a file, a zip, a folder or a GitHub link.",
+    });
+
   const tools = await host.list();
 
+  if (command.kind === "open" && !command.target)
+    return openPage(
+      host,
+      command.section && command.section !== "tools"
+        ? `/tools?section=${command.section}`
+        : "/tools",
+      result,
+      { shown: "The Tools page is open.", hidden: "Open Tools in the sidebar." },
+    );
+
   if (command.kind === "health") {
-    const health = await readHealth(host, true);
-    return healthAnswer(tools, health, result);
+    const condition = await readCondition(host, true);
+    return healthAnswer(tools, condition.health, result, toolProblems(tools, condition));
   }
 
   if (command.kind === "install-dep") return installDependency(command.name, tools, host, result);
@@ -727,15 +706,47 @@ export async function manageTools(
     return canDo(command.ask, command.explicit, tools, health, result);
   }
 
-  if (command.kind === "list")
+  if (command.kind === "list") {
+    if (command.filter === "setup" || command.filter === "broken")
+      return problemList(command.filter, tools, host, result);
+    if (command.filter === "pinned") return pinnedList(tools, host, result);
     return result(true, describeTools(tools, command.filter, await readHealth(host)));
+  }
+
+  if (command.kind === "history" && !command.target) return usedTools(tools, host, command, result);
+  if (command.kind === "failed") return failedTools(tools, host, Boolean(command.today), result);
+  if (command.kind === "unused") return unusedTools(tools, host, result);
+  if (command.kind === "repair-all") return repairAll(tools, host, result);
+  if (command.kind === "install-missing" && !command.target)
+    return installMissing(tools, null, host, result);
 
   if (command.kind === "create") {
-    const out = await host.create({ goal: command.goal });
+    // What exists already is offered first: a second tool for the same job only makes the right one harder to find.
+    const sources = tools.map((t) => t.source).filter((t): t is ToolPackManifest => Boolean(t));
+    const match = command.force
+      ? undefined
+      : (await import("./tool-forge-engine"))
+          .findExisting(command.goal, sources, 1)
+          .find((found) => found.strong);
+    if (match) {
+      const label = `${match.tool.name}${match.action ? ` › ${spokenName(match.action.name)}` : ""}`;
+      const onPrompt = switchPrompt(match.tool.name, match.action?.name);
+      return result(
+        true,
+        `You already have ${label}: ${oneLine(match.action?.summary || match.tool.description, 120).replace(/[.\s]+$/, "")}. It is ${match.on ? "on" : `off; say "${onPrompt}" to use it`}. If you still want a new one, say "${createPrompt(command.goal, true)}".`,
+        {
+          chips: [
+            ...(match.on ? [] : [{ label: `Turn on ${label}`, prompt: onPrompt }]),
+            { label: "Create it anyway", prompt: createPrompt(command.goal, true) },
+          ],
+        },
+      );
+    }
+    const out = await host.create({ goal: command.goal }, turn);
     return result(
       out.ok,
       out.ok
-        ? `Writing a new tool for "${command.goal}": ${out.detail}. It is tested in the sandbox and installed only after the owner approves it in Self-management; then only its safe actions turn on, and write or exec actions wait for the owner's switch. It is NOT installed yet; do not say it is.`
+        ? `Writing a new tool for "${command.goal}". It is tested in the sandbox and installed only after you approve it in Self-management; then only its safe actions turn on. It is NOT installed yet; I will tell you here when it is done.`
         : `Could not start a new tool for "${command.goal}": ${out.detail}.`,
     );
   }
@@ -790,6 +801,7 @@ export async function manageTools(
       return result(
         false,
         `No tool category is called "${command.category}". Categories: ${[...new Set(tools.map((t) => t.category))].sort().join(", ")}.`,
+        { unknown: true },
       );
     return toggleTools(
       host,
@@ -802,7 +814,7 @@ export async function manageTools(
     );
   }
 
-  if (!("target" in command)) return null;
+  if (!("target" in command) || !command.target) return null;
   // "turn on the developer tools": a plural that is exactly a category name switches the category.
   if (
     (command.kind === "enable" || command.kind === "disable") &&
@@ -821,17 +833,20 @@ export async function manageTools(
         done,
       );
   }
-  const found = resolveTool(command.target, tools);
+  const wanted = command.target ?? "";
+  const switching =
+    command.kind === "enable" || command.kind === "disable" || command.kind === "remove";
+  const found = resolveTool(wanted, tools, switching);
   if ("none" in found) {
     // A plural "network tools" may be a category.
     if ((command.kind === "enable" || command.kind === "disable") && !command.action) {
-      const inCategory = tools.filter((t) => norm(t.category) === norm(command.target));
+      const inCategory = tools.filter((t) => norm(t.category) === norm(wanted));
       if (inCategory.length)
         return toggleTools(
           host,
           inCategory,
           command.kind === "enable",
-          `the ${command.target} tools`,
+          `the ${wanted} tools`,
           true,
           result,
           done,
@@ -840,12 +855,18 @@ export async function manageTools(
     // "tell me about the hammer tool", "use the right tool for the job": not about FRIDAY's tools.
     if (command.kind === "describe" || command.kind === "run") return null;
     if ((command.kind === "enable" || command.kind === "disable") && command.plural) return null;
+    const near = nearTools(wanted, tools);
+    if (!near.length && !switching) return null;
     return result(
       false,
-      `No tool is called "${command.target}". ${describeTools(tools).split("\n")[0]}`,
+      near.length
+        ? `No tool is called "${wanted}". Did you mean ${near.map((t) => t.name).join(", ")}?`
+        : `No tool is called "${wanted}". Say "what tools do you have" for the list.`,
+      // A keyword of a tool ("ocr") is about FRIDAY's tools; anything else may be an app or a program.
+      near.length ? {} : { unknown: true },
     );
   }
-  if ("candidates" in found) return result(false, ambiguous(command.target, found.candidates));
+  if ("candidates" in found) return result(false, ambiguous(wanted, found.candidates));
   const tool = found.tool;
   const actionName = ("action" in command && command.action) || found.action;
   const action = actionName ? resolveAction(tool, actionName) : null;
@@ -854,6 +875,53 @@ export async function manageTools(
       false,
       `${tool.name} has no action called "${actionName}". Its actions: ${tool.actions.map((a) => a.name).join(", ")}.`,
     );
+
+  switch (command.kind) {
+    case "why":
+    case "check":
+      return toolState(tool, host, command.kind === "check", result);
+    case "history":
+      return toolHistory(tool, host, result);
+    case "test":
+      return testTool(tool, host, result);
+    case "repair":
+      return repairTool(tool, host, turn, result);
+    case "install-missing":
+      return installMissing(tools, tool, host, result);
+    case "install-tool":
+      // A shipped toolkit's name is usually a program's too ("install the git tool"): the Install Manager answers.
+      return tool.shipped
+        ? null
+        : result(
+            true,
+            `${tool.name} is already installed. It is ${stateOf(tool)}.`,
+            tool.actions.some((a) => a.enabled)
+              ? {}
+              : { chips: [{ label: `Turn on ${tool.name}`, prompt: switchPrompt(tool.name) }] },
+          );
+    case "pin":
+    case "unpin":
+      return pinTool(tool, host, command.kind === "pin", result);
+    case "open":
+      return openPage(host, pageRoute(tool), result, {
+        shown: `${tool.name} is open on the Tools page.`,
+        hidden: `Open Tools in the sidebar and choose ${tool.name}.`,
+      });
+    case "edit":
+      return editTool(tool, command.change, host, turn, result);
+    case "show-code":
+      return showCode(tool, host, result);
+    case "versions":
+      return listVersions(tool, host, result);
+    case "rollback":
+      return rollBack(tool, command.version, host, result, done);
+    case "export":
+      return exportTool(tool, host, result);
+    case "duplicate":
+      return duplicateTool(tool, command.name, host, result, done);
+    case "update":
+      return updateTool(tool, Boolean(command.checkOnly), host, result, done);
+  }
 
   if (command.kind === "describe") return result(true, describeTool(tool, action));
 
@@ -908,12 +976,20 @@ export async function manageTools(
     if (chosen.sensitive)
       return result(
         false,
-        `${tool.name} · ${chosen.name} is sensitive: its output never goes to a model, so it does not run from chat or voice. The owner can run it from the Test box on the Tools page.`,
+        `${tool.name} · ${chosen.name} is sensitive: its output never goes to a model, so it does not run from chat or voice. You can run it from the Test box on the Tools page.`,
       );
     if (!chosen.enabled)
       return result(
         false,
-        `${tool.name} · ${chosen.name} is off. Say "turn on the ${tool.name} tool ${chosen.name} action" first${chosen.risk !== "safe" ? " (it asks before every run)" : ""}.`,
+        `${tool.name} · ${chosen.name} is off. Say "${switchPrompt(tool.name, chosen.name)}" first${chosen.risk !== "safe" ? " (it asks before every run)" : ""}.`,
+        {
+          chips: [
+            {
+              label: `Turn on ${spokenName(chosen.name)}`,
+              prompt: switchPrompt(tool.name, chosen.name),
+            },
+          ],
+        },
       );
     const argsText = rest.replace(/^\s*(?:on|with|for|:)\s*/i, "");
     const json = /^\s*\{[\s\S]*\}\s*$/.test(argsText) ? asRecord(safeJson(argsText)) : null;
@@ -923,7 +999,7 @@ export async function manageTools(
     if (!check.ok)
       return result(
         false,
-        `${tool.name} · ${chosen.name} needs ${[...check.missing, ...check.errors].join("; ")}. Ask the owner for it.`,
+        `${tool.name} · ${chosen.name} needs ${[...check.missing, ...check.errors].join("; ")}. Tell me that and I will run it.`,
       );
     const label = `${tool.name} · ${chosen.name}`;
     const input = chosen.key.includes("#")
@@ -956,14 +1032,18 @@ export async function manageTools(
     const output = describeToolValue(out.value);
     if (chosen.private || (out as { private?: boolean }).private === true)
       // The output is for the owner's eyes: shown in the chat bubble, never in the text a model reads or the voice says.
-      return result(true, `${status} Its output is private: it is shown to the owner only.`, {
+      return result(true, `${status} Its output is private: it is shown to you only.`, {
         privateOutput: output.slice(0, 4000),
+        privateLabel: label,
       });
     return result(
       true,
       `${status}\n${fenceToolOutput(label, options.voice ? output.slice(0, 600) : output)}`,
       {
         toolOutput: true,
+        shown: `${status}\n${output.slice(0, 2000)}`,
+        // The words of the output are never said when no model phrased them: only that it ran.
+        spoken: status,
       },
     );
   }
@@ -1041,7 +1121,20 @@ function actionNeeds(
   return { missing, platformOk: (own?.platformOk ?? entry?.platformOk) !== false };
 }
 
-const spokenName = (name: string) => name.replace(/_/g, " ");
+/** Words that say what to do, not what it is about: "merge" is in Git and in PDF, "pdf" is only in PDF. */
+const DOING =
+  /^(?:merge|split|convert|make|create|build|write|read|open|show|find|search|check|get|give|tell|list|count|sort|clean|compress|resize|rename|copy|move|delete|remove|add|change|edit|extract|run|start|stop|download|send|play|help|kar\w*|bana\w*|dikha\w*|with|from|into|some|this|that|your|please)$/;
+
+/** Does the toolkit know the subject of the request (its nouns), beyond the verb? */
+function knowsSubject(ask: string, tool: ManagedTool, action: ManagedAction): number {
+  const subjects = (ask.toLowerCase().match(/[a-z0-9+#]{3,}/g) ?? []).filter(
+    (word) => !DOING.test(word),
+  );
+  if (!subjects.length) return 0;
+  const said =
+    ` ${tool.name} ${tool.keywords.join(" ")} ${tool.summary} ${action.name} ${action.summary} `.toLowerCase();
+  return subjects.some((word) => said.includes(word)) ? 0.2 : -0.2;
+}
 
 /** "can you …", "do you have a tool for …": the top three actions for it, in a dry run (nothing runs). */
 export function canDo(
@@ -1053,26 +1146,38 @@ export function canDo(
 ): ToolManagementResult | null {
   const sources = tools.map((t) => t.source).filter((t): t is ToolPackManifest => Boolean(t));
   const byId = new Map(tools.map((t) => [t.id, t] as const));
-  const hits = candidateTools(ask, sources)
-    .flatMap((source) => {
-      const tool = byId.get(source.id);
-      return tool
-        ? entriesOf(tool).map((entry) => ({
-            tool,
-            action: tool.actions.find((a) => a.name === entry.action!.name)!,
-            score: scoreEntry(ask, entry),
-          }))
-        : [];
-    })
-    .filter((hit) => hit.action && hit.score >= MIN_SCORE)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, 3);
+  const find = (words: string) =>
+    candidateTools(words, sources)
+      .flatMap((source) => {
+        const tool = byId.get(source.id);
+        return tool
+          ? entriesOf(tool).map((entry) => ({
+              tool,
+              action: tool.actions.find((a) => a.name === entry.action!.name)!,
+              score: scoreEntry(words, entry),
+            }))
+          : [];
+      })
+      .filter((hit) => hit.action && hit.score >= MIN_SCORE)
+      .map((hit) => ({ ...hit, score: hit.score + knowsSubject(words, hit.tool, hit.action) }))
+      .sort(
+        (a, b) =>
+          b.score - a.score || Number(a.action.sensitive ?? false) - Number(b.action.sensitive),
+      )
+      .slice(0, 3);
+  let hits = find(ask);
+  if (!hits.length)
+    hits =
+      plainForms(ask)
+        .map(find)
+        .sort((x, y) => (y[0]?.score ?? 0) - (x[0]?.score ?? 0))[0] ?? [];
   if (!hits.length) {
     // "can you write me a poem" is a request, not a question about tools: the conversation answers it.
     if (!explicit) return null;
     return result(
       true,
-      `No tool for that yet. I can write one: say "create a tool that ${ask}" (it is tested in the sandbox and waits for your OK, like Create and test on the Tools page).`,
+      `No tool for that yet. I can write one: say "${createPrompt(ask)}" (it is tested in the sandbox and waits for your OK, like Create and test on the Tools page).`,
+      { chips: [{ label: "Create this tool", prompt: createPrompt(ask) }] },
     );
   }
   const chips: { label: string; prompt: string }[] = [];
@@ -1090,7 +1195,7 @@ export function canDo(
     if (action.sensitive)
       return `${label} exists; it is sensitive, so only you run it, from the Tools page.`;
     if (!action.enabled)
-      return `${label} can, but it's off. Say "turn on the ${tool.name} tool ${spokenName(action.name)} action".`;
+      return `${label} can, but it's off. Say "${switchPrompt(tool.name, action.name)}".`;
     return `Yes, ${label}${action.risk !== "safe" ? " (asks first)" : ""}: ${action.summary.replace(/[.\s]+$/, "")}.`;
   });
   const top = hits[0]!;
@@ -1113,11 +1218,25 @@ export function healthAnswer(
   tools: ManagedTool[],
   health: Record<string, ToolkitHealth> | null,
   result: Answer,
+  problems: ToolProblem[] = [],
 ): ToolManagementResult {
+  // What the run history and the sandbox say, beside the missing programs counted below.
+  const more = problems.filter((p) => !needsPrograms(p) && p.kind !== "platform");
+  const history = more.length
+    ? `Needs a look: ${more
+        .slice(0, 6)
+        .map((p) => p.text)
+        .join("; ")}. Say "fix the ${more[0]!.tool.name} tool" and I will try.`
+    : "";
   if (!health)
     return result(
       false,
-      `I could not read the tools' health right now. ${describeTools(tools).split("\n")[0]}`,
+      [
+        `I could not read the tools' health right now. ${describeTools(tools).split("\n")[0]}`,
+        history,
+      ]
+        .filter(Boolean)
+        .join("\n"),
     );
   const known = tools.filter((t) => health[t.id]);
   const broken = known.filter((t) => health[t.id]!.ok === false);
@@ -1158,10 +1277,20 @@ export function healthAnswer(
         .join(", ")}.`,
     );
   if (needs.size) lines.push(`Say "install <name>", or press Install on the Tools page.`);
-  const chips = [...needs.values()]
-    .filter((row) => !row.name.startsWith("Python "))
-    .slice(0, 3)
-    .map((row) => ({ label: `Install ${row.name}`, prompt: `install ${row.name}` }));
+  if (history) lines.push(history);
+  const chips = [
+    ...(more.length
+      ? [
+          {
+            label: `Fix ${more[0]!.tool.name}`,
+            prompt: `fix the ${more[0]!.tool.name} tool`,
+          },
+        ]
+      : []),
+    ...[...needs.values()]
+      .filter((row) => !row.name.startsWith("Python "))
+      .map((row) => ({ label: `Install ${row.name}`, prompt: `install ${row.name}` })),
+  ].slice(0, 3);
   return result(true, lines.join("\n"), chips.length ? { chips } : {});
 }
 
@@ -1202,6 +1331,911 @@ function safeJson(text: string): unknown {
 function resolveActionExact(tool: ManagedTool, word: string): ManagedAction | null {
   const want = word.toLowerCase().replace(/[-\s]+/g, "_");
   return tool.actions.find((a) => a.name.toLowerCase() === want) ?? null;
+}
+
+const spokenName = (name: string) => name.replace(/_/g, " ");
+
+/** The words that switch a tool, or one action of it, on; a chip sends exactly this. */
+const switchPrompt = (tool: string, action?: string) =>
+  `turn on the ${tool} tool${action ? ` ${spokenName(action)} action` : ""}`;
+
+/** "rename photos" → "create a tool to rename photos"; "ringtone making" → "create a tool for ringtone making". */
+function createPrompt(ask: string, anyway = false): string {
+  const goal = ask.trim();
+  const lead = `create a tool ${anyway ? "anyway " : ""}`;
+  if (/^(?:that|which|jo)\s/i.test(goal)) return `${lead}${goal}`;
+  const naming = /^\S+ing\b/i.test(goal) || /ing$/i.test(goal) || /^(?:a|an|the|my)\s/i.test(goal);
+  return `${lead}${naming ? "for" : /^\S+[^s\W]s\s/i.test(goal) ? "that" : "to"} ${goal}`;
+}
+
+/** "merging pdfs" also as "merge pdf", "merg pdf": the catalogue's words are plain verbs and singular nouns. */
+function plainForms(ask: string): string[] {
+  const roots: ((root: string) => string)[] = [
+    (root) => root,
+    (root) => `${root}e`,
+    (root) => root.replace(/([a-z])\1$/i, "$1"),
+  ];
+  const forms = roots.map((verb) =>
+    ask
+      .split(/\s+/)
+      .map((word) =>
+        word
+          .replace(/^(\w{3,})ing$/i, (_all, root: string) => verb(root))
+          .replace(/^(\w{2,}[^s\W])s$/i, "$1"),
+      )
+      .join(" "),
+  );
+  return [...new Set(forms)].filter((form) => form !== ask);
+}
+
+const pageRoute = (tool: ManagedTool) => `/tools?tool=${encodeURIComponent(tool.id)}`;
+
+async function readCondition(host: ToolManagerHost, force = false): Promise<ToolCondition> {
+  const [health, usage, facts] = await Promise.all([
+    readHealth(host, force),
+    Promise.resolve(host.usage?.() ?? null).catch(() => null),
+    Promise.resolve(host.facts?.() ?? null).catch(() => null),
+  ]);
+  return { health, usage, facts };
+}
+
+function ago(at: number | null | undefined, now = Date.now()): string {
+  if (!at) return "at an unknown time";
+  const minutes = Math.max(0, Math.round((now - at) / 60_000));
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} minute${minutes === 1 ? "" : "s"} ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 36) return `${hours} hour${hours === 1 ? "" : "s"} ago`;
+  return `${Math.round(hours / 24)} days ago`;
+}
+
+const midnight = (now = Date.now()): number => {
+  const day = new Date(now);
+  day.setHours(0, 0, 0, 0);
+  return day.getTime();
+};
+
+async function openPage(
+  host: ToolManagerHost,
+  route: string,
+  result: Answer,
+  say: { shown: string; hidden: string },
+): Promise<ToolManagementResult> {
+  const opened = host.open ? await host.open(route).catch(() => false) : false;
+  return result(opened, opened ? say.shown : say.hidden);
+}
+
+/** "is my new tool ready": the newest tool FRIDAY wrote or changed in this session. */
+function forgeStatus(host: ToolManagerHost, result: Answer): ToolManagementResult {
+  const run = host.forgeRuns?.()[0];
+  if (!run)
+    return result(
+      true,
+      "No new tool is being written, and none was written since FRIDAY started. Your added tools are on the Tools page.",
+    );
+  const what = run.repairOf
+    ? `The new version of ${run.repairOf.name}`
+    : `The new tool for "${oneLine(run.goal, 80)}"`;
+  if (run.stage === "done") return result(true, run.summary || `${what} is installed.`);
+  if (run.stage === "failed")
+    return result(
+      false,
+      `${what} was not installed: ${oneLine(run.error, 200) || "no reason given"}.`,
+    );
+  if (run.awaitingApproval)
+    return result(
+      true,
+      `${what} passed its sandbox test and waits for your approval in Self-management. It is not installed yet.`,
+    );
+  const stage = {
+    planning: "being planned",
+    writing: `being written (attempt ${Math.max(1, run.attempts)})`,
+    verifying: "being tested in the sandbox",
+    installing: "being installed",
+  }[run.stage];
+  return result(true, `${what} is still ${stage}. It is not ready yet.`);
+}
+
+/** "which tools are broken", "which tools need setup": the toolkits first, then the Install Manager's own line. */
+async function problemList(
+  filter: "setup" | "broken",
+  tools: ManagedTool[],
+  host: ToolManagerHost,
+  result: Answer,
+): Promise<ToolManagementResult> {
+  const condition = await readCondition(host);
+  const all = toolProblems(tools, condition);
+  const pick = all.filter(filter === "setup" ? needsPrograms : isBroken);
+  const read = condition.health || condition.usage || condition.facts;
+  const lines = pick.length
+    ? [
+        `${pick.length} thing${pick.length === 1 ? "" : "s"} to look at in ${new Set(pick.map((p) => p.tool.id)).size} toolkit(s):`,
+        ...pick.slice(0, 10).map((p) => `${p.text}.`),
+        ...(pick.length > 10 ? [`And ${pick.length - 10} more on the Tools page.`] : []),
+      ]
+    : [
+        !read
+          ? "I could not read the tools' condition right now."
+          : filter === "setup"
+            ? "No toolkit is missing anything."
+            : "No toolkit is broken or failing.",
+      ];
+  const note = await Promise.resolve(
+    host.installerNote?.(filter === "setup" ? "missing" : "broken") ?? "",
+  ).catch(() => "");
+  if (note) lines.push(`Install Manager: ${note}`);
+  const programs = [...new Set(pick.flatMap((p) => p.programs ?? []))];
+  const repair = pick.find((p) => !needsPrograms(p));
+  const chips = [
+    ...(repair
+      ? [{ label: `Fix ${repair.tool.name}`, prompt: `fix the ${repair.tool.name} tool` }]
+      : []),
+    ...(programs.length > 1
+      ? [{ label: "Install all missing", prompt: "install missing tools" }]
+      : []),
+    ...programs.map((name) => ({ label: `Install ${name}`, prompt: `install ${name}` })),
+  ].slice(0, 3);
+  return result(Boolean(read), lines.join("\n"), {
+    spoken: pick.length
+      ? `${pick
+          .slice(0, 3)
+          .map((p) => p.text)
+          .join(". ")}.${pick.length > 3 ? ` And ${pick.length - 3} more.` : ""}`
+      : lines[0]!,
+    ...(chips.length ? { chips } : {}),
+  });
+}
+
+function pinnedList(tools: ManagedTool[], host: ToolManagerHost, result: Answer) {
+  const ids = host.pinned?.() ?? [];
+  const pinned = ids
+    .map((id) => tools.find((t) => t.id === id))
+    .filter((t): t is ManagedTool => Boolean(t));
+  return result(
+    true,
+    pinned.length
+      ? `Pinned: ${pinned.map((t) => `${t.name} (${stateOf(t)})`).join(", ")}.`
+      : 'No tool is pinned. Say "pin the weather tool" to pin one.',
+  );
+}
+
+function pinTool(
+  tool: ManagedTool,
+  host: ToolManagerHost,
+  on: boolean,
+  result: Answer,
+): ToolManagementResult {
+  const pinned = host.pinned?.().includes(tool.id) ?? false;
+  if (pinned === on)
+    return result(
+      true,
+      `${tool.name} is ${on ? "already pinned" : "not pinned"}. Nothing changed.`,
+    );
+  const ok = host.setPinned?.(tool.id, on) ?? false;
+  return result(
+    ok,
+    ok
+      ? `${tool.name} is ${on ? "pinned at the top of the Tools page" : "no longer pinned"}.`
+      : `I could not ${on ? "pin" : "unpin"} ${tool.name}.`,
+  );
+}
+
+const NO_HISTORY = "I could not read the run history right now.";
+
+/** "what tools did you use today", "most used tools". */
+async function usedTools(
+  tools: ManagedTool[],
+  host: ToolManagerHost,
+  ask: { today?: boolean; most?: boolean },
+  result: Answer,
+): Promise<ToolManagementResult> {
+  const { usage } = await readCondition({ usage: host.usage } as ToolManagerHost);
+  if (!usage) return result(false, NO_HISTORY);
+  const from = ask.today ? midnight() : 0;
+  const names = new Map(tools.map((t) => [t.id, t.name] as const));
+  const rows = Object.entries(usage.toolkits ?? {})
+    .map(([id, row]) => ({ ...row, name: names.get(id) ?? tailOf(id) }))
+    .filter((row) => (row.lastAt ?? 0) >= from && row.runs > 0)
+    .sort((a, b) => (ask.most ? b.runs - a.runs : (b.lastAt ?? 0) - (a.lastAt ?? 0)));
+  if (!rows.length)
+    return result(true, ask.today ? "No tool has run today." : "No tool run is recorded yet.");
+  const lines = rows.slice(0, 8).map((row) => {
+    const failed = row.runs - row.ok;
+    return `${row.name}: last ${ago(row.lastAt)}, ${row.runs} run${row.runs === 1 ? "" : "s"} in all${failed ? `, ${failed} failed` : ""}`;
+  });
+  return result(
+    true,
+    [
+      ask.today
+        ? `${usage.today} tool run${usage.today === 1 ? "" : "s"} today, in ${rows.length} toolkit(s).`
+        : `${ask.most ? "Most used" : "Last used"} tools (${usage.total} run${usage.total === 1 ? "" : "s"} recorded):`,
+      ...lines,
+    ].join("\n"),
+    {
+      spoken: `${ask.today ? "Today" : ask.most ? "Most used" : "Last used"}: ${rows
+        .slice(0, 4)
+        .map((row) => row.name)
+        .join(", ")}.`,
+      chips: [{ label: "Open activity", prompt: "open tools activity" }],
+    },
+  );
+}
+
+/** "which tool failed last", "which tools are failing": from the run journal, with the recorded reason. */
+async function failedTools(
+  tools: ManagedTool[],
+  host: ToolManagerHost,
+  today: boolean,
+  result: Answer,
+): Promise<ToolManagementResult> {
+  const { usage } = await readCondition({ usage: host.usage } as ToolManagerHost);
+  if (!usage) return result(false, NO_HISTORY);
+  const from = today ? midnight() : 0;
+  const rows = tools
+    .flatMap((tool) =>
+      tool.actions.map((action) => {
+        const key = usage.reliability?.[action.key] ? action.key : `${tool.id}#${action.name}`;
+        return { tool, action, row: usage.reliability?.[key], used: usage.actions?.[key] };
+      }),
+    )
+    .filter(({ row, used }) =>
+      row
+        ? Boolean(row.lastFailAt) && (row.lastFailAt ?? 0) >= from
+        : // An older run journal has only the counts, and cannot say when a run failed.
+          !today && Boolean(used && used.ok < used.runs),
+    )
+    .sort((a, b) => (b.row?.lastFailAt ?? 0) - (a.row?.lastFailAt ?? 0));
+  if (!rows.length)
+    return result(true, `No tool run failed${today ? " today" : " in the recorded history"}.`);
+  const lines = rows.slice(0, 6).map(({ tool, action, row, used }) => {
+    const label = `${tool.name} › ${spokenName(action.name)}`;
+    if (!row) return `${label}: ${used!.runs - used!.ok} of ${used!.runs} runs failed.`;
+    const paused = row.state === "cooling" ? " It is paused for automatic use for now." : "";
+    return `${label}, ${ago(row.lastFailAt)}: ${failureWords(action, row.lastError).replace(/\.+$/, "")}.${paused}`;
+  });
+  const first = rows[0]!.tool.name;
+  return result(true, lines.join("\n"), {
+    spoken: lines.slice(0, 2).join(" "),
+    chips: [{ label: `Fix ${first}`, prompt: `fix the ${first} tool` }],
+  });
+}
+
+/** Added tools that nobody used, that keep failing, or that do what another added tool does. Suggestions only. */
+export function staleTools(
+  tools: ManagedTool[],
+  usage: ToolUsageReport | null,
+): { tool: ManagedTool; why: string }[] {
+  const added = tools.filter((t) => !t.shipped);
+  const plain = (t: ManagedTool) => norm(t.name).replace(/\s+\d+$/, "");
+  const out: { tool: ManagedTool; why: string }[] = [];
+  added.forEach((tool, i) => {
+    const twin = added.slice(0, i).find((other) => plain(other) === plain(tool));
+    const used = usage?.toolkits?.[tool.id];
+    if (twin) out.push({ tool, why: `has the same name as ${twin.name}` });
+    else if (usage && !used?.runs) out.push({ tool, why: "has no recorded run" });
+    else if (used && used.runs >= 3 && used.ok === 0)
+      out.push({ tool, why: `failed all ${used.runs} recorded runs` });
+  });
+  return out;
+}
+
+async function unusedTools(
+  tools: ManagedTool[],
+  host: ToolManagerHost,
+  result: Answer,
+): Promise<ToolManagementResult> {
+  const { usage } = await readCondition({ usage: host.usage } as ToolManagerHost);
+  if (!usage) return result(false, NO_HISTORY);
+  const stale = staleTools(tools, usage);
+  const shipped = tools.filter((t) => t.shipped && !usage.toolkits?.[t.id]?.runs);
+  const lines = [
+    stale.length
+      ? `Added tools you may not need: ${stale.map((s) => `${s.tool.name} (${s.why})`).join("; ")}. Nothing is removed unless you say "remove the ${stale[0]!.tool.name} tool".`
+      : "Every tool you added has been used.",
+    shipped.length
+      ? `${shipped.length} toolkit(s) that ship with FRIDAY have no recorded run: ${shipped
+          .slice(0, 10)
+          .map((t) => t.name)
+          .join(", ")}${shipped.length > 10 ? ", …" : ""}. They cost nothing while unused.`
+      : "",
+  ];
+  return result(true, lines.filter(Boolean).join("\n"));
+}
+
+/** "why is the clipboard tool off", "is the weather tool working", "check the ocr tool": read only. */
+async function toolState(
+  tool: ManagedTool,
+  host: ToolManagerHost,
+  full: boolean,
+  result: Answer,
+): Promise<ToolManagementResult> {
+  const [condition, runs] = await Promise.all([
+    readCondition(host, full),
+    Promise.resolve(host.runs?.(tool.id, 10) ?? []).catch(() => null),
+  ]);
+  const chips: { label: string; prompt: string }[] = [];
+  const on = tool.actions.filter((a) => a.enabled);
+  const off = tool.actions.filter((a) => !a.enabled);
+  const lines = [
+    on.length === tool.actions.length
+      ? `${tool.name} is on${on.some((a) => a.risk !== "safe") ? "; it asks before each write or exec action" : ""}.`
+      : on.length
+        ? `${tool.name} is partly on: ${on.length} of ${tool.actions.length} actions.`
+        : `${tool.name} is off.`,
+  ];
+  const problems = toolProblems([tool], condition);
+  const blocked = problems.some((p) => ["changed", "draft", "failed-check"].includes(p.kind));
+  if (off.length && !blocked) {
+    const sensitive = off.filter((a) => a.sensitive);
+    const byDefault = off.filter((a) => !a.sensitive && a.default === "off");
+    const switched = off.filter((a) => !a.sensitive && a.default !== "off");
+    const named = (list: ManagedAction[]) =>
+      `${list
+        .slice(0, 6)
+        .map((a) => spokenName(a.name))
+        .join(", ")}${list.length > 6 ? ` and ${list.length - 6} more` : ""}`;
+    if (switched.length)
+      lines.push(
+        `${named(switched)} ${switched.length === 1 ? "is" : "are"} on or asking by default, so ${switched.length === 1 ? "it was" : "they were"} switched off on this PC or ${switched.length === 1 ? "waits" : "wait"} for your switch.`,
+      );
+    if (byDefault.length)
+      lines.push(
+        `${named(byDefault)} ${byDefault.length === 1 ? "stays" : "stay"} off by default until you switch ${byDefault.length === 1 ? "it" : "each one"} on.`,
+      );
+    if (sensitive.length)
+      lines.push(
+        `${named(sensitive)} ${sensitive.length === 1 ? "is" : "are"} sensitive: only you switch ${sensitive.length === 1 ? "it" : "them"} on, on the Tools page.`,
+      );
+    if (!on.length && switched.length)
+      chips.push({ label: `Turn on ${tool.name}`, prompt: switchPrompt(tool.name) });
+  }
+  for (const problem of problems) {
+    lines.push(`${problem.text}.`);
+    for (const name of problem.programs ?? [])
+      chips.push({ label: `Install ${name}`, prompt: `install ${name}` });
+  }
+  if (problems.some((p) => !needsPrograms(p) && p.kind !== "platform"))
+    chips.unshift({ label: `Fix ${tool.name}`, prompt: `fix the ${tool.name} tool` });
+  const last = runs?.[0];
+  const actionOf = (name: string) => tool.actions.find((a) => a.name === name);
+  if (last) {
+    lines.push(
+      last.ok
+        ? `Its last run (${spokenName(last.action)}, ${ago(last.at)}) worked.`
+        : `Its last run (${spokenName(last.action)}, ${ago(last.at)}) failed: ${failureWords(actionOf(last.action), last.error).replace(/\.+$/, "")}.`,
+    );
+    const failed = last.ok ? runs?.find((run) => !run.ok) : undefined;
+    if (failed)
+      lines.push(
+        `The last failure was ${spokenName(failed.action)}, ${ago(failed.at)}: ${failureWords(actionOf(failed.action), failed.error).replace(/\.+$/, "")}.`,
+      );
+  } else if (runs === null) lines.push("Its run history could not be read.");
+  else if (full) lines.push("It has no recorded run yet.");
+  if (full) {
+    const check = condition.facts?.[tool.id]?.verification;
+    if (check?.ok) lines.push(`It passed its sandbox test${check.at ? ` ${ago(check.at)}` : ""}.`);
+    if (!condition.health) lines.push("Its programs could not be checked right now.");
+    else if (!problems.some((p) => ["missing", "python", "platform"].includes(p.kind)))
+      lines.push("Nothing it needs is missing.");
+  }
+  const seen = new Set<string>();
+  const unique = chips
+    .filter((chip) => !seen.has(chip.prompt) && seen.add(chip.prompt))
+    .slice(0, 3);
+  return result(true, lines.join("\n"), unique.length ? { chips: unique } : {});
+}
+
+async function toolHistory(
+  tool: ManagedTool,
+  host: ToolManagerHost,
+  result: Answer,
+): Promise<ToolManagementResult> {
+  let runs: ToolRunRecord[];
+  try {
+    runs = (await host.runs?.(tool.id, 10)) ?? [];
+  } catch (error) {
+    return result(false, oneLine((error as Error)?.message) || NO_HISTORY);
+  }
+  if (!runs.length) return result(true, `${tool.name} has no recorded run yet.`);
+  const lines = runs.map((run) => {
+    const action = tool.actions.find((a) => a.name === run.action);
+    return `${spokenName(run.action)}, ${ago(run.at)}: ${run.ok ? "worked" : `failed, ${failureWords(action, run.error).replace(/\.+$/, "")}`}`;
+  });
+  const failed = runs.filter((run) => !run.ok).length;
+  return result(true, [`The last ${runs.length} run(s) of ${tool.name}:`, ...lines].join("\n"), {
+    spoken: `${tool.name} ran ${runs.length === 10 ? "at least 10" : runs.length} time${runs.length === 1 ? "" : "s"}, ${failed ? `${failed} failed` : "all worked"}. The last was ${lines[0]}.`,
+  });
+}
+
+async function testTool(
+  tool: ManagedTool,
+  host: ToolManagerHost,
+  result: Answer,
+): Promise<ToolManagementResult> {
+  if (!host.verify) return result(false, "Testing a tool needs the FRIDAY desktop app.");
+  const out = await host.verify(tool).catch((error: unknown) => ({
+    ok: false,
+    error: String((error as Error)?.message ?? error),
+  }));
+  if (out.ok) return result(true, `${tool.name} passed its sandbox test.`);
+  return result(
+    false,
+    `${tool.name} did not pass its sandbox test: ${oneLine(out.error, 240).replace(/\.+$/, "") || "no reason given"}.`,
+    { chips: [{ label: `Fix ${tool.name}`, prompt: `fix the ${tool.name} tool` }] },
+  );
+}
+
+/** Queues what a toolkit (or every toolkit) is missing through the Install Manager's own consent path. */
+async function installMissing(
+  tools: ManagedTool[],
+  only: ManagedTool | null,
+  host: ToolManagerHost,
+  result: Answer,
+): Promise<ToolManagementResult> {
+  const health = await readHealth(host, true);
+  if (!health) return result(false, "I could not read what the tools need right now.");
+  const problems = toolProblems(only ? [only] : tools, { health, usage: null, facts: null });
+  const programs = [...new Set(problems.flatMap((p) => p.programs ?? []))];
+  const python = problems.filter((p) => p.kind === "python");
+  const wrongPc = problems.filter((p) => p.kind === "platform");
+  const what = only ? only.name : "Your tools";
+  const lines: string[] = [];
+  let ok = true;
+  for (const name of programs.slice(0, 12)) {
+    const said = host.install ? await host.install(name).catch(() => null) : null;
+    if (!said) ok = false;
+    lines.push(said ?? `${name}: the Install Manager has no such package, so install it by hand.`);
+  }
+  if (programs.length > 12)
+    lines.push(`${programs.length - 12} more: ask again when these are done.`);
+  if (python.length)
+    lines.push(
+      `${python.map((p) => p.text).join("; ")}. Setup & Doctor repairs Python packages: press Repair there.`,
+    );
+  if (wrongPc.length && only)
+    lines.push(`${wrongPc[0]!.text}, so nothing can be installed for it.`);
+  if (!lines.length)
+    return result(
+      true,
+      `${what} ${only ? "is" : "are"} not missing anything. Nothing was installed.`,
+    );
+  return result(ok, lines.join("\n"));
+}
+
+/** One step that settles what is wrong with a tool: install, re-test, put the built-in back, or rewrite it. */
+async function repairTool(
+  tool: ManagedTool,
+  host: ToolManagerHost,
+  turn: ToolTurn,
+  result: Answer,
+): Promise<ToolManagementResult> {
+  const condition = await readCondition(host, true);
+  const problems = toolProblems([tool], condition);
+  const has = (kind: ToolProblem["kind"]) => problems.some((p) => p.kind === kind);
+  if (has("platform"))
+    return result(false, `${tool.name} does not run on this PC, so there is nothing to fix here.`);
+  if (has("missing") || has("python")) return installMissing([tool], tool, host, result);
+  if (has("draft"))
+    return result(
+      false,
+      `${tool.name} has no code yet. Say what it should do: "change my ${tool.name} tool to ...".`,
+    );
+  if (!host.verify) return result(false, "Fixing a tool needs the FRIDAY desktop app.");
+  const check = await host.verify(tool).catch((error: unknown) => ({
+    ok: false,
+    error: String((error as Error)?.message ?? error),
+  }));
+  const failing = has("failing");
+  const runs = await Promise.resolve(host.runs?.(tool.id, 3) ?? []).catch(
+    () => [] as ToolRunRecord[],
+  );
+  const lastFailed = runs.length > 0 && !runs[0]!.ok;
+  if (check.ok && !failing && !lastFailed)
+    return result(
+      true,
+      `${tool.name} passed its sandbox test and its last run worked. Nothing to fix.`,
+    );
+  if (tool.shipped) {
+    const status = condition.facts?.[tool.id]?.status;
+    if (!check.ok && (status === "overridden" || status === "forked-stale") && host.resetBuiltin) {
+      const out = await host.gate(
+        `Reset tool - ${tool.name}`,
+        "Your copy of this built-in tool fails its sandbox test. A backup of it is saved, then the version that ships with FRIDAY is used again.",
+        "risky",
+        [`capability:${tool.id}`],
+        async () => {
+          const reset = await host.resetBuiltin!(tool);
+          return {
+            ok: reset.ok,
+            detail: reset.ok ? "the built-in version is back" : (reset.error ?? "reset failed"),
+          };
+        },
+      );
+      return result(
+        out.state === "done" || out.state === "waiting",
+        gateLine(`Putting back the built-in ${tool.name}`, out),
+      );
+    }
+    if (!check.ok)
+      return result(
+        false,
+        `${tool.name} ships with FRIDAY and did not pass its sandbox test: ${oneLine(check.error, 200).replace(/\.+$/, "") || "no reason given"}. I cannot rewrite a built-in tool; a FRIDAY update brings the fix.`,
+      );
+    const cleared = failing ? ((await host.resetReliability?.(tool))?.ok ?? false) : false;
+    return result(
+      true,
+      `${tool.name} passed its sandbox test.${cleared ? " I cleared its pause, so it can be used again." : ""}${
+        lastFailed
+          ? ` Its last run failed with: ${failureWords(
+              tool.actions.find((a) => a.name === runs[0]!.action),
+              runs[0]!.error,
+            ).replace(/\.+$/, "")}. That came from the request or from outside the tool.`
+          : ""
+      }`,
+    );
+  }
+  if (check.ok && has("changed"))
+    return result(true, `${tool.name} passed the sandbox test with its changed files.`);
+  if (!host.edit) return result(false, "Fixing a tool needs the FRIDAY desktop app.");
+  const out = await host.edit(tool, "", turn);
+  return result(
+    out.ok,
+    out.ok
+      ? `Writing a fixed version of ${tool.name}. It is tested in the sandbox and replaces the current one only after you approve it in Self-management. Nothing has changed yet; I will tell you here when it is done.`
+      : `Could not start fixing ${tool.name}: ${out.detail}.`,
+  );
+}
+
+/** "fix my tools": installs what is missing and tests again what failed; a rewrite is offered, never started in bulk. */
+async function repairAll(
+  tools: ManagedTool[],
+  host: ToolManagerHost,
+  result: Answer,
+): Promise<ToolManagementResult> {
+  const condition = await readCondition(host, true);
+  const problems = toolProblems(tools, condition).filter(isBroken);
+  if (!condition.health && !condition.usage && !condition.facts)
+    return result(false, "I could not read the tools' condition right now.");
+  if (!problems.length) return result(true, "No tool needs fixing.");
+  const lines: string[] = [];
+  const chips: { label: string; prompt: string }[] = [];
+  if (problems.some((p) => p.kind === "missing" || p.kind === "python"))
+    lines.push((await installMissing(tools, null, host, result)).text);
+  const again = [
+    ...new Map(
+      problems
+        .filter((p) => ["changed", "failed-check", "failing"].includes(p.kind))
+        .map((p) => [p.tool.id, p.tool] as const),
+    ).values(),
+  ];
+  for (const tool of again.slice(0, 5)) {
+    const check = (await host.verify?.(tool).catch(() => null)) ?? null;
+    if (check?.ok) {
+      const paused = problems.some((p) => p.tool.id === tool.id && p.kind === "failing");
+      if (paused) await host.resetReliability?.(tool);
+      lines.push(
+        `${tool.name} passed its sandbox test${paused ? " and its pause is cleared" : ""}.`,
+      );
+    } else {
+      lines.push(
+        `${tool.name} still fails: ${oneLine(check?.error, 160).replace(/\.+$/, "") || "it could not be tested"}.`,
+      );
+      chips.push({ label: `Fix ${tool.name}`, prompt: `fix the ${tool.name} tool` });
+    }
+  }
+  if (again.length > 5) lines.push(`${again.length - 5} more to test: say "fix my tools" again.`);
+  for (const p of problems.filter((row) => row.kind === "draft")) lines.push(`${p.text}.`);
+  return result(
+    chips.length === 0,
+    lines.join("\n"),
+    chips.length ? { chips: chips.slice(0, 3) } : {},
+  );
+}
+
+const notEditable = (tool: ManagedTool) =>
+  `${tool.name} ships with FRIDAY, so it cannot be edited. I can write you a new one: say "create a tool that ...".`;
+
+async function editTool(
+  tool: ManagedTool,
+  change: string,
+  host: ToolManagerHost,
+  turn: ToolTurn,
+  result: Answer,
+): Promise<ToolManagementResult> {
+  if (tool.shipped) return result(false, notEditable(tool));
+  if (change.trim().length < 3)
+    return result(
+      true,
+      `What should change in ${tool.name}? For example "change my ${tool.name} tool to keep the first line".`,
+    );
+  if (!host.edit) return result(false, "Changing a tool needs the FRIDAY desktop app.");
+  const out = await host.edit(tool, change, turn);
+  return result(
+    out.ok,
+    out.ok
+      ? `Writing a new version of ${tool.name}: ${change}. It is tested in the sandbox and replaces the current one only after you approve it in Self-management; the old version is kept. Nothing has changed yet; I will tell you here when it is done.`
+      : `Could not start changing ${tool.name}: ${out.detail}.`,
+  );
+}
+
+async function showCode(
+  tool: ManagedTool,
+  host: ToolManagerHost,
+  result: Answer,
+): Promise<ToolManagementResult> {
+  const read = (await host.code?.(tool)) ?? {
+    ok: false,
+    error: "Reading a tool's code needs the FRIDAY desktop app.",
+  };
+  if (!read.ok)
+    return result(false, `I could not read the code of ${tool.name}: ${oneLine(read.error)}`);
+  const code = read.code ?? "";
+  if (!code.trim()) return result(true, `${tool.name} has no code yet.`);
+  const lines = code.split(/\r?\n/).length;
+  return result(
+    true,
+    `The code of ${tool.name}${read.version ? ` (version ${read.version})` : ""} is ${lines} line${lines === 1 ? "" : "s"}${code.length > 4000 ? "; its first part is below, and all of it is on the Tools page" : ""}.`,
+    {
+      privateOutput: code.slice(0, 4000),
+      privateLabel: `${tool.name} code`,
+      chips: [{ label: "Open on the Tools page", prompt: `open the ${tool.name} tool` }],
+    },
+  );
+}
+
+const versionLine = (row: ToolPackVersion) =>
+  `version ${row.version || "?"}, saved ${ago(row.at)}${row.reason ? ` (${oneLine(row.reason, 60)})` : ""}`;
+
+async function readVersions(tool: ManagedTool, host: ToolManagerHost) {
+  return (
+    (await host.versions?.(tool)) ?? {
+      ok: false,
+      versions: [],
+      error: "Tool versions need the FRIDAY desktop app.",
+    }
+  );
+}
+
+async function listVersions(
+  tool: ManagedTool,
+  host: ToolManagerHost,
+  result: Answer,
+): Promise<ToolManagementResult> {
+  if (tool.shipped)
+    return result(true, `${tool.name} ships with FRIDAY and follows the app's own version.`);
+  const read = await readVersions(tool, host);
+  if (!read.ok)
+    return result(false, `I could not read the versions of ${tool.name}: ${oneLine(read.error)}`);
+  const versions = read.versions ?? [];
+  if (!versions.length) return result(true, `No earlier version of ${tool.name} is kept.`);
+  return result(
+    true,
+    [`Kept versions of ${tool.name}:`, ...versions.map((row) => `${versionLine(row)}`)].join("\n"),
+    { chips: [{ label: "Roll back", prompt: `roll back the ${tool.name} tool` }] },
+  );
+}
+
+async function rollBack(
+  tool: ManagedTool,
+  version: string | undefined,
+  host: ToolManagerHost,
+  result: Answer,
+  done: DoneFn,
+): Promise<ToolManagementResult> {
+  if (tool.shipped)
+    return result(false, `${tool.name} ships with FRIDAY and has no versions of its own.`);
+  const read = await readVersions(tool, host);
+  if (!read.ok)
+    return result(false, `I could not read the versions of ${tool.name}: ${oneLine(read.error)}`);
+  const versions = read.versions ?? [];
+  const pick = version ? versions.find((row) => row.version === version) : versions[0];
+  if (!pick)
+    return result(
+      false,
+      version && versions.length
+        ? `${tool.name} has no kept version ${version}. Kept: ${versions.map((row) => row.version).join(", ")}.`
+        : `No earlier version of ${tool.name} is kept, so there is nothing to go back to.`,
+    );
+  const out = await host.gate(
+    `Roll back tool - ${tool.name}`,
+    `Puts back ${versionLine(pick)}. It is tested in the sandbox, and the current version is kept so this can be undone.`,
+    "risky",
+    [`capability:${tool.id}`, `version:${pick.stamp}`],
+    async () => {
+      const back = await host.restore!(tool, pick.stamp);
+      return {
+        ok: back.ok,
+        detail: back.ok
+          ? `version ${back.version || pick.version} is back${back.verification && back.verification.ok === false ? ", but it failed its sandbox test, so it stays off" : ""}`
+          : (back.error ?? "restore failed"),
+      };
+    },
+  );
+  return done(`Rolling back ${tool.name}`, out);
+}
+
+async function exportTool(
+  tool: ManagedTool,
+  host: ToolManagerHost,
+  result: Answer,
+): Promise<ToolManagementResult> {
+  const out = (await host.exportPack?.(tool)) ?? {
+    ok: false,
+    error: "Exporting a tool needs the FRIDAY desktop app.",
+  };
+  if (out.cancelled)
+    return result(true, `${tool.name} was not exported: the save window was closed.`);
+  // Only the file's name: the folder can hold the account's name, and the chat goes to a model later.
+  const file = out.path?.split(/[\\/]/).pop();
+  return result(
+    out.ok,
+    out.ok
+      ? `${tool.name} is exported${file ? ` as ${file}` : ""}.`
+      : `I could not export ${tool.name}: ${oneLine(out.error) || "no reason given"}`,
+  );
+}
+
+async function duplicateTool(
+  tool: ManagedTool,
+  name: string | undefined,
+  host: ToolManagerHost,
+  result: Answer,
+  done: DoneFn,
+): Promise<ToolManagementResult> {
+  if (!host.duplicate) return result(false, "Copying a tool needs the FRIDAY desktop app.");
+  const out = await host.gate(
+    `Copy tool - ${tool.name}`,
+    `Makes a copy${name ? ` called ${name}` : ""} of ${tool.id} that you can edit. Every switch of the copy starts off, and it is tested in the sandbox.`,
+    "review",
+    [`capability:${tool.id}`],
+    async () => {
+      const made = await host.duplicate!(tool, name);
+      return {
+        ok: made.ok,
+        detail: made.ok
+          ? `the copy is ${made.id ?? "in your tools"}`
+          : (made.error ?? "copy failed"),
+      };
+    },
+  );
+  return done(`Copying ${tool.name}`, out);
+}
+
+async function updateTool(
+  tool: ManagedTool,
+  checkOnly: boolean,
+  host: ToolManagerHost,
+  result: Answer,
+  done: DoneFn,
+): Promise<ToolManagementResult> {
+  if (tool.shipped)
+    return result(true, `${tool.name} ships with FRIDAY and is updated with the app itself.`);
+  const check = (await host.checkUpdate?.(tool)) ?? {
+    ok: false,
+    error: "Updating a tool needs the FRIDAY desktop app.",
+  };
+  if (!check.ok)
+    return result(
+      false,
+      `I could not check ${tool.name} for an update: ${oneLine(check.error) || "no reason given"}`,
+    );
+  if (!check.available)
+    return result(
+      true,
+      `${tool.name} is up to date${check.current ? ` (version ${check.current})` : ""}.`,
+    );
+  const diff = check.diff;
+  const changes = [
+    diff?.addedActions?.length ? `adds ${diff.addedActions.join(", ")}` : "",
+    diff?.removedActions?.length ? `removes ${diff.removedActions.join(", ")}` : "",
+    diff?.raisedTiers?.length ? `raises the tier of ${diff.raisedTiers.length} action(s)` : "",
+    diff?.newPermissions?.length ? `asks for ${diff.newPermissions.join(", ")}` : "",
+  ].filter(Boolean);
+  const what = `${check.current || "the current version"} → ${check.latest || "a newer version"}${changes.length ? `; it ${changes.join(", ")}` : ""}`;
+  if (checkOnly || !host.applyUpdate)
+    return result(true, `An update of ${tool.name} is available: ${what}.`, {
+      chips: [{ label: `Update ${tool.name}`, prompt: `update the ${tool.name} tool` }],
+    });
+  const out = await host.gate(
+    `Update tool - ${tool.name}`,
+    `${what}. Every switch is written off, it is tested in the sandbox, and the previous version comes back if the test fails.`,
+    diff?.raisedTiers?.length || diff?.newPermissions?.length ? "risky" : "review",
+    [`capability:${tool.id}`],
+    async () => {
+      const updated = await host.applyUpdate!(tool);
+      return {
+        ok: updated.ok,
+        detail: updated.ok
+          ? `now version ${updated.version ?? check.latest ?? "new"}`
+          : `${updated.error ?? "the update failed"}${updated.restored ? "; the previous version is back" : ""}`,
+      };
+    },
+  );
+  return done(`Updating ${tool.name}`, out);
+}
+
+/**
+ * What to offer when a request matched nothing that could run: switch on an action that does it, install the program
+ * it waits for, or write a tool for it. An offer only, one at most: nothing is switched, installed or written here.
+ */
+export async function toolOffer(
+  prompt: string,
+  tools: ManagedTool[],
+  /** Read only when an action matches: most requests match none. */
+  health: () => Promise<Record<string, ToolkitHealth> | null>,
+): Promise<{ note: string; chip: { label: string; prompt: string } } | null> {
+  if (!tools.length) return null;
+  const sources = tools.map((t) => t.source).filter((t): t is ToolPackManifest => Boolean(t));
+  const byId = new Map(tools.map((t) => [t.id, t] as const));
+  const best = candidateTools(prompt, sources)
+    .flatMap((source) => {
+      const tool = byId.get(source.id)!;
+      return entriesOf(tool).map((entry) => {
+        const action = tool.actions.find((a) => a.name === entry.action!.name)!;
+        return {
+          tool,
+          action,
+          score: scoreEntry(prompt, entry) + knowsSubject(prompt, tool, action),
+        };
+      });
+    })
+    .filter((hit) => hit.score >= OFFER_SCORE)
+    .sort((a, b) => b.score - a.score)[0];
+  if (best) {
+    const { tool, action } = best;
+    const label = `${tool.name} › ${spokenName(action.name)}`;
+    // Only a safe, non-sensitive action is offered; the rest is the owner's own choice on the Tools page.
+    if (action.sensitive || action.risk !== "safe" || tool.source?.runnable === false) return null;
+    const needs = actionNeeds(tool, action, await health().catch(() => null));
+    if (!needs.platformOk) return null;
+    if (needs.missing.length) {
+      const name = needs.missing[0]!.name || needs.missing[0]!.catalogId || needs.missing[0]!.bin;
+      return {
+        note: `the "${label}" tool could do this but needs ${name}, which is not installed — say so in one short line; only the owner installs it`,
+        chip: { label: `Install ${name}`, prompt: `install ${name}` },
+      };
+    }
+    if (!action.enabled)
+      return {
+        note: `the "${label}" tool is installed but switched off and could do this — offer it in one short line and do not turn it on yourself; only the owner enables it`,
+        chip: {
+          label: `Turn on ${spokenName(action.name)}`,
+          prompt: switchPrompt(tool.name, action.name),
+        },
+      };
+    return null;
+  }
+  const goal = repeatableJob(prompt);
+  if (!goal) return null;
+  return {
+    note: "no tool does this yet — say so, and that a new tool can be written for it if the owner wants one; do not claim one was made",
+    chip: { label: "Create this tool", prompt: `create a tool to ${goal}` },
+  };
+}
+
+/** A match this sure is worth an offer; a single everyday word is not. */
+const OFFER_SCORE = 0.8;
+const JOB_VERB =
+  /^(?:convert|rename|merge|extract|parse|clean(?:\s+up)?|sort|split|combine|resize|compress|format|validate|decode|encode|deduplicate|dedupe|compare|transform|reformat|normali[sz]e|batch|number)\b/i;
+const JOB_THING =
+  /\b(?:files?|folders?|csv|tsv|json|xml|yaml|html|pdfs?|images?|photos?|pictures?|videos?|audio|logs?|spreadsheets?|sheets?|tables?|rows?|columns?|names?|dates?|lists?|subtitles?|invoices?)\b/i;
+
+/** "convert these xml files to csv" → the job itself, when it is a repeatable operation on data; else "". */
+function repeatableJob(prompt: string): string {
+  const goal = prompt
+    .trim()
+    .replace(/^(?:please|friday)[\s,]+/i, "")
+    .replace(/^(?:can|could|will)\s+you\s+(?:please\s+)?/i, "")
+    .replace(/[.!?]+$/, "")
+    .replace(/\s+/g, " ");
+  const count = goal.split(" ").length;
+  return count >= 3 &&
+    count <= 24 &&
+    goal.length <= 160 &&
+    JOB_VERB.test(goal) &&
+    JOB_THING.test(goal)
+    ? goal
+    : "";
 }
 
 type ResultFn = (ok: boolean, text: string) => ToolManagementResult;
@@ -1251,7 +2285,7 @@ async function toggleTools(
     if (action.sensitive)
       return result(
         false,
-        `${tool.name} · ${action.name} is sensitive, so only the owner switches it on, on the Tools page. Its output never goes to a model.`,
+        `${tool.name} · ${action.name} is sensitive, so only you switch it on, on the Tools page. Its output never goes to a model.`,
       );
     const out = await enableActions(
       host,
@@ -1335,7 +2369,141 @@ export function managedFrom(tool: ToolPackManifest): ManagedTool {
   };
 }
 
-let forging = false;
+/**
+ * The listed catalogue with the condition of each toolkit, as the capability registry keeps it: what it waits for, why
+ * it is held back and when it changed. Null when there is no catalogue to read. `items` is the capability index.
+ */
+export async function readToolConditions(
+  items: readonly CapabilityItem[],
+): Promise<{ tools: ToolPackManifest[]; condition: Record<string, ToolkitCondition> } | null> {
+  const [tools, health] = await Promise.all([listToolPacks(), readToolHealth()]);
+  if (!tools.length) return null;
+  const byId = new Map(items.map((item) => [item.id, item] as const));
+  const facts = Object.fromEntries(
+    items.map((item) => [item.id, { verification: item.verification ?? null }]),
+  );
+  const condition: Record<string, ToolkitCondition> = {};
+  for (const problem of toolProblems(tools.map(managedFrom), { health, usage: null, facts })) {
+    const row = (condition[problem.tool.id] ??= {});
+    if (problem.kind === "missing") row.needs = [...(row.needs ?? []), ...(problem.programs ?? [])];
+    else if (problem.kind === "python") row.needs = [...(row.needs ?? []), "Python packages"];
+    else
+      row.blocked = {
+        changed: "its files changed since the sandbox test",
+        draft: "it has no code yet",
+        "failed-check": "it failed its sandbox test",
+        platform: "it does not run on this PC",
+        failing: "it keeps failing",
+      }[problem.kind];
+  }
+  for (const tool of tools) {
+    const at = tool.origin === "workspace" ? byId.get(tool.id)?.updatedAt : 0;
+    if (at) condition[tool.id] = { ...condition[tool.id], updatedAt: at };
+  }
+  return { tools, condition };
+}
+
+/** Counted failures of one action before it is worth a proposal. */
+const TOOL_FAILURES = 3;
+const DAY_MS = 86_400_000;
+
+export type ToolFailureFinding = { key: string; title: string; detail: string; evidence: string };
+
+/**
+ * The actions that keep failing (three or more counted failures, paused or on trial, the last one within a day), each
+ * with the step that fits: install the program it waits for, rewrite a tool the owner added, or test a built-in again.
+ * The words of the error are left out for a private or sensitive action. Pure.
+ */
+export function repeatedToolFailures(
+  tools: ToolPackManifest[],
+  reliability: Record<string, ToolReliabilityStat> | null,
+  health: Record<string, ToolkitHealth> | null,
+  now: number,
+): ToolFailureFinding[] {
+  const out: ToolFailureFinding[] = [];
+  for (const tool of tools) {
+    for (const action of tool.actions ?? []) {
+      const key = `${tool.id}#${action.name}`;
+      const row = reliability?.[key];
+      if (!row || (row.state !== "cooling" && row.state !== "trial")) continue;
+      if (row.failures < TOOL_FAILURES || !row.lastFailAt || now - row.lastFailAt > DAY_MS)
+        continue;
+      const own = health?.[tool.id];
+      const missing = (own?.actions?.[action.name]?.missing ?? own?.missing ?? [])[0];
+      const label = `${tool.name} › ${spokenName(action.name)}`;
+      const step = missing
+        ? `It needs ${missing.name || missing.bin}: say "install ${missing.name || missing.bin}".`
+        : tool.origin === "workspace"
+          ? `Say "fix the ${tool.name} tool" and FRIDAY writes a corrected version for your approval.`
+          : `Say "fix the ${tool.name} tool": it is tested again, and your own copy of it can be put back to the built-in one.`;
+      const error =
+        action.private || action.sensitive
+          ? "the reason is on the Tools page, because its output is private"
+          : scrubSecrets(String(row.lastError ?? ""))
+              .replace(/\s+/g, " ")
+              .trim()
+              .slice(0, 200) || "no reason was recorded";
+      out.push({
+        key,
+        title: `${label} keeps failing`,
+        detail: `It failed ${row.failures} times lately. ${step} Nothing is changed until you say so.`,
+        evidence: error,
+      });
+    }
+  }
+  return out;
+}
+
+/** A run was started and has not shown up in the forge store yet: a second one in that moment is refused too. */
+let starting = false;
+
+/**
+ * Starts the forge and answers at once; it takes minutes and then waits for the owner's approval. When the run ends,
+ * its summary or its plain error is said once, in the chat the request came from.
+ */
+function startForge(
+  spec: ToolForgeSpec,
+  what: string,
+  turn: ToolTurn,
+): { ok: boolean; detail: string } {
+  if (starting || toolForgeStore.running())
+    return {
+      ok: false,
+      detail:
+        'another tool is still being written; ask "is my new tool ready" to see how far it is',
+    };
+  starting = true;
+  const off = toolForgeStore.subscribe(() => {
+    starting = false;
+  });
+  void forgeTool({ ...spec, origin: turn.runId ? `chat:${turn.runId}` : "chat" })
+    .then(
+      (run) =>
+        run.stage === "done"
+          ? { ok: true, text: run.summary || `${what} is installed.` }
+          : { ok: false, text: `${what} was not installed: ${oneLine(run.error, 240)}` },
+      (error: unknown) => ({
+        ok: false,
+        text: `${what} was not installed: ${oneLine((error as Error)?.message ?? error, 240)}`,
+      }),
+    )
+    .finally(() => {
+      starting = false;
+      off();
+    })
+    .then(async (out) => {
+      // Loaded on use: brain-engine loads the chat brain, which loads this file.
+      const { brain } = await import("../brain-engine");
+      brain.followUp(out.text, {
+        label: what,
+        ok: out.ok,
+        route: "/tools",
+        ...(turn.runId ? { runId: turn.runId } : {}),
+      });
+    })
+    .catch(() => undefined);
+  return { ok: true, detail: "started" };
+}
 
 /** The real host: the same catalogue, batch switch, gate, forge and uninstall the Tools page uses. */
 export const defaultHost: ToolManagerHost = {
@@ -1350,24 +2518,16 @@ export const defaultHost: ToolManagerHost = {
     const out = await invokeToolPack(id, input);
     return out ?? { ok: false, error: "no answer" };
   },
-  async create(spec) {
-    if (forging)
-      return {
-        ok: false,
-        detail: "another new tool is still being written; try again when it is done",
-      };
-    forging = true;
-    // The forge takes minutes and waits for the owner's approval: it runs on after this turn answers.
-    void forgeTool({
-      goal: spec.goal,
-      ...(spec.category ? { category: spec.category } : {}),
-      ...(spec.risk ? { risk: spec.risk } : {}),
-    })
-      .catch(() => undefined)
-      .finally(() => {
-        forging = false;
-      });
-    return { ok: true, detail: "started" };
+  async create(spec, turn = {}) {
+    return startForge(
+      {
+        goal: spec.goal,
+        ...(spec.category ? { category: spec.category } : {}),
+        ...(spec.risk ? { risk: spec.risk } : {}),
+      },
+      `The new tool for "${oneLine(spec.goal, 80)}"`,
+      turn,
+    );
   },
   async remove(tool) {
     const r = await uninstallPack(tool.id);
@@ -1389,12 +2549,75 @@ export const defaultHost: ToolManagerHost = {
     const { describeToolResult } = await import("../brain-engine");
     return describeToolResult(label, result, { voice });
   },
+  usage: () => readToolUsage(),
+  runs: (id, limit) => toolRuns(id, limit),
+  async facts() {
+    const index = await listCapabilities();
+    if (!index) throw new Error("the capability list could not be read");
+    return Object.fromEntries(
+      index.items
+        .filter((item) => item.tree === "tools")
+        .map((item) => [
+          item.id,
+          { verification: item.verification ?? null, status: item.status ?? null },
+        ]),
+    );
+  },
+  async verify(tool) {
+    const out = await verifyCapability(tool.id);
+    return { ok: Boolean(out.ok), ...(out.error ? { error: String(out.error) } : {}) };
+  },
+  resetReliability: (tool) => resetToolReliability(tool.id),
+  resetBuiltin: (tool) => resetBuiltin(tool.id),
+  pinned: () => pinnedToolsOf(preferences.getSnapshot().fields["toolsPinned"]),
+  setPinned(id, on) {
+    const now = preferences.getSnapshot().fields["toolsPinned"];
+    if (pinnedToolsOf(now).includes(id) !== on)
+      preferences.setField("toolsPinned", togglePinnedTool(now, id));
+    return pinnedToolsOf(preferences.getSnapshot().fields["toolsPinned"]).includes(id) === on;
+  },
+  forgeRuns: () => toolForgeStore.list(),
+  async edit(tool, change, turn = {}) {
+    return startForge(
+      {
+        goal: change || `Fix ${tool.name}`,
+        repairOf: { id: tool.id },
+        ...(change ? { change } : {}),
+      },
+      `The new version of ${tool.name}`,
+      turn,
+    );
+  },
+  async code(tool) {
+    const read = await readToolPack(tool.id);
+    return read.ok
+      ? { ok: true, code: read.code, version: read.version }
+      : { ok: false, error: read.error };
+  },
+  versions: (tool) => toolPackVersions(tool.id),
+  restore: (tool, stamp) => restoreToolPack(tool.id, stamp),
+  exportPack: (tool) => exportToolPack(tool.id),
+  duplicate: (tool, name) => duplicateToolPack(tool.id, name),
+  checkUpdate: (tool) => checkToolUpdate(tool.id),
+  applyUpdate: (tool) => updateToolPackFromSource(tool.id),
+  async open(route) {
+    if (typeof window === "undefined") return false;
+    // The desktop shell navigates through an in-memory history, not the address bar.
+    const { router } = await import("../../../renderer/App");
+    await router.navigate(routeTarget(route) as never);
+    return true;
+  },
+  halted: () => autonomy.getSnapshot().halted,
+  async installerNote(about) {
+    const { handleInstallerCommand } = await import("../installer-engine");
+    return handleInstallerCommand(`which packages are ${about}`) ?? "";
+  },
 };
 
 /** The chat and voice turn's entry: a handled command answers from `text`; anything else goes to the routers. */
 export async function manageToolsFromPrompt(
   prompt: string,
-  options: { voice?: boolean } = {},
+  options: { voice?: boolean; runId?: string } = {},
 ): Promise<ToolManagementResult | null> {
   try {
     return await manageTools(prompt, defaultHost, options);

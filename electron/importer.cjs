@@ -266,11 +266,11 @@ function localTar(archive, args) {
   return require("./load-win-spawn.cjs").loadWinSpawn(__dirname).localTar(archive, args);
 }
 
-async function extractZipDetailed(archive, targetDir) {
-  fs.mkdirSync(targetDir, { recursive: true });
+/** Unpacks into `work`, a folder made for this one call: anything in it may be thrown away. */
+async function extractInto(archive, work) {
   const attempts = [];
   try {
-    require("./archive-safe.cjs").extractArchiveFile(archive, targetDir);
+    require("./archive-safe.cjs").extractArchiveFile(archive, work);
     return { ok: true, via: "archive-safe" };
   } catch (error) {
     const message = String(error.message || error);
@@ -283,21 +283,23 @@ async function extractZipDetailed(archive, targetDir) {
     }
     attempts.push(message.slice(0, 300));
   }
+  const clean = () => {
+    fs.rmSync(work, { recursive: true, force: true });
+    fs.mkdirSync(work, { recursive: true });
+  };
   // The guarded reader above is tried first because it is the one that proves the limits. These external tools only
   // run when it cannot read the archive (an unusual method or layout), tar.exe (bsdtar) before PowerShell, and what
   // they leave behind is audited (no link, nothing outside the folder, entry and size limits) before it is trusted.
   const audited = (via) => {
-    const audit = require("./source-update.cjs").auditTree(targetDir);
+    const audit = require("./source-update.cjs").auditTree(work);
     if (audit.ok) return { ok: true, via };
-    fs.rmSync(targetDir, { recursive: true, force: true });
-    fs.mkdirSync(targetDir, { recursive: true });
+    clean();
     attempts.push(`${via}: ${audit.problem}`);
     return null;
   };
   // Whatever the guarded reader wrote before it gave up is removed: the external tool starts from an empty folder.
-  fs.rmSync(targetDir, { recursive: true, force: true });
-  fs.mkdirSync(targetDir, { recursive: true });
-  const spec = localTar(archive, ["-xf", archive, "-C", targetDir]);
+  clean();
+  const spec = localTar(archive, ["-xf", archive, "-C", work]);
   const tarRun = await run("tar", spec.args, spec.cwd);
   if (tarRun.ok) {
     const good = audited("tar");
@@ -307,7 +309,7 @@ async function extractZipDetailed(archive, targetDir) {
     // Single quotes inside a PowerShell literal string must be doubled, or a
     // file such as "friday's build.zip" aborts the whole import.
     const safeArchive = String(archive).replace(/'/g, "''");
-    const safeTarget = String(targetDir).replace(/'/g, "''");
+    const safeTarget = String(work).replace(/'/g, "''");
     const ps = await run("powershell", [
       "-NoProfile",
       "-ExecutionPolicy",
@@ -320,7 +322,7 @@ async function extractZipDetailed(archive, targetDir) {
       if (good) return good;
     } else attempts.push(`Expand-Archive: ${ps.output.trim().slice(0, 300)}`);
   }
-  const unzipRun = await run("unzip", ["-o", archive, "-d", targetDir]);
+  const unzipRun = await run("unzip", ["-o", archive, "-d", work]);
   if (unzipRun.ok) {
     const good = audited("unzip");
     if (good) return good;
@@ -328,52 +330,251 @@ async function extractZipDetailed(archive, targetDir) {
   return { ok: false, error: attempts.filter(Boolean).join(" | ") || "no extractor available" };
 }
 
+/**
+ * Unpacks an archive into a folder that may already hold the owner's files. Everything is unpacked beside it first, so a
+ * failed or half-read archive never touches the folder. A file that is already there stops the whole extract
+ * (`{ ok: false, conflicts: [paths] }`) unless `overwrite` is true; nothing else in the folder is ever changed or removed.
+ */
+async function extractZipDetailed(archive, targetDir, { overwrite = false } = {}) {
+  const target = path.resolve(targetDir);
+  let work = "";
+  try {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    work = fs.mkdtempSync(path.join(path.dirname(target), ".friday-extract-"));
+    const unpacked = await extractInto(archive, work);
+    if (!unpacked.ok) return unpacked;
+    const placed = mergeInto(work, target, overwrite === true);
+    return placed.ok ? { ...unpacked, files: placed.files } : placed;
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error) };
+  } finally {
+    if (work) require("./archive-safe.cjs").removeTree(work);
+  }
+}
+
+const lstatOrNull = (file) => fs.lstatSync(file, { throwIfNoEntry: false }) || null;
+
+/** Moves every file below `from` into `to`. All of it is checked before the first file moves. */
+function mergeInto(from, to, overwrite) {
+  const folders = [];
+  const files = [];
+  const conflicts = [];
+  const visit = (folder, rel) => {
+    for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+      const name = rel ? `${rel}/${entry.name}` : entry.name;
+      const there = lstatOrNull(path.join(to, name));
+      if (entry.isDirectory()) {
+        // A link in the owner's folder would lead the files somewhere else.
+        if (there && !there.isDirectory()) conflicts.push(name);
+        else folders.push(name);
+        visit(path.join(folder, entry.name), name);
+      } else {
+        if (there && (!overwrite || !there.isFile())) conflicts.push(name);
+        files.push(name);
+      }
+    }
+  };
+  visit(from, "");
+  if (conflicts.length)
+    return {
+      ok: false,
+      exists: true,
+      conflicts: conflicts.slice(0, 50),
+      error: `${conflicts.length === 1 ? `${conflicts[0]} is` : `${conflicts.length} files (${conflicts.slice(0, 3).join(", ")}${conflicts.length > 3 ? ", …" : ""}) are`} already in that folder. Nothing was changed; choose an empty folder or allow replacing them.`,
+    };
+  const { renameWithRetry } = require("./archive-safe.cjs");
+  fs.mkdirSync(to, { recursive: true });
+  for (const name of folders) fs.mkdirSync(path.join(to, name), { recursive: true });
+  for (const name of files) {
+    const moved = renameWithRetry(path.join(from, name), path.join(to, name));
+    if (!moved.ok) {
+      const code = moved.error?.code || moved.error?.message || moved.error;
+      return { ok: false, error: `${name} could not be written: ${code}` };
+    }
+  }
+  return { ok: true, files: files.length };
+}
+
 async function extractZip(archive, targetDir) {
   return (await extractZipDetailed(archive, targetDir)).ok;
 }
 
-/** Pack a file or folder with the same tar/zip tools extractZip uses. */
-async function createArchive(source, dest) {
+/** The files and sizes in a .zip, .tar, .tar.gz or .tgz: `{ ok, entries: [{ name, bytes }] }`. */
+function listArchive(file) {
+  let work = "";
+  try {
+    const head = Buffer.alloc(4);
+    const fd = fs.openSync(file, "r");
+    try {
+      fs.readSync(fd, head, 0, 4, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (head[0] === 0x50 && head[1] === 0x4b) {
+      const files = documents.unzip(fs.readFileSync(file));
+      const entries = [...files.keys()]
+        .filter((name) => !name.endsWith("/"))
+        .map((name) => ({ name, bytes: files.get(name).length }));
+      return { ok: true, entries };
+    }
+    // A tar is read by the guarded reader, with its limits, into a folder that is gone when this returns.
+    work = fs.mkdtempSync(path.join(require("os").tmpdir(), "friday-list-"));
+    require("./archive-safe.cjs").extractArchiveFile(file, work);
+    const entries = [];
+    const visit = (folder, rel) => {
+      for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+        const name = rel ? `${rel}/${entry.name}` : entry.name;
+        const full = path.join(folder, entry.name);
+        if (entry.isDirectory()) visit(full, name);
+        else entries.push({ name, bytes: fs.statSync(full).size });
+      }
+    };
+    visit(work, "");
+    return { ok: true, entries };
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error) };
+  } finally {
+    if (work) require("./archive-safe.cjs").removeTree(work);
+  }
+}
+
+const ZIP_MAX = 0xffffffff;
+const DOS_DATE = ((2020 - 1980) << 9) | (1 << 5) | 1;
+
+/** Writes files (`[{ name, full }]`) as a plain ZIP, one at a time, so a large folder never sits in memory. */
+async function writeZip(files, dest) {
+  const zlib = require("zlib");
+  if (files.length > 0xffff - 1)
+    throw new Error("a .zip holds at most 65,534 files; use .tar.gz for this folder");
+  const handle = await fs.promises.open(dest, "wx");
+  try {
+    const central = [];
+    let offset = 0;
+    const put = async (data) => {
+      await handle.write(data);
+      offset += data.length;
+      if (offset > ZIP_MAX)
+        throw new Error("a .zip holds at most 4 GB; use .tar.gz for this folder");
+    };
+    for (const file of files) {
+      if ((await fs.promises.stat(file.full)).size > 1024 * 1024 * 1024)
+        throw new Error(`${file.name} is larger than 1 GB; use .tar.gz for this folder`);
+      const data = await fs.promises.readFile(file.full);
+      const packed = data.length
+        ? await new Promise((resolve, reject) =>
+            zlib.deflateRaw(data, (error, out) => (error ? reject(error) : resolve(out))),
+          )
+        : data;
+      // Kept as it is when packing does not help, or helps so much that a careful reader would call it a zip bomb.
+      const deflate = packed.length < data.length && data.length / packed.length < 70;
+      const body = deflate ? packed : data;
+      const name = Buffer.from(file.name, "utf8");
+      const facts = Buffer.alloc(26);
+      facts.writeUInt16LE(20, 0);
+      facts.writeUInt16LE(0x0800, 2); // names are UTF-8
+      facts.writeUInt16LE(deflate ? 8 : 0, 4);
+      facts.writeUInt16LE(DOS_DATE, 8);
+      facts.writeUInt32LE(zlib.crc32(data) >>> 0, 10);
+      facts.writeUInt32LE(body.length, 14);
+      facts.writeUInt32LE(data.length, 18);
+      facts.writeUInt16LE(name.length, 22);
+      const at = Buffer.alloc(4);
+      at.writeUInt32LE(offset, 0);
+      central.push(
+        Buffer.concat([
+          Buffer.from("PK\x01\x02\x14\x00", "latin1"),
+          facts,
+          Buffer.alloc(10),
+          at,
+          name,
+        ]),
+      );
+      await put(Buffer.concat([Buffer.from("PK\x03\x04", "latin1"), facts, name]));
+      await put(body);
+    }
+    const start = offset;
+    const directory = Buffer.concat(central);
+    await put(directory);
+    const end = Buffer.alloc(22);
+    end.write("PK\x05\x06", 0, "latin1");
+    end.writeUInt16LE(files.length, 8);
+    end.writeUInt16LE(files.length, 10);
+    end.writeUInt32LE(directory.length, 12);
+    end.writeUInt32LE(start, 16);
+    await handle.write(end);
+  } finally {
+    await handle.close();
+  }
+}
+
+/** The files to pack: the source itself, or all below it under its own name. Links are left out. */
+function archiveFiles(source, skip) {
+  const top = path.basename(source);
+  if (fs.statSync(source).isFile()) return [{ name: top, full: source }];
+  const files = [];
+  const visit = (folder, rel) => {
+    for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+      const full = path.join(folder, entry.name);
+      if (entry.isDirectory()) visit(full, `${rel}/${entry.name}`);
+      else if (entry.isFile() && !skip.has(path.resolve(full)))
+        files.push({ name: `${rel}/${entry.name}`, full });
+    }
+  };
+  visit(source, top);
+  return files;
+}
+
+/**
+ * Pack a file or folder. The name decides the format: .zip is a real ZIP (written here), .tar, .tar.gz and .tgz go to tar.
+ * An archive that is already there is refused (`exists: true`) unless `overwrite` is true, and is replaced only by a
+ * finished one.
+ */
+async function createArchive(source, dest, { overwrite = false } = {}) {
   const from = String(source || "");
   const to = String(dest || "");
   if (!from || !fs.existsSync(from))
     return { ok: false, error: "Nothing to archive — path not found." };
   if (!to) return { ok: false, error: "An archive destination is required." };
-  fs.mkdirSync(path.dirname(to), { recursive: true });
-  const parent = path.dirname(from);
-  const name = path.basename(from);
-  const attempts = [];
-  // A name that starts with "-" would be read as an option: "./-name" is the same entry to both GNU tar and bsdtar.
-  const entry = name.startsWith("-") ? `./${name}` : name;
-  const spec = localTar(to, ["-czf", to, "-C", parent, entry]);
-  const tarRun = await run("tar", spec.args, spec.cwd);
-  if (tarRun.ok) return { ok: true, via: "tar", file: to };
-  attempts.push(
-    `tar: ${String(tarRun.output || "")
-      .trim()
-      .slice(0, 300)}`,
+  const zip = /\.zip$/i.test(to);
+  if (!zip && !/\.(?:tar|tar\.gz|tgz)$/i.test(to))
+    return { ok: false, error: "Name the archive .zip, .tar.gz, .tgz or .tar." };
+  if (fs.existsSync(to) && (overwrite !== true || !fs.statSync(to).isFile()))
+    return {
+      ok: false,
+      exists: true,
+      error: `${path.basename(to)} already exists. Nothing was changed; choose another name or allow replacing it.`,
+    };
+  const part = path.join(
+    path.dirname(to),
+    `.friday-${crypto.randomBytes(6).toString("hex")}${/\.t(?:ar\.)?gz$/i.test(to) ? ".tar.gz" : path.extname(to)}`,
   );
-  // Compress-Archive writes only .zip, so it is the fallback only for a .zip destination.
-  if (process.platform === "win32" && !/\.zip$/i.test(to)) {
-    attempts.push("Compress-Archive: it writes only .zip files");
-  } else if (process.platform === "win32") {
-    const safeFrom = from.replace(/'/g, "''");
-    const safeTo = to.replace(/'/g, "''");
-    const ps = await run("powershell", [
-      "-NoProfile",
-      "-ExecutionPolicy",
-      "Bypass",
-      "-Command",
-      `Compress-Archive -LiteralPath '${safeFrom}' -DestinationPath '${safeTo}' -Force`,
-    ]);
-    if (ps.ok) return { ok: true, via: "Compress-Archive", file: to };
-    attempts.push(
-      `Compress-Archive: ${String(ps.output || "")
-        .trim()
-        .slice(0, 300)}`,
-    );
+  try {
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    if (zip) {
+      await writeZip(archiveFiles(from, new Set([path.resolve(to), path.resolve(part)])), part);
+    } else {
+      const name = path.basename(from);
+      // A name that starts with "-" would be read as an option: "./-name" is the same entry to both GNU tar and bsdtar.
+      const entry = name.startsWith("-") ? `./${name}` : name;
+      const flags = /\.tar$/i.test(to) ? "-cf" : "-czf";
+      const spec = localTar(part, [flags, part, "-C", path.dirname(from), entry]);
+      const tarRun = await run("tar", spec.args, spec.cwd);
+      if (!tarRun.ok)
+        return {
+          ok: false,
+          error: `tar: ${String(tarRun.output || "")
+            .trim()
+            .slice(0, 300)}`,
+        };
+    }
+    const moved = require("./archive-safe.cjs").renameWithRetry(part, to);
+    if (!moved.ok) throw moved.error;
+    return { ok: true, via: zip ? "zip" : "tar", file: to };
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error) };
+  } finally {
+    fs.rmSync(part, { force: true });
   }
-  return { ok: false, error: attempts.filter(Boolean).join(" | ") || "no archiver available" };
 }
 
 /** A package may wrap everything in a single top-level folder. */
@@ -1407,6 +1608,23 @@ async function verifyStagedPacks({ root, scan }) {
       kind: item.kind,
       manifestName: `${item.kind}.json`,
     });
+    // A toolkit of FRIDAY itself runs inside the app, on its code and services: its own tests cover it, the sandbox cannot.
+    if ((shaped.tree || tree) === "tools") {
+      const lifecycle = require("./tool-lifecycle.cjs");
+      const pack = lifecycle.loadPack(dir);
+      const bound = pack.ok ? lifecycle.boundToFriday(pack) : "";
+      if (bound) {
+        packs.push({
+          id: item.name,
+          kind: item.kind,
+          tree: "tools",
+          ok: true,
+          skipped: true,
+          detail: `not tested in the sandbox: ${bound}`,
+        });
+        continue;
+      }
+    }
     const result = await capabilityVerify.verifyCapability(
       { root },
       { id: `${tree}/${item.name}`, tree: shaped.tree || tree, dir },
@@ -1456,5 +1674,6 @@ module.exports = {
   extractZip,
   extractZipDetailed,
   createArchive,
+  listArchive,
   SOURCE_FILE_WAITS_MS,
 };

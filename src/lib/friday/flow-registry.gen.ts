@@ -2404,7 +2404,23 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "toolpacks:check-update",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "toolpacks:duplicate",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "toolpacks:export",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "toolpacks:health",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "toolpacks:import-paths",
       file: "electron/main.cjs",
     },
     {
@@ -2424,11 +2440,39 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "toolpacks:open-folder",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "toolpacks:pack-settings",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "toolpacks:pack-settings-set",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "toolpacks:read",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "toolpacks:reliability-reset",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "toolpacks:restore",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "toolpacks:runs",
       file: "electron/main.cjs",
     },
     {
       channel: "toolpacks:runs-clear",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "toolpacks:secret-grant",
       file: "electron/main.cjs",
     },
     {
@@ -2440,6 +2484,10 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "toolpacks:template",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "toolpacks:toolkit-settings",
       file: "electron/main.cjs",
     },
@@ -2448,11 +2496,23 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "toolpacks:update-from-source",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "toolpacks:usage",
       file: "electron/main.cjs",
     },
     {
       channel: "toolpacks:verify",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "toolpacks:versions",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "toolpacks:warnings-clear",
       file: "electron/main.cjs",
     },
     {
@@ -2812,6 +2872,10 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "workflows:launch-take",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "workspace:get",
       file: "electron/main.cjs",
     },
@@ -2927,7 +2991,7 @@ export const FLOW_REGISTRY = {
     },
     {
       kind: "array",
-      file: "kernel/tools.py",
+      file: "kernel/desktop_tools.py",
     },
     {
       kind: "audio",
@@ -2939,7 +3003,7 @@ export const FLOW_REGISTRY = {
     },
     {
       kind: "boolean",
-      file: "kernel/tools.py",
+      file: "kernel/desktop_tools.py",
     },
     {
       kind: "bullets",
@@ -3134,8 +3198,12 @@ export const FLOW_REGISTRY = {
       file: "kernel/file_tools.py",
     },
     {
+      kind: "null",
+      file: "kernel/desktop_tools.py",
+    },
+    {
       kind: "number",
-      file: "kernel/tools.py",
+      file: "kernel/desktop_tools.py",
     },
     {
       kind: "numbered",
@@ -3147,7 +3215,7 @@ export const FLOW_REGISTRY = {
     },
     {
       kind: "object",
-      file: "kernel/tools.py",
+      file: "kernel/desktop_tools.py",
     },
     {
       kind: "odt",
@@ -3259,7 +3327,7 @@ export const FLOW_REGISTRY = {
     },
     {
       kind: "string",
-      file: "kernel/tools.py",
+      file: "kernel/desktop_tools.py",
     },
     {
       kind: "table",
@@ -9487,8 +9555,8 @@ export const FLOW_REGISTRY = {
       total: 1002,
     },
     ipc: {
-      mapped: 611,
-      total: 611,
+      mapped: 627,
+      total: 627,
     },
     kernel: {
       mapped: 14,

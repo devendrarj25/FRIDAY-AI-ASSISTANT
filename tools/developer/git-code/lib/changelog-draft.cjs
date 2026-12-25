@@ -20,13 +20,16 @@ async function run({ root, limit = 20 } = {}) {
   const dir = repo({ root });
   const n = Math.max(1, Math.min(50, Number(limit) || 20));
   const result = await git(dir, ["log", "-n", String(n), "--pretty=format:%s"]);
+  if (!result.ok && result.code !== 0)
+    return { ok: false, cwd: dir, error: String(result.output || "").trim() || "git log failed." };
   const lines = String(result.output || "")
     .split(/\n/)
     .map((line) => line.trim())
     .filter(Boolean);
+  if (!lines.length) return { ok: false, cwd: dir, error: "This repository has no commits yet." };
   const draft = lines.map((line) => "- " + line).join("\n");
   return {
-    ok: Boolean(lines.length),
+    ok: true,
     cwd: dir,
     draft,
     note: "Draft only. FRIDAY will not write CHANGELOG.md or releases/notes from this tool.",

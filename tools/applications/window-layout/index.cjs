@@ -84,7 +84,9 @@ async function showState(input, ctx, state) {
   if (!found.ok) return found;
   if (input.probe) return { ok: true, probe: true, would: state, window: brief(found.window) };
   const out = await ps(ctx, { op: "show", hwnd: found.window.hwnd, state });
-  return out.ok ? { ok: true, state, window: brief(found.window) } : out;
+  return out.ok
+    ? { ok: true, state, window: brief(found.window) }
+    : { ok: false, error: out.error || "Windows did not change that window." };
 }
 
 const layoutName = (name) => {

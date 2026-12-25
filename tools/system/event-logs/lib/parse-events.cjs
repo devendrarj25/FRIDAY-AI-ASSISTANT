@@ -70,11 +70,77 @@ const BOOT_IDS = Object.freeze({
   41: "restarted without a clean shutdown",
   1074: "shutdown or restart requested",
 });
+/** Kernel events of a start. Fast Startup resumes the kernel, so it writes 27 but never 6005. */
+const KERNEL_BOOT = Object.freeze({
+  providers: ["Microsoft-Windows-Kernel-Boot", "Microsoft-Windows-Kernel-General"],
+  ids: [12, 27],
+});
 
-/** The program named in an Application Error 1000 message. */
+/** What a boot-history event says, or null for one that is not about starting or stopping. */
+function bootWhat(ev) {
+  if (/Kernel-General$/i.test(ev.source || "")) return ev.id === 12 ? "started" : null;
+  if (/Kernel-Boot$/i.test(ev.source || "")) {
+    if (ev.id !== 27) return null;
+    const type = Number((/0x[0-9a-f]+/i.exec(ev.message) || [0])[0]);
+    return ["started", "started (Fast Startup)", "woke from hibernation"][type] || "started";
+  }
+  return BOOT_IDS[ev.id] || null;
+}
+
+/** How many times the PC started: one start writes up to three events within a few minutes. */
+function countBoots(events) {
+  const times = events
+    .filter((ev) => /^started/.test(ev.what || ""))
+    .map((ev) => Date.parse(ev.time))
+    .filter(Number.isFinite)
+    .sort((a, b) => a - b);
+  return times.filter((at, i) => i === 0 || at - times[i - 1] > 3 * 60_000).length;
+}
+
+/** The program an Application Error 1000, Application Hang 1002 or Windows Error Reporting 1001 message names. */
 function crashedApp(message) {
-  const hit = /Faulting application name:\s*([^,\r\n]+)/i.exec(String(message || ""));
+  const text = String(message || "");
+  const hit =
+    /Faulting application name:\s*([^,\r\n]+)/i.exec(text) ||
+    /^\s*The program (.+?) version \S+ stopped/i.exec(text) ||
+    /^\s*P1:\s*(\S[^\r\n]*)/im.exec(text);
   return hit ? hit[1].trim() : null;
+}
+
+/**
+ * One entry per crash or hang. Windows Error Reporting (1001) writes its own record of the same failure seconds or
+ * minutes later, and sometimes two; such a record joins the crash it belongs to and counts only when it stands alone.
+ */
+function crashEntries(events) {
+  const at = (ev) => Date.parse(ev.time) || 0;
+  const oldest = [...events].sort((a, b) => at(a) - at(b));
+  const entries = [];
+  const reports = new Set();
+  for (const ev of oldest.filter((row) => row.id !== 1001))
+    entries.push({ ...ev, app: crashedApp(ev.message), kind: ev.id === 1002 ? "hang" : "crash" });
+  for (const ev of oldest.filter((row) => row.id === 1001)) {
+    if (!/APPCRASH|AppHang|BEX|CLR20r3|MoAppCrash/i.test(ev.message)) continue;
+    const report = (/Report Id:\s*([0-9a-f-]{36})/i.exec(ev.message) || [])[1];
+    if (report && reports.has(report)) continue;
+    if (report) reports.add(report);
+    const app = crashedApp(ev.message);
+    const same = entries.find(
+      (row) =>
+        !row.reported &&
+        app &&
+        String(row.app || "").toLowerCase() === app.toLowerCase() &&
+        Math.abs(at(ev) - at(row)) <= 10 * 60_000,
+    );
+    if (same) same.reported = true;
+    else
+      entries.push({
+        ...ev,
+        app,
+        kind: /AppHang/i.test(ev.message) ? "hang" : "crash",
+        reported: true,
+      });
+  }
+  return entries.map(({ reported: _reported, ...row }) => row).sort((a, b) => at(b) - at(a));
 }
 
 /** The bugcheck code in a WER-SystemErrorReporting 1001 message. */
@@ -104,7 +170,11 @@ module.exports = {
   BOOT_IDS,
   checkLog,
   shapeEvents,
+  KERNEL_BOOT,
+  bootWhat,
+  countBoots,
   crashedApp,
+  crashEntries,
   bugcheckCode,
   updateTitle,
   clamp,

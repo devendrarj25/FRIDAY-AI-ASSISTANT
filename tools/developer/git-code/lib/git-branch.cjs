@@ -19,6 +19,13 @@ async function git(root, args, timeoutMs = 45000) {
 async function run({ root } = {}) {
   const dir = repo({ root });
   const result = await git(dir, ["branch", "--list", "--format=%(refname:short)%09%(HEAD)"]);
+  // Git's own complaint ("not a git repository") is not a list of branches.
+  if (!result.ok && result.code !== 0)
+    return {
+      ok: false,
+      cwd: dir,
+      error: String(result.output || "").trim() || "git branch failed.",
+    };
   const branches = String(result.output || "")
     .split(/\n/)
     .filter(Boolean)
@@ -27,7 +34,7 @@ async function run({ root } = {}) {
       return { name, current: head === "*" };
     });
   const current = branches.find((b) => b.current)?.name || null;
-  return { ok: Boolean(result.ok) || branches.length > 0, cwd: dir, current, branches };
+  return { ok: true, cwd: dir, current, branches };
 }
 
 module.exports = { run };

@@ -56,7 +56,16 @@
         "limit": 5
       },
       "approvalPrompt": null,
-      "phrases": ["what is slowing my pc", "sabse zyada ram kaun le raha hai", "top processes"]
+      "phrases": [
+        "what is slowing my pc",
+        "sabse zyada ram kaun le raha hai",
+        "top processes",
+        "what is using the most ram",
+        "what is using the most cpu",
+        "cpu usage kitna hai",
+        "pc slow kyon hai",
+        "पीसी धीमा क्यों है"
+      ]
     },
     "find": {
       "summary": "Find running programs by name",
@@ -82,7 +91,13 @@
         "name": "explorer"
       },
       "approvalPrompt": null,
-      "phrases": ["is chrome running", "kya chrome chal raha hai"]
+      "phrases": [
+        "is chrome running",
+        "kya chrome chal raha hai",
+        "is {name} running",
+        "kya {name} chal raha hai",
+        "find the process {name}"
+      ]
     },
     "details": {
       "summary": "Show one process: path, command line, owner, start time and parent",
@@ -108,7 +123,11 @@
         "pid": 4
       },
       "approvalPrompt": null,
-      "phrases": ["details of process 1234"]
+      "phrases": [
+        "details of process 1234",
+        "show the details of process {pid}",
+        "process {pid} ki details dikhao"
+      ]
     },
     "tree": {
       "summary": "Show the process tree",
@@ -132,7 +151,12 @@
       },
       "example": {},
       "approvalPrompt": null,
-      "phrases": ["process tree dikhao"]
+      "phrases": [
+        "process tree dikhao",
+        "show the process tree",
+        "which process started which",
+        "प्रोसेस ट्री दिखाओ"
+      ]
     },
     "ports": {
       "summary": "List this PC's own listening ports and the program behind each",
@@ -156,7 +180,14 @@
       },
       "example": {},
       "approvalPrompt": null,
-      "phrases": ["which program is using port 8080", "kaunsa port khula hai"]
+      "phrases": [
+        "which program is using port 8080",
+        "kaunsa port khula hai",
+        "which program is using port 3000",
+        "kaunse port khule hain",
+        "which ports are open on this pc",
+        "kaunsa program port use kar raha hai"
+      ]
     },
     "services": {
       "summary": "List Windows services",
@@ -187,7 +218,13 @@
         "state": "running"
       },
       "approvalPrompt": null,
-      "phrases": ["list running services", "services dikhao"]
+      "phrases": [
+        "list running services",
+        "services dikhao",
+        "windows services dikhao",
+        "कौन सी सर्विस चल रही हैं",
+        "services ki list dikhao"
+      ]
     },
     "service": {
       "summary": "Show one service in detail",
@@ -213,7 +250,12 @@
         "name": "Spooler"
       },
       "approvalPrompt": null,
-      "phrases": ["is the print spooler running"]
+      "phrases": [
+        "is the print spooler running",
+        "show the service {name}",
+        "is the {name} service running",
+        "{name} service chal rahi hai kya"
+      ]
     },
     "startup_apps": {
       "summary": "List the apps that start with Windows",
@@ -231,7 +273,12 @@
       },
       "example": {},
       "approvalPrompt": null,
-      "phrases": ["which apps start with windows", "startup apps dikhao"]
+      "phrases": [
+        "which apps start with windows",
+        "startup apps dikhao",
+        "pc start hone par kaunse app chalte hain",
+        "स्टार्टअप ऐप्स दिखाओ"
+      ]
     },
     "startup_disable": {
       "summary": "Stop an app from starting with Windows",
@@ -257,7 +304,13 @@
         "name": "OneDrive"
       },
       "approvalPrompt": "FRIDAY wants to stop an app from starting with Windows. Allow this?",
-      "phrases": ["stop spotify from starting with windows", "startup se hatao"]
+      "phrases": [
+        "stop spotify from starting with windows",
+        "startup se hatao",
+        "stop {name} from starting with windows",
+        "{name} ko startup se hatao",
+        "stop {name} from opening at startup"
+      ]
     },
     "startup_enable": {
       "summary": "Let an app start with Windows again",
@@ -283,7 +336,11 @@
         "name": "OneDrive"
       },
       "approvalPrompt": "FRIDAY wants to let an app start with Windows again. Allow this?",
-      "phrases": ["start onedrive with windows again"]
+      "phrases": [
+        "start onedrive with windows again",
+        "let {name} start with windows",
+        "{name} ko startup me lagao"
+      ]
     },
     "file_locks": {
       "summary": "Show which programs hold a file open",
@@ -309,7 +366,12 @@
         "path": "notes.txt"
       },
       "approvalPrompt": null,
-      "phrases": ["which program is locking this file", "file kisne khol rakhi hai"]
+      "phrases": [
+        "which program is locking this file",
+        "file kisne khol rakhi hai",
+        "who has {path} open",
+        "{path} kisne khol rakhi hai"
+      ]
     },
     "kill": {
       "summary": "End a program (core Windows processes and FRIDAY are refused)",
@@ -348,7 +410,16 @@
         "name": "notepad"
       },
       "approvalPrompt": "FRIDAY wants to end a running program on this PC. Allow this?",
-      "phrases": ["end task notepad", "notepad band karo", "kill the frozen app"]
+      "phrases": [
+        "end task notepad",
+        "notepad band karo",
+        "kill the frozen app",
+        "kill {name}",
+        "end task {name}",
+        "force close {name}",
+        "kill process {pid}",
+        "{name} ko kill karo"
+      ]
     },
     "service_start": {
       "summary": "Start a Windows service (administrator prompt)",
@@ -374,7 +445,12 @@
         "name": "Spooler"
       },
       "approvalPrompt": "FRIDAY wants to start a Windows service. Windows will ask for administrator approval. Allow this?",
-      "phrases": ["start the print spooler service", "service start karo"]
+      "phrases": [
+        "start the print spooler service",
+        "service start karo",
+        "start the {name} service",
+        "{name} service start karo"
+      ]
     },
     "service_stop": {
       "summary": "Stop a Windows service (administrator prompt)",
@@ -400,7 +476,12 @@
         "name": "Spooler"
       },
       "approvalPrompt": "FRIDAY wants to stop a Windows service. Windows will ask for administrator approval. Allow this?",
-      "phrases": ["stop the print spooler service", "service band karo"]
+      "phrases": [
+        "stop the print spooler service",
+        "service band karo",
+        "stop the {name} service",
+        "{name} service band karo"
+      ]
     },
     "service_restart": {
       "summary": "Restart a Windows service (administrator prompt)",
@@ -426,7 +507,11 @@
         "name": "Spooler"
       },
       "approvalPrompt": "FRIDAY wants to restart a Windows service. Windows will ask for administrator approval. Allow this?",
-      "phrases": ["restart the print spooler"]
+      "phrases": [
+        "restart the print spooler",
+        "restart the {name} service",
+        "{name} service restart karo"
+      ]
     }
   }
 }

@@ -173,7 +173,10 @@ describe("Modules page zip/folder/git wiring", () => {
     expect(main).toContain('ipcMain.handle("capabilities:install-module-git"');
     expect(main).toContain("modulePack.prepareModulesOnly");
     expect(main).toContain("collectModulePacksFromDir");
-    expect(main.match(/installCapabilityPayload\(payload, hint\)/g)?.length).toBe(4);
+    expect(main.match(/function installCapabilityPayload\(/g)?.length).toBe(1);
+    expect(
+      main.match(/installCapabilityPayload\((?:payload, hint|found\.packs, "tools")/g),
+    ).toHaveLength(5);
 
     const preload = read("electron/preload.cjs");
     expect(preload).toContain("capabilities:install-module-zip");

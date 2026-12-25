@@ -1,0 +1,1230 @@
+{
+  "about": "Requests in three scripts with the toolkit actions that answer them, for the recall test of the tool shortlist. Any one of `want` counts.",
+  "requests": [
+    {
+      "ask": "will it be sunny in Goa this weekend",
+      "want": ["tk__weather__forecast"],
+      "script": "english"
+    },
+    {
+      "ask": "is it cold outside in Shimla",
+      "want": ["tk__weather__current"],
+      "script": "english"
+    },
+    {
+      "ask": "weather over the next few hours",
+      "want": ["tk__weather__hourly"],
+      "script": "english"
+    },
+    {
+      "ask": "should I take an umbrella tomorrow",
+      "want": ["tk__weather__rain_check"],
+      "script": "english"
+    },
+    {
+      "ask": "what's happening in the world",
+      "want": ["tk__news-feeds__headlines"],
+      "script": "english"
+    },
+    {
+      "ask": "cricket news",
+      "want": ["tk__news-feeds__headlines"],
+      "script": "english"
+    },
+    {
+      "ask": "what is the population of Japan",
+      "want": ["tk__knowledge__fact"],
+      "script": "english"
+    },
+    {
+      "ask": "opposite of generous",
+      "want": ["tk__knowledge__antonyms"],
+      "script": "english"
+    },
+    {
+      "ask": "square root of 144",
+      "want": ["tk__math-units__evaluate", "tk__calc-time__calc"],
+      "script": "english"
+    },
+    {
+      "ask": "how many feet in 3 metres",
+      "want": ["tk__math-units__convert"],
+      "script": "english"
+    },
+    {
+      "ask": "98 fahrenheit in celsius",
+      "want": ["tk__math-units__convert"],
+      "script": "english"
+    },
+    {
+      "ask": "what weekday is 15 august 2027",
+      "want": ["tk__calc-time__date"],
+      "script": "english"
+    },
+    {
+      "ask": "is my laptop charging",
+      "want": ["tk__windows-settings__battery"],
+      "script": "english"
+    },
+    {
+      "ask": "is dark mode on",
+      "want": ["tk__windows-settings__theme"],
+      "script": "english"
+    },
+    {
+      "ask": "is my antivirus on",
+      "want": ["tk__system-monitor__security"],
+      "script": "english"
+    },
+    {
+      "ask": "how long has my pc been running",
+      "want": ["tk__system-monitor__os"],
+      "script": "english"
+    },
+    {
+      "ask": "is chrome running",
+      "want": ["tk__task-manager__find"],
+      "script": "english"
+    },
+    {
+      "ask": "why can't I delete this file, something is using it",
+      "want": ["tk__task-manager__file_locks"],
+      "script": "english"
+    },
+    {
+      "ask": "open notes.txt and tell me what it says",
+      "want": ["tk__files__read"],
+      "script": "english"
+    },
+    {
+      "ask": "where is the function parseDate defined",
+      "want": ["tk__code-search__symbols"],
+      "script": "english"
+    },
+    {
+      "ask": "find all png files",
+      "want": ["tk__code-search__files"],
+      "script": "english"
+    },
+    {
+      "ask": "what does contract.docx say",
+      "want": ["tk__documents__docx_text", "tk__documents__extract"],
+      "script": "english"
+    },
+    {
+      "ask": "does photo.jpg have gps location",
+      "want": ["tk__image-studio__metadata"],
+      "script": "english"
+    },
+    {
+      "ask": "how do you say thank you in French",
+      "want": ["tk__language-studio__translate"],
+      "script": "english"
+    },
+    {
+      "ask": "draft a reply to this message",
+      "want": ["tk__language-studio__reply"],
+      "script": "english"
+    },
+    {
+      "ask": "make this sentence more polite",
+      "want": ["tk__language-studio__rewrite"],
+      "script": "english"
+    },
+    {
+      "ask": "which language is this",
+      "want": ["tk__language-studio__detect_language"],
+      "script": "english"
+    },
+    {
+      "ask": "how much time is left on my timer",
+      "want": ["tk__timers__timers"],
+      "script": "english"
+    },
+    {
+      "ask": "when does the certificate of example.com expire",
+      "want": ["tk__network-doctor__tls"],
+      "script": "english"
+    },
+    {
+      "ask": "am I online",
+      "want": ["tk__network-doctor__diagnostics", "tk__network-doctor__snapshot"],
+      "script": "english"
+    },
+    {
+      "ask": "latest release of nodejs/node",
+      "want": ["tk__github__releases"],
+      "script": "english"
+    },
+    {
+      "ask": "what did I change in this repo",
+      "want": ["tk__git-code__diff"],
+      "script": "english"
+    },
+    {
+      "ask": "is my printer offline",
+      "want": ["tk__printers__printers"],
+      "script": "english"
+    },
+    {
+      "ask": "google best pizza in Jaipur",
+      "want": ["tk__web__search"],
+      "script": "english"
+    },
+    {
+      "ask": "did windows update fail",
+      "want": ["tk__event-logs__updates"],
+      "script": "english"
+    },
+    {
+      "ask": "how many words are in this paragraph",
+      "want": ["tk__text-toolkit__count"],
+      "script": "english"
+    },
+    {
+      "ask": "where is chrome installed",
+      "want": ["tk__apps-windows__which"],
+      "script": "english"
+    },
+    {
+      "ask": "how many monitors do I have",
+      "want": ["tk__window-layout__monitors"],
+      "script": "english"
+    },
+    {
+      "ask": "show my saved window layouts",
+      "want": ["tk__window-layout__layouts"],
+      "script": "english"
+    },
+    {
+      "ask": "open github.com in the browser",
+      "want": ["tk__browser-pilot__open"],
+      "script": "english"
+    },
+    {
+      "ask": "take a screenshot of https://example.com",
+      "want": ["tk__browser-pilot__screenshot"],
+      "script": "english"
+    },
+    {
+      "ask": "search the web for best laptops 2026",
+      "want": ["tk__web__search"],
+      "script": "english"
+    },
+    {
+      "ask": "get the text of https://example.com",
+      "want": ["tk__web__extract_text"],
+      "script": "english"
+    },
+    {
+      "ask": "list all the links on https://example.com",
+      "want": ["tk__web__extract_links"],
+      "script": "english"
+    },
+    {
+      "ask": "validate this json: {\"a\":1}",
+      "want": ["tk__data-toolkit__json"],
+      "script": "english"
+    },
+    {
+      "ask": "read sales.csv",
+      "want": [
+        "tk__data-toolkit__csv",
+        "tk__spreadsheets__read",
+        "tk__documents__csv_preview",
+        "tk__database__csv_query"
+      ],
+      "script": "english"
+    },
+    {
+      "ask": "list tables in C:\\data\\shop.db",
+      "want": ["tk__database__tables"],
+      "script": "english"
+    },
+    {
+      "ask": "run \"select * from orders\" on C:\\data\\shop.db",
+      "want": ["tk__database__query"],
+      "script": "english"
+    },
+    {
+      "ask": "show me a qr code for https://example.com",
+      "want": ["tk__generators__qr_preview"],
+      "script": "english"
+    },
+    {
+      "ask": "what color is #ff8800",
+      "want": ["tk__generators__color"],
+      "script": "english"
+    },
+    {
+      "ask": "GET https://api.github.com/zen",
+      "want": ["tk__http-client__get"],
+      "script": "english"
+    },
+    {
+      "ask": "test regex \"\\d+\" on \"abc 123\"",
+      "want": ["tk__regex-lab__test"],
+      "script": "english"
+    },
+    {
+      "ask": "explain the regex ^\\d{3}-\\d{4}$",
+      "want": ["tk__regex-lab__explain"],
+      "script": "english"
+    },
+    {
+      "ask": "what npm scripts does this project have",
+      "want": ["tk__dev-runner__npm_scripts"],
+      "script": "english"
+    },
+    {
+      "ask": "git status",
+      "want": ["tk__git-code__status"],
+      "script": "english"
+    },
+    {
+      "ask": "show the last 5 commits",
+      "want": ["tk__git-code__log"],
+      "script": "english"
+    },
+    {
+      "ask": "list git branches",
+      "want": ["tk__git-code__branches"],
+      "script": "english"
+    },
+    {
+      "ask": "open issues in facebook/react",
+      "want": ["tk__github__issues"],
+      "script": "english"
+    },
+    {
+      "ask": "show pull requests of microsoft/vscode",
+      "want": ["tk__github__prs"],
+      "script": "english"
+    },
+    {
+      "ask": "list my printers",
+      "want": ["tk__printers__printers"],
+      "script": "english"
+    },
+    {
+      "ask": "what is in the print queue",
+      "want": ["tk__printers__queue"],
+      "script": "english"
+    },
+    {
+      "ask": "read text from C:\\docs\\offer.pdf",
+      "want": ["tk__documents__pdf_text", "tk__pdf-studio__page_text", "tk__documents__extract"],
+      "script": "english"
+    },
+    {
+      "ask": "summarize C:\\docs\\offer.docx",
+      "want": [
+        "tk__documents__extract",
+        "tk__documents__docx_text",
+        "tk__language-studio__summarize"
+      ],
+      "script": "english"
+    },
+    {
+      "ask": "convert report.docx to markdown",
+      "want": ["tk__format-convert__to_markdown"],
+      "script": "english"
+    },
+    {
+      "ask": "convert this yaml to json: a: 1",
+      "want": ["tk__format-convert__data"],
+      "script": "english"
+    },
+    {
+      "ask": "how many pages in C:\\docs\\offer.pdf",
+      "want": ["tk__pdf-studio__info"],
+      "script": "english"
+    },
+    {
+      "ask": "ocr the scanned pdf C:\\docs\\scan.pdf",
+      "want": ["tk__pdf-studio__ocr"],
+      "script": "english"
+    },
+    {
+      "ask": "average of the price column in C:\\data\\sales.xlsx",
+      "want": ["tk__spreadsheets__stats"],
+      "script": "english"
+    },
+    {
+      "ask": "open C:\\data\\sales.xlsx and show rows",
+      "want": ["tk__spreadsheets__read"],
+      "script": "english"
+    },
+    {
+      "ask": "pivot sales.xlsx by region",
+      "want": ["tk__spreadsheets__pivot"],
+      "script": "english"
+    },
+    {
+      "ask": "what is inside C:\\dl\\pack.zip",
+      "want": ["tk__archives__list"],
+      "script": "english"
+    },
+    {
+      "ask": "compare folders C:\\a and D:\\a",
+      "want": ["tk__backup-sync__compare"],
+      "script": "english"
+    },
+    {
+      "ask": "search the code for \"useState\"",
+      "want": ["tk__code-search__grep"],
+      "script": "english"
+    },
+    {
+      "ask": "find todos in my project",
+      "want": ["tk__code-search__todo_scan"],
+      "script": "english"
+    },
+    {
+      "ask": "biggest files in C:\\Users",
+      "want": ["tk__disk-analyzer__largest_files"],
+      "script": "english"
+    },
+    {
+      "ask": "which folders take the most space",
+      "want": ["tk__disk-analyzer__folder_sizes"],
+      "script": "english"
+    },
+    {
+      "ask": "how much disk space is left",
+      "want": ["tk__disk-analyzer__drives", "tk__system-monitor__disk"],
+      "script": "english"
+    },
+    {
+      "ask": "find duplicate files in C:\\pics",
+      "want": ["tk__files__find_duplicates"],
+      "script": "english"
+    },
+    {
+      "ask": "list files in C:\\Users\\me\\Downloads",
+      "want": ["tk__files__list"],
+      "script": "english"
+    },
+    {
+      "ask": "read notes.txt",
+      "want": ["tk__files__read"],
+      "script": "english"
+    },
+    {
+      "ask": "tell me about Ada Lovelace",
+      "want": ["tk__knowledge__summary"],
+      "script": "english"
+    },
+    {
+      "ask": "define serendipity",
+      "want": ["tk__knowledge__define"],
+      "script": "english"
+    },
+    {
+      "ask": "synonyms of happy",
+      "want": ["tk__knowledge__synonyms"],
+      "script": "english"
+    },
+    {
+      "ask": "what happened on this day in history",
+      "want": ["tk__knowledge__on_this_day"],
+      "script": "english"
+    },
+    {
+      "ask": "latest news headlines",
+      "want": ["tk__news-feeds__headlines"],
+      "script": "english"
+    },
+    {
+      "ask": "weather in Pune",
+      "want": ["tk__weather__current"],
+      "script": "english"
+    },
+    {
+      "ask": "aqi in Delhi",
+      "want": ["tk__weather__air_quality"],
+      "script": "english"
+    },
+    {
+      "ask": "sunset time in Mumbai",
+      "want": ["tk__weather__sun"],
+      "script": "english"
+    },
+    {
+      "ask": "what is 15 percent of 2400",
+      "want": ["tk__math-units__evaluate", "tk__calc-time__calc"],
+      "script": "english"
+    },
+    {
+      "ask": "234 * 87 + 12",
+      "want": ["tk__math-units__evaluate", "tk__calc-time__calc"],
+      "script": "english"
+    },
+    {
+      "ask": "what time is it in Tokyo",
+      "want": ["tk__calc-time__now"],
+      "script": "english"
+    },
+    {
+      "ask": "convert 5 km to miles",
+      "want": ["tk__math-units__convert"],
+      "script": "english"
+    },
+    {
+      "ask": "100 USD to INR",
+      "want": ["tk__math-units__currency"],
+      "script": "english"
+    },
+    {
+      "ask": "emi of 5 lakh loan at 9 percent for 5 years",
+      "want": ["tk__math-units__emi"],
+      "script": "english"
+    },
+    {
+      "ask": "sip of 5000 per month for 10 years at 12%",
+      "want": ["tk__math-units__sip"],
+      "script": "english"
+    },
+    {
+      "ask": "how long is C:\\v\\clip.mp4",
+      "want": ["tk__av-studio__info"],
+      "script": "english"
+    },
+    {
+      "ask": "read the text in photo.png",
+      "want": ["tk__image-studio__ocr"],
+      "script": "english"
+    },
+    {
+      "ask": "size of photo.png",
+      "want": ["tk__image-studio__info"],
+      "script": "english"
+    },
+    {
+      "ask": "main colors of photo.png",
+      "want": ["tk__image-studio__colors"],
+      "script": "english"
+    },
+    {
+      "ask": "show my screen recordings",
+      "want": ["tk__screen-recorder__recordings"],
+      "script": "english"
+    },
+    {
+      "ask": "show my downloads progress",
+      "want": ["tk__downloads__list"],
+      "script": "english"
+    },
+    {
+      "ask": "why is my internet not working",
+      "want": ["tk__network-doctor__diagnostics"],
+      "script": "english"
+    },
+    {
+      "ask": "dns lookup example.com",
+      "want": ["tk__network-doctor__dns"],
+      "script": "english"
+    },
+    {
+      "ask": "what is my ip address",
+      "want": ["tk__network-doctor__local_ip"],
+      "script": "english"
+    },
+    {
+      "ask": "translate good morning to hindi",
+      "want": ["tk__language-studio__translate"],
+      "script": "english"
+    },
+    {
+      "ask": "write an email to my boss for leave",
+      "want": ["tk__language-studio__email"],
+      "script": "english"
+    },
+    {
+      "ask": "proofread this: he go to school",
+      "want": ["tk__language-studio__proofread"],
+      "script": "english"
+    },
+    {
+      "ask": "show my notes",
+      "want": ["tk__notes-memory__note_list"],
+      "script": "english"
+    },
+    {
+      "ask": "what do you remember about my car",
+      "want": ["tk__notes-memory__recall"],
+      "script": "english"
+    },
+    {
+      "ask": "recent windows errors",
+      "want": ["tk__event-logs__recent_errors"],
+      "script": "english"
+    },
+    {
+      "ask": "why did my pc blue screen",
+      "want": ["tk__event-logs__bluescreens"],
+      "script": "english"
+    },
+    {
+      "ask": "which apps crashed today",
+      "want": ["tk__event-logs__app_crashes"],
+      "script": "english"
+    },
+    {
+      "ask": "when did my pc last restart",
+      "want": ["tk__event-logs__boot_history"],
+      "script": "english"
+    },
+    {
+      "ask": "search winget for vlc",
+      "want": ["tk__packages__search"],
+      "script": "english"
+    },
+    {
+      "ask": "which apps have updates",
+      "want": ["tk__packages__upgrades"],
+      "script": "english"
+    },
+    {
+      "ask": "list installed apps",
+      "want": ["tk__packages__installed"],
+      "script": "english"
+    },
+    {
+      "ask": "show the health of my pc",
+      "want": ["tk__system-monitor__overview"],
+      "script": "english"
+    },
+    {
+      "ask": "what gpu do I have",
+      "want": ["tk__system-monitor__hardware", "tk__windows-settings__display"],
+      "script": "english"
+    },
+    {
+      "ask": "what is using the most ram",
+      "want": ["tk__system-monitor__processes", "tk__task-manager__top"],
+      "script": "english"
+    },
+    {
+      "ask": "cpu temperature",
+      "want": ["tk__system-monitor__sensors"],
+      "script": "english"
+    },
+    {
+      "ask": "what is using port 3000",
+      "want": ["tk__task-manager__ports"],
+      "script": "english"
+    },
+    {
+      "ask": "which apps start with windows",
+      "want": ["tk__task-manager__startup_apps"],
+      "script": "english"
+    },
+    {
+      "ask": "list running services",
+      "want": ["tk__task-manager__services"],
+      "script": "english"
+    },
+    {
+      "ask": "show scheduled tasks",
+      "want": ["tk__task-scheduler__tasks"],
+      "script": "english"
+    },
+    {
+      "ask": "battery status",
+      "want": ["tk__windows-settings__battery"],
+      "script": "english"
+    },
+    {
+      "ask": "which wifi am I connected to",
+      "want": ["tk__windows-settings__wifi_status"],
+      "script": "english"
+    },
+    {
+      "ask": "show nearby wifi networks",
+      "want": ["tk__windows-settings__wifi_networks"],
+      "script": "english"
+    },
+    {
+      "ask": "base64 encode \"hello\"",
+      "want": ["tk__text-toolkit__encode"],
+      "script": "english"
+    },
+    {
+      "ask": "make this uppercase: hello world",
+      "want": ["tk__text-toolkit__case"],
+      "script": "english"
+    },
+    {
+      "ask": "sha256 of the text \"hello\"",
+      "want": ["tk__text-toolkit__hash"],
+      "script": "english"
+    },
+    {
+      "ask": "show my reminders",
+      "want": ["tk__reminders__list"],
+      "script": "english"
+    },
+    {
+      "ask": "set a timer for 10 minutes",
+      "want": ["tk__timers__timer"],
+      "script": "english"
+    },
+    {
+      "ask": "start the stopwatch",
+      "want": ["tk__timers__stopwatch"],
+      "script": "english"
+    },
+    {
+      "ask": "50 euro kitne rupaye hai",
+      "want": ["tk__math-units__currency"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "meri screen ka resolution kya hai",
+      "want": ["tk__windows-settings__display"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "purani files dikhao",
+      "want": ["tk__disk-analyzer__old_files"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "amount column ka total kitna hai budget.xlsx me",
+      "want": ["tk__spreadsheets__stats"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "movie.mkv ki lambi kitni hai",
+      "want": ["tk__av-studio__info"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "padhai ke liye timer lagao",
+      "want": ["tk__timers__pomodoro"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "last backup kab hua",
+      "want": ["tk__backup-sync__history"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "kitni storage bachi hai",
+      "want": ["tk__disk-analyzer__drives", "tk__system-monitor__disk"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "sabse badi files dikhao",
+      "want": ["tk__disk-analyzer__largest_files"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "budget naam ki file dhundo",
+      "want": ["tk__files__search", "tk__code-search__files"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "serendipity ka matlab kya hai",
+      "want": ["tk__knowledge__define"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "aaj ki khabar sunao",
+      "want": ["tk__news-feeds__headlines"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "Delhi ka mausam kaisa hai",
+      "want": ["tk__weather__current", "tk__weather__forecast"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "kal Jaipur me barish hogi kya",
+      "want": ["tk__weather__rain_check"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "25 ko 4 se guna karo",
+      "want": ["tk__math-units__evaluate"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "abhi time kya hua hai",
+      "want": ["tk__calc-time__now"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "10 kilo me kitne pound hote hain",
+      "want": ["tk__math-units__convert"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "100 dollar in rupees",
+      "want": ["tk__math-units__currency"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "10 lakh ke loan ki emi 8.5% par 20 saal",
+      "want": ["tk__math-units__emi"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "mera ip address kya hai",
+      "want": ["tk__network-doctor__local_ip"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "internet slow hai check karo",
+      "want": ["tk__network-doctor__diagnostics"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "\"good morning\" ko hindi me translate karo",
+      "want": ["tk__language-studio__translate"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "kaun se app update karne hain",
+      "want": ["tk__packages__upgrades"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "cpu usage kitna hai",
+      "want": [
+        "tk__task-manager__top",
+        "tk__system-monitor__overview",
+        "tk__system-monitor__processes"
+      ],
+      "script": "hinglish"
+    },
+    {
+      "ask": "pc slow kyon hai",
+      "want": ["tk__task-manager__top", "tk__system-monitor__overview"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "windows scheduled tasks dikhao",
+      "want": ["tk__task-scheduler__tasks"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "battery kitni hai",
+      "want": ["tk__windows-settings__battery"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "awaaz kitni hai",
+      "want": ["tk__windows-settings__volume"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "brightness kitni hai",
+      "want": ["tk__windows-settings__brightness"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "mere reminders dikhao",
+      "want": ["tk__reminders__list"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "10 minute ka timer laga do",
+      "want": ["tk__timers__timer"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "https://example.com ke saare links nikalo",
+      "want": ["tk__web__extract_links"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "facebook/react ke issues dikhao",
+      "want": ["tk__github__issues"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "offer.pdf me kitne page hain",
+      "want": ["tk__pdf-studio__info"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "Delhi me pollution kitna hai",
+      "want": ["tk__weather__air_quality"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "kal suraj kab ugega",
+      "want": ["tk__weather__sun"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "chutti ki application likho",
+      "want": ["tk__language-studio__letter"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "is text ka saar batao",
+      "want": ["tk__language-studio__summarize"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "dono folders me kya farak hai",
+      "want": ["tk__backup-sync__compare"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "kaunsa app crash hua",
+      "want": ["tk__event-logs__app_crashes"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "code me kitne TODO hain",
+      "want": ["tk__code-search__todo_scan"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "default printer kaunsa hai",
+      "want": ["tk__printers__default_printer"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "timer band karo",
+      "want": ["tk__timers__cancel"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "meri notes dikhao",
+      "want": ["tk__notes-memory__note_list"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "photo.png ka size batao",
+      "want": ["tk__image-studio__info"],
+      "script": "hinglish"
+    },
+    {
+      "ask": "क्रिकेट की खबर",
+      "want": ["tk__news-feeds__headlines"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "भारत की राजधानी क्या है",
+      "want": ["tk__knowledge__fact"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "45 को 6 से गुणा करो",
+      "want": ["tk__math-units__evaluate", "tk__calc-time__calc"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "मेरा कंप्यूटर धीमा क्यों है",
+      "want": [
+        "tk__system-monitor__overview",
+        "tk__task-manager__top",
+        "tk__system-monitor__processes"
+      ],
+      "script": "devanagari"
+    },
+    {
+      "ask": "पोर्ट 8080 कौन इस्तेमाल कर रहा है",
+      "want": ["tk__task-manager__ports"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "इस पीडीएफ का टेक्स्ट निकालो",
+      "want": ["tk__documents__pdf_text", "tk__pdf-studio__page_text", "tk__documents__extract"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "मेरे पीसी में कौन से ऐप हैं",
+      "want": ["tk__packages__installed"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "आज दिल्ली का मौसम कैसा है",
+      "want": ["tk__weather__current"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "क्या कल जयपुर में बारिश होगी",
+      "want": ["tk__weather__rain_check"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "आज सूर्यास्त कब होगा",
+      "want": ["tk__weather__sun"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "दिल्ली में प्रदूषण कितना है",
+      "want": ["tk__weather__air_quality"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "5 मिनट का टाइमर लगाओ",
+      "want": ["tk__timers__timer"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "बैटरी कितनी है",
+      "want": ["tk__windows-settings__battery"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "वॉल्यूम कितना है",
+      "want": ["tk__windows-settings__volume"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "कौन सा वाईफाई जुड़ा है",
+      "want": ["tk__windows-settings__wifi_status"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "आज की ताज़ा खबर बताओ",
+      "want": ["tk__news-feeds__headlines"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "इस शब्द का मतलब क्या है",
+      "want": ["tk__knowledge__define"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "इसका अंग्रेजी में अनुवाद करो",
+      "want": ["tk__language-studio__translate"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "इसका सारांश बताओ",
+      "want": ["tk__language-studio__summarize"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "इसमें गलतियाँ ठीक करो",
+      "want": ["tk__language-studio__proofread"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "छुट्टी की अर्जी लिखो",
+      "want": ["tk__language-studio__letter"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "डिस्क में कितनी जगह बची है",
+      "want": ["tk__disk-analyzer__drives", "tk__system-monitor__disk"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "सबसे बड़ी फाइलें दिखाओ",
+      "want": ["tk__disk-analyzer__largest_files"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "बजट नाम की फाइल ढूंढो",
+      "want": ["tk__files__search", "tk__code-search__files"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "100 डॉलर कितने रुपये होते हैं",
+      "want": ["tk__math-units__currency"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "10 लाख के लोन की किस्त कितनी होगी",
+      "want": ["tk__math-units__emi"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "5 किलोमीटर कितने मील होते हैं",
+      "want": ["tk__math-units__convert"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "मेरे रिमाइंडर दिखाओ",
+      "want": ["tk__reminders__list"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "मेरा आईपी एड्रेस क्या है",
+      "want": ["tk__network-doctor__local_ip"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "इंटरनेट नहीं चल रहा जाँच करो",
+      "want": ["tk__network-doctor__diagnostics"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "इंटरनेट में दिक्कत है",
+      "want": ["tk__network-doctor__diagnostics"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "इंस्टॉल ऐप की लिस्ट दिखाओ",
+      "want": ["tk__packages__installed"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "विंडोज सर्विस दिखाओ",
+      "want": ["tk__task-manager__services"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "स्टार्टअप ऐप दिखाओ",
+      "want": ["tk__task-manager__startup_apps"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "प्रिंटर की लिस्ट दिखाओ",
+      "want": ["tk__printers__printers"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "इस पीडीएफ में कितने पेज हैं",
+      "want": ["tk__pdf-studio__info"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "इस फोटो का टेक्स्ट पढ़ो",
+      "want": ["tk__image-studio__ocr"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "पीसी में क्या एरर आए",
+      "want": ["tk__event-logs__recent_errors"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "विकिपीडिया पर ताजमहल के बारे में बताओ",
+      "want": ["tk__knowledge__summary", "tk__knowledge__search"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "डेटाबेस की टेबल दिखाओ",
+      "want": ["tk__database__tables"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "मेरे नोट दिखाओ",
+      "want": ["tk__notes-memory__note_list"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "स्टॉपवॉच शुरू करो",
+      "want": ["tk__timers__stopwatch"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "मेरी स्क्रीन रिकॉर्डिंग दिखाओ",
+      "want": ["tk__screen-recorder__recordings"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "डाउनलोड कितना हुआ",
+      "want": ["tk__downloads__list"],
+      "script": "devanagari"
+    },
+    {
+      "ask": "गिट के कमिट दिखाओ",
+      "want": ["tk__git-code__log"],
+      "script": "devanagari"
+    }
+  ],
+  "proposals": [
+    {
+      "ask": "zip the folder C:\\work\\site",
+      "want": ["tk__archives__create"]
+    },
+    {
+      "ask": "unzip C:\\dl\\pack.zip",
+      "want": ["tk__archives__extract"]
+    },
+    {
+      "ask": "compress C:\\docs\\big.pdf",
+      "want": ["tk__pdf-studio__compress"]
+    },
+    {
+      "ask": "resize photo.png to 800 px",
+      "want": ["tk__image-studio__resize"]
+    },
+    {
+      "ask": "convert photo.png to jpg",
+      "want": ["tk__image-studio__convert"]
+    },
+    {
+      "ask": "extract the audio from clip.mp4",
+      "want": ["tk__av-studio__extract_audio"]
+    },
+    {
+      "ask": "trim clip.mp4 from 0:10 to 0:30",
+      "want": ["tk__av-studio__trim"]
+    },
+    {
+      "ask": "take a screenshot",
+      "want": ["tk__media-studio__screen_capture", "tk__browser-pilot__screenshot"]
+    },
+    {
+      "ask": "record my screen for 1 minute",
+      "want": ["tk__screen-recorder__start"]
+    },
+    {
+      "ask": "volume 50 kar do",
+      "want": ["tk__windows-settings__set_volume"]
+    },
+    {
+      "ask": "brightness badha do",
+      "want": ["tk__windows-settings__set_brightness"]
+    },
+    {
+      "ask": "dark mode on karo",
+      "want": ["tk__windows-settings__set_theme"]
+    },
+    {
+      "ask": "remind me tomorrow at 9 to call mom",
+      "want": ["tk__reminders__add"]
+    },
+    {
+      "ask": "wake me up at 6 am",
+      "want": ["tk__timers__alarm"]
+    },
+    {
+      "ask": "download https://example.com/a.zip",
+      "want": ["tk__downloads__add"]
+    },
+    {
+      "ask": "backup C:\\work to D:\\backup",
+      "want": ["tk__backup-sync__backup"]
+    },
+    {
+      "ask": "make a bar chart of 10, 20, 30",
+      "want": ["tk__charts__chart"]
+    },
+    {
+      "ask": "note likho kal doodh lana hai",
+      "want": ["tk__notes-memory__note_add"]
+    },
+    {
+      "ask": "make a qr code for https://example.com",
+      "want": ["tk__generators__qr"]
+    },
+    {
+      "ask": "वॉल्यूम कम करो",
+      "want": ["tk__windows-settings__set_volume"]
+    },
+    {
+      "ask": "सुबह 6 बजे अलार्म लगाओ",
+      "want": ["tk__timers__alarm"]
+    }
+  ],
+  "talk": [
+    "good morning friday",
+    "how are you today",
+    "thank you, that was helpful",
+    "kya haal hai",
+    "नमस्ते, कैसे हो"
+  ]
+}

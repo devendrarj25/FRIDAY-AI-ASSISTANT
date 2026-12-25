@@ -33,6 +33,7 @@ async function run({ root, extraArgs = ["--run"], probe = false } = {}) {
     cwd: dir,
     code: result.code,
     output: String(result.output || "").slice(-8000),
+    ...(result.ok ? {} : { error: "The tests did not pass; the output says which." }),
   };
 }
 

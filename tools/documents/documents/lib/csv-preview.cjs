@@ -27,7 +27,10 @@ function inside(root, inputPath) {
 async function run({ path: rel, text, root } = {}) {
   const documents = require(path.join(ELECTRON, "document-extract.cjs"));
   if (text != null && String(text).length) {
-    return { ok: true, ...documents.extract({ filename: "preview.csv", text: String(text) }) };
+    return {
+      ok: true,
+      ...documents.extract({ filename: "preview.csv", text: String(text), keepHeaders: true }),
+    };
   }
   const dir = workspaceRoot({ root });
   const missing = needRoot(dir);
@@ -39,6 +42,7 @@ async function run({ path: rel, text, root } = {}) {
   const extracted = documents.extract({
     filename: path.basename(resolved.path),
     bytes: fs.readFileSync(resolved.path),
+    keepHeaders: true,
   });
   return extracted.error
     ? { ok: false, ...extracted }

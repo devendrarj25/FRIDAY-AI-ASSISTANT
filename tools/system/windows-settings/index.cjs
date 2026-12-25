@@ -59,6 +59,11 @@ async function ps(ctx, script, params, timeoutMs = 30000) {
   };
 }
 
+const wifiSaid = (text) => {
+  const said = parse.wlanSaid(text);
+  return said ? `Windows said: ${said}` : "Windows gave no Wi-Fi details.";
+};
+
 const clampLevel = (value) => {
   const n = Number(value);
   return Number.isInteger(n) && n >= 0 && n <= 100 ? n : null;
@@ -269,10 +274,11 @@ const ACTIONS = {
     if (!out.ok) return out;
     if (parse.wlanNeedsLocation(out.text)) return LOCATION_OFF;
     const interfaces = parse.parseWlanInterfaces(out.text);
+    // Nothing readable is not "no adapter": the service may be off. Windows' own sentence says which.
     return {
       ok: true,
       interfaces,
-      note: interfaces.length ? undefined : "No Wi-Fi adapter found.",
+      note: interfaces.length ? undefined : wifiSaid(out.text),
     };
   },
   wifi_networks: async (input, ctx) => {
@@ -280,7 +286,12 @@ const ACTIONS = {
     if (!out.ok) return out;
     if (parse.wlanNeedsLocation(out.text)) return LOCATION_OFF;
     const networks = parse.parseWlanNetworks(out.text);
-    return { ok: true, count: networks.length, networks };
+    return {
+      ok: true,
+      count: networks.length,
+      networks,
+      note: networks.length ? undefined : wifiSaid(out.text),
+    };
   },
   keep_awake: keepAwake,
   allow_sleep: allowSleep,

@@ -108,7 +108,8 @@
       "phrases": [
         "show my GitHub repositories",
         "details of {owner}/{name}",
-        "mere github repos dikhao"
+        "mere github repos dikhao",
+        "show the GitHub repository {name} of {owner}"
       ],
       "requires": {
         "bins": [
@@ -158,7 +159,12 @@
         "limit": 5
       },
       "approvalPrompt": null,
-      "phrases": ["open issues in {repo}", "{repo} ke issues dikhao"],
+      "phrases": [
+        "open issues in {repo}",
+        "{repo} ke issues dikhao",
+        "show the issues of {repo}",
+        "{repo} के इश्यू दिखाओ"
+      ],
       "requires": {
         "bins": [
           {
@@ -243,7 +249,13 @@
         "state": "open"
       },
       "approvalPrompt": null,
-      "phrases": ["open pull requests in {repo}", "{repo} ke PR dikhao"],
+      "phrases": [
+        "open pull requests in {repo}",
+        "{repo} ke PR dikhao",
+        "show pull requests of {repo}",
+        "{repo} के पुल रिक्वेस्ट दिखाओ",
+        "any open PRs on {repo}"
+      ],
       "requires": {
         "bins": [
           {
@@ -329,7 +341,12 @@
         "number": 1
       },
       "approvalPrompt": null,
-      "phrases": ["are the checks passing on PR {number}", "PR {number} ki CI pass hui kya"],
+      "phrases": [
+        "are the checks passing on PR {number}",
+        "PR {number} ki CI pass hui kya",
+        "is the CI green on PR {number} of {repo}",
+        "are the checks passing on PR {number} of {repo}"
+      ],
       "requires": {
         "bins": [
           {
@@ -408,7 +425,11 @@
         "repo": "cli/cli"
       },
       "approvalPrompt": null,
-      "phrases": ["latest release of {repo}", "{repo} ka latest release kya hai"],
+      "phrases": [
+        "latest release of {repo}",
+        "{repo} ka latest release kya hai",
+        "show the releases of {repo}"
+      ],
       "requires": {
         "bins": [
           {
@@ -444,7 +465,13 @@
         "query": "voice assistant language:python"
       },
       "approvalPrompt": null,
-      "phrases": ["find GitHub projects about {query}", "github par {query} dhundo"],
+      "phrases": [
+        "find GitHub projects about {query}",
+        "github par {query} dhundo",
+        "search github for {query}",
+        "github par {query} search karo",
+        "गिटहब पर {query} खोजो"
+      ],
       "requires": {
         "bins": [
           {
@@ -492,7 +519,12 @@
         "body": "Steps to reproduce"
       },
       "approvalPrompt": "FRIDAY wants to open the issue “{title}” on {repo}. Allow this?",
-      "phrases": ["open an issue on {repo}: {title}", "{repo} me issue banao"],
+      "phrases": [
+        "open an issue on {repo}: {title}",
+        "{repo} me issue banao",
+        "open an issue on {repo} titled {title}",
+        "{repo} me {title} naam ka issue banao"
+      ],
       "requires": {
         "bins": [
           {
@@ -541,7 +573,11 @@
         "body": "Thanks!"
       },
       "approvalPrompt": "FRIDAY wants to comment on #{number} in {repo}. Allow this?",
-      "phrases": ["comment on issue {number} in {repo}", "issue {number} par comment karo"],
+      "phrases": [
+        "comment on issue {number} in {repo}",
+        "issue {number} par comment karo",
+        "comment {body} on issue {number} of {repo}"
+      ],
       "requires": {
         "bins": [
           {
@@ -662,7 +698,11 @@
         ],
         "network": true
       },
-      "network": true
+      "network": true,
+      "phrases": [
+        "start the github workflow {workflow} on {repo}",
+        "{repo} ka workflow {workflow} chalao"
+      ]
     },
     "pr_merge": {
       "summary": "Merge a pull request (sensitive, owner only)",
@@ -704,7 +744,8 @@
         ],
         "network": true
       },
-      "network": true
+      "network": true,
+      "phrases": ["merge pull request {number} of {repo}", "{repo} ka PR {number} merge karo"]
     }
   }
 }

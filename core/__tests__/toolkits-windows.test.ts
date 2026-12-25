@@ -1674,3 +1674,305 @@ describe("Windows system toolkits: guards in depth", () => {
     }
   });
 });
+
+/* ------------------------------------------------- answers that used to be wrong */
+
+describe("Windows toolkits: honest answers", () => {
+  const ps = (id: string, file: string) =>
+    fs.readFileSync(path.join(ROOT, id, "ps", file), "ascii");
+
+  it("schedules a workflow only when it is installed and on, and starts it on battery too", async () => {
+    const workflows = [
+      { tree: "workflows", id: "workflows/saved/morning", name: "Morning", enabled: true },
+      { tree: "workflows", id: "workflows/saved/off", name: "Off one", enabled: false },
+    ];
+    const fake = fakeRuntime(() => ({ ok: true, created: "\\FRIDAY\\Brief" }));
+    const ctx = win(fake.runtime, { workflows, fridayExe: "C:\\FRIDAY\\FRIDAY.exe" });
+    const create = (target: string) =>
+      load(TOOLKITS.sched).run(
+        {
+          action: "create",
+          name: "Brief",
+          trigger: "daily",
+          at: "08:30",
+          kind: "run_friday_workflow",
+          target,
+        },
+        ctx,
+      );
+    const unknown = await create("nope");
+    expect(unknown).toMatchObject({ ok: false });
+    expect(unknown.error).toMatch(/"nope" is not installed.*not created/);
+    expect((await create("off")).error).toMatch(/turned off/);
+    expect(fake.calls).toHaveLength(0);
+    expect(await create("morning")).toMatchObject({ ok: true });
+    expect(fake.calls[0]?.params).toMatchObject({ op: "create", target: "morning" });
+    expect(ps(TOOLKITS.sched, "sched.ps1")).toMatch(
+      /New-ScheduledTaskSettingsSet .*-AllowStartIfOnBatteries -DontStopIfGoingOnBatteries/,
+    );
+    // The example's own workflow ships with FRIDAY.
+    const example = JSON.parse(
+      fs.readFileSync(path.join(ROOT, TOOLKITS.sched, "tool.json"), "utf8"),
+    ).actions.create.example.target as string;
+    expect(fs.existsSync(path.join(ROOT, "workflows", "saved", example))).toBe(true);
+  });
+
+  it("lists and places a window by the same visible frame", () => {
+    const text = ps(TOOLKITS.layout, "windows.ps1");
+    // Attribute 9 is DWMWA_EXTENDED_FRAME_BOUNDS: Place adds the invisible borders, so the list must not count them.
+    expect(text).toMatch(
+      /static RECT Seen\(IntPtr h\)[\s\S]{0,200}DwmGetWindowAttribute\(h, 9, out frame/,
+    );
+    expect(text).toMatch(/RECT r = Seen\(h\);/);
+    const listing = text.slice(text.indexOf("Windows()"), text.indexOf("Monitors()"));
+    expect(listing).not.toContain("GetWindowRect");
+  });
+
+  it("lists apps winget did not install, and lets them be shown and uninstalled only", async () => {
+    const w = lib<{
+      parseTable: (t: string) => Record<string, unknown>[];
+      LOCAL_ID: RegExp;
+    }>(TOOLKITS.packages, "parse-winget.cjs");
+    const cols = [28, 52, 12, 10];
+    const line = (...cells: string[]) => cells.map((c, i) => c.padEnd(cols[i] ?? 0)).join("");
+    const firefox = "ARP\\Machine\\X64\\Mozilla Firefox 121.0 (x64 en-US)";
+    const text = [
+      line("Name", "Id", "Version", "Source"),
+      "-".repeat(102),
+      line("Mozilla Firefox (x64 en-US)", firefox, "121.0"),
+      line("Tally.ERP 9", "ARP\\Machine\\X86\\Tally.ERP 9", "6.6.3"),
+      line("7-Zip", "7zip.7zip", "24.08", "winget"),
+      line("Office", "ARP\\Machine\\X64\\{90160000-008C-0000-1000-0000000FF\u2026", "16.0"),
+      "3 packages have version numbers that cannot be determined. Use --include-unknown to see all.",
+    ].join("\r\n");
+    const table = w.parseTable(text);
+    expect(table.map((r) => r["id"])).toEqual([
+      firefox,
+      "ARP\\Machine\\X86\\Tally.ERP 9",
+      "7zip.7zip",
+      expect.stringMatching(/\u2026$/),
+    ]);
+    expect(table[3]).toMatchObject({ idCut: true });
+    for (const ok of [
+      firefox,
+      "ARP\\User\\X64\\{GUID-1}",
+      "MSIX\\Microsoft.Paint_11.2_x64__8wekyb",
+    ])
+      expect(w.LOCAL_ID.test(ok), ok).toBe(true);
+    for (const bad of [
+      'ARP\\Machine\\X64\\a" --all',
+      "ARP\\Machine\\X64\\",
+      "C:\\x",
+      "ARP\\M\\X64\\a",
+      "MSIX\\a\nb",
+    ])
+      expect(w.LOCAL_ID.test(bad), bad).toBe(false);
+
+    const ran: string[][] = [];
+    const runtime = {
+      which: async () => ({ present: true, path: "C:\\winget.exe" }),
+      runBin: async (_bin: string, args: string[]) => {
+        ran.push(args);
+        return { ok: true, stdout: args[0] === "list" ? text : "Successfully uninstalled" };
+      },
+    };
+    const ctx = win(runtime, { catalog: { prefetch: [], onDemand: [] } });
+    const kit = load(TOOLKITS.packages);
+    expect(await kit.run({ action: "show", id: firefox }, ctx)).toMatchObject({
+      ok: true,
+      version: "121.0",
+    });
+    expect(await kit.run({ action: "uninstall", id: firefox }, ctx)).toMatchObject({ ok: true });
+    expect(ran.at(-1)?.slice(0, 4)).toEqual(["uninstall", "--id", firefox, "--exact"]);
+    const before = ran.length;
+    expect((await kit.run({ action: "upgrade", id: firefox }, ctx)).error).toMatch(
+      /did not come from WinGet/,
+    );
+    expect(
+      (await kit.run({ action: "uninstall", id: String(table[3]?.["id"]) }, ctx)).error,
+    ).toMatch(/cut off/);
+    expect(ran).toHaveLength(before);
+  });
+
+  it("counts one crash once and names the app that hung", async () => {
+    const at = (time: string) => `2026-12-20T${time}.0000000+05:30`;
+    const row = (id: number, time: string, provider: string, message: string) => ({
+      log: "Application",
+      id,
+      level: 2,
+      time: at(time),
+      provider,
+      message,
+    });
+    const report = (event: string, app: string, id: string) =>
+      `Fault bucket , type 0\r\nEvent Name: ${event}\r\nProblem signature:\r\nP1: ${app}\r\nP2: 1.0\r\nReport Id: ${id}`;
+    const one = "11111111-1111-1111-1111-111111111111";
+    const events = [
+      row(
+        1000,
+        "10:00:00",
+        "Application Error",
+        "Faulting application name: paint.exe, version: 1",
+      ),
+      row(1001, "10:00:04", "Windows Error Reporting", report("APPCRASH", "paint.exe", one)),
+      row(1001, "10:03:00", "Windows Error Reporting", report("APPCRASH", "paint.exe", one)),
+      row(
+        1002,
+        "11:00:00",
+        "Application Hang",
+        "The program tally.exe version 6.6 stopped interacting with Windows and was closed.",
+      ),
+      row(
+        1001,
+        "11:00:09",
+        "Windows Error Reporting",
+        report("AppHangB1", "tally.exe", "22222222-2222-2222-2222-222222222222"),
+      ),
+      row(
+        1001,
+        "12:00:00",
+        "Windows Error Reporting",
+        report("CLR20r3", "report.exe", "33333333-3333-3333-3333-333333333333"),
+      ),
+      row(
+        1001,
+        "12:30:00",
+        "Windows Error Reporting",
+        report("WindowsUpdateFailure3", "10.0", "44444444-4444-4444-4444-444444444444"),
+      ),
+    ];
+    const out = await load(TOOLKITS.events).run(
+      { action: "app_crashes" },
+      win(fakeRuntime(() => ({ ok: true, events })).runtime),
+    );
+    expect(out).toMatchObject({
+      ok: true,
+      count: 3,
+      crashed: 2,
+      hung: 1,
+      byApp: { "paint.exe": 1, "tally.exe": 1, "report.exe": 1 },
+    });
+  });
+
+  it("counts a Fast Startup start, once, and not a wake from hibernation", async () => {
+    const row = (id: number, time: string, provider: string, message = "") => ({
+      log: "System",
+      id,
+      level: 4,
+      time: `2026-12-20T${time}.0000000+05:30`,
+      provider,
+      message,
+    });
+    const boot = "Microsoft-Windows-Kernel-Boot";
+    const fake = fakeRuntime((params) => ({
+      ok: true,
+      events: (params["providers"] as string[]).length
+        ? [
+            row(12, "08:00:00", "Microsoft-Windows-Kernel-General", "The operating system started"),
+            row(27, "08:00:01", boot, "The boot type was 0x0."),
+            row(27, "13:00:00", boot, "The boot type was 0x1."),
+            row(27, "18:00:00", boot, "The boot type was 0x2."),
+          ]
+        : [row(6005, "08:00:20", "EventLog"), row(6006, "12:00:00", "EventLog")],
+    }));
+    const out = await load(TOOLKITS.events).run({ action: "boot_history" }, win(fake.runtime));
+    expect(out).toMatchObject({ ok: true, boots: 2, unexpected: 0 });
+    const what = (out["events"] as { what: string }[]).map((ev) => ev.what);
+    expect(what).toContain("started (Fast Startup)");
+    expect(what).toContain("woke from hibernation");
+  });
+
+  it("reads Wi-Fi in any display language, and repeats what Windows said when it cannot", async () => {
+    const run = (action: string, text: string) =>
+      load(TOOLKITS.settings).run({ action }, win(fakeRuntime(() => ({ ok: true, text })).runtime));
+    const hindi = [
+      "\u0938\u093f\u0938\u094d\u091f\u092e \u092a\u0930 1 \u0907\u0902\u091f\u0930\u092b\u093c\u0947\u0938:",
+      "    \u0928\u093e\u092e                   : Wi-Fi",
+      "    \u0935\u093f\u0935\u0930\u0923              : Intel(R) Wi-Fi 6",
+      "    GUID                   : 5b6f1a2c-0000-4000-8000-000000000001",
+      "    \u092d\u094c\u0924\u093f\u0915 \u092a\u0924\u093e          : aa:bb:cc:dd:ee:ff",
+      "    \u0938\u094d\u0925\u093f\u0924\u093f               : \u0915\u0928\u0947\u0915\u094d\u091f",
+      "    SSID                   : HomeNet",
+      "    AP BSSID               : 11:22:33:44:55:66",
+      "    \u0938\u093f\u0917\u094d\u0928\u0932               : 88%",
+    ].join("\r\n");
+    const read = await run("wifi_status", hindi);
+    expect(read["interfaces"]).toEqual([
+      {
+        name: "Wi-Fi",
+        description: "Intel(R) Wi-Fi 6",
+        state: "connected",
+        ssid: "HomeNet",
+        signal: 88,
+      },
+    ]);
+    const off = "The Wireless AutoConfig Service (wlansvc) is not running.";
+    expect(await run("wifi_status", off)).toMatchObject({
+      interfaces: [],
+      note: `Windows said: ${off}`,
+    });
+    expect(await run("wifi_networks", off)).toMatchObject({
+      count: 0,
+      note: `Windows said: ${off}`,
+    });
+    expect(NETSH_INTERFACES).toContain("HomeNet");
+  });
+
+  it("says why a program or a service did not stop", async () => {
+    const list = [{ pid: 6000, ppid: 900, name: "notepad.exe" }];
+    const kill = (results: unknown[]) =>
+      load(TOOLKITS.procs).run(
+        { action: "kill", name: "notepad" },
+        win(
+          fakeRuntime((params) =>
+            params["op"] === "list" ? { ok: true, processes: list } : { ok: true, results },
+          ).runtime,
+          { selfPid: 1 },
+        ),
+      );
+    expect((await kill([{ pid: 6000, stopped: false, asked: true }])).error).toMatch(
+      /asking to save/,
+    );
+    expect(
+      (
+        await kill([
+          { pid: 6000, stopped: true },
+          {
+            pid: 6001,
+            stopped: false,
+            error: "It has no window to close; ask again with force to end it.",
+          },
+        ])
+      ).error,
+    ).toMatch(/^1 of 2 are still running: It has no window/);
+
+    const service = (states: string[]) => {
+      const waits: number[] = [];
+      return load(TOOLKITS.procs)
+        .run(
+          { action: "service_stop", name: "Spooler" },
+          win(
+            fakeRuntime(() => ({
+              ok: true,
+              name: "Spooler",
+              state: states.length > 1 ? states.shift() : states[0],
+            })).runtime,
+            { elevated: async () => ({ ok: true }), wait: async (ms: number) => waits.push(ms) },
+          ),
+        )
+        .then((out) => ({ out, waits }));
+    };
+    const slow = await service(["Running", "Stop Pending", "Stopped"]);
+    expect(slow.out).toMatchObject({ ok: true, previous: "Running", state: "Stopped" });
+    expect(slow.waits).toHaveLength(2);
+    const stuck = await service(["Running"]);
+    expect(stuck.out).toMatchObject({ ok: false, state: "Running" });
+    expect(stuck.out.error).toMatch(/is running, not stopped/);
+  });
+
+  it("reads graphics memory from the driver's 64-bit value, never the 32-bit one", () => {
+    const text = ps(TOOLKITS.settings, "settings.ps1");
+    expect(text).toContain("HardwareInformation.qwMemorySize");
+    expect(text).not.toMatch(/ramBytes = \$_\.AdapterRAM/);
+  });
+});

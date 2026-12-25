@@ -2156,11 +2156,25 @@ export interface CapabilityGuide {
 export interface CapabilityVerification {
   ok: boolean;
   id?: string;
-  status?: "verified" | "failed" | "needs-manual-step";
+  status?: "verified" | "failed" | "needs-manual-step" | "draft";
   mode?: string;
   error?: string;
   guide?: CapabilityGuide;
   installed?: string[];
+  /** The pack has no code yet: it is kept, stays off, and was not tested. */
+  draft?: boolean;
+}
+
+/** What every import answers: what was written, how each pack's sandbox test really ended, and what was left out. */
+export interface CapabilityInstallResult {
+  ok: boolean;
+  installed?: string[];
+  error?: string;
+  verification?: CapabilityVerification[];
+  /** Files or packs that were not imported, each with its reason. */
+  skipped?: { file: string; reason: string }[];
+  /** Tools that were kept without code; they stay off until they have some. */
+  drafts?: string[];
 }
 
 type InstallApi = {
@@ -2171,129 +2185,31 @@ type InstallApi = {
   uninstallCapability?: (id: string) => Promise<{ ok: boolean; error?: string }>;
   installCapabilityFromUrl?: (
     url: string,
-  ) => Promise<{ ok: boolean; installed?: string[]; error?: string }>;
-  installCapabilityFromFile?: (tree?: CapabilityTree) => Promise<{
-    ok: boolean;
-    installed?: string[];
-    error?: string;
-  }>;
+    tree?: CapabilityTree,
+  ) => Promise<CapabilityInstallResult>;
+  installCapabilityFromFile?: (tree?: CapabilityTree) => Promise<CapabilityInstallResult>;
   installCapabilityFromGithub?: (
     tree: CapabilityTree | undefined,
     url: string,
-  ) => Promise<{
-    ok: boolean;
-    installed?: string[];
-    error?: string;
-    verification?: CapabilityVerification[];
-  }>;
-  installSkillZip?: () => Promise<{
-    ok: boolean;
-    installed?: string[];
-    error?: string;
-    verification?: CapabilityVerification[];
-  }>;
-  installSkillFolder?: () => Promise<{
-    ok: boolean;
-    installed?: string[];
-    error?: string;
-    verification?: CapabilityVerification[];
-  }>;
-  installSkillGit?: (url: string) => Promise<{
-    ok: boolean;
-    installed?: string[];
-    error?: string;
-    verification?: CapabilityVerification[];
-  }>;
-  installToolZip?: () => Promise<{
-    ok: boolean;
-    installed?: string[];
-    error?: string;
-    verification?: CapabilityVerification[];
-  }>;
-  installToolFolder?: () => Promise<{
-    ok: boolean;
-    installed?: string[];
-    error?: string;
-    verification?: CapabilityVerification[];
-  }>;
-  installToolGit?: (url: string) => Promise<{
-    ok: boolean;
-    installed?: string[];
-    error?: string;
-    verification?: CapabilityVerification[];
-  }>;
-  installAgentZip?: () => Promise<{
-    ok: boolean;
-    installed?: string[];
-    error?: string;
-    verification?: CapabilityVerification[];
-  }>;
-  installAgentFolder?: () => Promise<{
-    ok: boolean;
-    installed?: string[];
-    error?: string;
-    verification?: CapabilityVerification[];
-  }>;
-  installAgentGit?: (url: string) => Promise<{
-    ok: boolean;
-    installed?: string[];
-    error?: string;
-    verification?: CapabilityVerification[];
-  }>;
-  installModuleZip?: () => Promise<{
-    ok: boolean;
-    installed?: string[];
-    error?: string;
-    verification?: CapabilityVerification[];
-  }>;
-  installModuleFolder?: () => Promise<{
-    ok: boolean;
-    installed?: string[];
-    error?: string;
-    verification?: CapabilityVerification[];
-  }>;
-  installModuleGit?: (url: string) => Promise<{
-    ok: boolean;
-    installed?: string[];
-    error?: string;
-    verification?: CapabilityVerification[];
-  }>;
-  installPluginZip?: () => Promise<{
-    ok: boolean;
-    installed?: string[];
-    error?: string;
-    verification?: CapabilityVerification[];
-  }>;
-  installPluginFolder?: () => Promise<{
-    ok: boolean;
-    installed?: string[];
-    error?: string;
-    verification?: CapabilityVerification[];
-  }>;
-  installPluginGit?: (url: string) => Promise<{
-    ok: boolean;
-    installed?: string[];
-    error?: string;
-    verification?: CapabilityVerification[];
-  }>;
-  installWorkflowZip?: () => Promise<{
-    ok: boolean;
-    installed?: string[];
-    error?: string;
-    verification?: CapabilityVerification[];
-  }>;
-  installWorkflowFolder?: () => Promise<{
-    ok: boolean;
-    installed?: string[];
-    error?: string;
-    verification?: CapabilityVerification[];
-  }>;
-  installWorkflowGit?: (url: string) => Promise<{
-    ok: boolean;
-    installed?: string[];
-    error?: string;
-    verification?: CapabilityVerification[];
-  }>;
+  ) => Promise<CapabilityInstallResult>;
+  installSkillZip?: () => Promise<CapabilityInstallResult>;
+  installSkillFolder?: () => Promise<CapabilityInstallResult>;
+  installSkillGit?: (url: string) => Promise<CapabilityInstallResult>;
+  installToolZip?: () => Promise<CapabilityInstallResult>;
+  installToolFolder?: () => Promise<CapabilityInstallResult>;
+  installToolGit?: (url: string) => Promise<CapabilityInstallResult>;
+  installAgentZip?: () => Promise<CapabilityInstallResult>;
+  installAgentFolder?: () => Promise<CapabilityInstallResult>;
+  installAgentGit?: (url: string) => Promise<CapabilityInstallResult>;
+  installModuleZip?: () => Promise<CapabilityInstallResult>;
+  installModuleFolder?: () => Promise<CapabilityInstallResult>;
+  installModuleGit?: (url: string) => Promise<CapabilityInstallResult>;
+  installPluginZip?: () => Promise<CapabilityInstallResult>;
+  installPluginFolder?: () => Promise<CapabilityInstallResult>;
+  installPluginGit?: (url: string) => Promise<CapabilityInstallResult>;
+  installWorkflowZip?: () => Promise<CapabilityInstallResult>;
+  installWorkflowFolder?: () => Promise<CapabilityInstallResult>;
+  installWorkflowGit?: (url: string) => Promise<CapabilityInstallResult>;
 };
 
 const api = () => desktopApi() as unknown as InstallApi | null;
@@ -2330,6 +2246,8 @@ export async function verifyCapability(id: string): Promise<CapabilityVerificati
 /** One honest sentence (plus manual steps) describing a verification result. */
 export function describeVerification(result: CapabilityVerification): string {
   if (result.ok) return "Tested in the sandbox and enabled.";
+  if (result.draft || result.status === "draft")
+    return result.error || "This tool has no code yet, so it was not tested and stays off.";
   if (result.guide)
     return [result.guide.reason, ...result.guide.steps.map((s, i) => `${i + 1}. ${s}`)].join("\n");
   return result.error || "The capability failed its sandbox test and stays disabled.";
@@ -2344,12 +2262,15 @@ export async function uninstallPack(id: string) {
   );
 }
 
-export async function installFromUrl(url: string) {
+export async function installFromUrl(
+  url: string,
+  tree?: CapabilityTree,
+): Promise<CapabilityInstallResult> {
   if (!isDesktopApp()) return offline;
   return (
     (await safeCall(
-      "capabilities:install-url",
-      () => api()?.installCapabilityFromUrl?.(url) ?? null,
+      `capabilities:install-url:${url}`,
+      () => api()?.installCapabilityFromUrl?.(url, tree) ?? null,
       { fallback: null },
     )) ?? { ok: false, error: "Download failed." }
   );
@@ -2361,7 +2282,7 @@ export async function installFromUrl(url: string) {
  * right place — one import flow for skills, tools, modules, workflows,
  * plugins and agents alike.
  */
-export async function installFromFile(tree?: CapabilityTree) {
+export async function installFromFile(tree?: CapabilityTree): Promise<CapabilityInstallResult> {
   if (!isDesktopApp()) return offline;
   return (
     (await safeCall(
@@ -2422,7 +2343,7 @@ export async function installSkillGit(url: string) {
 }
 
 /** Tools page only: zip of tool.json / index.cjs (refuses skills and plugins). */
-export async function installToolZip() {
+export async function installToolZip(): Promise<CapabilityInstallResult> {
   if (!isDesktopApp()) return offline;
   return (
     (await safeCall("capabilities:install-tool-zip", () => api()?.installToolZip?.() ?? null, {
@@ -2432,7 +2353,7 @@ export async function installToolZip() {
 }
 
 /** Tools page only: folder of tool packs. */
-export async function installToolFolder() {
+export async function installToolFolder(): Promise<CapabilityInstallResult> {
   if (!isDesktopApp()) return offline;
   return (
     (await safeCall(
@@ -2444,7 +2365,7 @@ export async function installToolFolder() {
 }
 
 /** Tools page only: git clone or GitHub zip of tool folders. */
-export async function installToolGit(url: string) {
+export async function installToolGit(url: string): Promise<CapabilityInstallResult> {
   if (!isDesktopApp()) return offline;
   return (
     (await safeCall("capabilities:install-tool-git", () => api()?.installToolGit?.(url) ?? null, {

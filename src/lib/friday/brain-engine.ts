@@ -94,7 +94,8 @@ import { flowStudio } from "./flow-studio-store";
 import { forgetEverywhere } from "./brain/memory-fabric";
 import { looksSensitive, packTurnContext, profileFacts } from "./brain/memory-policy";
 import { memory as memoryStore, type MemoryTier } from "./self/memory-engine";
-import { coreBrain, type Cognition } from "./brain/core-brain";
+import { coreBrain, TOOL_NAME_WORDS, type Cognition, type LateTools } from "./brain/core-brain";
+import type { ToolManagementResult } from "./brain/tool-manager";
 import { considerCollaboration, type CollaborationDecision } from "./brain/multi-model";
 import { noteUnderstanding, recordCollaboration, recordDecision } from "./brain/decision-trace";
 import { withSettingsOrigin } from "./brain/settings-intents";
@@ -116,7 +117,7 @@ import { affect } from "./brain/affect";
 import { currentPolicy } from "./brain/cost-policy";
 import { brainError } from "./brain/errors";
 import { appendTraceStep, completeRunningStep, type TurnTraceStep } from "./brain/turn-trace";
-import { turnDone, turnMark, turnTimingEnabled } from "./brain/turn-timing";
+import { turnDone, turnMark, turnTimingEnabled, withDeadline } from "./brain/turn-timing";
 import { dispatchPluginHook } from "./plugin-hooks";
 import { openingLine, type SocialContext, voiceModeBlock } from "./conversation-style";
 import { stripDeliveryTags, stripDeliveryTagsLive } from "./voice-engine/delivery-tags";
@@ -835,6 +836,25 @@ function firstSentence(text: string, max: number): string {
   const end = flat.search(/[.!?।](\s|$)/);
   const sentence = end >= 0 ? flat.slice(0, end + 1) : flat;
   return sentence.length > max ? `${sentence.slice(0, max - 1).trimEnd()}…` : sentence;
+}
+
+/** How long a tool a spoken turn did not wait for may still take (it may be waiting for the owner's OK). */
+const LATE_TOOL_WAIT_MS = 5 * 60_000;
+
+/** A late tool result as one short line: its own text, or its first fields. */
+function lateValue(value: unknown): string {
+  if (typeof value === "string") return firstSentence(value, 400);
+  const row = value && typeof value === "object" ? (value as Record<string, unknown>) : null;
+  const said = row?.["text"] ?? row?.["summary"] ?? row?.["answer"] ?? row?.["detail"];
+  if (typeof said === "string" && said.trim()) return firstSentence(said, 400);
+  if (!row) return String(value ?? "done");
+  const fields = Object.entries(row)
+    .filter(([key, item]) => key !== "ok" && ["string", "number", "boolean"].includes(typeof item))
+    .slice(0, 6)
+    .map(([key, item]) => `${key.replace(/_/g, " ")} ${firstSentence(String(item), 80)}`);
+  return fields.length
+    ? `${fields.join(", ")}.`
+    : "it is done; the full result is in Tools, Activity.";
 }
 
 /**
@@ -2719,182 +2739,368 @@ class BrainStore {
       return;
     }
 
-    // "qwen unload karo", "GPU free karo", "llama.cpp band karo", "start docker": a runtime or service action, gated by
-    // the autonomy dial (the one approval card) and Stop everything, then read back from the live runner state.
-    const runtimeReq = parseRuntimeRequest(work);
-    const serviceReq = runtimeReq ? null : serviceCommandFor(work);
-    if (runtimeReq || serviceReq?.id) {
-      stampUnderstanding("runtime command — no model");
-      const label = runtimeReq
-        ? runtimeLabel(runtimeReq)
-        : `${serviceReq!.op} the ${serviceReq!.id} service`;
-      void this.answerFromBaseline(run, {
-        handled: true,
-        kind: "action",
-        text: "",
-        confidence: 1,
-        resolve: () =>
-          this.runGatedCommand(
-            run,
-            label,
-            runtimeReq ? runtimeDecision(runtimeReq) : serviceDecision(serviceReq!.op),
-            runtimeReq ? RUNTIME_HALTED : SERVICE_HALTED,
-            runtimeReq ? { ...runtimeReq } : { service: serviceReq!.id, op: serviceReq!.op },
-            async () => {
-              if (runtimeReq) return runRuntimeRequest(runtimeReq);
-              const out = await installer.serviceAction(serviceReq!.id!, serviceReq!.op);
-              return out.message;
-            },
-            // Unloading a model or stopping an engine or a service only frees the PC, so it still may while halted.
-            runtimeReq ? runtimeFreesOnly(runtimeReq) : serviceReq!.op === "stop",
-          ),
-      });
-      return;
-    }
+    // The two last steps of a turn, in order: the handlers that answer without a model, then the Core Brain.
+    const toBrain = (managedTool?: ToolManagementResult) => {
+      const desktop = typeof window !== "undefined" ? window.friday : undefined;
 
-    const doctorReply = handleDoctorCommand(work);
-    if (doctorReply) {
-      stampUnderstanding("doctor command — no model");
-      void this.answerFromBaseline(run, {
-        handled: true,
-        kind: "action",
-        text: doctorReply,
-        confidence: 1,
-      });
-      return;
-    }
-
-    const modelsReply = handleModelsCommand(work);
-    if (modelsReply) {
-      stampUnderstanding("models question — no model");
-      void this.answerFromBaseline(run, {
-        handled: true,
-        kind: "action",
-        text: modelsReply,
-        confidence: 1,
-      });
-      return;
-    }
-
-    const imageRequest = parseImageRequest(work);
-    if (imageRequest) {
-      stampUnderstanding("draw a picture — no chat model");
-      void runImageRequest(imageRequest).then((text) =>
-        this.answerFromBaseline(run, { handled: true, kind: "action", text, confidence: 1 }),
-      );
-      return;
-    }
-
-    const installerReply = handleInstallerCommand(work);
-    if (installerReply) {
-      stampUnderstanding("installer command — no model");
-      void this.answerFromBaseline(run, {
-        handled: true,
-        kind: "action",
-        text: installerReply,
-        confidence: 1,
-      });
-      return;
-    }
-
-    const desktopIntake = considerDesktopTask(work);
-    if (desktopIntake) {
-      bindActiveGraph(desktopIntake.id);
-      stampUnderstanding("desktop task — no model");
-      void this.answerFromBaseline(run, {
-        handled: true,
-        kind: "action",
-        text: desktopIntake.message,
-        confidence: 1,
-      });
-      return;
-    }
-
-    const intake = considerLongTask(work);
-    if (intake) {
-      bindActiveGraph(intake.id);
-      stampUnderstanding("long-task intake — no model");
-      void this.answerFromBaseline(run, {
-        handled: true,
-        kind: "action",
-        text: intake.message,
-        confidence: 1,
-      });
-      return;
-    }
-
-    // The settings reader sees where the line came from: a spoken or unmarked yes never applies a change that needs the screen.
-    const baseline = withSettingsOrigin(options.promptOrigin, () =>
-      baselineRespond(work, {
-        ongoing: ctx.ongoing,
-        social: this.momentForGreeting(care.feeling.label),
-      }),
-    );
-    const decision = decideAction({
-      text: work,
-      intent: understood,
-      handledByBaseline: baseline.handled,
-    });
-    noteObserve({ decision });
-    if (decision.askUser && !baseline.handled) {
-      stampUnderstanding(`ask — ${decision.reason}`);
-      void this.answerFromBaseline(run, {
-        handled: true,
-        kind: "unsure",
-        text: decision.reason,
-        confidence: understood.catalogScore,
-      });
-      return;
-    }
-    if (baseline.handled) {
-      stampUnderstanding("baseline — no model");
-      const shaped =
-        baseline.text &&
-        baseline.kind !== "smalltalk" &&
-        (care.feeling.label === "anger" || care.feeling.label === "hurry")
-          ? ownerShape(work, baseline.text).text
-          : baseline.text;
-      void this.answerFromBaseline(
-        run,
-        shaped === baseline.text ? baseline : { ...baseline, text: shaped },
-      );
-      return;
-    }
-
-    const desktop = typeof window !== "undefined" ? window.friday : undefined;
-
-    if (desktop?.sendChat) {
-      // Intent/routing are cheap and already complete; later NeuralCircuit
-      // stages track the real Core Brain + stream, not a fake timer.
-      applyDesktopPhase(run, "wait", "waiting for selected model");
-      const memoryStage = run.stages.find((stage) => stage.id === "memory");
-      run.recalled = this.recall(run.prompt);
-      if (run.recalled.length) this.noteUntrusted(run.id);
-      if (memoryStage) {
-        memoryStage.detail = `${run.recalled.length} local context records selected`;
+      if (desktop?.sendChat) {
+        // Intent/routing are cheap and already complete; later NeuralCircuit
+        // stages track the real Core Brain + stream, not a fake timer.
+        applyDesktopPhase(run, "wait", "waiting for selected model");
+        const memoryStage = run.stages.find((stage) => stage.id === "memory");
+        run.recalled = this.recall(run.prompt);
+        if (run.recalled.length) this.noteUntrusted(run.id);
+        if (memoryStage) {
+          memoryStage.detail = `${run.recalled.length} local context records selected`;
+        }
+        run.agents.forEach((agent) => (agent.state = "running"));
+        const requestId = `chat-${runId}`;
+        this.activeRequestId = requestId;
+        // One cognitive flow for both modes, owned by FRIDAY's Core Brain:
+        // memory + identity + planning + tool routing (real web search when the
+        // request needs it) before any specialist model is called.
+        void this.dispatchCognition(run, work, requestId, desktop, {
+          ...(options.extra ? { extra: options.extra } : {}),
+          ...(options.modelIds ? { modelIds: options.modelIds } : {}),
+          ...(options.routeMode ? { routeMode: options.routeMode } : {}),
+          ...(options.routingContract ? { routingContract: options.routingContract } : {}),
+          routingSurface: resolveSurface(options.routingSurface),
+          ...(options.ownerText ? { ownerText: options.ownerText } : {}),
+          ...(options.turnSensitive ? { turnSensitive: true } : {}),
+          ...(managedTool ? { managedTool } : {}),
+        });
+        this.emit(false);
+        return;
       }
-      run.agents.forEach((agent) => (agent.state = "running"));
-      const requestId = `chat-${runId}`;
-      this.activeRequestId = requestId;
-      // One cognitive flow for both modes, owned by FRIDAY's Core Brain:
-      // memory + identity + planning + tool routing (real web search when the
-      // request needs it) before any specialist model is called.
-      void this.dispatchCognition(run, work, requestId, desktop, {
-        ...(options.extra ? { extra: options.extra } : {}),
-        ...(options.modelIds ? { modelIds: options.modelIds } : {}),
-        ...(options.routeMode ? { routeMode: options.routeMode } : {}),
-        ...(options.routingContract ? { routingContract: options.routingContract } : {}),
-        routingSurface: resolveSurface(options.routingSurface),
-        ...(options.ownerText ? { ownerText: options.ownerText } : {}),
-        ...(options.turnSensitive ? { turnSensitive: true } : {}),
+
+      // Browser preview has no desktop kernel; retain the lightweight local
+      // demonstrator there only. Packaged builds never execute this timer path.
+      this.ensureTimer();
+    };
+
+    const answerOrThink = () => {
+      // "qwen unload karo", "GPU free karo", "llama.cpp band karo", "start docker": a runtime or service action, gated by
+      // the autonomy dial (the one approval card) and Stop everything, then read back from the live runner state.
+      const runtimeReq = parseRuntimeRequest(work);
+      const serviceReq = runtimeReq ? null : serviceCommandFor(work);
+      if (runtimeReq || serviceReq?.id) {
+        stampUnderstanding("runtime command — no model");
+        const label = runtimeReq
+          ? runtimeLabel(runtimeReq)
+          : `${serviceReq!.op} the ${serviceReq!.id} service`;
+        void this.answerFromBaseline(run, {
+          handled: true,
+          kind: "action",
+          text: "",
+          confidence: 1,
+          resolve: () =>
+            this.runGatedCommand(
+              run,
+              label,
+              runtimeReq ? runtimeDecision(runtimeReq) : serviceDecision(serviceReq!.op),
+              runtimeReq ? RUNTIME_HALTED : SERVICE_HALTED,
+              runtimeReq ? { ...runtimeReq } : { service: serviceReq!.id, op: serviceReq!.op },
+              async () => {
+                if (runtimeReq) return runRuntimeRequest(runtimeReq);
+                const out = await installer.serviceAction(serviceReq!.id!, serviceReq!.op);
+                return out.message;
+              },
+              // Unloading a model or stopping an engine or a service only frees the PC, so it still may while halted.
+              runtimeReq ? runtimeFreesOnly(runtimeReq) : serviceReq!.op === "stop",
+            ),
+        });
+        return;
+      }
+
+      const doctorReply = handleDoctorCommand(work);
+      if (doctorReply) {
+        stampUnderstanding("doctor command — no model");
+        void this.answerFromBaseline(run, {
+          handled: true,
+          kind: "action",
+          text: doctorReply,
+          confidence: 1,
+        });
+        return;
+      }
+
+      const modelsReply = handleModelsCommand(work);
+      if (modelsReply) {
+        stampUnderstanding("models question — no model");
+        void this.answerFromBaseline(run, {
+          handled: true,
+          kind: "action",
+          text: modelsReply,
+          confidence: 1,
+        });
+        return;
+      }
+
+      const imageRequest = parseImageRequest(work);
+      if (imageRequest) {
+        stampUnderstanding("draw a picture — no chat model");
+        void runImageRequest(imageRequest).then((text) =>
+          this.answerFromBaseline(run, { handled: true, kind: "action", text, confidence: 1 }),
+        );
+        return;
+      }
+
+      const installerReply = handleInstallerCommand(work);
+      if (installerReply) {
+        stampUnderstanding("installer command — no model");
+        void this.answerFromBaseline(run, {
+          handled: true,
+          kind: "action",
+          text: installerReply,
+          confidence: 1,
+        });
+        return;
+      }
+
+      const desktopIntake = considerDesktopTask(work);
+      if (desktopIntake) {
+        bindActiveGraph(desktopIntake.id);
+        stampUnderstanding("desktop task — no model");
+        void this.answerFromBaseline(run, {
+          handled: true,
+          kind: "action",
+          text: desktopIntake.message,
+          confidence: 1,
+        });
+        return;
+      }
+
+      const intake = considerLongTask(work);
+      if (intake) {
+        bindActiveGraph(intake.id);
+        stampUnderstanding("long-task intake — no model");
+        void this.answerFromBaseline(run, {
+          handled: true,
+          kind: "action",
+          text: intake.message,
+          confidence: 1,
+        });
+        return;
+      }
+
+      // The settings reader sees where the line came from: a spoken or unmarked yes never applies a change that needs the screen.
+      const baseline = withSettingsOrigin(options.promptOrigin, () =>
+        baselineRespond(work, {
+          ongoing: ctx.ongoing,
+          social: this.momentForGreeting(care.feeling.label),
+        }),
+      );
+      const decision = decideAction({
+        text: work,
+        intent: understood,
+        handledByBaseline: baseline.handled,
       });
-      this.emit(false);
+      noteObserve({ decision });
+      if (decision.askUser && !baseline.handled) {
+        stampUnderstanding(`ask — ${decision.reason}`);
+        void this.answerFromBaseline(run, {
+          handled: true,
+          kind: "unsure",
+          text: decision.reason,
+          confidence: understood.catalogScore,
+        });
+        return;
+      }
+      if (baseline.handled) {
+        stampUnderstanding("baseline — no model");
+        const shaped =
+          baseline.text &&
+          baseline.kind !== "smalltalk" &&
+          (care.feeling.label === "anger" || care.feeling.label === "hurry")
+            ? ownerShape(work, baseline.text).text
+            : baseline.text;
+        void this.answerFromBaseline(
+          run,
+          shaped === baseline.text ? baseline : { ...baseline, text: shaped },
+        );
+        return;
+      }
+      toBrain();
+    };
+
+    // "what tools do you have", "weather tool chalu karo", "why is the clipboard tool off": the tool manager answers
+    // before the Install Manager, the desktop and the general confirmation, which would each read the words as theirs.
+    // It gates its own changes. A line that names no tool of FRIDAY's goes on to the other handlers.
+    if (TOOL_NAME_WORDS.test(work)) {
+      void this.manageToolTurn(run, [text, work], surface, {
+        otherwise: answerOrThink,
+        phrase: (managed) => {
+          stampUnderstanding("tool run — the model phrases its output");
+          toBrain(managed);
+        },
+        answered: () => stampUnderstanding("tool management — no model"),
+      });
       return;
     }
+    answerOrThink();
+  }
 
-    // Browser preview has no desktop kernel; retain the lightweight local
-    // demonstrator there only. Packaged builds never execute this timer path.
-    this.ensureTimer();
+  /**
+   * One tool command of the owner (tool-manager.ts), answered as it happened: no model is needed for a list, a state
+   * or a change, so the answer is the same with none reachable. Only the output of a tool he ran is handed to the
+   * model to phrase, when there is one. His own line is read first: the resolved one may carry a note about context.
+   */
+  private async manageToolTurn(
+    run: Run,
+    lines: [typed: string, resolved: string],
+    surface: "voice" | "chat",
+    next: {
+      otherwise: () => void;
+      phrase: (managed: ToolManagementResult) => void;
+      answered: () => void;
+    },
+  ) {
+    let managed: ToolManagementResult | null = null;
+    let spoken = "";
+    try {
+      // Loaded on first use, so the manager stays out of the first bundle.
+      const manager = await import("./brain/tool-manager");
+      const work = lines.find((line) => manager.parseToolCommand(line)) ?? lines[0];
+      const command = manager.parseToolCommand(work);
+      const polite = command?.kind === "can-do" && !command.explicit;
+      if (command && !polite && !manager.installerOwns(work, command)) {
+        managed = await manager.manageToolsFromPrompt(work, {
+          voice: surface === "voice",
+          runId: run.id,
+        });
+        if (managed) spoken = manager.spokenAnswer(managed);
+      }
+    } catch (error) {
+      this.push("warn", `tool manager unavailable: ${String(error)}`);
+    }
+    // Stopped, or a newer turn took over, while the tool was asked: this one says nothing.
+    if (!this.isLive(run)) return;
+    try {
+      if (!managed || managed.unknown) {
+        next.otherwise();
+        return;
+      }
+      this.noteTurn(run, "agents.tools", `tool command: ${managed.kind}`);
+      this.noteTurnExtras(run.id, {
+        ...(managed.privateOutput
+          ? {
+              ownerOnly: [
+                { label: managed.privateLabel ?? "tool output", text: managed.privateOutput },
+              ],
+            }
+          : {}),
+        ...(managed.chips ? { chips: managed.chips } : {}),
+      });
+      if (managed.toolOutput) this.noteUntrusted(run.id);
+      if (managed.toolOutput && typeof window !== "undefined" && window.friday?.sendChat) {
+        next.phrase(managed);
+        return;
+      }
+      next.answered();
+      void this.answerFromBaseline(run, {
+        handled: true,
+        kind: "action",
+        text: surface === "voice" ? spoken : (managed.shown ?? managed.text),
+        confidence: 1,
+      });
+    } catch (error) {
+      this.failDesktopRun(run, `FRIDAY could not finish this turn: ${String(error)}`);
+    }
+  }
+
+  /** Runs `then` once no turn is running, so a late line never lands in the middle of an answer. */
+  private whenIdle(then: () => void) {
+    if (!this.state.activeRunId) {
+      then();
+      return;
+    }
+    const check = () => {
+      if (this.state.activeRunId) return;
+      this.listeners.delete(check);
+      then();
+    };
+    this.listeners.add(check);
+  }
+
+  /**
+   * Something that finished after its turn was answered: a new tool, a slow check. Said once, in the chat it was asked
+   * in (while that chat is still open), aloud only in Auto mode, and as a notice when `route` is given.
+   */
+  followUp(
+    text: string,
+    about: { label: string; ok: boolean; runId?: string; route?: string; spoken?: string },
+  ): void {
+    const line = stripDeliveryTags(text).trim();
+    if (!line) return;
+    if (about.route) {
+      const route = about.route;
+      void import("./notifications")
+        .then(({ notifications }) =>
+          notifications.push({
+            id: `followup:${about.runId ?? about.label}`,
+            level: about.ok ? "success" : "error",
+            title: about.label,
+            detail: line,
+            source: "Tools",
+            route,
+          }),
+        )
+        .catch(() => undefined);
+    }
+    this.whenIdle(() => {
+      if (about.runId && !this.state.messages.some((m) => m.runId === about.runId)) return;
+      this.state.messages = [
+        ...this.state.messages,
+        { id: nextId("msg"), role: "friday", text: line, at: Date.now() },
+      ];
+      this.emit();
+      if (!this.autoMode) return;
+      void import("./voice-engine/voice-tasks")
+        .then(({ announceBackgroundTask }) =>
+          announceBackgroundTask(
+            {
+              taskId: `followup:${about.runId ?? ""}:${about.label}`,
+              kind: about.ok ? "completed" : "failed",
+              text: about.spoken ?? firstSentence(line, 220),
+            },
+            about.label,
+          ),
+        )
+        .catch(() => undefined);
+    });
+  }
+
+  /**
+   * A tool that was still running when a spoken turn had to answer: its result follows as one line. A turn the owner
+   * stopped, or Stop everything, ends it silently. A private or sensitive output is never said or written.
+   */
+  private async deliverLateTools(run: Run, late: LateTools) {
+    const runs = await withDeadline(
+      late.work.catch(() => null),
+      LATE_TOOL_WAIT_MS,
+      null,
+      { runId: run.id, stage: "late-tool" },
+    );
+    this.whenIdle(() => {
+      if (run.state !== "done" || autonomy.getSnapshot().halted) return;
+      const about = { label: late.name, runId: run.id };
+      if (!runs) {
+        this.followUp(`${late.name} did not finish, so I have no result from it.`, {
+          ...about,
+          ok: false,
+        });
+        return;
+      }
+      for (const tool of runs) {
+        if (tool.skipped) continue;
+        const text = !tool.ok
+          ? `${tool.name} did not work: ${firstSentence(tool.detail, 200)}`
+          : tool.private || tool.sensitive
+            ? `${tool.name} is done. Its output is private: run it from the Tools page to see it.`
+            : `${tool.name}: ${lateValue(tool.value)}`;
+        this.followUp(text, { ...about, label: tool.name, ok: tool.ok });
+      }
+    });
   }
 
   /**
@@ -2915,6 +3121,8 @@ class BrainStore {
       routingSurface?: "voice" | "chat";
       ownerText?: string;
       turnSensitive?: boolean;
+      /** The tool the owner ran by name in this turn; the model phrases its output. */
+      managedTool?: ToolManagementResult;
     },
   ) {
     const memoryStage = run.stages.find((stage) => stage.id === "memory");
@@ -2964,6 +3172,7 @@ class BrainStore {
         history: this.state.messages.map((m) => ({ role: m.role, text: m.text })),
         ...(options.extra ? { extra: options.extra } : {}),
         ...(options.modelIds ? { pinnedModelIds: options.modelIds } : {}),
+        ...(options.managedTool ? { managedTool: options.managedTool } : {}),
         onStage: (nodeId, detail) => this.noteTurn(run, nodeId, detail),
       });
     } catch (error) {
@@ -2972,6 +3181,21 @@ class BrainStore {
     }
     if (this.activeRequestId !== requestId) return; // superseded by a newer run
     this.noteTurnExtras(run.id, cognition);
+    if (cognition.lateTools) void this.deliverLateTools(run, cognition.lateTools);
+    const managed = cognition.managedTool;
+    const sayManaged = () =>
+      this.answerFromBaseline(run, {
+        handled: true,
+        kind: "action",
+        text: surface === "voice" ? managed!.spoken : managed!.text,
+        confidence: 1,
+      });
+    // A tool that was managed here has its answer already: a model could only say it differently, or wrongly.
+    if (managed?.direct) {
+      if (modelStage) modelStage.detail = "tool manager — model stayed idle";
+      void sayManaged();
+      return;
+    }
 
     // SENSITIVE is a hard stop for a cloud model, also when the words sit in an attachment, the screen or a
     // recalled memory and the typed line is innocent. A hit (or the caller's flag) takes the private route.
@@ -3047,6 +3271,10 @@ class BrainStore {
         surface,
         turnSensitive || voiceRoute ? "private" : this.privateTurn(text),
       );
+      if (route.outcome === NO_LIVE_MODEL && managed) {
+        void sayManaged();
+        return;
+      }
       if (route.outcome === NO_LIVE_MODEL) {
         this.failDesktopRun(
           run,

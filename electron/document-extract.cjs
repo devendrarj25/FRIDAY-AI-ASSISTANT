@@ -1,13 +1,13 @@
 /**
  * FRIDAY · document extract (main process)
  *
- * Reads CSV, XLSX, DOCX and text-based PDFs from real bytes. XLSX/DOCX reuse
- * the ZIP+XML those formats already are — no second parser stack. A scanned
- * or fully compressed PDF that yields no text tries PyMuPDF + Tesseract OCR
- * (Install Manager packages, kernel/document_ocr.py) and only then fails
- * honestly instead of inventing clauses.
+ * Reads CSV (csv-table.cjs), XLSX (xlsx-book.cjs), DOCX and PDFs from real
+ * bytes. A PDF is read with PDF Studio's bundled page reader; a scanned one
+ * goes on to Tesseract OCR when it is installed (kernel/document_ocr.py), then
+ * to the bundled RapidOCR, and only then fails honestly instead of inventing
+ * clauses.
  *
- * `extract` is synchronous and a scanned PDF waits for Python OCR for up to a minute, so the main process never calls it
+ * `extract` is synchronous and a scanned PDF waits for Python (OCR takes up to two minutes), so the main process never calls it
  * for a PDF, an archive or a large office file: `extractAsync` runs those in a worker thread (this same file, started
  * with `workerData`), and the message loop keeps pumping while the OCR runs.
  */
@@ -19,12 +19,18 @@ const { isMainThread, Worker, parentPort, workerData } = require("node:worker_th
 const { execFileSync } = require("node:child_process");
 const { resolveManagedPython } = require("./python.cjs");
 const fridayPaths = require("./friday-paths.cjs");
+const csvTable = require("./csv-table.cjs");
 
 // The kernel folder ships next to app.asar (extraResources), not inside it; Python cannot read a script from an
 // archive, so the packaged path comes from resource-paths and the checkout path is only the development fallback.
 const OCR_SCRIPT =
   require("./resource-paths.cjs").resolveResourceFile("kernel/document_ocr.py") ||
   path.join(__dirname, "..", "kernel", "document_ocr.py");
+/** PDF Studio's Python helper: page text, and OCR with the engine FRIDAY bundles. */
+const PDF_HELPER =
+  require("./resource-paths.cjs").resolveResourceFile(
+    "tools/documents/pdf-studio/py/pdf_tool.py",
+  ) || path.join(__dirname, "..", "tools", "documents", "pdf-studio", "py", "pdf_tool.py");
 const INVENT_REFUSAL = "I will not invent the missing words.";
 
 function pythonExecutable(workspaceRoot = undefined) {
@@ -49,64 +55,74 @@ function refusePdf(detail) {
   return { text: "", rows: [], error };
 }
 
-function ocrPdfFallback(buf) {
-  const tmp = path.join(os.tmpdir(), `friday-pdf-ocr-${process.pid}-${Date.now()}.pdf`);
+/** Runs a Python script that prints one JSON line; the last line parsed, or `{ ok:false, failed }`. Never throws. */
+function pythonJson(args, { input = "", timeoutMs }) {
   try {
-    fs.writeFileSync(tmp, buf);
-    const stdout = execFileSync(pythonExecutable(), [OCR_SCRIPT, tmp], {
+    const stdout = execFileSync(pythonExecutable(), args, {
       encoding: "utf8",
-      timeout: 60000,
+      input,
+      timeout: timeoutMs,
       windowsHide: true,
-      maxBuffer: 8 * 1024 * 1024,
+      maxBuffer: 32 * 1024 * 1024,
+      stdio: ["pipe", "pipe", "pipe"],
     });
     const line = String(stdout).trim().split(/\n/).filter(Boolean).pop();
-    if (!line) return refusePdf("This PDF has no extractable text and OCR returned nothing");
-    let parsed;
-    try {
-      parsed = JSON.parse(line);
-    } catch {
-      return refusePdf("This PDF has no extractable text and OCR output was not readable");
-    }
-    const text = String(parsed.text || "")
-      .replace(/\s+/g, " ")
-      .trim();
-    if (parsed.ok && /[A-Za-z]{3,}/.test(text)) {
-      return {
-        text,
-        rows: [],
-        ocr: Boolean(parsed.ocr),
-        engine: parsed.engine || "pymupdf",
-      };
-    }
-    return refusePdf(
-      parsed.error ||
-        "This PDF has no extractable text (it may be scanned or compressed in a way I cannot unpack here) and OCR produced no usable words",
-    );
+    const answer = line ? JSON.parse(line) : null;
+    return answer && typeof answer === "object" ? answer : { ok: false, failed: "no answer" };
   } catch (error) {
-    return refusePdf(
-      `This PDF has no extractable text and OCR failed (${String(error.message || error).slice(0, 240)})`,
-    );
-  } finally {
-    try {
-      fs.unlinkSync(tmp);
-    } catch {
-      /* temp file */
-    }
+    return { ok: false, failed: String(error.message || error).slice(0, 240) };
   }
 }
 
+/** One request to PDF Studio's helper. */
+const pdfHelper = (request, timeoutMs) =>
+  pythonJson(["-I", "-X", "utf8", PDF_HELPER], { input: JSON.stringify(request), timeoutMs });
+
+/** The words of a scanned PDF: Tesseract when it is installed (it reads Hindi too), else the bundled RapidOCR. */
+function ocrPdf(file) {
+  const first = pythonJson([OCR_SCRIPT, file], { timeoutMs: 60_000 });
+  const words = tidyOcr(first.text);
+  if (first.ok && hasWords(words))
+    return {
+      text: words,
+      rows: [],
+      ocr: Boolean(first.ocr),
+      engine: first.engine || "tesseract",
+    };
+  const rapid = pdfHelper({ op: "ocr", path: file, maxPages: 15, budgetSeconds: 60 }, 80_000);
+  const text = tidyOcr((rapid.pages || []).map((page) => page.text).join("\n\n"));
+  if (!rapid.ok || !hasWords(text))
+    return refusePdf(
+      first.error ||
+        `This PDF has no extractable text and OCR ${first.failed ? `failed (${first.failed})` : "found no words"}`,
+    );
+  return {
+    text,
+    rows: [],
+    ocr: true,
+    engine: rapid.engine,
+    pages: rapid.count,
+    ...(rapid.truncated ? { truncated: true, pagesRead: rapid.pages.length } : {}),
+  };
+}
+
+const tidyOcr = (text) =>
+  String(text || "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/[ \t]+/g, " ")
+    .replace(/ ?\n ?/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+/** What this PC can read a PDF with (Doctor and the tests ask). */
 function probePdfOcr() {
-  try {
-    const stdout = execFileSync(pythonExecutable(), [OCR_SCRIPT, "--probe"], {
-      encoding: "utf8",
-      timeout: 15000,
-      windowsHide: true,
-    });
-    const line = String(stdout).trim().split(/\n/).filter(Boolean).pop();
-    return line ? JSON.parse(line) : { ok: false };
-  } catch (error) {
-    return { ok: false, error: String(error.message || error) };
-  }
+  const found = pythonJson([OCR_SCRIPT, "--probe"], { timeoutMs: 15_000 });
+  const modules = pdfHelper({ op: "probe" }, 15_000).modules || {};
+  return {
+    ...found,
+    ...(found.failed ? { error: found.failed } : {}),
+    rapidocr: modules.rapidocr === true,
+  };
 }
 
 function asBuffer(bytes) {
@@ -414,94 +430,80 @@ function xmlText(xml, tag) {
 }
 
 function decodeXml(value) {
-  return String(value || "")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
-    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)));
-}
-
-function parseCsv(text) {
-  const raw = String(text || "").replace(/^\uFEFF/, "");
-  const lines = raw.split(/\r?\n/).filter((line) => line.trim());
-  if (!lines.length) return [];
-  const delimiter = lines[0].includes("\t") ? "\t" : lines[0].includes(";") ? ";" : ",";
-  const header = lines[0].split(delimiter).map((h) => h.trim().replace(/^"|"$/g, "").toLowerCase());
-  return lines.slice(1).map((line) => {
-    const cells = line.split(delimiter).map((c) => c.trim().replace(/^"|"$/g, ""));
-    const row = {};
-    header.forEach((key, i) => {
-      row[key || `col${i}`] = cells[i] || "";
-    });
-    return row;
-  });
-}
-
-function parseXlsx(bytes) {
-  const files = unzip(bytes);
-  const sharedXml = files.get("xl/sharedStrings.xml");
-  const shared = sharedXml
-    ? xmlText(sharedXml.toString("utf8"), "si").map((block) =>
-        decodeXml(xmlText(block, "t").join("") || block.replace(/<[^>]+>/g, "")),
-      )
-    : [];
-  const sheetName =
-    [...files.keys()].find((k) => k === "xl/worksheets/sheet1.xml") ||
-    [...files.keys()]
-      .filter((k) => k.startsWith("xl/worksheets/sheet") && k.endsWith(".xml"))
-      .sort()[0];
-  const sheetXml = sheetName ? files.get(sheetName) : null;
-  if (!sheetXml) throw new Error("This workbook has no sheet I can read.");
-  const xml = sheetXml.toString("utf8");
-  const rows = [];
-  const rowRe = /<row[^>]*>([\s\S]*?)<\/row>/gi;
-  let rowMatch;
-  while ((rowMatch = rowRe.exec(xml))) {
-    const cells = [];
-    const cellRe = /<c([^>]*)>([\s\S]*?)<\/c>/gi;
-    let cellMatch;
-    while ((cellMatch = cellRe.exec(rowMatch[1]))) {
-      const attrs = cellMatch[1];
-      const body = cellMatch[2];
-      const v = (body.match(/<v[^>]*>([\s\S]*?)<\/v>/i) || [])[1] || "";
-      const isString = /\bt="s"/.test(attrs);
-      const inline = /\bt="inlineStr"/.test(attrs);
-      let value = decodeXml(v);
-      if (isString && shared[Number(v)]) value = shared[Number(v)];
-      if (inline) value = decodeXml(xmlText(body, "t").join(""));
-      cells.push(value);
-    }
-    if (cells.some((c) => String(c).trim())) rows.push(cells);
-  }
-  if (!rows.length) return { sheets: ["sheet1"], rows: [], text: "" };
-  const header = rows[0].map((h, i) =>
-    String(h || `col${i}`)
-      .trim()
-      .toLowerCase(),
+  return (
+    String(value || "")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, '"')
+      .replace(/&apos;/g, "'")
+      .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
+      .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+      // Last, so "&amp;lt;" stays the text "&lt;".
+      .replace(/&amp;/g, "&")
   );
-  const objects = rows.slice(1).map((cells) => {
-    const row = {};
-    header.forEach((key, i) => {
-      row[key || `col${i}`] = String(cells[i] ?? "").trim();
-    });
-    return row;
-  });
-  const text = rows.map((r) => r.join("\t")).join("\n");
-  return { sheets: ["sheet1"], rows: objects, text };
 }
 
+/** CSV text -> one object per row. Column names keep their case only with `keepHeaders`; ledgers look them up lower-cased. */
+function parseCsv(text, { keepHeaders = false, delimiter = null } = {}) {
+  return csvTable.records(text, { delimiter, lowerHeaders: !keepHeaders }).rows;
+}
+
+/** Every sheet of a workbook: its real names, the first sheet with cells as rows, and all of them as text. */
+function parseXlsx(bytes, { keepHeaders = false } = {}) {
+  const book = require("./xlsx-book.cjs").readWorkbook(bytes);
+  if (!book.length) throw new Error("This workbook has no sheet I can read.");
+  const filled = book
+    .map((sheet) => ({
+      name: sheet.name,
+      rows: sheet.rows.filter((row) => row.some((cell) => String(cell).trim())),
+    }))
+    .filter((sheet) => sheet.rows.length);
+  const text = filled
+    .map((sheet) => {
+      const body = sheet.rows.map((row) => row.join("\t")).join("\n");
+      return filled.length > 1 ? `Sheet: ${sheet.name}\n${body}` : body;
+    })
+    .join("\n\n");
+  const { rows } = csvTable.fromTable(filled[0]?.rows || [], { lowerHeaders: !keepHeaders });
+  return { sheets: book.map((sheet) => sheet.name), sheet: filled[0]?.name || null, rows, text };
+}
+
+/** The words of a Word file with its lines kept: a paragraph or a break is a new line, a table row is tab-separated. */
 function parseDocx(bytes) {
   const files = unzip(bytes);
   const doc = files.get("word/document.xml");
   if (!doc) throw new Error("This DOCX has no document.xml.");
-  const xml = doc.toString("utf8");
-  const parts = xmlText(xml, "w:t").map(decodeXml);
-  const text = parts
+  const xml = doc
+    .toString("utf8")
+    // Tab stops are settings, not tabs, and a fallback repeats the drawing text before it.
+    .replace(/<w:tabs>[\s\S]*?<\/w:tabs>/g, "")
+    .replace(/<mc:Fallback\b[^>]*>[\s\S]*?<\/mc:Fallback>/g, "");
+  const out = [];
+  let cells = 0;
+  let cellHasText = false;
+  const token =
+    /<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>|<w:(tab|br|cr|noBreakHyphen)\b[^>]*\/?>|<w:p\b[^>]*\/>|<\/w:(p|tc|tr)>|<w:tc\b[^>]*>/g;
+  let m;
+  while ((m = token.exec(xml))) {
+    if (m[1] !== undefined) {
+      // A second paragraph in one table cell stays in that cell.
+      if (cells && cellHasText && out[out.length - 1] === "") out.push(" ");
+      out.push(decodeXml(m[1]));
+      if (m[1]) cellHasText = true;
+    } else if (m[2]) out.push({ tab: cells ? " " : "\t", noBreakHyphen: "-" }[m[2]] || "\n");
+    else if (m[3] === "tc") {
+      cells = Math.max(0, cells - 1);
+      out.push("\t");
+    } else if (m[3] === "tr") out.push("\n");
+    else if (m[0].startsWith("<w:tc")) {
+      cells += 1;
+      cellHasText = false;
+    } else out.push(cells ? "" : "\n");
+  }
+  const text = out
     .join("")
     .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
     .trim();
   if (!text) throw new Error("This DOCX has no extractable text.");
   return { text, rows: [] };
@@ -510,56 +512,114 @@ function parseDocx(bytes) {
 /** True when stream-extracted bytes look like language, not image payload. */
 function isCleanPdfText(text) {
   const src = String(text || "");
-  if (!/[A-Za-z]{3,}/.test(src)) return false;
   let printable = 0;
   for (let i = 0; i < src.length; i += 1) {
     const c = src.charCodeAt(i);
     if (c === 9 || c === 10 || c === 13 || (c >= 32 && c <= 126)) printable += 1;
   }
   if (src.length && printable / src.length < 0.92) return false;
-  const words = src.match(/[A-Za-z]{3,}/g) || [];
-  return words.length >= 2;
+  return (src.match(/[A-Za-z]{3,}/g) || []).length >= 2;
 }
 
+/** How much page content the in-process reader looks at (it only serves a PC whose Python is not set up). */
+const PDF_STREAM_BYTES = 24 * 1024 * 1024;
+
+/** The plain (Tj, TJ) strings of a PDF's content streams: simple PDFs only, in one linear pass. */
+function pdfStreamText(buf) {
+  const raw = buf.toString("latin1");
+  const literal = (body) =>
+    body
+      .replace(/\\n/g, "\n")
+      .replace(/\\([0-7]{1,3})/g, (_, code) => String.fromCharCode(parseInt(code, 8)))
+      .replace(/\\(.)/g, "$1");
+  const out = [];
+  let left = PDF_STREAM_BYTES;
+  const stream = /stream\r?\n/g;
+  let start;
+  while (left > 0 && (start = stream.exec(raw))) {
+    const from = start.index + start[0].length;
+    const end = raw.indexOf("endstream", from);
+    if (end < 0) break;
+    stream.lastIndex = end + "endstream".length;
+    const blob = buf.subarray(from, end);
+    let body = blob;
+    try {
+      body = zlib.inflateSync(blob, {
+        maxOutputLength: left,
+        finishFlush: zlib.constants.Z_SYNC_FLUSH,
+      });
+    } catch {
+      /* not deflated, or too large: looked at as it is */
+    }
+    left -= body.length;
+    const page = body.toString("latin1");
+    if (!/\bBT\b/.test(page)) continue;
+    const op =
+      /\[((?:\((?:\\[\s\S]|[^\\()])*\)|[^[\]()])*)\]\s*TJ|\(((?:\\[\s\S]|[^\\()])*)\)\s*(Tj|'|")|\b(?:T[dDm]\b|T\*|ET\b)/g;
+    let hit;
+    while ((hit = op.exec(page))) {
+      if (hit[1] !== undefined) {
+        const parts = hit[1].matchAll(/\(((?:\\[\s\S]|[^\\()])*)\)|(-?\d+(?:\.\d+)?)/g);
+        for (const part of parts) {
+          if (part[1] !== undefined) out.push(literal(part[1]));
+          else if (Number(part[2]) < -200) out.push(" ");
+        }
+      } else if (hit[2] !== undefined) out.push(hit[3] === "Tj" ? "" : "\n", literal(hit[2]));
+      else out.push("\n");
+    }
+  }
+  return out
+    .join("")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\s*\n\s*/g, "\n")
+    .trim();
+}
+
+/** Enough letters or digits (any script) to be the text of a page and not a stray mark. */
+const hasWords = (text) => (String(text || "").match(/[\p{L}\p{N}]/gu) || []).length >= 8;
+
+/**
+ * A PDF's text: PDF Studio's page reader (pdfium, in FRIDAY's Python), then the plain strings of a simple PDF when that
+ * Python is not there, and OCR last, for a scan. It waits for Python, so the main process calls it through `extractAsync`.
+ */
 function parsePdf(bytes) {
   const buf = asBuffer(bytes);
-  const raw = buf.toString("latin1");
-  const chunks = [];
-  const streamRe = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
-  let match;
-  while ((match = streamRe.exec(raw))) {
-    const blob = Buffer.from(match[1], "latin1");
-    let text = blob.toString("latin1");
-    try {
-      text = zlib.inflateSync(blob).toString("utf8");
-    } catch {
-      try {
-        text = zlib.inflateRawSync(blob).toString("utf8");
-      } catch {
-        /* keep latin1 */
-      }
-    }
-    chunks.push(text);
-  }
-  const hay = `${raw}\n${chunks.join("\n")}`;
-  const strings = [];
-  const paren = /\((?:\\.|[^\\)]){2,200}\)/g;
-  let hit;
-  while ((hit = paren.exec(hay))) {
-    const inner = hit[0].slice(1, -1).replace(/\\n/g, "\n").replace(/\\(.)/g, "$1");
-    if (isCleanPdfText(inner)) strings.push(inner);
-  }
-  const tj = /\[((?:[^\]]|\n){0,800})\]\s*TJ/g;
-  while ((hit = tj.exec(hay))) {
-    const parts = [...String(hit[1]).matchAll(/\((?:\\.|[^\\)])*\)/g)].map((m) =>
-      m[0].slice(1, -1).replace(/\\(.)/g, "$1"),
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "friday-pdf-"));
+  const file = path.join(folder, "document.pdf");
+  try {
+    fs.writeFileSync(file, buf);
+    const read = pdfHelper(
+      { op: "page_text", path: file, fast: true, maxChars: 2_000_000 },
+      40_000,
     );
-    const joined = parts.join("");
-    if (isCleanPdfText(joined)) strings.push(joined);
+    if (read.locked)
+      return refusePdf("This PDF is password-protected. Unlock it in PDF Studio, then try again.");
+    const pages = Array.isArray(read.pages) ? read.pages : [];
+    const text = pages
+      .map((page) => String(page.text || "").trim())
+      .filter(Boolean)
+      .join("\n\n");
+    if (hasWords(text))
+      return {
+        text,
+        rows: [],
+        ocr: false,
+        engine: read.engine || "pdfium",
+        pages: read.count,
+        ...(read.truncated ? { truncated: true } : {}),
+      };
+    if (!read.ok) {
+      const plain = pdfStreamText(buf);
+      if (isCleanPdfText(plain)) return { text: plain, rows: [], ocr: false, engine: "pdf-stream" };
+      // The page reader ran and could not open the file, so OCR, which needs the same page, cannot either.
+      if (!read.failed && !read.needsPython) return refusePdf("This PDF could not be opened");
+    }
+    const scanned = ocrPdf(file);
+    // A page with only a few characters and no readable scan still has those characters.
+    return scanned.error && text ? { text, rows: [], ocr: false, engine: read.engine } : scanned;
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
   }
-  const text = strings.join(" ").replace(/\s+/g, " ").trim();
-  if (isCleanPdfText(text)) return { text, rows: [], ocr: false, engine: "pdf-stream" };
-  return ocrPdfFallback(buf);
 }
 
 /** Visible text of an HTML or XHTML page. Scripts and styles are not text. */
@@ -689,21 +749,22 @@ function parseEml(bytes) {
 const TEXT_FILE =
   /\.(txt|md|markdown|log|json|jsonl|xml|yaml|yml|toml|ini|cfg|conf|env\.example|js|cjs|mjs|ts|tsx|jsx|py|ps1|bat|cmd|sh|java|kt|c|h|cpp|hpp|cs|go|rs|rb|php|sql|css|scss|svg|srt|vtt)$/i;
 
-function extract({ filename = "", text = "", bytes = null } = {}) {
+function extract({ filename = "", text = "", bytes = null, keepHeaders = false } = {}) {
   const name = String(filename || "").toLowerCase();
   if (text && !bytes) {
-    if (/,/.test(text) && /\n/.test(text)) return { kind: "csv", text, rows: parseCsv(text) };
+    if (/,/.test(text) && /\n/.test(text))
+      return { kind: "csv", text, rows: parseCsv(text, { keepHeaders }) };
     return { kind: "text", text: String(text), rows: [] };
   }
   if (!bytes)
     return { kind: "empty", text: "", rows: [], error: "No document bytes or text were given." };
   if (name.endsWith(".csv") || name.endsWith(".tsv")) {
     const body = asBuffer(bytes).toString("utf8");
-    return { kind: "csv", text: body, rows: parseCsv(body) };
+    const delimiter = name.endsWith(".tsv") ? "\t" : null;
+    return { kind: "csv", text: body, rows: parseCsv(body, { keepHeaders, delimiter }) };
   }
   if (name.endsWith(".xlsx") || name.endsWith(".xlsm")) {
-    const sheet = parseXlsx(bytes);
-    return { kind: "xlsx", ...sheet };
+    return { kind: "xlsx", ...parseXlsx(bytes, { keepHeaders }) };
   }
   if (name.endsWith(".docx")) return { kind: "docx", ...parseDocx(bytes) };
   if (name.endsWith(".pdf")) return { kind: "pdf", ...parsePdf(bytes) };
@@ -730,14 +791,14 @@ function extract({ filename = "", text = "", bytes = null } = {}) {
   };
 }
 
-/** The longest a worker may run: the OCR script itself times out at 60 s. */
-const WORKER_LIMIT_MS = 90_000;
+/** The longest a worker may run: the page reader (40 s), Tesseract (60 s) and RapidOCR (80 s) each have their own limit. */
+const WORKER_LIMIT_MS = 200_000;
 
 /** An office or e-book file at least this big is unzipped and parsed in the worker too (a large sheet takes seconds). */
 const WORKER_BYTES = 512 * 1024;
 
 /**
- * Whether a document is read in a worker thread instead of in place: a PDF (it may wait on OCR for a minute), an archive
+ * Whether a document is read in a worker thread instead of in place: a PDF (it may wait on OCR for minutes), an archive
  * (its PDFs reach the same OCR), and a large zipped office or e-book file. Small text, CSV and office files stay in
  * place, where a worker would cost more than the read.
  */

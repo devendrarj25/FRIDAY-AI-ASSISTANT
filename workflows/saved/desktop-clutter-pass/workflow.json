@@ -41,9 +41,13 @@
     },
     {
       "id": "s5",
-      "label": "List desktop files",
+      "label": "List files in the FRIDAY folder",
       "kind": "tool",
-      "ref": "tools/filesystem/file-list",
+      "ref": "tools/filesystem/files",
+      "action": "list",
+      "args": {
+        "path": "."
+      },
       "risk": "safe"
     },
     {

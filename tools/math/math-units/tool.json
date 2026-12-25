@@ -75,7 +75,10 @@
         "evaluate {expression}",
         "{expression} kitna hota hai",
         "work out this expression",
-        "यह हिसाब लगाओ"
+        "यह हिसाब लगाओ",
+        "calculate {expression}",
+        "solve {expression}",
+        "{expression} ka hisab karo"
       ]
     },
     "stats": {
@@ -104,7 +107,12 @@
         "numbers": [4, 8, 15, 16, 23, 42]
       },
       "approvalPrompt": null,
-      "phrases": ["mean and median of {numbers}", "in numbers ka average"]
+      "phrases": [
+        "mean and median of {numbers}",
+        "in numbers ka average",
+        "average of {numbers}",
+        "standard deviation of these numbers"
+      ]
     },
     "regression": {
       "summary": "Fit a line or curve to points",
@@ -267,7 +275,13 @@
         "n": 360
       },
       "approvalPrompt": null,
-      "phrases": ["prime factors of {n}", "is {n} prime"]
+      "phrases": [
+        "prime factors of {n}",
+        "is {n} prime",
+        "is {n} a prime number",
+        "{n} ke prime factors batao",
+        "{n} के अभाज्य गुणनखंड"
+      ]
     },
     "gcd_lcm": {
       "summary": "Find the GCD (HCF) and LCM",
@@ -295,7 +309,12 @@
         "numbers": [12, 18, 30]
       },
       "approvalPrompt": null,
-      "phrases": ["hcf and lcm of {numbers}", "lcm nikalo"]
+      "phrases": [
+        "hcf and lcm of {numbers}",
+        "lcm nikalo",
+        "hcf of these numbers",
+        "lcm of these numbers"
+      ]
     },
     "percent_change": {
       "summary": "Percent change between two numbers",
@@ -325,7 +344,11 @@
         "to": 100
       },
       "approvalPrompt": null,
-      "phrases": ["percent change from {from} to {to}", "{from} se {to} kitna percent badha"]
+      "phrases": [
+        "percent change from {from} to {to}",
+        "{from} se {to} kitna percent badha",
+        "{from} se {to} kitne percent badla"
+      ]
     },
     "emi": {
       "summary": "Work out a loan EMI",
@@ -365,7 +388,13 @@
         "months": 60
       },
       "approvalPrompt": null,
-      "phrases": ["emi for {principal} at {ratePct}% for {months} months", "loan ki emi kitni hogi"]
+      "phrases": [
+        "emi for {principal} at {ratePct}% for {months} months",
+        "loan ki emi kitni hogi",
+        "emi of a {principal} loan at {ratePct}% for {months} months",
+        "home loan ki emi nikalo",
+        "लोन की ईएमआई कितनी होगी"
+      ]
     },
     "sip": {
       "summary": "Estimate SIP growth",
@@ -407,7 +436,9 @@
       "approvalPrompt": null,
       "phrases": [
         "sip of {monthly} a month for {years} years at {ratePct}%",
-        "sip ka return kitna hoga"
+        "sip ka return kitna hoga",
+        "how much will my sip grow",
+        "sip calculator"
       ]
     },
     "convert": {
@@ -415,7 +446,19 @@
       "risk": "safe",
       "default": "on",
       "sensitive": false,
-      "keywords": ["convert", "km to miles", "kg to pounds", "celsius", "fahrenheit", "unit"],
+      "keywords": [
+        "convert",
+        "km to miles",
+        "kg to pounds",
+        "celsius",
+        "fahrenheit",
+        "unit",
+        "tola",
+        "bigha",
+        "gaj",
+        "lakh",
+        "crore"
+      ],
       "kernelTool": null,
       "mirrors": [],
       "params": {
@@ -429,7 +472,7 @@
           },
           "from": {
             "type": "string",
-            "description": "The unit it is in, like km, kg, F, MB.",
+            "description": "The unit it is in, like km, kg, F, MB, tola, bigha, lakh.",
             "maxLength": 30
           },
           "to": {
@@ -445,7 +488,15 @@
         "to": "mi"
       },
       "approvalPrompt": null,
-      "phrases": ["convert {value} {from} to {to}", "{value} {from} kitne {to} hote hain"]
+      "phrases": [
+        "convert {value} {from} to {to}",
+        "{value} {from} kitne {to} hote hain",
+        "{value} {from} me kitne {to} hote hain",
+        "how many {to} in {value} {from}",
+        "{value} {from} में कितने {to} होते हैं",
+        "{value} {from} in {to}",
+        "{value} {from} to {to}"
+      ]
     },
     "currency": {
       "summary": "Convert money at today's reference rate",
@@ -486,7 +537,11 @@
         "convert {amount} {from} to {to}",
         "{amount} dollar kitne rupaye",
         "aaj dollar ka rate",
-        "डॉलर का रेट"
+        "डॉलर का रेट",
+        "{amount} dollar me kitne rupaye",
+        "{amount} डॉलर कितने रुपये",
+        "{amount} {from} in {to}",
+        "{amount} {from} to {to}"
       ],
       "network": true
     },
@@ -524,7 +579,11 @@
         "symbols": ["INR", "EUR", "GBP"]
       },
       "approvalPrompt": null,
-      "phrases": ["exchange rates for {base}", "aaj ke currency rates"],
+      "phrases": [
+        "exchange rates for {base}",
+        "aaj ke currency rates",
+        "what are the exchange rates today"
+      ],
       "network": true
     }
   },

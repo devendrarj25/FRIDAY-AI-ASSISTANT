@@ -68,7 +68,13 @@
         "url": "https://api.github.com/zen"
       },
       "approvalPrompt": null,
-      "phrases": ["call the API {url}", "GET {url}", "{url} API ko call karo", "इस API से डेटा लाओ"],
+      "phrases": [
+        "call the API {url}",
+        "GET {url}",
+        "{url} API ko call karo",
+        "इस API से डेटा लाओ",
+        "hit the endpoint {url}"
+      ],
       "network": true,
       "limits": {
         "timeoutMs": 30000,
@@ -99,7 +105,12 @@
         "url": "https://example.com"
       },
       "approvalPrompt": null,
-      "phrases": ["what status does {url} give", "check the headers of {url}"],
+      "phrases": [
+        "what status does {url} give",
+        "check the headers of {url}",
+        "is {url} up",
+        "{url} ka status code kya hai"
+      ],
       "network": true
     },
     "request": {
@@ -182,7 +193,12 @@
         }
       },
       "approvalPrompt": "FRIDAY wants to send a {method} request to {url}. Allow this?",
-      "phrases": ["post this JSON to {url}", "send a webhook to {url}", "{url} par POST karo"],
+      "phrases": [
+        "post this JSON to {url}",
+        "send a webhook to {url}",
+        "{url} par POST karo",
+        "{method} this to {url}"
+      ],
       "network": true,
       "limits": {
         "timeoutMs": 30000,

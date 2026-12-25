@@ -5,7 +5,7 @@
  * sandbox check that keeps its reason. The pure planning rules (tool-model.ts) and the custom-tool builder are
  * pinned on their own below. Nothing here touches a real window or disk.
  */
-import { createElement } from "react";
+import { act, createElement } from "react";
 import { createRequire } from "node:module";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -46,6 +46,7 @@ import {
 import type { CapabilityItem } from "../../src/lib/friday/capability-trees";
 import { preferences, pinnedToolsOf, togglePinnedTool } from "../../src/lib/friday/preferences";
 import { installer } from "../../src/lib/friday/installer-engine";
+import { governance } from "../../src/lib/friday/self/governance";
 import { toast } from "sonner";
 
 const base = {
@@ -200,7 +201,11 @@ afterEach(() => {
   delete (window as unknown as { friday?: unknown }).friday;
 });
 
-async function mountTools(extra: Record<string, unknown> = {}, items: CapabilityItem[] = ITEMS) {
+async function mountTools(
+  extra: Record<string, unknown> = {},
+  items: CapabilityItem[] = ITEMS,
+  at = "/tools",
+) {
   fakeBridge(extra, items);
   const mod = (await import("../../src/routes/tools.tsx")) as {
     Route: { options: { component: React.ComponentType & { preload?: () => Promise<void> } } };
@@ -209,7 +214,7 @@ async function mountTools(extra: Record<string, unknown> = {}, items: Capability
   await Page.preload?.();
   const view = await mountInRouter(
     createElement(ShellPresenceContext.Provider, { value: true }, createElement(Page)),
-    "/tools",
+    at,
   );
   for (let i = 0; i < 6 && !document.body.textContent?.includes("Text Toolkit"); i += 1) {
     await new Promise((next) => setTimeout(next, 20));
@@ -223,6 +228,36 @@ const buttons = (text: string, root: ParentNode = document.body) =>
     (b) => (b.textContent ?? "").replace(/\s+/g, " ").trim() === text,
   );
 const button = (text: string, root?: ParentNode) => buttons(text, root)[0] ?? null;
+/** Opens one of the page's four sections. */
+const openSection = async (key: "tools" | "create" | "activity" | "runtimes") => {
+  await click(document.getElementById(`tools-tab-${key}`));
+  await settle(4);
+};
+/** Opens a section of the open toolkit's Details. */
+const openDetailSection = async (key: string) => {
+  await click(document.getElementById(`tool-details-tab-${key}`));
+  await settle(6);
+};
+/** Types into a field the way React hears it. */
+const type = async (field: Element | null, value: string) => {
+  if (!field) throw new Error("no field to type in");
+  await act(async () => {
+    const proto = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement : HTMLInputElement;
+    Object.getOwnPropertyDescriptor(proto.prototype, "value")!.set!.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await settle(3);
+};
+const choose = async (field: Element | null, value: string) => {
+  if (!field) throw new Error("no select to change");
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(field, value);
+    field.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await settle(3);
+};
+const dialogBox = () => document.querySelector('[role="alertdialog"]');
+const detailsOf = (name: string) => document.querySelector(`[aria-label="Details of ${name}"]`);
 const rowOf = (name: string) =>
   Array.from(document.querySelectorAll("tr")).find((tr) => tr.textContent?.includes(name)) ?? null;
 
@@ -242,7 +277,9 @@ describe("Tools page with a desktop bridge", () => {
 
   it("keeps Test selected off until a tool is open, then tests that tool's action", async () => {
     const view = await mountTools();
+    await openSection("create");
     expect(button("Test selected")?.disabled).toBe(true);
+    await openSection("tools");
     await click(button("Test", rowOf("Text Toolkit") ?? undefined));
     await settle();
     const box = document.getElementById("tool-test-input") as HTMLTextAreaElement;
@@ -260,6 +297,7 @@ describe("Tools page with a desktop bridge", () => {
 
   it("keeps Create tool off while the goal is empty", async () => {
     const view = await mountTools();
+    await openSection("create");
     expect(button("Create tool")?.disabled).toBe(true);
     await view.unmount();
   });
@@ -308,7 +346,7 @@ describe("Tools page with a desktop bridge", () => {
     await settle();
     expect(document.body.textContent).toContain("entry file index.cjs is missing");
     const details = document.querySelector('[aria-label="Details of Shout"]');
-    await click(button("Turn on", details ?? undefined));
+    await click(button("Turn on", details?.querySelector("tbody") ?? undefined));
     await settle();
     expect(setMany).not.toHaveBeenCalled();
     const dialog = document.querySelector('[role="alertdialog"]');
@@ -656,14 +694,15 @@ describe("Tools page, round 2 controls", () => {
       clearToolRuns: clear,
     });
     await settle(6);
+    // Usage: the Used column and Runs today come from the same log.
+    expect(rowOf("Files")?.textContent).toContain("2");
+    expect(textOf("body")).toContain("Runs today");
+    await openSection("activity");
     const panel = panelOf("Recent runs");
     expect(panel?.textContent).toContain("inputs are not kept");
     expect(panel?.textContent).toContain("Failed (2)");
     expect(panel?.textContent).toContain("Asked (1)");
     expect(panel?.textContent).toContain("Denied (1)");
-    // Usage: the Used column and Runs today come from the same log.
-    expect(rowOf("Files")?.textContent).toContain("2");
-    expect(textOf("body")).toContain("Runs today");
     await click(button("Run again", panel?.querySelector("tbody tr") ?? undefined));
     await settle(4);
     const box = document.getElementById("tool-test-input") as HTMLTextAreaElement;
@@ -693,6 +732,7 @@ describe("Tools page, round 2 controls", () => {
       },
     });
     await settle(6);
+    await openSection("activity");
     expect(panelOf("Recent runs")?.textContent).toContain("No runs yet");
     expect(journaled).not.toBeNull();
     toolRuns.mockClear();
@@ -769,6 +809,9 @@ describe("Tools page, round 2 controls", () => {
     await click(button("Details", rowOf("Text Toolkit") ?? undefined));
     await settle();
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "t", bubbles: true }));
+    await act(async () => {
+      await new Promise((next) => setTimeout(next, 10));
+    });
     expect(document.activeElement?.id).toBe("tool-test-input");
     const details = document.querySelector('[aria-label="Details of Text Toolkit"]');
     await click(button("Ask FRIDAY", details ?? undefined));
@@ -1091,6 +1134,634 @@ describe("Install names its Install Manager row, and health stays live", () => {
     await click(button("Refresh"));
     await settle(6);
     expect(toolHealth).toHaveBeenCalledWith(true);
+    await view.unmount();
+  });
+});
+
+/* ------------------------------------- the four sections, Details, and the life of a tool the owner added */
+
+const CODE =
+  "module.exports.run = async (input) => ({ ok: true, value: String(input.text).toUpperCase() });\n";
+/** "Shout", added by the owner, tested and (in its actions) still off. */
+const own = (extra: Record<string, unknown> = {}) =>
+  ITEMS.map((item) =>
+    item.id === "tools/custom/shout"
+      ? ({
+          ...item,
+          version: "1.2.0",
+          verification: { ok: true, at: 5 },
+          source: { type: "git", url: "https://github.com/owner/tools-repo", ref: "abc" },
+          ...extra,
+        } as unknown as CapabilityItem)
+      : item,
+  );
+const PACK = {
+  ok: true,
+  id: "tools/custom/shout",
+  name: "Shout",
+  version: "1.2.0",
+  origin: "workspace",
+  editable: true,
+  manifest: {
+    name: "Shout",
+    version: "1.2.0",
+    summary: "Upper-cases text.",
+    permissions: [],
+    source: { type: "git", url: "https://github.com/owner/tools-repo" },
+    limits: { ms: 5000 },
+    actions: {
+      shout: {
+        summary: "Upper-cases text",
+        risk: "safe",
+        private: true,
+        params: {
+          type: "object",
+          properties: { text: { type: "string" } },
+          required: ["text"],
+          additionalProperties: false,
+        },
+        example: { text: "hi" },
+      },
+    },
+  },
+  code: CODE,
+  language: "js",
+  files: [
+    { path: "index.cjs", size: 80, text: CODE },
+    { path: "lib/words.json", size: 4, text: "[1]" },
+  ],
+};
+
+describe("Tools page sections, links and lists", () => {
+  afterEach(() => {
+    preferences.setField("toolsPinned", "");
+    vi.restoreAllMocks();
+  });
+
+  it("opens a section, a filter, a toolkit and one action from the address, and names a tool that is gone", async () => {
+    const view = await mountTools({}, ITEMS, "/tools?section=activity");
+    expect(panelOf("Recent runs")).not.toBeNull();
+    expect(panelOf("Tool permissions")).toBeNull();
+    await view.unmount();
+
+    const filtered = await mountTools({}, ITEMS, "/tools?status=attention");
+    await settle(4);
+    expect(rowOf("Shout")).not.toBeNull();
+    expect(rowOf("Files")).toBeNull();
+    await filtered.unmount();
+
+    // An id from before the toolkits still opens the toolkit that took its place.
+    const opened = await mountTools(
+      {},
+      ITEMS,
+      "/tools?tool=tools/text/base64-encode&action=decode",
+    );
+    await settle(6);
+    expect(detailsOf("Text Toolkit")).not.toBeNull();
+    expect(document.querySelector('[data-tool-action="decode"]')?.className).toContain("ring-1");
+    await opened.unmount();
+
+    const gone = await mountTools({}, ITEMS, "/tools?tool=tools/custom/nope");
+    await settle(6);
+    expect(document.body.textContent).toContain("tools/custom/nope is not on this PC");
+    await gone.unmount();
+  });
+
+  it("filters from a tile, says which action a search matched, and opens Details on it", async () => {
+    const view = await mountTools();
+    await click(document.querySelector('[aria-label^="Needs attention: 1"]'));
+    await settle(4);
+    expect(rowOf("Text Toolkit")).toBeNull();
+    await click(button("Clear filters"));
+    await settle(4);
+    await type(document.querySelector('[aria-label="Search tools"]'), "decode");
+    const row = rowOf("Text Toolkit");
+    expect(row?.textContent).toContain("matches");
+    expect(button("encode", row ?? undefined)).toBeNull();
+    await click(button("decode", row ?? undefined));
+    await settle(4);
+    const hit = detailsOf("Text Toolkit")?.querySelector('[data-tool-action="decode"]');
+    expect(hit?.className).toContain("ring-1");
+    await view.unmount();
+  });
+
+  it("names every filter row and gives the sections tab roles", async () => {
+    const view = await mountTools();
+    const lists = Array.from(document.querySelectorAll('[role="tablist"]'));
+    expect(lists.length).toBeGreaterThan(2);
+    for (const list of lists) expect(list.getAttribute("aria-label")).toBeTruthy();
+    expect(document.getElementById("tools-panel")?.getAttribute("aria-labelledby")).toBe(
+      "tools-tab-tools",
+    );
+    await view.unmount();
+  });
+
+  it("asks before a bulk switch changes ticked tools the filters hide, and can clear the ticks", async () => {
+    const view = await mountTools();
+    await click(rowOf("Text Toolkit")?.querySelector('[role="checkbox"]'));
+    await type(document.querySelector('[aria-label="Search tools"]'), "Files");
+    expect(document.body.textContent).toContain("1 selected, 1 hidden by filters");
+    await click(button("Turn off selected"));
+    await settle();
+    expect(setMany).not.toHaveBeenCalled();
+    expect(dialogBox()?.textContent).toContain("Text Toolkit");
+    await click(button("Turn off", dialogBox() ?? undefined));
+    await settle(4);
+    expect(setMany.mock.calls[0]![0]).toHaveLength(2);
+    await type(document.querySelector('[aria-label="Search tools"]'), "");
+    await click(rowOf("Files")?.querySelector('[role="checkbox"]'));
+    await click(button("Clear selection"));
+    await settle();
+    expect(button("Turn off selected")?.disabled).toBe(true);
+    await view.unmount();
+  });
+
+  it("keeps the rows and says why when the list cannot be read again; success only when it was", async () => {
+    const good = vi.spyOn(toast, "success");
+    const bad = vi.spyOn(toast, "error");
+    let broken = false;
+    const view = await mountTools({
+      listCapabilities: async () => {
+        if (broken) throw new Error("EACCES");
+        return { items: ITEMS, counts: {}, scannedAt: 1, appRoot: "", workspaceRoot: "" };
+      },
+    });
+    broken = true;
+    await click(button("Refresh"));
+    await settle(8);
+    expect(good.mock.calls.flat()).not.toContain("Tool list refreshed.");
+    expect(bad).toHaveBeenCalled();
+    expect(document.body.textContent).toContain("Your tools could not be listed");
+    expect(rowOf("Files")).not.toBeNull();
+    await view.unmount();
+  });
+
+  it("lists every problem once with the step that settles it, grouped by missing program", async () => {
+    const reset = vi.fn(async () => ({ ok: true }));
+    const verify = vi.fn(async () => ({ ok: true }));
+    const view = await mountTools({
+      toolHealth: async () => HEALTH,
+      toolUsage: async () => ({
+        toolkits: {},
+        today: 0,
+        reliability: {
+          "tools/text/text-toolkit#encode": {
+            state: "cooling",
+            failures: 3,
+            lastError: "timed out",
+          },
+        },
+      }),
+      resetToolReliability: reset,
+      verifyCapability: verify,
+    });
+    await settle(8);
+    const strip = document.querySelector('section[aria-label="Needs attention"]');
+    expect(strip?.textContent).toContain("Shout failed its check");
+    expect(strip?.textContent).toContain("Text Toolkit: encode paused after failures");
+    expect(strip?.textContent).toContain("Files needs ripgrep");
+    expect(rowOf("Text Toolkit")?.textContent).toContain("1 paused");
+    await click(button("Clear the pause", strip ?? undefined));
+    await settle(4);
+    expect(reset).toHaveBeenCalledWith("tools/text/text-toolkit");
+    await click(button("Test again", strip ?? undefined));
+    await settle(4);
+    expect(verify).toHaveBeenCalledWith("tools/custom/shout");
+    await view.unmount();
+  });
+});
+
+describe("Details of a toolkit", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("never shows a stored permission as Default when it could not be read, and exports nothing then", async () => {
+    let answer: unknown = null;
+    const exportFn = vi.fn(async () => ({ ok: true }));
+    const view = await mountTools({
+      toolPolicy: async () => answer,
+      exportToolSettings: exportFn,
+    });
+    await click(button("Export settings"));
+    await settle(6);
+    expect(exportFn).not.toHaveBeenCalled();
+    await click(button("Details", rowOf("Files") ?? undefined));
+    await settle(6);
+    const select = () =>
+      document.querySelector<HTMLSelectElement>('[aria-label="Permission for Files write"]')!;
+    expect(select().disabled).toBe(true);
+    expect(select().selectedOptions[0]?.textContent).toBe("Not read");
+    answer = { policy: { "tools/filesystem/files#write": "deny" } };
+    await click(button("Retry", detailsOf("Files") ?? undefined));
+    await settle(6);
+    expect(select().disabled).toBe(false);
+    expect(select().value).toBe("deny");
+    await view.unmount();
+  });
+
+  it("shows a run log that cannot be read as an error with Retry, on the page and in Details", async () => {
+    const view = await mountTools({ toolRuns: async () => ({ ok: false, error: "EACCES" }) });
+    await openSection("activity");
+    expect(panelOf("Recent runs")?.textContent).toContain("EACCES");
+    expect(panelOf("Recent runs")?.textContent).not.toContain("No runs yet");
+    await openSection("tools");
+    await click(button("Details", rowOf("Files") ?? undefined));
+    await settle();
+    await openDetailSection("runs");
+    expect(detailsOf("Files")?.textContent).toContain("EACCES");
+    expect(button("Retry", detailsOf("Files") ?? undefined)).not.toBeNull();
+    await view.unmount();
+  });
+
+  it("re-reads an open tool's own runs when main journals one from chat, voice or MCP", async () => {
+    let journaled: (() => void) | null = null;
+    const toolRuns = vi.fn(async (id: string) => ({
+      ok: true,
+      runs: RUNS.filter((r) => !id || r.id === id),
+    }));
+    const view = await mountTools({
+      toolRuns,
+      onToolRunsChanged: (cb: () => void) => {
+        journaled = cb;
+        return () => undefined;
+      },
+    });
+    await click(button("Details", rowOf("Files") ?? undefined));
+    await settle();
+    await openDetailSection("runs");
+    toolRuns.mockClear();
+    journaled!();
+    await act(async () => {
+      await new Promise((next) => setTimeout(next, 500));
+    });
+    await settle(4);
+    expect(toolRuns.mock.calls.map((c) => c[0]).sort()).toEqual(["", "tools/filesystem/files"]);
+    await view.unmount();
+  });
+
+  it("fills a form from the schema and keeps it in step with the JSON, both ways", async () => {
+    const params = {
+      type: "object",
+      properties: {
+        text: { type: "string" },
+        times: { type: "integer" },
+        loud: { type: "boolean" },
+        style: { type: "string", enum: ["plain", "bold"] },
+        tags: { type: "array", items: { type: "string" } },
+      },
+      required: ["text"],
+      additionalProperties: false,
+    };
+    const items = ITEMS.map((item) =>
+      item.id === "tools/text/text-toolkit"
+        ? ({
+            ...item,
+            actions: [action("encode", "safe", "on", true, { params })],
+          } as unknown as CapabilityItem)
+        : item,
+    );
+    const view = await mountTools({}, items);
+    await click(button("Test", rowOf("Text Toolkit") ?? undefined));
+    await settle(4);
+    const box = () => document.getElementById("tool-test-input") as HTMLTextAreaElement;
+    const form = document.querySelector('[aria-label="Parameters of encode"]')!;
+    const field = (name: string) =>
+      Array.from(form.querySelectorAll("label"))
+        .filter((l) => l.textContent?.startsWith(name))
+        .map((l) => document.getElementById(l.htmlFor))[0] ?? null;
+    await type(field("text"), "hello");
+    await type(field("times"), "3");
+    await choose(field("style"), JSON.stringify("bold"));
+    await click(field("loud"));
+    await settle();
+    expect(JSON.parse(box().value)).toEqual({ text: "hello", times: 3, style: "bold", loud: true });
+    expect(form.textContent).toContain("Set tags in the JSON box");
+    await type(box(), '{"text":"from json"}');
+    expect((field("text") as HTMLInputElement).value).toBe("from json");
+    expect((field("times") as HTMLInputElement).value).toBe("");
+    await type(box(), "{");
+    expect(document.body.textContent).toContain("The form waits until the JSON is valid again");
+    await view.unmount();
+  });
+
+  it("shows a test's answer with its result and time, says when it is cut, and never beside another tool", async () => {
+    const view = await mountTools({
+      invokeToolPack: async () => ({ ok: true, value: "y".repeat(9000), ms: 12 }),
+    });
+    await click(button("Test", rowOf("Text Toolkit") ?? undefined));
+    await settle(4);
+    await click(button("Test selected"));
+    await settle(6);
+    const answer = () => document.querySelector('[aria-label="Test output"]');
+    expect(answer()?.textContent).toContain("Text Toolkit · encode");
+    expect(answer()?.textContent).toContain("12 ms");
+    expect(answer()?.textContent).toMatch(/Cut here: the first 8.?000 of 9.?000 characters/);
+    expect(button("Copy output")).not.toBeNull();
+    await click(button("Close"));
+    await click(button("Test", rowOf("Files") ?? undefined));
+    await settle(4);
+    expect(answer()).toBeNull();
+    await view.unmount();
+  });
+});
+
+describe("the life of a tool the owner added", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("turns a verified tool's safe actions on from its row, after a yes", async () => {
+    const view = await mountTools({}, own());
+    await click(button("Turn on", rowOf("Shout") ?? undefined));
+    await settle();
+    expect(setMany).not.toHaveBeenCalled();
+    expect(dialogBox()?.textContent).toContain("shout");
+    await click(button("Turn on", dialogBox() ?? undefined));
+    await settle(4);
+    expect(setMany.mock.calls[0]![0]).toEqual([
+      { id: "tools/custom/shout#shout", enabled: true, explicit: true },
+    ]);
+    await view.unmount();
+  });
+
+  it("tests a failed tool again in place and shows the new reason", async () => {
+    const verify = vi.fn(async () => ({ ok: false, error: "still no index.cjs" }));
+    const view = await mountTools({ verifyCapability: verify });
+    await click(button("Details", rowOf("Shout") ?? undefined));
+    await settle();
+    await click(button("Test again", detailsOf("Shout") ?? undefined));
+    await settle(8);
+    expect(verify).toHaveBeenCalledWith("tools/custom/shout");
+    expect(detailsOf("Shout")?.textContent).toContain("still no index.cjs");
+    await view.unmount();
+  });
+
+  it("saves edited code as a tested new version, keeps every other part of the tool, and keeps the text on a failure", async () => {
+    const write = vi.fn(async (pack: Record<string, unknown>, options: unknown) => {
+      void options;
+      return { ok: true, id: `tools/custom/${String(pack["slug"])}`, version: "1.2.1" };
+    });
+    let passes = false;
+    const view = await mountTools(
+      {
+        readToolPack: async () => PACK,
+        writeToolPack: write,
+        verifyCapability: async () =>
+          passes
+            ? { ok: true }
+            : { ok: false, error: "shout: boom", restored: { version: "1.2.0" } },
+      },
+      own(),
+    );
+    await click(button("Details", rowOf("Shout") ?? undefined));
+    await settle();
+    await openDetailSection("code");
+    const editor = () =>
+      document.querySelector<HTMLTextAreaElement>('[aria-label="Code of Shout"]')!;
+    expect(editor().value).toBe(CODE);
+    expect(button("Save and test")?.disabled).toBe(true);
+    const next = CODE.replace("toUpperCase", "toLowerCase");
+    await type(editor(), next);
+    // Another section and back: what was typed is still there.
+    await openDetailSection("about");
+    await openDetailSection("code");
+    expect(editor().value).toBe(next);
+    await click(button("Save and test"));
+    await settle(8);
+    const [pack, options] = write.mock.calls[0]! as [Record<string, unknown>, unknown];
+    expect(options).toMatchObject({ replace: true });
+    expect(pack).toMatchObject({
+      slug: "shout",
+      segment: "custom",
+      code: next,
+      limits: { ms: 5000 },
+      files: [{ path: "lib/words.json", content: "[1]" }],
+      actions: { shout: { private: true, default: "off" } },
+    });
+    // Where it came from and its test result are main's to write, never the page's.
+    expect(pack).not.toHaveProperty("source");
+    expect(pack).not.toHaveProperty("verification");
+    expect(detailsOf("Shout")?.textContent).toContain("shout: boom");
+    expect(detailsOf("Shout")?.textContent).toContain("The version you had is live again");
+    expect(editor().value).toBe(next);
+    passes = true;
+    await click(button("Save and test"));
+    await settle(8);
+    expect(detailsOf("Shout")?.textContent).not.toContain("shout: boom");
+    await view.unmount();
+  });
+
+  it("lists older versions with what changes, and rolls back only after a yes", async () => {
+    const restore = vi.fn(async () => ({ ok: true, version: "1.1.0" }));
+    const view = await mountTools(
+      {
+        toolPackVersions: async () => ({
+          ok: true,
+          versions: [
+            {
+              stamp: "s1",
+              version: "1.1.0",
+              at: 1,
+              reason: "Edited",
+              actions: ["shout", "whisper"],
+            },
+          ],
+        }),
+        restoreToolPack: restore,
+      },
+      own(),
+    );
+    await click(button("Details", rowOf("Shout") ?? undefined));
+    await settle();
+    await openDetailSection("versions");
+    expect(detailsOf("Shout")?.textContent).toContain("Comes back: whisper.");
+    await click(button("Roll back", detailsOf("Shout") ?? undefined));
+    await settle();
+    expect(restore).not.toHaveBeenCalled();
+    await click(button("Roll back", dialogBox() ?? undefined));
+    await settle(6);
+    expect(restore).toHaveBeenCalledWith("tools/custom/shout", "s1");
+    await view.unmount();
+  });
+
+  it("checks the source for an update, shows what it asks for on top, and updates only after a yes", async () => {
+    const update = vi.fn(async () => ({ ok: true, version: "1.3.0" }));
+    const view = await mountTools(
+      {
+        toolPackVersions: async () => ({ ok: true, versions: [] }),
+        checkToolUpdate: async () => ({
+          ok: true,
+          available: true,
+          current: "1.2.0",
+          latest: "1.3.0",
+          diff: {
+            addedActions: [],
+            removedActions: [],
+            raisedTiers: [{ action: "shout", from: "safe", to: "write" }],
+            newPermissions: ["network"],
+          },
+        }),
+        updateToolPackFromSource: update,
+      },
+      own(),
+    );
+    await click(button("Details", rowOf("Shout") ?? undefined));
+    await settle();
+    await openDetailSection("versions");
+    await click(button("Check for update"));
+    await settle(4);
+    expect(detailsOf("Shout")?.textContent).toContain("New permission: network.");
+    expect(detailsOf("Shout")?.textContent).toContain("shout: safe becomes write");
+    await click(button("Update", detailsOf("Shout") ?? undefined));
+    await settle();
+    expect(update).not.toHaveBeenCalled();
+    expect(dialogBox()?.textContent).toContain("New permission: network.");
+    await click(button("Update", dialogBox() ?? undefined));
+    await settle(6);
+    expect(update).toHaveBeenCalledWith("tools/custom/shout");
+    await view.unmount();
+  });
+
+  it("waits for a removal's approval without holding any other tool, with a way to answer it", async () => {
+    let answer: ((item: unknown) => void) | null = null;
+    vi.spyOn(governance, "submit").mockImplementation(
+      () => new Promise((next) => (answer = next as never)) as never,
+    );
+    const view = await mountTools();
+    await click(button("Remove", rowOf("Shout") ?? undefined));
+    await click(button("Confirm remove", rowOf("Shout") ?? undefined));
+    await settle(4);
+    expect(governance.submit).toHaveBeenCalledTimes(1);
+    expect(button("Remove", rowOf("Shout") ?? undefined)?.disabled).toBe(true);
+    expect(button("Turn on", rowOf("Files") ?? undefined)?.disabled).toBe(false);
+    expect(button("Test", rowOf("Files") ?? undefined)?.disabled).toBe(false);
+    await click(button("Details", rowOf("Shout") ?? undefined));
+    await settle();
+    expect(detailsOf("Shout")?.textContent).toContain("Removing it waits for your approval");
+    expect(button("Review", detailsOf("Shout") ?? undefined)).not.toBeNull();
+    await act(async () => answer!({ stage: "rejected" }));
+    await settle(4);
+    expect(detailsOf("Shout")?.textContent).toContain("You did not approve this change.");
+    await view.unmount();
+  });
+});
+
+describe("adding tools", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const openDialog = async () => {
+    await openSection("create");
+    await click(button("New custom tool"));
+    await settle(6);
+    return document.querySelector('[role="dialog"]')!;
+  };
+
+  it("keeps the window and every typed word when a new tool fails its test, then saves over its own copy", async () => {
+    const write = vi.fn(async (pack: Record<string, unknown>, options: { replace?: boolean }) => {
+      void options;
+      return { ok: true, id: `tools/custom/${String(pack["slug"])}` };
+    });
+    let passes = false;
+    const view = await mountTools({
+      writeToolPack: write,
+      verifyCapability: async () => (passes ? { ok: true } : { ok: false, error: "line 3: oops" }),
+    });
+    const dialog = await openDialog();
+    await type(dialog.querySelector('[aria-label="Tool name"]'), "Title Maker");
+    await click(button("Save and test", dialog));
+    await settle(8);
+    expect(dialog.isConnected).toBe(true);
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain("line 3: oops");
+    expect(dialog.querySelector<HTMLInputElement>('[aria-label="Tool name"]')?.value).toBe(
+      "Title Maker",
+    );
+    expect(write.mock.calls[0]![1].replace).toBeUndefined();
+    passes = true;
+    await click(button("Save and test", dialog));
+    await settle(8);
+    // The failed copy is this window's own: going over it needs no question.
+    expect(write.mock.calls[1]![1].replace).toBe(true);
+    await view.unmount();
+  });
+
+  it("never writes over an installed tool without a yes, and can keep both", async () => {
+    const write = vi.fn(async (pack: Record<string, unknown>, options: { replace?: boolean }) => {
+      void options;
+      return { ok: true, id: `tools/custom/${String(pack["slug"])}` };
+    });
+    const view = await mountTools({
+      writeToolPack: write,
+      verifyCapability: async () => ({ ok: true }),
+    });
+    const dialog = await openDialog();
+    await type(dialog.querySelector('[aria-label="Tool name"]'), "Shout");
+    await click(button("Save and test", dialog));
+    await settle(4);
+    expect(write).not.toHaveBeenCalled();
+    expect(dialogBox()?.textContent).toContain("Replace Shout?");
+    await click(button("Keep both", dialogBox() ?? undefined));
+    await settle(8);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(write.mock.calls[0]![0]).toMatchObject({ name: "Shout 2", slug: "shout-2" });
+    expect(write.mock.calls[0]![1].replace).toBeUndefined();
+    await view.unmount();
+  });
+
+  it("starts from a template in either language, and asks before it replaces what was typed", async () => {
+    const view = await mountTools();
+    const dialog = await openDialog();
+    const [from, language] = Array.from(dialog.querySelectorAll("select"));
+    const code = () => dialog.querySelector<HTMLTextAreaElement>('[aria-label^="Tool code"]')!;
+    await choose(from!, "multi");
+    expect(code().value).toContain("average");
+    await choose(language!, "python");
+    expect(code().value).toContain("def run(input)");
+    expect(dialog.textContent).toContain("always rated exec");
+    await type(code(), "def run(input):\n    return 1\n");
+    await choose(from!, "blank");
+    expect(dialogBox()?.textContent).toContain("Replace what you wrote?");
+    expect(code().value).toContain("return 1");
+    await view.unmount();
+  });
+
+  it("imports what is dropped, and keeps the outcome and what was left out on the page", async () => {
+    const importPaths = vi.fn(async () => ({
+      ok: true,
+      installed: ["tools/custom/a", "tools/custom/b"],
+      drafts: ["tools/custom/b"],
+      verification: [{ id: "tools/custom/a", ok: false, error: "a: no run()" }],
+      skipped: [{ file: "setup.exe", reason: "programs are not imported with a tool" }],
+    }));
+    const view = await mountTools({
+      importToolPaths: importPaths,
+      pathForFile: (file: File) => `C:\\Downloads\\${file.name}`,
+    });
+    await openSection("create");
+    const zone = document.querySelector('[aria-label="Drop a tool here"]')!;
+    const drop = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(drop, "dataTransfer", { value: { files: [new File(["x"], "a.zip")] } });
+    await act(async () => {
+      zone.dispatchEvent(drop);
+    });
+    await settle(8);
+    expect(importPaths).toHaveBeenCalledWith(["C:\\Downloads\\a.zip"]);
+    const report = document.querySelector('[aria-label="What the import did"]');
+    expect(report?.textContent).toContain("a: no run()");
+    expect(report?.textContent).toContain("It has no code yet");
+    expect(report?.textContent).toContain("setup.exe");
+    // It is still there after a look at another section.
+    await openSection("tools");
+    await openSection("create");
+    expect(document.querySelector('[aria-label="What the import did"]')).not.toBeNull();
+    await view.unmount();
+  });
+
+  it("saves a sample tool in either language", async () => {
+    const template = vi.fn(async () => ({ ok: true, path: "C:\\x" }));
+    const view = await mountTools({ saveToolTemplate: template });
+    await openSection("create");
+    await click(button("JavaScript sample"));
+    await settle(4);
+    await click(button("Python sample"));
+    await settle(4);
+    expect(template.mock.calls).toEqual([["js"], ["python"]]);
     await view.unmount();
   });
 });

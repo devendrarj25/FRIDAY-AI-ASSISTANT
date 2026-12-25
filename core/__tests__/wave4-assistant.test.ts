@@ -221,7 +221,9 @@ describe("mind, loops, and eval", () => {
     resetOpenLoops();
     const draft = everydayPlan("draft a message to Riya");
     expect(draft?.needsApproval).toBe(true);
-    expect(everydayPlan("set a timer for 5 minutes")?.text).toMatch(/open loop/i);
+    // A timer is started by the Timers toolkit, never noted down as if it ran.
+    expect(everydayPlan("set a timer for 5 minutes")).toBeNull();
+    expect(listOpenLoops().some((loop) => /timer/i.test(loop.text))).toBe(false);
     forgetOwner("all");
     noteOwnerUtterance("my goal is a quiet morning");
     expect(ownerSnapshot().goals[0]).toMatch(/quiet morning/);

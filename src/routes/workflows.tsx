@@ -29,6 +29,7 @@ import {
   blankWorkflowDraft,
   forgeWorkflow,
   listWorkflowStepCatalog,
+  normalizeWorkflowSteps,
   runWorkflowPack,
   saveWorkflowPack,
   type WorkflowDraft,
@@ -64,14 +65,6 @@ export const Route = createFileRoute("/workflows")({
   component: WorkflowsPage,
 });
 
-type WorkflowStepView = {
-  id: string;
-  label: string;
-  kind: string;
-  ref: string;
-  risk: string;
-};
-
 type WorkflowRow = {
   id: string;
   name: string;
@@ -83,7 +76,7 @@ type WorkflowRow = {
   origin: "app" | "workspace" | "";
   layer?: CapabilityStatus | undefined;
   permissions: string[];
-  steps: WorkflowStepView[];
+  steps: WorkflowStep[];
   risk: string;
   enabled: boolean;
 };
@@ -101,14 +94,8 @@ function asDraft(row: WorkflowRow): WorkflowDraft {
     description: row.summary,
     category: row.category || "saved",
     schedule: row.schedule || "on demand",
-    steps: (row.steps.length ? row.steps : blankWorkflowDraft().steps).map((step, index) => ({
-      id: step.id || `s${index + 1}`,
-      label: step.label,
-      kind: (["skill", "tool", "agent", "module", "connector", "note"].includes(step.kind)
-        ? step.kind
-        : "note") as WorkflowStep["kind"],
-      ref: step.ref,
-      risk: step.risk === "write" || step.risk === "exec" ? step.risk : "safe",
+    steps: (row.steps.length ? row.steps : blankWorkflowDraft().steps).map((step) => ({
+      ...step,
     })),
     risk: row.risk === "write" || row.risk === "exec" ? row.risk : "safe",
   };
@@ -158,13 +145,7 @@ function WorkflowsPage() {
             origin: item.origin,
             layer: item.status,
             permissions: item.permissions || [],
-            steps: (item.steps || []).map((step, index) => ({
-              id: step.id || `s${index + 1}`,
-              label: step.label,
-              kind: step.kind,
-              ref: step.ref,
-              risk: step.risk,
-            })),
+            steps: normalizeWorkflowSteps(item.steps),
             risk: item.risk,
             enabled: item.enabled,
           }))

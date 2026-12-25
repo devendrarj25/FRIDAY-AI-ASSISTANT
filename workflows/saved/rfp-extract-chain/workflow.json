@@ -27,34 +27,52 @@
     },
     {
       "id": "s3",
-      "label": "Extract text from a named PDF",
+      "label": "Find PDFs in the FRIDAY folder",
       "kind": "tool",
-      "ref": "tools/filesystem/docs-extract",
+      "ref": "tools/filesystem/code-search",
+      "action": "files",
+      "args": {
+        "glob": "*.pdf",
+        "path": ".",
+        "type": "file",
+        "maxHits": 200
+      },
       "risk": "safe"
     },
     {
       "id": "s4",
+      "label": "Extract text from the PDF you name, or the first one found",
+      "kind": "tool",
+      "ref": "tools/documents/documents",
+      "action": "extract",
+      "args": {
+        "path": "{{file || previous.paths.0}}"
+      },
+      "risk": "safe"
+    },
+    {
+      "id": "s5",
       "label": "Load RFI checklist",
       "kind": "skill",
       "ref": "skills/custom/con-rfi-checklist",
       "risk": "safe"
     },
     {
-      "id": "s5",
+      "id": "s6",
       "label": "Load safety-general checklist",
       "kind": "skill",
       "ref": "skills/custom/con-safety-general",
       "risk": "safe"
     },
     {
-      "id": "s6",
+      "id": "s7",
       "label": "Draft missing-field questions",
       "kind": "skill",
       "ref": "skills/custom/com-ask-update",
       "risk": "safe"
     },
     {
-      "id": "s7",
+      "id": "s8",
       "label": "Keep the extract local",
       "kind": "note",
       "ref": "rfp-extract",

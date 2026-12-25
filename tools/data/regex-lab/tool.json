@@ -49,7 +49,14 @@
         "flags": ""
       },
       "approvalPrompt": null,
-      "phrases": ["does {pattern} match {text}", "ye regex match karta hai kya"]
+      "phrases": [
+        "does {pattern} match {text}",
+        "ye regex match karta hai kya",
+        "test regex {pattern} on {text}",
+        "test the regex {pattern}",
+        "{pattern} regex ko {text} par test karo",
+        "इस regex को टेस्ट करो"
+      ]
     },
     "match_all": {
       "summary": "List every match with its position and groups",
@@ -93,7 +100,11 @@
         "flags": "g"
       },
       "approvalPrompt": null,
-      "phrases": ["find every {pattern} in this text", "saare matches nikalo"]
+      "phrases": [
+        "find every {pattern} in this text",
+        "saare matches nikalo",
+        "find all matches of {pattern} in {text}"
+      ]
     },
     "replace": {
       "summary": "Replace matches ($1, $<name> and $& work)",
@@ -137,7 +148,12 @@
         "flags": "g"
       },
       "approvalPrompt": null,
-      "phrases": ["replace {pattern} with {replacement}", "regex se replace karo"]
+      "phrases": [
+        "replace {pattern} with {replacement}",
+        "regex se replace karo",
+        "replace {pattern} with {replacement} in {text} with regex",
+        "regex replace"
+      ]
     },
     "split": {
       "summary": "Split text on a pattern",
@@ -175,7 +191,12 @@
         "flags": ""
       },
       "approvalPrompt": null,
-      "phrases": ["split this text on {pattern}"]
+      "phrases": [
+        "split this text on {pattern}",
+        "split this text on the regex {pattern}",
+        "is text ko {pattern} par todo",
+        "regex se text ko tukdo me baanto"
+      ]
     },
     "explain": {
       "summary": "Explain a pattern step by step",
@@ -205,7 +226,9 @@
         "what does {pattern} mean",
         "explain this regex",
         "ye regex kya karta hai",
-        "इस regex का मतलब बताओ"
+        "इस regex का मतलब बताओ",
+        "explain the regex {pattern}",
+        "{pattern} regex ka matlab batao"
       ]
     },
     "escape": {
@@ -232,7 +255,11 @@
         "text": "price (USD) $5.00"
       },
       "approvalPrompt": null,
-      "phrases": ["escape {text} for a regex"]
+      "phrases": [
+        "escape {text} for a regex",
+        "escape this text for a regex",
+        "{text} ko regex ke liye escape karo"
+      ]
     },
     "build": {
       "summary": "A checked pattern for a common format",

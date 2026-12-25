@@ -404,6 +404,11 @@ function create(deps = {}) {
         needsProbe: true,
         build: (src, out, info) => {
           if (!hasVideo(info)) throw new Error("This file has no video.");
+          const wanted = Number(input.targetMB) * 1024 * 1024;
+          if (wanted > 0 && info.bytes && info.bytes <= wanted)
+            throw new Error(
+              `This video is already ${(info.bytes / 1024 / 1024).toFixed(1)} MB, under the ${input.targetMB} MB you asked for, so nothing was written.`,
+            );
           return {
             args: A.compressVideoArgs(src, out, {
               targetMB: input.targetMB,
@@ -416,17 +421,18 @@ function create(deps = {}) {
         },
       });
       // A "compressed" copy that came out larger is no use: it is removed and the answer says so.
-      if (got.ok && got.before && got.bytes >= got.before && !input.targetMB) {
+      if (got.ok && got.before && got.bytes >= got.before) {
         fs.rmSync(got.out, { force: true });
         return {
           ok: false,
           notSmaller: true,
           before: got.before,
-          error:
-            "This video is already compact: at that quality the copy came out larger, so it was not kept. Give a size (targetMB) or a higher crf.",
+          error: input.targetMB
+            ? "The copy did not come out smaller than the original, so it was not kept. Give a smaller size (targetMB)."
+            : "This video is already compact: at that quality the copy came out larger, so it was not kept. Give a size (targetMB) or a higher crf.",
         };
       }
-      return got.ok && got.before ? { ...got, saved: Math.max(0, got.before - got.bytes) } : got;
+      return got.ok && got.before ? { ...got, saved: got.before - got.bytes } : got;
     },
 
     resize_video(input, ctx) {

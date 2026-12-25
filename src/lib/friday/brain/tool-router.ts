@@ -12,9 +12,36 @@
 
 import type { ToolActionInfo, ToolParamSchema, ToolParamsSchema } from "../capability-trees";
 import { capabilityRegistry } from "./capability-registry";
-import { shortlist } from "./intent-examples";
-import { routable } from "./lexicon";
+import { foldScript, routable } from "./lexicon";
+import { dueFromText, parseWhen } from "../speech-parse";
 import { invokeToolPack, listToolPacks, type ToolPackManifest } from "./tool-forge";
+import {
+  aligned,
+  CHANGE_WORDS,
+  COLOR_RE,
+  commandPart,
+  FILE_RE,
+  HOST_RE,
+  isCommandWord,
+  isSmallWord,
+  kindOfPath,
+  meaningWords,
+  orderShape,
+  phraseAsks,
+  PhraseBook,
+  phraseRefuses,
+  plainForms,
+  pointsBack,
+  QUOTED_RE,
+  readsLikeTalk,
+  REPO_RE,
+  requestSteps,
+  sameWord,
+  trimEdges,
+  UNIX_PATH_RE,
+  URL_RE,
+  WIN_PATH_RE,
+} from "./tool-phrases";
 import { turnDone, turnMark } from "./turn-timing";
 
 export type ToolRun = {
@@ -37,6 +64,8 @@ export type ToolRun = {
   offline?: boolean;
   /** Picked but not run, because a required argument was missing from the request. */
   skipped?: boolean;
+  /** Named by the owner but switched off in Tools, so it was not run. */
+  off?: boolean;
 };
 
 /** One routable thing: a v1 pack, one action of a toolkit, or a legacy alias of one action. */
@@ -57,6 +86,12 @@ export type ActionPick = ActionEntry & {
   given?: number;
   /** An enum argument (a mode, a unit) was said in the request's own words. */
   saidEnum?: boolean;
+  /** The part of a chain this action answers; its arguments are read from these words only. */
+  step?: string;
+  /** The part of the score an example phrase gives: an action that changes something needs it high. */
+  close?: number;
+  /** The example phrase the request says. */
+  by?: string;
 };
 
 const STOP = new Set([
@@ -178,7 +213,6 @@ const GENERIC = new Set([
   "days",
 ]);
 
-const SEQUENCE = /\b(then|after that|and then|also|plus|followed by|next)\b/i;
 const MAX_SEQUENCE = 3;
 export const MIN_SCORE = 0.6;
 /** The most toolkits one request scores (a catalogue of 50 is never scored whole). */
@@ -252,6 +286,8 @@ type ToolIndex = {
   signature: string;
   byToken: Map<string, number[]>;
   tools: ToolPackManifest[];
+  /** What the example phrases of every action say, and how rare each word is across the catalogue. */
+  book: PhraseBook<string>;
 };
 
 let cachedIndex: ToolIndex | null = null;
@@ -268,7 +304,7 @@ function signatureOf(tools: ToolPackManifest[]): string {
             (action) =>
               `${action.name}${action.enabled ? 1 : 0}${action.effectiveRisk}${
                 extrasOf(action).health?.ok === false ? "h" : ""
-              }${needsNetwork(action) ? "n" : ""}${phrasesOf(action).length}`,
+              }${needsNetwork(action) ? "n" : ""}${phrasesOf(action).join("/")}`,
           )
           .join(",")}`,
     )
@@ -306,11 +342,41 @@ function buildIndex(tools: ToolPackManifest[]): ToolIndex {
       }
     }
   });
-  return { signature: signatureOf(tools), byToken, tools };
+  return { signature: signatureOf(tools), byToken, tools, book: phraseBook(tools) };
+}
+
+const actionKey = (tool: ToolPackManifest, action: string) => `${tool.id}#${action}`;
+
+/** The words an argument of this action can be: the values of its modes, and units or currencies when it converts. */
+function valueWords(action: ToolActionInfo): string {
+  const properties = action.params?.properties ?? {};
+  const values = Object.values(properties).flatMap((schema) =>
+    Array.isArray(schema.enum) ? schema.enum.map(String) : [],
+  );
+  if ("value" in properties && "from" in properties) values.push("feet celsius");
+  if ("amount" in properties && "from" in properties)
+    values.push("dollar rupee euro pound usd inr");
+  return values.map(humanize).join(" , ");
+}
+
+function phraseBook(tools: ToolPackManifest[]): PhraseBook<string> {
+  const book = new PhraseBook<string>();
+  for (const tool of tools)
+    for (const action of tool.actions ?? [])
+      book.add(
+        actionKey(tool, action.name),
+        phrasesOf(action).length
+          ? phrasesOf(action)
+          : action.keywords.filter((keyword) => /\S\s+\S/.test(keyword)),
+        `${humanize(action.name)} ${action.summary} ${action.keywords.join(" ")} ${tool.name} ${(tool.keywords ?? []).join(" ")}`,
+        valueWords(action),
+      );
+  return book;
 }
 
 export function resetToolIndex(): void {
   cachedIndex = null;
+  lastRank = null;
   lastScored = 0;
 }
 
@@ -319,15 +385,22 @@ export function lastToolScoredCount(): number {
 }
 
 export function toolIndex(tools: ToolPackManifest[]): ToolIndex {
+  if (cachedIndex?.tools === tools) return cachedIndex;
   const signature = signatureOf(tools);
-  if (cachedIndex && cachedIndex.signature === signature) return cachedIndex;
+  if (cachedIndex && cachedIndex.signature === signature) {
+    // The same catalogue read again: its words are the same, its rows are the new ones.
+    cachedIndex = { ...cachedIndex, tools };
+    return cachedIndex;
+  }
   cachedIndex = buildIndex(tools);
   return cachedIndex;
 }
 
 export function candidateTools(prompt: string, tools: ToolPackManifest[]): ToolPackManifest[] {
-  prompt = routable(prompt);
+  const text = commandPart(prompt).command;
+  prompt = routable(text);
   const index = toolIndex(tools);
+  const position = new Map(index.tools.map((tool, i) => [tool, i] as const));
   // Each toolkit a word of the request finds, weighed by how rare the word is (a word in one toolkit says more than
   // a word in twenty).
   const weight = new Map<number, number>();
@@ -336,27 +409,32 @@ export function candidateTools(prompt: string, tools: ToolPackManifest[]): ToolP
     if (!list) continue;
     for (const i of list) weight.set(i, (weight.get(i) ?? 0) + 1 / list.length);
   }
-  const found = [...weight.keys()].map((i) => index.tools[i]!);
+  // An action whose own example phrases read like the request brings its toolkit in, in any script.
+  const said = meaningWords(text);
+  const near = index.book.near(said);
+  if (near.size)
+    index.tools.forEach((tool, i) => {
+      let best = 0;
+      for (const action of tool.actions ?? []) {
+        const key = actionKey(tool, action.name);
+        if (!near.has(key)) continue;
+        const { alike, touched } = index.book.likeness(said, key);
+        best = Math.max(best, 3 * alike + touched);
+      }
+      if (best > 0.6) weight.set(i, (weight.get(i) ?? 0) + best);
+    });
+  const found = [...weight.keys()].sort((x, y) => x - y).map((i) => index.tools[i]!);
   if (found.length <= MAX_CANDIDATE_TOOLS) return found;
   // A catalog of hundreds is not all scored: the closest few are (at most MAX_CANDIDATE_TOOLS), and a tool the prompt
   // names comes first.
-  const position = new Map(index.tools.map((tool, i) => [tool, i] as const));
   const lower = prompt.toLowerCase();
   const named = (tool: ToolPackManifest) =>
     tool.name.length >= 4 && lower.includes(tool.name.toLowerCase()) ? 1 : 0;
-  // A phrase of one of its actions said with every slot filled ("read {path}" → "read package.json") weighs most.
-  const text = lower;
-  for (const tool of found) {
-    const i = position.get(tool)!;
-    if ((tool.actions ?? []).some((action) => phraseHit(text, action)))
-      weight.set(i, (weight.get(i) ?? 0) + 2);
-  }
-  const pool = shortlist(prompt, found, (tool) => ({ name: tool.name, text: toolText(tool) }));
-  return [...pool]
-    .sort((a, b) => {
-      const ia = position.get(a)!;
-      const ib = position.get(b)!;
-      return named(b) - named(a) || (weight.get(ib) ?? 0) - (weight.get(ia) ?? 0) || ia - ib;
+  return found
+    .sort((x, y) => {
+      const ix = position.get(x)!;
+      const iy = position.get(y)!;
+      return named(y) - named(x) || (weight.get(iy) ?? 0) - (weight.get(ix) ?? 0) || ix - iy;
     })
     .slice(0, MAX_CANDIDATE_TOOLS);
 }
@@ -396,7 +474,14 @@ export function routableEntry(entry: ActionEntry): boolean {
   );
 }
 
-type Scored = { score: number; pos: number };
+type Scored = {
+  score: number;
+  pos: number;
+  /** The part of the score an example phrase gives (not single words): what an order must reach. */
+  close?: number;
+  /** The example phrase the request says. */
+  by?: string;
+};
 
 const at = (text: string, needle: string) => {
   const index = text.indexOf(needle);
@@ -433,12 +518,73 @@ function scoreV1(text: string, tool: ToolPackManifest): Scored {
   };
 }
 
+/** One request, read once: its words for the word score, its meaning words and the kinds of the files it names. */
+type Request = {
+  text: string;
+  said: string[];
+  raw: string;
+  kinds: Set<string>;
+  book: PhraseBook<string>;
+  /** A story, a "how do I", an "if" or a "do not": no request unless a phrase says it that way. */
+  talk: boolean;
+  /** An order to change something ("restart my pc", "pc restart karo"), not a question about it. */
+  orders: boolean;
+};
+
+const requestOf = (prompt: string, book: PhraseBook<string>): Request => {
+  const { command } = commandPart(prompt);
+  const said = meaningWords(writeNumbers(command));
+  const shape = orderShape(command);
+  return {
+    text: routable(command).toLowerCase(),
+    said,
+    raw: foldScript(writeNumbers(command)),
+    kinds: new Set(pieces(command).paths.map(kindOfPath).filter(Boolean)),
+    book,
+    talk: !shape.order,
+    orders:
+      !shape.question &&
+      (CHANGE_WORDS.has(said[0] ?? "") ||
+        /(?:^|\s)(?:karo|kardo|kar do|kijiye|kar dena|कर do)[\s.!।]*$/.test(foldScript(command))),
+  };
+};
+
 /** How well a request names one entry. 1 = named outright; 0.6 is the floor for running it. */
 export function scoreEntry(prompt: string, entry: ActionEntry): number {
-  return scoreEntryAt(routable(prompt).toLowerCase(), entry).score;
+  return scoreEntryAt(requestOf(prompt, phraseBook([entry.tool])), entry).score;
 }
 
-function scoreEntryAt(text: string, entry: ActionEntry): Scored {
+const kindCache = new WeakMap<ToolPackManifest, Set<string>>();
+
+/** The kinds of file a toolkit is about, by its own name and keywords (none for a toolkit that takes any file). */
+function kindsOf(tool: ToolPackManifest): Set<string> {
+  let kinds = kindCache.get(tool);
+  if (!kinds) {
+    const own = new Set(meaningWords(`${tool.name} ${(tool.keywords ?? []).join(" , ")}`));
+    kinds = new Set(
+      [
+        "pdf",
+        "image",
+        "video",
+        "audio",
+        "sheet",
+        "zip",
+        "word",
+        "database",
+        "json",
+        "markdown",
+      ].filter((kind) => own.has(kind)),
+    );
+    // One kind among other keywords ("print a pdf") does not make a toolkit about that kind; its name, or two, does.
+    const title = new Set(meaningWords(tool.name));
+    if (kinds.size === 1 && ![...kinds].some((kind) => title.has(kind))) kinds = new Set();
+    kindCache.set(tool, kinds);
+  }
+  return kinds;
+}
+
+function scoreEntryAt(request: Request, entry: ActionEntry): Scored {
+  const { text } = request;
   const { tool, action } = entry;
   if (!action) return scoreV1(text, tool);
   const none = { score: 0, pos: Number.POSITIVE_INFINITY };
@@ -446,16 +592,57 @@ function scoreEntryAt(text: string, entry: ActionEntry): Scored {
     // A legacy id said in words ("base64 encode", "word count", "dns lookup") names this action and its preset.
     const legacy = tail(entry.alias).toLowerCase();
     const spoken = humanize(legacy);
-    if (legacy.length >= 4 && text.includes(legacy)) return { score: 1, pos: at(text, legacy) };
-    if (spoken.length >= 6 && spoken.includes(" ") && text.includes(spoken))
-      return { score: 1, pos: at(text, spoken) };
+    const whole = (name: string) => wordOf(name).test(text);
+    const name = [legacy, spoken].find(
+      (item) => (item === legacy ? item.length >= 4 : /^(?=.{6}).* /.test(item)) && whole(item),
+    );
+    if (name !== undefined) {
+      if (!phrasesOf(action).length) return { score: 1, pos: at(text, name) };
+      // What is said besides the old name counts ("clear the clipboard history" is not the history itself).
+      const { covered } = request.book.likeness(request.said, actionKey(tool, action.name));
+      return { score: 1 - 0.3 * (1 - covered), pos: at(text, name) };
+    }
     return none;
   }
   // The action's own phrases ("will it rain {place}", "kal {place} me barish hogi", "read {path}") name it when one
   // matches the request with every slot filled sensibly; the better of that and the word score counts.
-  const phrased = phraseHit(text, action);
   const worded = scoreWords(text, entry);
-  return phrased && phrased.score > worded.score ? phrased : worded;
+  if (!phrasesOf(action).length) {
+    // An owner's own tool without example phrases: its keywords of several words are read like phrases ("compress pdf"
+    // is "compressing pdfs" too).
+    const { alike } = request.book.likeness(request.said, actionKey(tool, action.name));
+    return alike >= 0.9 && worded.score < 0.8 ? { score: 0.8, pos: 0 } : worded;
+  }
+  const phrased = phraseHit(request, action);
+  const { alike, covered } = request.book.likeness(request.said, actionKey(tool, action.name));
+  // The action has example phrases: single words of it said in some other sentence are weak evidence, and a story,
+  // a "how do I" or an "if" is no request at all unless a phrase itself says it that way.
+  const gap = 0.65 * (1 - covered) + (request.talk ? 0.25 : 0);
+  const loose =
+    worded.score >= 1
+      ? 1 - 0.3 * (1 - alike)
+      : worded.score - 0.32 * (1 - Math.min(1, alike / 0.55)) - gap;
+  const close = Math.max(phrased?.score ?? 0, alike * 0.98 - gap);
+  const best = Math.max(close, loose);
+  // "Turn off the wifi" is not a question about the wifi: a reading action does not stand in for a change it does not
+  // know, or for an order that opens with one, unless a phrase of its own says it so.
+  const key = actionKey(tool, action.name);
+  const change = request.said.filter((word) => CHANGE_WORDS.has(word));
+  const standsIn =
+    !changesThings(entry) &&
+    (phrased?.score ?? 0) < 0.7 &&
+    change.length > 0 &&
+    (request.orders || change.some((word) => !request.book.knows(key, word)));
+  // A named file decides between look-alikes: a pdf is not read by the image toolkit.
+  const kinds = kindsOf(tool);
+  const wrongKind =
+    request.kinds.size > 0 && kinds.size > 0 && ![...request.kinds].some((kind) => kinds.has(kind));
+  return {
+    score: Math.max(0, best - (wrongKind ? 0.3 : 0) - (standsIn ? 0.6 : 0)),
+    close: Math.max(0, close - (wrongKind ? 0.3 : 0)),
+    pos: Number.isFinite(phrased?.pos ?? NaN) ? phrased!.pos : worded.pos,
+    ...(phrased && phrased.score >= best ? { by: phrased.by! } : {}),
+  };
 }
 
 function scoreWords(text: string, entry: ActionEntry): Scored {
@@ -477,8 +664,7 @@ function scoreWords(text: string, entry: ActionEntry): Scored {
     [...toolWords].some((word) =>
       word.includes(" ") ? text.includes(word) : promptWords.has(word),
     );
-  const actionNamed =
-    actionWords.length >= 3 && new RegExp(`\\b${escape(actionWords)}\\b`).test(text);
+  const actionNamed = actionWords.length >= 3 && wordOf(actionWords).test(text);
 
   if (actionNamed && toolNamed) return { score: 1, pos: at(text, actionWords) };
   // A two-word action name said in full ("find duplicates", "local ip", "text stats") names it outright.
@@ -493,7 +679,7 @@ function scoreWords(text: string, entry: ActionEntry): Scored {
     .filter((item) => item.length >= 3)
     .filter(
       (item) =>
-        new RegExp(`\\b${escape(item)}\\b`).test(text) ||
+        wordOf(item).test(text) ||
         (item.includes(" ") &&
           item.split(/\s+/).every((part) => part.length >= 3 && promptWords.has(part))),
     );
@@ -549,6 +735,19 @@ function scoreWords(text: string, entry: ActionEntry): Scored {
   };
 }
 
+const wordRegexes = new Map<string, RegExp>();
+
+/** A name as whole words of a text, compiled once. */
+function wordOf(name: string): RegExp {
+  let re = wordRegexes.get(name);
+  if (!re) {
+    re = new RegExp(`(?<![a-z0-9_])${escape(name)}(?![a-z0-9_])`);
+    if (wordRegexes.size > 8000) wordRegexes.clear();
+    wordRegexes.set(name, re);
+  }
+  return re;
+}
+
 function escape(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -574,10 +773,14 @@ const SLOT_TEMPLATES = [
 
 const SLOT_NUMBER = "(-?\\d+(?:[.,]\\d+)?)";
 const SLOT_TEXT = "(.+?)";
-const SLOT_TAIL = "([^?!;:।\\n]+)";
+const SLOT_TAIL = "((?:[^?!;:।\\n]|[?!:](?=\\S))+)";
 
 type Template = { re: RegExp; slots: string[]; literal: string[] };
 const templateCache = new Map<string, Template | null>();
+
+/** A free slot that holds whole sentences; any other free slot is a name or a short phrase. */
+const LONG_TEXT =
+  /^(?:text|message|query|content|body|goal|intent|original|html|meaning|sql|code|command)$/i;
 
 function compileTemplate(
   phrase: string,
@@ -588,10 +791,19 @@ function compileTemplate(
   const slots: string[] = [];
   const literal: string[] = [];
   let ok = true;
-  const words = phrase.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const parts = plainForms(phrase).split(/\s+/).filter(Boolean);
+  let source = "";
   // Word by word: a word is literal text, a slot, or both ("{part}%"); words are joined by any whitespace.
-  const tokens = words.map((word, index) =>
-    word
+  parts.forEach((word, index) => {
+    const last = index === parts.length - 1;
+    let gap = last ? "" : "\\s+";
+    if (!word.includes("{")) {
+      literal.push(word);
+      const form = sameWord(word, last);
+      source += form.optional ? `(?:${form.source}\\s+)?` : form.source + gap;
+      return;
+    }
+    const piece = word
       .split(/(\{[a-z_][a-z0-9_]*\})/i)
       .filter(Boolean)
       .map((part) => {
@@ -615,32 +827,82 @@ function compileTemplate(
         if (Array.isArray(values) && values.length)
           return `(${values
             .flatMap((v) => [String(v), ...(ENUM_SYNONYMS[String(v).toLowerCase()] ?? [])])
-            .map((v) => escape(v.toLowerCase()))
+            .map((v) => foldScript(v))
+            .sort((x, y) => y.length - x.length)
+            .map(escape)
             .join("|")})`;
+        // A path or a link is one word (or a quoted text), so what follows it stays outside.
+        if (URL_PARAM.test(name)) return "(\\S+)";
+        if (pathParam(name, properties[name]!)) return "(\"[^\"]+\"|'[^']+'|“[^”]+”|\\S+)";
         // The last slot of the phrase runs to the end of the clause; any other stops at the next literal word.
-        return index === words.length - 1 ? SLOT_TAIL : SLOT_TEXT;
+        return last ? SLOT_TAIL : SLOT_TEXT;
       })
-      .join(""),
-  );
+      .join("");
+    if (last) gap = "";
+    source += piece + gap;
+  });
   if (!ok || !slots.length) {
     templateCache.set(key, null);
     return null;
   }
   // Words around the phrase are allowed; a slot at either end stops at punctuation or the end.
-  const re = new RegExp(`(?:^|[\\s,;:¿¡])${tokens.join("\\s+")}(?=$|[\\s?.!,;:।])`, "i");
+  const re = new RegExp(`(?:^|[\\s,;:¿¡])${source}(?=$|[\\s?.!,;:।])`, "diu");
   const out = { re, slots, literal };
+  if (templateCache.size > 8000) templateCache.clear();
   templateCache.set(key, out);
   return out;
 }
 
 const looksLikePathValue = (value: string) =>
   !/^https?:\/\//i.test(value) &&
+  !URL_LIKE.test(value) &&
   (/[\\/]/.test(value) || /\.[a-z0-9]{1,8}$/i.test(value)) &&
-  !/\s/.test(value);
+  (!/\s/.test(value) || /^(?:[A-Za-z]:\\|~?\/)/.test(value) || /\.[a-z0-9]{1,8}$/i.test(value));
+const URL_LIKE = /^(?:www\.)?[a-z0-9-]+\.(?:com|org|net|in|io|dev|ai|co|gov|edu)$/i;
+
+/** Does this param take a path? By its name, and for an everyday name ("from", "source") by what it says it is. */
+function pathParam(name: string, schema: ToolParamSchema): boolean {
+  if (/^[ab]$/.test(name)) return /\bfolder\b/i.test(aboutOf(schema));
+  if (!PATH_PARAM.test(name) || Array.isArray(schema.enum)) return false;
+  if (!/^(?:from|to|input|source|dest|target|local|remote|output)$/i.test(name)) return true;
+  // "from" and "to" of a tool that does not say what they are: units, dates and names as often as files.
+  const about = aboutOf(schema);
+  if (!about) return !/^(?:from|to)$/i.test(name);
+  return /\b(?:files?|folders?|path|archive|program to|document'?s|copy to|source\.|destination\.)/i.test(
+    about,
+  );
+}
+
+/** Words that are no program, window or thing to act on, whatever verb is said with them. */
+const NOT_A_NAME =
+  /^(?:(?:all|every|any|some|saari|saare|sab)(?:\s.*)?|it|this|that|them|everything|light|lights|tv|fan|ac|door|gate|window|music|song|gaana|gana|bakwas|mazak|natak|shor|baat|baatein|book|eyes|mouth|muh|aankhen|darwaza|darwaja|khidki|pankha|batti|dukaan|time|screen|laptop|computer|pc|life|love|zindagi|pyar|aaj|kal|today|tomorrow|latest|new|enough|up|down|wifi|bluetooth|internet|net|by|to|all|आज|कल)$/iu;
+
+/** Two things joined by "of" in Hindi ("serendipity ka matlab") are no single name. */
+const LINKED = /(?:^|\s)(?:ka|ki|ke|ko|का|की|के|को|with|from|at)(?=\s|$)/iu;
+
+const UNIT_NAME =
+  /^(?:mm|cm|m|km|in|ft|yd|mi|nm|g|kg|mg|lbs?|oz|st|t|ml|l|gal|c|f|k|°c|°f|[kmgtp]i?b|bytes?|bits?|kmph|mph|kph|km\/h|m\/s|knots?|psi|bar|pa|kpa|atm|j|kj|k?cal|k?wh|hp|w|kw|ha|(?:milli|centi|kilo)?(?:met(?:er|re)|gram|lit(?:er|re))s?|inch(?:es)?|foot|feet|yards?|miles?|kilos?|pounds?|ounces?|tons?|tonnes?|stones?|gallons?|cups?|pints?|celsius|centigrade|fahrenheit|kelvin|acres?|hectares?|(?:square|sq|cubic) \S+|seconds?|minutes?|hours?|days?|weeks?|months?|years?|(?:kilo|mega|giga|tera)bytes?|calories?|joules?|watts?|किलो|किलोमीटर|मील|ग्राम|लीटर|मीटर)$/iu;
+
+/** "2 to 4", "2 se 4", "1, 3" as the page range a PDF action reads. */
+function pageRange(value: string): string | undefined {
+  const range = value
+    .replace(/\s*(?:to|se|से|–|-)\s*/giu, "-")
+    .replace(/\s*(?:,|and|aur|और)\s*/giu, ",");
+  return /^\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*$/.test(range) ? range : undefined;
+}
 
 /** One slot value, or undefined when it does not fit its param (a path that is no path, a long free phrase). */
-function slotValue(name: string, schema: ToolParamSchema, raw: string): unknown {
-  const value = raw.trim().replace(/^["'“”`]+|["'“”`.,;:!?]+$/g, "");
+function slotValue(
+  name: string,
+  properties: Record<string, ToolParamSchema>,
+  raw: string,
+): unknown {
+  const schema = properties[name]!;
+  const whole = raw.trim();
+  const quoted = /^(["'“`])([\s\S]+)["'”`]$/.exec(whole);
+  const value = quoted
+    ? quoted[2]!.trim()
+    : whole.replace(/^["'“”`]+|["'“”`.,;:!?।]+$/g, "").trim();
   if (!value) return undefined;
   const type = schema.type ?? "string";
   if (type === "number" || type === "integer") {
@@ -648,13 +910,37 @@ function slotValue(name: string, schema: ToolParamSchema, raw: string): unknown 
     return Number.isFinite(n) ? n : undefined;
   }
   if (Array.isArray(schema.enum)) return enumHit(value, schema.enum);
+  if (type !== "string") return undefined;
   if (URL_PARAM.test(name)) return /^https?:\/\//i.test(value) ? value : undefined;
-  if (PATH_PARAM.test(name) && !/^(?:from|to)$/i.test(name))
-    return looksLikePathValue(value) ? value : undefined;
-  // A free slot is a name or a short phrase, never half the sentence.
-  if (value.split(/\s+/).length > 5 || value.length > 80) return undefined;
-  return value;
+  if (HOST_PARAM.test(name)) return hostOf(value);
+  if (pathParam(name, schema))
+    return looksLikePathValue(value) || (quoted && value.length <= 200) ? value : undefined;
+  if (REPO_PARAM.test(name)) return REPO_RE.exec(value)?.[0] === value ? value : undefined;
+  if (quoted) return value;
+  // "from" and "to" next to an amount are currencies, next to a value units.
+  const side = /^(?:from|to)$/.test(name);
+  if (side && "amount" in properties) return currencyOf(value);
+  if (side && "value" in properties) return UNIT_NAME.test(value) ? value : undefined;
+  if (name === "pages") return pageRange(value);
+  if (TIME_PARAM.test(name)) return timeValue(name, schema, value);
+  // A free slot is a name or a short phrase, never half the sentence and never a piece of talk.
+  const tidy = trimEdges(value);
+  const longText = LONG_TEXT.test(name);
+  if (tidy.split(/\s+/).length > (longText ? 40 : 5) || tidy.length > (longText ? 1000 : 80))
+    return undefined;
+  if (PLACE_PARAM.test(name)) return placeValue(tidy);
+  if (longText) return value.replace(/^(?:please|friday)\s+|\s+(?:please|plz)$/giu, "");
+  if (readsLikeTalk(tidy) || NOT_A_NAME.test(tidy) || LINKED.test(tidy)) return undefined;
+  if (tidy.split(/\s+/).every(isCommandWord)) return undefined;
+  return tidy;
 }
+
+const hostOf = (value: string): string | undefined => {
+  const bare = value.replace(/^https?:\/\//i, "").replace(/[/:?#].*$/, "");
+  return /^(?:(?:[a-z0-9-]+\.)+[a-z]{2,24}|\d{1,3}(?:\.\d{1,3}){3}|localhost)$/i.test(bare)
+    ? bare.toLowerCase()
+    : undefined;
+};
 
 /** "what's" and "what is" read alike (a phrase may use either). */
 const contract = (text: string) =>
@@ -665,19 +951,28 @@ function matchTemplate(
   text: string,
   phrase: string,
   properties: Record<string, ToolParamSchema>,
-): { args: Record<string, unknown>; pos: number; strong: boolean } | null {
+): { args: Record<string, unknown>; pos: number; end: number; strong: boolean } | null {
   const template = compileTemplate(contract(phrase), properties);
   if (!template) return null;
-  const match = template.re.exec(contract(text));
-  if (!match) return null;
+  const source = aligned(contract(text));
+  const match = template.re.exec(source.folded);
+  const spans = (match as { indices?: ([number, number] | undefined)[] } | null)?.indices;
+  if (!match || !spans) return null;
   const args: Record<string, unknown> = {};
+  let quoted = 0;
   for (let i = 0; i < template.slots.length; i += 1) {
     const name = template.slots[i]!;
-    const value = slotValue(name, properties[name]!, match[i + 1] ?? "");
+    const span = spans[i + 1];
+    const raw = span ? source.original(span[0], span[1]) : "";
+    let value = span ? slotValue(name, properties, raw) : undefined;
+    // "a folder called invoices": the phrase says that a plain name follows.
+    if (value === undefined && NAMING.test(phrase) && pathParam(name, properties[name]!))
+      value = plainName(raw);
     if (value === undefined) return null;
+    if (/^\s*["“`]/.test(raw)) quoted += 1;
     args[name] = value;
   }
-  // A typed slot (number, enum, path, URL) or two words of the phrase's own are evidence; one everyday word
+  // A typed slot (number, enum, path, URL), text in quotes or two words of the phrase's own are evidence; one everyday word
   // around a free slot ("calculate {expression}") is only a hint.
   const typed = template.slots.every((name) => {
     const schema = properties[name]!;
@@ -686,18 +981,33 @@ function matchTemplate(
       schema.type === "integer" ||
       Array.isArray(schema.enum) ||
       URL_PARAM.test(name) ||
-      (PATH_PARAM.test(name) && !/^(?:from|to)$/i.test(name))
+      REPO_PARAM.test(name) ||
+      pathParam(name, schema)
     );
   });
   const own = template.literal.filter(
-    (word) =>
-      word.length >= 2 &&
-      !STOP.has(word) &&
-      !GENERIC.has(word) &&
-      !/^(?:is|me|in|ka|ki|ke|kya|what)$/.test(word),
+    (word) => word.length >= 2 && !STOP.has(word) && !SMALL_WORD.test(word),
   );
-  return { args, pos: match.index, strong: typed || own.length >= 2 };
+  const pos = match.index + (/^[\s,;:¿¡]/.test(match[0]) ? 1 : 0);
+  return {
+    args,
+    pos,
+    end: match.index + match[0].length,
+    strong: ((typed || quoted === template.slots.length) && own.length > 0) || own.length >= 2,
+  };
 }
+
+const NAMING = /(?:^|\s)(?:called|named|naam|नाम)(?=\s|$)/i;
+const plainName = (raw: string): string | undefined => {
+  const name = trimEdges(raw);
+  return /^[\p{L}\p{M}\p{N}_ .-]{2,60}$/u.test(name) &&
+    name.split(/\s+/).length <= 4 &&
+    !readsLikeTalk(name)
+    ? name
+    : undefined;
+};
+
+const SMALL_WORD = /^(?:is|me|in|ka|ki|ke|ko|kya|what|par|se|hai|karo|do|of|the|on|at)$/;
 
 /** Arguments the action's phrases (and the shared number templates) read from the request. */
 export function templateArgs(
@@ -707,51 +1017,119 @@ export function templateArgs(
 ): Record<string, unknown> {
   const properties = params?.properties ?? {};
   if (!Object.keys(properties).length) return {};
+  // The template that explains the most of the request wins ("average {column} in {path}" over "average {column}").
+  let best: { args: Record<string, unknown>; worth: number } | null = null;
   for (const phrase of [...phrases, ...SLOT_TEMPLATES]) {
     if (!phrase.includes("{")) continue;
     const hit = matchTemplate(String(prompt ?? ""), phrase, properties);
-    if (hit) return hit.args;
+    if (!hit) continue;
+    const worth = Object.keys(hit.args).length * 100 + phrase.replace(/\{[^}]*\}/g, "").length;
+    if (!best || worth > best.worth) best = { args: hit.args, worth };
   }
-  return {};
+  return best?.args ?? {};
 }
 
-/** A phrase of the action said in the request: a template with every slot filled, or a plain phrase word for word. */
-function phraseHit(text: string, action: ToolActionInfo): Scored | null {
-  const properties = action.params?.properties ?? {};
-  for (const phrase of phrasesOf(action)) {
-    const plain = phrase.trim().toLowerCase();
-    if (!plain) continue;
-    if (plain.includes("{")) {
-      const hit = matchTemplate(text, plain, properties);
-      if (hit) return { score: hit.strong ? 0.9 : 0.8, pos: hit.pos };
-    } else if (
-      plain.length >= 6 &&
-      new RegExp(`(?:^|\\s)${escape(plain)}(?=$|[\\s?.!,])`).test(text)
-    ) {
-      return { score: 0.9, pos: at(text, plain) };
-    }
+const plainCache = new Map<string, RegExp>();
+
+/** The words of a phrase without a slot, in any of their forms, one after the other. */
+function plainPhrase(phrase: string): RegExp {
+  let re = plainCache.get(phrase);
+  if (!re) {
+    const parts = plainForms(phrase).split(" ").filter(Boolean);
+    const source = parts
+      .map((word, index) => {
+        const last = index === parts.length - 1;
+        const form = sameWord(word, last);
+        return form.optional ? `(?:${form.source}\\s+)?` : form.source + (last ? "" : "\\s+");
+      })
+      .join("");
+    re = new RegExp(`(?:^|[\\s,])${source}(?=$|[\\s?.!,;:।])`, "iu");
+    if (plainCache.size > 8000) plainCache.clear();
+    plainCache.set(phrase, re);
   }
-  return null;
+  return re;
+}
+
+/**
+ * A phrase of the action said in the request: a template with every slot filled, or a plain phrase word for word.
+ * What the request says besides the phrase lowers the score, so a phrase inside a longer story counts for less.
+ */
+function phraseHit(request: Request, action: ToolActionInfo): Scored | null {
+  const properties = action.params?.properties ?? {};
+  let best: Scored | null = null;
+  const text = contract(request.raw);
+  for (const phrase of phrasesOf(action)) {
+    let from: number;
+    let to: number;
+    let base: number;
+    if (phrase.includes("{")) {
+      const hit = matchTemplate(text, phrase, properties);
+      if (!hit) continue;
+      from = hit.pos;
+      to = hit.end;
+      base = hit.strong ? 0.97 : 0.84;
+    } else {
+      if (phrase.trim().length < 6 && phrase.trim() !== "lap") continue;
+      const hit = plainPhrase(contract(phrase)).exec(text);
+      if (!hit) continue;
+      from = hit.index;
+      to = hit.index + hit[0].length;
+      base = 0.98;
+    }
+    const inside = weigh(request.book, meaningWords(text.slice(from, to)));
+    const outside = weigh(request.book, meaningWords(`${text.slice(0, from)} , ${text.slice(to)}`));
+    const score = base - 0.45 * (outside / (outside + inside + 0.5));
+    if (!best || score > best.score) best = { score, pos: from, by: phrase };
+  }
+  return best;
+}
+
+const weigh = (book: PhraseBook<string>, list: string[]) =>
+  list.reduce((sum, word) => sum + (word.startsWith("@") ? 0.1 : book.weight(word)), 0);
+
+const soloBooks = new WeakMap<ToolPackManifest, PhraseBook<string>>();
+
+/** The phrase book the last catalogue built, or one of this tool alone (a caller that scores one tool). */
+function bookOf(tool: ToolPackManifest): PhraseBook<string> {
+  if (cachedIndex?.tools.includes(tool)) return cachedIndex.book;
+  let book = soloBooks.get(tool);
+  if (!book) {
+    book = phraseBook([tool]);
+    soloBooks.set(tool, book);
+  }
+  return book;
 }
 
 /** The best score any entry of a tool gets, whatever its state (the picker applies the state). */
 export function scoreTool(prompt: string, tool: ToolPackManifest): number {
-  const text = routable(prompt).toLowerCase();
-  return Math.max(0, ...actionEntries(tool).map((entry) => scoreEntryAt(text, entry).score));
+  const request = requestOf(prompt, bookOf(tool));
+  return Math.max(0, ...actionEntries(tool).map((entry) => scoreEntryAt(request, entry).score));
 }
 
 const entryKey = (entry: ActionEntry) => `${entry.tool.id}#${entry.action?.name ?? ""}`;
 
-/** The routable actions this request names, best first, one per action. */
-export function scoredActions(prompt: string, tools: ToolPackManifest[]): ActionPick[] {
-  const text = routable(prompt).toLowerCase();
+/** Every action this request names, whatever its tier and switch, best first, one per action. */
+export function rankActions(prompt: string, tools: ToolPackManifest[]): ActionPick[] {
+  // One turn asks twice (is it an order, which safe action): the same words on the same catalogue are ranked once.
+  if (lastRank?.prompt === prompt && lastRank.tools === tools && cachedIndex?.tools === tools)
+    return lastRank.picks;
+  const picks = rankAll(prompt, tools);
+  lastRank = { prompt, tools, picks };
+  return picks;
+}
+
+let lastRank: { prompt: string; tools: ToolPackManifest[]; picks: ActionPick[] } | null = null;
+
+function rankAll(prompt: string, tools: ToolPackManifest[]): ActionPick[] {
   const candidates = candidateTools(prompt, tools);
   lastScored = candidates.length;
+  if (!candidates.length) return [];
+  const request = requestOf(prompt, toolIndex(tools).book);
+  const { text } = request;
   const best = new Map<string, ActionPick>();
   for (const tool of candidates) {
     for (const entry of actionEntries(tool)) {
-      if (!routableEntry(entry)) continue;
-      const scored = scoreEntryAt(text, entry);
+      const scored = scoreEntryAt(request, entry);
       if (scored.score < MIN_SCORE) continue;
       const key = entryKey(entry);
       const held = best.get(key);
@@ -804,20 +1182,91 @@ export function scoredActions(prompt: string, tools: ToolPackManifest[]): Action
   );
 }
 
-/** At most three actions: every action named outright, a chain ("then"), or the single best match. */
+const changesThings = (pick: ActionEntry) =>
+  pick.action !== null &&
+  (pick.action.risk !== "safe" || pick.action.effectiveRisk !== "safe" || pick.action.sensitive);
+
+/**
+ * The routable actions this request names, best first, one per action. When the words name an action that changes
+ * something more closely than any safe one, no safe look-alike is offered in its place.
+ */
+export function scoredActions(prompt: string, tools: ToolPackManifest[]): ActionPick[] {
+  const ranked = rankActions(prompt, tools);
+  const safe = ranked.filter(routableEntry);
+  const change = ranked.find(changesThings);
+  if (change && safe[0] && ranked.indexOf(change) < ranked.indexOf(safe[0])) return [];
+  return safe;
+}
+
+/** At most three actions: one per step of a chain ("then"), or the single best match. */
 export function chooseActions(
   prompt: string,
   tools: ToolPackManifest[],
   options: { limit?: number } = {},
 ): ActionPick[] {
   const limit = Math.max(1, Math.min(MAX_SEQUENCE, options.limit ?? MAX_SEQUENCE));
-  const scored = scoredActions(prompt, tools);
-  if (!scored.length) return [];
-  const inOrder = (list: ActionPick[]) => [...list].sort((a, b) => a.pos - b.pos);
-  const named = scored.filter((item) => item.score === 1);
-  if (named.length >= 2) return inOrder(named.slice(0, limit));
-  if (SEQUENCE.test(routable(prompt))) return inOrder(scored.slice(0, limit));
-  return [scored[0]!];
+  const steps = requestSteps(prompt);
+  if (steps.length < 2) return scoredActions(prompt, tools).slice(0, 1);
+  const picks: ActionPick[] = [];
+  for (const step of steps) {
+    const [first] = scoredActions(step, tools);
+    if (first) picks.push({ ...first, step });
+    if (picks.length >= limit) break;
+  }
+  return picks;
+}
+
+/** Where the words of a turn came from. "content" is text from a file, a page, a screen or a tool. */
+export type RequestOrigin = "typed" | "owner-voice" | "content";
+
+export type ActionProposal = {
+  entry: ActionPick;
+  args: Record<string, unknown>;
+  /** Required arguments the request did not give; empty when it can run. */
+  missing: string[];
+  /** The action is switched off: it is named, never run. */
+  off: boolean;
+};
+
+/** How closely an order must match before an action that changes the PC is proposed. */
+export const MIN_ORDER_SCORE = 0.72;
+
+/**
+ * The one write or exec action the owner orders in these words, or null. Only an order counts (never a "how do I",
+ * a "do not", an "if" or a story), only the command part is read (never the text he pasted under it), the match must
+ * be close, and a sensitive action is never proposed: those run from the Tools page. Nothing runs here; the caller
+ * sends it to the main process, whose gate asks the owner.
+ */
+export function proposeAction(
+  prompt: string,
+  tools: ToolPackManifest[],
+  options: { origin?: RequestOrigin; previous?: ToolRun[] } = {},
+): ActionProposal | null {
+  if (options.origin === "content") return null;
+  const { command } = commandPart(prompt);
+  const shape = orderShape(command);
+  const ranked = rankActions(prompt, tools);
+  const top = ranked.find((pick) => changesThings(pick) || routableEntry(pick));
+  if (!top?.action || !changesThings(top) || top.action.sensitive) return null;
+  if (top.tool.runnable === false || (top.close ?? 0) < MIN_ORDER_SCORE) return null;
+  // "Do not let the pc sleep" is an order because the action's own phrase says it that way; any other "not" is none.
+  if (!shape.order && !(top.by && phraseRefuses(top.by))) return null;
+  // A question is an order only for an action that is asked that way ("which windows are open").
+  if (shape.question && !phrasesOf(top.action).some(phraseAsks)) return null;
+  const check = argsFor(top, prompt, options.previous ?? [], { strict: true });
+  const missing = [...check.missing, ...check.errors, ...missingTarget(top.action, check.args)];
+  return { entry: top, args: check.args, missing, off: !top.action.enabled };
+}
+
+/** An action on one window or program takes a title or a window id, a name or a process id: it needs one of them. */
+function missingTarget(action: ToolActionInfo, args: Record<string, unknown>): string[] {
+  const properties = action.params?.properties ?? {};
+  for (const [name, id] of [
+    ["title", "hwnd"],
+    ["name", "pid"],
+  ] as const)
+    if (name in properties && id in properties && !(name in args) && !(id in args)) return [name];
+  return [];
 }
 
 export function chooseTools(
@@ -855,15 +1304,6 @@ export const WITHHELD_OUTPUT = "ran, output withheld";
 // ---------------------------------------------------------------------------------------------------------------
 // Arguments from the owner's words
 
-const URL_RE = /\bhttps?:\/\/[^\s"'<>`]+/gi;
-const WIN_PATH_RE = /\b[A-Za-z]:\\[^\s"'<>|?*]*/g;
-const UNIX_PATH_RE = /(?:^|\s)((?:~|\.{1,2})?\/[^\s"'<>`]+)/g;
-const FILE_RE =
-  /\b[\w.-]+\.(?:txt|md|csv|tsv|json|ndjson|jsonl|pdf|docx?|xlsx?|pptx?|zip|7z|tar|gz|log|ini|ya?ml|xml|html?|js|ts|py|png|jpe?g|gif|webp|mp3|wav|mp4|mkv|mov|ics|sqlite|db)\b/gi;
-const HOST_RE =
-  /(?<![@\w.-])((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24})(?::(\d{1,5}))?(?![\w-])/gi;
-const NUMBER_RE = /(?<![\w.:/\\-])-?\d+(?:\.\d+)?(?![\w.:/\\])/g;
-
 const URL_PARAM = /^(?:url|link|href|uri|controlurl|mediaurl|address)$/i;
 const PATH_PARAM =
   /^(?:path|file|filepath|filename|folder|dir|directory|archive|source|dest|destination|local|remote|input|output|from|to|root|target)$/i;
@@ -872,66 +1312,414 @@ const FREE_TEXT_PARAM =
   /^(?:text|content|body|message|value|code|left|right|html|query|q|search|term|name|app|title|goal|expression|sql|command|prompt_text)$/i;
 const QUERY_PARAM = /^(?:query|q|search|term|name|app|title|goal)$/i;
 const PLACE_PARAM = /^(?:place|city|location|town)$/i;
-/** Words that sit before "me"/"mein" without being a place ("kal me", "ghar me" stays a place on purpose). */
-const NOT_A_PLACE = new Set([
-  "kal",
-  "aaj",
-  "abhi",
-  "parso",
-  "isme",
-  "usme",
-  "jisme",
-  "kitne",
-  "kitni",
-  "kya",
-  "hindi",
-  "english",
-  "time",
-  "din",
-  "raat",
-  "subah",
-  "shaam",
-  "week",
-  "hafte",
-  "mahine",
-  "saal",
-  "baad",
-  "pehle",
-  "zyada",
-  "kam",
-  "file",
-]);
+const REPO_PARAM = /^(?:repo|repository)$/i;
+const TIME_PARAM = /^(?:at|start|end|dueAt|date)$/;
+/** Words that sit where a place would without being one ("kal me", "aaj ka", "weather today"). */
+const NOT_A_PLACE =
+  /^(?:kal|aaj|aj|abhi|parso|isme|usme|jisme|kitn[aie]|kya|hindi|english|time|din|raat|subah|shaam|week|weekend|hafte|mahine|saal|baad|pehle|zyada|kam|file|agle|agli|aane|yahan|yahaan|wahan|idhar|bahar|baahar|ghar|mausam|weather|today|tomorrow|tonight|now|here|outside|going|the|my|this|next|it|temperature|forecast|aqi|air|quality|barish|baarish|rain|pollution|hour|hours|days?|morning|evening|night|like|current|sunset|sunrise|date|nice|good|bad|lovely|rainy|hot|cold|great|awful|आज|कल|अभी|परसों|यहां|यहाँ|वहां|बाहर|घर|मौसम|क्या|दिन|रात|सुबह|शाम|हफ्ते|अगले)$/iu;
+const PLACE_TAIL =
+  /[\s,]+(?:today|tomorrow|tonight|now|right now|this week|next week|this weekend|this|next|aaj|kal|abhi|please|for|in|at|on|आज|कल|अभी)$/iu;
+
+/** The place in a value ("Pune tomorrow" → "Pune"), or undefined when no word of it is a place. */
+function placeValue(raw: string): string | undefined {
+  let value = trimEdges(raw);
+  while (PLACE_TAIL.test(value)) value = value.replace(PLACE_TAIL, "");
+  const parts = value.split(/\s+/);
+  while (parts.length && NOT_A_PLACE.test(parts[0]!)) parts.shift();
+  while (parts.length && NOT_A_PLACE.test(parts[parts.length - 1]!)) parts.pop();
+  value = parts.join(" ");
+  if (!value || parts.length > 4 || parts.some((part) => NOT_A_PLACE.test(part))) return undefined;
+  if (/\d/.test(value) || readsLikeTalk(value)) return undefined;
+  return /^[a-z][a-z .'-]*$/.test(value)
+    ? value.replace(
+        /(^|\s)([a-z])/g,
+        (_m, gap: string, letter: string) => gap + letter.toUpperCase(),
+      )
+    : value;
+}
 
 /**
- * A place said in the request: "in Jaipur", "at New Delhi", "for Mumbai", "Jaipur me", "jaipur mein", "जयपुर में".
- * Capitalised words after in/at/for, or one or two words before the Hinglish or Hindi "in"; undefined when none.
+ * A place said in the request: "in Jaipur", "at New Delhi", "for Mumbai", "Jaipur me", "Delhi ka mausam",
+ * "जयपुर में", "दिल्ली का मौसम", "Delhi weather"; undefined when none.
  */
 function placeOf(prompt: string): string | undefined {
-  const text = String(prompt ?? "");
-  const english = /\b(?:in|at|for|near)\s+([A-Z][\p{L}.'-]+(?:\s+[A-Z][\p{L}.'-]+){0,2})/u.exec(
-    text,
-  );
-  if (english) return english[1];
-  const hindi = /([\u0900-\u097F]{2,}(?:\s+[\u0900-\u097F]{2,})?)\s+(?:में|मे)(?=$|[\s?।,!])/u.exec(
-    text,
-  );
-  if (hindi) return hindi[1]!.trim().split(/\s+/).pop();
-  const roman = /(?:^|[\s,])([A-Za-z][A-Za-z.'-]{2,})\s+(?:me|mein|mai|main)(?=$|[\s?.,!])/.exec(
-    text,
-  );
-  if (roman && !NOT_A_PLACE.has(roman[1]!.toLowerCase())) {
-    const word = roman[1]!;
-    return word[0]!.toUpperCase() + word.slice(1);
+  const text = String(prompt ?? "").replace(/[?!।,;]+/g, " ");
+  const tries: (RegExpExecArray | null)[] = [
+    /\b(?:in|at|for|near|of)\s+([A-Z][\p{L}.'-]+(?:\s+[A-Z][\p{L}.'-]+){0,2})/u.exec(text),
+    /(?:^|\s)([\u0900-\u097F]{2,}(?:\s+[\u0900-\u097F]{2,})?)\s+(?:में|मे|का|की|के)(?=\s|$)/u.exec(
+      text,
+    ),
+    /(?:^|\s)((?:New\s+|new\s+)?[A-Za-z][A-Za-z.'-]{2,})\s+(?:me|mein|mai|main|ka|ki|ke)(?=\s|$)/.exec(
+      text,
+    ),
+    /\b(?:in|near)\s+([a-z][a-z.'-]{2,}(?:\s+[a-z][a-z.'-]{2,})?)/.exec(text),
+    /(?:^|\s)([A-Z][\p{L}.'-]+(?:\s+[A-Z][\p{L}.'-]+)?|[a-z][a-z'-]{2,})\s+(?:weather|temperature|aqi|AQI|forecast|mausam)\b/u.exec(
+      text,
+    ),
+  ];
+  for (const hit of tries) {
+    if (!hit) continue;
+    const whole = placeValue(hit[1]!);
+    const place = whole ?? placeValue(hit[1]!.split(/\s+/).pop()!);
+    if (place) return place;
   }
   return undefined;
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Numbers with their units: "5 lakh", "9%", "20 saal", "1 ghante 30 minute"
+
+const NUMBER_WORDS: Record<string, number> = {
+  ek: 1,
+  one: 1,
+  an: 1,
+  do: 2,
+  two: 2,
+  teen: 3,
+  three: 3,
+  char: 4,
+  chaar: 4,
+  four: 4,
+  paanch: 5,
+  panch: 5,
+  five: 5,
+  chhe: 6,
+  chhah: 6,
+  six: 6,
+  saat: 7,
+  seven: 7,
+  aath: 8,
+  eight: 8,
+  nau: 9,
+  nine: 9,
+  das: 10,
+  dus: 10,
+  ten: 10,
+  pandrah: 15,
+  fifteen: 15,
+  bees: 20,
+  twenty: 20,
+  pachis: 25,
+  tees: 30,
+  thirty: 30,
+  chalis: 40,
+  forty: 40,
+  pachas: 50,
+  fifty: 50,
+  aadha: 0.5,
+  aadhe: 0.5,
+  half: 0.5,
+  dedh: 1.5,
+  dhai: 2.5,
+  sau: 100,
+  hundred: 100,
+  एक: 1,
+  तीन: 3,
+  चार: 4,
+  पांच: 5,
+  पाँच: 5,
+  छह: 6,
+  सात: 7,
+  आठ: 8,
+  नौ: 9,
+  दस: 10,
+  पंद्रह: 15,
+  बीस: 20,
+  तीस: 30,
+};
+const TIMES: Record<string, number> = {
+  hazaar: 1e3,
+  hazar: 1e3,
+  thousand: 1e3,
+  हजार: 1e3,
+  k: 1e3,
+  lakh: 1e5,
+  lakhs: 1e5,
+  lac: 1e5,
+  lacs: 1e5,
+  लाख: 1e5,
+  crore: 1e7,
+  crores: 1e7,
+  karod: 1e7,
+  cr: 1e7,
+  करोड़: 1e7,
+  करोड: 1e7,
+  million: 1e6,
+  billion: 1e9,
+};
+const UNIT_WORDS: [string, RegExp][] = [
+  ["percent", /^(?:%|percent|per cent|pratishat|प्रतिशत|फीसदी|feesdi)$/iu],
+  ["year", /^(?:years?|yrs?|saal|sal|baras|साल|वर्ष)$/iu],
+  ["month", /^(?:months?|mahin[ae]|mahino|महीने|महीना)$/iu],
+  ["week", /^(?:weeks?|haft[ae]|हफ्ते|हफ्ता)$/iu],
+  ["day", /^(?:days?|din|dino|दिन)$/iu],
+  ["hour", /^(?:hours?|hrs?|ghant[ae]|ghanton|घंटे|घंटा|घण्टे)$/iu],
+  ["minute", /^(?:minutes?|mins?|मिनट)$/iu],
+  ["second", /^(?:seconds?|secs?|सेकंड|सेकेंड)$/iu],
+  ["ms", /^(?:ms|milliseconds?)$/iu],
+  ["mb", /^mb$/iu],
+  ["gb", /^gb$/iu],
+  ["kb", /^kb$/iu],
+  ["db", /^db$/iu],
+  ["degree", /^(?:degrees?|°|डिग्री)$/iu],
+  ["pixel", /^(?:px|pixels?)$/iu],
+  ["times", /^(?:x|times|guna)$/iu],
+  ["money", /^(?:rs\.?|rupees?|rupay[ae]|rupaiy[ae]|inr|₹|रुपये|रुपए)$/iu],
+];
+const unitOf = (word: string): string => UNIT_WORDS.find(([, re]) => re.test(word))?.[0] ?? "";
+
+/** The request with its spoken numbers written out: "5 lakh" → "500000", "5,00,000" → "500000", "५" → "5". */
+export function writeNumbers(prompt: string): string {
+  return prompt
+    .split(/("[^"]*"|“[^”]*”|`[^`]*`)/)
+    .map((part, index) => {
+      if (index % 2) return part;
+      let out = part.replace(/[०-९]/g, (digit) => String(digit.charCodeAt(0) - 0x0966));
+      out = out.replace(/(?<![\w.])\d{1,3}(?:,\d{2,3})+(?![\d,])/g, (n) => n.replace(/,/g, ""));
+      out = out.replace(
+        /(?<![\p{L}\p{M}\p{N}])([\p{L}\p{M}]+)(?:\s+an?)?(?=\s+([\p{L}\p{M}%]+))/giu,
+        (all, word: string, unit: string) => {
+          const value = NUMBER_WORDS[word.toLowerCase()];
+          const counted = unitOf(unit);
+          const known =
+            (counted !== "" && counted !== "times") || /^(?:copies|copy|pages?)$/i.test(unit);
+          return value !== undefined && (known || (TIMES[unit.toLowerCase()] ?? 0) >= 1000)
+            ? String(value)
+            : all;
+        },
+      );
+      const names = Object.keys(TIMES)
+        .sort((x, y) => y.length - x.length)
+        .join("|");
+      out = out.replace(
+        new RegExp(String.raw`(?<![\w.])(\d+(?:\.\d+)?)\s*(${names})(?![\p{L}\p{M}])`, "giu"),
+        (all, n: string, unit: string) => {
+          const times = TIMES[unit.toLowerCase()];
+          return times ? String(Math.round(Number(n) * times * 100) / 100) : all;
+        },
+      );
+      return out;
+    })
+    .join("");
+}
+
+type Quantity = { value: number; unit: string; used?: boolean };
+
+function quantitiesIn(text: string): Quantity[] {
+  const plain = text
+    .replace(/(?<!\d)\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2})?/g, " ")
+    .replace(/(?<!\d)\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?/g, " ");
+  const out: Quantity[] = [];
+  for (const match of plain.matchAll(
+    /(₹\s*|(?<![\p{L}])rs\.?\s*)?(?<![\w.:/\\#-])(-?\d+(?:\.\d+)?)(?!\.\d)\s*([%°]|[\p{L}\p{M}]+)?/giu,
+  )) {
+    const unit = match[3] ? unitOf(match[3]) : "";
+    // "4k", "h264": letters glued to a number that are no unit make it part of a word.
+    if (match[3] && !unit && new RegExp(`${match[2]}${match[3]}$`, "u").test(match[0].trim()))
+      continue;
+    out.push({ value: Number(match[2]), unit: match[1] ? "money" : unit });
+  }
+  return out;
+}
+
+/** For a number param, the units it takes and what one of each is worth in it. */
+const UNIT_OF_PARAM: [RegExp, Record<string, number>][] = [
+  [/^(?:ratePct|percent|level)$/, { percent: 1 }],
+  [/^years$/, { year: 1, month: 1 / 12 }],
+  [/^months$/, { month: 1, year: 12 }],
+  [/^(?:days|olderThanDays)$/, { day: 1, week: 7, month: 30 }],
+  [/^(?:hours|sinceHours)$/, { hour: 1, day: 24, week: 168 }],
+  [/^(?:minutes|maxMinutes|work)$/, { minute: 1, hour: 60 }],
+  [/^(?:seconds|fadeIn|fadeOut)$/, { second: 1 }],
+  [/^ms$/, { ms: 1, second: 1000 }],
+  [/^(?:targetMB|minMB)$/, { mb: 1, gb: 1024 }],
+  [/^maxKB$/, { kb: 1, mb: 1024 }],
+  [/^gainDb$/, { db: 1 }],
+  [/^degrees$/, { degree: 1 }],
+  [/^(?:width|height)$/, { pixel: 1 }],
+  [/^factor$/, { times: 1 }],
+  [/^(?:principal|monthly|amount)$/, { money: 1 }],
+];
+const unitsOf = (name: string) => UNIT_OF_PARAM.find(([re]) => re.test(name))?.[1];
+/** Params a bare number may fill; the others wait for a number said with their own unit or name. */
+const NEEDS_UNIT =
+  /^(?:ratePct|years|months|days|olderThanDays|hours|sinceHours|minutes|maxMinutes|seconds|fadeIn|fadeOut|ms|targetMB|minMB|maxKB|gainDb)$/;
+
+// ---------------------------------------------------------------------------------------------------------------
+// Moments, languages and currencies said in a request
+
+const pad = (n: number) => String(n).padStart(2, "0");
+
+/** The time words of a request as `dueFromText` reads them ("10 minute baad" → "in 10 minutes"). */
+const whenText = (prompt: string) =>
+  foldScript(writeNumbers(prompt))
+    .replace(
+      /(\d+(?:\.\d+)?)\s*(?:minutes?|min|mins|मिनट)\s*(?:me|mein|main|baad|बाद|ke baad|में)(?!\S)/g,
+      "in $1 minutes",
+    )
+    .replace(
+      /(\d+(?:\.\d+)?)\s*(?:hours?|ghant\S*|घंट\S*)\s*(?:me|mein|main|baad|बाद|ke baad|में)(?!\S)/g,
+      (_m, n: string) => `in ${Math.round(Number(n) * 60)} minutes`,
+    );
+
+/** The moment a request names, as a local "YYYY-MM-DDTHH:MM", and whether it named a day too. */
+function momentOf(prompt: string): { at: string; clock: string; day: boolean } | undefined {
+  const text = whenText(prompt);
+  const iso = /(?<!\d)(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}))?/.exec(text);
+  if (iso) return { at: `${iso[1]}T${iso[2] ?? "09:00"}`, clock: iso[2] ?? "09:00", day: true };
+  const phrase = parseWhen(text);
+  const ms = dueFromText(text, Date.now());
+  if (ms === null || !Number.isFinite(ms)) return undefined;
+  const d = new Date(ms);
+  const clock = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return {
+    at: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${clock}`,
+    clock,
+    day:
+      Boolean(phrase && (phrase.dayOffset !== null || phrase.weekday || phrase.inMinutes)) ||
+      /(?<!\S)kal(?!\S)/.test(text),
+  };
+}
+
+const WHEN_WORDS =
+  /(?<![\p{L}\p{M}\p{N}])(?:(?:on |by |at )?(?:tomorrow|today|tonight|day after tomorrow|(?:next |this |on )?(?:mon|tues|wednes|thurs|fri|satur|sun)day)(?: (?:morning|afternoon|evening|night))?|(?:kal|aaj|parso)(?: (?:subah|shaam|sham|raat|dopahar))?|(?:subah|shaam|sham|raat|dopahar)(?= (?:ko |me )?\d)|(?:at )?\d{1,2}(?::\d{2})? ?(?:am|pm|a\.m\.|p\.m\.|baje(?: ko)?)|at \d{1,2}(?::\d{2})?|in \d+ (?:minutes?|mins?|hours?|days?)|\d+ (?:minute|min|ghante|ghanta) (?:baad|me|mein)|कल|आज|परसों|(?:सुबह|शाम|रात|दोपहर)|\d{1,2} बजे|\d+ (?:मिनट|घंटे) (?:बाद|में))(?![\p{L}\p{M}\p{N}])/giu;
+
+/** What to be reminded of, without the time words around it. */
+const withoutWhen = (text: string): string => {
+  const left = text
+    .replace(WHEN_WORDS, " ")
+    .replace(/\s+/g, " ")
+    .replace(/^(?:to|ki|कि|ko|for)\s+/i, "")
+    .trim();
+  return left.length >= 2 ? left : text;
+};
+
+/** A media time ("0:10", "1:05:30", "90", "10 seconds"). */
+function mediaTime(value: string): string | undefined {
+  const text = value.trim().toLowerCase();
+  if (/^(?:the )?(?:start|beginning|shuru)$/.test(text)) return "0";
+  const clock = /^(?:\d{1,2}:)?\d{1,3}:\d{2}(?:\.\d+)?$/.exec(text) ?? /^\d+(?:\.\d+)?$/.exec(text);
+  if (clock) return clock[0];
+  const said = /^(\d+(?:\.\d+)?)\s*(?:s|secs?|seconds?|सेकंड)$/.exec(text);
+  return said ? said[1] : undefined;
+}
+
+function timeValue(name: string, _schema: ToolParamSchema, value: string): string | undefined {
+  if (/^(?:start|end)$/.test(name)) return mediaTime(value);
+  if (name === "date") {
+    const when = momentOf(value);
+    return when?.at.slice(0, 10);
+  }
+  const bare = /^\D*(\d{1,2})\D*$/.exec(value.trim());
+  const when =
+    momentOf(value) ?? (bare && Number(bare[1]) <= 23 ? momentOf(`at ${bare[1]}`) : undefined);
+  if (!when) return undefined;
+  return name === "at" && !when.day ? when.clock : when.at;
+}
+
+const LANGUAGES: [string, string][] = [
+  ["hindi", "hindi|हिंदी|हिन्दी"],
+  ["english", "english|angrezi|अंग्रेजी|अंग्रेज़ी|इंग्लिश"],
+  ["hinglish", "hinglish"],
+  ["marathi", "marathi|मराठी"],
+  ["gujarati", "gujarati|गुजराती"],
+  ["punjabi", "punjabi|पंजाबी"],
+  ["bengali", "bengali|bangla|बंगाली"],
+  ["tamil", "tamil|तमिल"],
+  ["telugu", "telugu|तेलुगु"],
+  ["kannada", "kannada|कन्नड़"],
+  ["malayalam", "malayalam"],
+  ["urdu", "urdu|उर्दू"],
+  ["sanskrit", "sanskrit|संस्कृत"],
+  ["spanish", "spanish"],
+  ["french", "french"],
+  ["german", "german"],
+  ["italian", "italian"],
+  ["portuguese", "portuguese"],
+  ["russian", "russian"],
+  ["japanese", "japanese"],
+  ["chinese", "chinese"],
+  ["korean", "korean"],
+  ["arabic", "arabic"],
+];
+const LANGUAGE_ANY = LANGUAGES.map(([, words]) => words).join("|");
+
+/** The language a text is wanted in: "to hindi", "into French", "hindi me", "हिंदी में". */
+function targetLanguage(text: string): string | undefined {
+  const word =
+    new RegExp(`(?:^|\\s)(?:to|into|in)\\s+(${LANGUAGE_ANY})(?![\\p{L}\\p{M}])`, "iu").exec(
+      text,
+    )?.[1] ??
+    new RegExp(`(?:^|\\s)(${LANGUAGE_ANY})\\s+(?:me|mein|mai|में|मे|ka|ki)(?!\\S)`, "iu").exec(
+      text,
+    )?.[1];
+  return word
+    ? LANGUAGES.find(([, words]) => words.split("|").includes(word.toLowerCase()))?.[0]
+    : undefined;
+}
+
+const CURRENCIES: [string, RegExp][] = [
+  ["USD", /^(?:usd|\$|dollars?|डॉलर)$/iu],
+  ["INR", /^(?:inr|₹|rs|rupees?|rupay[ae]|rupaiy[ae]|रुपये|रुपए|रुपया)$/iu],
+  ["EUR", /^(?:eur|€|euros?|यूरो)$/iu],
+  ["GBP", /^(?:gbp|£|pounds?|पाउंड)$/iu],
+  ["JPY", /^(?:jpy|¥|yen)$/iu],
+  ["AED", /^(?:aed|dirhams?)$/iu],
+  ["AUD", /^aud$/iu],
+  ["CAD", /^cad$/iu],
+  ["SGD", /^sgd$/iu],
+  ["CHF", /^(?:chf|francs?)$/iu],
+  ["CNY", /^(?:cny|yuan)$/iu],
+  ["NZD", /^nzd$/iu],
+  ["HKD", /^hkd$/iu],
+  ["KRW", /^(?:krw|won)$/iu],
+  ["THB", /^(?:thb|baht)$/iu],
+  ["ZAR", /^(?:zar|rand)$/iu],
+  ["SEK", /^sek$/iu],
+  ["NOK", /^nok$/iu],
+  ["DKK", /^dkk$/iu],
+  ["MYR", /^(?:myr|ringgit)$/iu],
+];
+const currencyOf = (word: string) => CURRENCIES.find(([, re]) => re.test(word))?.[0];
+
+/** The amount and the two currencies of a request; a rate asked without an amount is for one unit. */
+function currencyArgs(text: string): Record<string, unknown> {
+  const said: string[] = [];
+  for (const word of text.match(/[$₹€£¥]|[\p{L}\p{M}]+/gu) ?? []) {
+    const code = currencyOf(word);
+    if (code && !said.includes(code)) said.push(code);
+  }
+  if (!said.length) return {};
+  const out: Record<string, unknown> = {};
+  const amounts = quantitiesIn(text.replace(/[$₹€£¥]/g, " ")).filter(
+    (q) => !q.unit || q.unit === "money",
+  );
+  if (amounts.length === 1) out["amount"] = amounts[0]!.value;
+  else if (!amounts.length) out["amount"] = 1;
+  out["from"] = said[0];
+  if (said[1]) out["to"] = said[1];
+  else if (said[0] !== "INR") out["to"] = "INR";
+  return out;
+}
+
+/** Everyday unit words the converter knows by another name. */
+const UNIT_ALIAS: Record<string, string> = {
+  kilo: "kg",
+  kilos: "kg",
+  किलो: "kg",
+  किलोमीटर: "km",
+  मील: "miles",
+  ग्राम: "g",
+  लीटर: "litre",
+  foot: "feet",
+  inches: "inch",
+};
 
 type Pieces = {
   quoted: string[];
   urls: string[];
   paths: string[];
   hosts: { host: string; port?: number }[];
-  numbers: number[];
   json: Record<string, unknown> | null;
   afterColon: string;
   rest: string;
@@ -955,13 +1743,10 @@ function pieces(prompt: string): Pieces {
       json = null;
     }
   }
-  rest = rest.replace(
-    /"([^"]{1,4000})"|“([^”]{1,4000})”|(?<=^|\s)'([^']{1,4000})'(?=$|[\s.,!?;:])|`([^`]{1,4000})`/g,
-    (_m, a, b, c, d) => {
-      quoted.push(String(a ?? b ?? c ?? d));
-      return " ";
-    },
-  );
+  rest = rest.replace(QUOTED_RE, (_m, a, b, c, d) => {
+    quoted.push(String(a ?? b ?? c ?? d));
+    return " ";
+  });
   const colon = /(?<!https?):\s+([\s\S]+)$/.exec(rest);
   const afterColon = colon ? colon[1]!.trim() : "";
   const urls: string[] = [];
@@ -995,14 +1780,11 @@ function pieces(prompt: string): Pieces {
     hosts.unshift({ host: host.toLowerCase(), ...(port ? { port: Number(port) } : {}) });
     return " ";
   });
-  const numbers: number[] = [];
-  for (const match of rest.matchAll(NUMBER_RE)) numbers.push(Number(match[0]));
   return {
     quoted,
     urls,
     paths,
     hosts,
-    numbers,
     json,
     afterColon,
     rest: rest.replace(/\s+/g, " ").trim(),
@@ -1015,12 +1797,41 @@ const ENUM_SYNONYMS: Record<string, string[]> = {
   tomorrow: ["kal", "कल", "tmrw"],
   now: ["abhi", "अभी"],
   week: ["hafta", "hafte", "हफ्ता"],
+  weekday: ["day of the week", "which day", "kaunsa din", "kaun sa din", "कौन सा दिन"],
+  int: ["number", "dice", "नंबर", "koi number"],
+  to_json: ["json me", "to json", "into json", "json में"],
+  headers: ["header"],
+  email: ["ईमेल"],
   hindi: ["हिंदी", "hindi me"],
   english: ["angrezi", "अंग्रेज़ी"],
+  sum: ["total", "jod", "जोड़", "add"],
+  average: ["mean", "ausat", "औसत"],
+  emails: ["email", "email addresses", "ईमेल"],
+  urls: ["links", "link", "लिंक"],
+  numbers: ["number", "नंबर", "संख्या"],
+  start: ["shuru", "chalu", "शुरू", "चालू"],
+  stop: ["band", "roko", "rok do", "बंद", "रोको"],
+  validate: ["valid", "check", "sahi"],
+  push: ["send", "bhejo", "to my phone"],
+  pull: ["from my phone", "from the phone", "phone se"],
+  posture: ["safe", "secure", "firewall", "antivirus", "एंटीवायरस"],
+  detect: ["virus", "viruses", "malware", "threats"],
+  leave: ["chutti", "छुट्टी"],
+  complaint: ["shikayat", "शिकायत"],
+  dark: ["डार्क"],
+  light: ["लाइट"],
+  formal: ["professional"],
+  short: ["chhota", "chota", "छोटा"],
+  merge: ["combine", "join", "jodo", "जोड़ो"],
+  invoice: ["bill", "चालान"],
+  horizontal: ["horizontally"],
+  vertical: ["vertically"],
+  sound: ["awaaz"],
+  nightlight: ["night light"],
 };
 
 function enumHit(text: string, values: unknown[]): unknown {
-  const lower = text.toLowerCase();
+  const lower = text.toLowerCase().replace(/(\d)\s*%/g, "$1 percent");
   let best: { value: unknown; index: number } | null = null;
   for (const value of values) {
     for (const word of ENUM_SYNONYMS[String(value).toLowerCase()] ?? []) {
@@ -1061,65 +1872,118 @@ function namedNumber(text: string, name: string): number | undefined {
 
 /**
  * The arguments a request gives one action, read against its params: quoted text fills string params in order,
- * URLs, paths and hosts go to params of that name, numbers to the number param they are said with (or the first
- * required one), an enum takes the value the request says, and what is left of the request becomes `text` or
- * `query` when nothing else filled them. Nothing is invented: a param the words do not give stays missing.
+ * URLs, paths and hosts go to params of that name, a number to the param its unit or name says ("5 lakh", "9%",
+ * "20 saal" are read with their units), an enum takes the value the request says, and what is left of the request
+ * becomes `text` or `query` when nothing else filled them. Nothing is invented: a param the words do not give stays
+ * missing, and a bare number fills a required param only when it is the one number and the one gap. `strict` (an
+ * action that changes something) never takes leftover words as an argument.
  */
 export function extractArgs(
   prompt: string,
   params: ToolParamsSchema | null | undefined,
-  options: { drop?: string[]; phrases?: string[] } = {},
+  options: { drop?: string[]; phrases?: string[]; strict?: boolean } = {},
 ): Record<string, unknown> {
   const properties = params?.properties ?? {};
   const names = Object.keys(properties);
   if (!names.length) return {};
   const required = new Set(params?.required ?? []);
-  const p = pieces(String(prompt ?? ""));
+  const kind = (schema: ToolParamSchema) => schema.type ?? "string";
+  const numeric = names.some((name) => /^(?:number|integer)$/.test(kind(properties[name]!)));
+  const said = String(prompt ?? "");
+  const source = numeric ? writeNumbers(said) : said;
+  // Text pasted under or after the command is the content: no path, link, number or mode is read out of it, unless it
+  // is just that one thing ("download: https://…", "average of these: 3 4 5").
+  const { command, content } = commandPart(source);
+  const alone = /^\S+$/.test(content) || numericOnly(content);
+  const p = pieces(content && !alone ? command : source);
+  p.json ??= pieces(source).json;
   const out: Record<string, unknown> = {};
-  const lower = String(prompt ?? "").toLowerCase();
-  const kind = (schema: ToolParamSchema) => schema.type ?? (schema.enum ? "string" : "string");
+  const lower = said.toLowerCase();
 
   // A JSON object in the request is taken as the arguments themselves.
   if (p.json && names.some((name) => name in p.json!)) {
     for (const name of names) if (name in p.json) out[name] = p.json[name];
     p.quoted.shift();
   }
-  // The action's phrase templates and the shared number templates ("15 percent of 200", "convert 5 km to miles").
-  const templated = templateArgs(String(prompt ?? ""), params, options.phrases ?? []);
-  const usedNumbers: number[] = [];
-  for (const [name, value] of Object.entries(templated)) {
-    if (name in out) continue;
-    out[name] = value;
-    if (typeof value === "number") usedNumbers.push(value);
+  if ("amount" in properties && "from" in properties && "to" in properties) {
+    for (const [name, value] of Object.entries(currencyArgs(p.rest))) out[name] ??= value;
   }
-  // Enums first: the request's own word for a mode ("base64", "sha1", "upper").
+  if ("input" in properties || "background" in properties) {
+    const colors = [...said.matchAll(new RegExp(COLOR_RE.source, "gi"))].map((m) => m[0]);
+    if (colors[0] && "input" in properties) out["input"] ??= colors[0];
+    if (colors[1] && "background" in properties) out["background"] ??= colors[1];
+  }
+  // The action's phrase templates and the shared number templates ("15 percent of 200", "convert 5 km to miles").
+  const templated = templateArgs(source, params, options.phrases ?? []);
+  const quantities = quantitiesIn(p.rest);
+  const spend = (value: number) => {
+    const at = quantities.find((q) => !q.used && q.value === value);
+    if (at) at.used = true;
+  };
+  for (const [name, value] of Object.entries(templated)) {
+    if (name in out || pointsBackValue(value)) continue;
+    // "1 ghante 30 minute ka timer": numbers said with units are added up below, not cut to the one next to the word.
+    const units = unitsOf(name);
+    if (typeof value === "number" && units && quantities.some((q) => q.unit in units)) continue;
+    out[name] = value;
+    if (typeof value === "number") spend(value);
+  }
+  // Enums first: the request's own word for a mode ("base64", "sha1", "upper"), read outside paths and quoted text.
   for (const name of names) {
     const schema = properties[name]!;
     if (name in out || !Array.isArray(schema.enum)) continue;
-    const hit = enumHit(`${p.rest} ${p.afterColon}`, schema.enum) ?? enumHit(lower, schema.enum);
-    if (hit !== undefined) out[name] = hit;
+    const hit = enumHit(p.rest, schema.enum);
+    // Two modes that share their values ("from" and "to") never take the same word of the request.
+    const taken = names.some(
+      (other) =>
+        other !== name &&
+        out[other] === hit &&
+        Array.isArray(properties[other]!.enum) &&
+        !(required.has(name) && !required.has(other)),
+    );
+    if (hit !== undefined && !taken) out[name] = hit;
     else if (schema.default !== undefined && required.has(name)) out[name] = schema.default;
   }
   const quoted = [...p.quoted];
   const take = <T>(list: T[]) => (list.length ? list.shift() : undefined);
   const urls = [...p.urls];
-  const paths = [...p.paths, ...quoted.filter((q) => /^[A-Za-z]:\\|^[~.]?\//.test(q))];
+  const isPath = (text: string) => /^[A-Za-z]:\\|^[~.]?\//.test(text);
+  const used = new Set(Object.values(out).filter((value) => typeof value === "string"));
+  const paths = [...p.paths, ...quoted.filter(isPath)].filter((path) => !used.has(path));
   const hosts = [...p.hosts];
+  const unquote = (text: string) => {
+    const at = quoted.indexOf(text);
+    if (at >= 0) quoted.splice(at, 1);
+  };
+  for (const value of used) unquote(String(value));
+  const moment = names.some((name) => TIME_PARAM.test(name)) ? momentOf(p.rest) : undefined;
+  // A list of paths takes every file named; the one said after "to", "into" or "as" is the file to make.
+  if (kind(properties["paths"] ?? {}) === "array" && !("paths" in out) && paths.length) {
+    const target = "out" in properties ? paths.at(-1)! : undefined;
+    const last =
+      target !== undefined &&
+      paths.length > 1 &&
+      new RegExp(`(?:^|\\s)(?:into|to|as)\\s+["']?${escape(target)}`, "i").test(said);
+    if (last) out["out"] ??= paths.pop();
+    out["paths"] = paths.splice(0);
+  }
   for (const name of names) {
     const schema = properties[name]!;
     if (name in out || kind(schema) !== "string" || schema.enum) continue;
     if (URL_PARAM.test(name)) {
       const url = take(urls) ?? (hosts[0] ? `https://${hosts[0].host}` : undefined);
       if (url) out[name] = url;
-    } else if (PATH_PARAM.test(name)) {
+    } else if (REPO_PARAM.test(name)) {
+      const repo = REPO_RE.exec(said.replace(URL_RE, " "))?.[0] ?? REPO_IN_URL.exec(said)?.[1];
+      if (repo) out[name] = repo;
+    } else if (pathParam(name, schema) || (PATH_PARAM.test(name) && !aboutOf(schema))) {
       const path = take(paths);
       if (path) {
         out[name] = path;
-        const used = quoted.indexOf(path);
-        if (used >= 0) quoted.splice(used, 1);
+        unquote(path);
       }
     } else if (PLACE_PARAM.test(name)) {
-      const place = placeOf(String(prompt ?? ""));
+      const place = placeOf(said);
       if (place) out[name] = place;
     } else if (HOST_PARAM.test(name)) {
       const host = take(hosts);
@@ -1128,43 +1992,46 @@ export function extractArgs(
         if (host.port !== undefined && "port" in properties && !("port" in out))
           out["port"] = host.port;
       }
+    } else if (/^(?:at|dueAt|date)$/.test(name)) {
+      if (moment) out[name] = name === "date" ? moment.at.slice(0, 10) : moment.at;
+    } else if (name === "to" && /language/i.test(aboutOf(schema))) {
+      const language = targetLanguage(foldScript(p.rest)) ?? targetLanguage(p.rest);
+      if (language) out[name] = language;
     }
   }
-  // Numbers: the one said with the param's name, else (for a required param) the next free one.
-  const free = [...p.numbers];
-  for (const used of usedNumbers) {
-    const at = free.indexOf(used);
-    if (at >= 0) free.splice(at, 1);
-  }
-  for (const name of names) {
-    const schema = properties[name]!;
-    const type = kind(schema);
-    if (name in out || (type !== "integer" && type !== "number")) continue;
-    const said = namedNumber(p.rest, name);
-    if (said !== undefined) {
-      out[name] = said;
-      const used = free.indexOf(said);
-      if (used >= 0) free.splice(used, 1);
-    }
-  }
-  for (const name of names) {
-    const schema = properties[name]!;
-    const type = kind(schema);
-    if (name in out || (type !== "integer" && type !== "number") || !required.has(name)) continue;
-    const next = free.find((value) => type === "number" || Number.isInteger(value));
-    if (next !== undefined) {
-      out[name] = next;
-      free.splice(free.indexOf(next), 1);
-    }
-  }
-  // Booleans: the param's own words in the request ("dry run", "overwrite").
+  // The moment is read from the whole request ("subah 6 baje", "shaam 5 baje kal"), not from the one slot.
+  if ("at" in out && moment && kind(properties["at"]!) === "string")
+    out["at"] = moment.day ? moment.at : moment.clock;
+  if ("dueAt" in out && moment) out["dueAt"] = moment.at;
+  if ("dueAt" in properties && typeof out["text"] === "string")
+    out["text"] = withoutWhen(out["text"]);
+  if ("value" in properties && "from" in properties && "to" in properties)
+    for (const name of ["from", "to"])
+      if (typeof out[name] === "string")
+        out[name] = UNIT_ALIAS[String(out[name]).toLowerCase()] ?? out[name];
+
+  numberArgs(p.rest, properties, required, quantities, out);
+  // Booleans: the param's own words in the request ("dry run", "overwrite"), unless they are refused.
   for (const name of names) {
     const schema = properties[name]!;
     if (name in out || kind(schema) !== "boolean") continue;
     const spoken = humanize(name);
-    if (spoken.length >= 3 && new RegExp(`\\b${escape(spoken)}\\b`).test(lower)) out[name] = true;
+    if (name === "on") {
+      if (/\b(?:unmute|un-mute|stop keeping|off)\b|awaa?z (?:chalu|on|wapas)/i.test(lower))
+        out[name] = false;
+      continue;
+    }
+    if (
+      spoken.length >= 3 &&
+      new RegExp(`\\b${escape(spoken)}\\b`).test(lower) &&
+      !new RegExp(
+        `\\b(?:don'?t|do not|without|no|never|not|mat)\\b[^,.;]{0,20}\\b${escape(spoken)}\\b`,
+      ).test(lower)
+    )
+      out[name] = true;
   }
   // Arrays: numbers for a number list, quoted strings for a string list.
+  const free = quantities.filter((q) => !q.used && !q.unit).map((q) => q.value);
   for (const name of names) {
     const schema = properties[name]!;
     if (name in out || kind(schema) !== "array") continue;
@@ -1179,7 +2046,11 @@ export function extractArgs(
   const textNames = names.filter((name) => {
     const schema = properties[name]!;
     return (
-      !(name in out) && kind(schema) === "string" && !schema.enum && FREE_TEXT_PARAM.test(name)
+      !(name in out) &&
+      kind(schema) === "string" &&
+      !schema.enum &&
+      !pathParam(name, schema) &&
+      FREE_TEXT_PARAM.test(name)
     );
   });
   for (const name of textNames) {
@@ -1193,17 +2064,84 @@ export function extractArgs(
     const tidy = p.rest
       .split(/\s+/)
       .filter((word) => {
-        const bare = word.toLowerCase().replace(/[^a-z0-9+#.]/g, "");
-        return bare && !STOP.has(bare) && !drop.has(bare);
+        const bare = word.toLowerCase().replace(/[^\p{L}\p{M}\p{N}+#.]/gu, "");
+        return bare && !STOP.has(bare) && !drop.has(bare) && !isSmallWord(bare);
       })
       .join(" ")
-      .replace(/^[\s,;:.-]+|[\s,;:.?!-]+$/g, "");
-    const value = p.afterColon || (QUERY_PARAM.test(first) || required.has(first) ? tidy : "");
-    if (value) out[first] = value;
+      .replace(/^[\s,;:.-]+|[\s,;:.?!।-]+$/g, "");
+    const wanted = QUERY_PARAM.test(first) || required.has(first);
+    const value =
+      content || p.afterColon || (wanted && !options.strict && !numericOnly(tidy) ? tidy : "");
+    if (value && !pointsBack(value)) out[first] = value;
     // A list of numbers no number param took ("the average of 3 4 5") is the text an optional `text` reads.
     else if (first === "text" && free.length >= 2) out[first] = free.join(" ");
   }
   return out;
+}
+
+const REPO_IN_URL = /github\.com\/([\w.-]+\/[\w.-]+)/i;
+const aboutOf = (schema: ToolParamSchema) =>
+  String((schema as { description?: unknown }).description ?? "");
+const numericOnly = (text: string) => /^[\d\s.,%-]*$/.test(text);
+const pointsBackValue = (value: unknown) => typeof value === "string" && pointsBack(value);
+
+/** The number params: by unit, by name, "1200 by 800", and the one bare number for the one gap that is left. */
+function numberArgs(
+  rest: string,
+  properties: Record<string, ToolParamSchema>,
+  required: Set<string>,
+  quantities: Quantity[],
+  out: Record<string, unknown>,
+): void {
+  const names = Object.keys(properties).filter(
+    (name) => !(name in out) && /^(?:number|integer)$/.test(properties[name]!.type ?? ""),
+  );
+  const whole = (name: string, value: number) =>
+    properties[name]!.type === "integer" ? Math.round(value) : Math.round(value * 1e6) / 1e6;
+  const size = /(?<![\w.])(\d{2,5})\s*(?:x|×|by|X)\s*(\d{2,5})(?![\w.])/.exec(rest);
+  if (size && names.includes("width") && names.includes("height")) {
+    out["width"] = Number(size[1]);
+    out["height"] = Number(size[2]);
+    for (const q of quantities)
+      if (q.value === out["width"] || q.value === out["height"]) q.used = true;
+  }
+  if (names.includes("percent") && /\b(?:half|aadh[aei])\b/i.test(rest)) out["percent"] ??= 50;
+  for (const name of names) {
+    if (name in out) continue;
+    const units = unitsOf(name);
+    if (!units) continue;
+    let sum = 0;
+    let found = false;
+    const taken = new Set<string>();
+    for (const q of quantities) {
+      if (q.used || !(q.unit in units) || taken.has(q.unit)) continue;
+      // "1 hour 30 minutes" adds up; "10 years at 5%" takes only what fits.
+      sum += q.value * units[q.unit]!;
+      taken.add(q.unit);
+      q.used = true;
+      found = true;
+    }
+    if (found) out[name] = whole(name, sum);
+  }
+  for (const name of names) {
+    if (name in out) continue;
+    const said = namedNumber(rest, name);
+    if (said === undefined) continue;
+    const q = quantities.find((item) => !item.used && item.value === said);
+    if (!q) continue;
+    out[name] = said;
+    q.used = true;
+  }
+  const left = quantities.filter((q) => !q.used && (!q.unit || q.unit === "money"));
+  const gaps = names.filter(
+    (name) => !(name in out) && required.has(name) && !NEEDS_UNIT.test(name),
+  );
+  const fits = (name: string, value: number) =>
+    properties[name]!.type === "number" || Number.isInteger(value);
+  if (left.length === 1 && gaps.length === 1 && fits(gaps[0]!, left[0]!.value)) {
+    out[gaps[0]!] = left[0]!.value;
+    left[0]!.used = true;
+  }
 }
 
 export type ArgCheck = {
@@ -1265,8 +2203,29 @@ export function validateArgs(
   return { ok: !missing.length && !errors.length, args, missing, errors };
 }
 
+/** What a finished run hands to the next step: its text, or the file it made. */
+function carried(run: ToolRun, wantsPath: boolean): string | undefined {
+  const value = run.value;
+  const field = (name: string) =>
+    value && typeof value === "object" ? (value as Record<string, unknown>)[name] : undefined;
+  if (wantsPath) {
+    const path = ["path", "out", "file"].map(field).find((item) => typeof item === "string");
+    return typeof path === "string" ? path : undefined;
+  }
+  if (typeof value === "string") return value;
+  const text = ["value", "text", "answer", "result"]
+    .map(field)
+    .find((item) => typeof item === "string");
+  return typeof text === "string" ? text : describeToolValue(value);
+}
+
 /** The arguments an action runs with: the alias preset under what the request says, filled and checked. */
-export function argsFor(pick: ActionEntry, prompt: string, previous: ToolRun[] = []): ArgCheck {
+export function argsFor(
+  pick: ActionEntry & { step?: string },
+  prompt: string,
+  previous: ToolRun[] = [],
+  options: { strict?: boolean } = {},
+): ArgCheck {
   const params = pick.action?.params ?? null;
   const drop = [
     pick.tool.name,
@@ -1275,24 +2234,25 @@ export function argsFor(pick: ActionEntry, prompt: string, previous: ToolRun[] =
     ...(pick.action?.keywords ?? []),
     ...(pick.alias ? [tail(pick.alias)] : []),
   ];
-  const extracted = extractArgs(prompt, params, { drop, phrases: phrasesOf(pick.action) });
+  const strict = options.strict ?? (pick.action !== null && changesThings(pick));
+  const extracted = extractArgs(pick.step ?? prompt, params, {
+    drop,
+    phrases: phrasesOf(pick.action),
+    strict,
+  });
   const merged: Record<string, unknown> = { ...(pick.preset ?? {}), ...extracted };
-  // In a chain, a step with no text of its own works on the previous step's output.
+  // In a chain, a step with no text or file of its own ("translate it") works on the previous step's output. That
+  // output is data: a step that runs programs never takes it as an argument.
   const last = [...previous].reverse().find((run) => run.ok && !run.sensitive && run.value != null);
-  if (last) {
+  if (last && pick.action?.effectiveRisk !== "exec") {
     for (const name of params?.required ?? []) {
       const schema = params?.properties?.[name];
-      if (merged[name] === undefined && schema?.type === "string" && FREE_TEXT_PARAM.test(name)) {
-        const value = last.value;
-        merged[name] =
-          typeof value === "string"
-            ? value
-            : value &&
-                typeof value === "object" &&
-                typeof (value as { value?: unknown }).value === "string"
-              ? String((value as { value: string }).value)
-              : describeToolValue(value);
-      }
+      if (merged[name] !== undefined || (schema?.type ?? "string") !== "string" || schema?.enum)
+        continue;
+      const wantsPath = pathParam(name, schema ?? {});
+      if (!wantsPath && !FREE_TEXT_PARAM.test(name)) continue;
+      const value = carried(last, wantsPath);
+      if (value !== undefined) merged[name] = value;
     }
   }
   return validateArgs(params, merged);
@@ -1303,40 +2263,39 @@ const labelOf = (pick: ActionEntry) =>
     ? `${pick.tool.name} · ${humanize(pick.action.name)}`
     : pick.tool.name;
 
-async function invokeOne(pick: ActionEntry, prompt: string, previous: ToolRun[]): Promise<ToolRun> {
-  const { tool, action } = pick;
-  const name = labelOf(pick);
-  const base = {
-    id: tool.id,
-    name,
-    ...(action ? { action: action.name } : {}),
-    ...(tool.category ? { category: tool.category } : {}),
-    ...(action?.sensitive ? { sensitive: true } : {}),
-    ...(extrasOf(action).private === true ? { private: true } : {}),
-  };
-  let input: Record<string, unknown>;
-  if (action) {
-    const check = argsFor(pick, prompt, previous);
-    if (!check.ok) {
-      const need = [...check.missing, ...check.errors].join("; ");
-      return {
-        ...base,
-        ok: false,
-        skipped: true,
-        detail: `not run: it needs ${need}`,
-        value: null,
-      };
-    }
-    input = { action: action.name, ...check.args };
-  } else {
-    input = {
+const runBase = ({ tool, action, ...pick }: ActionEntry) => ({
+  id: tool.id,
+  name: labelOf({ tool, action, ...pick }),
+  ...(action ? { action: action.name } : {}),
+  ...(tool.category ? { category: tool.category } : {}),
+  ...(action?.sensitive ? { sensitive: true } : {}),
+  ...(extrasOf(action).private === true ? { private: true } : {}),
+});
+
+async function invokeOne(pick: ActionPick, prompt: string, previous: ToolRun[]): Promise<ToolRun> {
+  if (!pick.action)
+    return invokeWith(pick, {
       prompt,
       previous: previous.map((run) => ({ id: run.id, ok: run.ok, value: run.value })),
-    };
-  }
+    });
+  const check = argsFor(pick, prompt, previous);
+  if (check.ok) return invokeWith(pick, check.args);
+  return {
+    ...runBase(pick),
+    ok: false,
+    skipped: true,
+    detail: `not run: it needs ${[...check.missing, ...check.errors].join("; ")}`,
+    value: null,
+  };
+}
+
+/** One call through the main process, which gates it (a write or exec action asks the owner there). */
+async function invokeWith(pick: ActionEntry, args: Record<string, unknown>): Promise<ToolRun> {
+  const base = runBase(pick);
+  const input = pick.action ? { action: pick.action.name, ...args } : args;
   turnMark("tool", "invoke");
   try {
-    const result = await invokeToolPack(tool.id, input);
+    const result = await invokeToolPack(pick.tool.id, input);
     const ok = Boolean(result?.ok);
     turnDone("tool", "invoke", ok ? "ok" : "failed");
     const env = environmentOf(result);
@@ -1406,12 +2365,89 @@ export async function routeLiveFactTool(prompt: string): Promise<ToolRun[] | nul
   const first = chosen[0];
   if (!first || first.score < MIN_SCORE || !LIVE_FACT_CATEGORIES.has(String(first.tool.category)))
     return null;
+  return runSteps(prompt, tools, {});
+}
+
+/** The honest answer for an order whose action is off, has a gap, or needs the internet that is not there. */
+function heldBack(proposal: ActionProposal): ToolRun | null {
+  const { entry, missing, off } = proposal;
+  const base = runBase(entry);
+  const label = labelOf(entry);
+  if (off)
+    return {
+      ...base,
+      ok: false,
+      skipped: true,
+      off: true,
+      detail: `not run: ${label} is off, say "turn on ${entry.tool.name}" or switch it on in Tools`,
+      value: null,
+    };
+  if (missing.length)
+    return {
+      ...base,
+      ok: false,
+      skipped: true,
+      detail: `not run: it needs ${missing.join("; ")}`,
+      value: null,
+    };
+  if (needsNetwork(entry.action) && !online())
+    return {
+      ...base,
+      ok: false,
+      offline: true,
+      detail: `not run: ${label} needs the internet and this PC is offline`,
+      value: null,
+    };
+  return null;
+}
+
+/**
+ * The steps of a request, one after the other: each names at most one action, its arguments come from its own words
+ * (or the previous step's output), and a step that did not work stops the chain. A step that changes something runs
+ * only when every step before it did what it said.
+ */
+async function runSteps(
+  prompt: string,
+  tools: ToolPackManifest[],
+  options: RouteOptions,
+): Promise<ToolRun[]> {
   const runs: ToolRun[] = [];
-  for (const pick of chosen) runs.push(await invokeOne(pick, prompt, runs));
+  const steps = requestSteps(prompt);
+  let unmatched = false;
+  for (const step of steps) {
+    if (runs.length >= MAX_SEQUENCE) break;
+    const proposal = proposeAction(step, tools, {
+      ...(options.origin ? { origin: options.origin } : {}),
+      previous: runs,
+    });
+    if (proposal) {
+      // "Read this and then delete a.txt" with a first step nobody understood: the change waits for a clear order.
+      if (unmatched) break;
+      const held = heldBack(proposal);
+      runs.push(held ?? (await invokeWith(proposal.entry, proposal.args)));
+    } else {
+      const [first] = scoredActions(step, tools);
+      if (!first) {
+        unmatched = true;
+        continue;
+      }
+      runs.push(await invokeOne(first, step, runs));
+    }
+    if (!runs[runs.length - 1]!.ok) break;
+  }
   return runs;
 }
 
-export async function routeTools(prompt: string): Promise<ToolRun[]> {
+export type RouteOptions = {
+  /**
+   * Whose words these are. A caller that routes text the owner did not write (a page, a file, a tool's output) says
+   * "content": then no action that changes anything is started. Without it the line is the message of the turn itself,
+   * and only an order in its command part counts; the main process asks the owner before every such run.
+   */
+  origin?: RequestOrigin;
+};
+
+export async function routeTools(prompt: string, options: RouteOptions = {}): Promise<ToolRun[]> {
   turnMark("tool", "list");
   let tools: ToolPackManifest[];
   try {
@@ -1422,11 +2458,5 @@ export async function routeTools(prompt: string): Promise<ToolRun[]> {
   }
   turnDone("tool", "list", `${tools.length} tool(s)`);
   noteCatalog(tools);
-  const chosen = chooseActions(prompt, tools, { limit: MAX_SEQUENCE });
-  if (!chosen.length) return [];
-  const runs: ToolRun[] = [];
-  for (const pick of chosen) {
-    runs.push(await invokeOne(pick, prompt, runs));
-  }
-  return runs;
+  return runSteps(prompt, tools, options);
 }

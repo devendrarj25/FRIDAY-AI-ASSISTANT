@@ -84,6 +84,30 @@ def _text(value: Any) -> str:
     return str(value)
 
 
+def _git_problem(words: Any) -> str | None:
+    """The generic ``git`` tool follows the same two rules as ``git.push`` when its words are a push."""
+    items = [str(word) for word in words] if isinstance(words, (list, tuple)) else str(words).split()
+    if "push" not in items:
+        return None
+    text = " ".join(items[items.index("push") + 1 :])
+    return next((why for why, pattern in _GIT_PUSH if pattern.search(text)), None)
+
+
+# A phone file name or an app name is one word to the phone; these let a second command ride along.
+_PHONE_SHELL = re.compile(r"[;&|<>`$\n\r]")
+
+
+def _phone_problem(args: dict[str, Any]) -> str | None:
+    if _PHONE_SHELL.search(_text(args.get("app") or "")):
+        return "an app name cannot hold a second command"
+    serial = _text(args.get("serial") or "")
+    if serial and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]*", serial):
+        return "that is not a phone's serial number"
+    if _SECRET_FILE.search(_text(args.get("local") or "")):
+        return "that path holds secrets or runs code on its own (a key file, .env or a git hook)"
+    return None
+
+
 def _url_problem(url: str) -> str | None:
     if not re.match(r"^https?://", url, re.IGNORECASE):
         return "only http and https addresses can be fetched"
@@ -104,6 +128,14 @@ def check(tool: str, args: dict[str, Any]) -> str | None:
     for field in _PATH_WRITERS.get(tool, ()):
         if field in args and _SECRET_FILE.search(_text(args[field])):
             return "refused: that path holds secrets or runs code on its own (a key file, .env or a git hook)"
+    if tool.startswith("android."):
+        problem = _phone_problem(args)
+        if problem:
+            return f"refused: {problem}"
+    if tool == "git" and "args" in args:
+        problem = _git_problem(args["args"])
+        if problem:
+            return f"refused: {problem}"
     if tool == "http.fetch" and "url" in args:
         problem = _url_problem(_text(args["url"]))
         if problem:
@@ -121,6 +153,11 @@ def explain() -> list[dict[str, Any]]:
     rows += [
         {"tool": tool, "field": ",".join(fields), "rules": ["no key files, .env or git hooks"]}
         for tool, fields in _PATH_WRITERS.items()
+    ]
+    rows.append({"tool": "git", "field": "args", "rules": [why for why, _ in _GIT_PUSH]})
+    rows += [
+        {"tool": "android.open_app", "field": "app", "rules": ["no second command for the phone's shell"]},
+        {"tool": "android.transfer", "field": "local", "rules": ["no key files, .env or git hooks"]},
     ]
     rows.append({"tool": "http.fetch", "field": "url", "rules": ["http(s) only, no inline credentials"]})
     return rows

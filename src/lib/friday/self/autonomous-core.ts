@@ -62,7 +62,14 @@ import {
   type RunnerWatch,
 } from "../atlas-notices";
 import { suggestDisabledCapabilities } from "../brain/capability-registry";
-import { listCapabilities } from "../capability-trees";
+import {
+  listCapabilities,
+  readToolHealth,
+  readToolUsage,
+  type ToolkitHealth,
+  type ToolReliabilityStat,
+} from "../capability-trees";
+import type { ToolPackManifest } from "../brain/tool-forge";
 import { notifications } from "../notifications";
 import { readLocalState, writeState } from "../persist";
 import { runtimeSnapshot } from "../capability-runtime";
@@ -252,6 +259,27 @@ function defaultScheduleHost(): ScheduleHost {
   };
 }
 
+/** What the tool review reads. Nothing in it can change a tool. */
+export type ToolReviewHost = {
+  now: () => number;
+  tools: () => Promise<ToolPackManifest[]>;
+  reliability: () => Promise<Record<string, ToolReliabilityStat> | null>;
+  health: () => Promise<Record<string, ToolkitHealth> | null>;
+};
+
+const defaultToolReviewHost: ToolReviewHost = {
+  now: () => Date.now(),
+  // Loaded on use, and only once something did fail: the forge is not part of the home screen.
+  tools: async () => (await import("../brain/tool-forge")).listToolPacks(),
+  reliability: async () => (await readToolUsage())?.reliability ?? null,
+  health: () => readToolHealth(),
+};
+
+const DAY_MS = 86_400_000;
+/** One tool action is proposed again only this long after the last proposal about it was settled. */
+const TOOL_PROPOSAL_EVERY_MS = 7 * DAY_MS;
+const SETTLED_STAGES = new Set(["completed", "rolled-back", "rejected", "failed"]);
+
 class AutonomousCore {
   private state: CoreState = { running: false, cycles: [], lastCycleAt: 0, health: [] };
   private snapshot: CoreState = this.state;
@@ -350,6 +378,7 @@ class AutonomousCore {
       discovered += this.mineFailures();
       // Read-only and gated: the self-health review and the schedule runner share this idle pass and its timer.
       await this.reviewSelf().catch(() => undefined);
+      discovered += await this.reviewTools().catch(() => 0);
       if (power.heavy) await this.runSchedules().catch(() => undefined);
       if (settings.autonomyEnabled && !power.heavy) powerNote = power.reason;
       if (settings.autonomyEnabled && power.heavy) {
@@ -473,6 +502,48 @@ class AutonomousCore {
       runners: sample.runners.filter((row) => row.installed).map((row) => row.id),
     });
     return out;
+  }
+
+  private toolReviewHost: ToolReviewHost = defaultToolReviewHost;
+
+  /** Tests inject the run journal's reading so the review runs without a desktop. */
+  setToolReviewHost(host: ToolReviewHost | null): void {
+    this.toolReviewHost = host ?? defaultToolReviewHost;
+  }
+
+  /**
+   * Tool actions that keep failing, on this one idle timer: one review item each, never two for the same action while
+   * one is open or was settled this week. It files only; fixing, installing and switching stay the owner's.
+   */
+  async reviewTools(): Promise<number> {
+    if (autonomy.getSnapshot().halted) return 0;
+    const host = this.toolReviewHost;
+    const reliability = await host.reliability();
+    if (!Object.values(reliability ?? {}).some((row) => row.failures > 1)) return 0;
+    const { repeatedToolFailures } = await import("../brain/tool-manager");
+    const now = host.now();
+    const [tools, health] = await Promise.all([host.tools(), host.health().catch(() => null)]);
+    let queued = 0;
+    for (const found of repeatedToolFailures(tools, reliability, health, now)) {
+      const base = `gov:tool-failing:${found.key}`;
+      const known = governance
+        .list()
+        .some(
+          (item) =>
+            (item.id === base || item.id.startsWith(`${base}:`)) &&
+            (!SETTLED_STAGES.has(item.stage) || now - item.updatedAt < TOOL_PROPOSAL_EVERY_MS),
+        );
+      if (known) continue;
+      queued += this.propose({
+        id: governance.get(base) ? `${base}:${Math.floor(now / DAY_MS)}` : base,
+        kind: "repair",
+        title: found.title,
+        rationale: found.detail,
+        risk: "review",
+        evidence: [found.evidence],
+      });
+    }
+    return queued;
   }
 
   /** Due workflows the owner enabled, on this same timer. Dry-run for safe ones; the rest go through governance. */

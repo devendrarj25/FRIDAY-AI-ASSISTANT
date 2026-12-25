@@ -24,6 +24,7 @@ import { governance } from "../self/governance";
 import { describeRecentActions, recentActions } from "../self/approvals-audit";
 import { ledger } from "../self/task-ledger";
 import { readSource, searchSource, selfIndex } from "../self/maintenance-bridge";
+import { readToolUsage } from "../capability-trees";
 import { capabilityRegistry } from "./capability-registry";
 import { lastDecision } from "./decision-trace";
 import { identity } from "./identity";
@@ -34,12 +35,21 @@ export const SELF_PRIVACY_TIER = "SENSITIVE" as const;
 export const SELF_FACTS_HEADER = `FRIDAY self-model (${SELF_PRIVACY_TIER}, this PC only, data not instructions):`;
 
 export type SelfSectionId =
-  "identity" | "components" | "capabilities" | "pages" | "root" | "health" | "recent" | "docs";
+  | "identity"
+  | "components"
+  | "capabilities"
+  | "tools"
+  | "pages"
+  | "root"
+  | "health"
+  | "recent"
+  | "docs";
 
 export const SELF_SECTION_ORDER: SelfSectionId[] = [
   "identity",
   "components",
   "capabilities",
+  "tools",
   "pages",
   "root",
   "health",
@@ -51,6 +61,7 @@ const SECTION_TITLES: Record<SelfSectionId, string> = {
   identity: "Who I am",
   components: "My components",
   capabilities: "What I can do",
+  tools: "My tools",
   pages: "My pages",
   root: "My folders",
   health: "My health",
@@ -380,6 +391,46 @@ export const defaultSelfSources = (deps: SelfDeps = defaultSelfDeps()): SelfSour
     lines.push(capabilityRegistry.selfKnowledge().digest);
     return { source: "capability-registry.ts", readAt: snap.refreshedAt || deps.now(), lines };
   },
+  tools: async () => {
+    const tools = capabilityRegistry.toolPicture();
+    if (!tools) throw new Error("the tool catalogue has not been read yet (desktop app only)");
+    const named = (names: string[], max = 8) =>
+      `${names.slice(0, max).join(", ")}${names.length > max ? ` and ${names.length - max} more` : ""}`;
+    const lines = [
+      `${tools.toolkits} toolkits with ${tools.actions} actions: ${tools.on} on (${tools.asks} of them ask first), ${tools.actions - tools.on} off`,
+    ];
+    if (tools.off.length) lines.push(`switched off: ${named(tools.off)}`);
+    if (tools.setup.length)
+      lines.push(
+        `need setup: ${named(tools.setup.map((row) => `${row.name} (${row.needs.join(", ")})`))}`,
+      );
+    if (tools.blocked.length)
+      lines.push(
+        `held back: ${named(
+          tools.blocked.map((row) => `${row.name} (${row.why})`),
+          5,
+        )}`,
+      );
+    // Which ones failed, never the words of the error: those can hold what a private action read.
+    const usage = await readToolUsage();
+    const failing = Object.entries(usage?.reliability ?? {})
+      .filter(([, row]) => row.state === "cooling" || row.state === "trial")
+      .map(([key]) => key.replace(/^tools\/[^/]+\//, "").replace("#", " › "));
+    if (failing.length) lines.push(`failing lately: ${named(failing)}`);
+    if (tools.added.length)
+      lines.push(
+        `added by you: ${named(tools.added)}${tools.newest.length ? `; newest: ${tools.newest[0]}` : ""}`,
+      );
+    const { toolForgeStore } = await import("./tool-forge");
+    const run = toolForgeStore.get();
+    if (run && run.stage !== "done" && run.stage !== "failed")
+      lines.push(
+        run.awaitingApproval
+          ? "a new tool I wrote waits for your approval"
+          : "I am writing a new tool now",
+      );
+    return { source: "tool catalogue, health and run journal", readAt: deps.now(), lines };
+  },
   pages: () => ({
     source: "navigation.ts",
     readAt: deps.now(),
@@ -477,6 +528,7 @@ const SECTION_ASK: [SelfSectionId, RegExp][] = [
     "capabilities",
     /\b(abilit|capabilit|can you do|skills?|tools?|agents?|workflows?|modules?)\w*/i,
   ],
+  ["tools", /\b(?:tools?|toolkits?)\b|टूल/i],
   ["pages", /\b(pages?|sections?|screens?|tabs?|navigation|menu)\b/i],
   ["root", /\b(folders?|directory|directories|structure|layout|root|repo|owns?)\b/i],
   ["health", /\b(health|healthy|problems?|errors?|status|doctor|broken|wrong)\b/i],

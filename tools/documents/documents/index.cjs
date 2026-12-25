@@ -26,10 +26,10 @@ const kernel = (tool) => () => ({
 });
 
 const ACTIONS = {
-  extract: pass("docs-extract"),
-  docx_text: pass("docx-text"),
-  pdf_text: pass("pdf-text"),
-  xlsx_sheets: pass("xlsx-sheets"),
+  extract: pass("read-document"),
+  docx_text: pass("read-document"),
+  pdf_text: pass("read-document"),
+  xlsx_sheets: pass("read-document"),
   csv_preview: pass("csv-preview"),
   mime: pass("mime-from-name"),
   make: kernel("fs.make"),

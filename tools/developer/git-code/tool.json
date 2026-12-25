@@ -53,7 +53,14 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "git status",
+        "show the git status",
+        "repo me kya badla hai",
+        "git status dikhao",
+        "गिट स्टेटस दिखाओ"
+      ]
     },
     "diff": {
       "summary": "Show the diff",
@@ -77,7 +84,15 @@
       "example": {
         "statOnly": true
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "git diff",
+        "show the git diff",
+        "what changed in my repo",
+        "repo ka diff dikhao",
+        "git diff dikhao",
+        "show my uncommitted changes"
+      ]
     },
     "log": {
       "summary": "Show recent commits",
@@ -103,7 +118,14 @@
       "example": {
         "limit": 3
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "show the last {limit} commits",
+        "git log",
+        "show recent commits",
+        "pichle {limit} commits dikhao",
+        "हाल के कमिट दिखाओ"
+      ]
     },
     "show": {
       "summary": "Show one commit",
@@ -128,7 +150,8 @@
       "example": {
         "rev": "HEAD"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": ["show commit {rev}", "git show {rev}", "commit {rev} dikhao"]
     },
     "branches": {
       "summary": "List branches",
@@ -145,7 +168,13 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "list the git branches",
+        "which branches does the repo have",
+        "git branches dikhao",
+        "repo me kaunsi branch hai"
+      ]
     },
     "remotes": {
       "summary": "List remotes",
@@ -162,7 +191,8 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": ["list the git remotes", "where is this repo hosted", "git remotes dikhao"]
     },
     "stashes": {
       "summary": "List stashes",
@@ -179,7 +209,8 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": ["list the git stashes", "git stash dikhao", "what have I stashed"]
     },
     "code_map": {
       "summary": "Map the code of a folder",
@@ -216,7 +247,12 @@
         }
       },
       "example": {},
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "map the code of {path}",
+        "show the code map of the project",
+        "project ka code map banao"
+      ]
     },
     "code_impact": {
       "summary": "Show what a change to a file touches",
@@ -246,7 +282,12 @@
       "example": {
         "file": "src/main.ts"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "what does changing {file} affect",
+        "who uses {file}",
+        "{file} badalne se kya toot sakta hai"
+      ]
     },
     "project_summary": {
       "summary": "Summarise a project folder",
@@ -263,7 +304,13 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "summarise this project",
+        "what is this project about",
+        "ye project kis baare me hai",
+        "project ka summary do"
+      ]
     },
     "changelog_draft": {
       "summary": "Draft a changelog from recent commits",
@@ -289,7 +336,12 @@
       "example": {
         "limit": 5
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "draft a changelog from recent commits",
+        "write release notes from the commits",
+        "commits se changelog banao"
+      ]
     },
     "github_config": {
       "summary": "Show the GitHub settings",
@@ -306,7 +358,8 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": ["show the github settings of this repo", "github settings dikhao"]
     },
     "commit": {
       "summary": "Commit changes",
@@ -340,7 +393,13 @@
         "message": "update notes",
         "paths": ["notes.md"]
       },
-      "approvalPrompt": "FRIDAY wants to COMMIT with the message “{message}”. Allow this?"
+      "approvalPrompt": "FRIDAY wants to COMMIT with the message “{message}”. Allow this?",
+      "phrases": [
+        "commit my changes with message {message}",
+        "git commit {message}",
+        "changes commit karo {message}",
+        "commit the changes"
+      ]
     },
     "push": {
       "summary": "Push a branch (never main or master)",
@@ -371,7 +430,12 @@
         "remote": "origin",
         "branch": "feature/notes"
       },
-      "approvalPrompt": "FRIDAY wants to PUSH “{branch}” to “{remote}” (this publishes your commits). Allow this?"
+      "approvalPrompt": "FRIDAY wants to PUSH “{branch}” to “{remote}” (this publishes your commits). Allow this?",
+      "phrases": [
+        "git push the branch {branch}",
+        "push the branch {branch}",
+        "{branch} branch push karo"
+      ]
     },
     "merge": {
       "summary": "Merge a branch into the current one",
@@ -396,7 +460,12 @@
       "example": {
         "branch": "feature/notes"
       },
-      "approvalPrompt": "FRIDAY wants to MERGE “{branch}” into the current branch. Allow this?"
+      "approvalPrompt": "FRIDAY wants to MERGE “{branch}” into the current branch. Allow this?",
+      "phrases": [
+        "git merge {branch}",
+        "merge the branch {branch} into this one",
+        "{branch} branch ko merge karo"
+      ]
     }
   },
   "aliases": {

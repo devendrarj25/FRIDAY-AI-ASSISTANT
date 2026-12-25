@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { HudPanel, StatusPill, ToggleRow } from "@/components/friday/ui";
 import { desktopApi } from "@/lib/friday/desktop";
+import { toolLink } from "@/lib/friday/tool-sections";
 import { preferences } from "@/lib/friday/preferences";
 import { usePreferences } from "@/lib/friday/use-preferences";
 import { useWindowsSecurity } from "@/lib/friday/desktop";
@@ -102,7 +103,18 @@ export function PermissionSettings() {
                 key={tool}
                 className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2 border-b border-border/60 pb-2 text-sm last:border-0"
               >
-                <span className="truncate font-mono text-xs text-foreground">{tool}</span>
+                {tool.startsWith("tools/") ? (
+                  <button
+                    type="button"
+                    title="Open this tool on the Tools page"
+                    className="truncate rounded-ctl text-left font-mono text-xs text-foreground underline-offset-2 hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    onClick={() => navigate(toolLink(tool))}
+                  >
+                    {tool}
+                  </button>
+                ) : (
+                  <span className="truncate font-mono text-xs text-foreground">{tool}</span>
+                )}
                 <button
                   type="button"
                   aria-label={`${tool}: ${decision}, change`}
@@ -226,7 +238,7 @@ export function PermissionSettings() {
           size="sm"
           variant="outline"
           className="mt-4"
-          onClick={() => navigate({ to: "/tools" })}
+          onClick={() => navigate({ to: "/tools", search: { section: "tools" } })}
         >
           <SlidersHorizontal className="size-4" /> Open tool manager
         </Button>

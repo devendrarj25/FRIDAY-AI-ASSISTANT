@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   baselineRespond,
   capabilitySummary,
+  clockElsewhere,
   convert,
   evaluateMath,
   handoffMessage,
+  saidInWords,
 } from "../../src/lib/friday/brain/baseline-responder";
 
 describe("FRIDAY baseline brain", () => {
@@ -48,6 +50,77 @@ describe("FRIDAY baseline brain", () => {
 
   it("answers date and time from the real clock", () => {
     expect(baselineRespond("what is the time").kind).toBe("datetime");
+  });
+
+  it("answers the clock only when the whole line asks for it", () => {
+    for (const line of [
+      "what is the time",
+      "what time is it",
+      "what's the date today",
+      "which day is it today",
+      "abhi kitne baje hain",
+      "aaj kya din hai",
+      "aaj ki date kya hai",
+      "आज कौन सा दिन है",
+      "अभी कितने बजे हैं",
+      "Friday, what time is it?",
+    ])
+      expect(baselineRespond(line).kind, line).toBe("datetime");
+    for (const line of [
+      "weather today in Pune",
+      "aaj ka mausam",
+      "aaj ki khabar sunao",
+      "today's news headlines",
+      "sunset time in Mumbai",
+      "what time does the sun set today",
+      "which apps crashed today",
+      "files modified today",
+      "what happened on this day in history",
+      "run time of video clip.mp4",
+      "I had a bad day at work",
+    ])
+      expect(baselineRespond(line).kind, line).not.toBe("datetime");
+  });
+
+  it("gives another city's own clock, or leaves it to the tools when it does not know the city", () => {
+    const at = Date.UTC(2026, 0, 15, 12, 0);
+    expect(clockElsewhere("time in Tokyo", at)).toMatch(
+      /^In Tokyo it's .*(?:9|21):00.*\(Asia\/Tokyo\)/,
+    );
+    expect(clockElsewhere("London me kitne baje hain", at)).toMatch(/Europe\/London/);
+    expect(clockElsewhere("time in Rampur Khas", at)).toBeNull();
+    expect(baselineRespond("time in Rampur Khas").kind).not.toBe("datetime");
+  });
+
+  it("leaves timers, stopwatches, reminders and settings to the toolkits that really do them", () => {
+    for (const line of [
+      "start the stopwatch",
+      "start a pomodoro",
+      "remind me tomorrow at 9 to call mom",
+      "kal subah 9 baje yaad dilana ki doctor ko call karna hai",
+      "wake me up at 6 am",
+      "open bluetooth settings",
+    ])
+      expect(baselineRespond(line).handled, line).toBe(false);
+    // Asking what was said before is still a memory question.
+    expect(baselineRespond("remind me what I told you about the car").kind).toBe("knowledge");
+  });
+
+  it("never hands a sentence to a shell because it starts like a command", () => {
+    for (const line of [
+      "C:\\work ka backup D:\\backup me lo",
+      'copy "hello team" to the clipboard',
+      "move a.pdf to D:\\docs",
+      "net nahi chal raha",
+      "make subtitles for lecture.mp4",
+      "git status dikhao",
+    ]) {
+      expect(saidInWords(line), line).toBe(true);
+      expect(baselineRespond(line).action?.tool ?? "", line).not.toMatch(/^shell\./);
+    }
+    for (const line of ["git status", "npm test", "copy a.txt b.txt", "run dir in cmd"])
+      expect(saidInWords(line), line).toBe(false);
+    expect(baselineRespond("git status").action?.tool).toBe("shell.cmd");
   });
 
   it("recognises a direct command as a real tool action", () => {

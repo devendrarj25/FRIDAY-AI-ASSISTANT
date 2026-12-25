@@ -404,10 +404,23 @@ def openai_frame_text(frame: dict) -> str | None:
 # A tool notice is not answer text. The record separator never appears in a reply.
 TOOL_NOTICE = "\x1etool:"
 USAGE_NOTICE = "\x1eusage:"
+PROPOSAL_NOTICE = "\x1epropose:"
 
 #: True while an ephemeral (speculative draft) turn streams: the model is offered no tool and any call it
 #: makes anyway is refused. A ContextVar, so a draft never switches tools off for a concurrent real turn.
 NO_TOOLS: contextvars.ContextVar[bool] = contextvars.ContextVar("friday_no_tools", default=False)
+
+#: True while a turn streams to a window that shows a proposal as a button. Only then is the model offered write
+#: actions it may propose; everywhere else (the planner, the phone, background work) nobody could press the button.
+PROPOSALS: contextvars.ContextVar[bool] = contextvars.ContextVar("friday_tool_proposals", default=False)
+#: The desktop router's own picks for this turn (wire names or ``<toolkit id>#<action>``), offered first.
+TOOL_HINTS: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar("friday_tool_hints", default=())
+
+
+def clean_tool_hints(raw: object) -> tuple[str, ...]:
+    """The desktop's tool hints as a short tuple of plain names; anything else is dropped."""
+    rows = raw if isinstance(raw, list) else []
+    return tuple(name for name in rows if isinstance(name, str) and 0 < len(name) <= 200)[:8]
 
 
 def usage_notice(prompt_tokens: object, completion_tokens: object) -> str:
@@ -425,6 +438,15 @@ def usage_notice(prompt_tokens: object, completion_tokens: object) -> str:
     return f"{USAGE_NOTICE}{count(prompt_tokens)},{count(completion_tokens)}"
 
 
+def is_side_piece(piece: dict | None) -> bool:
+    """True for a chunk that is no answer text: a tool notice, a proposal or token counts."""
+    return bool(piece and not piece.get("delta") and (piece.get("tool") or piece.get("proposal") or piece.get("usage")))
+
+
+def ran_tools(piece: dict) -> bool:
+    return bool(piece.get("tool") or piece.get("proposal"))
+
+
 def fold_stream_piece(model_id: str, delta) -> dict | None:
     """Turn one handler chunk into a UI event. A tool notice is not a delta."""
     if isinstance(delta, str) and delta.startswith(TOOL_NOTICE):
@@ -432,6 +454,12 @@ def fold_stream_piece(model_id: str, delta) -> dict | None:
         if not name:
             return None
         return {"modelId": model_id, "tool": name}
+    if isinstance(delta, str) and delta.startswith(PROPOSAL_NOTICE):
+        try:
+            proposal = json.loads(delta[len(PROPOSAL_NOTICE) :])
+        except ValueError:
+            return None
+        return {"modelId": model_id, "proposal": proposal} if isinstance(proposal, dict) else None
     if isinstance(delta, str) and delta.startswith(USAGE_NOTICE):
         try:
             prompt_tokens, completion_tokens = (int(x) for x in delta[len(USAGE_NOTICE) :].split(",", 1))
@@ -1231,17 +1259,50 @@ def _protected_chars(text: str) -> int:
 
 
 def _tool_shortlist(tools: list[dict], prompt: str, limit: int) -> list[dict]:
-    """The ``limit`` tools whose name or description share the most words with the prompt, in their own order."""
-    words = {w for w in re.findall(r"[a-z0-9]+", prompt.lower()) if len(w) > 2}
-
-    def score(tool: dict) -> int:
-        fn = _tool_fn(tool)
-        name = set(re.findall(r"[a-z0-9]+", str(fn.get("name") or "").lower()))
-        about = str(fn.get("description") or "").lower()
-        return sum(3 if w in name else 1 for w in words if w in name or w in about)
-
-    ranked = sorted(range(len(tools)), key=lambda i: (-score(tools[i]), i))[: max(0, limit)]
+    """The ``limit`` tools that match the prompt best (``desktop_tools.rank_schemas``), in their own order. The model's
+    tool search is left out: a turn short of room or time keeps the tools themselves."""
+    tools = [t for t in tools if _tool_name(t) != desktop_tools.FIND_TOOL]
+    scores = desktop_tools.rank_schemas(tools, prompt)
+    ranked = sorted(range(len(tools)), key=lambda i: (-scores[i], i))[: max(0, limit)]
     return [tools[i] for i in sorted(ranked)]
+
+
+#: The most write actions one turn may put in front of the owner.
+MAX_TURN_PROPOSALS = 3
+
+
+@dataclass
+class ToolTurn:
+    """What one model's tool rounds of one turn know: the tools it was offered, the ones it called, the one search it
+    may make and the proposals not yet sent to the window."""
+
+    offered: list[dict]
+    used: set[str] = field(default_factory=set)
+    searched: bool = False
+    found: list[str] = field(default_factory=list)
+    proposed: list[dict] = field(default_factory=list)
+    sent: int = 0
+
+    def offers(self, name: str) -> bool:
+        return any(_tool_name(t) == name for t in self.offered)
+
+    def notices(self) -> list[str]:
+        """The proposals made since the last call, as stream notices."""
+        fresh = self.proposed[self.sent :]
+        self.sent = len(self.proposed)
+        return [f"{PROPOSAL_NOTICE}{json.dumps(proposal, ensure_ascii=False)}" for proposal in fresh]
+
+
+def _anthropic_tools(tools: list[dict]) -> list[dict]:
+    """The shared tool definitions in the flat ``input_schema`` shape."""
+    return [
+        {
+            "name": t["function"]["name"],
+            "description": t["function"]["description"],
+            "input_schema": t["function"]["parameters"],
+        }
+        for t in tools
+    ]
 
 
 def fit_messages(
@@ -2231,7 +2292,7 @@ class ModelRouter:
         chunks = [
             c
             async for c in self._stream_one(model, messages, explicit_paid, privacy_confirmed=privacy_confirmed)
-            if not (isinstance(c, str) and c.startswith(TOOL_NOTICE))
+            if not (isinstance(c, str) and c.startswith((TOOL_NOTICE, USAGE_NOTICE, PROPOSAL_NOTICE)))
         ]
         return "".join(chunks)
 
@@ -2408,8 +2469,8 @@ class ModelRouter:
                         **hint_kw(model),
                     ):
                         piece = fold_stream_piece(model.id, delta)
-                        if piece and (piece.get("tool") or piece.get("usage")) and not piece.get("delta"):
-                            tools_ran = tools_ran or bool(piece.get("tool"))
+                        if piece and is_side_piece(piece):
+                            tools_ran = tools_ran or ran_tools(piece)
                             yield piece
                             continue
                         produced = True
@@ -2447,7 +2508,7 @@ class ModelRouter:
                     **hint_kw(model),
                 ):
                     piece = fold_stream_piece(model.id, delta)
-                    if piece and (piece.get("tool") or piece.get("usage")) and not piece.get("delta"):
+                    if piece and is_side_piece(piece):
                         await queue.put(piece)
                         continue
                     if piece:
@@ -2472,7 +2533,7 @@ class ModelRouter:
                     continue
                 if item.get("delta"):
                     produced_any = True
-                if item.get("tool"):
+                if ran_tools(item):
                     tools_ran = True
                 if item.get("error"):
                     errors.append(item["error"])
@@ -2499,8 +2560,8 @@ class ModelRouter:
                         **hint_kw(model),
                     ):
                         piece = fold_stream_piece(model.id, delta)
-                        if piece and (piece.get("tool") or piece.get("usage")) and not piece.get("delta"):
-                            tools_ran = tools_ran or bool(piece.get("tool"))
+                        if piece and is_side_piece(piece):
+                            tools_ran = tools_ran or ran_tools(piece)
                             yield piece
                             continue
                         produced = True
@@ -2749,16 +2810,8 @@ class ModelRouter:
             "anthropic-version": "2023-06-01",
         }
         url = model.endpoint.rstrip("/") + "/messages"
-        # Anthropic declares tools with a flat input_schema instead of the
-        # OpenAI function envelope, so the shared schemas are re-shaped here.
-        tools = [
-            {
-                "name": t["function"]["name"],
-                "description": t["function"]["description"],
-                "input_schema": t["function"]["parameters"],
-            }
-            for t in ([] if no_tools else self._model_tools(model, tool_names, intent=_turn_intent(messages)))
-        ]
+        turn = ToolTurn([] if no_tools else self._model_tools(model, tool_names, intent=_turn_intent(messages)))
+        tools = _anthropic_tools(turn.offered)
         convo = list(turns)
         tool_budget_t0: float | None = None
         # The provider refuses a transcript that holds tool blocks when no tools are declared, so "tools off" here
@@ -2850,7 +2903,9 @@ class ModelRouter:
             )
             if tool_budget_t0 is None:
                 tool_budget_t0 = time.perf_counter()
-            payloads, exhausted = await self._tool_payloads(requested, tool_budget_t0)
+            payloads, exhausted = await self._tool_payloads(requested, tool_budget_t0, turn)
+            for notice in turn.notices():
+                yield notice
             convo.append(
                 {
                     "role": "user",
@@ -2864,6 +2919,8 @@ class ModelRouter:
                     ],
                 }
             )
+            if turn.found:
+                tools = _anthropic_tools(self._add_found_tools(model, turn, convo, max_tokens))
             if exhausted:
                 tools_off = True
             if answered:
@@ -2875,7 +2932,9 @@ class ModelRouter:
 
         The kernel's own model tools are merged with a short list (at most ``DESKTOP_TOOL_LIMIT``) of the desktop's
         safe toolkit actions that match the owner's words this turn; the same prompt budget then trims the merged
-        list. A desktop tool the owner switched off in Tools is never offered."""
+        list. A desktop tool the owner switched off in Tools is never offered. Where the window can show a proposal
+        (``PROPOSALS``) a few of those places may go to write actions, which only ask. The model's own tool search comes
+        last, and never in a trimmed list."""
         registry = self.tools
         if registry is None or NO_TOOLS.get() or model.options.get("tools") is False:
             return []
@@ -2886,9 +2945,13 @@ class ModelRouter:
         try:
             desktop = [
                 t
-                for t in desktop_tools.schemas(intent, limit=DESKTOP_TOOL_LIMIT)
+                for t in desktop_tools.schemas(
+                    intent, limit=DESKTOP_TOOL_LIMIT, hints=TOOL_HINTS.get(), proposals=PROPOSALS.get()
+                )
                 if not self._tool_turned_off(_tool_name(t))
             ]
+            if desktop_tools.has_catalog():
+                desktop.append(desktop_tools.find_schema())
         except Exception:  # noqa: BLE001 — a client-tool problem never breaks chat
             desktop = []
         schemas = [*schemas, *desktop]
@@ -2903,10 +2966,11 @@ class ModelRouter:
         if registry is None or NO_TOOLS.get():
             return 0.0
         try:
-            desktop = sorted(desktop_tools.all_schemas(), key=lambda t: tools_tokens([t]), reverse=True)[
+            desktop = sorted(desktop_tools.all_schemas(PROPOSALS.get()), key=lambda t: tools_tokens([t]), reverse=True)[
                 :DESKTOP_TOOL_LIMIT
             ]
-            return tools_tokens([*registry.model_schemas(), *desktop])
+            finder = [desktop_tools.find_schema()] if desktop else []
+            return tools_tokens([*registry.model_schemas(), *desktop, *finder])
         except Exception:  # noqa: BLE001 — a tool problem never breaks chat
             return 0.0
 
@@ -2924,8 +2988,86 @@ class ModelRouter:
             return True
         return any(value is False and wire in (name, name.replace(".", "_")) for name, value in states.items())
 
-    async def _run_model_tool(self, name: str, raw_args: str) -> str:
-        """Execute one model-requested tool and return its JSON result."""
+    def _add_found_tools(self, model: Model, turn: ToolTurn, convo: list[dict], reply_cap: int | None) -> list[dict]:
+        """The turn's tools for the next round with what the model's search found. The desktop's share stays at
+        ``DESKTOP_TOOL_LIMIT``: the found ones take the places of tools the model has not called, and only as many as
+        the model's window still has room for."""
+        found = [t for t in desktop_tools.schemas_of(turn.found) if not turn.offers(_tool_name(t))]
+        turn.found = []
+        desktop = [t for t in turn.offered if desktop_tools.is_desktop_tool(_tool_name(t))]
+        others = [t for t in turn.offered if not desktop_tools.is_desktop_tool(_tool_name(t))]
+        called = [t for t in desktop if _tool_name(t) in turn.used]
+        spare = [t for t in desktop if _tool_name(t) not in turn.used]
+        found = found[: max(0, DESKTOP_TOOL_LIMIT - len(called))]
+        size = model_window(model)
+        budget = size - min(reply_cap or CHAT_REPLY_RESERVE, size // 3) - FIT_MARGIN_TOKENS
+        ratio = max(0.5, min(3.0, float(self._token_ratio.get(model.id, 1.0))))
+        said = estimate_tokens(json.dumps(convo, ensure_ascii=False))
+
+        def merged() -> list[dict]:
+            room = max(0, DESKTOP_TOOL_LIMIT - len(called) - len(found))
+            return [*others, *called, *found, *spare[:room]]
+
+        before = tools_tokens(turn.offered)
+        while found and tools_tokens(merged()) > before and ratio * (said + tools_tokens(merged())) > budget:
+            found.pop()
+        if found:
+            turn.offered = merged()
+        return turn.offered
+
+    def _find_tools(self, args: object, turn: ToolTurn | None) -> dict:
+        """The model's one search of the desktop's catalogue this turn. The matches join the next round's tools."""
+        if turn is None or not turn.offers(desktop_tools.FIND_TOOL):
+            return {"ok": False, "error": "This turn has no tool search; use the tools you were given."}
+        if turn.searched:
+            return {"ok": False, "error": "One tool search per turn; answer with what you have."}
+        query = str(args.get("query") or "").strip()[:300] if isinstance(args, dict) else ""
+        if not query:
+            return {"ok": False, "error": "query is required"}
+        turn.searched = True
+        rows = [
+            entry
+            for entry in desktop_tools.shortlist(query, desktop_tools.FIND_LIMIT, proposals=PROPOSALS.get())
+            if not self._tool_turned_off(entry["wire"])
+        ]
+        turn.found = [entry["wire"] for entry in rows]
+        if not rows:
+            return {"ok": True, "tools": [], "note": "No tool that is on fits this."}
+        return {
+            "ok": True,
+            "tools": [
+                {
+                    "name": entry["wire"],
+                    "summary": entry["description"],
+                    "args": desktop_tools.signature(entry["parameters"]),
+                    **({"needsOwner": True} if entry["risk"] != "safe" else {}),
+                }
+                for entry in rows
+            ],
+        }
+
+    def _propose_tool(self, name: str, args: object, turn: ToolTurn | None) -> dict:
+        """A write action the model asked for. It never runs here: the owner gets a button where one can be shown."""
+        if turn is None or not PROPOSALS.get():
+            return {
+                "ok": False,
+                "needsOwner": True,
+                "error": f"{name} needs the owner's approval; ask him to run it from chat or the Tools page.",
+            }
+        result = desktop_tools.propose(name, args)
+        proposal = result.pop("proposal", None)
+        if proposal is None or proposal in turn.proposed:
+            return result
+        if len(turn.proposed) >= MAX_TURN_PROPOSALS:
+            return {"ok": False, "needsOwner": True, "error": "Enough is waiting for the owner already; stop here."}
+        turn.proposed.append(proposal)
+        return result
+
+    async def _run_model_tool(
+        self, name: str, raw_args: str, turn: ToolTurn | None = None, remaining: float | None = None
+    ) -> str:
+        """Execute one model-requested tool and return its JSON result. ``remaining`` is what is left of the turn's
+        tool time: an action that declares a longer run may use it, never more."""
         import json as _json
 
         t0 = time.perf_counter()
@@ -2937,13 +3079,26 @@ class ModelRouter:
             args = _json.loads(raw_args or "{}")
         except ValueError:
             args = {}
-        if desktop_tools.is_desktop_tool(name):
-            # A desktop toolkit action: only a name in the desktop's catalogue (on, safe, healthy) runs, and only
-            # through the desktop's own gate; the owner's off switch holds even for a stale name.
-            if self._tool_turned_off(str(name)) or not desktop_tools.known(str(name)):
+        if turn is not None:
+            turn.used.add(str(name))
+        if name == desktop_tools.FIND_TOOL:
+            result = self._find_tools(args, turn)
+        elif desktop_tools.proposable(name):
+            if self._tool_turned_off(str(name)):
                 result = {"ok": False, "error": "Turned off in Tools", "disabled": True}
             else:
-                result = await desktop_tools.call(str(name), args, timeout=MODEL_TOOL_TIMEOUT_SECONDS)
+                result = self._propose_tool(str(name), args, turn)
+        elif desktop_tools.is_desktop_tool(name):
+            # A desktop toolkit action: only a name in the desktop's catalogue (on, safe, healthy) runs, and only
+            # through the desktop's own gate; the owner's off switch holds even for a stale name.
+            if not desktop_tools.known(str(name)):
+                result = desktop_tools.refusal(name)
+            elif self._tool_turned_off(str(name)):
+                result = {"ok": False, "error": "Turned off in Tools", "disabled": True}
+            else:
+                wait = desktop_tools.wait_seconds(name, MODEL_TOOL_TIMEOUT_SECONDS)
+                wait = max(MODEL_TOOL_TIMEOUT_SECONDS, min(wait, remaining or 0.0))
+                result = await desktop_tools.call(str(name), args, timeout=wait)
         elif self.tools is None:
             result = {"ok": False, "error": "tools are not available in this kernel"}
         elif self._tool_turned_off(str(name)):
@@ -2966,7 +3121,9 @@ class ModelRouter:
         _turn_debug("model_tool", ms=(time.perf_counter() - t0) * 1000, extra=str(name))
         return payload
 
-    async def _tool_payloads(self, requested: list[dict], budget_t0: float) -> tuple[list[str], bool]:
+    async def _tool_payloads(
+        self, requested: list[dict], budget_t0: float, turn: ToolTurn | None = None
+    ) -> tuple[list[str], bool]:
         """Run requested tools until the per-turn budget is gone."""
         import json as _json
 
@@ -2985,7 +3142,7 @@ class ModelRouter:
                     )
                 )
                 continue
-            payloads.append(await self._run_model_tool(call["name"], call["arguments"]))
+            payloads.append(await self._run_model_tool(call["name"], call["arguments"], turn, remaining))
             if time.perf_counter() - budget_t0 >= MODEL_TOOL_BUDGET_SECONDS:
                 exhausted = True
         return payloads, exhausted
@@ -3012,6 +3169,7 @@ class ModelRouter:
         url = openai_chat_url(base, model.options.get("chat_path"))
 
         tools = [] if no_tools else self._model_tools(model, tool_names, intent=_turn_intent(messages))
+        turn = ToolTurn(tools)
         # Each model gets its own copy: `messages` is shared by every model in
         # a multi-model turn, so tool results must never leak between them.
         convo = list(messages)
@@ -3139,7 +3297,9 @@ class ModelRouter:
             )
             if tool_budget_t0 is None:
                 tool_budget_t0 = time.perf_counter()
-            payloads, exhausted = await self._tool_payloads(requested, tool_budget_t0)
+            payloads, exhausted = await self._tool_payloads(requested, tool_budget_t0, turn)
+            for notice in turn.notices():
+                yield notice
             for n, call in enumerate(requested):
                 convo.append(
                     {
@@ -3148,6 +3308,8 @@ class ModelRouter:
                         "content": payloads[n],
                     }
                 )
+            if turn.found:
+                tools = self._add_found_tools(model, turn, convo, max_tokens)
             if exhausted:
                 tools_off = True
             if answered:
@@ -3173,6 +3335,7 @@ class ModelRouter:
 
         url = model.endpoint.rstrip("/") + "/api/chat"
         tools = [] if no_tools else self._model_tools(model, tool_names, intent=_turn_intent(messages))
+        turn = ToolTurn(tools)
         # Each model gets its own copy: `messages` is shared by every model in
         # a multi-model turn, so tool results must never leak between them.
         convo = list(messages)
@@ -3272,7 +3435,9 @@ class ModelRouter:
             requested = [{"name": call["name"], "arguments": _json.dumps(call["arguments"])} for call in calls]
             if tool_budget_t0 is None:
                 tool_budget_t0 = time.perf_counter()
-            payloads, exhausted = await self._tool_payloads(requested, tool_budget_t0)
+            payloads, exhausted = await self._tool_payloads(requested, tool_budget_t0, turn)
+            for notice in turn.notices():
+                yield notice
             for call, payload in zip(calls, payloads, strict=False):
                 convo.append(
                     {
@@ -3281,6 +3446,8 @@ class ModelRouter:
                         "content": payload,
                     }
                 )
+            if turn.found:
+                tools = self._add_found_tools(model, turn, convo, max_tokens)
             if exhausted:
                 tools = []
             if answered:

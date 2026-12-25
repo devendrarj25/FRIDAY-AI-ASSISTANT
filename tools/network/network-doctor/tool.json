@@ -51,7 +51,16 @@
         }
       },
       "example": {},
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "why is my internet not working",
+        "check my internet connection",
+        "my internet is slow",
+        "internet slow hai check karo",
+        "internet kyun nahi chal raha",
+        "इंटरनेट क्यों नहीं चल रहा",
+        "net nahi chal raha"
+      ]
     },
     "snapshot": {
       "summary": "Tell whether FRIDAY is online",
@@ -68,7 +77,8 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": ["is friday online", "are we online or offline", "friday online hai kya"]
     },
     "local_ip": {
       "summary": "Show this PC's addresses and adapters",
@@ -85,7 +95,14 @@
         "properties": {}
       },
       "example": {},
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "what is my ip address",
+        "show my local ip",
+        "mera ip address kya hai",
+        "is pc ka ip batao",
+        "मेरा आईपी एड्रेस क्या है"
+      ]
     },
     "dns": {
       "summary": "Look up a host name",
@@ -110,7 +127,13 @@
       "example": {
         "host": "localhost"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "dns lookup of {host}",
+        "resolve the host {host}",
+        "{host} ka dns check karo",
+        "what is the ip of {host}"
+      ]
     },
     "tls": {
       "summary": "Read a site's TLS certificate",
@@ -141,7 +164,14 @@
       "example": {
         "host": "example.com"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "check the ssl certificate of {host}",
+        "when does the certificate of {host} expire",
+        "{host} ka ssl certificate check karo",
+        "{host} का सर्टिफिकेट चेक करो"
+      ],
+      "network": true
     },
     "http_head": {
       "summary": "Send an HTTP HEAD request",
@@ -171,7 +201,14 @@
       "example": {
         "host": "example.com"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "send an http head request to {host}",
+        "is the site {host} up",
+        "{host} website chal rahi hai kya",
+        "is {host} up"
+      ],
+      "network": true
     },
     "tcp_check": {
       "summary": "Check whether one TCP port answers",
@@ -203,7 +240,12 @@
         "host": "127.0.0.1",
         "port": 1
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "is port {port} open on {host}",
+        "check port {port} of {host}",
+        "{host} ka port {port} khula hai kya"
+      ]
     },
     "url_parts": {
       "summary": "Split a URL into its parts",
@@ -228,7 +270,12 @@
       "example": {
         "url": "https://example.com/path?q=1#top"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "parse the url {url}",
+        "split this url into parts {url}",
+        "{url} ke hisse alag karo"
+      ]
     },
     "port_check": {
       "summary": "Check up to 64 TCP ports of a host (connect only)",
@@ -271,7 +318,12 @@
         "ports": [1],
         "timeoutMs": 200
       },
-      "approvalPrompt": "FRIDAY wants to CHECK which TCP ports of “{host}” answer (connect only, at most 64 ports). Only check machines you own. Allow this?"
+      "approvalPrompt": "FRIDAY wants to CHECK which TCP ports of “{host}” answer (connect only, at most 64 ports). Only check machines you own. Allow this?",
+      "phrases": [
+        "check these ports of {host}",
+        "scan the ports of {host}",
+        "{host} ke ports scan karo"
+      ]
     }
   },
   "aliases": {

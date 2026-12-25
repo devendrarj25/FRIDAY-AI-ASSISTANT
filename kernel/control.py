@@ -20,6 +20,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+import win_console
 from env_guard import child_env
 from env_guard import which as env_which
 
@@ -28,6 +29,10 @@ WINDOWS = sys.platform.startswith("win")
 
 class ControlError(RuntimeError):
     """Raised with an actionable message when a real action cannot be done."""
+
+
+class NotAControl(ControlError):
+    """The name given is no control of the window in front that this action could use; it may be a window's title."""
 
 
 def _require(module: str, package: str):
@@ -107,37 +112,50 @@ def _exe_name(pid: int | None) -> str | None:
         return None
 
 
-def list_windows() -> dict[str, Any]:
-    win32gui, win32process = _win32()
-    found: list[dict[str, Any]] = []
+def _open_windows() -> list[tuple[int, str]]:
+    """(handle, real title) of every visible window, the one in front first."""
+    win32gui, _ = _win32()
+    found: list[tuple[int, str]] = []
 
     def visit(hwnd: int, _ctx) -> None:
-        if not win32gui.IsWindowVisible(hwnd):
-            return
-        title = win32gui.GetWindowText(hwnd)
-        if not title.strip():
-            return
+        if win32gui.IsWindowVisible(hwnd):
+            title = win32gui.GetWindowText(hwnd)
+            if title.strip():
+                found.append((hwnd, title))
+
+    win32gui.EnumWindows(visit, None)
+    return found
+
+
+def list_windows() -> dict[str, Any]:
+    _, win32process = _win32()
+    found: list[dict[str, Any]] = []
+    for hwnd, title in _open_windows():
         try:
             _, pid = win32process.GetWindowThreadProcessId(hwnd)
         except Exception:
             pid = None
         found.append({"hwnd": hwnd, "title": scrub_text(title), "pid": pid, "exe": _exe_name(pid)})
-
-    win32gui.EnumWindows(visit, None)
     return {"ok": True, "windows": found, "count": len(found)}
 
 
 def _resolve_window(title: str | None = None, hwnd: int | None = None) -> tuple[int, str]:
+    """(handle, real title) of the window meant: its handle, else its whole title, else a part of the title.
+
+    The list of windows shows titles with private parts hidden, so a title copied from there is matched too."""
     win32gui, _ = _win32()
     if hwnd:
-        text = win32gui.GetWindowText(int(hwnd))
-        return int(hwnd), text
-    if not title:
+        if not win32gui.IsWindow(int(hwnd)):
+            raise ControlError("that window is no longer open")
+        return int(hwnd), win32gui.GetWindowText(int(hwnd))
+    needle = str(title or "").strip().lower()
+    if not needle:
         raise ControlError("a window title or hwnd is required")
-    needle = title.lower()
-    for window in list_windows()["windows"]:
-        if needle in window["title"].lower():
-            return window["hwnd"], window["title"]
+    windows = _open_windows()
+    for matches in (lambda name: name == needle, lambda name: needle in name):
+        for handle, name in windows:
+            if matches(name.strip().lower()) or matches(scrub_text(name).strip().lower()):
+                return handle, name
     raise ControlError(f"no visible window matching “{title}”")
 
 
@@ -147,16 +165,31 @@ def focus_window(title: str | None = None, hwnd: int | None = None) -> dict[str,
     import win32con
 
     handle, text = _resolve_window(title, hwnd)
+    shown = scrub_text(text)
     _target_guard("focus", text, _window_exe(handle), raw, _window_class(handle))
     if win32gui.IsIconic(handle):
         win32gui.ShowWindow(handle, win32con.SW_RESTORE)
     try:
         win32gui.SetForegroundWindow(handle)
     except Exception as exc:
-        raise ControlError(f"Windows refused focus for “{text}”: {exc}") from exc
-    time.sleep(0.15)
-    active = win32gui.GetForegroundWindow()
-    return {"ok": active == handle, "hwnd": handle, "title": text, "foreground": active == handle}
+        raise ControlError(f"Windows refused focus for “{shown}”: {exc}") from exc
+    active = None
+    for _ in range(6):
+        time.sleep(0.15)
+        active = win32gui.GetForegroundWindow()
+        if active == handle:
+            return {"ok": True, "hwnd": handle, "title": shown, "foreground": True}
+    return {
+        "ok": False,
+        "hwnd": handle,
+        "title": shown,
+        "foreground": False,
+        "error": f"Windows did not bring “{shown}” to the front; another window kept the focus",
+    }
+
+
+# A program asked to close may save, or ask the owner whether to: it gets this long before FRIDAY says what she sees.
+_CLOSE_WAIT_S = 3.0
 
 
 def close_window(title: str | None = None, hwnd: int | None = None) -> dict[str, Any]:
@@ -165,11 +198,23 @@ def close_window(title: str | None = None, hwnd: int | None = None) -> dict[str,
     import win32con
 
     handle, text = _resolve_window(title, hwnd)
+    shown = scrub_text(text)
     _target_guard("close", text, _window_exe(handle), raw, _window_class(handle))
-    win32gui.PostMessage(handle, win32con.WM_CLOSE, 0, 0)
-    time.sleep(0.4)
-    still_open = bool(win32gui.IsWindow(handle) and win32gui.IsWindowVisible(handle))
-    return {"ok": not still_open, "hwnd": handle, "title": text, "closed": not still_open}
+    try:
+        win32gui.PostMessage(handle, win32con.WM_CLOSE, 0, 0)
+    except Exception as exc:
+        raise ControlError(f"Windows did not let FRIDAY close “{shown}”: {exc}") from exc
+    for _ in range(round(_CLOSE_WAIT_S / 0.1)):
+        time.sleep(0.1)
+        if not (win32gui.IsWindow(handle) and win32gui.IsWindowVisible(handle)):
+            return {"ok": True, "hwnd": handle, "title": shown, "closed": True}
+    return {
+        "ok": False,
+        "hwnd": handle,
+        "title": shown,
+        "closed": False,
+        "error": f"“{shown}” is still open; it may be asking whether to save your work",
+    }
 
 
 # ------------------------------------------------------------ applications
@@ -221,7 +266,22 @@ def _start_menu_entries() -> dict[str, str]:
     return found
 
 
-def launch_app(app: str, args: list[str] | None = None, cwd: str | None = None) -> dict[str, Any]:
+# A program Windows starts by itself; anything else that exists (a shortcut, a document, a folder) is opened with
+# the app it belongs to, which is what `start` does.
+_PROGRAM_SUFFIXES = (".exe", ".com", ".bat", ".cmd")
+
+
+def _cmd_word(value: str) -> str:
+    """One argument for `cmd /c start`. The shell would end the command at a bare & in a web address and run the
+    rest as a second command, so its special characters are escaped; a quote or a line break cannot be."""
+    if any(ch in value for ch in '"\r\n\0'):
+        raise ControlError("a quote or a line break cannot be passed when starting an app")
+    if " " in value or "\t" in value:
+        return value  # it is put in quotes, and inside quotes these characters are plain
+    return re.sub(r"([&|<>^()])", r"^\1", value)
+
+
+def launch_app(app: str, args: list[str] | str | None = None, cwd: str | None = None) -> dict[str, Any]:
     """Start a real application by name or absolute path.
 
     A bare name that is not a path and not on PATH is matched against the Start menu: one match
@@ -232,7 +292,7 @@ def launch_app(app: str, args: list[str] | None = None, cwd: str | None = None) 
     _desktop_guard("launch")
     app = str(app).strip()
     original = app
-    args = [str(a) for a in (args or [])]
+    args = [args] if isinstance(args, str) and args else [str(a) for a in (args or [])]
     target = app if os.path.isabs(app) and os.path.exists(app) else (env_which(app) or app)
     if WINDOWS and not os.path.exists(target) and not os.path.isabs(app):
         entries = _start_menu_entries()
@@ -245,32 +305,31 @@ def launch_app(app: str, args: list[str] | None = None, cwd: str | None = None) 
     # A launch is identified by its own name, so a cut-short walk never needs to vouch for it.
     for name in dict.fromkeys((original, app, target)):
         _target_guard("launch", name, name)
+    exists = os.path.exists(target)
+    direct = exists and (not WINDOWS or target.lower().endswith(_PROGRAM_SUFFIXES))
+    if not direct and not WINDOWS:
+        raise ControlError(f"“{app}” was not found on PATH")
     try:
-        if WINDOWS and target.lower().endswith(".lnk") and os.path.exists(target):
-            proc = subprocess.Popen(["cmd", "/c", "start", "", target, *args], cwd=cwd or None, env=child_env())
-            pid = proc.pid
-        elif os.path.exists(target):
+        if direct:
             # A launched application inherits the environment MINUS FRIDAY's
             # own credentials — a model-chosen app is not a trusted child.
             proc = subprocess.Popen([target, *args], cwd=cwd or None, close_fds=True, env=child_env())
-            pid = proc.pid
-        elif WINDOWS:
+        else:
             # `start` is a cmd builtin. An argument vector keeps Start-menu names
             # without concatenating a shell string.
-            proc = subprocess.Popen(
-                ["cmd", "/c", "start", "", app, *args],
-                cwd=cwd or None,
-                env=child_env(),
-            )
-            pid = proc.pid
-        else:
-            raise ControlError(f"“{app}” was not found on PATH")
+            words = [_cmd_word(word) for word in (target if exists else app, *args)]
+            proc = subprocess.Popen(["cmd", "/c", "start", "", *words], cwd=cwd or None, env=child_env())
     except ControlError:
         raise
     except Exception as exc:
         raise ControlError(f"could not launch “{app}”: {exc}") from exc
     time.sleep(0.6)
-    return {"ok": True, "app": app, "resolved": scrub_text(target), "pid": pid}
+    if not direct:
+        # `start` itself is gone in a moment; a failure code is Windows saying it found nothing to start.
+        ended = getattr(proc, "poll", lambda: None)()
+        if ended:
+            raise ControlError(f"Windows could not find or open “{app}”")
+    return {"ok": True, "app": app, "resolved": scrub_text(target), "pid": proc.pid}
 
 
 # ------------------------------------------------------------------- input
@@ -528,9 +587,42 @@ def _focus_guard(baseline: Any) -> None:
 
 
 def _focus_if_asked(target: str | None, hwnd: int | None) -> dict[str, Any] | None:
-    if target or hwnd:
-        return focus_window(target, hwnd)
-    return None
+    """Bring the named window to the front. Keys and clicks never go on into whatever stayed in front instead."""
+    if not (target or hwnd):
+        return None
+    focused = focus_window(target, hwnd)
+    if focused.get("ok") is False:
+        raise ControlError(str(focused.get("error") or "the window did not come to the front"))
+    return focused
+
+
+def _use_control(target: str, intent: str, value: str = "") -> dict[str, Any] | None:
+    """Act on a control of the window in front by its name. None when the name is a window's title instead.
+
+    The names a caller gives are both kinds ("Save", "Untitled - Notepad"). A name that is no usable control here is
+    tried as a window title; when no window has it either, the first, more exact reason is the one reported."""
+    try:
+        return invoke_pattern(target, intent, value)
+    except NotAControl:
+        try:
+            _resolve_window(target)
+        except ControlError:
+            pass
+        else:
+            return None
+        raise
+
+
+def _with_com(act: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    """Run one UI Automation call on this worker thread. COM must be started on every thread that uses it; importing
+    comtypes starts it only on the thread that happened to import it first."""
+    from uia_windows import guarded_collect
+
+    try:
+        import comtypes
+    except ImportError:
+        return act()  # the call itself then says that comtypes is not installed
+    return guarded_collect(act, comtypes.CoInitialize, comtypes.CoUninitialize)
 
 
 def invoke_pattern(selector: str, intent: str, value: str = "") -> dict[str, Any]:
@@ -538,10 +630,10 @@ def invoke_pattern(selector: str, intent: str, value: str = "") -> dict[str, Any
     if not WINDOWS:
         raise ControlError("UI Automation actions are only available on Windows")
     from uia_tree import perception_from_raw, prefer_pattern, resolve_control
-    from uia_windows import collect_uia_raw, perform_pattern
+    from uia_windows import perform_pattern
 
     try:
-        raw = _collect_uia_bounded(collect_uia_raw)
+        raw = _collect_uia_bounded()
     except Exception as exc:
         raise ControlError(str(exc)) from exc
     seen = perception_from_raw(raw, int(time.time() * 1000))
@@ -549,9 +641,9 @@ def invoke_pattern(selector: str, intent: str, value: str = "") -> dict[str, Any
         raise ControlError("A secure prompt needs the owner")
     resolved = resolve_control(seen, selector)
     if resolved["via"] == "wrong-window":
-        raise ControlError("focus is on a different window")
+        raise NotAControl(f"“{selector}” is in a different window than the one in front")
     if resolved["via"] == "missing":
-        raise ControlError("control is not in the fresh tree")
+        raise NotAControl(f"no control or window named “{selector}” is on the screen")
     if resolved["via"] == "disabled":
         raise ControlError("That control is disabled")
     choice = prefer_pattern(resolved.get("control"), intent)
@@ -562,30 +654,127 @@ def invoke_pattern(selector: str, intent: str, value: str = "") -> dict[str, Any
     if choice["via"] == "offscreen":
         raise ControlError("That control is off screen")
     if choice["via"] != "pattern":
-        raise ControlError("no pattern")
-    try:
+        raise NotAControl(f"“{selector}” cannot be used by its name; click it by its x and y instead")
+    titles = {str(window.get("title") or "") for window in seen.get("windows") or []}
+    if selector in titles and str(resolved["control"].get("role") or "") not in ("button", "edit"):
+        # A title bar carries the window's own name, and may even offer a value: the window is what was meant.
+        raise NotAControl(f"“{selector}” is a window, not a control")
+
+    def act() -> dict[str, Any]:
         return perform_pattern(str(resolved["control"]["selector"]), choice["pattern"], value)
+
+    try:
+        return _with_com(act)
     except Exception as exc:
         raise ControlError(str(exc)) from exc
 
 
+# Keys with no letter of their own. Everything else from a space up is sent as the character itself.
+_TYPED_KEYS = {"\n": 0x0D, "\t": 0x09}
+_KEY_UP = 0x0002
+_KEY_UNICODE = 0x0004
+
+
+def _untypable(text: str) -> str | None:
+    """The first character no keyboard input can carry (a control character, half of a pair), or None."""
+    for ch in text:
+        if ch not in _TYPED_KEYS and (ord(ch) < 32 or 0x7F <= ord(ch) < 0xA0 or 0xD800 <= ord(ch) < 0xE000):
+            return ch
+    return None
+
+
+def _key_events(ch: str) -> list[tuple[int, int, int]]:
+    """(virtual key, scan code, flags) for one character: Enter and Tab as keys, all others as UTF-16 units, so
+    Hindi, the rupee sign and emoji arrive whatever keyboard layout is on."""
+    if ch in _TYPED_KEYS:
+        return [(_TYPED_KEYS[ch], 0, 0), (_TYPED_KEYS[ch], 0, _KEY_UP)]
+    data = ch.encode("utf-16-le")
+    units = [int.from_bytes(data[i : i + 2], "little") for i in range(0, len(data), 2)]
+    return [(0, unit, flags) for unit in units for flags in (_KEY_UNICODE, _KEY_UNICODE | _KEY_UP)]
+
+
+def _send_events(events: list[tuple[int, int, int]]) -> int:
+    """Hand key events to Windows in one call. Returns how many it took. Tests replace the DLL."""
+    import ctypes
+
+    # Fixed-width fields: the layout is then the same on every 64-bit build of Python.
+    class Keyboard(ctypes.Structure):
+        _fields_ = [
+            ("vk", ctypes.c_uint16),
+            ("scan", ctypes.c_uint16),
+            ("flags", ctypes.c_uint32),
+            ("time", ctypes.c_uint32),
+            ("extra", ctypes.c_size_t),
+        ]
+
+    class Mouse(ctypes.Structure):  # never sent: it is the largest member, so it sets the size Windows checks
+        _fields_ = [
+            ("dx", ctypes.c_int32),
+            ("dy", ctypes.c_int32),
+            ("data", ctypes.c_uint32),
+            ("flags", ctypes.c_uint32),
+            ("time", ctypes.c_uint32),
+            ("extra", ctypes.c_size_t),
+        ]
+
+    class Either(ctypes.Union):
+        _fields_ = [("ki", Keyboard), ("mi", Mouse)]
+
+    class Input(ctypes.Structure):
+        _fields_ = [("type", ctypes.c_uint32), ("either", Either)]
+
+    windll = getattr(ctypes, "WinDLL", None)
+    if windll is None:
+        raise ControlError("typing is only available on Windows")
+    user32 = windll("user32", use_last_error=True)
+    user32.SendInput.argtypes = [ctypes.c_uint32, ctypes.c_void_p, ctypes.c_int]
+    user32.SendInput.restype = ctypes.c_uint32
+    rows = (Input * len(events))()
+    for row, (vk, scan, flags) in zip(rows, events, strict=True):
+        row.type = 1  # INPUT_KEYBOARD
+        row.either.ki = Keyboard(vk, scan, flags, 0, 0)
+    return int(user32.SendInput(len(events), ctypes.cast(rows, ctypes.c_void_p), ctypes.sizeof(Input)))
+
+
+def _send_text(gui: Any, text: str, interval: float) -> int:
+    """Type a few characters. Returns how many really went out."""
+    # The pointer in a corner of the screen is the owner's hand on the brake; every chunk looks.
+    brake = getattr(gui, "failSafeCheck", None)
+    if callable(brake):
+        brake()
+    if not WINDOWS:
+        if any(ord(ch) > 126 for ch in text):
+            raise ControlError("letters outside plain English can only be typed on Windows")
+        gui.typewrite(text, interval=interval)
+        return len(text)
+    for index, ch in enumerate(text):
+        events = _key_events(ch)
+        if _send_events(events) != len(events):
+            return index
+        if interval:
+            time.sleep(interval)
+    return len(text)
+
+
 def type_text(
-    text: str,
+    text: str | None,
     target: str | None = None,
     hwnd: int | None = None,
     interval: float = 0.01,
 ) -> dict[str, Any]:
     if text is None:
         raise ControlError("text is required")
+    body = str(text).replace("\r\n", "\n").replace("\r", "\n")
+    bad = _untypable(body)
+    if bad:
+        raise ControlError(f"the character U+{ord(bad):04X} cannot be typed, so nothing was typed")
     if WINDOWS and target:
-        try:
-            return invoke_pattern(str(target), "type", str(text))
-        except ControlError as exc:
-            if "no pattern" not in str(exc):
-                raise
+        done = _use_control(str(target), "type", str(text))
+        if done is not None:
+            return done
     gui = _pyautogui()
     focused = _focus_if_asked(target, hwnd)
-    body = str(text)
+    pause = max(0.0, min(float(interval), 1.0))
     chunks = [body[i : i + _TYPE_CHUNK] for i in range(0, len(body), _TYPE_CHUNK)] or [""]
     baseline: Any = None
     typed = 0
@@ -598,23 +787,73 @@ def type_text(
                     raise ControlError("FRIDAY could not identify the field it started typing in, so it did not type")
             else:
                 _focus_guard(baseline)
-        except ControlError as exc:
+            sent = _send_text(gui, chunk, pause)
+            typed += sent
+            if sent < len(chunk):
+                raise ControlError(f"Windows did not take “{chunk[sent]}”; another program may be blocking input")
+        except Exception as exc:
+            reason = str(exc) if isinstance(exc, ControlError) else f"typing stopped: {exc or type(exc).__name__}"
             if not typed:
-                raise
-            raise ControlError(f"{exc} (typed {typed} of {len(body)} characters)") from exc
-        gui.typewrite(chunk, interval=max(0.0, float(interval)))
-        typed += len(chunk)
-    return {"ok": True, "typed": len(body), "window": focused}
+                raise ControlError(reason) from exc
+            raise ControlError(f"{reason} (typed {typed} of {len(body)} characters)") from exc
+    return {"ok": True, "typed": typed, "window": focused}
 
 
-def hotkey(keys: list[str], target: str | None = None, hwnd: int | None = None) -> dict[str, Any]:
+_KEY_NAMES = {
+    "control": "ctrl",
+    "windows": "win",
+    "super": "win",
+    "meta": "win",
+    "cmd": "win",
+    "command": "win",
+    "option": "alt",
+    "plus": "+",
+    "page up": "pageup",
+    "page down": "pagedown",
+    "spacebar": "space",
+}
+
+
+def _hotkey_names(gui: Any, keys: list[str] | str) -> list[str]:
+    """The keys by the names the keyboard driver knows. It skips an unknown one in silence, and ctrl+unknown would
+    then report a shortcut that was never pressed."""
+    known = {str(key) for key in getattr(gui, "KEYBOARD_KEYS", [])}
+    names: list[str] = []
+    for item in [keys] if isinstance(keys, str) else keys:
+        text = str(item).strip().lower() or str(item)
+        joined = len(text) > 1 and "+" in text and text not in known
+        for part in text.replace("++", "+plus").split("+") if joined else [text]:
+            names.append(_KEY_NAMES.get(part.strip(), part.strip() or part))
+    unknown = [name for name in names if known and name not in known]
+    if unknown or not all(names):
+        raise ControlError(f"there is no key named “{next(iter(unknown), '')}”, so nothing was pressed")
+    return names
+
+
+def hotkey(keys: list[str] | str, target: str | None = None, hwnd: int | None = None) -> dict[str, Any]:
     if not keys:
         raise ControlError("at least one key is required")
     gui = _pyautogui()
+    names = _hotkey_names(gui, keys)
     focused = _focus_if_asked(target, hwnd)
     _secure_guard("hotkey")
-    gui.hotkey(*[str(k).lower() for k in keys])
-    return {"ok": True, "keys": keys, "window": focused}
+    gui.hotkey(*names)
+    return {"ok": True, "keys": names, "window": focused}
+
+
+def _one_point(x: int | None, y: int | None) -> None:
+    if (x is None) != (y is None):
+        raise ControlError("give both x and y, or neither")
+
+
+def _pointer_inside(handle: int, position: Any) -> bool:
+    """The mouse pointer is over this window. False when Windows cannot say."""
+    try:
+        win32gui, _ = _win32()
+        left, top, right, bottom = win32gui.GetWindowRect(handle)
+    except Exception:
+        return False
+    return left <= int(position[0]) < right and top <= int(position[1]) < bottom
 
 
 def click(
@@ -625,18 +864,22 @@ def click(
     target: str | None = None,
     hwnd: int | None = None,
 ) -> dict[str, Any]:
-    if WINDOWS and target and x is None and y is None:
-        try:
-            return invoke_pattern(str(target), "click")
-        except ControlError as exc:
-            if "no pattern" not in str(exc):
-                raise
-    gui = _pyautogui()
-    focused = _focus_if_asked(target, hwnd)
     if button not in {"left", "right", "middle"}:
         raise ControlError("button must be left, right or middle")
+    if not 1 <= int(clicks) <= 3:
+        raise ControlError("clicks must be 1, 2 or 3")
+    _one_point(x, y)
+    if WINDOWS and target and x is None and button == "left" and int(clicks) == 1:
+        done = _use_control(str(target), "click")
+        if done is not None:
+            return done
+    gui = _pyautogui()
+    focused = _focus_if_asked(target, hwnd)
     if x is None or y is None:
         position = gui.position()
+        if focused and focused.get("hwnd") and not _pointer_inside(int(focused["hwnd"]), position):
+            name = focused.get("title") or target
+            raise ControlError(f"“{name}” is in front; say where in it to click (x and y, or the name of a button)")
         _secure_guard("click", [(float(position[0]), float(position[1]))])
         gui.click(clicks=int(clicks), button=button)
         at = [int(position[0]), int(position[1])]
@@ -647,6 +890,9 @@ def click(
     return {"ok": True, "at": at, "button": button, "clicks": int(clicks), "window": focused}
 
 
+_WHEEL_NOTCH = 120
+
+
 def scroll(
     amount: int = -3,
     x: int | None = None,
@@ -654,6 +900,7 @@ def scroll(
     target: str | None = None,
     hwnd: int | None = None,
 ) -> dict[str, Any]:
+    _one_point(x, y)
     gui = _pyautogui()
     focused = _focus_if_asked(target, hwnd)
     if x is None or y is None:
@@ -662,7 +909,10 @@ def scroll(
     else:
         point = (float(x), float(y))
     _secure_guard("scroll", [point])
-    gui.scroll(int(amount), x=None if x is None else int(x), y=None if y is None else int(y))
+    # Windows counts the wheel in 120ths of a notch, and the driver passes the number on as it is.
+    gui.scroll(
+        int(amount) * (_WHEEL_NOTCH if WINDOWS else 1), x=None if x is None else int(x), y=None if y is None else int(y)
+    )
     return {"ok": True, "amount": int(amount), "window": focused, "undoHint": "scroll back"}
 
 
@@ -689,13 +939,44 @@ def drag(
 
 
 def _windows_clipboard():
-    """user32 and kernel32. Missing on a non-Windows type stub, so look them up."""
+    """user32 and kernel32 of our own, with their real types.
+
+    ctypes takes an undeclared result for a 32-bit number, and a clipboard handle or a locked pointer is 64 bits
+    wide: the cut one points somewhere else in memory. Private instances, so no other library's types are touched.
+    """
     import ctypes
 
-    windll = getattr(ctypes, "windll", None)
+    windll = getattr(ctypes, "WinDLL", None)
     if windll is None:
         raise ControlError("clipboard control is only available on Windows")
-    return ctypes, windll.user32, windll.kernel32
+    user32, kernel32 = windll("user32", use_last_error=True), windll("kernel32", use_last_error=True)
+    pointer, number = ctypes.c_void_p, ctypes.c_uint32
+    for library, name, result, arguments in (
+        (user32, "OpenClipboard", ctypes.c_int, [pointer]),
+        (user32, "CloseClipboard", ctypes.c_int, []),
+        (user32, "EmptyClipboard", ctypes.c_int, []),
+        (user32, "GetClipboardData", pointer, [number]),
+        (user32, "SetClipboardData", pointer, [number, pointer]),
+        (user32, "RegisterClipboardFormatW", number, [ctypes.c_wchar_p]),
+        (user32, "IsClipboardFormatAvailable", ctypes.c_int, [number]),
+        (kernel32, "GlobalAlloc", pointer, [number, ctypes.c_size_t]),
+        (kernel32, "GlobalLock", pointer, [pointer]),
+        (kernel32, "GlobalUnlock", ctypes.c_int, [pointer]),
+        (kernel32, "GlobalFree", pointer, [pointer]),
+    ):
+        function = getattr(library, name)
+        function.restype, function.argtypes = result, arguments
+    return ctypes, user32, kernel32
+
+
+def _open_clipboard(user32: Any) -> None:
+    """Another program may hold the clipboard for a moment (a history tool reads every copy)."""
+    for attempt in range(5):
+        if user32.OpenClipboard(None):
+            return
+        if attempt < 4:
+            time.sleep(0.05)
+    raise ControlError("another program is using the clipboard; try again")
 
 
 def clipboard_read() -> dict[str, Any]:
@@ -703,19 +984,9 @@ def clipboard_read() -> dict[str, Any]:
         raise ControlError("clipboard control is only available on Windows")
     _secure_guard("clipboard_read")
     ctypes, user32, kernel32 = _windows_clipboard()
-    if not user32.OpenClipboard(None):
-        raise ControlError("Windows refused the clipboard")
+    _open_clipboard(user32)
     try:
-        handle = user32.GetClipboardData(13)  # CF_UNICODETEXT
-        if not handle:
-            return {"ok": True, "text": "", "untrusted": True}
-        pointer = kernel32.GlobalLock(handle)
-        if not pointer:
-            return {"ok": True, "text": "", "untrusted": True}
-        try:
-            text = ctypes.wstring_at(pointer)
-        finally:
-            kernel32.GlobalUnlock(handle)
+        text = _clipboard_open_text(ctypes, user32, kernel32)
     finally:
         user32.CloseClipboard()
     return {"ok": True, "text": text, "untrusted": True}
@@ -770,21 +1041,31 @@ def clipboard_write(text: str) -> dict[str, Any]:
     _desktop_guard("clipboard_write")
     ctypes, user32, kernel32 = _windows_clipboard()
     data = str(text or "")
-    if not user32.OpenClipboard(None):
-        raise ControlError("Windows refused the clipboard")
+    try:
+        # In UTF-16 units, with its end mark: an emoji is two units, so counting characters would cut the text short.
+        block = data.encode("utf-16-le") + b"\0\0"
+    except UnicodeEncodeError as exc:
+        raise ControlError("the text holds a broken character that cannot be copied") from exc
+    _open_clipboard(user32)
     prior: dict[str, Any]
     try:
         try:
             prior = _prior_clipboard(_clipboard_open_text(ctypes, user32, kernel32), _clipboard_excluded(user32))
         except Exception:
             prior = {"previousWithheld": "could not be read"}
-        user32.EmptyClipboard()
-        size = (len(data) + 1) * 2
-        handle = kernel32.GlobalAlloc(0x0002, size)
-        pointer = kernel32.GlobalLock(handle)
-        ctypes.memmove(pointer, ctypes.create_unicode_buffer(data), size)
+        # The new text is ready before the old one is cleared, so a failure here loses nothing.
+        handle = kernel32.GlobalAlloc(0x0002, len(block))
+        pointer = kernel32.GlobalLock(handle) if handle else None
+        if not pointer:
+            if handle:
+                kernel32.GlobalFree(handle)
+            raise ControlError("Windows had no memory for the clipboard; it was left as it was")
+        ctypes.memmove(pointer, block, len(block))
         kernel32.GlobalUnlock(handle)
-        user32.SetClipboardData(13, handle)
+        user32.EmptyClipboard()
+        if not user32.SetClipboardData(13, handle):
+            kernel32.GlobalFree(handle)
+            raise ControlError("Windows did not take the text for the clipboard")
     finally:
         user32.CloseClipboard()
     return {"ok": True, "chars": len(data), "undoHint": "restore the previous clipboard", **prior}
@@ -882,10 +1163,12 @@ def _tesseract_languages(binary: str, env: dict[str, str] | None = None) -> list
         run = subprocess.run(
             [binary, "--list-langs"],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=8,
             env=env if env is not None else child_env(),
             check=False,
+            **win_console.hidden(),
         )
     except (OSError, subprocess.SubprocessError):
         return []
@@ -945,8 +1228,15 @@ def read_text(region: list[int] | None = None, lang: str | None = None) -> dict[
     return _read_text_unchecked(region, lang)
 
 
+OCR_TIMEOUT_S = 60
+
+
 def _read_text_unchecked(region: list[int] | None = None, lang: str | None = None) -> dict[str, Any]:
     """The OCR itself. Only `read_text` and `perceive`, after their own secure check, call this."""
+    if region and len(region) != 4:
+        raise ControlError("region must be [left, top, width, height]")
+    if region and (int(region[2]) < 1 or int(region[3]) < 1):
+        raise ControlError("region must have a width and a height")
     mss_mod = _require("mss", "mss")
     pytesseract = _require("pytesseract", "pytesseract")
     binary = _tesseract_binary()
@@ -961,7 +1251,7 @@ def _read_text_unchecked(region: list[int] | None = None, lang: str | None = Non
     from PIL import Image  # Pillow ships with pytesseract usage
 
     with mss_mod.mss() as sct:
-        if region and len(region) == 4:
+        if region:
             box = {
                 "left": int(region[0]),
                 "top": int(region[1]),
@@ -972,7 +1262,12 @@ def _read_text_unchecked(region: list[int] | None = None, lang: str | None = Non
             box = sct.monitors[1]
         shot = sct.grab(box)
     image = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
-    text = pytesseract.image_to_string(image, lang=chosen)
+    try:
+        text = pytesseract.image_to_string(image, lang=chosen, timeout=OCR_TIMEOUT_S)
+    except RuntimeError as exc:
+        if "timeout" not in str(exc).lower():
+            raise
+        raise ControlError(f"reading the text took longer than {OCR_TIMEOUT_S} seconds; try a smaller region") from exc
     return {
         "ok": True,
         "region": [box["left"], box["top"], box["width"], box["height"]],

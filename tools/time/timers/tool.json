@@ -76,7 +76,12 @@
       "phrases": [
         "set a timer for {minutes} minutes",
         "{minutes} minute ka timer lagao",
-        "{minutes} मिनट का टाइमर"
+        "{minutes} मिनट का टाइमर",
+        "start a timer for {minutes} minutes",
+        "{seconds} second ka timer lagao",
+        "{minutes} मिनट का टाइमर लगाओ",
+        "timer lagao",
+        "{minutes} minute timer"
       ]
     },
     "timers": {
@@ -95,7 +100,12 @@
       },
       "example": {},
       "approvalPrompt": null,
-      "phrases": ["how much time is left", "timer me kitna time bacha hai"]
+      "phrases": [
+        "how much time is left",
+        "timer me kitna time bacha hai",
+        "show my timers",
+        "timer dikhao"
+      ]
     },
     "cancel": {
       "summary": "Cancel a timer",
@@ -152,7 +162,14 @@
         "op": "read"
       },
       "approvalPrompt": null,
-      "phrases": ["start the stopwatch", "stopwatch band karo", "lap"]
+      "phrases": [
+        "start the stopwatch",
+        "stopwatch band karo",
+        "lap",
+        "{op} the stopwatch",
+        "stopwatch {op} karo",
+        "स्टॉपवॉच शुरू करो"
+      ]
     },
     "pomodoro": {
       "summary": "Run pomodoro focus cycles",
@@ -193,7 +210,13 @@
         "cycles": 1
       },
       "approvalPrompt": null,
-      "phrases": ["start a pomodoro", "{work} minute focus timer", "padhai ke liye pomodoro lagao"]
+      "phrases": [
+        "start a pomodoro",
+        "{work} minute focus timer",
+        "padhai ke liye pomodoro lagao",
+        "pomodoro shuru karo",
+        "पोमोडोरो शुरू करो"
+      ]
     },
     "alarm": {
       "summary": "Set an alarm",
@@ -210,7 +233,7 @@
         "properties": {
           "at": {
             "type": "string",
-            "description": "\"HH:MM\" (24-hour) or an ISO date and time.",
+            "description": "The time: 07:00, 7 am, tomorrow 7 am, or an ISO date and time.",
             "maxLength": 40
           },
           "label": {
@@ -235,7 +258,11 @@
         "set an alarm for {at}",
         "subah {at} baje alarm lagao",
         "wake me up at {at}",
-        "{at} बजे अलार्म"
+        "{at} बजे अलार्म",
+        "set an alarm at {at}",
+        "{at} baje ka alarm lagao",
+        "{at} बजे का अलार्म लगाओ",
+        "wake me at {at}"
       ]
     },
     "alarms": {
@@ -254,7 +281,13 @@
       },
       "example": {},
       "approvalPrompt": null,
-      "phrases": ["which alarms are set", "mere alarm dikhao"]
+      "phrases": [
+        "which alarms are set",
+        "mere alarm dikhao",
+        "show my alarms",
+        "मेरे अलार्म दिखाओ",
+        "alarm kab ka laga hai"
+      ]
     },
     "remove_alarm": {
       "summary": "Remove an alarm",
@@ -312,7 +345,7 @@
         "body": "This is a test notification."
       },
       "approvalPrompt": null,
-      "phrases": ["notify me {title}", "ek notification dikhao"]
+      "phrases": ["notify me {title}", "ek notification dikhao", "show a notification {title}"]
     }
   },
   "aliases": {}

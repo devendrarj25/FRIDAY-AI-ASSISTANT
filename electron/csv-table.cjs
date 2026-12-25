@@ -1,11 +1,14 @@
-// FRIDAY · tools/documents/spreadsheets · lib/csv
+// FRIDAY · CSV: the one CSV reader and writer of the main process (documents, the library, Data Toolkit, Spreadsheets).
 //
-// RFC 4180 CSV: quoted fields, doubled quotes, line breaks inside quotes, CRLF or LF, and the delimiter guessed from
+// RFC 4180: quoted fields, doubled quotes, line breaks inside quotes, CRLF or LF, and the delimiter guessed from
 // the first line (comma, semicolon or tab). Pure functions.
 
-/** The delimiter the first line uses most (outside quotes). */
+/** The delimiter the first written line uses most (outside quotes). */
 function sniff(text) {
-  const first = String(text || "").split(/\r?\n/, 1)[0] || "";
+  const first =
+    String(text || "")
+      .replace(/^\uFEFF?[\r\n]*/, "")
+      .split(/\r?\n/, 1)[0] || "";
   let best = ",";
   let most = -1;
   for (const d of [",", ";", "\t", "|"]) {
@@ -79,6 +82,34 @@ function parse(text, { delimiter = null, maxRows = 1000000 } = {}) {
   return { rows, delimiter: d, truncated: false };
 }
 
+/**
+ * CSV text -> `{ headers, rows }`: one object per data row, keyed by the header. An unnamed column is `col<n>` and a
+ * repeated name gets a number, so no cell is lost. `lowerHeaders` is for code that looks a column up by name.
+ */
+function records(text, { delimiter = null, lowerHeaders = false } = {}) {
+  const table = parse(text, { delimiter }).rows.filter((row) => row.some((v) => v.trim()));
+  return fromTable(table, { lowerHeaders });
+}
+
+/** A grid whose first row is the header -> `{ headers, rows }` (see `records`). */
+function fromTable(table, { lowerHeaders = false } = {}) {
+  if (!table.length) return { headers: [], rows: [] };
+  const width = table.reduce((most, row) => Math.max(most, row.length), 0);
+  const used = new Set();
+  const headers = Array.from({ length: width }, (_, i) => {
+    const raw = String(table[0][i] ?? "").trim() || `col${i}`;
+    const base = lowerHeaders ? raw.toLowerCase() : raw;
+    let name = base;
+    for (let n = 2; used.has(name); n += 1) name = `${base}_${n}`;
+    used.add(name);
+    return name;
+  });
+  const rows = table
+    .slice(1)
+    .map((row) => Object.fromEntries(headers.map((key, i) => [key, String(row[i] ?? "").trim()])));
+  return { headers, rows };
+}
+
 function cell(value, d) {
   if (value == null) return "";
   const text = typeof value === "string" ? value : String(value);
@@ -94,4 +125,4 @@ function stringify(rows, { delimiter = "," } = {}) {
     .join("\r\n");
 }
 
-module.exports = { parse, stringify, sniff };
+module.exports = { parse, records, fromTable, stringify, sniff };

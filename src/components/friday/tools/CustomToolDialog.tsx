@@ -1,14 +1,15 @@
 /**
- * Write your own tool on the Tools page: a name, one or more actions (each with its tier, a strict JSON-schema for
- * its parameters and an example), and the CommonJS code that answers them. The pack is written disabled into
- * `<workspace>/tools/custom/<slug>` (`toolpacks:write`), then sandbox-tested with each example
- * (`capabilities:verify`). Only safe actions are turned on by a passing test; write and exec actions stay off until
- * the owner turns them on in Details, and FRIDAY may raise a tier after reading the code. A custom pack can never
- * reach a kernel tool.
+ * Write your own tool, or change one you added: a name, one or more actions (each with its tier, a strict JSON-schema
+ * for its parameters and an example), and the code that answers them, in JavaScript or Python. The pack is written
+ * with every switch off (`toolpacks:write`) and sandbox-tested with each example. Only safe actions are turned on by a
+ * passing test; write and exec actions stay off until the owner turns them on in Details, and FRIDAY may raise a tier
+ * after reading the code. A test that fails keeps this window open with everything that was typed; a name that is
+ * taken is never written over without a yes. A custom pack can never reach a kernel tool.
  */
 import { useState } from "react";
 import { Loader2, Plus, Trash2, Wand2 } from "lucide-react";
 import { toast } from "sonner";
+import { ConfirmDialog, type Confirm } from "@/components/friday/install/ConfirmDialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -22,28 +23,54 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { desktopApi, isDesktopApp, safeCall } from "@/lib/friday/desktop";
-import { describeVerification, verifyCapability } from "@/lib/friday/marketplace";
+import { isDesktopApp } from "@/lib/friday/desktop";
+import { SELECT_CLASS } from "./tool-args";
+import type { EditRequest } from "./ToolCodePanel";
+import {
+  TOOL_TEMPLATES,
+  diffLines,
+  draftFromTemplate,
+  isUntouched,
+  nextFreeName,
+  packDiff,
+} from "./tool-authoring";
 import {
   buildCustomPack,
-  emptyDraft,
   newAction,
+  permissionLines,
   type CustomActionDraft,
   type CustomToolDraft,
   type Tier,
+  type ToolLanguage,
 } from "./tool-model";
+import { saveTool } from "./tool-save";
 
-type WriteBridge = {
-  writeToolPack?: (
-    pack: Record<string, unknown>,
-  ) => Promise<{ ok: boolean; id?: string; error?: string } | null>;
-};
-
-export function CustomToolDialog({ onDone }: { onDone: () => void | Promise<void> }) {
-  const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState<CustomToolDraft>(emptyDraft);
+export function CustomToolDialog({
+  taken,
+  onDone,
+  edit,
+  onClose,
+}: {
+  /** The ids that are in use, with their names. */
+  taken: ReadonlyMap<string, string>;
+  /** The list changed; `id` is the tool that was saved and passed. */
+  onDone: (id?: string) => void | Promise<void>;
+  /** With a tool the dialog is open and edits it; without one it is "New custom tool" behind its button. */
+  edit?: EditRequest;
+  onClose?: () => void;
+}) {
+  const [open, setOpen] = useState(Boolean(edit));
+  const [templateId, setTemplateId] = useState<string>("text");
+  const [draft, setDraft] = useState<CustomToolDraft>(
+    () => edit?.draft ?? draftFromTemplate("text", "js"),
+  );
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
+  const [asking, setAsking] = useState<Confirm | null>(null);
+  /** The copy this window wrote that failed its test: the next save goes over it without a question. */
+  const [ownId, setOwnId] = useState<string | null>(null);
+  /** What had the focus when an edit opened: it gets it back, as the button of a new tool does on its own. */
+  const [opener] = useState(() => (edit ? (document.activeElement as HTMLElement | null) : null));
   const supported = isDesktopApp();
 
   const patchAction = (index: number, patch: Partial<CustomActionDraft>) =>
@@ -52,70 +79,169 @@ export function CustomToolDialog({ onDone }: { onDone: () => void | Promise<void
       actions: current.actions.map((a, i) => (i === index ? { ...a, ...patch } : a)),
     }));
 
-  const save = async () => {
-    const built = buildCustomPack(draft);
+  const startFrom = (id: string, language: ToolLanguage) => {
+    const go = () => {
+      setTemplateId(id);
+      setDraft((current) => draftFromTemplate(id, language, current));
+      setProblem("");
+    };
+    if (isUntouched(draft, templateId)) {
+      go();
+      return;
+    }
+    setAsking({
+      title: "Replace what you wrote?",
+      lines: ["The actions and the code in this window change to the template. The name stays."],
+      confirmLabel: "Replace it",
+      destructive: true,
+      run: go,
+    });
+  };
+
+  const close = () => {
+    setOpen(false);
+    onClose?.();
+  };
+
+  const save = async (options: { name?: string; replace?: boolean } = {}) => {
+    const wanted = options.name ? { ...draft, name: options.name } : draft;
+    if (options.name) setDraft(wanted);
+    const built = buildCustomPack(wanted, edit);
     if (!built.ok) {
       setProblem(built.error);
       return;
     }
-    setProblem("");
-    const api = desktopApi() as unknown as WriteBridge | null;
-    if (!api?.writeToolPack) {
-      toast.error("This change needs the FRIDAY desktop app.");
+    const mine = edit?.id === built.id || ownId === built.id;
+    const askReplace = (id: string, name: string) =>
+      setAsking({
+        title: `Replace ${name}?`,
+        lines: [
+          `${id} is already installed. Replace it and its old version moves to Versions, or keep both under a new name.`,
+          ...permissionLines({
+            permissions: built.pack["permissions"] as string[],
+            actions: wanted.actions.map((a) => ({ name: a.name, risk: a.risk })),
+          }),
+        ],
+        confirmLabel: "Replace",
+        destructive: true,
+        run: () => void save({ ...options, replace: true }),
+        decline: {
+          label: "Keep both",
+          run: () => void save({ name: nextFreeName(wanted.name, new Set([...taken.keys(), id])) }),
+        },
+      });
+    if (!mine && !options.replace && taken.has(built.id)) {
+      askReplace(built.id, taken.get(built.id) ?? built.id);
       return;
     }
+    setProblem("");
     setBusy(true);
     try {
-      const written = await safeCall(
-        `toolpacks:write:${built.id}`,
-        () => api.writeToolPack?.(built.pack),
-        {
-          fallback: null,
-        },
-      );
-      if (!written?.ok) {
-        setProblem(written?.error || "The tool could not be written. Nothing was changed.");
+      const result = await saveTool(built.id, built.pack, {
+        ...(mine || options.replace ? { replace: true } : {}),
+        reason: edit ? "Edited on the Tools page" : "Written on the Tools page",
+      });
+      if (result.ok) {
+        const changes = edit ? diffLines(packDiff(edit.manifest, built.pack)) : [];
+        toast.success(
+          `${wanted.name.trim()} passed its sandbox test. Safe actions are on; write and exec actions wait for you in Details.`,
+          changes.length ? { description: changes.join("\n") } : undefined,
+        );
+        setOwnId(null);
+        if (!edit) setDraft(draftFromTemplate(templateId, draft.language));
+        close();
+        await onDone(result.id);
         return;
       }
-      const id = written.id || built.id;
-      const verified = await verifyCapability(id);
-      await onDone();
-      if (verified.ok) {
-        toast.success(
-          `${draft.name.trim()} passed its sandbox test. Safe actions are on; write and exec actions wait for you in Details.`,
-        );
-      } else {
-        toast.error(describeVerification(verified), {
-          duration: 20000,
-          description: `${id} stays off until this passes. The reason is kept in its Details.`,
-        });
+      if (result.exists) {
+        askReplace(result.id, result.name);
+        return;
       }
-      setDraft(emptyDraft());
-      setOpen(false);
+      if (result.written && !edit) setOwnId(result.id);
+      setProblem(
+        `${result.error}\n${
+          result.restored
+            ? "The version you had is live again, and your text is still here."
+            : result.written
+              ? "It is saved but stays off. Fix it here and save again."
+              : "Nothing was saved. Your text is still here."
+        }`,
+      );
+      await onDone();
     } finally {
       setBusy(false);
     }
   };
 
+  const python = draft.language === "python";
   return (
-    <Dialog open={open} onOpenChange={(next) => !busy && setOpen(next)}>
-      <DialogTrigger asChild>
-        <Button size="sm" variant="outline" disabled={!supported}>
-          <Wand2 className="size-4" />
-          New custom tool
-        </Button>
-      </DialogTrigger>
-      <DialogContent className="max-h-[min(92vh,46rem)] max-w-3xl overflow-y-auto">
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (busy) return;
+        if (next) setOpen(true);
+        else close();
+      }}
+    >
+      {edit ? null : (
+        <DialogTrigger asChild>
+          <Button size="sm" variant="outline" disabled={!supported}>
+            <Wand2 className="size-4" />
+            New custom tool
+          </Button>
+        </DialogTrigger>
+      )}
+      <DialogContent
+        className="max-h-[min(92vh,46rem)] max-w-3xl overflow-y-auto"
+        onCloseAutoFocus={() => opener?.isConnected && opener.focus()}
+      >
         <DialogHeader>
-          <DialogTitle>New custom tool</DialogTitle>
+          <DialogTitle>{edit ? `Edit ${edit.draft.name}` : "New custom tool"}</DialogTitle>
           <DialogDescription>
-            Written into tools/custom in your FRIDAY folder, off, then tested in the sandbox with
-            each example. Safe actions turn on when the test passes; write and exec actions wait for
-            you.
+            {edit
+              ? "The new version is tested in the sandbox with each example before it goes live. If it fails, the version you have keeps running."
+              : "Written into tools/custom in your FRIDAY folder, off, then tested in the sandbox with each example. Safe actions turn on when the test passes; write and exec actions wait for you."}
           </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-3 text-meta">
+          {edit ? null : (
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="flex items-center gap-2 text-muted-foreground">
+                  Start from
+                  <select
+                    value={templateId}
+                    onChange={(event) => startFrom(event.target.value, draft.language)}
+                    disabled={busy}
+                    className={SELECT_CLASS}
+                  >
+                    {TOOL_TEMPLATES.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="flex items-center gap-2 text-muted-foreground">
+                  Language
+                  <select
+                    value={draft.language}
+                    onChange={(event) => startFrom(templateId, event.target.value as ToolLanguage)}
+                    disabled={busy}
+                    className={SELECT_CLASS}
+                  >
+                    <option value="js">JavaScript</option>
+                    <option value="python">Python</option>
+                  </select>
+                </label>
+              </div>
+              <p className="text-note text-muted-foreground">
+                {TOOL_TEMPLATES.find((t) => t.id === templateId)?.hint}
+                {python ? " A Python tool is always rated exec, so it asks before every run." : ""}
+              </p>
+            </div>
+          )}
           <div className="grid gap-2 sm:grid-cols-2">
             <Input
               value={draft.name}
@@ -167,8 +293,8 @@ export function CustomToolDialog({ onDone }: { onDone: () => void | Promise<void
                   aria-label={`Action ${index + 1} risk`}
                   value={action.risk}
                   onChange={(event) => patchAction(index, { risk: event.target.value as Tier })}
-                  disabled={busy}
-                  className="h-8 rounded-ctl border border-border bg-surface px-2 text-meta text-foreground outline-none focus:border-primary/50"
+                  disabled={busy || python}
+                  className={SELECT_CLASS}
                 >
                   <option value="safe">Safe: reads only</option>
                   <option value="write">Write: changes files or settings</option>
@@ -217,7 +343,13 @@ export function CustomToolDialog({ onDone }: { onDone: () => void | Promise<void
             onClick={() =>
               setDraft({
                 ...draft,
-                actions: [...draft.actions, newAction(`action_${draft.actions.length + 1}`)],
+                actions: [
+                  ...draft.actions,
+                  {
+                    ...newAction(`action_${draft.actions.length + 1}`),
+                    ...(python ? { risk: "exec" as const } : {}),
+                  },
+                ],
               })
             }
           >
@@ -228,8 +360,8 @@ export function CustomToolDialog({ onDone }: { onDone: () => void | Promise<void
           <Textarea
             value={draft.code}
             onChange={(event) => setDraft({ ...draft, code: event.target.value })}
-            aria-label="Tool code (CommonJS)"
-            className="h-56 font-mono text-xs"
+            aria-label={python ? "Tool code (Python)" : "Tool code (CommonJS)"}
+            className="h-64 whitespace-pre font-mono text-xs"
             spellCheck={false}
             disabled={busy}
           />
@@ -245,7 +377,7 @@ export function CustomToolDialog({ onDone }: { onDone: () => void | Promise<void
         </div>
 
         <DialogFooter>
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => setOpen(false)}>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => close()}>
             Cancel
           </Button>
           <Button size="sm" disabled={busy || !draft.name.trim()} onClick={() => save()}>
@@ -253,6 +385,7 @@ export function CustomToolDialog({ onDone }: { onDone: () => void | Promise<void
             Save and test
           </Button>
         </DialogFooter>
+        <ConfirmDialog pending={asking} onClose={() => setAsking(null)} />
       </DialogContent>
     </Dialog>
   );

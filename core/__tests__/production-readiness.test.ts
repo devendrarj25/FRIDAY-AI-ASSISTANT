@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { load as parseYaml } from "js-yaml";
+import { toolsPageSource } from "./helpers/tools-page-source";
 
 const root = resolve(import.meta.dirname, "../..");
 const read = (rel: string) => readFileSync(join(root, rel), "utf8");
@@ -90,7 +91,7 @@ describe("production must not present mock operational state", () => {
     }
     // Tools shows no sample rows at all: no mock import, the honest desktop-only state for tools, and no runtime
     // rows outside the desktop (stronger than gating the sample data).
-    const tools = read("src/routes/tools.tsx");
+    const tools = toolsPageSource();
     expect(tools).not.toMatch(/from ["']@\/lib\/friday\/mock["']/);
     expect(tools).not.toMatch(/sampleRuntimes|sampleTools/);
     expect(tools).toMatch(

@@ -13,6 +13,7 @@ import {
   kernelChunkToLines,
   telemetryEntryToLine,
 } from "../../src/lib/friday/log-stream";
+import { toolsPageSource } from "./helpers/tools-page-source";
 
 const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), "utf8");
 
@@ -255,7 +256,7 @@ describe("FRIDAY Browser section", () => {
 
 describe("Tools page live data", () => {
   it("reads health, usage, runs and jobs from main and follows broadcasts, never a poll or a sample", () => {
-    const page = read("src/routes/tools.tsx");
+    const page = toolsPageSource();
     const jobs = read("src/components/friday/tools/ToolJobsPanel.tsx");
     const runs = read("src/components/friday/tools/ToolRunsPanel.tsx");
     expect(page).toContain('"toolpacks:health"');

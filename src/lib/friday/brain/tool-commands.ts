@@ -1,0 +1,940 @@
+/**
+ * FRIDAY · tool commands
+ *
+ * The grammar of tool management in chat and voice: a phrase in English, Hinglish or Hindi becomes one `ToolCommand`,
+ * or null when it is not about FRIDAY's tools. tool-manager.ts carries the command out. Reading comes first: a
+ * question ("why is the clipboard tool off", "clipboard tool band kyun hai") is only ever answered, never turned into
+ * a switch, and a refusal ("don't turn off the shell tool", "shell tool band mat karo") changes nothing. Every
+ * command names the word tool (or toolkit, टूल, औज़ार), so ordinary conversation never reaches a change.
+ */
+
+export type ToolListFilter =
+  | ""
+  | "on"
+  | "off"
+  | "asks"
+  | "safe"
+  | "write"
+  | "exec"
+  | "installed"
+  | "setup"
+  | "broken"
+  | "pinned"
+  | string;
+
+export type ToolPageSection = "tools" | "create" | "activity" | "runtimes";
+
+export type ToolCommand =
+  | { kind: "list"; filter: ToolListFilter }
+  | { kind: "describe"; target: string }
+  | { kind: "enable" | "disable"; target: string; action?: string; plural?: boolean }
+  | { kind: "enable-category" | "disable-category"; category: string }
+  | { kind: "enable-all"; scope: "safe" | "all" }
+  | { kind: "disable-all" }
+  | { kind: "run"; target: string; rest: string }
+  | { kind: "create"; goal: string; force?: boolean }
+  | { kind: "create-ask" }
+  | { kind: "remove"; target: string }
+  | { kind: "can-do"; ask: string; explicit: boolean }
+  | { kind: "health" }
+  | { kind: "install-dep"; name: string }
+  /** Is it on, why is it off, why did it fail: read only. */
+  | { kind: "why"; target: string }
+  /** Health, verification, needs and last run of one tool: read only. */
+  | { kind: "check"; target: string }
+  | { kind: "test"; target: string }
+  | { kind: "repair"; target: string }
+  | { kind: "repair-all" }
+  /** Every missing program of one tool, or of all tools. */
+  | { kind: "install-missing"; target?: string }
+  | { kind: "install-tool"; target: string }
+  | { kind: "import" }
+  | { kind: "pin" | "unpin"; target: string }
+  | { kind: "history"; target?: string; today?: boolean; most?: boolean }
+  | { kind: "failed"; today?: boolean }
+  | { kind: "unused" }
+  | { kind: "edit"; target: string; change: string }
+  | { kind: "show-code"; target: string }
+  | { kind: "versions"; target: string }
+  | { kind: "rollback"; target: string; version?: string }
+  | { kind: "export"; target: string }
+  | { kind: "duplicate"; target: string; name?: string }
+  | { kind: "update"; target: string; checkOnly?: boolean }
+  | { kind: "forge-status" }
+  | { kind: "open"; target?: string; section?: ToolPageSection };
+
+/* ------------------------------------------------------------ one script */
+
+/** A whole Devanagari word (JavaScript's \b does not know the script). */
+const word = (source: string) =>
+  new RegExp(`(?<![\\p{L}\\p{M}])(?:${source})(?![\\p{L}\\p{M}])`, "gu");
+
+/** Hindi words of a tool command in Roman letters, so one grammar reads all three ways of speaking. */
+const DEVANAGARI: [RegExp, string][] = (
+  [
+    ["टूल्स|टूलों|औज़ारों|औजारों", "tools"],
+    ["टूलकिट", "toolkit"],
+    ["टूल|औज़ार|औजार", "tool"],
+    ["कौन\\s*कौन\\s*से", "kaun kaun se"],
+    ["कौन\\s*से", "kaun se"],
+    ["कौन\\s*सा|कौन\\s*सी", "kaunsa"],
+    ["कितने|कितनी", "kitne"],
+    ["क्या", "kya"],
+    ["क्यों|क्यूँ|क्यूं", "kyun"],
+    ["कैसे", "kaise"],
+    ["कब", "kab"],
+    ["चालू", "chalu"],
+    ["शुरू|शुरु", "shuru"],
+    ["बंद|बन्द", "band"],
+    ["ऑन", "on"],
+    ["ऑफ़|ऑफ", "off"],
+    ["हटा\\s*(?:दो|देना|दीजिए)", "hata do"],
+    ["हटाओ", "hatao"],
+    ["डिलीट", "delete"],
+    ["कर\\s*(?:दो|देना|दीजिए)", "kar do"],
+    ["करो|कीजिए|करें", "karo"],
+    ["करना", "karna"],
+    ["करता", "karta"],
+    ["करती", "karti"],
+    ["कर", "kar"],
+    ["दिखाओ|दिखाइए", "dikhao"],
+    ["दिखा\\s*दो", "dikha do"],
+    ["बताओ|बताइए", "batao"],
+    ["बता\\s*दो", "bata do"],
+    ["बनाओ|बनाइए", "banao"],
+    ["बना\\s*दो", "bana do"],
+    ["चलाओ", "chalao"],
+    ["चला\\s*दो", "chala do"],
+    ["खोलो", "kholo"],
+    ["खोल\\s*दो", "khol do"],
+    ["नया|नई|नए", "naya"],
+    ["सारे|सभी|सब", "sab"],
+    ["हैं", "hain"],
+    ["है", "hai"],
+    ["हो", "ho"],
+    ["हुआ|हुई", "hua"],
+    ["हुए", "hue"],
+    ["रहा|रही", "raha"],
+    ["रहे", "rahe"],
+    ["नहीं", "nahi"],
+    ["मत", "mat"],
+    ["को", "ko"],
+    ["जो", "jo"],
+    ["के\\s*लिए", "ke liye"],
+    ["का|की", "ka"],
+    ["के", "ke"],
+    ["में", "me"],
+    ["से", "se"],
+    ["पास", "paas"],
+    ["मेरे|मेरा|मेरी", "mere"],
+    ["तुम्हारे|तुम्हारा|आपके|आपका", "tumhare"],
+    ["तुम", "tum"],
+    ["आप", "aap"],
+    ["सकती", "sakti"],
+    ["सकते", "sakte"],
+    ["सकता", "sakta"],
+    ["सुरक्षित", "safe"],
+    ["एक", "ek"],
+    ["आज", "aaj"],
+    ["ठीक|सही", "theek"],
+    ["काम", "kaam"],
+    ["खराब|ख़राब", "kharab"],
+    ["फेल|फ़ेल", "fail"],
+    ["टेस्ट", "test"],
+    ["चेक|जांच|जाँच", "check"],
+    ["रिपेयर", "repair"],
+    ["पिन", "pin"],
+    ["अनपिन", "unpin"],
+    ["इंस्टॉल|इंस्टाल", "install"],
+    ["अपडेट", "update"],
+    ["एडिट", "edit"],
+    ["बदलो|बदल\\s*दो", "badlo"],
+    ["कोड", "code"],
+    ["एक्सपोर्ट", "export"],
+    ["कॉपी", "copy"],
+    ["वापस", "wapas"],
+    ["पुराना|पुराने", "purana"],
+    ["वर्ज़न|वर्जन|संस्करण", "version"],
+    ["इस्तेमाल|यूज़|यूज", "use"],
+    ["इतिहास|हिस्ट्री", "history"],
+    ["तैयार", "ready"],
+    ["पेज", "page"],
+    ["सेटअप", "setup"],
+    ["चाहिए", "chahiye"],
+    ["गायब", "missing"],
+    // Names of toolkits as they are said.
+    ["मौसम", "mausam"],
+    ["वेदर", "weather"],
+    ["फाइलों|फ़ाइलों|फाइल्स|फ़ाइल्स|फाइलें|फ़ाइलें|फाइल|फ़ाइल", "files"],
+    ["क्लिपबोर्ड", "clipboard"],
+    ["कैलकुलेटर", "calculator"],
+    ["नेटवर्क", "network"],
+    ["पीडीएफ", "pdf"],
+    ["सीएसवी", "csv"],
+    ["ओसीआर", "ocr"],
+    ["शेल", "shell"],
+    ["टाइमर", "timers"],
+    ["रिमाइंडर", "reminders"],
+    ["प्रिंटर", "printers"],
+    ["डाउनलोड", "downloads"],
+    ["ब्राउज़र|ब्राउजर", "browser"],
+    ["न्यूज़|न्यूज|खबरें|ख़बरें|खबर|ख़बर|समाचार", "news"],
+    ["नोट्स|नोट", "notes"],
+    ["टेक्स्ट", "text"],
+    ["डेटाबेस|डाटाबेस", "database"],
+    ["हिसाब", "hisab"],
+    ["अनुवाद", "anuvad"],
+    ["इमेज|फोटो|फ़ोटो", "image"],
+  ] as [string, string][]
+).map(([source, roman]) => [word(source), roman]);
+
+const romanize = (prompt: string): string => {
+  let text = String(prompt ?? "").replace(/[’]/g, "'");
+  for (const [from, to] of DEVANAGARI) text = text.replace(from, to);
+  return text.replace(/।/g, ".");
+};
+
+/** A command: "please", "friday" and "can you" say nothing about what to do. */
+const normalize = (prompt: string): string =>
+  romanize(prompt)
+    .replace(/\b(?:please|friday|(?:can|could|will|would) you|kindly|zara|na|plz|pls)\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .replace(/^[\s,;:.-]+/, "")
+    .trim();
+
+/** A question about what FRIDAY can do: "can you" is kept. */
+const normalizeQuestion = (prompt: string): string =>
+  romanize(prompt)
+    .replace(/\b(?:please|friday|kindly|zara|plz|pls)\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .replace(/^[\s,;:.-]+/, "")
+    .trim();
+
+/* --------------------------------------------------------------- the words */
+
+const TOOL = "(?:tools?|toolkits?)";
+const TOOL_WORD = /\b(?:tools?|toolkits?)\b/i;
+/** The owner's words for a tool, before the word tool. */
+const X = "(?:the\\s+|my\\s+|your\\s+|this\\s+)?(.{2,60}?)";
+/** "karo", "kar do", "kardo", "kar dena", "karna", "kijiye" after a Hinglish verb, or nothing. */
+const KAR_SAID = "\\s+(?:kar\\s*(?:o|do|dena|dijiye|dijie|na|en|ein)?|kijiye|kijie)";
+const KAR = `(?:${KAR_SAID})?`;
+const re = (source: string) => new RegExp(source);
+
+/** "can you …", "kya tum … kar sakti ho", "क्या तुम … कर सकती हो": a question about what FRIDAY can do. */
+const CAN_DO_EXPLICIT = [
+  /^(?:do you have|have you got|is there)\s+(?:a|any)\s+(?:tool|toolkit)s?\s+(?:for|to|that|which|jo)\s+(.{3,200})$/i,
+  /^(?:what|which)\s+tools?\s+(?:do\s+you\s+have|have\s+you\s+got|can\s+i\s+use)\s+(?:for|to)\s+(.{3,200})$/i,
+  /^(?:koi|kya koi)\s+tool\s+hai\s+(?:jo|for|ke liye)?\s*(.{3,200}?)(?:\s+kar\s*(?:sake|sakta|sakti))?$/i,
+  /^kya\s+(?:tum|aap|friday)\s+(.{3,200}?)\s+kar\s+(?:sakti|sakte|sakta)\s+ho$/i,
+  /^kya\s+(?:tum|aap)\s+(.{3,200}?)\s+(?:kar\s+)?(?:sakti|sakte)\s+ho$/i,
+];
+const CAN_DO_POLITE = /^(?:can|could|will|would)\s+you\s+(.{3,200})$/i;
+const HEALTH_ASK =
+  /^(?:(?:are|is)\s+(?:all\s+)?(?:my|your|the|all)?\s*(?:tools?|toolkits?)\s+(?:ok|okay|fine|working|healthy|ready|alright|all right)|(?:check|test)\s+(?:all\s+)?(?:my|your|the|all)?\s*(?:tools?|toolkits?)(?:\s+health)?|(?:tools?|toolkits?)\s+(?:ka\s+|ki\s+)?(?:health|status|haal|halat)(?:\s+(?:check|batao|dikhao|kya hai|kaisa hai))?|(?:my|your|sab|saare|sare|mere)?\s*tools?\s+(?:theek|thik|sahi)\s+(?:hain|hai|chal rahe hain)|(?:kya\s+)?(?:sab|saare|sare|mere|tumhare)\s+tools?\s+(?:theek|thik|sahi|kaam kar rahe)\s*(?:hain|hai)?(?:\s+kya)?|(?:sab|saare|sare|sabhi|mere|apne)?\s*tools?\s+(?:ko\s+)?(?:check|test)\s+kar\s*(?:o|do|dena|na)?)$/i;
+const INSTALL_DEP =
+  /^(?:install|set up|setup)\s+(?:the\s+)?([\w.+-]{2,40})\s+(?:for|so)\s+(?:my|your|the)\s+tools?(?:\s+can run)?$|^(?:tools?\s+ke\s+liye\s+)([\w.+-]{2,40})\s+install\s+kar\s*(?:o|do|dena)$/i;
+
+/** Words before "tool" that mean every tool, not one of them. */
+const EVERY = /^(?:all|every|sab|sabhi|saare|sare|mere|apne|tumhare|my|your|the|these|ye)$/i;
+/** Words before "tool" that are part of a question, never of a name. */
+const ASKING = /^(?:kaun|kon|kaunsa|konsa|kaunse|konse|kitne|which|what|kya|koi|any|some)\b/i;
+
+const ON_WORDS = /^(?:enable|activate|turn on|switch on|on|chalu|shuru)$/;
+
+/** "the files tool" → "files". */
+function cleanTarget(raw: string): string {
+  return raw
+    .replace(/^(?:(?:the|my|your|this|a|an|ye|yeh|woh|wo|mera|mere|meri|custom)\s+)+/i, "")
+    .replace(/\s+(?:tools?|toolkits?)$/i, "")
+    .replace(/["'`.!?,]+$/g, "")
+    .replace(/^["'`]+/g, "")
+    .trim();
+}
+
+function cleanAction(raw: string | undefined): string | undefined {
+  // "the Text Toolkit tool slug action": the word tool after a name that ends in toolkit is not the action's.
+  const value = String(raw ?? "")
+    .replace(/\s+action$/i, "")
+    .replace(/^(?:(?:the|tool|toolkit)\s+)+/i, "")
+    .trim();
+  return value ? value : undefined;
+}
+
+function cleanGoal(raw: string): string {
+  return raw
+    .replace(/^["'“`]+|["'”`.!?]+$/g, "")
+    .replace(/\s+karne$/i, " kare")
+    .trim();
+}
+
+const STATE_WORDS: [RegExp, ToolListFilter][] = [
+  [
+    /\b(?:broken|not working|aren't working|don't work|kharab|unhealthy|not ok(?:ay)?|kaam nahi\w*|nahi chal\w*)\b/,
+    "broken",
+  ],
+  [/\b(?:setup|set up|missing|not ready|need(?:s)? (?:something|installing|a program))\b/, "setup"],
+  [/\b(?:pinned|favou?rites?)\b/, "pinned"],
+];
+
+function filterFrom(lower: string, only?: string): ToolListFilter {
+  for (const [pattern, filter] of STATE_WORDS) if (pattern.test(lower)) return filter;
+  if (/\b(?:on|enabled|active|chalu)\b/.test(lower) && !/\bturn on\b/.test(lower)) return "on";
+  if (/\b(?:off|disabled|band)\b/.test(lower)) return "off";
+  if (/\b(?:asks?|ask first|need approval)\b/.test(lower)) return "asks";
+  if (/\bsafe\b/.test(lower)) return "safe";
+  if (/\bwrite\b/.test(lower)) return "write";
+  if (/\bexec\b/.test(lower)) return "exec";
+  if (/\b(?:installed|custom|my own|added)\b/.test(lower)) return "installed";
+  const fluff =
+    /^(?:all|my|your|the|available|built|builtin|these|those|other|kaun|se|kaun se|kaunse|kitne|which|what|many|sab|sabhi|saare|sare|mere|tumhare|apne|ye|kuch|tools?|toolkits?)$/;
+  if (only) {
+    for (const [pattern, filter] of STATE_WORDS) if (pattern.test(only)) return filter;
+    if (/^(?:on|enabled|active|chalu)$/.test(only)) return "on";
+    if (/^(?:off|disabled|band)$/.test(only)) return "off";
+    if (!fluff.test(only)) return only;
+  }
+  return "";
+}
+
+/** A sentence that asks. It is answered or left to the conversation; it never switches, removes or changes. */
+const QUESTION =
+  /^(?:why|is|are|am|was|were|does|did|do|should|shall|has|have|had|when|how|what|which|who|where|if|kya|agar|kaun|kon|kaunsa|konsa|kaunse|kitne)\b|\b(?:kyun|kyu|kyon|kaise|kab|kya)\b/;
+/** A refusal: "don't", "never", "mat", "nahi". */
+const REFUSAL = /\b(?:don't|dont|do not|not|never|mat|nahi|nahin)\b/;
+
+/* --------------------------------------------------------------- the parser */
+
+/**
+ * Phrase → command, or null. Every command needs the word tool, except a question about what FRIDAY can do; anything
+ * that names no real tool is left to the conversation by `manageTools`.
+ */
+export function parseToolCommand(prompt: string): ToolCommand | null {
+  const raw = String(prompt ?? "")
+    .replace(/[?.!।]+\s*$/, "")
+    .trim();
+  if (!raw) return null;
+  const asked = /[?？]\s*$/.test(String(prompt ?? ""));
+  const roman = normalizeQuestion(raw);
+  // "are my tools OK?", "tools theek hain?"
+  if (HEALTH_ASK.test(roman)) return { kind: "health" };
+  const missing = parseInstall(normalize(raw).toLowerCase());
+  if (missing) return missing;
+  const dep = INSTALL_DEP.exec(roman);
+  if (dep) return { kind: "install-dep", name: (dep[1] ?? dep[2] ?? "").toLowerCase() };
+  for (const pattern of CAN_DO_EXPLICIT) {
+    const m = pattern.exec(roman);
+    if (!m?.[1]) continue;
+    // "kya tum weather tool band kar sakti ho": a polite command, not a question about skills.
+    const command = TOOL_WORD.test(m[1]) ? parseWords(`${m[1]} karo`, false) : null;
+    if (command) return command;
+    return { kind: "can-do", ask: m[1].trim(), explicit: true };
+  }
+  const polite = CAN_DO_POLITE.exec(roman);
+  if (polite?.[1]) {
+    const command = TOOL_WORD.test(polite[1]) ? parseWords(normalize(prompt), false) : null;
+    if (command) return command;
+    // "will you …" is a request in its own right; only "can you" also asks about an ability.
+    if (
+      /^(?:can|could)\b/i.test(roman) &&
+      !/^(?:please\s+)?(?:turn|switch|enable|disable|run|list|show|tell)\b/i.test(polite[1])
+    )
+      return { kind: "can-do", ask: polite[1].trim(), explicit: false };
+  }
+  return parseWords(normalize(prompt), asked);
+}
+
+/** `text` keeps the owner's own letters; `asked` says the line ended in a question mark. */
+function parseWords(text: string, asked: boolean): ToolCommand | null {
+  if (!text || text.length > 400 || !TOOL_WORD.test(text)) return null;
+  const lower = text
+    .toLowerCase()
+    .replace(/[?!.]+$/, "")
+    .trim();
+  /** A part of the sentence as the owner typed it (names, paths and code keep their case). */
+  const own = (part: string): string => {
+    const at = lower.lastIndexOf(part);
+    return at >= 0 && text.length >= at + part.length ? text.slice(at, at + part.length) : part;
+  };
+  return (
+    parseCreate(lower, own) ??
+    parseRun(lower, own) ??
+    parseReading(lower, asked) ??
+    (QUESTION.test(lower) ? null : parseChange(lower, own))
+  );
+}
+
+function parseCreate(line: string, own: (part: string) => string): ToolCommand | null {
+  const force = /\b(?:anyway|phir bhi|fir bhi)\b/.test(line);
+  const lower = line
+    .replace(/^(?:mere\s+liye|hamare\s+liye|for\s+me)[\s,]+/, "")
+    .replace(/\s*\b(?:anyway|phir bhi|fir bhi)\b/, "")
+    .trim();
+  const make = "^(?:create|make|build|write|forge)\\s+(?:me\\s+|us\\s+)?(?:a\\s+|an\\s+)?";
+  const kind = "(?:(?:new|custom|small|simple|little)\\s+)*(?:tool|toolkit)";
+  if (
+    re(`${make}${kind}(?:\\s+for\\s+me)?$`).test(lower) ||
+    /^(?:ek\s+)?(?:naya\s+)?tool\s+(?:banao|bana do|banana hai)$/.test(lower)
+  )
+    return { kind: "create-ask" };
+  const m =
+    re(`${make}${kind}\\s+(?:for\\s+me\\s+)?(?:that|to|which|for|jo)\\s+(.{3,300})$`).exec(lower) ??
+    re(`${make}${kind}\\s*:?\\s*"(.{3,300})"$`).exec(lower) ??
+    /^(?:ek\s+)?(?:naya\s+)?tool\s+(?:banao|bana do)\s+(?:jo|jisse|ke liye)\s+(.{3,300})$/.exec(
+      lower,
+    ) ??
+    /^(.{3,300}?)\s+(?:ke liye|ka|ke|wala|wale)\s+(?:ek\s+)?(?:naya\s+)?tool\s+(?:banao|bana do)$/.exec(
+      lower,
+    ) ??
+    /^(?:ek\s+)?naya\s+tool\s+(?:banao|bana do)\s+(.{3,300})$/.exec(lower);
+  if (!m) return null;
+  const goal = cleanGoal(own(m[1]!));
+  return goal.length >= 3 ? { kind: "create", goal, ...(force ? { force: true } : {}) } : null;
+}
+
+function parseRun(lower: string, own: (part: string) => string): ToolCommand | null {
+  let m =
+    /^(?:run|use|execute)\s+(?:the\s+|my\s+)?(.{2,60}?)\s+(?:tool|toolkit)(?:'s)?(?:\s+([\s\S]*))?$/.exec(
+      lower,
+    );
+  if (!m && !QUESTION.test(lower) && !REFUSAL.test(lower))
+    m =
+      /^(.{2,60}?)\s+(?:tool|toolkit)\s+(?:se\s+|ka\s+)?([\s\S]*?)\s*(?:chalao|chala do|use karo|use kar do|run karo|run kar do)$/.exec(
+        lower,
+      );
+  if (!m) return null;
+  const target = cleanTarget(m[1]!);
+  const rest = m[2]
+    ? own(m[2])
+        .trim()
+        .replace(/^tool\s+/i, "")
+    : "";
+  return target ? { kind: "run", target, rest } : null;
+}
+
+/** "install missing tools", "install what the ocr tool needs", "ocr tool ke liye jo chahiye install karo". */
+function parseInstall(lower: string): ToolCommand | null {
+  if (!TOOL_WORD.test(lower) || QUESTION.test(lower) || REFUSAL.test(lower)) return null;
+  const all =
+    /^install\s+(?:all\s+)?(?:the\s+)?missing\s+(?:tools?|tool\s+(?:programs?|dependencies)|(?:programs?|things|dependencies)\s+for\s+(?:all\s+)?(?:my|your|the)\s+tools)$/.test(
+      lower,
+    ) ||
+    /^install\s+(?:everything|whatever|what)\s+(?:all\s+)?(?:my|your|the)\s+tools\s+(?:need|are missing|require)$/.test(
+      lower,
+    ) ||
+    /^(?:sab\s+|mere\s+)?(?:missing\s+tools?|tools?\s+ke\s+liye\s+jo\s+(?:bhi\s+)?(?:chahiye|missing hai))\s+(?:(?:wo|woh|vo)\s+)?install\s+kar\s*(?:o|do|dena)$/.test(
+      lower,
+    );
+  if (all) return { kind: "install-missing" };
+  const m =
+    re(
+      `^install\\s+(?:everything|whatever|what)\\s+${X}\\s+(?:tool|toolkit)\\s+(?:needs?|requires?|is missing)$`,
+    ).exec(lower) ??
+    re(
+      `^install\\s+(?:the\\s+)?missing\\s+(?:programs?|things|dependencies)\\s+(?:for|of)\\s+${X}\\s+(?:tool|toolkit)$`,
+    ).exec(lower) ??
+    re(`^set\\s*up\\s+${X}\\s+(?:tool|toolkit)$`).exec(lower) ??
+    /^(.{2,60}?)\s+(?:tool|toolkit)\s+ke\s+liye\s+jo\s+(?:bhi\s+)?(?:chahiye|missing hai)\s+(?:(?:wo|woh|vo)\s+)?install\s+kar\s*(?:o|do|dena)$/.exec(
+      lower,
+    );
+  const target = m ? cleanTarget(m[1]!) : "";
+  return target ? { kind: "install-missing", target } : null;
+}
+
+/** Everything that only reads. Questions stop here. */
+function parseReading(lower: string, asked: boolean): ToolCommand | null {
+  const today = /\b(?:today|aaj)\b/.test(lower);
+  let m: RegExpExecArray | null;
+
+  // "is my new tool ready", "naya tool ban gaya kya"
+  if (
+    /^(?:is|has)\s+(?:my|the|that)\s+(?:new\s+)?tool\s+(?:been\s+)?(?:ready|done|finished|written|built|made|created)(?:\s+(?:yet|now))?$/.test(
+      lower,
+    ) ||
+    /^(?:what\s+happened\s+to|status\s+of|how\s+is)\s+(?:my|the)\s+new\s+tool(?:\s+(?:going|doing|coming along))?$/.test(
+      lower,
+    ) ||
+    /^(?:my\s+)?new\s+tool\s+status$/.test(lower) ||
+    /^(?:kya\s+)?(?:mera\s+|mere\s+)?(?:naya\s+)?tool\s+(?:ready\s+(?:hai|hua|ho gaya)|ban\s+(?:gaya|chuka))(?:\s+(?:hai|kya|hai kya))*$/.test(
+      lower,
+    )
+  )
+    return { kind: "forge-status" };
+
+  // unused before history: "which tools did I not use" also says "use"
+  if (
+    /^(?:show\s+(?:me\s+)?|list\s+)?(?:the\s+|my\s+)?unused\s+tools?(?:\s+(?:dikhao|batao))?$/.test(
+      lower,
+    ) ||
+    /^(?:what|which)\s+tools?\s+(?:did|do|have|has|are|is|am)\s+(?:(?:i|you|we)\s+)?(?:not|never|n't|unused)\b.*$/.test(
+      lower,
+    ) ||
+    /^(?:what|which)\s+tools?\s+(?:haven't|didn't|don't)\s+(?:i|you|we)\b.*\bus(?:e|ed)\b.*$/.test(
+      lower,
+    ) ||
+    /\b(?:kaun|kon)\S*\s+(?:(?:kaun|kon)\s+)?(?:s[aei]\s+)?tools?\s+(?:kabhi\s+)?use\s+(?:nahi|nahin)\b/.test(
+      lower,
+    )
+  ) {
+    if (!/\bnot\s+(?:working|ready|ok|okay)\b/.test(lower)) return { kind: "unused" };
+  }
+
+  // "which tool failed last", "kaunsa tool fail hua"
+  if (
+    /^(?:what|which)\s+tools?\s+(?:has\s+|have\s+|is\s+|are\s+|keeps?\s+)?(?:failed|failing|fail)\b.*$/.test(
+      lower,
+    ) ||
+    /\b(?:kaun|kon)\S*\s+(?:(?:kaun|kon)\s+)?(?:s[aei]\s+)?tools?\s+(?:\w+\s+)?fail\b/.test(
+      lower,
+    ) ||
+    /^(?:show\s+(?:me\s+)?|list\s+)?(?:the\s+|my\s+|all\s+)?(?:failed|failing)\s+tools?(?:\s+runs?)?(?:\s+(?:dikhao|batao|today|aaj))*$/.test(
+      lower,
+    ) ||
+    /^(?:what|which)\s+tool\s+runs?\s+failed\b.*$/.test(lower)
+  )
+    return { kind: "failed", ...(today ? { today } : {}) };
+
+  // "show tool history", "weather tool history", "what tools did you use today", "most used tools"
+  if (
+    /^(?:what|which)\s+tools?\s+(?:did|have|has)\s+(?:you|i|we|friday)\s+(?:just\s+|last\s+)?(?:use|used|run|ran)\b.*$/.test(
+      lower,
+    ) ||
+    /\b(?:kaun|kon)\S*\s+(?:(?:kaun|kon)\s+)?(?:s[aei]\s+)?tools?\s+(?:use|istemal|istemaal|chal)\w*\b/.test(
+      lower,
+    ) ||
+    /^(?:show\s+(?:me\s+)?)?(?:aaj\s+(?:ki\s+|ke\s+)?)?(?:the\s+|my\s+|your\s+)?tools?\s+(?:history|runs|activity|usage)(?:\s+(?:for\s+)?(?:today|aaj|dikhao|batao))*$/.test(
+      lower,
+    ) ||
+    /^(?:show\s+(?:me\s+)?|list\s+)?(?:the\s+|my\s+|your\s+)?(?:recently|recent|last|most)\s+(?:used\s+)?tools?(?:\s+used)?(?:\s+(?:today|dikhao|batao))*$/.test(
+      lower,
+    )
+  )
+    return {
+      kind: "history",
+      ...(today ? { today } : {}),
+      ...(/\b(?:most|sabse zyada)\b/.test(lower) ? { most: true } : {}),
+    };
+  m =
+    re(
+      `^(?:show\\s+(?:me\\s+)?)?${X}\\s+(?:tool|toolkit)(?:'s)?\\s+(?:ka\\s+|ki\\s+)?(?:history|runs|activity|usage|last runs?)(?:\\s+(?:dikhao|batao))?$`,
+    ).exec(lower) ??
+    re(
+      `^(?:show\\s+(?:me\\s+)?)?(?:the\\s+)?(?:history|runs|activity|last\\s+runs?)\\s+of\\s+${X}\\s+(?:tool|toolkit)$`,
+    ).exec(lower);
+  m ??=
+    /^what\s+(?:did|has)\s+(?:the\s+|my\s+|your\s+)?(.{2,60}?)\s+(?:tool|toolkit)\s+(?:do|done|run|return|answer)\b.*$/.exec(
+      lower,
+    );
+  if (m && cleanTarget(m[1]!)) return { kind: "history", target: cleanTarget(m[1]!) };
+
+  // the code and the kept versions of one tool
+  m =
+    re(
+      `^(?:show|view|read|see|open)\\s+(?:me\\s+)?(?:the\\s+)?(?:source\\s+)?(?:code|source)\\s+(?:of|for|in)\\s+${X}\\s+(?:tool|toolkit)$`,
+    ).exec(lower) ??
+    re(
+      `^(?:show|view|read|see)\\s+(?:me\\s+)?${X}\\s+(?:tool|toolkit)(?:'s)?\\s+(?:source\\s+)?(?:code|source)$`,
+    ).exec(lower) ??
+    /^(.{2,60}?)\s+(?:tool|toolkit)\s+(?:ka|ki)\s+(?:source\s+)?code\s+(?:dikhao|dikha do|batao|dekhna hai)$/.exec(
+      lower,
+    );
+  if (m && cleanTarget(m[1]!)) return { kind: "show-code", target: cleanTarget(m[1]!) };
+  m =
+    re(
+      `^(?:show|list|what)\\s+(?:me\\s+)?(?:are\\s+)?(?:the\\s+)?(?:old\\s+|kept\\s+|previous\\s+)?versions\\s+(?:of|for)\\s+${X}\\s+(?:tool|toolkit)$`,
+    ).exec(lower) ??
+    /^(.{2,60}?)\s+(?:tool|toolkit)\s+(?:ke|ka)\s+(?:purane\s+|purana\s+|sab\s+)?versions?\s+(?:dikhao|batao)$/.exec(
+      lower,
+    );
+  if (m && cleanTarget(m[1]!)) return { kind: "versions", target: cleanTarget(m[1]!) };
+
+  // "is there an update for the csv cleaner tool"
+  m =
+    re(
+      `^(?:is\\s+there\\s+an?\\s+update|check\\s+(?:for\\s+)?(?:an?\\s+)?updates?)\\s+(?:for|of|to)\\s+${X}\\s+(?:tool|toolkit)$`,
+    ).exec(lower) ??
+    /^(.{2,60}?)\s+(?:tool|toolkit)\s+(?:ka|me)\s+(?:koi\s+)?(?:naya\s+)?update\s+(?:hai|aaya)(?:\s+(?:kya|hai))*$/.exec(
+      lower,
+    );
+  if (m && cleanTarget(m[1]!))
+    return { kind: "update", target: cleanTarget(m[1]!), checkOnly: true };
+
+  // the state of one tool
+  const named = (target: string): string => {
+    const name = cleanTarget(target);
+    return !name || EVERY.test(name) || ASKING.test(name) ? "" : name;
+  };
+  m =
+    re(
+      `^what\\s+(?:does|do|did)\\s+${X}\\s+(?:tool|toolkit)\\s+(?:need|require|miss)s?\\b.*$`,
+    ).exec(lower) ??
+    re(
+      `^(?:check|inspect|diagnose|examine)\\s+${X}\\s+(?:tool|toolkit)(?:'s)?(?:\\s+(?:health|status|condition))?$`,
+    ).exec(lower) ??
+    re(`^(?:status|health|condition)\\s+of\\s+${X}\\s+(?:tool|toolkit)$`).exec(lower) ??
+    re(
+      `^(.{2,60}?)\\s+(?:tool|toolkit)\\s+(?:ko\\s+)?(?:check|jaanch|janch)\\s+kar\\s*(?:o|do|dena|na)?$`,
+    ).exec(lower) ??
+    /^(.{2,60}?)\s+(?:tool|toolkit)\s+(?:ka\s+|ki\s+)?(?:health|status|haal|halat)(?:\s+(?:dikhao|batao|kya hai|kaisa hai))?$/.exec(
+      lower,
+    ) ??
+    /^(.{2,60}?)\s+(?:tool|toolkit)\s+(?:ko|ke liye|ka)\s+kya\s+(?:kya\s+)?(?:chahiye|install)\b.*$/.exec(
+      lower,
+    );
+  if (m && named(m[1]!)) return { kind: "check", target: named(m[1]!) };
+  const aux =
+    "(?:(?:is|are|was|were|did|does|do|has|have|can't|won't|isn't|doesn't|didn't|cannot)\\s+)?";
+  m =
+    re(`^(?:why|how\\s+come)\\s+${aux}${X}\\s+(?:tool|toolkit)\\b.*$`).exec(lower) ??
+    re(
+      `^(?:is|are|was|were)\\s+${X}\\s+${TOOL}\\s+(?:switched\\s+|turned\\s+|still\\s+|not\\s+)*(?:on|off|enabled|disabled|active|working|broken|ready|ok|okay|fine|available|paused|failing|down)\\b.*$`,
+    ).exec(lower) ??
+    re(
+      `^(?:does|did|has|do)\\s+${X}\\s+(?:tool|toolkit)\\s+(?:not\\s+|ever\\s+|still\\s+)*(?:work|run|fail|failed|exist|ask)\\b.*$`,
+    ).exec(lower) ??
+    /^(?:kya\s+)?(.{2,60}?)\s+(?:tool|toolkit)\s+(?:abhi\s+|ab\s+)?(?:kyun|kyu|kyon)\b.*$/.exec(
+      lower,
+    ) ??
+    /^(?:kyun|kyu|kyon)\s+(.{2,60}?)\s+(?:tool|toolkit)\b.*$/.exec(lower) ??
+    /^(?:kya\s+)?(.{2,60}?)\s+(?:tool|toolkit)\s+(?:abhi\s+|ab\s+|sahi\s+se\s+)?(?:on|off|chalu|band|theek|thik|sahi|kharab|kaam|ready|fail|chal)\b.*\b(?:hai|hain|hua|hui|raha|rahi|rahe|gaya|gayi|kya|kyun|kyu|kyon)\b.*$/.exec(
+      lower,
+    ) ??
+    (asked || lower.startsWith("kya ")
+      ? /^(?:kya\s+)?(.{2,60}?)\s+(?:tool|toolkit)\s+(?:on|off|chalu|band|enabled|disabled|broken|ok|okay|ready)$/.exec(
+          lower,
+        )
+      : null);
+  if (m && named(m[1]!)) return { kind: "why", target: named(m[1]!) };
+
+  // describe
+  m =
+    /^(?:what does|what is|tell me about|explain|describe|details of|info on|how (?:do|can) i use|how to use)\s+(?:the\s+|your\s+|my\s+)?(.{2,60}?)\s+(?:tool|toolkit)(?:\s+do)?$/.exec(
+      lower,
+    ) ??
+    /^(.{2,60}?)\s+(?:tool|toolkit)\s+(?:kya kart[ai] hai|kya hai|ke bare (?:mein|me) batao|ke baare (?:mein|me) batao|batao)$/.exec(
+      lower,
+    );
+  if (m && named(m[1]!)) return { kind: "describe", target: named(m[1]!) };
+
+  return parseList(lower);
+}
+
+function parseList(lower: string): ToolCommand | null {
+  let m = lower.match(
+    /^(?:list|show|display|give me|show me|tell me)\s+(?:me\s+)?(?:all\s+|my\s+|your\s+|the\s+|installed\s+|available\s+)*(?:([\w-]+)\s+)?(?:tools|toolkits)((?:\s+(?:that|which|jo)\s+(?:are|is|hain|need|needs)|\s+you\s+(?:have|can use)|\s+needing)?(?:\s+(?:on|off|enabled|disabled|active|installed|available|asking|ask first|list|hain|setup|set up|broken|missing|not working|pinned))*)$/,
+  );
+  if (m) return { kind: "list", filter: filterFrom(`${m[1] ?? ""} ${m[2] ?? ""}`, m[1]) };
+  m = lower.match(
+    /^(?:what|which)\s+(?:([\w-]+)\s+)?(?:tools|toolkits)\s+(?:are|aren't|need|needs|don't|do not|have)\s+((?:not\s+|a\s+|still\s+)*(?:set\s?up|missing|broken|working|work|ready|pinned|ok|okay|something\s+(?:installed|missing)|installing))\b.*$/,
+  );
+  if (m) {
+    const filter = filterFrom(lower.replace(/^.*?(?:tools|toolkits)\s+/, ""), m[1]);
+    // "which tools are working": the ones that are not broken are the ones that are on.
+    if (filter) return { kind: "list", filter };
+    if (/\b(?:working|ready|ok|okay)$/.test(lower)) return { kind: "health" };
+  }
+  m = lower.match(
+    /\b(?:what|which)\s+(?:([\w-]+)\s+)?(?:tools|toolkits)\s+(?:do you have|are (?:there|installed|on|off|enabled|disabled|available|active)|can you use|have you got|you have)\b/,
+  );
+  if (m) return { kind: "list", filter: filterFrom(lower.replace(/^.*?tools/, ""), m[1]) };
+  m = lower.match(/\bhow many (?:([\w-]+)\s+)?(?:tools|toolkits)\b/);
+  if (m) return { kind: "list", filter: filterFrom(lower.replace(/^.*?tools/, ""), m[1]) };
+  m = lower.match(/\bkitn[ei]\s+(?:([\w-]+)\s+)?tools?\b(.*)$/);
+  if (m) return { kind: "list", filter: filterFrom(m[2] ?? "", m[1]) };
+  m = lower.match(/\b(?:kaun|kon)\s*(?:(?:kaun|kon)\s*)?s[aei]\s+(?:([\w-]+)\s+)?tools?\b(.*)$/);
+  if (m) return { kind: "list", filter: filterFrom(m[2] ?? "", m[1]) };
+  m = lower.match(
+    /^(?:mujhe\s+)?(?:apne\s+|mere\s+|tumhare\s+)?(?:([\w-]+)\s+)?tools?\s+(?:ki\s+)?(?:list\s+)?(?:dikhao|batao|dikha do|bata do|dikhana)$/,
+  );
+  if (m) return { kind: "list", filter: filterFrom("", m[1]) };
+  if (
+    /^(?:the\s+|my\s+)?tools\s+(?:that|which)\s+(?:are|need|needs)\s+\S+(?:\s\S+)?$/.test(lower)
+  ) {
+    const filter = filterFrom(lower.replace(/^.*?\b(?:that|which)\s+/, ""));
+    if (filter) return { kind: "list", filter };
+  }
+  if (/^(?:your|my)\s+tools(?:\s+list)?$/.test(lower)) return { kind: "list", filter: "" };
+  return null;
+}
+
+/** Everything that changes something, or opens something. Questions and refusals never get here. */
+function parseChange(line: string, own: (part: string) => string): ToolCommand | null {
+  let m: RegExpExecArray | null;
+  const target = (raw: string | undefined) => {
+    const name = cleanTarget(raw ?? "");
+    return EVERY.test(name) ? "" : name;
+  };
+
+  // fix my tools; fix the weather tool; weather tool theek karo
+  if (
+    /^(?:fix|repair|heal)\s+(?:all\s+)?(?:the\s+|my\s+|your\s+)?(?:broken\s+|failing\s+)?tools$/.test(
+      line,
+    ) ||
+    re(
+      `^(?:(?:sab|saare|sare|mere|kharab)\\s+)?tools?\\s+(?:ko\\s+)?(?:theek|thik|sahi|fix|repair)${KAR}$`,
+    ).test(line)
+  )
+    return { kind: "repair-all" };
+
+  // edit an added tool: "change my csv cleaner tool to keep the header", "csv tool me tab support add karo"
+  m =
+    re(
+      `^(?:edit|change|modify|improve|update|fix|make)\\s+(?:the\\s+|my\\s+)(.{2,60}?)\\s+(?:tool|toolkit)\\s*(?:to|so that|so it|and|:)\\s+(.{3,300})$`,
+    ).exec(line) ??
+    re(
+      `^(?:edit|change|modify|improve)\\s+(.{2,60}?)\\s+(?:tool|toolkit)\\s*(?:to|so that|so it|:)\\s+(.{3,300})$`,
+    ).exec(line) ??
+    re(`^make\\s+(?:the\\s+|my\\s+)(.{2,60}?)\\s+(?:tool|toolkit)\\s+(.{3,300})$`).exec(line) ??
+    /^(.{2,60}?)\s+(?:tool|toolkit)\s+(?:ko\s+)?(?:badlo|change karo|edit karo|update karo)\s+(?:ki|taaki|taki|jisse|:)\s*(.{3,300})$/.exec(
+      line,
+    );
+  if (m && target(m[1]))
+    return { kind: "edit", target: target(m[1]), change: cleanGoal(own(m[2]!)) };
+  m =
+    /^(.{2,60}?)\s+(?:tool|toolkit)\s+(?:me|mein|mei)\s+(.{3,200}?\s+(?:add|jodo|jod do|badlo|change|hatao|hata do|theek)(?:\s+kar\s*(?:o|do|dena)?)?)$/.exec(
+      line,
+    );
+  if (m && target(m[1]))
+    return { kind: "edit", target: target(m[1]), change: cleanGoal(own(m[2]!)) };
+  m =
+    re(`^rename\\s+${X}\\s+(?:tool|toolkit)\\s+(?:to|as)\\s+(.{2,60})$`).exec(line) ??
+    /^(.{2,60}?)\s+(?:tool|toolkit)\s+ka\s+naam\s+(.{2,60}?)\s+(?:kar\s*(?:o|do|dena)|rakho|rakh do)$/.exec(
+      line,
+    );
+  if (m && target(m[1]))
+    return {
+      kind: "edit",
+      target: target(m[1]),
+      change: `rename it to ${cleanGoal(own(m[2]!))}`,
+    };
+  m =
+    re(`^(?:edit|change|modify|improve|rename)\\s+${X}\\s+(?:tool|toolkit)$`).exec(line) ??
+    re(
+      `^(.{2,60}?)\\s+(?:tool|toolkit)\\s+(?:ko\\s+)?(?:badlo|(?:edit|change|modify)${KAR_SAID})$`,
+    ).exec(line);
+  if (m && target(m[1])) return { kind: "edit", target: target(m[1]), change: "" };
+
+  m =
+    re(`^(?:fix|repair|heal)\\s+${X}\\s+(?:tool|toolkit)$`).exec(line) ??
+    re(`^(.{2,60}?)\\s+(?:tool|toolkit)\\s+(?:ko\\s+)?(?:theek|thik|sahi|fix|repair)${KAR}$`).exec(
+      line,
+    );
+  if (m && target(m[1])) return { kind: "repair", target: target(m[1]) };
+
+  m =
+    re(`^(?:re-?)?(?:test|verify|retry)\\s+${X}\\s+(?:tool|toolkit)(?:\\s+again)?$`).exec(line) ??
+    re(
+      `^(.{2,60}?)\\s+(?:tool|toolkit)\\s+(?:ko\\s+)?(?:phir\\s+se\\s+|fir\\s+se\\s+|dobara\\s+)?(?:test|verify)${KAR}$`,
+    ).exec(line);
+  if (m && target(m[1])) return { kind: "test", target: target(m[1]) };
+
+  m = re(
+    `^(pin|unpin|favou?rite|unfavou?rite)\\s+${X}\\s+(?:tool|toolkit)(?:\\s+(?:to|at|on)\\s+(?:the\\s+)?top)?$`,
+  ).exec(line);
+  if (m && target(m[2]))
+    return { kind: m[1]!.startsWith("un") ? "unpin" : "pin", target: target(m[2]) };
+  m = re(`^(.{2,60}?)\\s+(?:tool|toolkit)\\s+(?:ko\\s+)?(pin|unpin)${KAR}$`).exec(line);
+  if (m && target(m[1])) return { kind: m[2] === "unpin" ? "unpin" : "pin", target: target(m[1]) };
+
+  // versions
+  m =
+    re(
+      `^(?:roll\\s*back|revert|restore)\\s+${X}\\s+(?:tool|toolkit)(?:\\s+to\\s+(?:(?:the|its|an?)\\s+)?(?:previous|last|old|older|earlier)(?:\\s+(?:version|one))?|\\s+to\\s+(?:version\\s+)?v?([\\d.]+))?$`,
+    ).exec(line) ??
+    re(
+      `^undo\\s+(?:the\\s+)?last\\s+(?:change|edit|update)\\s+(?:to|of|on|in)\\s+${X}\\s+(?:tool|toolkit)$`,
+    ).exec(line) ??
+    re(
+      `^(.{2,60}?)\\s+(?:tool|toolkit)\\s+(?:ko\\s+|ka\\s+)?(?:roll\\s*back|revert|restore|wapas|pehle jaisa|purana(?:\\s+version)?(?:\\s+(?:wapas|restore))?)(?:\\s+(?:lao|la do)|${KAR_SAID})$`,
+    ).exec(line);
+  if (m && target(m[1]))
+    return { kind: "rollback", target: target(m[1]), ...(m[2] ? { version: m[2] } : {}) };
+
+  m =
+    re(
+      `^(?:export|share|back\\s?up)\\s+${X}\\s+(?:tool|toolkit)(?:\\s+(?:as|to)\\s+(?:a\\s+)?(?:zip|file)(?:\\s+file)?)?$`,
+    ).exec(line) ??
+    re(`^(.{2,60}?)\\s+(?:tool|toolkit)\\s+(?:ko\\s+)?(?:export|share|backup)${KAR}$`).exec(line);
+  if (m && target(m[1])) return { kind: "export", target: target(m[1]) };
+
+  m =
+    re(
+      `^(?:duplicate|copy|clone)\\s+${X}\\s+(?:tool|toolkit)(?:\\s+(?:as|called|named)\\s+(.{2,60}))?$`,
+    ).exec(line) ??
+    re(
+      `^(.{2,60}?)\\s+(?:tool|toolkit)\\s+(?:ka\\s+|ki\\s+|ko\\s+)?(?:duplicate|copy|clone)(?:\\s+(?:banao|bana do)|${KAR_SAID})$`,
+    ).exec(line);
+  if (m && target(m[1])) {
+    const name = m[2] ? cleanGoal(own(m[2])) : "";
+    return { kind: "duplicate", target: target(m[1]), ...(name ? { name } : {}) };
+  }
+
+  m =
+    re(`^(?:update|upgrade)\\s+${X}\\s+(?:tool|toolkit)$`).exec(line) ??
+    re(`^(.{2,60}?)\\s+(?:tool|toolkit)\\s+(?:ko\\s+)?(?:update|upgrade)${KAR}$`).exec(line);
+  if (m && target(m[1])) return { kind: "update", target: target(m[1]) };
+
+  // bringing a tool in
+  if (
+    /^(?:install|import|add|get)\s+(?:a\s+|an\s+|some\s+|new\s+|the\s+)*tools?\s+(?:from|out of)\s+(?:a\s+|an\s+|the\s+|my\s+)?.{2,120}$/.test(
+      line,
+    ) ||
+    re(
+      `^(?:github|file|zip|folder|url|link|pc|computer)\\s+se\\s+(?:ek\\s+|naya\\s+)*tools?\\s+(?:install|import|add|lao)${KAR}$`,
+    ).test(line) ||
+    /^import\s+(?:a\s+|an\s+|new\s+)*tools?$/.test(line)
+  )
+    return { kind: "import" };
+  m =
+    re(`^install\\s+(?:the\\s+|my\\s+)(.{2,60}?)\\s+(?:tool|toolkit)$`).exec(line) ??
+    re(`^(.{2,60}?)\\s+(?:tool|toolkit)\\s+(?:ko\\s+)?install${KAR}$`).exec(line);
+  if (m && target(m[1])) return { kind: "install-tool", target: target(m[1]) };
+
+  // the page
+  if (
+    /^(?:open|show|go to|take me to)\s+(?:me\s+)?(?:the\s+|my\s+)?tools?\s+(?:page|section|tab)$/.test(
+      line,
+    ) ||
+    re(`^tools?\\s+(?:wala\\s+)?(?:page|section)\\s+(?:kholo|khol do|dikhao|open${KAR})$`).test(
+      line,
+    )
+  )
+    return { kind: "open", section: "tools" };
+  m =
+    /^open\s+(?:the\s+)?tools?\s+(activity|history|runs|create|runtimes?)(?:\s+(?:page|section|tab))?$/.exec(
+      line,
+    );
+  if (m) {
+    const word = m[1]!;
+    return {
+      kind: "open",
+      section: word === "create" ? "create" : word.startsWith("runtime") ? "runtimes" : "activity",
+    };
+  }
+  m =
+    re(
+      `^open\\s+${X}\\s+(?:tool|toolkit)(?:\\s+(?:page|details|on\\s+the\\s+tools\\s+page|in\\s+(?:the\\s+)?tools(?:\\s+page)?))?$`,
+    ).exec(line) ??
+    re(`^show\\s+(?:me\\s+)?${X}\\s+(?:tool|toolkit)\\s+(?:on|in)\\s+the\\s+tools\\s+page$`).exec(
+      line,
+    ) ??
+    re(`^(.{2,60}?)\\s+(?:tool|toolkit)\\s+(?:ko\\s+)?(?:kholo|khol do|open${KAR})$`).exec(line);
+  if (m && target(m[1])) return { kind: "open", target: target(m[1]) };
+
+  if (REFUSAL.test(line)) return null;
+  return parseSwitch(line.replace(/\s+(?:for now|right now|now|abhi|temporarily|again)$/, ""));
+}
+
+function parseSwitch(lower: string): ToolCommand | null {
+  const every = "(?:sab|sabhi|saare|sare|all)";
+  // bulk
+  if (
+    /^(?:enable|turn on|switch on|activate)\s+(?:all|every)\s+(?:the\s+)?safe\s+tools?$/.test(
+      lower,
+    ) ||
+    re(`^${every}\\s+safe\\s+tools?\\s+(?:ko\\s+)?(?:on|chalu|shuru)${KAR}$`).test(lower)
+  )
+    return { kind: "enable-all", scope: "safe" };
+  if (
+    /^(?:enable|turn on|switch on|activate)\s+(?:all|every)\s+(?:the\s+|my\s+)?tools?$/.test(
+      lower,
+    ) ||
+    re(`^${every}\\s+tools?\\s+(?:ko\\s+)?(?:on|chalu|shuru)${KAR}$`).test(lower)
+  )
+    return { kind: "enable-all", scope: "all" };
+  if (
+    /^(?:disable|turn off|switch off|deactivate)\s+(?:all|every)\s+(?:the\s+|my\s+)?tools?$/.test(
+      lower,
+    ) ||
+    re(`^${every}\\s+tools?\\s+(?:ko\\s+)?(?:off|band)${KAR}$`).test(lower)
+  )
+    return { kind: "disable-all" };
+
+  const VERB = "(enable|disable|activate|deactivate|turn on|turn off|switch on|switch off)";
+  // category
+  let m =
+    re(`^${VERB}\\s+(?:the\\s+)?(?:tools?\\s+)?category\\s+([\\w-]{2,30})(?:\\s+tools?)?$`).exec(
+      lower,
+    ) ??
+    re(`^${VERB}\\s+(?:the\\s+)?([\\w-]{2,30})\\s+category(?:\\s+tools?)?$`).exec(lower) ??
+    re(`^${VERB}\\s+(?:the\\s+)?([\\w-]{2,30})\\s+tools?\\s+category$`).exec(lower) ??
+    re(`^${VERB}\\s+(?:all|every)\\s+(?:the\\s+)?([\\w-]{2,30})\\s+tools$`).exec(lower);
+  if (m)
+    return {
+      kind: ON_WORDS.test(m[1]!) ? "enable-category" : "disable-category",
+      category: m[2]!,
+    };
+  m = re(
+    `^${every}\\s+([\\w-]{2,30})\\s+tools\\s+(?:ko\\s+)?(on|off|chalu|band|shuru)${KAR}$`,
+  ).exec(lower);
+  if (m)
+    return {
+      kind: ON_WORDS.test(m[2]!) ? "enable-category" : "disable-category",
+      category: m[1]!,
+    };
+
+  // enable / disable, English
+  m = re(
+    `^${VERB}\\s+(?:the\\s+)?([a-z0-9_ ]{2,40}?)\\s+action\\s+(?:of|in|from|on)\\s+(?:the\\s+|my\\s+)?(.{2,60}?)\\s+(tools?|toolkits?)$`,
+  ).exec(lower);
+  if (m) {
+    const target = cleanTarget(m[3]!);
+    const action = cleanAction(m[2]);
+    return target
+      ? { kind: ON_WORDS.test(m[1]!) ? "enable" : "disable", target, ...(action ? { action } : {}) }
+      : null;
+  }
+  m = re(
+    `^${VERB}\\s+(?:the\\s+|my\\s+)?(.{2,60}?)\\s+(tools?|toolkits?)(?:'s)?(?:\\s+([a-z0-9_ ]{2,40}?))?(?:\\s+action)?$`,
+  ).exec(lower);
+  if (m) {
+    const target = cleanTarget(m[2]!);
+    const action = cleanAction(m[4]);
+    if (!target) return null;
+    return {
+      kind: ON_WORDS.test(m[1]!) ? "enable" : "disable",
+      target,
+      ...(action ? { action } : {}),
+      ...(/s$/.test(m[3]!) && !action ? { plural: true } : {}),
+    };
+  }
+  m = re(`^${VERB}\\s+(?:the\\s+)?(?:tool|toolkit)\\s+(?:called\\s+|named\\s+)?(.{2,60})$`).exec(
+    lower,
+  );
+  if (m) {
+    const target = cleanTarget(m[2]!);
+    return target ? { kind: ON_WORDS.test(m[1]!) ? "enable" : "disable", target } : null;
+  }
+
+  // remove, English
+  m =
+    /^(?:remove|uninstall|delete|get rid of)\s+(?:the\s+|my\s+)?(?:custom\s+)?(.{2,60}?)\s+(?:tool|toolkit)$/.exec(
+      lower,
+    ) ??
+    /^(?:remove|uninstall|delete)\s+(?:the\s+)?(?:custom\s+)?(?:tool|toolkit)\s+(?:called\s+|named\s+)?(.{2,60})$/.exec(
+      lower,
+    );
+  if (m) {
+    const target = cleanTarget(m[1]!);
+    return target && !EVERY.test(target) ? { kind: "remove", target } : null;
+  }
+
+  // Hinglish / Hindi: "files tool band kar do", "files tool ka delete action on karo", "csv tool hata do"
+  m = re(
+    `^(.{2,60}?)\\s+(tools?|toolkits?)(?:\\s+(?:ka|ki|ke)\\s+([a-z0-9_ ]{2,40}?)(?:\\s+action)?)?\\s+(?:ko\\s+)?(on|off|chalu|band|shuru|hata do|hata dena|hatao|delete|remove|uninstall)${KAR}$`,
+  ).exec(lower);
+  if (!m) return null;
+  const target = cleanTarget(m[1]!);
+  const action = cleanAction(m[3]);
+  const said = m[4]!;
+  if (!target || EVERY.test(target)) return null;
+  if (/^(?:hata do|hata dena|delete|remove|uninstall)$/.test(said))
+    // "files tool ka delete action hata do" is about one action, which is switched off, never a removal.
+    return action ? { kind: "disable", target, action } : { kind: "remove", target };
+  return {
+    kind: ON_WORDS.test(said) ? "enable" : "disable",
+    target,
+    ...(action ? { action } : {}),
+    ...(/s$/.test(m[2]!) && !action ? { plural: true } : {}),
+  };
+}

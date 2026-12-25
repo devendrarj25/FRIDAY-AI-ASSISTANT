@@ -92,7 +92,14 @@
         "length": 20
       },
       "approvalPrompt": null,
-      "phrases": ["make me a strong password", "ek strong password banao", "मजबूत पासवर्ड बनाओ"],
+      "phrases": [
+        "make me a strong password",
+        "ek strong password banao",
+        "मजबूत पासवर्ड बनाओ",
+        "generate a strong password",
+        "password generate karo",
+        "random password with {length} characters"
+      ],
       "private": true
     },
     "passphrase": {
@@ -159,7 +166,8 @@
       "phrases": [
         "is this password strong",
         "mera password kitna strong hai",
-        "पासवर्ड कितना मजबूत है"
+        "पासवर्ड कितना मजबूत है",
+        "how strong is the password {password}"
       ],
       "private": true,
       "secretParams": ["password"]
@@ -209,7 +217,13 @@
         "out": "link-qr.svg"
       },
       "approvalPrompt": "FRIDAY wants to save a QR code for {text}. Allow this?",
-      "phrases": ["make a QR code for {text}", "{text} ka QR code banao", "क्यूआर कोड बनाओ"]
+      "phrases": [
+        "make a QR code for {text}",
+        "{text} ka QR code banao",
+        "क्यूआर कोड बनाओ",
+        "{text} का क्यूआर कोड बनाओ",
+        "create a qr for {text}"
+      ]
     },
     "qr_preview": {
       "summary": "Show a QR code in the chat (no file)",
@@ -347,7 +361,11 @@
         "paragraphs": 2
       },
       "approvalPrompt": null,
-      "phrases": ["give me some lorem ipsum", "dummy text do"]
+      "phrases": [
+        "give me some lorem ipsum",
+        "dummy text do",
+        "give me {paragraphs} paragraphs of lorem ipsum"
+      ]
     },
     "color": {
       "summary": "Convert a colour (hex, rgb, hsl) and check contrast",
@@ -382,7 +400,10 @@
       "phrases": [
         "convert {input} to rgb",
         "is {input} readable on {background}",
-        "{input} ka rgb kya hai"
+        "{input} ka rgb kya hai",
+        "what color is {input}",
+        "{input} कौन सा रंग है",
+        "contrast of {input} on {background}"
       ]
     }
   }

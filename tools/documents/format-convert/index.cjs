@@ -274,12 +274,12 @@ function tableMarkdown(abs, ext) {
   try {
     let sheets;
     if (ext === "xlsx" || ext === "xlsm") {
-      sheets = require("../spreadsheets/lib/xlsx.cjs").readWorkbook(fs.readFileSync(abs), {
+      sheets = require(path.join(ELECTRON, "xlsx-book.cjs")).readWorkbook(fs.readFileSync(abs), {
         maxRows: 5000,
       });
     } else if (ext === "csv" || ext === "tsv") {
       const text = fs.readFileSync(abs, "utf8");
-      const { rows } = require("../spreadsheets/lib/csv.cjs").parse(text, {
+      const { rows } = require(path.join(ELECTRON, "csv-table.cjs")).parse(text, {
         delimiter: ext === "tsv" ? "\t" : null,
         maxRows: 5000,
       });
@@ -574,7 +574,7 @@ async function detect(rt, c, p) {
     try {
       // Only the ZIP's directory is read (nothing is inflated), so a ZIP bomb costs nothing here.
       const buf = fs.readFileSync(src.abs);
-      const listing = require("../spreadsheets/lib/xlsx.cjs").zipListing(buf);
+      const listing = require(path.join(ELECTRON, "xlsx-book.cjs")).zipListing(buf);
       zipNames = listing.map((entry) => entry.name);
       const mime = listing.find((entry) => entry.name === "mimetype" && entry.method === 0);
       if (mime && mime.size <= 200 && mime.offset + 30 <= buf.length) {

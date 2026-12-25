@@ -77,7 +77,13 @@
         "text": "hello",
         "codec": "base64"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "encode {text} in {codec}",
+        "{codec} encode {text}",
+        "{text} ko {codec} me encode karo",
+        "{text} को {codec} में एनकोड करो"
+      ]
     },
     "decode": {
       "summary": "Decode text",
@@ -108,7 +114,13 @@
         "text": "aGVsbG8=",
         "codec": "base64"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "decode {text} from {codec}",
+        "{codec} decode {text}",
+        "{text} ko {codec} se decode karo",
+        "{text} को {codec} से डिकोड करो"
+      ]
     },
     "case": {
       "summary": "Change the case of text",
@@ -139,7 +151,17 @@
         "text": "FrIdAy",
         "mode": "lower"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "make this text uppercase",
+        "convert {text} to {mode} case",
+        "make {text} lowercase",
+        "is text ko capital letters me karo",
+        "{text} को बड़े अक्षरों में लिखो",
+        "{text} ko lowercase karo",
+        "{text} ko uppercase karo",
+        "convert {text} to lowercase"
+      ]
     },
     "slug": {
       "summary": "Make a URL slug",
@@ -164,7 +186,13 @@
       "example": {
         "text": "Hello FRIDAY"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "make a slug of {text}",
+        "slugify {text}",
+        "{text} ka slug banao",
+        "url slug for {text}"
+      ]
     },
     "wrap": {
       "summary": "Wrap text to a width",
@@ -196,7 +224,12 @@
         "text": "hello friday from the tools catalog",
         "width": 20
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "wrap {text} at {width}",
+        "wrap this text to {width} columns",
+        "is text ko {width} par wrap karo"
+      ]
     },
     "lines": {
       "summary": "Sort, de-duplicate, split, join or prefix lines",
@@ -249,7 +282,14 @@
         "text": "b\na\n",
         "op": "sort"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "sort these lines",
+        "remove the duplicate lines from this text",
+        "in lines ko sort karo",
+        "join these lines",
+        "इन लाइनों को क्रम में लगाओ"
+      ]
     },
     "diff": {
       "summary": "Compare two texts line by line",
@@ -280,7 +320,14 @@
         "left": "a\nb",
         "right": "a\nc"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "compare {left} with {right}",
+        "difference between the texts {left} and {right}",
+        "{left} aur {right} me kya farak hai",
+        "{left} और {right} में क्या फर्क है",
+        "diff {left} and {right}"
+      ]
     },
     "extract": {
       "summary": "Pull e-mail addresses, URLs or numbers out of text",
@@ -311,7 +358,13 @@
         "text": "see https://example.com/docs",
         "kind": "urls"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "extract the {kind} from this text",
+        "pull out the {kind} in this text",
+        "is text se {kind} nikalo",
+        "इस टेक्स्ट से {kind} निकालो"
+      ]
     },
     "count": {
       "summary": "Count words or rank word frequency",
@@ -348,7 +401,13 @@
         "text": "hello friday",
         "kind": "words"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "count the words in {text}",
+        "how many words are in this text",
+        "{text} me kitne shabd hain",
+        "{text} में कितने शब्द हैं"
+      ]
     },
     "strip": {
       "summary": "Strip markdown or HTML down to plain text",
@@ -384,7 +443,12 @@
         "text": "# Hello **FRIDAY**",
         "kind": "markdown"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "strip the {kind} from this text",
+        "turn this {kind} into plain text",
+        "is {kind} ko plain text banao"
+      ]
     },
     "template": {
       "summary": "Fill {{name}} placeholders",
@@ -416,7 +480,8 @@
           "name": "FRIDAY"
         }
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": ["fill this template with these values", "is template me values bharo"]
     },
     "query_parse": {
       "summary": "Parse a URL query string",
@@ -441,7 +506,12 @@
       "example": {
         "text": "q=friday&lang=en"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "parse this query string {text}",
+        "read the query parameters of {text}",
+        "is query string ke parameters dikhao"
+      ]
     },
     "hash": {
       "summary": "Hash text",
@@ -471,7 +541,13 @@
       "example": {
         "text": "friday"
       },
-      "approvalPrompt": null
+      "approvalPrompt": null,
+      "phrases": [
+        "{algorithm} of {text}",
+        "hash the text {text}",
+        "{text} ka {algorithm} hash nikalo",
+        "{text} का {algorithm} हैश निकालो"
+      ]
     }
   },
   "aliases": {

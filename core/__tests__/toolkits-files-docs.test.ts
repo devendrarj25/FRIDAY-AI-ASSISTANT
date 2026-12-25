@@ -33,8 +33,8 @@ const walkLib = require_("../../tools/filesystem/disk-analyzer/lib/walk.cjs");
 const robocopy = require_("../../tools/filesystem/backup-sync/lib/robocopy.cjs");
 const pageRange = require_("../../tools/documents/pdf-studio/lib/page-range.cjs");
 const qpdf = require_("../../tools/documents/pdf-studio/lib/qpdf.cjs");
-const xlsx = require_("../../tools/documents/spreadsheets/lib/xlsx.cjs");
-const csv = require_("../../tools/documents/spreadsheets/lib/csv.cjs");
+const xlsx = require_("../../electron/xlsx-book.cjs");
+const csv = require_("../../electron/csv-table.cjs");
 const table = require_("../../tools/documents/spreadsheets/lib/table.cjs");
 const detect = require_("../../tools/documents/format-convert/lib/detect.cjs");
 
@@ -81,7 +81,7 @@ const TOOLKITS = {
   "filesystem/code-search": { kit: codeSearch, count: 7 },
   "filesystem/disk-analyzer": { kit: diskAnalyzer, count: 9 },
   "filesystem/backup-sync": { kit: backupSync, count: 7 },
-  "documents/pdf-studio": { kit: pdfStudio, count: 12 },
+  "documents/pdf-studio": { kit: pdfStudio, count: 14 },
   "documents/spreadsheets": { kit: spreadsheets, count: 10 },
   "documents/format-convert": { kit: formatConvert, count: 8 },
 } as const;
@@ -648,6 +648,66 @@ describe("PDF Studio", () => {
   });
 });
 
+describe("PDF Studio merge and split", () => {
+  const SAMPLES = path.join(ROOT, "resources", "samples");
+  const files = (ws: string) => {
+    for (const name of ["report.pdf", "annexure.pdf"])
+      fs.copyFileSync(path.join(SAMPLES, name), path.join(ws, name));
+  };
+
+  it("checks the list, the names and the folder before anything runs", async () => {
+    const ws = workspace();
+    files(ws);
+    const rt = runtimeWith([]);
+    const merge = (params: Record<string, unknown>) => call(pdfStudio, ws, "merge", params, rt);
+    expect((await merge({ paths: ["report.pdf"] })).error).toMatch(/at least two/);
+    expect((await merge({ paths: ["report.pdf", "none.pdf"] })).error).toMatch(/not found/);
+    expect((await merge({ paths: ["report.pdf", "../x.pdf"] })).ok).toBe(false);
+    const both = ["report.pdf", "annexure.pdf"];
+    expect((await merge({ paths: both, out: "annexure.pdf", overwrite: true })).error).toMatch(
+      /not over/,
+    );
+    expect(await merge({ paths: both, probe: true })).toMatchObject({
+      ok: true,
+      count: 2,
+      out: "report-merged.pdf",
+    });
+    put(ws, "report-parts/mine.txt", "x");
+    expect((await call(pdfStudio, ws, "split", { path: "report.pdf" }, rt)).error).toMatch(
+      /already has files/,
+    );
+    expect(
+      (await call(pdfStudio, ws, "split", { path: "report.pdf", every: 0 }, rt)).error,
+    ).toMatch(/how many pages/);
+  });
+
+  it("merges and splits real PDFs with the bundled engine", async (ctx) => {
+    const rt = createRuntime({ catalogFile: CATALOG });
+    const missing = await rt.missingPythonModules(["pypdfium2", "pdfplumber"]);
+    if (missing === null || missing.length) return ctx.skip();
+    const ws = workspace();
+    files(ws);
+    const joined = await call(pdfStudio, ws, "merge", {
+      paths: ["annexure.pdf", "report.pdf"],
+      out: "all.pdf",
+    });
+    expect(joined).toMatchObject({ ok: true, file: "all.pdf", merged: 2, pages: 3 });
+    const text = await call(pdfStudio, ws, "page_text", { path: "all.pdf" });
+    expect(text.pages.map((page: Result) => page.text.split("\n")[0])).toEqual([
+      "Annexure",
+      "Quarterly report",
+      "Second page",
+    ]);
+    const cut = await call(pdfStudio, ws, "split", { path: "all.pdf", pages: "1,2-3" });
+    expect(cut).toMatchObject({
+      ok: true,
+      folder: "all-parts",
+      files: ["all-p001.pdf", "all-p002-003.pdf"],
+    });
+    expect(fs.existsSync(path.join(ws, "all-parts", "all-p002-003.pdf"))).toBe(true);
+  }, 60_000);
+});
+
 /* ------------------------------------------------------------------ spreadsheets */
 
 describe("Spreadsheets", () => {
@@ -700,6 +760,106 @@ describe("Spreadsheets", () => {
     bomb.writeUInt32LE(2 * 1024 * 1024 * 1024 - 1, cd + 24);
     bomb.writeUInt32LE(10, cd + 20);
     expect(() => xlsx.readWorkbook(bomb)).toThrow(/ZIP bomb|512 MB/);
+  });
+
+  /** A workbook as Excel writes one: numbers whose style, not their value, says they are dates. */
+  const datedBook = (workbookPr = "") => {
+    const dx = require_("../../electron/document-extract.cjs");
+    const files = dx.unzip(xlsx.writeWorkbook([{ name: "S", rows: [["a"]] }]));
+    const cell = (ref: string, s: number, v: string) => `<c r="${ref}" s="${s}"><v>${v}</v></c>`;
+    files.set(
+      "xl/workbook.xml",
+      Buffer.from(
+        files.get("xl/workbook.xml").toString("utf8").replace("<sheets>", `${workbookPr}<sheets>`),
+      ),
+    );
+    files.set(
+      "xl/styles.xml",
+      Buffer.from(
+        '<styleSheet><numFmts count="3"><numFmt numFmtId="170" formatCode="[$-409]d\\-mmm\\-yy;@"/><numFmt numFmtId="171" formatCode="&quot;Days &quot;#,##0.00;[Red]\\-0.00"/><numFmt numFmtId="172" formatCode="[h]:mm"/></numFmts>' +
+          '<cellStyleXfs count="1"><xf numFmtId="14"/></cellStyleXfs>' +
+          '<cellXfs count="7"><xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="22"/><xf numFmtId="20"/><xf numFmtId="170"/><xf numFmtId="171"/><xf numFmtId="172"/></cellXfs></styleSheet>',
+      ),
+    );
+    files.set(
+      "xl/worksheets/sheet1.xml",
+      Buffer.from(
+        '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Date</t></is></c></row>' +
+          `<row r="2">${cell("A2", 1, "46357")}${cell("B2", 2, "46357.395833333336")}${cell("C2", 3, "0.39583333333333331")}${cell("D2", 4, "46357")}${cell("E2", 5, "46357")}${cell("F2", 6, "1.25")}${cell("G2", 0, "46357")}</row></sheetData></worksheet>`,
+      ),
+    );
+    return dx.packZip([...files].map(([name, data]) => ({ name, data })));
+  };
+
+  it("reads date cells as ISO dates by their number format, and leaves numbers alone", () => {
+    expect(xlsx.readWorkbook(datedBook())[0].rows[1]).toEqual([
+      "2026-12-01",
+      "2026-12-01T09:30:00",
+      "09:30",
+      "2026-12-01",
+      46357,
+      "30:00",
+      46357,
+    ]);
+    // The 1904 calendar of old Mac workbooks counts from another day.
+    const mac = xlsx.readWorkbook(datedBook('<workbookPr date1904="1"/>'))[0].rows[1];
+    expect(mac[0]).toBe("2030-12-02");
+    expect(xlsx.serialToIso(1, "date")).toBe("1900-01-01");
+    expect(xlsx.serialToIso(61, "date")).toBe("1900-03-01");
+    expect(xlsx.isoToSerial("1900-01-01")).toMatchObject({ serial: 1, kind: "date" });
+    expect(xlsx.isoToSerial("2026-02-30")).toBeNull();
+    expect(xlsx.isoToSerial("INV-2026-12-01")).toBeNull();
+  });
+
+  it("keeps date cells as dates when rows are added, and gives a new date the same", async () => {
+    const ws = workspace();
+    put(ws, "book.xlsx", datedBook());
+    const added = await call(spreadsheets, ws, "append_rows", {
+      path: "book.xlsx",
+      rows: [["2026-12-25", "", "10:15", "", 5, "", "2026-12-25"]],
+    });
+    expect(added.ok, added.error).toBe(true);
+    const dx = require_("../../electron/document-extract.cjs");
+    const saved = fs.readFileSync(path.join(ws, "book.xlsx"));
+    const xml = dx.unzip(saved).get("xl/worksheets/sheet1.xml").toString("utf8");
+    expect(xml).toContain('<c r="A2" s="2"><v>46357</v></c>');
+    expect(xml).toContain('<c r="A3" s="2"><v>46381</v></c>');
+    // The last column holds plain numbers, so the text there stays text.
+    expect(xml).toMatch(/<c r="G3" t="inlineStr">/);
+    expect(xlsx.readWorkbook(saved)[0].rows[2]).toEqual([
+      "2026-12-25",
+      "",
+      "10:15",
+      "",
+      5,
+      "",
+      "2026-12-25",
+    ]);
+    const stats = await call(spreadsheets, ws, "stats", { path: "book.xlsx", column: "Date" });
+    expect(stats).toMatchObject({ dates: 2, earliest: "2026-12-01", latest: "2026-12-25" });
+  });
+
+  it("reads quoted commas, quoted line breaks and the header's own spelling", async () => {
+    const dx = require_("../../electron/document-extract.cjs");
+    const text = 'Name,City,Amt,City\r\n"Smith, ""JS"" John","New\r\nDelhi",5,x\r\n\r\n';
+    expect(csv.records(text)).toEqual({
+      headers: ["Name", "City", "Amt", "City_2"],
+      rows: [{ Name: 'Smith, "JS" John', City: "New\r\nDelhi", Amt: "5", City_2: "x" }],
+    });
+    // Ledgers look a column up by its lower-case name; the tools show it as it is written.
+    expect(dx.extract({ filename: "a.csv", bytes: Buffer.from(text) }).rows[0].name).toMatch(
+      /^Smith, /,
+    );
+    const ws = workspace();
+    put(ws, "a.csv", text);
+    const kit = require_("../../tools/documents/documents/index.cjs");
+    const preview = await call(kit, ws, "csv_preview", { path: "a.csv" });
+    expect(preview.rows).toEqual(csv.records(text).rows);
+    const data = require_("../../tools/data/data-toolkit/index.cjs");
+    expect(await data.run({ action: "csv", op: "headers", text })).toMatchObject({
+      headers: ["Name", "City", "Amt", "City_2"],
+      rows: 1,
+    });
   });
 
   it("parses ranges, CSV and does the table math", () => {
@@ -956,4 +1116,74 @@ describe("through the tool gate", () => {
     expect(ran.ok).toBe(false);
     expect(ran.invalid).toBe(true);
   });
+});
+
+/* ------------------------------------------------------------------ reading documents */
+
+describe("Document reading", () => {
+  const dx = require_("../../electron/document-extract.cjs");
+  const docx = (body: string) =>
+    dx.packZip([
+      {
+        name: "word/document.xml",
+        data: Buffer.from(`<w:document><w:body>${body}</w:body></w:document>`),
+      },
+    ]);
+  const p = (inner: string) => `<w:p>${inner}</w:p>`;
+  const t = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
+
+  it("keeps the lines, breaks, tabs and table rows of a Word file", () => {
+    const cell = (inner: string) => `<w:tc><w:tcPr/>${inner}</w:tc>`;
+    const out = dx.parseDocx(
+      docx(
+        p(`<w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr>${t("R")}`) +
+          p(t("page ") + t("one")) +
+          "<w:p/>" +
+          p(`${t("a")}<w:r><w:tab/></w:r>${t("b")}<w:r><w:br/></w:r>${t("c &amp;lt; d")}`) +
+          `<w:tbl><w:tr>${cell(p(t("Item")))}${cell(p(t("Owner")))}</w:tr><w:tr>${cell(p(t("Pen")) + p(t("blue")))}${cell(p(t("Asha")))}</w:tr></w:tbl>` +
+          p(t("end")),
+      ),
+    );
+    expect(out.text).toBe("R\npage one\n\na\tb\nc &lt; d\nItem\tOwner\nPen blue\tAsha\nend");
+  });
+
+  it("names a workbook's real sheets and reads them all", () => {
+    const book = xlsx.writeWorkbook([
+      { name: "Empty", rows: [] },
+      { name: "b", rows: [["City"], ["Jaipur"]] },
+      { name: "c", rows: [["x"], [1]] },
+    ]);
+    const out = dx.parseXlsx(book, { keepHeaders: true });
+    expect(out).toMatchObject({
+      sheets: ["Empty", "b", "c"],
+      sheet: "b",
+      rows: [{ City: "Jaipur" }],
+    });
+    expect(out.text).toContain("Sheet: c");
+  });
+
+  it("reads a simple PDF without Python, in linear time on hostile bytes", () => {
+    const saved = process.env["FRIDAY_PYTHON"];
+    // A file that is there and is no Python: the page reader fails and the plain reader takes over.
+    process.env["FRIDAY_PYTHON"] = path.join(ROOT, "package.json");
+    try {
+      const page =
+        "BT /F1 12 Tf (First line of text) Tj T* [(Second) -300 (line) 10 (s here)] TJ ET";
+      const pdf = (body: string) =>
+        Buffer.from(
+          `%PDF-1.4\n4 0 obj<< /Length ${body.length} >>stream\n${body}\nendstream\nendobj\n`,
+        );
+      expect(dx.parsePdf(pdf(page))).toMatchObject({
+        text: "First line of text\nSecond lines here",
+        ocr: false,
+        engine: "pdf-stream",
+      });
+      const started = Date.now();
+      expect(dx.parsePdf(pdf(`BT ${"[\n".repeat(60_000)} ET`)).error).toMatch(/will not invent/);
+      expect(Date.now() - started).toBeLessThan(20_000);
+    } finally {
+      if (saved === undefined) delete process.env["FRIDAY_PYTHON"];
+      else process.env["FRIDAY_PYTHON"] = saved;
+    }
+  }, 30_000);
 });

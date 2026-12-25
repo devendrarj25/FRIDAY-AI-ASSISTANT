@@ -300,7 +300,20 @@ describe("MCP server speaks both eras", () => {
 
   it("exposes resources and localized prompts, and resumes a task", async () => {
     const steps: number[] = [];
-    const { server: row } = server({ autonomy: "full" });
+    const goals: string[] = [];
+    const { server: row } = server({
+      autonomy: "full",
+      deps: {
+        runTask: async ({ goal }: { goal: string }, onEvent: (event: unknown) => void) => {
+          goals.push(goal);
+          onEvent({ taskId: "kernel-1", type: "created" });
+          onEvent({ taskId: "kernel-1", type: "planned", steps: [{}, {}] });
+          onEvent({ taskId: "kernel-1", stepId: "s1", type: "done" });
+          onEvent({ taskId: "kernel-1", stepId: "s2", type: "done" });
+          return { state: "done", taskId: "kernel-1", results: [{ tool: "note", ok: true }] };
+        },
+      },
+    });
     const approved = pair(row, ["read", "write", "memory", "exec"]);
     const stored = await mcp.handleMessage(
       row,
@@ -377,6 +390,7 @@ describe("MCP server speaks both eras", () => {
     );
     expect(cancelled.result.isError).toBe(true);
     expect(cancelled.result.content[0].text).toMatch(/cancelled/i);
+    expect(goals).toEqual([]);
 
     const finished = await mcp.handleMessage(
       row,
@@ -386,8 +400,11 @@ describe("MCP server speaks both eras", () => {
       }),
       { progress: (step: number) => steps.push(step) },
     );
+    // The state and the steps are the kernel's own: nothing is counted or called done without it.
     expect(finished.result.structuredContent.status).toBe("done");
-    expect(steps.length).toBeGreaterThan(0);
+    expect(finished.result.structuredContent.output).toContain("note");
+    expect(goals).toEqual(["short"]);
+    expect(steps).toEqual([1, 2]);
     const next = mcp.createServer({ now: () => Date.now(), risk: catalog.loadKernelRisk() });
     mcp.importState(next, mcp.exportState(row));
     mcp.enable(next);

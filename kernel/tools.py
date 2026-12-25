@@ -6,11 +6,13 @@ from __future__ import annotations
 import asyncio
 import re
 import shutil
-import subprocess
+import sys
+import threading
 import time
 from pathlib import Path
 
 import arg_policy
+import child_run
 import code_map
 import control
 import dev_check
@@ -31,7 +33,7 @@ from authority import Authority
 
 # Subprocess environment scrubbing and SSRF screening live in one shared
 # module so every spawner and fetcher in the kernel enforces the same rule.
-from env_guard import child_env, guard_public_url  # noqa: F401  (re-exported)
+from env_guard import child_env, guard_public_url, which  # noqa: F401  (child_env is re-exported)
 
 RISK = {
     "fs.read": "safe",
@@ -171,10 +173,21 @@ def _prune_write_backups(folder: Path, keep: Path) -> None:
             continue
 
 
-def _write_with_backup(path: Path, content: str, workspace: Path, asked: str) -> dict:
+def _write_with_backup(path: Path, content: object, workspace: Path, asked: str) -> dict:
     """Write text. An existing file is first copied into <workspace>/.friday-trash/before-write,
-    and the result carries an fs.copy undo handle that puts it back."""
-    result: dict = {"ok": True, "bytes": len(content)}
+    and the result carries an fs.copy undo handle that puts it back.
+
+    The text is turned into bytes before anything is opened: text that cannot be saved must not empty the old file.
+    Line ends are written as they came (Windows would turn \r\n into \r\r\n)."""
+    if not isinstance(content, str):
+        return {"ok": False, "error": "content must be text"}
+    try:
+        data = content.encode("utf-8")
+    except UnicodeEncodeError:
+        return {"ok": False, "error": "content holds a broken character that cannot be saved; nothing was written"}
+    if path.is_dir():
+        return {"ok": False, "error": f"{path.name} is a folder; give a file name"}
+    result: dict = {"ok": True, "bytes": len(data)}
     if path.is_file():
         size = path.stat().st_size
         if size > WRITE_BACKUP_MAX_BYTES:
@@ -194,8 +207,72 @@ def _write_with_backup(path: Path, content: str, workspace: Path, asked: str) ->
             result["backup"] = kept
             result["undo"] = {"tool": "fs.copy", "from": kept, "to": asked, "overwrite": True}
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
+    path.write_bytes(data)
     return result
+
+
+#: A page is read up to this size; a tool answer never carries more than FETCH_MAX_CHARS of it.
+FETCH_MAX_BYTES = 5 * 1024 * 1024
+FETCH_MAX_CHARS = 200_000
+
+
+def _page(resp: httpx.Response, body: bytes) -> dict:
+    """The answer for one fetched page: its text in the charset it declares, and a plain reason when it failed."""
+    try:
+        text = body.decode(resp.charset_encoding or "utf-8", errors="replace")
+    except LookupError:  # the page names a charset Python does not know
+        text = body.decode("utf-8", errors="replace")
+    result = {
+        "ok": resp.is_success,
+        "status": resp.status_code,
+        "text": text[:FETCH_MAX_CHARS],
+        "truncated": len(text) > FETCH_MAX_CHARS or len(body) >= FETCH_MAX_BYTES,
+    }
+    if not resp.is_success:
+        result["error"] = f"the site answered {resp.status_code} {resp.reason_phrase}".strip()
+    return result
+
+
+def _needed(args: dict, key: str) -> str:
+    """A text argument the tool cannot work without."""
+    value = args.get(key)
+    if value is None or not str(value).strip():
+        raise ValueError(f"{key} is required")
+    return str(value)
+
+
+def _whole(args: dict, *keys: str) -> list[int]:
+    """Coordinates that must all be given. A missing one is never read as 0: that is the corner of the screen."""
+    missing = [key for key in keys if args.get(key) is None]
+    if missing:
+        raise ValueError(f"{', '.join(missing)} {'is' if len(missing) == 1 else 'are'} required")
+    return [int(args[key]) for key in keys]
+
+
+def _seconds(args: dict, default: float) -> float:
+    """How long a discovery may listen: a caller cannot make it wait for ever."""
+    value = args.get("seconds")
+    return max(0.2, min(float(default if value is None else value), 60.0))
+
+
+def _wants_change(args: dict) -> bool:
+    """An install happens only when the call says so (``confirm``); without that it is a plan, and says it is one."""
+    return bool(args.get("confirm")) and args.get("dryRun") is not True
+
+
+def _own_python() -> str:
+    """The interpreter of FRIDAY's own runtime, the one this kernel runs in."""
+    return sys.executable or "python"
+
+
+def _with_reason(result: object) -> dict:
+    """A failure always says why. Some helpers explain themselves in ``reason`` or ``note`` instead of ``error``."""
+    if not isinstance(result, dict):
+        return {"ok": False, "error": "the tool gave no usable answer"}
+    if result.get("ok") is not False or str(result.get("error") or "").strip():
+        return result
+    said = next((str(result[k]).strip() for k in ("reason", "note", "stderr") if str(result.get(k) or "").strip()), "")
+    return {**result, "error": said or "it did not work, and the tool gave no reason"}
 
 
 _FILLER = frozenset({"the", "and", "for", "from", "with", "that", "this", "into", "please", "then"})
@@ -714,10 +791,14 @@ class ToolRegistry:
         owner listed in ``write_roots``. A credential file or the security folder is never a target, and
         neither is anything inside a folder he marked read-only."""
         target = self._resolve_target(rel)
-        for locked in self.read_only_roots():
-            if target == locked or locked in target.parents:
-                raise PermissionError(f"{locked.name or locked} is marked read-only, so nothing is written there")
+        locked = self._read_only(target)
+        if locked:
+            raise PermissionError(f"{locked.name or locked} is marked read-only, so nothing is written there")
         return target
+
+    def _read_only(self, target: Path) -> Path | None:
+        """The folder marked read-only that holds ``target``, if any."""
+        return next((r for r in self.read_only_roots() if target == r or r in target.parents), None)
 
     def _resolve_target(self, rel: str) -> Path:
         if not Path(str(rel)).is_absolute():
@@ -803,6 +884,10 @@ class ToolRegistry:
         minted by the desktop main process (owner policy / approval prompt) or
         by the planner after the owner approved that exact step.
         """
+        if args is None:
+            args = {}
+        if not isinstance(args, dict):
+            return {"ok": False, "error": "arguments must be an object", "risk": self.risk(name)}
         refused = arg_policy.check(name, args)
         if refused:
             return {"ok": False, "error": refused, "risk": self.risk(name), "policy": True}
@@ -815,9 +900,15 @@ class ToolRegistry:
         except AttributeError:
             return {"ok": False, "error": f"unknown tool {name}"}
         try:
-            return await handler(args)
+            return _with_reason(await handler(args))
+        except KeyError as exc:
+            key = exc.args[0] if exc.args else ""
+            missing = isinstance(key, str) and key.isidentifier() and key not in args
+            return {"ok": False, "error": f"{key} is required" if missing else f"nothing is named {key!r}"}
         except Exception as exc:
-            return {"ok": False, "error": str(exc)}
+            # Some errors carry no text of their own; their name still says more than an empty line.
+            words = "it timed out" if isinstance(exc, TimeoutError) else type(exc).__name__
+            return {"ok": False, "error": str(exc).strip() or words}
 
     async def _friday_inventory(self, args: dict) -> dict:
         return await asyncio.to_thread(read_inventory, self.root, args)
@@ -826,14 +917,7 @@ class ToolRegistry:
         path, _ = self._resolve_read(args["path"])
         if path.is_dir():
             return {"ok": True, "entries": sorted(p.name for p in path.iterdir())}
-        limit = file_tools.MAX_TEXT_BYTES
-        with path.open("rb") as handle:
-            data = handle.read(limit + 1)
-        return {
-            "ok": True,
-            "content": data[:limit].decode("utf-8", errors="replace"),
-            "truncated": len(data) > limit,
-        }
+        return await asyncio.to_thread(file_tools.read_text, path)
 
     async def _fs_write(self, args: dict) -> dict:
         path = self._resolve(args["path"])
@@ -846,67 +930,74 @@ class ToolRegistry:
         Every hop is still screened for SSRF (loopback, private, metadata)."""
         url = str(args["url"])
         guard_public_url(url)
-        async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
-            resp = await client.get(url)
-            for _ in range(5):
-                if not resp.is_redirect:
-                    break
-                target = str(resp.next_request.url) if resp.next_request else ""
-                if not target:
-                    break
-                guard_public_url(target)  # a redirect is a fresh request
-                resp = await client.get(target)
-        return {"ok": resp.is_success, "status": resp.status_code, "text": resp.text[:200_000]}
+        # The client's own limit counts each pause; the outer one ends a site that sends a byte now and then.
+        async with asyncio.timeout(120), httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
+            for _ in range(6):
+                async with client.stream("GET", url) as resp:
+                    if resp.is_redirect and resp.next_request is not None:
+                        url = str(resp.next_request.url)
+                        guard_public_url(url)  # a redirect is a fresh request
+                        continue
+                    body = bytearray()
+                    async for chunk in resp.aiter_bytes():
+                        body += chunk
+                        if len(body) >= FETCH_MAX_BYTES:
+                            break
+                    return _page(resp, bytes(body[:FETCH_MAX_BYTES]))
+        return {"ok": False, "error": "the address keeps redirecting, so the page was never reached"}
 
     async def _run(
         self,
         cmd: list[str] | str,
         shell: bool = False,
         cwd: Path | None = None,
-        timeout: int = 900,
+        timeout: float = 900,
     ) -> dict:
-        proc = await asyncio.to_thread(
-            subprocess.run,
-            cmd,
-            shell=shell,
-            cwd=str(cwd or self.workspace),
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            env=child_env(),
-        )
-        return {
-            "ok": proc.returncode == 0,
-            "code": proc.returncode,
-            "stdout": proc.stdout[-100_000:],
-            "stderr": proc.stderr[-100_000:],
-            "error": None if proc.returncode == 0 else proc.stderr[-2_000:],
-        }
+        """Run one program off the loop. A caller that goes away (Stop, a closed task) ends the program too."""
+        stop = threading.Event()
+        try:
+            return await asyncio.to_thread(
+                child_run.run, cmd, shell=shell, cwd=cwd or self.workspace, timeout=timeout, stop=stop
+            )
+        except asyncio.CancelledError:
+            stop.set()
+            raise
 
     async def _shell_cmd(self, args: dict) -> dict:
         # Exec tier: execute() already refused this until the desktop approved it.
         # The command is a shell string (pipes and redirects), so argv-only would drop the feature.
-        return await self._run(args["command"], shell=True)  # noqa: S604
+        command = _needed(args, "command")
+        return await self._run(child_run.cmd_utf8(command) if child_run.WINDOWS else command, shell=True)  # noqa: S604
 
     async def _shell_powershell(self, args: dict) -> dict:
-        return await self._run(["powershell", "-NoProfile", "-NonInteractive", "-Command", args["command"]])
+        script = child_run.powershell_utf8(_needed(args, "command"))
+        # Windows PowerShell first; PowerShell 7 when it is the only one here.
+        exe = which("powershell") or which("pwsh") or "powershell"
+        return await self._run([exe, "-NoProfile", "-NonInteractive", "-Command", script])
 
     async def _git(self, args: dict) -> dict:
-        return await self._run(["git", *args["args"]])
+        words = args["args"]
+        if not isinstance(words, list) or not words:
+            return {"ok": False, "error": "args must be a list of the words after git, like [status]"}
+        return await self._run(["git", *[str(word) for word in words]])
 
     async def _python_exec(self, args: dict) -> dict:
-        return await self._run(["python", "-c", args["code"]])
+        # FRIDAY's own interpreter: a bare "python" on Windows can be the Microsoft Store stub.
+        return await self._run([_own_python(), "-c", _needed(args, "code")])
 
     async def _test_run(self, args: dict) -> dict:
         # Same approval gate as shell.cmd. The default is a shell test command.
-        return await self._run(args.get("command", "npm test"), shell=True)  # noqa: S604
+        command = str(args.get("command") or "npm test")
+        return await self._run(child_run.cmd_utf8(command) if child_run.WINDOWS else command, shell=True)  # noqa: S604
 
     # ---------------------------------------------------------- PC control
     # All of these are "exec" risk in RISK above, so `execute()` refuses to run
     # them until the desktop approval prompt returns approved=True.
 
     async def _app_launch(self, args: dict) -> dict:
-        return await asyncio.to_thread(control.launch_app, args.get("app", ""), args.get("args"), args.get("cwd"))
+        return await asyncio.to_thread(
+            control.launch_app, args.get("app") or args.get("target") or "", args.get("args"), args.get("cwd")
+        )
 
     async def _app_focus(self, args: dict) -> dict:
         return await asyncio.to_thread(control.focus_window, args.get("title"), args.get("hwnd"))
@@ -920,10 +1011,10 @@ class ToolRegistry:
     async def _input_type(self, args: dict) -> dict:
         return await asyncio.to_thread(
             control.type_text,
-            args.get("text", ""),
+            args.get("text"),
             args.get("target"),
             args.get("hwnd"),
-            float(args.get("interval", 0.01)),
+            0.01 if args.get("interval") is None else float(args.get("interval") or 0),
         )
 
     async def _input_hotkey(self, args: dict) -> dict:
@@ -934,8 +1025,8 @@ class ToolRegistry:
             control.click,
             args.get("x"),
             args.get("y"),
-            args.get("button", "left"),
-            int(args.get("clicks", 1)),
+            args.get("button") or "left",
+            int(args.get("clicks") or 1),
             args.get("target"),
             args.get("hwnd"),
         )
@@ -943,7 +1034,7 @@ class ToolRegistry:
     async def _input_scroll(self, args: dict) -> dict:
         return await asyncio.to_thread(
             control.scroll,
-            int(args.get("amount", args.get("clicks", -3))),
+            int(next((v for v in (args.get("amount"), args.get("clicks")) if v is not None), -3)),
             args.get("x"),
             args.get("y"),
             args.get("target"),
@@ -951,15 +1042,14 @@ class ToolRegistry:
         )
 
     async def _input_drag(self, args: dict) -> dict:
-        return await asyncio.to_thread(
-            control.drag,
-            int(args.get("x", 0)),
-            int(args.get("y", 0)),
-            int(args.get("x2", args.get("toX", 0))),
-            int(args.get("y2", args.get("toY", 0))),
-            args.get("target"),
-            args.get("hwnd"),
-        )
+        ends = {
+            "x": args.get("x"),
+            "y": args.get("y"),
+            "x2": args.get("toX") if args.get("x2") is None else args.get("x2"),
+            "y2": args.get("toY") if args.get("y2") is None else args.get("y2"),
+        }
+        x, y, x2, y2 = _whole(ends, "x", "y", "x2", "y2")
+        return await asyncio.to_thread(control.drag, x, y, x2, y2, args.get("target"), args.get("hwnd"))
 
     async def _clipboard_read(self, args: dict) -> dict:
         return await asyncio.to_thread(control.clipboard_read)
@@ -985,26 +1075,43 @@ class ToolRegistry:
         return await asyncio.to_thread(devices_android.open_app, args.get("app", ""), args.get("serial"))
 
     async def _android_input(self, args: dict) -> dict:
-        action = args.get("action", "tap")
+        action = str(args.get("action") or args.get("gesture") or ("text" if args.get("text") else "tap"))
         serial = args.get("serial")
         if action == "text":
-            return await asyncio.to_thread(devices_android.type_text, args.get("text", ""), serial)
+            return await asyncio.to_thread(devices_android.type_text, _needed(args, "text"), serial)
         if action == "swipe":
-            return await asyncio.to_thread(
-                devices_android.swipe,
-                int(args.get("x1", 0)),
-                int(args.get("y1", 0)),
-                int(args.get("x2", 0)),
-                int(args.get("y2", 0)),
-                int(args.get("ms", 300)),
-                serial,
-            )
-        return await asyncio.to_thread(devices_android.tap, int(args.get("x", 0)), int(args.get("y", 0)), serial)
+            x1, y1, x2, y2 = _whole(args, "x1", "y1", "x2", "y2")
+            ms = int(args.get("ms") or 300)
+            return await asyncio.to_thread(devices_android.swipe, x1, y1, x2, y2, ms, serial)
+        if action != "tap":
+            return {"ok": False, "error": "gesture must be tap, swipe or text"}
+        x, y = _whole(args, "x", "y")
+        return await asyncio.to_thread(devices_android.tap, x, y, serial)
+
+    def _pc_file(self, raw: str) -> Path:
+        """A file on this PC an approved device transfer names: a relative name lives in the workspace (never in the
+        kernel's own folder), and a credential file or the security folder never leaves or is replaced."""
+        if not Path(raw).is_absolute():
+            target = self._resolve_workspace(raw)
+        else:
+            target = Path(raw).resolve()
+        friday = self.root.resolve() if self.root else None
+        if file_tools.is_sensitive(target) or (
+            friday is not None and (friday / "security") in (target, *target.parents)
+        ):
+            raise PermissionError("that file holds credentials, so FRIDAY does not send or replace it")
+        return target
 
     async def _android_transfer(self, args: dict) -> dict:
-        if args.get("direction") == "pull":
-            return await asyncio.to_thread(devices_android.pull, args["remote"], args["local"], args.get("serial"))
-        return await asyncio.to_thread(devices_android.push, args["local"], args["remote"], args.get("serial"))
+        direction = str(args.get("direction") or "push")
+        if direction not in ("push", "pull"):
+            return {"ok": False, "error": "direction must be push or pull"}
+        local, remote = str(self._pc_file(_needed(args, "local"))), _needed(args, "remote")
+        if direction == "pull":
+            if self._read_only(Path(local)):
+                raise PermissionError("that folder is marked read-only, so nothing is written there")
+            return await asyncio.to_thread(devices_android.pull, remote, local, args.get("serial"))
+        return await asyncio.to_thread(devices_android.push, local, remote, args.get("serial"))
 
     async def _android_mirror(self, args: dict) -> dict:
         return await asyncio.to_thread(devices_android.mirror, args.get("serial"))
@@ -1013,101 +1120,179 @@ class ToolRegistry:
         return await asyncio.to_thread(devices_bluetooth.paired_devices)
 
     async def _bluetooth_scan(self, args: dict) -> dict:
-        return await asyncio.to_thread(devices_bluetooth.scan, float(args.get("seconds", 6)))
+        return await asyncio.to_thread(devices_bluetooth.scan, _seconds(args, 6))
 
     async def _bluetooth_media(self, args: dict) -> dict:
-        return await asyncio.to_thread(devices_bluetooth.media, args.get("command", "play"))
+        return await asyncio.to_thread(devices_bluetooth.media, _needed(args, "command"))
 
     async def _bluetooth_send_file(self, args: dict) -> dict:
-        return await asyncio.to_thread(devices_bluetooth.send_file, args["path"], args.get("device", ""))
+        return await asyncio.to_thread(
+            devices_bluetooth.send_file, str(self._pc_file(_needed(args, "path"))), str(args.get("device") or "")
+        )
 
     async def _network_discover(self, args: dict) -> dict:
-        kind = args.get("kind", "all")
+        kind = str(args.get("kind") or "all")
+        looks = {"mdns": devices_network.discover_mdns, "dlna": devices_network.discover_dlna}
+        if kind != "all" and kind not in looks:
+            return {"ok": False, "error": "kind must be all, mdns or dlna"}
         result: dict = {"ok": True, "mdns": [], "dlna": [], "self": devices_network.lan_address()}
-        if kind in ("all", "mdns"):
-            found = await asyncio.to_thread(devices_network.discover_mdns, float(args.get("seconds", 4)))
-            result["mdns"] = found.get("devices", [])
+        problems: list[str] = []
+        asked = [name for name in looks if kind in ("all", name)]
+        for name in asked:
+            found = await asyncio.to_thread(looks[name], _seconds(args, 4 if name == "mdns" else 3))
+            result[name] = found.get("devices", [])
             if not found.get("ok"):
-                result["mdnsError"] = found.get("error")
-        if kind in ("all", "dlna"):
-            found = await asyncio.to_thread(devices_network.discover_dlna, float(args.get("seconds", 3)))
-            result["dlna"] = found.get("devices", [])
-            if not found.get("ok"):
-                result["dlnaError"] = found.get("error")
+                result[f"{name}Error"] = found.get("error")
+                problems.append(str(found.get("error")))
+        if len(problems) == len(asked):
+            # Nothing could look at all: an empty list would read as "no devices here".
+            return {**result, "ok": False, "error": "; ".join(dict.fromkeys(problems))}
         return result
 
     async def _network_cast(self, args: dict) -> dict:
+        control_url = _needed(args, "controlUrl")
         if args.get("stop"):
-            return await asyncio.to_thread(devices_network.stop, args["controlUrl"])
-        return await asyncio.to_thread(devices_network.cast, args["controlUrl"], args.get("mediaUrl", ""))
+            return await asyncio.to_thread(devices_network.stop, control_url)
+        return await asyncio.to_thread(devices_network.cast, control_url, _needed(args, "mediaUrl"))
 
     async def _planned(self, plan: dict) -> dict:
-        if not plan.get("ok") or plan.get("dryRun") or not plan.get("argv"):
+        if plan.get("ok") and plan.get("dryRun"):
+            return {
+                **plan,
+                "note": "Nothing was installed: this is the command that would run. Send confirm: true to run it.",
+            }
+        if not plan.get("ok") or not plan.get("argv"):
             return plan
         timeout = int(plan.get("timeout") or 900)
         return await self._run(plan["argv"], cwd=Path(plan["cwd"]) if plan.get("cwd") else None, timeout=timeout)
 
+    # Which program runs is decided here, on this PC, and never by the caller: some of these tools are read-only
+    # ("safe", no approval), so an argument naming any program would run it without the owner's yes.
+
+    async def _pip(self, action: str, args: dict) -> dict:
+        full = {**args, "python": _own_python(), "confirm": _wants_change(args)}
+        plan = toolchain_gate.plan_pip(action, full, self.workspace)
+        if plan.get("ok") and action == "uninstall":
+            plan["argv"] = [*plan["argv"], "-y"]  # approved already; pip has no keyboard to ask at
+        return await self._planned(plan)
+
+    async def _node(self, action: str, args: dict) -> dict:
+        full = {**args, "node": which("node") or "", "npm": which("npm") or "npm", "confirm": _wants_change(args)}
+        return await self._planned(toolchain_gate.plan_node(action, full, self.workspace))
+
+    async def _cpp(self, action: str, args: dict) -> dict:
+        plain_c = str(args.get("source") or "").lower().endswith(".c")
+        names = ("gcc", "clang", "g++", "clang++") if plain_c else ("g++", "clang++")
+        compiler = next((found for found in map(which, names) if found), "")
+        if action == "run":
+            compiler = compiler or "none"  # running a finished program needs no compiler
+        return await self._planned(toolchain_gate.plan_cpp(action, {**args, "compiler": compiler}, self.workspace))
+
+    async def _git_plan(self, action: str, args: dict) -> dict:
+        plan = toolchain_gate.plan_git(action, {**args, "git": which("git") or ""}, self.workspace)
+        if plan.get("ok"):
+            # Git writes a Hindi file name as \340\244 and so on unless told not to.
+            plan["argv"] = [plan["argv"][0], "-c", "core.quotepath=false", *plan["argv"][1:]]
+        name = str(args.get("name") or args.get("branch") or "").strip()
+        if plan.get("ok") and action == "branch" and name:
+            if not re.fullmatch(r"[A-Za-z0-9][\w./-]*", name):
+                return {"ok": False, "error": f"{name} is not a valid branch name"}
+            plan["argv"] = [*plan["argv"], name]
+        return await self._planned(plan)
+
+    async def _java(self, action: str, args: dict) -> dict:
+        full = {**args, "java": which("java") or "", "javac": which("javac") or ""}
+        plan = toolchain_gate.plan_java(action, full, self.workspace)
+        if plan.get("ok") and action == "run":
+            # java takes a class name and the folder it is in, not a path; a lone .java file runs from source.
+            unit = Path(str(plan["argv"][-1]))
+            source = unit.with_suffix(".java")
+            compiled = unit.with_suffix(".class").is_file()
+            tail = ["-cp", str(unit.parent), unit.name] if compiled or not source.is_file() else [str(source)]
+            plan["argv"] = [plan["argv"][0], *tail]
+        return await self._planned(plan)
+
     async def _pip_list(self, args: dict) -> dict:
-        return await self._planned(toolchain_gate.plan_pip("list", args, self.workspace))
+        return await self._pip("list", args)
 
     async def _pip_show(self, args: dict) -> dict:
-        return await self._planned(toolchain_gate.plan_pip("show", args, self.workspace))
+        return await self._pip("show", {**args, "package": _needed(args, "package")})
 
     async def _pip_freeze(self, args: dict) -> dict:
-        return await self._planned(toolchain_gate.plan_pip("freeze", args, self.workspace))
+        return await self._pip("freeze", args)
 
     async def _pip_install(self, args: dict) -> dict:
-        return await self._planned(toolchain_gate.plan_pip("install", args, self.workspace))
+        return await self._pip("install", args)
 
     async def _pip_uninstall(self, args: dict) -> dict:
-        return await self._planned(toolchain_gate.plan_pip("uninstall", args, self.workspace))
+        return await self._pip("uninstall", args)
 
     async def _node_run(self, args: dict) -> dict:
-        return await self._planned(toolchain_gate.plan_node("script", args, self.workspace))
+        return await self._node("script", {**args, "script": _needed(args, "script")})
 
     async def _npm_install(self, args: dict) -> dict:
-        return await self._planned(toolchain_gate.plan_node("install", args, self.workspace))
+        return await self._node("install", args)
 
     async def _npm_run(self, args: dict) -> dict:
-        return await self._planned(toolchain_gate.plan_node("npm-run", args, self.workspace))
+        return await self._node("npm-run", {**args, "script": _needed(args, "script")})
 
     async def _cpp_build(self, args: dict) -> dict:
-        return await self._planned(toolchain_gate.plan_cpp("build", args, self.workspace))
+        return await self._cpp("build", {**args, "source": _needed(args, "source")})
 
     async def _cpp_run(self, args: dict) -> dict:
-        return await self._planned(toolchain_gate.plan_cpp("run", args, self.workspace))
+        return await self._cpp("run", args)
 
     async def _git_status(self, args: dict) -> dict:
-        return await self._planned(toolchain_gate.plan_git("status", args, self.workspace))
+        return await self._git_plan("status", args)
 
     async def _git_diff(self, args: dict) -> dict:
-        return await self._planned(toolchain_gate.plan_git("diff", args, self.workspace))
+        return await self._git_plan("diff", args)
 
     async def _git_log(self, args: dict) -> dict:
-        return await self._planned(toolchain_gate.plan_git("log", args, self.workspace))
+        return await self._git_plan("log", args)
 
     async def _git_branch(self, args: dict) -> dict:
-        return await self._planned(toolchain_gate.plan_git("branch", args, self.workspace))
+        return await self._git_plan("branch", args)
 
     async def _git_commit(self, args: dict) -> dict:
-        return await self._planned(toolchain_gate.plan_git("commit", args, self.workspace))
+        return await self._git_plan("commit", args)
 
     async def _git_push(self, args: dict) -> dict:
-        return await self._planned(toolchain_gate.plan_git("push", args, self.workspace))
+        return await self._git_plan("push", args)
 
     async def _java_run(self, args: dict) -> dict:
-        return await self._planned(toolchain_gate.plan_java("run", args, self.workspace))
+        return await self._java("run", args)
 
     async def _java_compile(self, args: dict) -> dict:
-        return await self._planned(toolchain_gate.plan_java("compile", args, self.workspace))
+        return await self._java("compile", args)
 
     async def _ci_run(self, args: dict) -> dict:
         return await self._planned(toolchain_gate.plan_ci(args, self.workspace))
 
     # ------------------------------------------------------ files and archives
 
-    def _under(self, args: dict, key: str = "path", default: str = ".") -> Path:
-        return self._resolve(str(args.get(key) or default))
+    def _under(self, args: dict, key: str = "path", default: str = "") -> Path:
+        """The place a change lands. With no default a missing name is an error, never the whole workspace."""
+        return self._resolve(str(args.get(key) or default) or _needed(args, key))
+
+    def _source(self, raw: object) -> Path:
+        """A file or folder a change only reads from. It may sit in a folder FRIDAY may write, may read, or that the
+        owner marked read-only: only the place the result goes to must be writable."""
+        text = str(raw or "").strip()
+        if not text:
+            raise ValueError("from is required")
+        if not Path(text).is_absolute():
+            return self._resolve_workspace(text)
+        try:
+            return self._resolve_target(text)
+        except PermissionError:
+            return self._resolve_read(text)[0]
+
+    def _not_a_root(self, target: Path) -> Path:
+        """A folder the owner listed as a whole is never deleted or moved, only what is inside it."""
+        if target == self.workspace.resolve() or target in self.write_roots():
+            raise PermissionError("that is a whole folder FRIDAY works in; it is not deleted or moved")
+        return target
 
     def _under_read(self, args: dict, key: str = "path") -> tuple[Path, Path]:
         return self._resolve_read(args.get(key) or ".")
@@ -1238,7 +1423,7 @@ class ToolRegistry:
         )
 
     async def _media_frames(self, args: dict) -> dict:
-        source = self._under(args, "from")
+        source = self._source(args.get("from"))
         return await asyncio.to_thread(
             media_tools.sample_frames,
             source,
@@ -1256,7 +1441,7 @@ class ToolRegistry:
         return await asyncio.to_thread(
             media_tools.convert,
             str(args.get("operation") or "convert"),
-            [self._resolve(name) for name in names],
+            [self._source(name) for name in names],
             self._under(args, "to"),
             self.workspace.resolve(),
             options,
@@ -1268,22 +1453,25 @@ class ToolRegistry:
 
     async def _fs_copy(self, args: dict) -> dict:
         return await asyncio.to_thread(
-            file_tools.copy, self._under(args, "from"), self._under(args, "to"), bool(args.get("overwrite"))
+            file_tools.copy, self._source(args.get("from")), self._under(args, "to"), bool(args.get("overwrite"))
         )
 
     async def _fs_move(self, args: dict) -> dict:
         return await asyncio.to_thread(
-            file_tools.move, self._under(args, "from"), self._under(args, "to"), bool(args.get("overwrite"))
+            file_tools.move,
+            self._not_a_root(self._under(args, "from")),
+            self._under(args, "to"),
+            bool(args.get("overwrite")),
         )
 
     async def _fs_delete(self, args: dict) -> dict:
-        return await asyncio.to_thread(file_tools.trash, self._under(args), self.workspace.resolve())
+        return await asyncio.to_thread(file_tools.trash, self._not_a_root(self._under(args)), self.workspace.resolve())
 
     async def _archive_list(self, args: dict) -> dict:
-        return await asyncio.to_thread(file_tools.list_archive, self._under(args))
+        return await asyncio.to_thread(file_tools.list_archive, self._under_read(args)[0])
 
     async def _archive_extract(self, args: dict) -> dict:
-        path = self._under(args)
+        path = self._source(_needed(args, "path"))
         dest = self._under(args, "to", path.stem if path.suffix else f"{path.name}-files")
         return await asyncio.to_thread(file_tools.extract_archive, path, dest, bool(args.get("overwrite")))
 
@@ -1294,20 +1482,20 @@ class ToolRegistry:
             return {"ok": False, "error": "sources is empty: name the files or folders to pack"}
         return await asyncio.to_thread(
             file_tools.create_archive,
-            [self._resolve(name) for name in names],
+            [self._source(name) for name in names],
             self._under(args, "to", "archive.zip"),
             self.workspace.resolve(),
             bool(args.get("overwrite")),
         )
 
     async def _docker_status(self, args: dict) -> dict:
-        return await self._planned(toolchain_gate.plan_docker("status", args, self.workspace))
+        return await self._planned(toolchain_gate.plan_docker("status", {**args, "docker": ""}, self.workspace))
 
     async def _docker_pull(self, args: dict) -> dict:
-        return await self._planned(toolchain_gate.plan_docker("pull", args, self.workspace))
+        return await self._planned(toolchain_gate.plan_docker("pull", {**args, "docker": ""}, self.workspace))
 
     async def _docker_run(self, args: dict) -> dict:
-        return await self._planned(toolchain_gate.plan_docker("run", args, self.workspace))
+        return await self._planned(toolchain_gate.plan_docker("run", {**args, "docker": ""}, self.workspace))
 
     async def _sandbox_run(self, args: dict) -> dict:
         return await asyncio.to_thread(

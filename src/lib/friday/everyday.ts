@@ -8,8 +8,7 @@ import { memory } from "./self/memory-engine";
 import { forgetVerified, whatDidYouUse } from "./self/memory-controls";
 
 export type EverydayPlan = {
-  kind:
-    "timer" | "note" | "draft" | "digest" | "convert" | "calendar" | "calc" | "recall" | "forget";
+  kind: "note" | "draft" | "digest" | "convert" | "calendar" | "calc" | "recall" | "forget";
   text: string;
   needsApproval: boolean;
   undo: boolean;
@@ -28,6 +27,10 @@ const USED_CUE =
   /^\s*what did you use\s*\??\s*$|\b(?:what|which) memor(?:y|ies) did you use\b|\bwhat did you use from memory\b|\bkya (?:tum |aap )?yaad se bol rahe ho?\b|क्या (?:तुम |आप )?याद से बोल रहे हो/i;
 const RECALL_CUE = /\byaad hai\b|याद है/i;
 const NOTE_WITH_FACT = /\b(?:yaad rakh(?:na|o)?|याद रख(?:ना|ो)?)(?:\s+(?:ki|कि))?\s+\S/i;
+
+/** A line that is only an amount and its unit ("dhai ghante", "do kilo", "haan paanch minute"). */
+const AMOUNT_ONLY =
+  /^(?:(?:haan|ha|yes|bas|sirf|only|about|lagbhag)\s+)?[\w.]+\s+(?:ghante|ghanta|minute|min|kilo)(?:\s+(?:ka|ki|ke|hai|bas))?[.!]*$/i;
 
 function recallFromArc(value: string): EverydayPlan | null {
   const notes = arcSnapshot();
@@ -80,15 +83,6 @@ function forgetThat(now: number): EverydayPlan {
 export function everydayPlan(text: string, now: number = Date.now()): EverydayPlan | null {
   const value = String(text || "").trim();
   if (!value) return null;
-  if (/\b(timer|alarm)\b/i.test(value) && /\b(\d+|ek|do|paanch|das)\b/i.test(value)) {
-    addOpenLoop("task", value.slice(0, 200));
-    return {
-      kind: "timer",
-      text: "Noted as an open loop. I did not start a second clock.",
-      needsApproval: false,
-      undo: true,
-    };
-  }
   // A question about a remembered fact is the brain's job (memory.retrieve). Only a note from this session
   // answers here, and only when one matches; otherwise nothing is claimed and the turn goes on.
   if (USED_CUE.test(value)) {
@@ -119,7 +113,11 @@ export function everydayPlan(text: string, now: number = Date.now()): EverydayPl
       undo: true,
     };
   }
-  const product = /\b(\d+)\s*(?:times|x|into)\s*(\d+)\b/i.exec(value);
+  // Only the sum itself: "resize a.png to 800x600" or "cut 3 into 4 parts" is a request, not a product.
+  const product =
+    /^(?:(?:what(?:'s| is)|calculate|how much is)\s+)?(\d+)\s*(?:times|x|into)\s*(\d+)(?:\s+(?:kitna|kya)(?:\s+(?:hota|hua))?(?:\s+hai)?)?\s*[?.!=]*$/i.exec(
+      value,
+    );
   if (product) {
     const left = Number(product[1]);
     const right = Number(product[2]);
@@ -131,7 +129,8 @@ export function everydayPlan(text: string, now: number = Date.now()): EverydayPl
     };
   }
   const spoken = understandSpoken(value);
-  if (spoken.quantity != null && spoken.unit && value.split(/\s+/).length <= 4) {
+  // "5 minute" alone is noted; with a thing to do ("10 minute ka timer", "10 kilo kitne pound") it is a request.
+  if (spoken.quantity != null && spoken.unit && AMOUNT_ONLY.test(value)) {
     return {
       kind: "note",
       text: `Noted ${spoken.quantity} ${spoken.unit}.`,
@@ -150,9 +149,7 @@ export function everydayPlan(text: string, now: number = Date.now()): EverydayPl
       undo: true,
     };
   }
-  if (
-    /\b(draft (?:a |the |this )?(?:message|email|text)|message likho|email likho)\b/i.test(value)
-  ) {
+  if (/\b(draft (?:a |the |this )?(?:message|text)|message likho)\b/i.test(value)) {
     return {
       kind: "draft",
       text: "Draft only. Sending waits for your approval.",

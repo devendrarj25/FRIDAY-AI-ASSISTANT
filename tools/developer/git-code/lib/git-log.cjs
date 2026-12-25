@@ -26,6 +26,8 @@ async function run({ root, limit = 15 } = {}) {
     "--pretty=format:%h%x09%ad%x09%s",
     "--date=short",
   ]);
+  if (!result.ok && result.code !== 0)
+    return { ok: false, cwd: dir, error: String(result.output || "").trim() || "git log failed." };
   const commits = String(result.output || "")
     .split(/\n/)
     .filter(Boolean)
@@ -34,10 +36,9 @@ async function run({ root, limit = 15 } = {}) {
       return { hash, date, subject: rest.join("\t") };
     });
   return {
-    ok: Boolean(result.ok) || commits.length > 0,
+    ok: true,
     cwd: dir,
     commits,
-    ...(result.ok ? {} : { error: result.output }),
   };
 }
 

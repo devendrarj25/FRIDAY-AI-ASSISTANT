@@ -75,6 +75,7 @@ import { describeSkillValue, routeSkills as routeSkillsRaw } from "./skill-route
 import { manageSkillsFromPrompt } from "./skill-manager";
 import { managePluginsFromPrompt, pluginWarnings } from "./plugin-manager";
 import { describeAgentValue, routeAgents as routeAgentsRaw } from "./agent-router";
+import type { ToolManagementResult } from "./tool-manager";
 import type { ToolRun } from "./tool-router";
 import { describeModuleValue, routeModules as routeModulesRaw } from "./module-router";
 import { describeConnectorValue, routeConnectors as routeConnectorsRaw } from "./connector-router";
@@ -276,7 +277,16 @@ export type Cognition = {
   ownerOnly?: { label: string; text: string }[];
   /** Suggested replies for the chat ("Install qpdf"); a tap sends `prompt` as the owner's next turn. */
   chips?: { label: string; prompt: string }[];
+  /**
+   * The tool manager's own answer to this turn. `direct` needs no model (a list, a state, a change that was made);
+   * otherwise a model phrases it from `system`, and this is what is said when none is reachable.
+   */
+  managedTool?: { text: string; spoken: string; direct: boolean };
+  /** A tool that was still running when a spoken turn stopped waiting; its result is delivered afterwards. */
+  lateTools?: LateTools;
 };
+
+export type LateTools = { name: string; work: Promise<ToolRun[]> };
 
 export type Verification = {
   ok: boolean;
@@ -322,6 +332,8 @@ export const VOICE_VECTOR_DEADLINE_MS = 250;
  */
 export const TOOL_MANAGER_WORDS =
   /\b(?:tools?|toolkits?)\b|टूल|औज़ार|औजार|^\s*(?:friday[,\s]+)?(?:can|could)\s+you\b|\bkar\s+(?:sakti|sakte|sakta)\s+ho\b|सकती हो|सकते हो/i;
+/** Only the word tool itself: a turn with it asks the tool manager before the other handlers (brain-engine.ts). */
+export const TOOL_NAME_WORDS = /\b(?:tools?|toolkits?)\b|टूल|औज़ार|औजार/i;
 /**
  * The tool router (per-action scoring, argument reading, the live-fact lane) loads on first use through import(), so
  * it stays out of the first bundle; a turn that routes tools waits for it once.
@@ -351,11 +363,21 @@ export const CHAT_TRACE_NOTE_LIMIT = 4;
 const CHAT_NOTE_CHARS = 400;
 /** A note that changes the answer (a failure to name, a thing not to invent), not a trace line. */
 const ANSWER_SHAPING_NOTE =
-  /failed|say so|not treating as fact|do not |did not ask|use only|contradict|unavailable|not live|nothing|not installed|waits for/i;
+  /failed|say so|not treating as fact|do not |still running|did not ask|use only|contradict|unavailable|not live|nothing|not installed|waits for/i;
 
 /** The installed-pack index, read at most once a minute: a turn that matched nothing may look at it. */
 let installedCache: { at: number; items: InstalledCapability[] } | null = null;
 const INSTALLED_TTL_MS = 60_000;
+let watchingInstalled = false;
+
+/** A switch, an install or a removal rebuilds the capability registry: what was read before it is stale at once. */
+function watchInstalled(): void {
+  if (watchingInstalled) return;
+  watchingInstalled = true;
+  capabilityRegistry.subscribe(() => {
+    installedCache = null;
+  });
+}
 
 /**
  * One note when a safe pack the owner has switched off would have done what he asked. It is a note for the
@@ -377,6 +399,7 @@ export async function offerDisabledCapability(
   now = Date.now(),
 ): Promise<string> {
   if (prompt.trim().split(/\s+/).length < 3 || !mayOffer("capability", now)) return "";
+  watchInstalled();
   if (!installedCache || now - installedCache.at > INSTALLED_TTL_MS) {
     const items = await withDeadline(
       read().catch(() => [] as InstalledCapability[]),
@@ -390,6 +413,29 @@ export async function offerDisabledCapability(
   const first = suggestDisabledCapabilities(prompt, installedCache.items, 1)[0];
   if (!first) return "";
   return `"${first.name}" is installed but switched off and could do this (${first.why}) — offer it in one short line and do not turn it on yourself; only the owner enables it`;
+}
+
+/**
+ * What to offer when no installed tool could take a request: switch on a safe action that would, install the program
+ * it waits for, or write a tool for a repeatable job (tool-manager.ts `toolOffer`). One note and one chip; nothing is
+ * switched on, installed or written here, and the same mute and deadline as the offer above apply.
+ */
+export async function offerTool(
+  prompt: string,
+  runId: string,
+  now = Date.now(),
+): Promise<{ note: string; chip: { label: string; prompt: string } } | null> {
+  if (prompt.trim().split(/\s+/).length < 3 || !mayOffer("capability", now)) return null;
+  return withDeadline(
+    import("./tool-manager")
+      .then(async ({ defaultHost, toolOffer }) =>
+        toolOffer(prompt, await defaultHost.list(), () => defaultHost.health!()),
+      )
+      .catch(() => null),
+    VOICE_ROUTER_DEADLINE_MS,
+    null,
+    { runId, stage: "tool-offer" },
+  );
 }
 
 export function resetCapabilityOfferForTests(): void {
@@ -430,12 +476,34 @@ function spokenNotes(notes: string[]): string {
     .join("\n");
 }
 
+/** Naming the tool that is late may cost a spoken turn this much more, and only then. */
+const LATE_NAME_DEADLINE_MS = 150;
+
+/** The tool the router picks for this request ("Weather › current"), or "" when it picks none: then nothing is late. */
+async function pickedTool(prompt: string): Promise<string> {
+  try {
+    const [router, forge] = await Promise.all([toolRouter(), import("./tool-forge")]);
+    const pick = router.scoredActions(prompt, await forge.listToolPacks())[0];
+    if (!pick) return "";
+    return pick.action
+      ? `${pick.tool.name} › ${pick.action.name.replace(/_/g, " ")}`
+      : pick.tool.name;
+  } catch {
+    return "";
+  }
+}
+
 /**
  * The six capability routers for a spoken turn. Each starts at once, so they run side by side, and each is bounded
  * by `VOICE_ROUTER_DEADLINE_MS` (a late router adds nothing to this turn and the trace records the timeout). The
  * returned functions have the routers' own shape and hand back the promise that is already running.
  */
-function togetherRouters(prompt: string, managed: boolean, runId: string) {
+function togetherRouters(
+  prompt: string,
+  managed: boolean,
+  runId: string,
+  late: (tools: LateTools) => void,
+) {
   const bound = <T>(stage: string, work: Promise<T[]>): Promise<T[]> =>
     withDeadline(
       work.catch(() => [] as T[]),
@@ -443,9 +511,22 @@ function togetherRouters(prompt: string, managed: boolean, runId: string) {
       [] as T[],
       { runId, stage },
     );
+  // The tool route alone is kept when it is late: a slow page or a run that waits for the owner's OK still ends, and
+  // its result is worth a line of its own.
+  const boundTools = async (): Promise<ToolRun[]> => {
+    const work = routeToolsRaw(prompt).catch(() => [] as ToolRun[]);
+    const runs = await withDeadline<ToolRun[] | null>(work, VOICE_ROUTER_DEADLINE_MS, null, {
+      runId,
+      stage: "tool-route",
+    });
+    if (runs) return runs;
+    const name = await withDeadline(pickedTool(prompt), LATE_NAME_DEADLINE_MS, "");
+    if (name) late({ name, work });
+    return [];
+  };
   const skills = managed ? null : bound("skill-route", routeSkillsRaw(prompt));
   const agents = managed ? null : bound("agent-route", routeAgentsRaw(prompt));
-  const tools = managed ? null : bound("tool-route", routeToolsRaw(prompt));
+  const tools = managed ? null : boundTools();
   const modules = bound("module-route", routeModulesRaw(prompt));
   const connectors = bound("connector-route", routeConnectorsRaw(prompt));
   const workflows = bound("workflow-route", routeWorkflowsRaw(prompt));
@@ -577,6 +658,8 @@ class CoreBrain {
       onStage?: StageReporter;
       /** Live chat history so cognize can resolve references — same session, not a second store. */
       history?: SessionTurn[];
+      /** The tool command of this turn, already carried out (brain-engine.ts); it is not run a second time. */
+      managedTool?: ToolManagementResult;
     } = {},
   ): Promise<Cognition> {
     this.load();
@@ -1190,7 +1273,10 @@ class CoreBrain {
     let liveToolRuns: ToolRun[] | null = null;
     const ownerOnly: { label: string; text: string }[] = [];
     const chips: { label: string; prompt: string }[] = [];
+    let lateTools: LateTools | undefined;
+    let managedAnswer: Cognition["managedTool"];
     const wantsResearch =
+      !options.managedTool &&
       (options.allowTools ?? true) &&
       (this.needsWeb(prompt) || meta?.action === "research" || classified.action === "research");
     // Typed only, and bounded: a spoken turn starts its web search together with the routers under one shared
@@ -1347,15 +1433,33 @@ class CoreBrain {
       // the tool manager answers only when the words name a tool. Such a turn runs no skill, agent or routed tool.
       // Loaded on first use (import()), so the tool manager stays out of the first bundle; every command it reads
       // names a tool, so a turn without that word never waits for it.
-      const managedTool = TOOL_MANAGER_WORDS.test(prompt)
-        ? await (await import("./tool-manager")).manageToolsFromPrompt(prompt, { voice: spoken })
-        : null;
+      const managedTool =
+        options.managedTool ??
+        (TOOL_MANAGER_WORDS.test(prompt)
+          ? await (await import("./tool-manager")).manageToolsFromPrompt(prompt, { voice: spoken })
+          : null);
       const managed =
         managedTool ??
         (await managePluginsFromPrompt(prompt)) ??
         (await manageSkillsFromPrompt(prompt));
+      if (managedTool) {
+        const { spokenAnswer } = await import("./tool-manager");
+        managedAnswer = {
+          text: managedTool.shown ?? managedTool.text,
+          spoken: spokenAnswer(managedTool),
+          // A run's output is phrased by the model, and "can you …" or "kya tum … kar sakti ho" without the word tool
+          // may be a request ("tell me a story") as much as a question about her tools.
+          direct:
+            !managedTool.toolOutput &&
+            TOOL_NAME_WORDS.test(prompt) &&
+            !/^\s*(?:friday[,\s]+)?(?:can|could|will|would)\b/i.test(prompt),
+        };
+      }
       if (managedTool?.privateOutput)
-        ownerOnly.push({ label: "tool output", text: managedTool.privateOutput });
+        ownerOnly.push({
+          label: managedTool.privateLabel ?? "tool output",
+          text: managedTool.privateOutput,
+        });
       if (managedTool?.chips?.length) chips.push(...managedTool.chips);
       if (managed) {
         tools.push({
@@ -1382,7 +1486,9 @@ class CoreBrain {
         routeConnectors,
         routeWorkflows,
       } = spoken
-        ? togetherRouters(prompt, managed !== null && managed !== undefined, markId)
+        ? togetherRouters(prompt, managed !== null && managed !== undefined, markId, (late) => {
+            lateTools = late;
+          })
         : {
             routeSkills: routeSkillsRaw,
             routeAgents: routeAgentsRaw,
@@ -1492,8 +1598,14 @@ class CoreBrain {
         "tool-route",
         toolRuns.length
           ? toolRuns.map((run) => `${run.name} ${run.ok ? "ok" : "failed"}`).join(", ")
-          : "none",
+          : lateTools
+            ? "late"
+            : "none",
       );
+      if (lateTools)
+        notes.push(
+          `the "${lateTools.name}" tool is still running — say in a few words that you are still checking it and do not guess its result; it follows by itself`,
+        );
       if (toolRuns.length) {
         // Already loaded: the routes above imported it.
         const { WITHHELD_OUTPUT, describeToolValue, fenceToolOutput } = await toolRouter();
@@ -1656,7 +1768,17 @@ class CoreBrain {
         !connectorRuns.length &&
         !workflowRuns.length
       ) {
-        const offered = await offerDisabledCapability(prompt, markId);
+        // A tool action first, by itself or with what it needs; then a whole pack that is switched off.
+        // Asking for a new agent, module, plugin, workflow or skill is that request, not a missing tool.
+        const asksForAnother =
+          looksLikeAgentGap(prompt) ||
+          looksLikeModuleGap(prompt) ||
+          looksLikePluginGap(prompt) ||
+          looksLikeWorkflowGap(prompt) ||
+          looksLikeCapabilityGap(prompt);
+        const tool = managed || spoken || asksForAnother ? null : await offerTool(prompt, markId);
+        const offered = tool?.note ?? (await offerDisabledCapability(prompt, markId));
+        if (tool) chips.push(tool.chip);
         if (offered) {
           notes.push(offered);
         } else if (looksLikeAgentGap(prompt)) {
@@ -2055,6 +2177,8 @@ class CoreBrain {
       ...(ledgerId !== undefined ? { ledgerId } : {}),
       ...(ownerOnly.length ? { ownerOnly } : {}),
       ...(chips.length ? { chips: chips.slice(0, 3) } : {}),
+      ...(managedAnswer ? { managedTool: managedAnswer } : {}),
+      ...(lateTools ? { lateTools } : {}),
       ...(meta ? { meta } : {}),
       ...(reasoning
         ? {

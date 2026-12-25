@@ -4,11 +4,16 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
+import { TOOLS_PARTS, toolsPageSource } from "./helpers/tools-page-source";
 
 const read = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), "utf8");
 
 describe("Tools page customization", () => {
-  const source = read("src/routes/tools.tsx");
+  // The page is its route and the files it is built from; what it contains is pinned, not which file holds it.
+  const source = toolsPageSource();
+  const parts = fs
+    .readdirSync(path.join(process.cwd(), TOOLS_PARTS))
+    .map((name) => `src/components/friday/tools/${name}`);
 
   it("keeps capability toggle and marketplace import", () => {
     expect(source).toContain('useCapabilities("tools")');
@@ -34,23 +39,25 @@ describe("Tools page customization", () => {
       "Zip",
       "Folder",
       "Check for updates",
-      '"Install"',
-      '"Update"',
-      '"Reinstall"',
+      "Reinstall",
       "Describe a new tool FRIDAY should write…",
       "https://github.com/owner/tools-repo",
       'aria-label="Git repository URL"',
-      "busyId",
+      "busyIds",
     ]) {
       expect(source, pinned).toContain(pinned);
     }
+    expect(source).toMatch(
+      /rt\.installed \? \(rt\.outdated \? "Update" : "Reinstall"\) : "Install"/,
+    );
     expect(source).toMatch(/<ErrorState[\s\S]{0,260}onRetry=\{/);
   });
 
   it("is built from the shared Skills-style parts, with bulk switches behind a confirmation", () => {
     for (const pinned of [
       "HudPanel",
-      "StatTile",
+      "SectionTabs",
+      "SheetContent",
       "FilterTabs",
       "DataTable",
       "StatusPill",
@@ -68,7 +75,9 @@ describe("Tools page customization", () => {
     }
     // The old shapes are gone: no Panel alias, no shadcn Switch, no sample rows.
     expect(source).not.toMatch(/\bPanel\b[^-]*from "@\/components\/friday\/AppShell"/);
-    expect(source).not.toContain("@/components/ui/switch");
+    for (const file of ["src/routes/tools.tsx", ...parts])
+      if (!file.endsWith("ToolkitSettingsFields.tsx"))
+        expect(read(file), file).not.toContain("@/components/ui/switch");
     expect(source).not.toContain("@/lib/friday/mock");
   });
 
@@ -85,7 +94,10 @@ describe("Tools page customization", () => {
   });
 
   it("offers Remove on installed rows only, through the owner's approval", () => {
-    expect(source).toMatch(/t\.origin === "workspace" \? \([\s\S]{0,800}onRemove\(t\)/);
+    expect(source).toMatch(/t\.origin === "workspace" \? \([\s\S]{0,900}lifecycle\.remove\(t\)/);
+    expect(source).toMatch(
+      /const remove = \(t: ToolkitView\) => \{\s*if \(t\.origin !== "workspace"\) return;/,
+    );
     expect(source).toMatch(/governance\.submit\(\{[\s\S]{0,80}kind: "install"/);
   });
 
@@ -100,10 +112,10 @@ describe("Tools page customization", () => {
 
   it("adds the round 2 controls from the same shared parts, each wired to a real handler", () => {
     for (const pinned of [
-      '"Needs setup"',
+      'label: "Needs setup"',
       "Needs setup (",
       "Pinned (",
-      '"Runs today"',
+      'label: "Runs today"',
       "Most used",
       "Recently used",
       "<ToolRunsPanel",
@@ -125,6 +137,7 @@ describe("Tools page customization", () => {
     // Health follows main's broadcast, and Refresh checks every program again.
     expect(source).toContain("toolsBridge()?.onToolHealthChanged?.(() => void loadHealth())");
     expect(source).toContain("await Promise.all([refresh(), loadHealth(true)]);");
+    expect(source).toMatch(/if \(list\.ok\) toast\.success\("Tool list refreshed\."\);/);
     expect(source).toMatch(/navigate\(\{ to: "\/", search: \{ draft: askPrompt\(t, a\) \} \}\)/);
     // Clear history waits for a yes; one keydown listener, never while typing.
     expect(source).toMatch(/title: "Clear the tool run history\?"[\s\S]{0,400}destructive: true/);
@@ -138,7 +151,10 @@ describe("Tools page customization", () => {
     const runs = read("src/components/friday/tools/ToolRunsPanel.tsx");
     const jobs = read("src/components/friday/tools/ToolJobsPanel.tsx");
     const transfer = read("src/components/friday/tools/ToolSettingsTransfer.tsx");
-    const details = read("src/components/friday/tools/ToolDetails.tsx");
+    const details = [
+      read("src/components/friday/tools/ToolDetails.tsx"),
+      read("src/components/friday/tools/ToolActionsTable.tsx"),
+    ].join("\n");
     const bulk = read("src/components/friday/tools/ToolBulkBar.tsx");
     expect(runs).toContain('"No runs yet"');
     expect(runs).toContain('hint="inputs are not kept"');
@@ -153,10 +169,36 @@ describe("Tools page customization", () => {
     expect(details).toContain("Ask FRIDAY");
     expect(details).toContain("Open Install Manager");
     expect(details).toContain('"Reading kernel tiers…"');
+    // A permission is shown only once it was read, and a tool's own runs say when they could not be.
+    expect(details).toContain("disabled={!policy || policyBusy !== null || busy}");
+    expect(read("src/components/friday/tools/ToolRunsList.tsx")).toMatch(
+      /<ErrorState[\s\S]{0,160}onRetry=/,
+    );
     expect(details).toMatch(/disabled=\{[^}]*a\.risk !== "safe"[^}]*\}[\s\S]{0,800}Try/);
     expect(bulk).toMatch(/disabled=\{off \|\| safeWaiting\}/);
     // Pins live in preferences, not in a second enable store.
     expect(source).toContain('preferences.setField("toolsPinned"');
-    expect(source).not.toMatch(/capabilities\.json|localStorage/);
+    // (tool-model.ts only names the store's file in its header.)
+    for (const file of [
+      "src/routes/tools.tsx",
+      ...parts.filter((f) => !f.endsWith("tool-model.ts")),
+    ])
+      expect(read(file), file).not.toMatch(/capabilities\.json|localStorage/);
+  });
+
+  it("says the real sandbox outcome for every way in, and passes the page's tree along", () => {
+    const market = read("src/components/friday/CapabilityMarket.tsx");
+    const importer = read("src/components/friday/CapabilityImport.tsx");
+    for (const file of [market, importer]) expect(file).toContain("reportVerification(");
+    expect(market).toContain("installFromFile(tree)");
+    expect(market).toContain("installFromUrl(url.trim(), tree)");
+    expect(market).not.toMatch(/finish\((?:"Pack|`\$\{pack\.name\} installed)/);
+  });
+
+  it("names every filter row, and reaches the page's sections and tools by link", () => {
+    for (const label of ['label="Status"', 'label="Category"', 'label="Source"', 'label="Risk"'])
+      expect(source).toContain(label);
+    expect(source).toContain("validateSearch");
+    expect(read("src/components/friday/settings/PermissionSettings.tsx")).toContain("toolLink(");
   });
 });
