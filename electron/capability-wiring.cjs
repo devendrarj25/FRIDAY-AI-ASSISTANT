@@ -137,6 +137,12 @@ function createCapabilityWiring({
     }
     if (!host) return [];
     try {
+      // The times plugins set, and their shared worker once nobody used it for a while: on this tick, no timer of its own.
+      plugins.tick?.(now());
+    } catch (error) {
+      note(`plugin times failed: ${String(error?.message || error)}`);
+    }
+    try {
       const stopped = await host.sweep();
       lastSweep = { at: now(), stopped };
       return stopped;

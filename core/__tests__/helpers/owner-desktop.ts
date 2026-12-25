@@ -2,7 +2,8 @@
  * FRIDAY's desktop without its window, for walks through the whole product.
  *
  * `window.friday` is the real electron/preload.cjs, and the calls it makes are answered by the real handlers cut out of
- * electron/main.cjs (tools, their switches, the one approval gate, Stop everything, the owner's desk, saved state) over
+ * electron/main.cjs (tools, skills, plugins, agents, workflows and modules with their switches and life cycle, the one
+ * approval gate, Stop everything, the owner's desk, saved state) over
  * the real electron modules and the shipped catalogue, on a throwaway workspace. Faked are only what a test must not
  * touch: Electron itself, the message boxes (`dialogs`), the internet (`web`), the kernel process (its file tools write
  * into the workspace, and only with the signed token main mints) and the model (`model`, `coder`).
@@ -39,7 +40,9 @@ const PARTS: [from: string, to: string][] = [
     'ipcMain.handle("capabilities:install-tool-zip"',
     'ipcMain.handle("capabilities:install-agent-zip"',
   ],
-  ['ipcMain.handle("toolpacks:list"', "// The workflows a Windows task started FRIDAY for"],
+  ["const pluginServices = {", "// ---- Tool permission gate ---"],
+  // Skills, tools and the life cycle of every kind, workflows, agents and modules: one stretch of main.cjs.
+  ['ipcMain.handle("skills:list"', "// ---- Sandbox ---"],
 ];
 
 function mainParts(): string {
@@ -293,6 +296,11 @@ export function openDesktop(workspace: string): OwnerDesktop {
     capabilityIndex: require_("./capabilities.cjs"),
     capabilityVerify: require_("./capability-verify.cjs"),
     fridayTools: require_("./tools.cjs"),
+    fridaySkills: require_("./skills.cjs"),
+    fridayAgents: require_("./agents.cjs"),
+    fridayModules: require_("./modules.cjs"),
+    plugins: require_("./plugins.cjs"),
+    capabilityKinds: require_("./capability-kinds.cjs"),
     appLifecycle: require_("./app-lifecycle.cjs"),
     lazyModule: require_("./lazy-module.cjs").lazyModule,
     TOOL_AUTHORITY_SECRET: SECRET,

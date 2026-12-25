@@ -5,13 +5,22 @@
  * reviewEnabledAgents() on the same interval used for health / project /
  * research. Enabled agents are planned (inspect only). Actionable plans are
  * filed through the existing governance queue. Mutating run() is only the
- * apply() after the owner approves a kind:"system" item (always-ask).
+ * apply() after the owner approves a kind:"system" item (always-ask); the main
+ * process then shows the exact list once more and acts on that alone.
+ *
+ * Agents with a goal are not planned here: they run when they are asked, or at the
+ * time their schedule says (runDueAgents), and stop before their first change.
  */
 import { governance, type GovAction, type GovItem } from "./governance";
 import { ledger } from "./task-ledger";
 import { personalDesk } from "../personal-desk";
 import { listCapabilities, type CapabilityItem } from "../capability-trees";
-import { listAgents, planAgent, runAgent } from "../agent-runtime";
+import { agentItems, listAgents, planAgent, runAgent, type AgentItem } from "../agent-runtime";
+import { readLocalState, writeState } from "../persist";
+import { lastOccurrence, parseRecurrence } from "../speech-parse";
+import { agentMemory } from "./agent-memory";
+import { agentRuns, isOpen, type AgentRunRecord } from "./agent-run-store";
+import { autonomy } from "./autonomy";
 import {
   acceptArtifact,
   acceptRouteDecision,
@@ -84,6 +93,8 @@ export type AgentSchedulerHost = {
   submit: (action: GovAction & { id?: string }) => Promise<GovItem>;
   recordPlan?: (agent: ScheduledAgent, result: unknown) => Promise<void> | void;
   inputFor?: (agent: ScheduledAgent) => Record<string, unknown>;
+  /** Stop everything is on: no agent looks, and nothing is filed. */
+  halted?: () => boolean;
 };
 
 /**
@@ -158,7 +169,8 @@ export function defaultInputFor(agent: ScheduledAgent): Record<string, unknown> 
   if (agent.id.endsWith("/recurring-task-nudger") || agent.id.includes("recurring-task-nudger")) {
     return { tasks: personalDesk.getSnapshot().tasks };
   }
-  return {};
+  const { folder } = agentMemory.choice(agent.id);
+  return folder ? { folder } : {};
 }
 
 export function desktopAgentHost(): AgentSchedulerHost {
@@ -169,6 +181,7 @@ export function desktopAgentHost(): AgentSchedulerHost {
       const listed = await listAgents();
       const rows = (listed.ok ? listed.agents : []) as (Partial<CapabilityItem> & {
         runnable?: boolean;
+        kind?: string;
         manifestHash?: string;
       })[];
       const source = rows.length
@@ -183,9 +196,12 @@ export function desktopAgentHost(): AgentSchedulerHost {
           risk: item.risk ?? "safe",
           enabled: Boolean(item.enabled),
           ...(item.approvalPrompt ? { approvalPrompt: item.approvalPrompt } : {}),
-          ...(typeof (item as { runnable?: boolean }).runnable === "boolean"
-            ? { runnable: (item as { runnable?: boolean }).runnable }
-            : {}),
+          // Only code of its own can look by itself; a role desk or a goal has nothing to do without a request.
+          ...((item as { kind?: string }).kind
+            ? { runnable: (item as { kind?: string }).kind === "code" }
+            : typeof (item as { runnable?: boolean }).runnable === "boolean"
+              ? { runnable: (item as { runnable?: boolean }).runnable }
+              : {}),
           ...(item.version ? { version: item.version } : {}),
           ...((item as { manifestHash?: string }).manifestHash
             ? { manifestHash: (item as { manifestHash?: string }).manifestHash }
@@ -193,7 +209,11 @@ export function desktopAgentHost(): AgentSchedulerHost {
         }));
     },
     planAgent: async (id, input) => {
-      const result = await planAgent(id, input);
+      const result = await planAgent(id, input, {
+        trigger: "schedule",
+        // An idle look is no run of the agent: it leaves no row in the run log.
+        partOf: "idle",
+      });
       const value =
         result.value && typeof result.value === "object"
           ? (result.value as AgentPlanValue)
@@ -206,7 +226,8 @@ export function desktopAgentHost(): AgentSchedulerHost {
         ...(result.error ? { error: result.error } : {}),
       };
     },
-    runAgent: (id, input) => runAgent(id, input),
+    runAgent: (id, input) => runAgent(id, input, { trigger: "schedule" }),
+    halted: () => autonomy.getSnapshot().halted,
     getItem: (id) => governance.get(id),
     discover: (input) => governance.discover(input),
     submit: (action) => governance.submit(action),
@@ -221,20 +242,24 @@ export function desktopAgentHost(): AgentSchedulerHost {
   };
 }
 
+/** How many files the approval names; the whole list is in the agent's own run. */
+const EVIDENCE_FILES = 40;
+
 function evidenceFrom(plan: AgentPlanValue): string[] {
   const lines: string[] = [];
   if (plan.folder) lines.push(`folder:${plan.folder}`);
   if (Array.isArray(plan.candidates)) {
-    for (const file of plan.candidates.slice(0, 8)) {
+    for (const file of plan.candidates.slice(0, EVIDENCE_FILES)) {
       lines.push(String(file.path || file.name || ""));
     }
-    if (plan.candidates.length > 8) lines.push(`… ${plan.candidates.length - 8} more`);
+    if (plan.candidates.length > EVIDENCE_FILES)
+      lines.push(`… ${plan.candidates.length - EVIDENCE_FILES} more`);
   }
   if (typeof plan.usedPct === "number") lines.push(`usedPct:${plan.usedPct}`);
   if (typeof plan.scanned === "number") lines.push(`scanned:${plan.scanned}`);
   if (plan.reclaim) lines.push(`reclaim:${plan.reclaim}`);
   if (Array.isArray(plan.overdue)) lines.push(`overdue:${plan.overdue.length}`);
-  return lines.filter(Boolean).slice(0, 12);
+  return lines.filter(Boolean).slice(0, EVIDENCE_FILES + 8);
 }
 
 /**
@@ -363,6 +388,7 @@ export async function reviewEnabledAgents(
   host: AgentSchedulerHost,
   options: ReviewOptions = {},
 ): Promise<number> {
+  if (host.halted?.()) return 0;
   const all = await host.listEnabledAgents();
   const cache = options.cache;
   const now = options.now ?? Date.now;
@@ -399,6 +425,9 @@ export async function reviewEnabledAgents(
     plans.set(
       agent,
       withSlot(async () => {
+        // Stopped in the middle of a pass: the agents that have not looked yet do not.
+        if (host.halted?.())
+          return { planned: { ok: false, error: "Stopped." } as PlanResult, fresh: false };
         let planned: PlanResult;
         try {
           planned = await host.planAgent(agent.id, input);
@@ -441,6 +470,7 @@ export async function reviewEnabledAgents(
     } catch {
       /* ledger is observational — a failed record must not skip the gate */
     }
+    if (host.halted?.()) return queued;
     if (!isPlanActionable(plan)) continue;
 
     const blocked = projectWorkspaces.skipAutoPlan({
@@ -656,4 +686,103 @@ export async function reviewEnabledAgents(
     queued += 1;
   }
   return queued;
+}
+
+/* ------------------------------------------------------------- at their time */
+
+const DUE_KEY = "friday.agent-schedule.v1";
+
+export type DueAgentHost = {
+  agents: () => Promise<AgentItem[]>;
+  start: (agent: AgentItem) => Promise<AgentRunRecord>;
+  submit: (action: GovAction & { id?: string }) => Promise<unknown>;
+  read: () => Record<string, number>;
+  write: (handled: Record<string, number>) => void;
+  halted: () => boolean;
+};
+
+/** The part that runs agents is large; it loads when one runs. */
+const runtime = () => import("./agent-task");
+
+/** A run of an earlier session goes on (or waits) only when its runner is there: loaded once, as soon as one is seen. */
+export function watchOpenAgentRuns(): void {
+  let off: () => void = () => undefined;
+  const look = () => {
+    if (!agentRuns.list().some(isOpen)) return;
+    off();
+    void runtime().then(({ wireAgentRuns }) => wireAgentRuns());
+  };
+  off = agentRuns.subscribe(look);
+  look();
+}
+
+const dueHost = (): DueAgentHost => ({
+  agents: agentItems,
+  start: async (agent) =>
+    (await runtime()).runAgentAsTool(agent.id, agent.spec?.goal ?? "", {
+      trigger: "schedule",
+      item: agent,
+    }),
+  submit: (action) => governance.submit(action),
+  read: () => readLocalState<Record<string, number>>(DUE_KEY) ?? {},
+  write: (handled) => writeState(DUE_KEY, handled),
+  halted: () => autonomy.getSnapshot().halted,
+});
+
+/** When an agent runs by itself: the owner's own words for it, else its manifest's. */
+export const agentSchedule = (agent: AgentItem): string =>
+  agentMemory.choice(agent.id).schedule || agent.spec?.schedule || "";
+
+/** What a run that waits asks for, as an item of the approval list. Its yes goes on to the main process's question. */
+function waitingItem(run: AgentRunRecord): GovAction & { id: string } {
+  return {
+    id: `gov:agent-run:${run.id}`,
+    kind: "system",
+    title: `Agent — ${run.agentName}`,
+    rationale: run.waiting?.question ?? `${run.agentName} waits for you.`,
+    risk: run.steps.some((step) => step.risk === "exec") ? "risky" : "review",
+    evidence: run.waiting?.lines.slice(0, EVIDENCE_FILES) ?? [],
+    dryRun: async () => ({ ok: true, detail: run.progress.line }),
+    apply: async () => {
+      const { approveAgentRun, declineAgentRun, waitForAgentRun } = await runtime();
+      const started = await approveAgentRun(run.id);
+      if (!started.ok) return { ok: false, detail: started.error };
+      const done = await waitForAgentRun(run.id, 15 * 60_000);
+      if (isOpen(done)) await declineAgentRun(run.id);
+      return { ok: done.status === "done", detail: done.report.slice(0, 400) || done.status };
+    },
+  };
+}
+
+/**
+ * The enabled agents whose time has come, on the idle pass (no timer of its own). An agent seen for the first time only
+ * gets a mark: nothing runs for a time before that, and a long gap is one run. A run here only looks.
+ */
+export async function runDueAgents(
+  now = Date.now(),
+  host: DueAgentHost = dueHost(),
+): Promise<string[]> {
+  if (host.halted()) return [];
+  const handled = { ...host.read() };
+  const ran: string[] = [];
+  const due: AgentItem[] = [];
+  for (const agent of await host.agents()) {
+    if (!agent.enabled || !agent.spec || agent.specErrors?.length) continue;
+    const rule = parseRecurrence(agentSchedule(agent));
+    const at = rule ? lastOccurrence(rule, now) : null;
+    if (at === null) continue;
+    const seen = handled[agent.id];
+    if (seen === undefined || at > seen) handled[agent.id] = at;
+    if (seen !== undefined && at > seen) due.push(agent);
+  }
+  // Marked before they run, so a run that breaks off is not started again on every pass.
+  host.write(handled);
+  for (const agent of due) {
+    if (host.halted()) break;
+    const run = await host.start(agent);
+    ran.push(agent.id);
+    if (run.waiting?.reason === "approval")
+      void host.submit(waitingItem(run)).catch(() => undefined);
+  }
+  return ran;
 }

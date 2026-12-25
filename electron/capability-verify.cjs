@@ -3,9 +3,9 @@
 // A freshly imported skill / tool / agent / module / workflow / plugin is
 // written to disk *disabled*. It only becomes enabled after it really ran:
 //
-//   1. smoke test  — the pack is loaded inside sandbox.runIsolated() (the same
-//                    isolation Skills already use) and, when the pack declares
-//                    a self-test or example input, actually invoked.
+//   1. smoke test  — the pack is really run in the sandbox by the runtime of its
+//                    own kind (capability-kinds.cjs checkerOf: every action,
+//                    hook, step or example it declares), never only loaded.
 //   2. dependency  — if the run failed because something is missing (a Python
 //      resolution    import, a binary, a node module) the missing name is
 //                    matched against the real Install Manager catalog
@@ -17,12 +17,14 @@
 //                    card instead of a silent failure, plus a retry.
 //
 // Nothing here duplicates an installer or a sandbox: every real action is
-// delegated to sandbox.cjs, skills.cjs and toolchain.cjs.
+// delegated to tool-lifecycle.cjs, the runtimes and toolchain.cjs.
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 
-const sandbox = require("./sandbox.cjs");
-const skills = require("./skills.cjs");
+const capabilities = require("./capabilities.cjs");
+const kinds = require("./capability-kinds.cjs");
+const { removeTree } = require("./archive-safe.cjs");
 const toolchain = require("./toolchain.cjs");
 const toolLifecycle = require("./tool-lifecycle.cjs");
 
@@ -167,42 +169,6 @@ function manualGuide(name, tool, reason) {
 
 /* -------------------------------------------------------------- smoke test */
 
-const readJson = (file) => {
-  try {
-    return JSON.parse(fs.readFileSync(file, "utf8"));
-  } catch {
-    return null;
-  }
-};
-
-/** Node harness: load the entry with require(), then run its self-test. */
-function nodeHarness(entryFile, selfTest) {
-  const call = selfTest
-    ? `const fn = mod && (typeof mod[${JSON.stringify(selfTest.export || "selfTest")}] === "function"
-        ? mod[${JSON.stringify(selfTest.export || "selfTest")}]
-        : typeof mod.run === "function" ? mod.run
-        : typeof mod === "function" ? mod : null);
-      if (!fn) throw new Error("pack declares a self-test but exports no runnable function");
-      value = await fn(${JSON.stringify(selfTest.input ?? {})});
-      if (value === undefined) value = null;`
-    : `if (!mod || (typeof mod !== "object" && typeof mod !== "function"))
-        throw new Error("entry file exported nothing");`;
-  return `import { createRequire } from "node:module";
-import { writeFileSync } from "node:fs";
-const require = createRequire(${JSON.stringify(entryFile)});
-let value = null;
-try {
-  const mod = require(${JSON.stringify(entryFile)});
-  ${call}
-  writeFileSync("result.json", JSON.stringify({ ok: true, value }));
-  console.log("capability loaded");
-} catch (error) {
-  console.error(String(error && error.stack || error));
-  process.exit(1);
-}
-`;
-}
-
 /** The actions of a schema-2 tool manifest the sandbox can run (not kernel-backed). */
 function runnableToolActions(manifest) {
   const actions =
@@ -271,124 +237,122 @@ async function toolSmokeTest({ root, dir, id }) {
   };
 }
 
-/** Python harness: import the module by path, then run its self-test. */
-function pythonHarness(entryFile, selfTest) {
-  const name = JSON.stringify(selfTest?.export || "self_test");
-  const input = JSON.stringify(JSON.stringify(selfTest?.input ?? {}));
-  return `import importlib.util, json, sys
-spec = importlib.util.spec_from_file_location("friday_pack", ${JSON.stringify(entryFile)})
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-value = None
-${
-  selfTest
-    ? `fn = getattr(mod, ${name}, None) or getattr(mod, "run", None)
-if fn is None:
-    raise SystemExit("pack declares a self-test but exposes no runnable function")
-value = fn(json.loads(${input}))`
-    : ""
-}
-open("result.json", "w", encoding="utf-8").write(json.dumps({"ok": True, "value": value}, default=str))
-print("capability loaded")
-`;
-}
-
-function entryOf(dir, tree) {
-  const manifest =
-    tree === "skills"
-      ? readJson(path.join(dir, "skill.json"))
-      : readJson(path.join(dir, "manifest.json")) ||
-        readJson(path.join(dir, "plugin.json")) ||
-        readJson(path.join(dir, "tool.json")) ||
-        readJson(path.join(dir, "agent.json")) ||
-        readJson(path.join(dir, "workflow.json")) ||
-        readJson(path.join(dir, "module.json"));
-  const declared = manifest?.entry ? String(manifest.entry) : null;
-  const candidates = [
-    declared,
-    tree === "skills" ? "skill.mjs" : null,
-    "index.cjs",
-    "index.js",
-    "index.mjs",
-    "main.py",
-  ].filter(Boolean);
-  for (const candidate of candidates) {
-    const file = path.join(dir, candidate);
-    if (fs.existsSync(file) && fs.statSync(file).isFile())
-      return { manifest, file, name: candidate };
-  }
-  return { manifest, file: null, name: declared };
+/**
+ * The check of any other kind: the runtime's own `checkPack` over the loaded pack, with the same sandbox a run uses. What
+ * it found stands in `checks`, one line for each action, hook, step or example; `sha256` names the exact files.
+ */
+async function kindSmokeTest({ root, dir, tree, id, roots, catalog }) {
+  const pack = toolLifecycle.loadPack(dir, tree, id || "");
+  if (!pack.ok) return { ok: false, mode: "manifest", output: pack.error, value: null };
+  const { sha256 } = pack;
+  if (pack.draft)
+    return {
+      ok: false,
+      mode: "draft",
+      status: "draft",
+      output: kinds.KINDS[tree].noCode,
+      value: null,
+      sha256,
+    };
+  const check = kinds.checkerOf(tree);
+  if (!check)
+    return {
+      ok: false,
+      mode: "check",
+      output: `FRIDAY cannot test ${tree} here.`,
+      value: null,
+      sha256,
+    };
+  const where = roots || { appRoot: null, workspaceRoot: root };
+  const done = await check(pack, {
+    root,
+    id: pack.id,
+    roots: where,
+    catalog: catalog || capabilities.list(where).items,
+    runPack: toolLifecycle.runPack,
+    timeoutMs: 45_000,
+  });
+  const checks = Array.isArray(done?.checks) ? done.checks : [];
+  const failed = checks.filter((row) => row && row.ok !== true);
+  return {
+    ok: done?.ok === true,
+    mode: done?.mode || "check",
+    ...(done?.status ? { status: done.status } : {}),
+    output: [
+      done?.output,
+      ...(done?.ok === true
+        ? []
+        : [done?.error || failed.map((row) => `${row.name}: ${row.detail}`).join("\n")]),
+    ]
+      .filter(Boolean)
+      .join("\n"),
+    value: done?.value ?? null,
+    checks,
+    ...(Array.isArray(done?.tools) ? { tools: done.tools } : {}),
+    ...(Array.isArray(done?.commands) ? { commands: done.commands } : {}),
+    ...(done?.risk ? { risk: done.risk } : {}),
+    sha256,
+  };
 }
 
 /**
- * Run one installed capability through the real sandbox.
+ * Run one installed capability of any kind for real.
  * @returns {Promise<{ok:boolean, output:string, mode:string, value:any}>}
  */
-async function smokeTest({ root, dir, tree, id }) {
+async function smokeTest({ root, dir, tree, id, roots, catalog }) {
   if (!root) return { ok: false, mode: "sandbox", output: "No FRIDAY workspace is selected." };
   if (!dir || !fs.existsSync(dir))
     return { ok: false, mode: "sandbox", output: "The installed capability folder is missing." };
-  if (tree === "tools") return toolSmokeTest({ root, dir, id });
-
-  const { manifest, file, name } = entryOf(dir, tree);
-  const selfTest = manifest?.selfTest || manifest?.self_test || null;
-
-  if (!file) {
-    // Manifest-only capabilities (most workflows) have nothing to execute; the
-    // honest check is that the manifest parses and declares no missing entry.
-    if (name)
-      return { ok: false, mode: "manifest", output: `entry file "${name}" is missing on disk` };
-    return manifest
-      ? {
-          ok: true,
-          mode: "manifest",
-          output: "manifest validated (no executable entry)",
-          value: null,
-        }
-      : { ok: false, mode: "manifest", output: "no readable manifest" };
-  }
-
-  const allowNetwork = Boolean(
-    manifest?.allowNetwork ||
-    (Array.isArray(manifest?.capabilities) && manifest.capabilities.includes("web.access")) ||
-    (Array.isArray(manifest?.permissions) && manifest.permissions.includes("network")),
-  );
-
-  // Skills already have a real sandbox harness — reuse it exactly.
-  if (tree === "skills" && file.endsWith(".mjs")) {
-    const code = fs.readFileSync(file, "utf8");
-    const source = selfTest
-      ? skills.harness(code, selfTest.input ?? {})
-      : `${code}\nimport { writeFileSync } from "node:fs";\nif (typeof run !== "function") { console.error("skill does not define run(input)"); process.exit(1); }\nwriteFileSync("result.json", JSON.stringify({ ok: true, value: null }));\nconsole.log("skill loaded");\n`;
-    const result = await sandbox.runIsolated({
-      root,
-      code: source,
-      language: "node",
-      timeoutMs: 30000,
-      allowNetwork,
-    });
+  try {
+    if (tree === "tools") return await toolSmokeTest({ root, dir, id });
+    if (kinds.KINDS[tree]) return await kindSmokeTest({ root, dir, tree, id, roots, catalog });
+  } catch (error) {
     return {
-      ok: Boolean(result.ok && result.result?.ok),
-      mode: selfTest ? "self-test" : "load",
-      output: result.output || "",
-      value: result.result?.value ?? null,
+      ok: false,
+      mode: "check",
+      output: `The test itself failed: ${String(error?.message || error)}`,
+      value: null,
     };
   }
+  // A model row has nothing to run: that its manifest reads is all there is to check.
+  return kinds.manifestIn(dir, tree).manifest
+    ? { ok: true, mode: "manifest", output: "manifest read", value: null }
+    : { ok: false, mode: "manifest", output: "no readable manifest" };
+}
 
-  const python = file.endsWith(".py");
-  const result = await sandbox.runIsolated({
+/**
+ * Tests a draft of any kind without installing it: it is written to a throwaway workspace the way an install writes it,
+ * checked there, and deleted. No real id, switch or record is touched. `{ ok, checks, output, derivedRisk, draft?, ms }`.
+ */
+async function verifyCandidate({ root, roots }, { tree, pack }) {
+  const started = Date.now();
+  const base = path.join(
     root,
-    code: python ? pythonHarness(file, selfTest) : nodeHarness(file, selfTest),
-    language: python ? "python" : "node",
-    timeoutMs: 45000,
-    allowNetwork,
-  });
-  return {
-    ok: Boolean(result.ok && result.result?.ok),
-    mode: selfTest ? "self-test" : "load",
-    output: result.output || "",
-    value: result.result?.value ?? null,
-  };
+    "temporary",
+    "processing",
+    `check-${crypto.randomBytes(6).toString("hex")}`,
+  );
+  try {
+    const written = capabilities.installPack({ appRoot: null, workspaceRoot: base }, pack, tree);
+    if (!written.ok)
+      return { ok: false, error: written.error, checks: [], ms: Date.now() - started };
+    const test = await smokeTest({ root, dir: written.path, tree, id: written.id, roots });
+    const loaded = toolLifecycle.loadPack(written.path, tree, written.id);
+    return {
+      ok: test.ok,
+      checks: test.checks || [],
+      output: test.output,
+      value: test.value ?? null,
+      ...(test.ok ? {} : { error: String(test.output || "").slice(-1200) }),
+      ...(written.draft ? { draft: true } : {}),
+      ...(written.skippedFiles ? { skippedFiles: written.skippedFiles } : {}),
+      derivedRisk: loaded.ok ? loaded.derived : "exec",
+      ms: Date.now() - started,
+    };
+  } finally {
+    removeTree(base);
+    capabilities.invalidate();
+  }
 }
 
 /* ------------------------------------------------------------ orchestration */
@@ -422,7 +386,7 @@ async function installDependency(root, name, emit) {
 
 /** Declared runtime requirements, checked through the real Install Manager. */
 function declaredDependencies(dir, tree) {
-  const { manifest } = entryOf(dir, tree);
+  const { manifest } = kinds.manifestIn(dir, tree);
   const raw = [
     ...(Array.isArray(manifest?.requiresTools) ? manifest.requiresTools : []),
     ...(Array.isArray(manifest?.dependencies) ? manifest.dependencies : []),
@@ -437,10 +401,10 @@ function declaredDependencies(dir, tree) {
  * @returns {Promise<{ok:boolean, status:string, error?:string, guide?:object,
  *                    installed?:string[], attempts:object[]}>}
  */
-async function verifyCapability({ root }, { id, tree, dir }, options = {}) {
+async function verifyCapability({ root, roots }, { id, tree, dir }, options = {}) {
   const emit = typeof options.emit === "function" ? options.emit : () => {};
-  // A tool with no code yet has nothing to test, and nothing is installed for it.
-  const draft = tree === "tools" && dir ? toolLifecycle.loadPack(dir) : null;
+  // Something with no code yet has nothing to test, and nothing is installed for it.
+  const draft = kinds.KINDS[tree] && dir ? toolLifecycle.loadPack(dir, tree, id) : null;
   const allowInstall = options.allowInstall !== false && !draft?.draft;
   const attempts = [];
   const installed = [];
@@ -485,8 +449,10 @@ async function verifyCapability({ root }, { id, tree, dir }, options = {}) {
 
   for (let round = 0; round < 3; round += 1) {
     emit({ phase: round === 0 ? "Testing" : "Retesting", id });
-    const test = await smokeTest({ root, dir, tree, id });
-    const tested = test.sha256 ? { sha256: test.sha256 } : {};
+    const test = await smokeTest({ root, dir, tree, id, roots });
+    const tested = {};
+    for (const key of ["sha256", "checks", "tools", "commands", "risk"])
+      if (test[key]) tested[key] = test[key];
     attempts.push({ ok: test.ok, mode: test.mode, output: String(test.output || "").slice(-2000) });
     if (test.ok)
       return {
@@ -546,6 +512,7 @@ module.exports = {
   isAutomatable,
   manualGuide,
   smokeTest,
+  verifyCandidate,
   declaredDependencies,
   installDependency,
   verifyCapability,

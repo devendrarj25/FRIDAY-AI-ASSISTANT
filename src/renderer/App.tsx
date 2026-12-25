@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider, createRouter, createMemoryHistory } from "@tanstack/react-router";
 
 import { RouteError, RoutePending } from "@/components/friday/PageStates";
+import { PAGE_SCROLLERS } from "@/lib/friday/page-scroll";
 import { routeTree } from "@/routeTree.gen";
 
 /**
@@ -17,6 +18,7 @@ export const router = createRouter({
   context: { queryClient },
   history: createMemoryHistory({ initialEntries: ["/"] }),
   scrollRestoration: true,
+  scrollToTopSelectors: PAGE_SCROLLERS,
   // A route that throws shows the message, Retry and a way back inside the shell. A section that is slow
   // to arrive shows a waiting state after 200 ms, and keeps it for at least 300 ms so it never flashes.
   defaultErrorComponent: RouteError,

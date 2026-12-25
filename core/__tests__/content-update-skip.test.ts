@@ -196,6 +196,45 @@ describe("Update content never overwrites or deletes the owner's items", () => {
   });
 });
 
+describe("what a release placed may run, and nothing that came with a file does", () => {
+  const caps = require_(path.resolve(process.cwd(), "electron/capabilities.cjs"));
+  const trust = require_(path.resolve(process.cwd(), "electron/capability-trust.cjs"));
+  const code = "export async function run() { return { ok: true }; }\n";
+  const put = (at: string, id: string, extra: Record<string, unknown> = {}) => {
+    putItem(at, id, { name: id.split("/").pop()!, version: "1.0.0", ...extra });
+    fs.writeFileSync(path.join(at, id, "skill.mjs"), code);
+  };
+  const item = (root: string, id: string) =>
+    caps.getById({ appRoot: null, workspaceRoot: root }, id);
+
+  it("is on as it was placed, off once somebody changed it, and a rollback takes the trust back", async () => {
+    const { root, staged, scan } = setup();
+    const id = "skills/core/gamma";
+    put(staged, id);
+    await apply(root, scan, builtins([]));
+    expect(trust.trustOf(root, id)).toMatchObject({ status: "release" });
+    expect(item(root, id)).toMatchObject({ enabled: true });
+    const body = fs.readFileSync(path.join(root, id, "skill.mjs"), "utf8");
+    fs.writeFileSync(path.join(root, id, "skill.mjs"), `${body}\n// swapped\n`);
+    expect(item(root, id)).toMatchObject({ enabled: false, changedOnDisk: true });
+    fs.writeFileSync(path.join(root, id, "skill.mjs"), body);
+    put(staged, id, { version: "1.1.0" });
+    const second = await apply(root, scan, builtins([]));
+    expect(item(root, id)).toMatchObject({ enabled: true, version: "1.1.0" });
+    expect(importer.rollbackImport({ root, backup: second.backup }).ok).toBe(true);
+    expect(item(root, id)).toMatchObject({ enabled: true, version: "1.0.0" });
+  });
+
+  it("names what a plain import placed, which stays off until its check", async () => {
+    const { root, staged } = setup();
+    put(staged, "skills/custom/theirs", { enabled: true, provenance: "release-content" });
+    const scan = { ok: true, id: "t3", contentRoot: staged, layout: "repo" };
+    const result = await apply(root, scan, builtins([]));
+    expect(result.capabilities).toEqual(["skills/custom/theirs"]);
+    expect(item(root, "skills/custom/theirs")).toMatchObject({ enabled: false, untested: true });
+  });
+});
+
 describe("outside the packaged app nothing changes", () => {
   it("with no built-ins manifest every item lands exactly as before, with no provenance written", async () => {
     const { root, staged, scan } = setup();

@@ -102,7 +102,8 @@ describe("ipc budget table", () => {
     expect(handles).toContain("capabilities:reset-builtin");
     expect(ipc.timeoutMs("capabilities:reset-builtin")).toBe(ipc.QUICK_MS);
     expect(table.CHANNEL_CLASS["chat:parallel"]).toBe("stream");
-    expect(table.CHANNEL_CLASS["agents:run"]).toBe("stream");
+    // It waits for the owner's answer and sends no event meanwhile, so no silence may end it.
+    expect(table.CHANNEL_CLASS["agents:run"]).toBe("long-job");
     expect(table.CHANNEL_CLASS["doctor:run"]).toBe("long-job");
     expect(table.CHANNEL_CLASS["models:pull"]).toBe("long-job");
     expect(table.CHANNEL_CLASS["models:download"]).toBe("long-job");

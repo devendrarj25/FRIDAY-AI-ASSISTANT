@@ -11,7 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { chooseModules } from "../../src/lib/friday/brain/module-router";
+import { chooseModules } from "../../src/lib/friday/brain/module-choice";
 import { observeBrain, noteObserve } from "../../src/lib/friday/brain/observe";
 import type { ModulePackManifest } from "../../src/lib/friday/brain/module-forge";
 
@@ -143,7 +143,7 @@ describe("app catalog vs workspace runtime", () => {
     const workspaceRoot = temp();
     const listed = modules.list({ appRoot: APP, workspaceRoot }).modules;
     expect(listed.some((item) => item.id === "modules/repo-import")).toBe(true);
-    expect(listed.find((item) => item.id === "modules/repo-import")?.enabled).toBe(true);
+    expect(listed.find((item) => item.id === "modules/repo-import")?.enabled).toBe(false);
     expect(listed.find((item) => item.id === "modules/repo-import")?.risk).toBe("exec");
     expect(listed.find((item) => item.id === "modules/system/folder-inventory")?.enabled).toBe(
       false,
@@ -158,9 +158,7 @@ describe("app catalog vs workspace runtime", () => {
       .list({ appRoot: APP, workspaceRoot })
       .items.filter((item) => item.tree === "modules");
     expect(page.map((item) => item.id)).toContain("modules/system/folder-inventory");
-    expect(listed.filter((item) => item.enabled).map((item) => item.id)).toEqual([
-      "modules/repo-import",
-    ]);
+    expect(listed.filter((item) => item.enabled)).toEqual([]);
   });
 
   it("Enable writes capabilities.json and calls kernel module.toggle", async () => {
@@ -313,7 +311,7 @@ describe("desktop IPC wiring", () => {
 
   it("lists and invokes through capabilityRoots() so app packs are visible", () => {
     expect(main).toContain("fridayModules.list(capabilityRoots())");
-    expect(main).toContain("fridayModules.invoke(capabilityRoots()");
+    expect(main).toMatch(/fridayModules\.invoke\(\s*capabilityRoots\(\)/);
     expect(main).toContain("fridayModules.setEnabled(capabilityRoots()");
     expect(main).toContain('kernelRequest("module.toggle"');
     expect(main).toContain("allowDisabled: Boolean(options && options.allowDisabled)");

@@ -8,14 +8,8 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 
-import {
-  fileModuleGapDraft,
-  forgeModule,
-  looksLikeModuleGap,
-  resetModuleGapDrafts,
-  type ModuleForgeHost,
-  type ModulePackWrite,
-} from "../../src/lib/friday/brain/module-forge";
+import { forgeModule } from "../../src/lib/friday/brain/module-forge";
+import type { ForgePack, PackForgeHost } from "../../src/lib/friday/brain/tool-forge-packs";
 import type { GovAction, GovItem } from "../../src/lib/friday/self/governance";
 
 const require = createRequire(import.meta.url);
@@ -27,6 +21,10 @@ const capabilities = require("../../electron/capabilities.cjs") as {
   ) => { ok: boolean; id?: string; path?: string; error?: string };
 };
 const verify = require("../../electron/capability-verify.cjs") as {
+  verifyCandidate: (
+    where: { root: string; roots: { appRoot: string; workspaceRoot: string } },
+    draft: { tree: string; pack: unknown },
+  ) => Promise<{ ok: boolean; error?: string; derivedRisk?: string; ms?: number }>;
   verifyCapability: (
     roots: { root: string },
     pack: { id: string; tree: string; dir: string },
@@ -42,7 +40,6 @@ const temp = () => {
 };
 afterEach(() => {
   for (const dir of temps.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
-  resetModuleGapDrafts();
 });
 
 const GOAL = "build me a module that lists CSV columns in a folder";
@@ -105,59 +102,24 @@ function rejected(): Promise<GovItem> {
   });
 }
 
-async function sandboxVerify(pack: ModulePackWrite) {
-  const sandboxRoot = temp();
-  const installed = capabilities.installPack({ workspaceRoot: sandboxRoot }, pack, "modules");
-  if (!installed.ok || !installed.id || !installed.path) {
-    return { ok: false, error: installed.error || "sandbox installPack failed" };
-  }
-  const checked = await verify.verifyCapability(
-    { root: sandboxRoot },
-    { id: installed.id, tree: "modules", dir: installed.path },
-    { allowInstall: false },
+/** The app's own throwaway check: the draft is written to a folder that is no capability, tried and deleted. */
+function sandboxVerify(pack: ForgePack) {
+  const root = temp();
+  return verify.verifyCandidate(
+    { root, roots: { appRoot: path.resolve(__dirname, "../.."), workspaceRoot: root } },
+    { tree: "modules", pack },
   );
-  if (!checked.ok) return { ok: false, error: checked.error || "sandbox run failed" };
-  return checked.mode ? { ok: true, mode: checked.mode } : { ok: true };
 }
 
-function hostFor(ownerRoot: string, extra: Partial<ModuleForgeHost> = {}): ModuleForgeHost {
+function hostFor(ownerRoot: string, extra: Partial<PackForgeHost> = {}): PackForgeHost {
   return {
     complete: async () => ({ ok: true, text: JSON.stringify(DRAFT) }),
-    sandboxVerify,
-    installPack: async (pack) =>
-      capabilities.installPack({ workspaceRoot: ownerRoot }, pack, "modules"),
+    check: sandboxVerify,
+    write: async (pack) => capabilities.installPack({ workspaceRoot: ownerRoot }, pack, "modules"),
     submit: autoApprove,
     ...extra,
   };
 }
-
-describe("looksLikeModuleGap", () => {
-  it("matches an explicit module request and ignores greetings and skills", () => {
-    expect(looksLikeModuleGap(GOAL)).toBe(true);
-    expect(looksLikeModuleGap("create me a module that inspects logs")).toBe(true);
-    expect(looksLikeModuleGap("hello there")).toBe(false);
-    expect(looksLikeModuleGap("build me a skill that counts words")).toBe(false);
-    expect(looksLikeModuleGap("build me an agent that files invoices")).toBe(false);
-  });
-});
-
-describe("fileModuleGapDraft", () => {
-  it("queues an install proposal and does not write a folder", () => {
-    const ownerRoot = temp();
-    const draft = fileModuleGapDraft(GOAL);
-    expect(draft.stage).toBe("planning");
-    expect(draft.log.some((line) => /module-forge draft/i.test(line.text))).toBe(true);
-    expect(fs.existsSync(path.join(ownerRoot, "modules"))).toBe(false);
-  });
-
-  it("core brain files that draft when a genuine module gap is asked", async () => {
-    resetModuleGapDrafts();
-    const { coreBrain } = await import("../../src/lib/friday/brain/core-brain");
-    const cognition = await coreBrain.cognize(GOAL, { mode: "manual" });
-    expect(cognition.notes.join(" ")).toMatch(/module-forge draft/i);
-    expect(cognition.tools.some((tool) => tool.query === "module-forge" && !tool.ok)).toBe(true);
-  });
-});
 
 describe("forgeModule", () => {
   it("fails honestly without a desktop writer or injected host", async () => {

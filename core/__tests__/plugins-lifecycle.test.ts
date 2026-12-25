@@ -41,7 +41,7 @@ const manifest = (id: string, name: string) =>
     hooks: ["on-turn-complete"],
   });
 const code = (name: string) =>
-  `module.exports={register(){},"on-turn-complete":async function(payload,ctx){ctx.fs.writeFile("seen.json",JSON.stringify({by:${JSON.stringify(name)},prompt:payload&&payload.prompt}));return {ok:true};},selfTest(){return {ok:true,loaded:true};}};\n`;
+  `module.exports={register(){},"on-turn-complete":async function(payload,ctx){ctx.fs.writeFile("seen.json",JSON.stringify({by:${JSON.stringify(name)},runId:payload&&payload.runId}));return {ok:true};},selfTest(){return {ok:true,loaded:true};}};\n`;
 
 const repoZip = zipSync({
   "demo-plugins-main/README.md": strToU8("# demo"),
@@ -111,20 +111,21 @@ describe("plugin life cycle", () => {
       expect(ids.length).toBe(2);
       const first = ids[0]!;
       // Off: the hook does not reach it. On: it does, and its own data folder gets the file.
-      const off = await plugins.dispatch(roots, "on-turn-complete", { prompt: "hi" }, {});
+      caps.setEnabled(roots, first, false);
+      const off = await plugins.dispatch(roots, "on-turn-complete", { runId: "hi" }, {});
       expect(fired(off).some((f) => f.id.endsWith(first.split("/").pop()!))).toBe(false);
       caps.setEnabled(roots, first, true);
       expect(plugins.setEnabled(roots, first, true).ok).toBe(true);
-      const on = await plugins.dispatch(roots, "on-turn-complete", { prompt: "hello" }, {});
+      const on = await plugins.dispatch(roots, "on-turn-complete", { runId: "hello" }, {});
       expect(fired(on).filter((f) => f.id.endsWith(first.split("/").pop()!) && f.ok).length).toBe(
         1,
       );
       const slug = first.split("/").pop()!;
       const seen = path.join(ws, "plugins", "data", slug, "seen.json");
-      expect(JSON.parse(fs.readFileSync(seen, "utf8"))).toMatchObject({ prompt: "hello" });
+      expect(JSON.parse(fs.readFileSync(seen, "utf8"))).toMatchObject({ runId: "hello" });
       caps.setEnabled(roots, first, false);
       plugins.setEnabled(roots, first, false);
-      const after = await plugins.dispatch(roots, "on-turn-complete", { prompt: "again" }, {});
+      const after = await plugins.dispatch(roots, "on-turn-complete", { runId: "again" }, {});
       expect(fired(after).some((f) => f.id.endsWith(slug))).toBe(false);
       expect(caps.uninstallPack(roots, first).ok).toBe(true);
       expect(caps.list(roots).items.some((i: Any) => i.id === first)).toBe(false);

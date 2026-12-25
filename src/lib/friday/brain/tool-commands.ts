@@ -1,12 +1,16 @@
 /**
- * FRIDAY · tool commands
+ * FRIDAY · capability commands
  *
- * The grammar of tool management in chat and voice: a phrase in English, Hinglish or Hindi becomes one `ToolCommand`,
- * or null when it is not about FRIDAY's tools. tool-manager.ts carries the command out. Reading comes first: a
+ * The one grammar of managing tools, skills, plugins, agents, workflows and modules in chat and voice: a phrase in
+ * English, Hinglish or Hindi becomes one `ToolCommand`, or null when it is not about them. `parseToolCommand` reads the
+ * word tool; `parseCapabilityCommand` reads any of the six kinds through the same rules. "Skill", "agent" and "module"
+ * are everyday words too, so those kinds are read more strictly. tool-manager.ts carries the command out. Reading comes first: a
  * question ("why is the clipboard tool off", "clipboard tool band kyun hai") is only ever answered, never turned into
  * a switch, and a refusal ("don't turn off the shell tool", "shell tool band mat karo") changes nothing. Every
  * command names the word tool (or toolkit, टूल, औज़ार), so ordinary conversation never reaches a change.
  */
+
+import { asToolLine, headKind, kindsNamed, type CapabilityKindTree } from "./capability-words";
 
 export type ToolListFilter =
   | ""
@@ -50,7 +54,7 @@ export type ToolCommand =
   /** Every missing program of one tool, or of all tools. */
   | { kind: "install-missing"; target?: string }
   | { kind: "install-tool"; target: string }
-  | { kind: "import" }
+  | { kind: "import"; url?: string }
   | { kind: "pin" | "unpin"; target: string }
   | { kind: "history"; target?: string; today?: boolean; most?: boolean }
   | { kind: "failed"; today?: boolean }
@@ -62,6 +66,18 @@ export type ToolCommand =
   | { kind: "export"; target: string }
   | { kind: "duplicate"; target: string; name?: string }
   | { kind: "update"; target: string; checkOnly?: boolean }
+  /** Is there something newer for the ones the owner added. */
+  | { kind: "update-all" }
+  /** Forget its failures, and the built-in version back over a changed copy. */
+  | { kind: "reset"; target: string }
+  /** End what is running: one, or all of this kind. */
+  | { kind: "stop"; target?: string }
+  /** What it would do, without doing it. */
+  | { kind: "preview"; target: string; rest: string }
+  /** When a workflow runs by itself; "on demand" ends that. */
+  | { kind: "schedule"; target: string; when: string }
+  /** What the plugins noticed. */
+  | { kind: "insights" }
   | { kind: "forge-status" }
   | { kind: "open"; target?: string; section?: ToolPageSection };
 
@@ -196,6 +212,10 @@ const DEVANAGARI: [RegExp, string][] = (
 const romanize = (prompt: string): string => {
   let text = String(prompt ?? "").replace(/[’]/g, "'");
   for (const [from, to] of DEVANAGARI) text = text.replace(from, to);
+  // "nayi skill", "gunta wali skill": the word before the noun follows its gender, the rules read one form.
+  text = text
+    .replace(/\bnay[ie]\s+(?=(?:tools?|toolkits?)\b)/gi, "naya ")
+    .replace(/\bwali\s+(?=(?:(?:ek|naya|nayi)\s+)*(?:tools?|toolkits?)\b)/gi, "wala ");
   return text.replace(/।/g, ".");
 };
 
@@ -370,7 +390,7 @@ export function parseToolCommand(prompt: string): ToolCommand | null {
 
 /** `text` keeps the owner's own letters; `asked` says the line ended in a question mark. */
 function parseWords(text: string, asked: boolean): ToolCommand | null {
-  if (!text || text.length > 400 || !TOOL_WORD.test(text)) return null;
+  if (!text || text.length > 600 || !TOOL_WORD.test(text)) return null;
   const lower = text
     .toLowerCase()
     .replace(/[?!.]+$/, "")
@@ -729,6 +749,12 @@ function parseList(lower: string): ToolCommand | null {
     const filter = filterFrom(lower.replace(/^.*?\b(?:that|which)\s+/, ""));
     if (filter) return { kind: "list", filter };
   }
+  // "aapki skills kya hain", "tools kaun kaun se hain"
+  m =
+    /^(?:tumhare|tumhari|aapke|aapki|mere|meri)\s+(?:paas\s+)?tools?\s+(?:kya(?:\s+kya)?|kaun(?:\s+kaun)?\s*s[aei]|kaunse|kaunsi|bata\w*)(?:\s+(?:hai|hain))?$/.exec(
+      lower,
+    ) ?? /^tools?\s+(?:kaun(?:\s+kaun)?\s*s[aei]|kaunse|kaunsi)\s+(?:hai|hain)$/.exec(lower);
+  if (m) return { kind: "list", filter: "" };
   if (/^(?:your|my)\s+tools(?:\s+list)?$/.test(lower)) return { kind: "list", filter: "" };
   return null;
 }
@@ -852,6 +878,20 @@ function parseChange(line: string, own: (part: string) => string): ToolCommand |
     re(`^(?:update|upgrade)\\s+${X}\\s+(?:tool|toolkit)$`).exec(line) ??
     re(`^(.{2,60}?)\\s+(?:tool|toolkit)\\s+(?:ko\\s+)?(?:update|upgrade)${KAR}$`).exec(line);
   if (m && target(m[1])) return { kind: "update", target: target(m[1]) };
+
+  // every added one at once
+  if (
+    /^(?:update|upgrade)\s+(?:all\s+)?(?:the\s+|my\s+|your\s+)?tools$/.test(line) ||
+    re(
+      `^(?:(?:sab|saare|sare|sabhi|mere)\\s+){1,3}tools?\\s+(?:ko\\s+)?(?:update|upgrade)${KAR}$`,
+    ).test(line)
+  )
+    return { kind: "update-all" };
+
+  m =
+    re(`^reset\\s+${X}\\s+(?:tool|toolkit)$`).exec(line) ??
+    re(`^(.{2,60}?)\\s+(?:tool|toolkit)\\s+(?:ko\\s+)?reset${KAR}$`).exec(line);
+  if (m && target(m[1])) return { kind: "reset", target: target(m[1]) };
 
   // bringing a tool in
   if (
@@ -1033,4 +1073,269 @@ function parseSwitch(lower: string): ToolCommand | null {
     ...(action ? { action } : {}),
     ...(/s$/.test(m[2]!) && !action ? { plural: true } : {}),
   };
+}
+
+/* ------------------------------------------------------------- the other kinds */
+
+export type CapabilityCommand = { tree: CapabilityKindTree; command: ToolCommand };
+
+/** Words that stand around a list request; a line with another word in it ("in this course") is conversation. */
+const LIST_WORDS = new Set(
+  (
+    "list show display give me tell all my your the installed available of you have can use i do did are is there how many " +
+    "what which one ones these on off enabled disabled active currently right now that need needs setup set up broken " +
+    "missing not working ready pinned own custom added add made created imported asking ask first got please kaun kon se " +
+    "si sa kaunse kaunsi kitne kitni sab sabhi saare sare mere meri apne apni tumhare tumhari aapke aapki paas hai hain " +
+    "hoon dikhao dikha do batao bata ki ke ka kya mujhe chalu band maine mene banaye banayi ye yeh with by today " +
+    "tool tools toolkit toolkits friday abhi"
+  ).split(" "),
+);
+/** Words that may follow the name of an item in a question about its state. */
+const STATE_TAIL = new Set(
+  (
+    "did does do not is was were has have it fail failed failing fails work works working worked run runs ran running stop " +
+    "stopped on off enabled disabled active broken ready ok okay fine available paused down the last time today yesterday " +
+    "again right now still always keep keeps switched turned kyun kyu kyon hai hain hua hui ho raha rahi rahe gaya gayi nahi " +
+    "nahin kar kaam band chalu fail theek thik sahi kharab abhi ab aaj kal chal chala kya to safe use used need needs"
+  ).split(" "),
+);
+/** Speaks of people, study or property, not of a part of FRIDAY. */
+const OF_THE_WORLD =
+  /\b(?:real estate|property|estate|insurance|salary|pays?|careers?|resume|interview|course|syllabus|semester|exams?|chapters?|lessons?|teachers?|students?|school|college|company|companies|football|cricket|movie|actors?|rent|sell my|buy a|visa|human|person|people|hire|secret agents?|job market|solar|npm|node\.?js?|typescript|java|django|import error)\b/i;
+
+const onlyFrom = (part: string, allowed: Set<string>, extra: string[] = []): boolean =>
+  (part.toLowerCase().match(/[\p{L}\p{N}'-]+/gu) ?? []).every(
+    (word) => allowed.has(word) || extra.includes(word),
+  );
+
+/** "test skill swot", "plugin break-reminder on karo": the kind's word first, its name after it. */
+function nameLast(text: string): string {
+  return text
+    .replace(
+      /^what\s+(?:inputs?|values?|details)\s+does\s+(.{2,60}?)\s+tool\s+(?:take|need|want)$/i,
+      (_all, name: string) => `what does ${name} tool do`,
+    )
+    .replace(
+      /^((?:run|use|execute|test|verify|fix|repair|explain|describe|open|export|duplicate|pin|unpin|update|reset|preview|check|stop)|what does|tell me about|roll ?back)\s+(?:the\s+|my\s+)?tool\s+(?:called\s+|named\s+)?(?!(?:that|which|to|for|jo|ka|ki|ke|page|history|runs|activity|section|status)\b)([\w.-]+(?:\s+[\w.-]+){0,3})$/i,
+      (_all, verb: string, name: string) => `${verb} the ${name} tool`,
+    )
+    .replace(
+      /^tool\s+(?!(?:ka|ki|ke|ko|kya|kaun|kon|jo|banao|bana|wala|ready)\b)([\w.-]+(?:\s+[\w.-]+){0,3}?)\s+((?:ko\s+)?(?:on|off|chalu|band|shuru|hatao|hata do|delete|remove|test|check|run|theek|thik|chalao|chala do|update|export|pin|reset)(?:\s+kar\s*(?:o|do|dena|na)?)?)$/i,
+      (_all, name: string, verb: string) => `${name} tool ${verb}`,
+    );
+}
+
+const CLOCK: [RegExp, string][] = (
+  [
+    ["रोज़ाना|रोजाना", "rozana"],
+    ["रोज़|रोज", "roz"],
+    ["हर", "har"],
+    ["सुबह", "subah"],
+    ["शाम", "shaam"],
+    ["रात", "raat"],
+    ["दोपहर", "dopahar"],
+    ["बजे", "baje"],
+    ["दिन", "din"],
+    ["घंटे|घण्टे", "ghante"],
+    ["मिनट", "minute"],
+    ["सोमवार", "somvar"],
+    ["मंगलवार", "mangalvar"],
+    ["बुधवार", "budhvar"],
+    ["गुरुवार", "guruvar"],
+    ["शुक्रवार", "shukravar"],
+    ["शनिवार", "shanivar"],
+    ["रविवार", "ravivar"],
+    ["शेड्यूल", "schedule"],
+  ] as [string, string][]
+).map(([source, roman]) => [word(source), roman]);
+
+/** Commands only some kinds have, on the line written with the word tool. */
+function parseSpecial(line: string, tree: CapabilityKindTree): ToolCommand | null {
+  // The hour and the rhythm of a workflow, in one script.
+  const text = CLOCK.reduce((said, [from, to]) => said.replace(from, to), line);
+  const lower = text
+    .toLowerCase()
+    .replace(/[?!.]+$/, "")
+    .trim();
+  /** A part of the line as it was typed: a path keeps its letters. */
+  const own = (part: string): string => {
+    const at = lower.lastIndexOf(part);
+    return at >= 0 ? text.slice(at, at + part.length) : part;
+  };
+  const url = /https?:\/\/[^\s"'<>]+/i.exec(text)?.[0].replace(/[).,;]+$/, "");
+  if (url && /\b(?:install|add|import|clone|download|get|laga\w*|la[ao]|le aao)\b/.test(lower))
+    return { kind: "import", url };
+  if (
+    tree === "plugins" &&
+    (/\b(?:what|which)\s+(?:did\s+|have\s+)?(?:my\s+|your\s+|the\s+)?tools?\s+(?:notice|noticed|found|find|say|said|report|reported|seen?)\b/.test(
+      lower,
+    ) ||
+      /^(?:show\s+(?:me\s+)?)?(?:the\s+|my\s+)?tools?\s+(?:insights?|reports?|findings|alerts)(?:\s+(?:dikhao|batao))?$/.test(
+        lower,
+      ) ||
+      /\b(?:insights?|findings|alerts)\s+(?:from|of)\s+(?:my\s+|the\s+)?tools?\b/.test(lower) ||
+      /\btools?\s+ne\s+kya\b/.test(lower))
+  )
+    return { kind: "insights" };
+  if (REFUSAL.test(lower) || QUESTION.test(lower)) return null;
+  let m: RegExpExecArray | null;
+  if (
+    /^(?:stop|halt|cancel|end|kill)\s+(?:all\s+)?(?:the\s+|my\s+|your\s+)?(?:running\s+)?tools(?:\s+(?:that\s+are\s+)?running)?$/.test(
+      lower,
+    ) ||
+    /^(?:(?:sab|sabhi|saare|sare)\s+)?(?:chal\s+rahe\s+)?tools\s+(?:ko\s+)?(?:rok\s*(?:o|do)|stop\s+kar\s*(?:o|do))$/.test(
+      lower,
+    )
+  )
+    return { kind: "stop" };
+  m =
+    /^(?:stop|halt|cancel|end|kill)\s+(?:the\s+|my\s+|this\s+)?(?:running\s+)?(.{2,60}?)\s+tool(?:\s+run)?$/.exec(
+      lower,
+    ) ??
+    /^(.{2,60}?)\s+tool\s+(?:ko\s+)?(?:rok\s*(?:o|do)|stop\s+kar\s*(?:o|do|dena))$/.exec(lower);
+  if (m && cleanTarget(m[1]!)) return { kind: "stop", target: cleanTarget(m[1]!) };
+  if (tree === "agents" || tree === "workflows") {
+    m =
+      /^(?:preview|dry[- ]?run|simulate)\s+(?:the\s+|my\s+)?(.{2,60}?)\s+tool(?:\s+([\s\S]*))?$/.exec(
+        lower,
+      ) ??
+      /^(.{2,60}?)\s+tool\s+(?:ka|ko)\s+(?:preview|dry[- ]?run)(?:\s+(?:dikhao|batao|karo|kar do))?()$/.exec(
+        lower,
+      );
+    if (m && cleanTarget(m[1]!))
+      return { kind: "preview", target: cleanTarget(m[1]!), rest: own(m[2] ?? "").trim() };
+  }
+  if (tree === "workflows" || tree === "agents") {
+    m =
+      /^(?:unschedule|(?:stop|cancel|remove)\s+(?:the\s+)?schedule\s+(?:of|for))\s+(?:the\s+|my\s+)?(.{2,60}?)\s+tool$/.exec(
+        lower,
+      ) ?? /^(.{2,60}?)\s+tool\s+ka\s+(?:schedule|time)\s+(?:hatao|hata do|band karo)$/.exec(lower);
+    if (m && cleanTarget(m[1]!))
+      return { kind: "schedule", target: cleanTarget(m[1]!), when: "on demand" };
+    const WHEN =
+      "(?:every|each|daily|weekly|hourly|at|on|roz|rozana|har|subah|shaam|sham|raat|dopahar|\\d)";
+    m =
+      re(
+        `^(?:schedule|run|start)\\s+(?:the\\s+|my\\s+)?(.{2,60}?)\\s+tool\\s+(?:for\\s+)?(${WHEN}\\b.{0,80})$`,
+      ).exec(lower) ??
+      re(
+        `^(.{2,60}?)\\s+tool\\s+(?:ko\\s+)?(${WHEN}\\b.{0,80}?)\\s+(?:chalao|chala do|chalana|schedule kar\\s*(?:o|do)|chalaya karo|par (?:chalao|lagao))$`,
+      ).exec(lower) ??
+      re(
+        `^(${WHEN}\\b.{0,60}?)\\s+(?:the\\s+|my\\s+)?(.{2,60}?)\\s+tool\\s+(?:schedule kar\\s*(?:o|do))$`,
+      ).exec(lower);
+    if (m && cleanTarget(m[1]!) && isWhen(m[2]!))
+      return { kind: "schedule", target: cleanTarget(m[1]!), when: m[2]!.trim() };
+  }
+  return null;
+}
+
+/** A time or a rhythm, not the subject of the run ("at the office" is no time). */
+const isWhen = (text: string): boolean =>
+  /\b(?:every|each|daily|weekly|hourly|roz|rozana|har)\b|\b\d{1,2}(?::\d{2})?\s*(?:am|pm|baje|o'?clock)\b|\b\d{1,2}:\d{2}\b/i.test(
+    text,
+  );
+
+/** What must hold before a line about a skill, an agent or a module is read as one about FRIDAY's own. */
+function plausible(
+  command: ToolCommand,
+  line: string,
+  toolLine: string,
+  tree: CapabilityKindTree,
+): boolean {
+  if (tree === "tools") return true;
+  const tail = toolLine.replace(/^[\s\S]*?\btools?\b/i, "");
+  switch (command.kind) {
+    case "list":
+      return onlyFrom(toolLine, LIST_WORDS, command.filter.split(" ")) && !OF_THE_WORLD.test(line);
+    case "health":
+      return !OF_THE_WORLD.test(line);
+    case "why":
+    case "failed":
+    case "check":
+      return onlyFrom(tail, STATE_TAIL) || /\b(?:health|status|haal|chahiye)\b/i.test(tail);
+    case "history":
+    case "unused":
+      return !OF_THE_WORLD.test(line);
+    case "can-do":
+      return (
+        command.explicit &&
+        !OF_THE_WORLD.test(line) &&
+        /\b(?:do you have|have you got|you have|tumhare|aapke|kya tum|kya aap|koi)\b|^(?:which|what)\s+tool\s+(?:can|could)\b|\b(?:kaun|kon)/i.test(
+          toolLine,
+        )
+      );
+    case "create":
+      // "I need an agent to sell my house" and "I want a skill that pays well" ask for a person or a trade.
+      return !(
+        OF_THE_WORLD.test(line) && /^(?:i|i'd|mujhe|write|make me a better)\b/i.test(toolLine)
+      );
+    case "create-ask":
+    case "create-help":
+      return !OF_THE_WORLD.test(line);
+    case "edit":
+      return !(
+        tree === "skills" &&
+        !command.change &&
+        /^(?:improve|change)\s+my\b/i.test(toolLine)
+      );
+    case "install-dep":
+      return false;
+    default:
+      return true;
+  }
+}
+
+const TEXT_FIELDS = ["goal", "change", "rest", "name", "ask", "target"] as const;
+
+/** Which kind is meant, when a line names more than one: the one the verb stands next to, else the first. */
+function orderedKinds(line: string): CapabilityKindTree[] {
+  const kinds = kindsNamed(line);
+  if (kinds.length < 2) return kinds;
+  const head = headKind(line);
+  if (head) return [head, ...kinds.filter((tree) => tree !== head)];
+  const nextToVerb = kinds.find((tree) =>
+    /\btools?\s+(?:ko\s+)?(?:banao|bana do|banana|chalao|chala do|on|off|chalu|band|hatao|hata do|run|test|dikhao)\b|\b(?:create|make|build|write|forge)\s+(?:me\s+)?(?:an?\s+)?(?:new\s+)?tool\b/i.test(
+      romanize(asToolLine(line, tree).text),
+    ),
+  );
+  return nextToVerb ? [nextToVerb, ...kinds.filter((tree) => tree !== nextToVerb)] : kinds;
+}
+
+/**
+ * A line about any of the six kinds → its kind and command, or null. The rules are `parseToolCommand`'s own: the kind's
+ * word is read as the word tool, and the owner's words go back into every part that is kept.
+ */
+export function parseCapabilityCommand(prompt: string): CapabilityCommand | null {
+  const line = String(prompt ?? "").trim();
+  if (!line) return null;
+  const kinds = orderedKinds(line);
+  for (const tree of kinds.length ? kinds : (["tools"] as CapabilityKindTree[])) {
+    if (tree === "tools") {
+      const command = parseToolCommand(line) ?? parseSpecialTool(line);
+      if (command) return { tree, command };
+      continue;
+    }
+    const { text: named, back } = asToolLine(line, tree);
+    // "hatao" switches a tool off (its actions stay in the list); any other kind is taken away by it.
+    const text = named.replace(/(?:\bhatao|हटाओ)(?=[\s.!।]*$)/i, "hata do");
+    const said = nameLast(normalize(text).replace(/[?.!]+\s*$/, ""));
+    const command =
+      parseSpecial(said, tree) ??
+      parseToolCommand(/[?？]\s*$/.test(line) ? `${text}` : text) ??
+      (said === normalize(text) ? null : parseToolCommand(said));
+    if (!command || !plausible(command, line, normalizeQuestion(text), tree)) continue;
+    const kept = { ...command } as Record<string, unknown>;
+    for (const field of TEXT_FIELDS)
+      if (typeof kept[field] === "string") kept[field] = back(kept[field]);
+    return { tree, command: kept as ToolCommand };
+  }
+  return null;
+}
+
+/** The commands that came with the other kinds, for tools: stop one that runs. */
+function parseSpecialTool(line: string): ToolCommand | null {
+  if (!TOOL_WORD.test(romanize(line))) return null;
+  const command = parseSpecial(normalize(line), "tools");
+  return command?.kind === "stop" ? command : null;
 }

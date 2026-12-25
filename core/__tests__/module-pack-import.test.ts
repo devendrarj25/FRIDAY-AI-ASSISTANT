@@ -32,6 +32,9 @@ const modulePack = require("../../electron/module-pack.cjs") as {
     nonModuleKinds: string[];
   };
 };
+const kinds = require("../../electron/capability-kinds.cjs") as {
+  readersOf: (tree: string) => { collect: unknown; prepare: unknown };
+};
 const capabilities = require("../../electron/capabilities.cjs") as {
   installPack: (
     roots: { workspaceRoot: string },
@@ -171,12 +174,13 @@ describe("Modules page zip/folder/git wiring", () => {
     expect(main).toContain('ipcMain.handle("capabilities:install-module-zip"');
     expect(main).toContain('ipcMain.handle("capabilities:install-module-folder"');
     expect(main).toContain('ipcMain.handle("capabilities:install-module-git"');
-    expect(main).toContain("modulePack.prepareModulesOnly");
-    expect(main).toContain("collectModulePacksFromDir");
+    expect(main).toContain("capabilityKinds.readersOf(tree)");
+    expect(kinds.readersOf("modules").prepare).toBe(modulePack.prepareModulesOnly);
+    expect(kinds.readersOf("modules").collect).toBe(modulePack.collectModulePacksFromDir);
     expect(main.match(/function installCapabilityPayload\(/g)?.length).toBe(1);
     expect(
-      main.match(/installCapabilityPayload\((?:payload, hint|found\.packs, "tools")/g),
-    ).toHaveLength(5);
+      main.match(/installCapabilityPayload\((?:payload, hint|found\.packs, tree)/g),
+    ).toHaveLength(4);
 
     const preload = read("electron/preload.cjs");
     expect(preload).toContain("capabilities:install-module-zip");

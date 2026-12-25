@@ -1,23 +1,28 @@
-// FRIDAY · the life of an added (workspace) tool after it is installed.
+// FRIDAY · the life of an added (workspace) capability after it is installed: a tool, skill, plugin, agent, workflow or
+// module.
 //
 // capabilities.installPack stays the one writer and capabilities.markVerified the one judge. This module
-// holds what they and tools.cjs share, and what the Tools page asks for:
+// holds what they and the runtimes share, and what the pages ask for:
 //
 //   run        one sandbox layout for the check and for every run (runPack): the whole pack is copied beside
-//              the harness, so a helper or data file that passed the check is there when the tool runs.
-//   pin        the hash of what the check really tested, compared with the bytes about to run (diskState).
+//              the harness, so a helper or data file that passed the check is there when it runs.
+//   pin        the hash of what the check really tested, kept in FRIDAY's own record (capability-trust.cjs) and
+//              compared with the bytes about to run (mayRun, diskState).
 //   versions   the version a change replaces is kept (newest five) and can be put back.
-//   read, export, duplicate, sample tool.
+//   read, export, duplicate, a sample of each kind.
 //   settings   a tool's own plain settings, and keys: one key for one https host, used only by the broker
 //              here in the main process. The sandboxed code asks for a request and never sees the key.
 //
-// `ctx` is `{ appRoot, workspaceRoot, keyRoot? }`, or a workspace path. Nothing here throws at a caller.
+// What differs between the kinds stands in capability-kinds.cjs. `ctx` is `{ appRoot, workspaceRoot, keyRoot? }`, or a
+// workspace path. Nothing here throws at a caller.
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 
 const { lazyModule } = require("./lazy-module.cjs");
 const toolPack = require("./tool-pack.cjs");
+const kinds = require("./capability-kinds.cjs");
+const trust = require("./capability-trust.cjs");
 const safeWrite = require("./safe-write.cjs");
 const archiveSafe = require("./archive-safe.cjs");
 
@@ -26,11 +31,17 @@ const sandbox = lazyModule(() => require("./sandbox.cjs"));
 
 const KEEP_VERSIONS = 5;
 const TEXT_LIMIT = 256 * 1024;
-const TOOL_ID = /^tools\/[a-z0-9-]+\/[a-z0-9._-]+$/;
-const NO_CODE = "This tool has no code yet. Open Edit and add its run().";
-const CHANGED = "This tool changed since it was checked. Test it again before it can run.";
-const UNPINNED =
-  "This tool was checked by an earlier FRIDAY. Test it once more, so FRIDAY can notice when its files change.";
+const NO_CODE = kinds.KINDS.tools.noCode;
+const nounOf = (id) => kinds.kindOf(id)?.noun || "item";
+const changedText = (noun) =>
+  `This ${noun} changed since it was checked. Test it again before it can run.`;
+const unpinnedText = (noun) =>
+  `This ${noun} was checked by an earlier FRIDAY. Test it once more, so FRIDAY can notice when its files change.`;
+const untestedText = (noun) =>
+  `This ${noun} was put here without FRIDAY, so nobody has checked it. Test it before it can run.`;
+const waitingText = (noun) => `This ${noun} waits for its check. Test it before it can run.`;
+const CHANGED = changedText("tool");
+const UNPINNED = unpinnedText("tool");
 
 const isPlain = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 const own = (object, key) => Object.prototype.hasOwnProperty.call(object || {}, key);
@@ -54,64 +65,80 @@ function readJson(file) {
   }
 }
 
-function manifestIn(dir) {
-  for (const name of ["tool.json", "manifest.json"]) {
-    const manifest = readJson(path.join(dir, name));
-    if (manifest) return manifest;
-  }
-  return null;
-}
+const manifestIn = (dir, tree = "tools") => kinds.manifestIn(dir, tree).manifest;
 
-/** The workspace folder of an added tool, or null. */
-function toolDir(roots, id) {
-  if (!roots.workspaceRoot || !TOOL_ID.test(id)) return null;
+/** The workspace folder of an added item of any kind, or null. */
+function addedDir(roots, id) {
+  if (!roots.workspaceRoot || !kinds.isPackId(id)) return null;
   const dir = capabilities.packPath(roots.workspaceRoot, id);
   return dir && fs.existsSync(dir) ? dir : null;
 }
 
 /* ------------------------------------------------------------------- pin */
 
-/** Everything a run or a check needs, read once: `{ ok, manifest, files, entry, language, sha256, derived, draft }`. */
-function loadPack(dir) {
-  const manifest = manifestIn(dir);
-  if (!manifest) return fail("This tool has no readable tool.json.");
-  const read = toolPack.readPackFiles(dir);
+/**
+ * Everything a run or a check needs, read once: `{ ok, id, tree, dir, manifest, files, entry, language, sha256, derived,
+ * draft }`. An entry that leaves the pack, a link, or a dependency folder nobody can read is refused here, for every kind.
+ */
+function loadPack(dir, tree = "tools", id = "") {
+  const kind = kinds.KINDS[tree];
+  if (!kind) return fail("That is not a capability FRIDAY can read.");
+  const found = kinds.manifestIn(dir, tree);
+  const { manifest } = found;
+  if (!manifest) return fail(`This ${kind.noun} has no readable ${kind.write}.`);
+  const bad = tree === "tools" ? "" : kinds.entryProblem(manifest.entry);
+  if (bad) return fail(bad.replace(", so nothing was written.", "."));
+  const read = toolPack.readPackFiles(dir, { tree, manifest: found.name });
   if (!read.ok) return read;
-  const names = new Set(read.files.map((file) => file.path));
-  const entry =
-    [manifest.entry, "index.cjs", "index.js", "index.mjs", "tool.cjs", "main.py"]
-      .filter(Boolean)
-      .map((name) => String(name).replace(/\\/g, "/").replace(/^\.\//, ""))
-      .find((name) => names.has(name) && /\.(?:[cm]?js|pyw?)$/i.test(name)) || "";
+  // What was read as the manifest must be hashed as it stands: a SKILL.md is its instructions too.
+  const files = kinds.isSkillText(found.name)
+    ? [{ path: found.name, data: Buffer.from(found.raw, "utf8") }, ...read.files]
+    : read.files;
+  const names = new Set(files.map((file) => file.path));
+  const entry = kinds.entryOf(tree, manifest, names);
   return {
     ok: true,
+    id,
+    tree,
+    dir,
     manifest,
-    files: read.files,
+    files,
     entry,
     language: /\.pyw?$/i.test(entry || String(manifest.entry || "")) ? "python" : "js",
-    sha256: toolPack.packHash(manifest, read.files),
-    derived: toolPack.derivePackRisk(read.files, manifest.permissions),
-    draft: manifest.draft === true,
+    sha256: toolPack.packHash(manifest, files, { tree }),
+    derived: kinds.deriveRisk(tree, files, manifest),
+    draft:
+      manifest.draft === true || (tree !== "tools" && !entry && !kind.hasWork(manifest, files)),
   };
 }
 
-/** Why a checked tool may not run as it is, or "": its files changed, or its check predates the pin. */
-function pinProblem(manifest, sha256) {
-  const check = isPlain(manifest?.verification) ? manifest.verification : null;
-  if (!check || check.status !== "verified") return "";
-  if (!check.sha256) return UNPINNED;
-  return check.sha256 === sha256 ? "" : CHANGED;
+/**
+ * Why an added item may not run as it is, or "". Only FRIDAY's own record counts: the row that names the exact hash that
+ * passed, or that the owner switched on. What the manifest says about a check is its author's word.
+ */
+function pinProblem(manifest, sha256, { row = null, noun = "tool" } = {}) {
+  if (trust.isTrusted(row, sha256)) return "";
+  if (trust.wasTrusted(row)) return changedText(noun);
+  if (row) return row.error || waitingText(noun);
+  const check = isPlain(manifest?.verification) ? manifest.verification : {};
+  return check.status === "verified" && !check.sha256 ? unpinnedText(noun) : untestedText(noun);
 }
 
 const stateCache = new Map();
-/** A cheap stamp of every file below a tool folder; a change of any of them reads the tool again. */
+/** A cheap stamp of every file below an item's folder; a change of any of them reads it again. */
 function stampOf(dir) {
   const parts = [];
+  const top = fs.statSync(dir);
+  if (top.isFile()) return `${dir}:${top.size}:${top.mtimeMs}:${top.ctimeMs}`;
   const walk = (folder) => {
     for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
-      if (entry.name === "node_modules" || entry.name === ".git") continue;
+      if (entry.name === "node_modules" || entry.name === ".git") {
+        parts.push(entry.name);
+        continue;
+      }
       const full = path.join(folder, entry.name);
       if (entry.isDirectory()) walk(full);
+      else if (entry.isSymbolicLink()) parts.push(`${full}@`);
       else if (entry.isFile() && parts.length < 2000) {
         const stat = fs.statSync(full);
         parts.push(`${full}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`);
@@ -122,45 +149,106 @@ function stampOf(dir) {
   return parts.join("|");
 }
 
+/** What the files of an item say, read again only when one of them changed. */
+function diskFacts(dir, tree) {
+  const stamp = stampOf(dir);
+  const hit = stateCache.get(dir);
+  if (hit && hit.stamp === stamp) return hit.facts;
+  const pack = loadPack(dir, tree);
+  const manifest = pack.ok ? pack.manifest : manifestIn(dir, tree) || {};
+  const facts = {
+    manifest,
+    sha256: pack.ok ? pack.sha256 : "",
+    error: pack.ok ? "" : pack.error,
+    derived: pack.ok ? pack.derived : "exec",
+    draft: pack.ok ? pack.draft : manifest.draft === true,
+    language: pack.ok ? pack.language : toolPack.languageOf(manifest),
+    warnings: toolPack.scanDescriptions(manifest),
+    views: new Map(),
+  };
+  if (stateCache.size > 2000) stateCache.clear();
+  stateCache.set(dir, { stamp, facts });
+  return facts;
+}
+
 /**
- * What the disk says about an added tool now, for the listing and the gate:
- * `{ derived, problem, draft, language, source, warnings }`. Cached by file stamp.
+ * What the disk and FRIDAY's record say about an added item now, for the listing and the gate:
+ * `{ derived, problem, draft, untested, changed, language, source, installedAt, warnings, sha256 }`. The same object comes
+ * back while neither changed.
  */
-function diskState(dir) {
+function diskState(dir, { id = "", workspaceRoot = null } = {}) {
+  const tree = kinds.treeOf(id) || "tools";
+  const noun = nounOf(tree);
   try {
-    const stamp = stampOf(dir);
-    const hit = stateCache.get(dir);
-    if (hit && hit.stamp === stamp) return hit.state;
-    const pack = loadPack(dir);
-    const manifest = pack.ok ? pack.manifest : manifestIn(dir) || {};
-    const check = isPlain(manifest.verification) ? manifest.verification : {};
+    const facts = diskFacts(dir, tree);
+    const row = id ? trust.trustOf(workspaceRoot, id) : null;
+    const key = JSON.stringify([id, row]);
+    const known = facts.views.get(key);
+    if (known) return known;
+    const { manifest } = facts;
+    const problem = facts.error || pinProblem(manifest, facts.sha256, { row, noun });
     const state = {
-      derived: pack.ok ? pack.derived : "exec",
-      problem: pack.ok ? pinProblem(manifest, pack.sha256) : pack.error,
-      draft: manifest.draft === true,
-      // A folder that did not come through an import: nobody has run its check.
-      untested: !isPlain(manifest.verification),
-      language: pack.ok ? pack.language : toolPack.languageOf(manifest),
-      source: publicSource(manifest.source),
+      derived: facts.derived,
+      problem,
+      draft: facts.draft,
+      untested: Boolean(problem) && !facts.error && !trust.wasTrusted(row),
+      changed: Boolean(problem) && (Boolean(facts.error) || trust.wasTrusted(row)),
+      language: facts.language,
+      source: publicSource(row?.source),
       installedAt: Number(manifest.installedAt) || 0,
-      warnings:
-        // Read from the words themselves, so a tool switched on without a test shows its warning too.
-        check.warningsCleared === true ? [] : toolPack.scanDescriptions(manifest),
+      // Read from the words themselves, so a tool switched on without a test shows its warning too.
+      warnings: row?.check?.warningsCleared === true ? [] : facts.warnings,
+      sha256: facts.sha256,
     };
-    if (stateCache.size > 500) stateCache.clear();
-    stateCache.set(dir, { stamp, state });
+    if (facts.views.size > 8) facts.views.clear();
+    facts.views.set(key, state);
     return state;
   } catch (error) {
     return {
       derived: "exec",
       problem: messageOf(error),
       draft: false,
+      untested: false,
+      changed: true,
       language: "js",
       source: null,
       installedAt: 0,
       warnings: [],
+      sha256: "",
     };
   }
+}
+
+/**
+ * May this item run now, and with which bytes? `{ ok: true, pack, manifest, dir, item }` or a plain reason with what it is
+ * about (`disabled`, `changed`, `untested`, `draft`, `missing`). Every runtime asks this at each run and then runs
+ * `pack.files`, so what was checked is what runs. `allowDisabled` lets a switched-off item run, never a changed or
+ * untested one; `test` is the owner's own Test, which is how something untested becomes checked.
+ */
+function mayRun(ctx, id, { allowDisabled = false, test = false } = {}) {
+  const roots = rootsOf(ctx);
+  const itemId = plainId(id);
+  const tree = kinds.treeOf(itemId);
+  const noun = nounOf(itemId);
+  const item = tree ? capabilities.getById(roots, itemId) : null;
+  if (!item?.path) return fail(`This ${noun} was not found.`, { missing: true });
+  const pack = loadPack(item.path, tree, itemId);
+  const found = { manifest: pack.manifest, dir: item.path, item };
+  if (!pack.ok) return fail(pack.error, { item, changed: true });
+  if (pack.draft || (!pack.entry && !kinds.KINDS[tree].hasWork(pack.manifest, pack.files)))
+    return fail(kinds.KINDS[tree].noCode, { ...found, draft: true });
+  if (item.origin === "workspace" && !test) {
+    const row = trust.trustOf(roots.workspaceRoot, itemId);
+    const problem = pinProblem(pack.manifest, pack.sha256, { row, noun });
+    if (problem)
+      return fail(problem, {
+        ...found,
+        ...(trust.wasTrusted(row) ? { changed: true } : { untested: true }),
+      });
+  }
+  if (!item.enabled && !allowDisabled && !test)
+    return fail(`${item.name} is switched off. Turn it on first.`, { ...found, disabled: true });
+  return { ok: true, pack, ...found };
 }
 
 const SOURCE_TYPES = new Set([
@@ -174,6 +262,7 @@ const SOURCE_TYPES = new Set([
   "forge",
   "dialog",
   "duplicate",
+  "template",
 ]);
 /**
  * Where a tool came from, as the main process says (never the pack body): `{ type, url, ref, subfolder, sha256 }`. A url
@@ -198,6 +287,21 @@ function cleanSource(source) {
   return out;
 }
 const publicSource = (source) => cleanSource(source);
+
+/**
+ * The public address a manifest gives as its home (`github`, `repository`), as a place to look for a newer version when
+ * FRIDAY did not fetch the item from anywhere herself. Only looked at when the owner asks for an update, and whatever
+ * comes from it is shown, tested and undoable like every update.
+ */
+function homeOf(manifest) {
+  for (const said of [manifest?.github, manifest?.repository, manifest?.homepage]) {
+    const text = String((isPlain(said) ? said.url : said) || "").replace(/^git\+/, "");
+    const match =
+      /^(?:https:\/\/github\.com\/)?([\w-]+)\/([\w.-]+?)(?:\.git)?\/?$/i.exec(text) || null;
+    if (match) return { type: "github", url: `https://github.com/${match[1]}/${match[2]}` };
+  }
+  return null;
+}
 
 /* ------------------------------------------------------------------- run */
 
@@ -235,6 +339,12 @@ if (!job.network) {
   // An ES module takes these by name, from a copy made before they were shut.
   syncBuiltinESMExports();
 }
+let adapter = null;
+if (job.adapter) {
+  // The runtime's own way to start this kind of pack (a plugin's hook, a module's tools).
+  writeFileSync(join(here, "adapter.mjs"), job.adapter);
+  adapter = await import(pathToFileURL(join(here, "adapter.mjs")).href);
+}
 let asked = 0;
 const secrets = {
   fetch: async (id, url, options = {}) => {
@@ -261,7 +371,8 @@ try {
   const isModule = !job.entry.endsWith(".cjs");
   const mod = isModule ? await import(pathToFileURL(file).href) : createRequire(file)(file);
   const kept = isModule ? mod.default : null;
-  const run = [mod?.run, kept?.run, kept, mod].find((one) => typeof one === "function") ?? null;
+  const plain = job.method === "run" ? [mod?.run, kept?.run, kept, mod] : [mod?.[job.method], kept?.[job.method]];
+  const run = adapter ? (input, ctx) => adapter.call(kept && !Object.keys(mod).some((name) => name !== "default") ? kept : mod, input, ctx, job) : plain.find((one) => typeof one === "function") ?? null;
   const environment = {};
   let value = null;
   if (job.mode === "load") {
@@ -271,7 +382,7 @@ try {
     if (!named) throw new Error("pack declares a self-test but exports no runnable function");
     value = (await named(job.selfTest.input, contextOf(job.calls[0].ctx))) ?? null;
   } else {
-    if (!run) throw new Error("tool does not export run(input, ctx)");
+    if (!run) throw new Error(job.noun + " does not export " + job.method + "(input, ctx)");
     const failed = [];
     const answers = {};
     for (const call of job.calls) {
@@ -282,12 +393,12 @@ try {
       if (honest) environment[call.name] = honest;
       else failed.push(call.name + ": " + String(answer.error || "answered ok:false").slice(0, 200));
     }
-    if (failed.length) throw new Error("tool actions failed their own example: " + failed.join("; "));
+    if (failed.length) throw new Error(job.noun + " actions failed their own example: " + failed.join("; "));
     value = job.mode === "actions" ? answers : answers[job.calls[0].name];
   }
   writeFileSync(join(here, "result.json"), JSON.stringify({ ok: true, value, environment }));
   // The answer is written: a timer or a kept connection the tool left open does not hold the run any longer.
-  process.stdout.write(job.mode === "run" ? "tool finished\\n" : "tool actions answered\\n", () => process.exit(0));
+  process.stdout.write(job.mode === "run" ? job.noun + " finished\\n" : job.noun + " actions answered\\n", () => process.exit(0));
 } catch (error) {
   console.error(String((error && error.stack) || error));
   process.exit(1);
@@ -383,9 +494,14 @@ try:
     mod = importlib.util.module_from_spec(spec)
     sys.modules["friday_tool"] = mod
     spec.loader.exec_module(mod)
-    run = getattr(mod, "run", None)
+    run = getattr(mod, job["method"], None)
+    if job["adapter"]:
+        space = {"__name__": "friday_adapter"}
+        exec(compile(job["adapter"], "friday_adapter", "exec"), space)
+        def run(value, ctx):
+            return space["call_pack"](mod, value, ctx, job)
     if not callable(run):
-        raise RuntimeError("tool does not define run(input)")
+        raise RuntimeError(job["noun"] + " does not define " + job["method"] + "(input)")
     answers, failed, environment = {}, [], {}
     for item in job["calls"] if job["mode"] != "load" else []:
         answer = call(run, item["input"], item["ctx"])
@@ -398,12 +514,12 @@ try:
         else:
             failed.append(item["name"] + ": " + str(answer.get("error") or "answered ok:false")[:200])
     if failed:
-        raise RuntimeError("tool actions failed their own example: " + "; ".join(failed))
+        raise RuntimeError(job["noun"] + " actions failed their own example: " + "; ".join(failed))
     value = None if job["mode"] == "load" else answers if job["mode"] == "actions" else answers[job["calls"][0]["name"]]
     text = json.dumps({"ok": True, "value": plain(value), "environment": environment}, default=str, allow_nan=False)
     with open(os.path.join(here, "result.json"), "w", encoding="utf-8") as f:
         f.write(text)
-    print("tool finished", flush=True)
+    print(job["noun"] + " finished", flush=True)
     # The answer is written: a thread the tool left behind does not hold the run any longer.
     os._exit(0)
 except BaseException:
@@ -484,9 +600,15 @@ function serveBroker(dir, handle) {
 /** The sandbox runs going on now. */
 const runsNow = new Set();
 const STOPPED = "Stop everything was pressed, so this run was stopped.";
+const HALTED = "Stop everything is on, so nothing new is started.";
+let halted = () => false;
+/** Main says here whether Stop everything is on; while it is, no added item of any kind is started. */
+function setHalted(read) {
+  halted = typeof read === "function" ? read : () => false;
+}
 
 /**
- * Ends every sandbox run of an added tool. `kill()` ends the processes; it is called again until each run has ended,
+ * Ends every sandbox run of an added item. `kill()` ends the processes; it is called again until each run has ended,
  * because one that was just starting has no process yet. Answers how many were stopped.
  */
 function stopRuns(kill) {
@@ -522,48 +644,89 @@ function scriptKind(pack) {
 }
 
 /**
- * Runs a loaded pack in the sandbox: `mode` "run" (one call), "actions" (every example, an {ok:false} fails), "self-test"
- * or "load". The bytes that run are the bytes in `pack.files`, so what was hashed is what runs. `broker(request)` answers a
- * tool that declared a key; without one its request says that keys are not used here.
+ * The files of a skill as they are run: older skills define run() and never export it, so its entry gets the one line that
+ * hands it out. Nothing else of the pack is touched, and the hash is of the files as they are.
+ */
+function runnableFiles(pack) {
+  if (pack.tree !== "skills" || !/\.m?js$/i.test(pack.entry)) return pack.files;
+  return pack.files.map((file) => {
+    if (file.path !== pack.entry) return file;
+    const code = file.data.toString("utf8");
+    const defines =
+      /(?:^|[;}\n])\s*(?:async\s+)?(?:function\s+run\s*\(|(?:const|let|var)\s+run\s*=)/.test(code);
+    const exportsIt =
+      /\bexport\s*(?:default\b|\{[^}]*\brun\b|(?:async\s+)?function\s+run\b|(?:const|let|var)\s+run\b)|\bexports\b/.test(
+        code,
+      );
+    return defines && !exportsIt
+      ? { path: file.path, data: Buffer.from(`${code}\nexport { run };\n`, "utf8") }
+      : file;
+  });
+}
+
+/**
+ * Runs a loaded pack of any kind in the sandbox: `mode` "run" (one call), "actions" (every example, an {ok:false} fails),
+ * "self-test" or "load". The bytes that run are the bytes in `pack.files`, so what was hashed is what runs.
+ *   method     the exported function to call ("run"; an agent also has "plan")
+ *   adapter    the runtime's own source that starts the pack: an ES module exporting `call(mod, input, ctx, job)`, or
+ *              Python defining `call_pack(mod, input, ctx, job)`
+ *   tier       holds the run to a lower tier than its code reads as (plan() only looks)
+ *   writable   folders a safe run may write besides its own run folder (a plugin's data)
+ *   broker     `broker(request)` answers a tool that declared a key; without one its request says that keys are not used
  */
 async function runPack({
   root,
   pack,
   calls = [],
   mode = "run",
+  method = "run",
+  adapter = "",
+  tier = "",
+  writable = [],
   selfTest = null,
   timeoutMs,
   broker,
 }) {
+  const tree = pack.tree || "tools";
+  const noun = nounOf(tree);
   const language = pack.language === "python" ? "python" : "node";
-  if (!pack.entry) return { ok: false, output: "This tool has no code to run.", result: null };
+  if (!pack.entry) return { ok: false, output: `This ${noun} has no code to run.`, result: null };
+  if (halted()) return { ok: false, halted: true, output: HALTED, result: null };
   const declares = secretsOf(pack.manifest).length > 0;
-  const network = networkAllowed(pack.manifest);
+  const network = kinds.KINDS[tree].network(pack.manifest);
+  const held = TIERS.indexOf(tier) >= 0 && TIERS.indexOf(tier) < TIERS.indexOf(pack.derived);
   const mark = `${language === "python" ? "#" : "//"} friday-tool ${crypto.randomBytes(12).toString("hex")}`;
   const running = sandbox.runIsolated({
     root,
     language,
     code: `${mark}\n${language === "python" ? PYTHON_RUNNER : NODE_RUNNER}`,
     input: {
-      files: pack.files.map((file) => ({ path: file.path, data: file.data.toString("base64") })),
+      files: runnableFiles(pack).map((file) => ({
+        path: file.path,
+        data: file.data.toString("base64"),
+      })),
       entry: pack.entry,
       type: scriptKind(pack),
+      noun,
       mode,
+      method,
+      adapter: String(adapter || ""),
       calls,
       selfTest,
       secrets: declares,
       broker: declares && typeof broker === "function",
       network,
-      noNetwork: NO_NETWORK,
+      noNetwork: noNetworkText(noun),
       noBroker: {
         ok: false,
         offline: true,
-        error: "Keys are not used while FRIDAY tests a tool.",
+        error: `Keys are not used while FRIDAY tests a ${noun}.`,
       },
     },
     timeoutMs,
     allowNetwork: network,
-    nodeArgs: guardArgs(pack.derived, network),
+    extraBinds: writable,
+    nodeArgs: guardArgs(held ? tier : pack.derived, network, { writable }),
   });
   let end = () => {};
   if (declares && typeof broker === "function") {
@@ -585,15 +748,17 @@ async function runPack({
   }
 }
 
-const NO_NETWORK =
-  "This tool did not ask for the internet, so it is not let on it. Open Edit and save it; FRIDAY then adds the network permission.";
+const TIERS = ["safe", "write", "exec"];
+const noNetworkText = (noun) =>
+  `This ${noun} did not ask for the internet, so it is not let on it. Open Edit and save it; FRIDAY then adds the network permission.`;
 
 /**
  * What Node itself holds a tool to, by the tier its code was read as: a safe tool may write only in its own run folder and
  * a writing one anywhere, and neither can start a program, a worker or native code. So code that hides what it does from
- * the reading still cannot do it. A tool that is exec asks before each run, and no such limit is put on it.
+ * the reading still cannot do it. A tool that is exec asks before each run, and no such limit is put on it. `writable`
+ * names the folders a safe run may write too (a plugin's own data).
  */
-function guardArgs(derived, network) {
+function guardArgs(derived, network, { writable = [] } = {}) {
   if (derived !== "safe" && derived !== "write") return [];
   const knows = process.allowedNodeEnvironmentFlags;
   if (!knows.has("--permission")) return [];
@@ -601,12 +766,12 @@ function guardArgs(derived, network) {
     "--permission",
     "--allow-fs-read=*",
     `--allow-fs-write=${derived === "write" ? "*" : "."}`,
+    ...(derived === "safe"
+      ? writable.filter(Boolean).map((dir) => `--allow-fs-write=${path.resolve(dir)}`)
+      : []),
     ...(network && knows.has("--allow-net") ? ["--allow-net"] : []),
   ];
 }
-
-const networkAllowed = (manifest) =>
-  Array.isArray(manifest?.permissions) && manifest.permissions.map(String).includes("network");
 
 /* -------------------------------------------------------- settings, keys */
 
@@ -680,9 +845,9 @@ const granted = (row, secret) =>
 function addedTool(ctx, id) {
   const roots = rootsOf(ctx);
   const toolId = plainId(id);
-  const dir = toolDir(roots, toolId);
-  const manifest = dir ? manifestIn(dir) : null;
-  if (!manifest) return fail("That is not a tool you added.");
+  const dir = addedDir(roots, toolId);
+  const manifest = dir ? manifestIn(dir, kinds.treeOf(toolId)) : null;
+  if (!manifest) return fail(`That is not a ${nounOf(toolId)} you added.`);
   return { ok: true, roots, id: toolId, dir, manifest };
 }
 
@@ -875,7 +1040,7 @@ function reliabilityResets(workspaceRoot) {
 /** Forgets the recent failures of a tool (or of one action), so it is offered again at once. The run log stays. */
 function resetReliability(workspaceRoot, id, now = Date.now()) {
   const key = String(id || "");
-  if (!key.startsWith("tools/")) return fail("That is not a tool.");
+  if (!kinds.treeOf(key)) return fail("That is not something FRIDAY runs.");
   return editRow(workspaceRoot, key, (row) => {
     row.reliabilityResetAt = now;
   });
@@ -906,7 +1071,7 @@ function versionFolders(workspaceRoot, id) {
     .sort((a, b) => Number(b.meta.at) - Number(a.meta.at) || (a.stamp < b.stamp ? 1 : -1));
 }
 
-/** The owner's switches of one tool in the capability record. */
+/** The owner's switches of one item in the capability record. */
 function switchesOf(workspaceRoot, id) {
   const record = capabilities.readStateFile(workspaceRoot).value;
   return Object.fromEntries(
@@ -926,11 +1091,16 @@ function writeSwitches(workspaceRoot, id, switches) {
   });
 }
 
-/** Keeps the installed copy of a tool, with its switches, before it is replaced. `{ ok, stamp }`; the newest five stay. */
-function archiveVersion(roots, id, reason, now = Date.now()) {
-  const dir = toolDir(roots, id);
+/**
+ * Keeps the installed copy of an item, with its switches and FRIDAY's record of its check, before it is replaced or
+ * removed. `{ ok, stamp }`; the newest five stay.
+ */
+function archiveVersion(roots, id, reason, now = Date.now(), { data = null } = {}) {
+  const dir = addedDir(roots, id);
   if (!dir) return fail("There is no installed copy to keep.");
-  const manifest = manifestIn(dir) || {};
+  const tree = kinds.treeOf(id);
+  const manifest = manifestIn(dir, tree) || {};
+  const row = trust.trustOf(roots.workspaceRoot, id);
   const base = new Date(now).toISOString().replace(/[-:.]/g, "").replace("Z", "");
   let stamp = base;
   const folder = (value) =>
@@ -940,6 +1110,9 @@ function archiveVersion(roots, id, reason, now = Date.now()) {
   try {
     fs.mkdirSync(target, { recursive: true });
     fs.cpSync(dir, path.join(target, "pack"), { recursive: true, errorOnExist: true });
+    if (data && fs.existsSync(data))
+      fs.cpSync(data, path.join(target, "data"), { recursive: true, errorOnExist: true });
+    const settings = rowOf(roots.workspaceRoot, id).settings;
     safeWrite.writeJsonSafe(
       path.join(target, "version.json"),
       {
@@ -949,6 +1122,8 @@ function archiveVersion(roots, id, reason, now = Date.now()) {
         reason: String(reason || "Updated").slice(0, 200),
         actions: isPlain(manifest.actions) ? Object.keys(manifest.actions) : ["run"],
         switches: switchesOf(roots.workspaceRoot, id),
+        ...(row ? { trust: row } : {}),
+        ...(isPlain(settings) ? { settings } : {}),
       },
       2,
       { keepBackup: false },
@@ -960,7 +1135,7 @@ function archiveVersion(roots, id, reason, now = Date.now()) {
     );
   }
   // The version a failed check would go back to is never pruned while a newer one waits for its check.
-  const needed = manifest.verification?.previous;
+  const needed = row?.check?.previous;
   for (const old of versionFolders(roots.workspaceRoot, id).slice(KEEP_VERSIONS))
     if (old.stamp !== needed) archiveSafe.removeTree(old.dir);
   return { ok: true, stamp };
@@ -968,19 +1143,21 @@ function archiveVersion(roots, id, reason, now = Date.now()) {
 
 /**
  * Which kept version a failed check of the next one goes back to: the copy in use (`stamp`) when it worked, else the last
- * one that did, else none, because a broken version is not worth going back to.
+ * one that did, else none, because a broken version is not worth going back to. `check` is FRIDAY's record of the copy in
+ * use.
  */
-function fallbackStamp(current, stamp) {
-  const status = current?.verification?.status;
-  return !status || status === "verified" ? stamp : current.verification.previous || null;
+function fallbackStamp(check, stamp) {
+  const status = check?.status;
+  return !status || status === "verified" || status === "owner" ? stamp : check.previous || null;
 }
 
-/** The kept versions of an added tool, newest first: `{ ok, versions: [{ stamp, version, at, reason, actions }] }`. */
+/** The kept versions of an added item, newest first: `{ ok, versions: [{ stamp, version, at, reason, actions }] }`. */
 function listVersions(id, ctx) {
   const roots = rootsOf(ctx);
   const toolId = plainId(id);
   if (!roots.workspaceRoot) return fail("No FRIDAY workspace is selected.", { versions: [] });
-  if (!TOOL_ID.test(toolId)) return fail("That is not a tool you added.", { versions: [] });
+  if (!kinds.isPackId(toolId))
+    return fail(`That is not a ${nounOf(toolId)} you added.`, { versions: [] });
   return {
     ok: true,
     versions: versionFolders(roots.workspaceRoot, toolId).map(({ stamp, meta }) => ({
@@ -994,7 +1171,7 @@ function listVersions(id, ctx) {
 }
 
 /**
- * Puts a folder in place of a tool's folder. It is made ready beside it, the old one is moved away whole and the new one
+ * Puts a folder in place of an item's folder. It is made ready beside it, the old one is moved away whole and the new one
  * moved in, so a file somebody holds open (a Windows editor) leaves the old tool as it was, never half of it.
  */
 function placePack(workspaceRoot, dir, fill) {
@@ -1015,7 +1192,7 @@ function placePack(workspaceRoot, dir, fill) {
       const moved = archiveSafe.renameWithRetry(dir, kept);
       if (!moved.ok)
         return fail(
-          `A file of this tool is in use, so nothing was changed. Close it and try again. (${messageOf(moved.error)})`,
+          `A file of it is in use, so nothing was changed. Close it and try again. (${messageOf(moved.error)})`,
         );
     }
     const placed = archiveSafe.renameWithRetry(staged, dir);
@@ -1031,7 +1208,10 @@ function placePack(workspaceRoot, dir, fill) {
   }
 }
 
-/** Puts a kept version back exactly as it was, switches included. Used when a new version fails its check. */
+/**
+ * Puts a kept version back exactly as it was, switches, record and data included. Used when a new version fails its check
+ * and to undo a removal. A kept copy whose bytes are no longer the ones that passed comes back switched off.
+ */
 function reinstateVersion(roots, id, stamp) {
   const row = versionFolders(roots.workspaceRoot, id).find((entry) => entry.stamp === stamp);
   const dir = capabilities.packPath(roots.workspaceRoot, id);
@@ -1040,8 +1220,32 @@ function reinstateVersion(roots, id, stamp) {
     fs.cpSync(path.join(row.dir, "pack"), staged, { recursive: true }),
   );
   if (!placed.ok) return placed;
-  const switched = writeSwitches(roots.workspaceRoot, id, row.meta.switches);
+  const now = loadPack(dir, kinds.treeOf(id), id);
+  const kept = isPlain(row.meta.trust) ? row.meta.trust : null;
+  const same = !kept || !trust.wasTrusted(kept) || (now.ok && now.sha256 === kept.sha256);
+  const noun = nounOf(id);
+  trust.setTrust(
+    roots.workspaceRoot,
+    id,
+    same ? kept : { status: "failed", at: Date.now(), error: changedText(noun) },
+  );
+  const switched = writeSwitches(
+    roots.workspaceRoot,
+    id,
+    same ? row.meta.switches : { [id]: false },
+  );
+  if (isPlain(row.meta.settings))
+    editRow(roots.workspaceRoot, id, (settings) => {
+      settings.settings ??= row.meta.settings;
+    });
+  const data = kinds.dataPath(id);
+  const home = data ? path.join(roots.workspaceRoot, data) : "";
+  if (home && fs.existsSync(path.join(row.dir, "data")) && !fs.existsSync(home)) {
+    fs.mkdirSync(path.dirname(home), { recursive: true });
+    fs.cpSync(path.join(row.dir, "data"), home, { recursive: true });
+  }
   archiveSafe.removeTree(row.dir);
+  capabilities.invalidate();
   return {
     ok: true,
     id,
@@ -1051,24 +1255,29 @@ function reinstateVersion(roots, id, stamp) {
 }
 
 /**
- * Rolls an added tool back to a kept version. The version in use is kept first, every switch goes off, and the caller then
- * runs the sandbox check (capabilities:verify): a pass turns on only the safe actions the owner has not switched off, and
- * a failure puts the version in use back.
+ * Rolls an added item back to a kept version. The version in use is kept first, every switch goes off, and the caller then
+ * runs the check (capabilities:verify): a pass turns on only what is safe and the owner has not switched off, and a
+ * failure puts the version in use back. With nothing installed any more, the removal is undone instead: the copy comes
+ * back as it was, and `needsVerification` is false.
  */
 function restoreVersion(id, stamp, ctx) {
   const roots = rootsOf(ctx);
-  const toolId = plainId(id);
+  const itemId = plainId(id);
+  const tree = kinds.treeOf(itemId);
   if (!roots.workspaceRoot) return fail("No FRIDAY workspace is selected.");
-  const row = TOOL_ID.test(toolId)
-    ? versionFolders(roots.workspaceRoot, toolId).find((entry) => entry.stamp === String(stamp))
+  const row = kinds.isPackId(itemId)
+    ? versionFolders(roots.workspaceRoot, itemId).find((entry) => entry.stamp === String(stamp))
     : null;
   if (!row) return fail("That version is no longer kept.");
-  const dir = capabilities.packPath(roots.workspaceRoot, toolId);
-  const manifest = manifestIn(path.join(row.dir, "pack"));
-  if (!manifest) return fail("That version has no readable tool.json.");
-  const current = toolDir(roots, toolId) ? manifestIn(dir) : null;
-  const pending = capabilities.pendingVerification(roots.workspaceRoot, toolId, current, null);
-  const files = path.join(row.dir, "pack");
+  const dir = capabilities.packPath(roots.workspaceRoot, itemId);
+  const found = kinds.manifestIn(path.join(row.dir, "pack"), tree);
+  const { manifest } = found;
+  if (!manifest) return fail(`That version has no readable ${kinds.KINDS[tree].write}.`);
+  if (!addedDir(roots, itemId)) {
+    const back = reinstateVersion(roots, itemId, row.stamp);
+    return back.ok ? { ...back, needsVerification: false } : back;
+  }
+  const pending = capabilities.pendingVerification(roots.workspaceRoot, itemId, null);
   // Staged before the archive, so the pruning of old versions can never take the one being restored.
   const hold = path.join(
     roots.workspaceRoot,
@@ -1077,35 +1286,44 @@ function restoreVersion(id, stamp, ctx) {
     `tool-${crypto.randomBytes(6).toString("hex")}`,
   );
   try {
-    fs.cpSync(files, hold, { recursive: true });
-    if (current) {
-      const kept = archiveVersion(roots, toolId, `Before going back to ${row.meta.version}`);
-      if (!kept.ok) return kept;
-      const back = fallbackStamp(current, kept.stamp);
-      if (back) pending.previous = back;
-    }
-    const check = isPlain(manifest.verification) ? manifest.verification : {};
+    fs.cpSync(path.join(row.dir, "pack"), hold, { recursive: true });
+    const before = trust.trustOf(roots.workspaceRoot, itemId);
+    const kept = archiveVersion(roots, itemId, `Before going back to ${row.meta.version}`);
+    if (!kept.ok) return kept;
+    const back = fallbackStamp(before?.check, kept.stamp);
+    if (back) pending.previous = back;
+    const check = isPlain(row.meta.trust?.check) ? row.meta.trust.check : {};
     if (Array.isArray(check.warnings))
       Object.assign(pending, {
         warnings: check.warnings,
         ...(check.warningsCleared === true ? { warningsCleared: true } : {}),
       });
-    manifest.enabled = false;
-    manifest.verification = pending;
-    const switches = switchesOf(roots.workspaceRoot, toolId);
-    const off = capabilities.switchOff(roots.workspaceRoot, toolId, manifest);
+    const switches = switchesOf(roots.workspaceRoot, itemId);
+    const off = capabilities.switchOff(roots.workspaceRoot, itemId, manifest);
     if (!off.ok) return off;
     const placed = placePack(roots.workspaceRoot, dir, (staged) => {
       fs.cpSync(hold, staged, { recursive: true });
-      fs.writeFileSync(path.join(staged, "tool.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+      if (kinds.isSkillText(found.name)) return;
+      fs.writeFileSync(
+        path.join(staged, found.name),
+        `${JSON.stringify({ ...manifest, enabled: false, verification: pending }, null, 2)}\n`,
+      );
     });
     if (!placed.ok) {
-      writeSwitches(roots.workspaceRoot, toolId, switches);
+      writeSwitches(roots.workspaceRoot, itemId, switches);
       return placed;
     }
+    trust.setTrust(roots.workspaceRoot, itemId, {
+      status: "pending",
+      at: Date.now(),
+      check: pending,
+      ...(row.meta.trust?.source || before?.source
+        ? { source: row.meta.trust?.source || before.source }
+        : {}),
+    });
     return {
       ok: true,
-      id: toolId,
+      id: itemId,
       version: String(row.meta.version || ""),
       needsVerification: true,
     };
@@ -1119,25 +1337,31 @@ function restoreVersion(id, stamp, ctx) {
 /* --------------------------------------------- read, export, duplicate */
 
 function catalogItem(roots, id) {
-  const toolId = plainId(id);
-  if (!toolId.startsWith("tools/")) return null;
-  return capabilities.getById(roots, toolId) || null;
+  const itemId = plainId(id);
+  return kinds.treeOf(itemId) ? capabilities.getById(roots, itemId) || null : null;
 }
 
 /**
- * One tool as it is on disk, for View code and Edit. An added tool may be edited; a toolkit that ships with FRIDAY is read
- * only. `text` is there for text files up to 256 KB.
+ * One item as it is on disk, for View code and Edit. An added one may be edited; what ships with FRIDAY is read only.
+ * `text` is there for text files up to 256 KB. A copy that waits for its check is read from where it lies.
  */
 function readPack(id, ctx) {
   const roots = rootsOf(ctx);
+  const itemId = plainId(id);
+  const tree = kinds.treeOf(itemId);
   try {
-    const item = catalogItem(roots, id);
-    if (!item || !item.path || !fs.statSync(item.path).isDirectory())
-      return fail("Tool not found.");
-    const pack = loadPack(item.path);
+    const item = catalogItem(roots, itemId);
+    if (!item?.path)
+      return fail(
+        tree === "tools" || !tree ? "Tool not found." : `This ${nounOf(tree)} was not found.`,
+      );
+    const pack = loadPack(item.path, tree, item.id);
     if (!pack.ok) return pack;
     const workspace = item.origin === "workspace";
-    const check = isPlain(pack.manifest.verification) ? pack.manifest.verification : null;
+    const row = workspace ? trust.trustOf(roots.workspaceRoot, item.id) : null;
+    const check =
+      row?.check || (isPlain(pack.manifest.verification) ? pack.manifest.verification : null);
+    const state = workspace ? diskState(item.path, { id: item.id, ...roots }) : null;
     const entry = pack.files.find((file) => file.path === pack.entry);
     return {
       ok: true,
@@ -1156,9 +1380,11 @@ function readPack(id, ctx) {
           ? { text: file.data.toString("utf8") }
           : {}),
       })),
-      source: publicSource(pack.manifest.source),
+      source: publicSource(row?.source),
+      home: homeOf(pack.manifest),
       verification: check,
-      ...(workspace && pinProblem(pack.manifest, pack.sha256) ? { changedOnDisk: true } : {}),
+      ...(state?.changed ? { changedOnDisk: true } : {}),
+      ...(state?.untested && !row ? { untested: true } : {}),
       ...(pack.draft ? { draft: true } : {}),
     };
   } catch (error) {
@@ -1166,7 +1392,7 @@ function readPack(id, ctx) {
   }
 }
 
-/** A tool's manifest without what belongs to this PC: its switches, its check, where it came from and when. */
+/** A manifest without what belongs to this PC: its switches, its check, where it came from and when. */
 function shareableManifest(manifest) {
   const {
     enabled: _enabled,
@@ -1174,6 +1400,7 @@ function shareableManifest(manifest) {
     installedAt: _installedAt,
     updatedAt: _updatedAt,
     provenance: _provenance,
+    releaseSha256: _releaseHash,
     source: _source,
     shadowedSwitches: _shadowed,
     riskDerived: _riskDerived,
@@ -1182,13 +1409,46 @@ function shareableManifest(manifest) {
   return rest;
 }
 
-/** Writes an added tool as a zip that imports again anywhere. No key, setting value, switch or local path is in it. */
+/**
+ * The files of an exported pack: its own, and the manifest as another FRIDAY reads it. A method in the open SKILL.md form
+ * leaves as the plain folder every program that knows the form can use.
+ */
+function sharedFiles(pack) {
+  const [, segment, slug] = pack.id.split("/");
+  const kind = kinds.KINDS[pack.tree];
+  // What a plugin remembers for itself is the owner's data, not part of what he shares.
+  const files = pack.files.filter((file) => pack.tree !== "plugins" || file.path !== "config.json");
+  if (pack.tree === "skills" && pack.manifest.kind === "instructions" && !pack.entry) return files;
+  const about = shareableManifest(pack.manifest);
+  if (pack.tree === "skills")
+    for (const key of ["createdAt", "runs", "failures"]) delete about[key];
+  return [
+    ...files,
+    {
+      path: kind.write,
+      data: Buffer.from(
+        `${JSON.stringify(
+          {
+            ...(pack.tree === "tools" ? {} : { tree: pack.tree, segment }),
+            ...about,
+            id: slug || segment,
+          },
+          null,
+          2,
+        )}\n`,
+      ),
+    },
+  ];
+}
+
+/** Writes an added item as a zip that imports again anywhere. No key, setting value, switch or local path is in it. */
 async function exportPack(id, destZip, ctx) {
+  const noun = nounOf(id);
   const tool = addedTool(ctx, id);
-  if (!tool.ok) return fail("Only a tool you added can be exported. Duplicate this one first.");
+  if (!tool.ok) return fail(`Only a ${noun} you added can be exported. Duplicate this one first.`);
   const dest = String(destZip || "");
   if (!/\.zip$/i.test(dest)) return fail("Choose a .zip file to save to.");
-  const pack = loadPack(tool.dir);
+  const pack = loadPack(tool.dir, kinds.treeOf(tool.id), tool.id);
   if (!pack.ok) return pack;
   const work = path.join(
     tool.roots.workspaceRoot,
@@ -1198,15 +1458,7 @@ async function exportPack(id, destZip, ctx) {
   );
   const folder = path.join(work, tool.id.split("/").pop());
   try {
-    for (const file of [
-      ...pack.files,
-      {
-        path: "tool.json",
-        data: Buffer.from(
-          `${JSON.stringify({ id: tool.id.split("/").pop(), ...shareableManifest(pack.manifest) }, null, 2)}\n`,
-        ),
-      },
-    ]) {
+    for (const file of sharedFiles(pack)) {
       const target = path.join(folder, ...file.path.split("/"));
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.writeFileSync(target, file.data);
@@ -1223,6 +1475,8 @@ async function exportPack(id, destZip, ctx) {
 
 /** Why a toolkit cannot run on its own in the sandbox (it leans on FRIDAY's code, kernel or services), or "". */
 function boundToFriday(pack) {
+  // A module runs with the tools FRIDAY hands it wherever it lies; a workflow has no code at all.
+  if (pack.tree === "modules" || pack.tree === "workflows") return "";
   const actions = Object.values(isPlain(pack.manifest.actions) ? pack.manifest.actions : {});
   if (actions.some((action) => action?.kernelTool)) return "it runs in FRIDAY's kernel";
   for (const file of pack.files) {
@@ -1246,7 +1500,7 @@ function boundToFriday(pack) {
 }
 
 /**
- * Copies a tool under a new id in tools/custom, off, for the caller to check in the sandbox. A shipped toolkit is copied
+ * Copies an item under a new id beside the owner's own, off, for the caller to check. One that ships with FRIDAY is copied
  * only when it stands on its own; one that leans on FRIDAY's code or services would not run there, and says so.
  */
 function duplicatePack(id, name, ctx) {
@@ -1254,8 +1508,9 @@ function duplicatePack(id, name, ctx) {
   if (!roots.workspaceRoot) return fail("No FRIDAY workspace is selected.");
   try {
     const item = catalogItem(roots, id);
-    if (!item?.path) return fail("Tool not found.");
-    const pack = loadPack(item.path);
+    if (!item?.path) return fail(`This ${nounOf(id)} was not found.`);
+    const { tree } = item;
+    const pack = loadPack(item.path, tree, item.id);
     if (!pack.ok) return pack;
     if (item.origin !== "workspace") {
       const reason = boundToFriday(pack);
@@ -1267,16 +1522,19 @@ function duplicatePack(id, name, ctx) {
         .replace(/\s+/g, " ")
         .trim()
         .slice(0, 80) || `${item.name} copy`;
-    const slug = toolPack.slugify(title) || `${item.id.split("/").pop()}-copy`;
+    const kind = kinds.KINDS[tree];
+    const slug = toolPack.slugify(title, kind.noun) || `${item.id.split("/").pop()}-copy`;
     const entry = pack.files.find((file) => file.path === pack.entry);
-    const manifest = shareableManifest(pack.manifest);
+    const { aliases: _aliases, ...manifest } = shareableManifest(pack.manifest);
     const copy = {
       ...manifest,
-      id: freeSlug(roots, "custom", slug),
+      id: freeSlug(roots, kind.segment, slug, tree),
       slug: undefined,
       name: title,
-      category: "custom",
-      segment: "custom",
+      segment: kind.segment,
+      ...(tree === "tools" ? { category: "custom" } : {}),
+      ...(manifest.title ? { title } : {}),
+      ...(tree === "tools" || !pack.entry ? {} : { entry: pack.entry }),
       code: entry ? entry.data.toString("utf8") : "",
       files: pack.files
         .filter((file) => file !== entry)
@@ -1285,22 +1543,21 @@ function duplicatePack(id, name, ctx) {
           content: file.data.toString("base64"),
           encoding: "base64",
         })),
-      tree: "tools",
+      tree,
     };
-    const result = capabilities.installPack(roots, copy, "tools", {
-      source: { type: "duplicate" },
-    });
+    if (tree === "skills") for (const key of ["createdAt", "runs", "failures"]) delete copy[key];
+    const result = capabilities.installPack(roots, copy, tree, { source: { type: "duplicate" } });
     return result.ok ? { ok: true, id: result.id, name: title, needsVerification: true } : result;
   } catch (error) {
     return fail(messageOf(error));
   }
 }
 
-/** `slug`, or `slug-2`, `slug-3`, … : the first that no tool of that category uses here or in FRIDAY. */
-function freeSlug(roots, segment, slug) {
+/** `slug`, or `slug-2`, `slug-3`, … : the first that nothing of that kind uses here or in FRIDAY. */
+function freeSlug(roots, segment, slug, tree = "tools") {
   const taken = (name) =>
     [roots.workspaceRoot, roots.appRoot].some(
-      (root) => root && fs.existsSync(path.join(root, "tools", segment, name)),
+      (root) => root && fs.existsSync(path.join(root, tree, segment, name)),
     );
   if (!taken(slug)) return slug;
   let n = 2;
@@ -1308,19 +1565,26 @@ function freeSlug(roots, segment, slug) {
   return `${slug}-${n}`;
 }
 
-/** Writes the sample tool ("js" or "python") into a new folder below `dir`. Never over a folder that is there. */
-function writeTemplate(kind, dir) {
-  const type = kind === "python" ? "python" : "js";
-  const base = path.join(
-    String(dir || ""),
-    type === "python" ? "sample-python-tool" : "sample-tool",
-  );
+/**
+ * Writes a working sample of any kind into a new folder below `dir`, never over a folder that is there. `kind` is a tree;
+ * the older "js" and "python" mean a tool in that language.
+ */
+function writeTemplate(kind, dir, language = "js") {
+  const tree = kinds.treeOf(kind) || "tools";
+  const type = kind === "python" || language === "python" ? "python" : "js";
+  const name =
+    tree !== "tools"
+      ? `sample-${kinds.KINDS[tree].noun}`
+      : type === "python"
+        ? "sample-python-tool"
+        : "sample-tool";
   if (!dir || !path.isAbsolute(String(dir))) return fail("Choose a folder first.");
+  const base = path.join(String(dir), name);
   let target = base;
   for (let n = 2; fs.existsSync(target); n += 1) target = `${base}-${n}`;
   try {
     fs.mkdirSync(target, { recursive: true });
-    for (const file of toolPack.sampleFiles(type))
+    for (const file of kinds.templateFiles(tree, type))
       fs.writeFileSync(path.join(target, file.path), file.content, "utf8");
     return { ok: true, path: target };
   } catch (error) {
@@ -1328,24 +1592,35 @@ function writeTemplate(kind, dir) {
   }
 }
 
-/** The owner read the warnings of an imported tool and lets FRIDAY's model use it. A new version is looked at again. */
+/** The owner read the warnings of an imported item and lets FRIDAY's model use it. A new version is looked at again. */
 function clearToolWarnings(id, ctx) {
   const tool = addedTool(ctx, id);
   if (!tool.ok) return tool;
-  const file = path.join(tool.dir, "tool.json");
-  if (!isPlain(tool.manifest.verification) || !fs.existsSync(file))
-    return { ok: true, id: tool.id };
+  const written = trust.edit(tool.roots.workspaceRoot, (items) => {
+    const row = items[tool.id];
+    if (!row) return false;
+    items[tool.id] = { ...row, check: { ...(row.check || {}), warningsCleared: true } };
+    return true;
+  });
+  capabilities.invalidate();
+  return written.ok ? { ok: true, id: tool.id } : written;
+}
+
+/** Stores a check with the item's own manifest too, where its author and the page can read it. It decides nothing. */
+function noteCheck(dir, tree, manifest, name) {
+  if (kinds.isSkillText(name) || !name) return;
   try {
-    tool.manifest.verification.warningsCleared = true;
-    safeWrite.writeJsonSafe(file, tool.manifest, 2, { keepBackup: false });
-    capabilities.invalidate();
-    return { ok: true, id: tool.id };
-  } catch (error) {
-    return fail(messageOf(error));
+    safeWrite.writeJsonSafe(path.join(dir, name), manifest, 2, { keepBackup: false });
+  } catch {
+    /* the record in config is the one that counts */
   }
 }
 
 module.exports = {
+  noteCheck,
+  mayRun,
+  setHalted,
+  addedDir,
   NO_CODE,
   CHANGED,
   UNPINNED,

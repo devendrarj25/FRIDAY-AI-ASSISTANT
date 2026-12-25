@@ -7,21 +7,16 @@
  * `argsFor`, then everything is checked against the action's schema. Nothing runs here; workflow-forge.ts runs it.
  *
  * In `args`, `{{file}}` is a file the owner named, `{{prompt}}` his words, `{{previous}}` what the step before answered
- * and `{{previous.paths.0}}` one value of it; `||` tries the next one ("{{file || previous.paths.0}}").
+ * and `{{steps.s1.paths.0}}` one value of a named step; workflow-template.ts reads and fills them.
  */
-import {
-  maxRisk,
-  type ToolParamSchema,
-  type ToolParamsSchema,
-  type ToolRisk,
-} from "../capability-trees";
+import { maxRisk, type ToolParamsSchema, type ToolRisk } from "../capability-trees";
 import type { ToolPackManifest } from "./tool-forge";
-import { splitToolRef } from "./workflow-forge";
+import { splitToolRef } from "./workflow-model";
+import { fillTemplate, given, hasTemplate, type TemplateContext } from "./workflow-template";
 import {
   actionEntries,
   argsFor,
   candidateTools,
-  describeToolValue,
   extractArgs,
   extrasOf,
   MIN_SCORE,
@@ -117,14 +112,6 @@ export function resolveToolStep(
 export const stepRisk = (step: ToolStep, entry: ActionEntry): ToolRisk =>
   maxRisk(step.risk, entry.action?.effectiveRisk ?? entry.tool.risk);
 
-const PLACEHOLDER = /\{\{([^{}]{1,200})\}\}/g;
-const hasPlaceholder = (value: unknown): boolean =>
-  typeof value === "string"
-    ? /\{\{[^{}]{1,200}\}\}/.test(value)
-    : Array.isArray(value)
-      ? value.some(hasPlaceholder)
-      : isRecord(value) && Object.values(value).some(hasPlaceholder);
-
 /**
  * What is wrong with a step as it is written: a tool or action that is not there, an argument the action does not
  * take, or a value its schema refuses. `missing` are the required ones it leaves to the owner's words.
@@ -147,7 +134,7 @@ export function checkToolStep(
         problems.push(
           `${name} is not an argument of ${toolStepName(entry)} (${paramsForm(params) || "it takes none"})`,
         );
-    } else if (!hasPlaceholder(value)) fixed[name] = value;
+    } else if (!hasTemplate(value)) fixed[name] = value;
   }
   const checked = validateArgs(params, fixed);
   problems.push(...checked.errors);
@@ -170,26 +157,8 @@ export type PreviousStep = {
   value?: unknown;
 };
 
-function valueAt(source: unknown, path: string[]): unknown {
-  let value = source;
-  for (const key of path) {
-    if (!value || typeof value !== "object" || !Object.hasOwn(value, key)) return undefined;
-    value = (value as Record<string, unknown>)[key];
-  }
-  return value;
-}
-
-/** The text of an answer: itself, its `text` or `value`, or all of it. */
-function textOf(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (isRecord(value))
-    for (const key of ["text", "value"])
-      if (typeof value[key] === "string") return value[key] as string;
-  return describeToolValue(value);
-}
-
 /** The file the owner names: in quotes (it may hold spaces), with its folder, or as the router reads a plain name. */
-function namedFile(prompt: string): unknown {
+export function namedFile(prompt: string): unknown {
   const quoted = /["“']([^"“”'\n]{1,300}\.[A-Za-z0-9]{1,8})["”']/.exec(prompt);
   if (quoted) return quoted[1];
   const inFolder =
@@ -202,74 +171,35 @@ function namedFile(prompt: string): unknown {
   })["path"];
 }
 
-const given = (value: unknown) => value !== undefined && value !== null && value !== "";
-
-function lookUp(expression: string, prompt: string, previous?: PreviousStep): unknown {
-  for (const part of expression.split("||")) {
-    const [root = "", ...path] = part.trim().split(".");
-    let value: unknown;
-    if (root === "prompt" && !path.length) value = prompt;
-    else if (root === "file" && !path.length) value = namedFile(prompt);
-    else if (root === "previous" && previous?.ok) {
-      if (path.length) value = valueAt(previous.value, path);
-      else if (given(previous.value)) value = textOf(previous.value);
-    }
-    if (given(value)) return value;
-  }
-  return undefined;
-}
-
-/** `value` with its placeholders filled; undefined when one of them has nothing to give. */
-function fill(
-  value: unknown,
-  schema: ToolParamSchema | undefined,
-  prompt: string,
-  previous?: PreviousStep,
-): unknown {
-  if (Array.isArray(value)) {
-    const items = value.map((item) => fill(item, schema?.items, prompt, previous));
-    return items.some((item) => item === undefined) ? undefined : items;
-  }
-  if (isRecord(value)) {
-    const entries = Object.entries(value).map(
-      ([key, item]) => [key, fill(item, schema?.properties?.[key], prompt, previous)] as const,
-    );
-    return entries.some(([, item]) => item === undefined) ? undefined : Object.fromEntries(entries);
-  }
-  if (typeof value !== "string" || !hasPlaceholder(value)) return value;
-  const whole = /^\s*\{\{([^{}]{1,200})\}\}\s*$/.exec(value);
-  if (whole) {
-    const found = lookUp(whole[1]!, prompt, previous);
-    // A list or an object asked for as text is written out; any other type is taken as it is.
-    return found !== undefined && (schema?.type ?? "string") === "string" ? textOf(found) : found;
-  }
-  let complete = true;
-  const text = value.replace(PLACEHOLDER, (_all, expression: string) => {
-    const found = lookUp(expression, prompt, previous);
-    if (found === undefined) complete = false;
-    return found === undefined ? "" : textOf(found);
-  });
-  return complete ? text : undefined;
-}
-
 export type ToolStepCall =
   | { ok: true; id: string; input: Record<string, unknown> }
   /** `idle`: the step has nothing to work on (the step before found no file), which is not a failure. */
-  | { ok: false; idle: boolean; detail: string };
+  | { ok: false; idle: boolean; detail: string; empty?: string[] };
 
 /** The call a step makes now: its own arguments, then what the owner's words and the step before give. */
 export function planToolCall(
   step: ToolStep,
   entry: ActionEntry,
-  context: { prompt: string; previous?: PreviousStep | undefined },
+  context: {
+    prompt: string;
+    previous?: PreviousStep | undefined;
+    /** The other values of the run: its inputs, named steps, trigger and loop item. */
+    values?: TemplateContext;
+  },
 ): ToolStepCall {
   const { prompt, previous } = context;
+  const values: TemplateContext = {
+    ...context.values,
+    prompt,
+    file: () => namedFile(prompt),
+    previous: previous?.ok ? previous.value : undefined,
+  };
   const { tool, action } = entry;
   const params = action?.params;
   const own: Record<string, unknown> = {};
   const empty: string[] = [];
   for (const [name, value] of Object.entries(step.args ?? {})) {
-    const filled = fill(value, params?.properties?.[name], prompt, previous);
+    const filled = fillTemplate(value, values, params?.properties?.[name]);
     if (filled === undefined) empty.push(name);
     else own[name] = filled;
   }
@@ -303,7 +233,8 @@ export function planToolCall(
     return {
       ok: false,
       idle: true,
-      detail: `skipped — nothing to use as ${empty.join(", ")}: the step before gave none and the request names none`,
+      empty,
+      detail: `skipped — nothing to use as ${empty.join(", ")}: no step before gave one and the request names none`,
     };
   if (!checked.ok)
     return {

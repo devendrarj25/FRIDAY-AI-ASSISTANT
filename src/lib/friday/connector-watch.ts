@@ -156,6 +156,19 @@ export async function refreshWatch(
   return { read, note: read ? `${read} of ${steps.length} read` : "the connectors did not answer" };
 }
 
+/** Today's events with a clock time, from the last read; empty when it is old or nothing is connected. */
+export function timedEvents(
+  now = Date.now(),
+  from: WatchSnapshot = snapshot,
+): { at: number; title: string }[] {
+  if (!from.at || now - from.at > 6 * HOUR) return [];
+  return from.calendar
+    .flat()
+    .map(parseEventLine)
+    .filter((event): event is CalendarEvent => Boolean(event) && !event!.allDay)
+    .map((event) => ({ at: event.at, title: safe(event.title) }));
+}
+
 export function resetWatchForTests(): void {
   snapshot = { at: 0, calendar: [], mail: [] };
 }

@@ -8,8 +8,9 @@
   "inputs": ["path", "url", "filename", "text", "prompt"],
   "version": 1,
   "author": "friday-core",
-  "enabled": false,
+  "enabled": true,
   "permissions": ["fs.read", "web.access"],
-  "triggers": ["read a tender"],
-  "description": "Read-only tender extract. Document bytes/URLs run as the built-in tender.read skill, which calls docs.extract then the shared field extractor (electron/tender-extract.cjs). This sandbox pack extracts from pasted text so capability-verify can run offline. Missing clauses stay missing."
+  "triggers": ["read a tender", "read this tender", "tender padho", "टेंडर पढ़ो"],
+  "description": "Reads what a tender or RFP really says about scope, eligibility, deadline and BOQ, from a file, a link or pasted text. A clause that is not there stays empty: nothing is guessed.",
+  "native": true
 }

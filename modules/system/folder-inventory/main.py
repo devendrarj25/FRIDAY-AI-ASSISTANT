@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import tempfile
 
 from pathlib import Path
@@ -55,7 +54,8 @@ async def run(tools, folder: str = ".") -> dict:
             extra = {"files": files, "dirs": dirs}
         else:
             kind = "file"
-            extra = {"bytes": entry.stat().st_size}
+            # A link that leads nowhere has a name and no size.
+            extra = {"bytes": entry.stat().st_size} if entry.exists() else {"broken": True}
         children.append({"name": entry.name, "kind": kind, **extra})
     return {"ok": True, "folder": folder, "children": children, "childCount": len(children)}
 

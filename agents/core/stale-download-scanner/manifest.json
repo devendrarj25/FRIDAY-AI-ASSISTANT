@@ -8,5 +8,5 @@
   "permissions": ["fs.read", "fs.write"],
   "risk": "write",
   "enabled": false,
-  "approvalPrompt": "FRIDAY wants to DELETE {count} stale download(s) with risky extensions ({size}) from “{folder}”. This is permanent. Review the previewed list before allowing."
+  "approvalPrompt": "FRIDAY wants to move {count} stale download(s) with risky extensions ({size}) from “{folder}” to the Recycle Bin. Review the previewed list before allowing."
 }

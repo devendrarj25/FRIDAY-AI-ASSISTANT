@@ -2,6 +2,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
+const agentFiles = require("../../../electron/agent-files.cjs");
 
 const DEFAULT_FOLDER = os.tmpdir();
 
@@ -56,24 +57,15 @@ function plan({ folder = DEFAULT_FOLDER, olderThanDays = 14 } = {}) {
   };
 }
 
-async function run(input = {}) {
+async function run(input = {}, ctx = {}) {
   const preview = plan(input);
   if (!preview.ok) return preview;
   const dryRun = input.dryRun !== false;
   if (dryRun) return { ...preview, dryRun: true, deleted: [] };
   if (!input.approved)
     return { ...preview, dryRun: true, error: "Deletion requires an approved plan." };
-  const deleted = [];
-  const failed = [];
-  for (const file of preview.candidates) {
-    try {
-      fs.rmSync(file.path, { force: true });
-      deleted.push(file.name);
-    } catch (error) {
-      failed.push({ name: file.name, error: String(error.message || error) });
-    }
-  }
-  return { ...preview, dryRun: false, deleted, failed, freed: preview.reclaim };
+  const done = await agentFiles.removeAll(preview.candidates, input, ctx);
+  return { ...preview, dryRun: false, ...done, freed: agentFiles.freed(preview.candidates, done) };
 }
 
 module.exports = { plan, run, DEFAULT_FOLDER };

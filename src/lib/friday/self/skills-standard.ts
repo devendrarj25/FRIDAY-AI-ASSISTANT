@@ -6,8 +6,12 @@
  * writes the open format so a skill can move between tools. The format has no security rules of its own, so
  * FRIDAY's are the ones that apply: an imported file is **data** until the owner accepts it and then it only
  * becomes a *candidate* that must pass held-out cases before it is ever used; the same screen as any learned
- * skill refuses orders to the assistant, downloads, secrets and safety switches; a `scripts/` folder is never
- * imported or run. Exporting writes the instructions only.
+ * skill refuses orders to the assistant, downloads, secrets and safety switches. Exporting writes the instructions
+ * only.
+ *
+ * This is the door for a short procedure she may learn. A whole SKILL.md folder, with its text, references and
+ * scripts, is an instruction skill of its own: it is installed on the Skills page (electron/skill-runtime.cjs), and
+ * skill-keep.ts makes one out of a learned skill.
  */
 
 import type { ProcedureStep } from "./learning-engine";
@@ -27,16 +31,42 @@ const MAX_NAME = 64;
 const MAX_DESCRIPTION = 1024;
 const MAX_FILE = 20_000;
 
+const unquote = (value: string): string => {
+  const double = /^"((?:[^"\\]|\\.)*)"$/.exec(value);
+  if (double) {
+    try {
+      return String(JSON.parse(value));
+    } catch {
+      return double[1] ?? "";
+    }
+  }
+  const single = /^'((?:[^']|'')*)'$/.exec(value);
+  return single ? (single[1] ?? "").replace(/''/g, "'") : value.replace(/\s+#.*$/, "");
+};
+
+/**
+ * The top level fields of the front matter as text, multi-line ones included: `description: >-` and a value that goes on,
+ * indented, on the next lines are one line of words. The same reading as electron/skill-standard.cjs.
+ */
 function frontMatter(text: string): { fields: Record<string, string>; body: string } | null {
-  const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text.replace(/^\uFEFF/, ""));
+  const match = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)([\s\S]*)$/.exec(
+    text.replace(/^\uFEFF/, ""),
+  );
   if (!match) return null;
   const fields: Record<string, string> = {};
+  let open = "";
   for (const line of (match[1] ?? "").split(/\r?\n/)) {
-    const pair = /^([A-Za-z][\w-]*):\s*(.*)$/.exec(line);
-    if (!pair) continue;
-    fields[(pair[1] ?? "").toLowerCase()] = (pair[2] ?? "").trim().replace(/^["']|["']$/g, "");
+    const pair = /^([A-Za-z][\w-]*):(?:\s+(.*)|\s*)$/.exec(line);
+    if (pair) {
+      open = (pair[1] ?? "").toLowerCase();
+      const value = (pair[2] ?? "").trim();
+      fields[open] = /^[>|][-+\d]*\s*(?:#.*)?$/.test(value) ? "" : value;
+    } else if (open && /^\s+\S/.test(line)) {
+      fields[open] = `${fields[open] ?? ""} ${line.trim()}`.trim();
+    }
   }
-  return { fields, body: match[2] ?? "" };
+  for (const [name, value] of Object.entries(fields)) fields[name] = unquote(value);
+  return { fields, body: (match[2] ?? "").replace(/\r\n/g, "\n") };
 }
 
 function stepsOf(body: string): ProcedureStep[] {
@@ -112,16 +142,20 @@ export function importSkillMd(text: string): {
   return { parsed, written };
 }
 
-const slug = (goal: string) =>
+export const skillSlug = (goal: string): string =>
   goal
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, MAX_NAME) || "skill";
 
+/** Words that would read as anything but text in the front matter are put in quotes. */
+const quoted = (value: string): string =>
+  /^[\p{L}\p{N}(][^:#"'`\\{}[\]]*$/u.test(value) ? value : JSON.stringify(value);
+
 /** A learned skill as a SKILL.md: instructions only, with her bookkeeping in `metadata`. */
 export function exportSkillMd(skill: Pick<Skill, "goal" | "steps" | "meta" | "utility">): string {
-  const name = slug(skill.goal);
+  const name = skillSlug(skill.goal);
   const description =
     `${skill.goal.replace(/\s+/g, " ").trim()}. Use when the owner asks for this.`.slice(
       0,
@@ -130,7 +164,7 @@ export function exportSkillMd(skill: Pick<Skill, "goal" | "steps" | "meta" | "ut
   return [
     "---",
     `name: ${name}`,
-    `description: ${description}`,
+    `description: ${quoted(description)}`,
     "metadata:",
     `  friday-version: ${skill.meta.version}`,
     `  friday-wins: ${skill.meta.wins}`,

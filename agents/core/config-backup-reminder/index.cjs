@@ -2,6 +2,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
+const agentFiles = require("../../../electron/agent-files.cjs");
 
 function humanSize(bytes) {
   const units = ["B", "KB", "MB", "GB"];
@@ -93,25 +94,15 @@ function plan(input = {}) {
   };
 }
 
-async function run(input = {}) {
+async function run(input = {}, ctx = {}) {
   const preview = plan(input);
   if (!preview.ok) return preview;
   const dryRun = input.dryRun !== false;
   if (dryRun) return { ...preview, dryRun: true, copied: [] };
   if (!input.approved)
     return { ...preview, dryRun: true, error: "Copying requires an approved plan." };
-  const copied = [];
-  const failed = [];
-  for (const file of preview.candidates) {
-    try {
-      fs.mkdirSync(path.dirname(file.dest), { recursive: true });
-      fs.copyFileSync(file.path, file.dest);
-      copied.push(file.relative);
-    } catch (error) {
-      failed.push({ name: file.relative, error: String(error.message || error) });
-    }
-  }
-  return { ...preview, dryRun: false, copied, failed };
+  const done = await agentFiles.copyAll(preview.candidates, input, ctx);
+  return { ...preview, dryRun: false, ...done };
 }
 
 module.exports = { plan, run };

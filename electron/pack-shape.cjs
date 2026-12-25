@@ -175,10 +175,30 @@ function codeExports(code) {
 }
 
 /**
+ * A module of the second form has actions too, and beside them what no tool has: a report (`views`), its own saved
+ * records (`data`), or a title and a preview for each action. A pack that says it is a module and is no tool.json counts.
+ */
+function isActionModule(pack) {
+  const actions = pack?.actions;
+  if (!actions || typeof actions !== "object" || Array.isArray(actions)) return false;
+  if (fileKind(pack) === "tools" || pack.approvalPrompt) return false;
+  if (declaredTree(pack) === "modules" || fileKind(pack) === "modules") return true;
+  const data = pack.data;
+  return (
+    Array.isArray(pack.views) ||
+    Boolean(data && typeof data === "object" && !Array.isArray(data)) ||
+    Object.values(actions).some(
+      (action) => action && typeof action === "object" && (action.title || action.preview),
+    )
+  );
+}
+
+/**
  * A schema-2 tool pack: an `actions` map of named actions, each with its own tier or
  * parameter schema. That shape belongs to no other tree.
  */
 function isToolkit(pack) {
+  if (isActionModule(pack)) return false;
   const actions = pack && pack.actions;
   if (!actions || typeof actions !== "object" || Array.isArray(actions)) return false;
   return Object.values(actions).some(
@@ -232,6 +252,9 @@ function isModuleish(pack) {
   if (hasAgentFields(pack)) return false;
   if (isToolish(pack)) return false;
   if (Array.isArray(pack.hooks) || Array.isArray(extra.hooks)) return false;
+  // An entry and a permission are weak evidence against a pack that says what it is.
+  const said = declaredTree(pack);
+  if (said && said !== "modules") return false;
   const code = pack.code || extra.code || "";
   const { plan, run } = codeExports(code);
   if (plan && run) return false;
@@ -268,9 +291,21 @@ function detectPackShape(pack) {
     return { tree: "agents", reason: "the pack is an agent.json / agent manifest" };
   }
 
+  if (isActionModule(pack) && !plan)
+    return { tree: "modules", reason: "the pack has actions with their own forms and reports" };
+
   if (isToolkit(pack) && !plan) {
     return { tree: "tools", reason: "the pack declares a tool actions map (schema 2)" };
   }
+
+  // Steps that say what they start belong to no other tree, whatever else the pack tells about itself.
+  if (
+    Array.isArray(pack.steps) &&
+    pack.steps.some((step) => step && typeof step === "object" && typeof step.kind === "string") &&
+    !pack.entry &&
+    !plan
+  )
+    return { tree: "workflows", reason: "the pack has workflow steps" };
 
   if (isToolish(pack) && !plan) {
     if (AGENT_ONLY_CATEGORIES.has(category) && fromFile !== "tools" && fromFile !== "skills") {

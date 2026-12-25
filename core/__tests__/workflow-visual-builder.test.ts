@@ -21,7 +21,7 @@ import {
 import {
   runWorkflowPack,
   saveWorkflowPack,
-  type WorkflowForgeHost,
+  type WorkflowSaveHost,
   type WorkflowPackWrite,
   type WorkflowStep,
 } from "../../src/lib/friday/brain/workflow-forge";
@@ -179,10 +179,10 @@ describe("Visual Builder write-back", () => {
     expect(nodes.at(-1)?.type).toBe("note");
     pack.steps = [...pack.steps, extra];
 
-    const host: Partial<WorkflowForgeHost> = {
+    const host: Partial<WorkflowSaveHost> = {
       installPack: async (next: WorkflowPackWrite) =>
         capabilities.installPack({ workspaceRoot: ownerRoot }, next, "workflows"),
-      sandboxVerify: async () => ({ ok: true, mode: "manifest" }),
+      sandboxVerify: async () => ({ ok: true }),
       submit: autoApprove,
     };
     const saved = await saveWorkflowPack(pack, { host });
@@ -221,7 +221,6 @@ describe("Visual Builder write-back", () => {
           },
         ],
         invokeSkill: async () => ({ ok: true, value: "skill-ok" }),
-        planAgent: async () => ({ ok: true, value: "planned" }),
         runAgent: async () => ({ ok: true, value: "ran" }),
         listConnectors: async () => [
           { id: "google-calendar", name: "Google Calendar", connected: true },

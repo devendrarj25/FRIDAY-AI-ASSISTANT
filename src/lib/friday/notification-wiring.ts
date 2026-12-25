@@ -28,7 +28,7 @@ import { networkMeter } from "./network";
 import { noticeGate, startNoticeGate } from "./notification-gate";
 import { selfProblemRaises } from "./notification-policy";
 import { notifications } from "./notifications";
-import { autonomousCore } from "./self/autonomous-core";
+import { autonomousCore, type CoreCycle } from "./self/autonomous-core";
 import { governance } from "./self/governance";
 import { systemMap } from "./system-map";
 import { installToastMirror } from "./toast-bridge";
@@ -39,6 +39,31 @@ import { announceBackgroundTask, type TaskUpdate } from "./voice-engine/voice-ta
 let wired = false;
 
 type Notice = Parameters<typeof notifications.push>[0];
+
+/**
+ * What an idle pass has to say. One that broke off is a warning, under one id however often it repeats, and never good
+ * news; one that finished says something only when it put work in front of the owner.
+ */
+export function cycleNotice(cycle: CoreCycle): Notice | null {
+  if (cycle.failed)
+    return {
+      id: "core:cycle:failed",
+      level: "warn",
+      title: "Idle self-work failed",
+      detail: cycle.note,
+      source: "Autonomous core",
+      route: "/self-management",
+    };
+  if (cycle.discovered <= 0) return null;
+  return {
+    id: `core:cycle:${cycle.at}`,
+    level: "info",
+    title: "FRIDAY prepared new improvements",
+    detail: cycle.note,
+    source: "Autonomous core",
+    route: "/self-management",
+  };
+}
 
 /** What an installed FRIDAY found about its own folder in the background (electron/github-sync.cjs checkFolder). */
 export interface FolderUpdateState {
@@ -336,16 +361,8 @@ function startSources(): void {
   autonomousCore.subscribe(() => {
     const state = autonomousCore.getSnapshot();
     const cycle = state.cycles[0];
-    if (cycle && cycle.discovered > 0) {
-      notifications.push({
-        id: `core:cycle:${cycle.at}`,
-        level: "info",
-        title: "FRIDAY prepared new improvements",
-        detail: cycle.note,
-        source: "Autonomous core",
-        route: "/self-management",
-      });
-    }
+    const notice = cycle ? cycleNotice(cycle) : null;
+    if (notice) notifications.push(notice);
     for (const check of state.health) {
       if (check.ok) continue;
       notifications.push({

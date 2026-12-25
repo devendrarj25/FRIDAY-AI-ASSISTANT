@@ -15,10 +15,12 @@ import {
   X,
 } from "lucide-react";
 import { notifications, routeTarget, type Notification } from "@/lib/friday/notifications";
+import { groupNotices, matchesNotice, type NoticeFilter } from "@/lib/friday/notice-view";
 import { stage } from "@/lib/friday/stage";
 import { useNotifications } from "@/lib/friday/use-notifications";
 import { useSecondsTick } from "@/lib/friday/use-clock-tick";
 import { cn } from "@/lib/utils";
+import { FilterTabs } from "@/components/friday/ui";
 
 /**
  * The title-strip notification hub: one toggle for everything FRIDAY wants to
@@ -53,8 +55,7 @@ function Ago({ at }: { at: number }) {
 }
 
 /** Human label for where an alert takes you, shown on the entry itself. */
-function whereLabel(route?: string): string {
-  if (!route) return "no page linked";
+function whereLabel(route: string): string {
   const name = routeTarget(route).to.replace(/^\//, "").replace(/-/g, " ") || "main screen";
   return name;
 }
@@ -69,6 +70,7 @@ export function NotificationCenter() {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [filter, setFilter] = useState<NoticeFilter>("all");
   const [asking, setAsking] = useState<string | null>(null);
   // A failed Explain lives here only: it is never stored on the alert, so the same button asks again.
   const [explainFailed, setExplainFailed] = useState<Record<string, string>>({});
@@ -134,6 +136,12 @@ export function NotificationCenter() {
   }, [open]);
 
   const unread = state.unread;
+  const groups = groupNotices(state.items);
+  const shown = groups.filter((group) => matchesNotice(group.item, filter));
+  const filterTab = (key: NoticeFilter, label: string) => ({
+    key,
+    label: `${label} (${groups.filter((group) => matchesNotice(group.item, key)).length})`,
+  });
 
   /** Take the owner to exactly where this alert came from. */
   const openItem = useCallback(
@@ -162,7 +170,7 @@ export function NotificationCenter() {
     try {
       // Loaded on the first Explain: asking a model brings the sandbox reader with it, which the first screen never needs.
       const { askVerified, canAsk } = await import("@/lib/friday/ask");
-      if (!canAsk()) return;
+      if (!canAsk()) throw new Error("models answer in the FRIDAY desktop app");
       const result = await askVerified(
         [
           "One of my own subsystems raised this alert. Explain it to my owner.",
@@ -247,7 +255,7 @@ export function NotificationCenter() {
           <BellOff className="size-[1.125rem]" />
         )}
         {state.enabled && unread > 0 ? (
-          <span className="absolute -top-1 -right-1 grid min-w-[1.125rem] place-items-center rounded-full bg-accent px-1 text-[0.75rem] leading-[1.125rem] font-bold text-background">
+          <span className="absolute top-0 right-0 grid min-w-[1.125rem] place-items-center rounded-full bg-accent px-1 text-[0.75rem] leading-[1.125rem] font-bold text-background">
             {unread > 9 ? "9+" : unread}
           </span>
         ) : null}
@@ -312,6 +320,21 @@ export function NotificationCenter() {
                 </div>
               </div>
 
+              {state.items.length ? (
+                <div className="shrink-0 border-b border-primary/10 px-3 py-1.5">
+                  <FilterTabs
+                    label="Show notifications"
+                    value={filter}
+                    onChange={(key) => setFilter(key as NoticeFilter)}
+                    tabs={[
+                      filterTab("all", "All"),
+                      filterTab("needs", "Needs you"),
+                      filterTab("errors", "Errors"),
+                    ]}
+                  />
+                </div>
+              ) : null}
+
               <div className="min-h-0 flex-1 overflow-y-auto">
                 {state.items.length === 0 ? (
                   <p className="px-3 py-6 text-center text-xs text-muted-foreground">
@@ -319,8 +342,12 @@ export function NotificationCenter() {
                       ? "Nothing needs your attention."
                       : "Notifications are paused — FRIDAY is not recording alerts."}
                   </p>
+                ) : !shown.length ? (
+                  <p className="px-3 py-6 text-center text-xs text-muted-foreground">
+                    {filter === "errors" ? "No errors." : "Nothing here needs you."}
+                  </p>
                 ) : (
-                  state.items.map((item) => (
+                  shown.map(({ item, ids }) => (
                     <div
                       key={item.id}
                       className="group border-b border-primary/10 px-3 py-2 last:border-b-0 hover:bg-primary/5"
@@ -332,38 +359,35 @@ export function NotificationCenter() {
                             TONE[item.level],
                           )}
                         />
-                        <div
-                          className={cn("min-w-0 flex-1", item.route && "cursor-pointer")}
-                          role={item.route ? "button" : undefined}
-                          tabIndex={item.route ? 0 : undefined}
-                          onClick={() => openItem(item)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" || e.key === " ") {
-                              e.preventDefault();
-                              openItem(item);
-                            }
-                          }}
-                        >
-                          <p className={cn("truncate text-xs font-medium", TONE[item.level])}>
-                            {item.title}
-                          </p>
-                          {item.detail ? (
+                        <div className="min-w-0 flex-1">
+                          <div
+                            className={cn(item.route && "cursor-pointer")}
+                            role={item.route ? "button" : undefined}
+                            tabIndex={item.route ? 0 : undefined}
+                            onClick={() => openItem(item)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                openItem(item);
+                              }
+                            }}
+                          >
                             <p
-                              className={cn(
-                                "mt-0.5 text-note text-muted-foreground",
-                                expanded ? "whitespace-pre-wrap" : "line-clamp-3",
-                              )}
+                              className={cn("truncate text-xs font-medium", TONE[item.level])}
+                              title={item.title}
                             >
-                              {item.detail}
+                              {item.title}
                             </p>
-                          ) : null}
-                          <div className="mt-1 flex items-center gap-2 text-meta-sm text-muted-foreground">
-                            <span>{item.source}</span>
-                            <span>·</span>
-                            <Ago at={item.at} />
-                            <span>·</span>
-                            <span className="truncate">{whereLabel(item.route)}</span>
-                            {item.route ? <span className="text-primary">open</span> : null}
+                            {item.detail ? (
+                              <p
+                                className={cn(
+                                  "mt-0.5 text-note text-muted-foreground",
+                                  expanded ? "whitespace-pre-wrap" : "line-clamp-3",
+                                )}
+                              >
+                                {item.detail}
+                              </p>
+                            ) : null}
                           </div>
                           {item.advice ? (
                             <p className="mt-1 border-l border-accent/40 pl-2 text-note whitespace-pre-wrap text-accent/90">
@@ -372,7 +396,17 @@ export function NotificationCenter() {
                           ) : null}
                           {!item.advice && explainFailed[item.id] ? (
                             <p className="mt-1 border-l border-accent/40 pl-2 text-note whitespace-pre-wrap text-accent/90">
-                              {explainFailed[item.id]}
+                              {explainFailed[item.id]}{" "}
+                              <button
+                                type="button"
+                                className="friday-btn rounded-ctl text-primary underline-offset-2 hover:underline"
+                                onClick={() => {
+                                  setOpen(false);
+                                  void navigate({ to: "/models" });
+                                }}
+                              >
+                                Connect a model
+                              </button>
                             </p>
                           ) : null}
                           {asking === item.id ? (
@@ -380,49 +414,71 @@ export function NotificationCenter() {
                               FRIDAY is working out what this means…
                             </p>
                           ) : null}
-                        </div>
-
-                        <div className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
-                          {!item.advice ? (
-                            <button
-                              type="button"
-                              onClick={() => explain(item)}
-                              disabled={asking === item.id}
-                              aria-label="Ask FRIDAY to explain and fix this"
-                              title="Ask FRIDAY what this means and how to fix it"
-                              className="grid size-5 place-items-center rounded-ctl text-muted-foreground hover:text-accent disabled:opacity-40"
-                            >
-                              <Sparkles className="size-3" />
-                            </button>
-                          ) : null}
-                          <button
-                            type="button"
-                            onClick={() => showOnScreen(item)}
-                            aria-label="Show on main screen"
-                            title="Show this on the main screen"
-                            className="grid size-5 place-items-center rounded-ctl text-muted-foreground hover:text-primary"
-                          >
-                            <Monitor className="size-3" />
-                          </button>
-                          {!item.read ? (
-                            <button
-                              type="button"
-                              onClick={() => notifications.markRead(item.id)}
-                              aria-label="Mark as read"
-                              title="Mark as read"
-                              className="grid size-5 place-items-center rounded-ctl text-muted-foreground hover:text-accent"
-                            >
-                              <Check className="size-3" />
-                            </button>
-                          ) : null}
-                          <button
-                            type="button"
-                            onClick={() => notifications.dismiss(item.id)}
-                            aria-label="Dismiss"
-                            className="grid size-5 place-items-center rounded-ctl text-muted-foreground hover:text-destructive"
-                          >
-                            <X className="size-3" />
-                          </button>
+                          {/* The steps sit under the text, so a title has the whole width. */}
+                          <div className="relative mt-1 flex items-center gap-2 text-meta-sm text-muted-foreground">
+                            <span className="shrink-0">{item.source}</span>
+                            <span>·</span>
+                            <span className="shrink-0">
+                              <Ago at={item.at} />
+                            </span>
+                            {ids.length > 1 ? (
+                              <span className="shrink-0" title="Equal alerts are shown once">
+                                · {ids.length} times
+                              </span>
+                            ) : null}
+                            {item.route ? (
+                              <>
+                                <span>·</span>
+                                <span className="truncate">
+                                  {whereLabel(item.route)}{" "}
+                                  <span className="text-primary">open</span>
+                                </span>
+                              </>
+                            ) : null}
+                            <span className="absolute right-0 flex items-center gap-1 rounded-ctl bg-popover opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
+                              {!item.advice ? (
+                                <button
+                                  type="button"
+                                  onClick={() => explain(item)}
+                                  disabled={asking === item.id}
+                                  aria-label="Ask FRIDAY to explain and fix this"
+                                  title="Ask FRIDAY what this means and how to fix it"
+                                  className="grid size-5 place-items-center rounded-ctl text-muted-foreground hover:text-accent disabled:opacity-40"
+                                >
+                                  <Sparkles className="size-3" />
+                                </button>
+                              ) : null}
+                              <button
+                                type="button"
+                                onClick={() => showOnScreen(item)}
+                                aria-label="Show on main screen"
+                                title="Show this on the main screen"
+                                className="grid size-5 place-items-center rounded-ctl text-muted-foreground hover:text-primary"
+                              >
+                                <Monitor className="size-3" />
+                              </button>
+                              {!item.read ? (
+                                <button
+                                  type="button"
+                                  onClick={() => ids.forEach((id) => notifications.markRead(id))}
+                                  aria-label="Mark as read"
+                                  title="Mark as read"
+                                  className="grid size-5 place-items-center rounded-ctl text-muted-foreground hover:text-accent"
+                                >
+                                  <Check className="size-3" />
+                                </button>
+                              ) : null}
+                              <button
+                                type="button"
+                                onClick={() => ids.forEach((id) => notifications.dismiss(id))}
+                                aria-label="Dismiss"
+                                title={ids.length > 1 ? `Dismiss all ${ids.length}` : "Dismiss"}
+                                className="grid size-5 place-items-center rounded-ctl text-muted-foreground hover:text-destructive"
+                              >
+                                <X className="size-3" />
+                              </button>
+                            </span>
+                          </div>
                         </div>
                       </div>
                     </div>

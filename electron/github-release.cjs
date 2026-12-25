@@ -45,6 +45,9 @@ async function call(cfg, endpoint, { method = "GET", body } = {}) {
     parsed = null;
   }
   if (!res.ok) {
+    // GitHub's own rate-limit text names this PC's address and is an advert: the owner gets one plain sentence.
+    const failed = sync.failureAnswer(res, parsed, cfg);
+    if (failed.rateLimited) return failed;
     return {
       ok: false,
       status: res.status,

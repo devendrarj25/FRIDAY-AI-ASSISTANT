@@ -27,6 +27,7 @@ import { staggerEffects } from "@/lib/friday/defer-effect";
 import { refreshEnvironment } from "@/lib/friday/environment";
 import {
   brainCoreStatus,
+  checkedText,
   discoveryStatus,
   modelsPresence,
   presenceLabel,
@@ -63,16 +64,6 @@ const ICONS = {
 };
 
 const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour12: false });
-
-const uptimeSince = (at: number | null) => {
-  if (!at) return "—";
-  const s = Math.max(0, Math.round((Date.now() - at) / 1000));
-  const h = Math.floor(s / 3600);
-  const d = Math.floor(h / 24);
-  if (d > 0) return `${d}d ${h % 24}h`;
-  if (h > 0) return `${h}h ${Math.floor((s % 3600) / 60)}m`;
-  return `${Math.floor(s / 60)}m`;
-};
 
 function StatusPage() {
   const navigate = useNavigate();
@@ -160,48 +151,42 @@ function StatusPage() {
     },
   ];
 
-  const bootedAt = useMemo(
-    () => (tasks.length ? Math.min(...tasks.map((t) => t.startedAt)) : null),
-    [tasks],
-  );
-  const up = uptimeSince(bootedAt);
-
   const components = [
     {
       name: "Brain Core",
       status: brain.status,
       details: brain.details,
-      uptime: up,
+      checked: checkedText(kernelLive.at),
     },
     {
       name: "Memory System",
       status: mem.items.length ? "Ready" : "Idle",
       details: `${mem.items.length} records stored`,
-      uptime: up,
+      checked: checkedText(kernelLive.at),
     },
     {
       name: "Agents",
       status: presenceStatus(enabled("agents")),
       details: `${enabled("agents")} of ${caps.counts["agents"]?.total ?? 0} enabled`,
-      uptime: up,
+      checked: checkedText(caps.scannedAt),
     },
     {
       name: "Plugins",
       status: presenceStatus(enabled("plugins")),
       details: `${enabled("plugins")} of ${caps.counts["plugins"]?.total ?? 0} enabled`,
-      uptime: up,
+      checked: checkedText(caps.scannedAt),
     },
     {
       name: "Models",
       status: modelPresence.status,
       details: installedModels ? `${installedModels} models installed` : "no models installed",
-      uptime: up,
+      checked: checkedText(models.lastScanAt),
     },
     {
       name: "Workflows",
       status: presenceStatus(enabled("workflows")),
       details: `${enabled("workflows")} of ${caps.counts["workflows"]?.total ?? 0} enabled`,
-      uptime: up,
+      checked: checkedText(caps.scannedAt),
     },
     {
       name: "Capability Discovery",
@@ -209,7 +194,7 @@ function StatusPage() {
       details: caps.supported
         ? `${caps.items.length} capabilities · scanned ${caps.scannedAt ? clock(caps.scannedAt) : "—"}`
         : "desktop app only",
-      uptime: up,
+      checked: checkedText(caps.scannedAt),
     },
     {
       name: "System Health",
@@ -219,7 +204,7 @@ function StatusPage() {
         : failed
           ? `${failed} failed task${failed === 1 ? "" : "s"}`
           : "no issues detected",
-      uptime: up,
+      checked: checkedText(kernelLive.at),
     },
     // The verified start-up flow: only reported in the desktop app, where the
     // services, kernel and workspace can actually be probed.
@@ -237,7 +222,7 @@ function StatusPage() {
               startup.state.blockers.length || startup.state.warnings.length
                 ? [...startup.state.blockers, ...startup.state.warnings].join(" · ")
                 : `verified in ${Math.round((startup.state.ms ?? 0) / 100) / 10}s`,
-            uptime: up,
+            checked: checkedText(startup.state.at),
           },
           ...startup.state.services.map((service) => ({
             name: `Service · ${service.name}`,
@@ -248,7 +233,7 @@ function StatusPage() {
                   ? "Recovered"
                   : "Offline",
             details: service.detail,
-            uptime: up,
+            checked: checkedText(startup.state?.at),
           })),
         ]
       : []),
@@ -342,7 +327,7 @@ function StatusPage() {
         <div className="grid gap-4 xl:grid-cols-[1.4fr_1fr]">
           <HudPanel title="Detailed Status" hint={`${components.length} components`}>
             <DataTable
-              columns={["Component", "Status", "Details", "Uptime"]}
+              columns={["Component", "Status", "Details", "Last checked"]}
               rows={components.map((c) => [
                 <span key="n" className="flex items-center gap-2 text-foreground">
                   <span
@@ -361,7 +346,7 @@ function StatusPage() {
                   {c.details}
                 </span>,
                 <span key="u" className="font-mono text-xs text-muted-foreground">
-                  {c.uptime}
+                  {c.checked}
                 </span>,
               ])}
             />

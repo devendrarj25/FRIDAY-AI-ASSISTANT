@@ -43,11 +43,11 @@ describe("import from GitHub reuses the file-import install path", () => {
   it("routes both sources through installCapabilityPayload", () => {
     expect(main).toContain('ipcMain.handle("capabilities:install-file"');
     expect(main).toContain('ipcMain.handle("capabilities:install-github"');
-    // one declaration + file import + GitHub import + zip/folder/git of the other trees + every tool source.
+    // one declaration + file import + GitHub import of one named file + every folder, zip, git and address of any kind.
     expect(main.match(/function installCapabilityPayload\(/g)?.length).toBe(1);
     expect(
-      main.match(/installCapabilityPayload\((?:payload, hint|found\.packs, "tools")/g),
-    ).toHaveLength(5);
+      main.match(/installCapabilityPayload\((?:payload, hint|found\.packs, tree)/g),
+    ).toHaveLength(4);
   });
 
   it("fetches manifests through the connector, not a second HTTP client", () => {
@@ -56,10 +56,8 @@ describe("import from GitHub reuses the file-import install path", () => {
     expect(body).toContain('connectors.callConnector(root, "github", "read-file"');
     expect(body).toContain('"list-contents"');
     expect(body).toContain("attachSiblingSkillCode");
-    // A tool brings its helper and data files, so it goes the way Clone repo goes, connector included.
-    expect(body).toContain(
-      'if (hint.toLowerCase() === "tools") return installToolRepository(target)',
-    );
+    // An item of any kind brings its helper and data files, so it goes the way Clone repo goes, connector included.
+    expect(body).toContain("return installToolRepository(target, kind)");
     const sources = main.slice(main.indexOf("function toolSources()"));
     const staged = sources.slice(0, sources.indexOf("\n}\n"));
     expect(staged).toContain('connectors.callConnector(root, "github", action');
@@ -93,18 +91,19 @@ describe("skill forge destination choice", () => {
 
   it("offers keep-in-FRIDAY vs also-push, under one approval", () => {
     expect(forge).toContain("publishTo?: string");
-    expect(forge).toContain("Stays in FRIDAY only.");
-    expect(forge).toContain("pushes it to ${publishTo} on GitHub");
-    // Only one governance submission in the whole forge flow.
+    // The push is part of the one question the forge asks; there is no second submission for it.
+    expect(forge).toContain("It is also pushed to ${repo} on GitHub.");
     expect(forge.match(/governance\.submit\(/g)?.length).toBe(1);
     expect(forge).toContain("connector.github.put-file");
   });
 
   it("writes skills through chat.complete and refuses to install a silent stub", () => {
-    expect(forge).toContain("kernelApi.chat.complete");
-    expect(forge).toContain("generated: false");
-    expect(forge).not.toMatch(/Falls back to a working stub/);
-    expect(forge).toContain("the coder model did not produce skill code");
+    const engine = read("src/lib/friday/brain/tool-forge-packs.ts");
+    expect(forge).toContain('forgeNamed("skills", "skillId"');
+    expect(engine).toContain("kernelApi.chat.complete");
+    expect(engine).toContain("the coder model did not answer");
+    expect(engine).toContain("the coder model did not return a run() skill");
+    expect(engine).not.toMatch(/stub/i);
   });
 
   it("gives the owner the choice in the Skill forge panel", () => {

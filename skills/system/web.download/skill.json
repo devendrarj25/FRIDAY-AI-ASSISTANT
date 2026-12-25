@@ -1,0 +1,16 @@
+{
+  "id": "web.download",
+  "name": "Download a file",
+  "summary": "Downloads one file from a web address into FRIDAY's downloads folder, after your yes.",
+  "category": "web",
+  "capabilities": ["web.access", "fs.write"],
+  "risk": "write",
+  "inputs": ["url", "name"],
+  "version": 1,
+  "author": "friday-core",
+  "enabled": true,
+  "native": true,
+  "permissions": ["web.access", "fs.write"],
+  "triggers": ["download a file", "file download karo"],
+  "description": "Fetches one file from an https address you give and saves it in the downloads folder of your FRIDAY workspace. It asks first, never opens what it saved, and never replaces a file that is there."
+}

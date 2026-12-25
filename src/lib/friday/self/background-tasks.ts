@@ -11,7 +11,7 @@
 
 import { tidyFabric } from "../brain/memory-fabric";
 import { inspectSelf } from "../brain/self-diagnosis";
-import { doctor, isProblem } from "../doctor-engine";
+import { doctor, isProblemCheck } from "../doctor-engine";
 import { networkMeter } from "../network";
 import { notifications } from "../notifications";
 import { autonomy } from "./autonomy";
@@ -96,7 +96,7 @@ class BackgroundTasks {
       run: async () => {
         await doctor.scan();
         const checks = doctor.getSnapshot().checks ?? [];
-        const bad = checks.filter((c) => isProblem(c.status)).length;
+        const bad = checks.filter((c) => isProblemCheck(c)).length;
         // The doctor is only the machine half. Her own self-assessment folds in
         // the system map, models and capabilities too — and the doctor.subscribe
         // wiring in notification-wiring.ts turns each problem into a real

@@ -404,7 +404,15 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "agents:record",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "agents:run",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "agents:undo",
       file: "electron/main.cjs",
     },
     {
@@ -769,6 +777,10 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "capabilities:stop",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "capabilities:undo-uninstall",
       file: "electron/main.cjs",
     },
     {
@@ -1840,11 +1852,23 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "modules:data",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "modules:invoke",
       file: "electron/main.cjs",
     },
     {
       channel: "modules:list",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "modules:pick",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "modules:report",
       file: "electron/main.cjs",
     },
     {
@@ -1896,11 +1920,15 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
-      channel: "plugins:insights",
+      channel: "plugins:facts",
       file: "electron/main.cjs",
     },
     {
-      channel: "plugins:install",
+      channel: "plugins:grant",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "plugins:insights",
       file: "electron/main.cjs",
     },
     {
@@ -1917,10 +1945,6 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "plugins:reload",
-      file: "electron/main.cjs",
-    },
-    {
-      channel: "plugins:remove",
       file: "electron/main.cjs",
     },
     {
@@ -2912,7 +2936,31 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "workflows:approve-plan",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "workflows:check",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "workflows:from-n8n",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "workflows:launch-take",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "workflows:run-read",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "workflows:run-save",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "workflows:runs",
       file: "electron/main.cjs",
     },
     {
@@ -8339,6 +8387,36 @@ export const FLOW_REGISTRY = {
       file: "skills/custom/wrt-tone-options/skill.json",
     },
     {
+      id: "skills/system/file.organise/skill",
+      kind: "skill",
+      name: "Organise a folder",
+      file: "skills/system/file.organise/skill.json",
+    },
+    {
+      id: "skills/system/project.summarise/skill",
+      kind: "skill",
+      name: "Summarise the workspace",
+      file: "skills/system/project.summarise/skill.json",
+    },
+    {
+      id: "skills/system/sandbox.run/skill",
+      kind: "skill",
+      name: "Run code safely",
+      file: "skills/system/sandbox.run/skill.json",
+    },
+    {
+      id: "skills/system/system.report/skill",
+      kind: "skill",
+      name: "System report",
+      file: "skills/system/system.report/skill.json",
+    },
+    {
+      id: "skills/system/web.download/skill",
+      kind: "skill",
+      name: "Download a file",
+      file: "skills/system/web.download/skill.json",
+    },
+    {
       id: "smart-turn",
       kind: "model",
       name: "FRIDAY Turn",
@@ -8793,6 +8871,12 @@ export const FLOW_REGISTRY = {
       kind: "tool",
       name: "Notes & Memory",
       file: "tools/productivity/notes-memory/tool.json",
+    },
+    {
+      id: "tools/productivity/skill-library/tool",
+      kind: "tool",
+      name: "Skill library",
+      file: "tools/productivity/skill-library/tool.json",
     },
     {
       id: "tools/productivity/snippets/tool",
@@ -9785,12 +9869,12 @@ export const FLOW_REGISTRY = {
       total: 200,
     },
     capabilities: {
-      mapped: 1033,
-      total: 1033,
+      mapped: 1039,
+      total: 1039,
     },
     ipc: {
-      mapped: 637,
-      total: 637,
+      mapped: 649,
+      total: 649,
     },
     kernel: {
       mapped: 14,

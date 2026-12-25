@@ -130,8 +130,10 @@ describe("workflow-pack heal and workflows-only prepare", () => {
 describe("main process wires prepareWorkflowsOnly", () => {
   it("installCapabilityPayload and classified source mention workflows", () => {
     const main = fs.readFileSync(path.join(ROOT, "electron/main.cjs"), "utf8");
-    expect(main).toContain("workflowPack.prepareWorkflowsOnly");
-    expect(main).toContain("collectWorkflowPacksFromDir");
+    expect(main).toContain("capabilityKinds.readersOf(tree)");
+    const kinds = require("../../electron/capability-kinds.cjs");
+    expect(kinds.readersOf("workflows").prepare).toBe(workflowPack.prepareWorkflowsOnly);
+    expect(kinds.readersOf("workflows").collect).toBe(workflowPack.collectWorkflowPacksFromDir);
     expect(main).toContain("capabilities:install-workflow-zip");
   });
 });

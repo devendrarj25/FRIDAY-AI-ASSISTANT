@@ -58,6 +58,8 @@ export type MapEntry = {
   path?: string | null;
   dependsOn: string[];
   verifiedAt: number | null;
+  /** An add-on FRIDAY works without: not installed is not a fault. */
+  optional?: boolean;
 };
 
 export type SystemMapSnapshot = {
@@ -213,8 +215,9 @@ export function buildSystemMap(input: SystemMapInput): SystemMapSnapshot {
       id: `services/${check.id}`,
       group: "services",
       label: check.label,
-      status: doctorStatus(check.status),
+      status: check.optional && check.status === "Missing" ? "idle" : doctorStatus(check.status),
       detail: check.detail,
+      ...(check.optional ? { optional: true } : {}),
       dependsOn: ["runtime/app"],
       verifiedAt: input.doctor.lastScanAt,
     });

@@ -8,5 +8,5 @@
   "permissions": ["fs.read", "fs.write"],
   "risk": "write",
   "enabled": false,
-  "approvalPrompt": "FRIDAY wants to COPY {count} file(s) ({size}) from the planned source folders into “{folder}”. Existing files at the destination with the same relative path will be overwritten. Review the previewed list before allowing."
+  "approvalPrompt": "FRIDAY wants to COPY {count} file(s) ({size}) from the planned source folders into “{folder}”. A file that is already there is never overwritten. Review the previewed list before allowing."
 }

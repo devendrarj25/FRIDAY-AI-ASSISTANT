@@ -9,6 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { writePlugin } from "./helpers/workspace-plugins";
 
 const require = createRequire(import.meta.url);
 const plugins = require("../../electron/plugins.cjs") as {
@@ -92,11 +93,12 @@ describe("plugins runtime wiring", () => {
       fs.existsSync(
         path.join(workspaceRoot, "plugins", "installed", "turn-complete-log", "index.cjs"),
       ),
-    ).toBe(true);
+    ).toBe(false);
     const after = plugins.list({ appRoot: APP, workspaceRoot });
-    expect(after.find((item) => item.id === "plugins/installed/turn-complete-log")?.enabled).toBe(
-      true,
-    );
+    const switched = after.find((item) => item.id === "plugins/installed/turn-complete-log");
+    expect(switched?.enabled).toBe(true);
+    // It stays the shipped one: still from the app, so the next version of FRIDAY reaches it.
+    expect(switched?.origin).toBe("app");
     expect(
       fs.existsSync(path.join(APP, "plugins", "installed", "turn-complete-log", "plugin.json")),
     ).toBe(true);
@@ -109,7 +111,7 @@ describe("plugins runtime wiring", () => {
     expect(manifest.enabled).toBe(false);
   });
 
-  it("Enable copies the shipped pack into the workspace and dispatch writes there", async () => {
+  it("an enabled shipped pack runs from the app folder and writes only into the workspace", async () => {
     const workspaceRoot = temp();
     plugins.setEnabled(
       { appRoot: APP, workspaceRoot },
@@ -158,35 +160,19 @@ describe("plugins runtime wiring", () => {
 
   it("Test selected pluginId fires only that pack even with allowDisabled", async () => {
     const workspaceRoot = temp();
-    const a = path.join(workspaceRoot, "plugins", "installed", "alpha-hook");
-    const b = path.join(workspaceRoot, "plugins", "installed", "beta-hook");
-    for (const [dir, slug] of [
-      [a, "alpha-hook"],
-      [b, "beta-hook"],
-    ] as const) {
-      fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(
-        path.join(dir, "plugin.json"),
-        JSON.stringify({
-          id: slug,
-          name: slug,
-          version: "1.0.0",
-          entry: "index.cjs",
-          permissions: [],
-          hooks: ["on-turn-complete"],
-          enabled: false,
-        }),
-      );
-      fs.writeFileSync(
-        path.join(dir, "index.cjs"),
-        `module.exports = {
+    for (const slug of ["alpha-hook", "beta-hook"])
+      writePlugin(workspaceRoot, {
+        slug,
+        manifest: { hooks: ["on-turn-complete"] },
+        code: `module.exports = {
           "on-turn-complete": async function (payload, ctx) {
             ctx.fs.writeFile("hit.txt", String(payload.runId || ""));
             return { ok: true };
           },
         };`,
-      );
-    }
+      });
+    for (const slug of ["alpha-hook", "beta-hook"])
+      expect(plugins.setEnabled(workspaceRoot, slug, false).ok).toBe(true);
     const all = await plugins.dispatch(
       { workspaceRoot },
       "on-turn-complete",
@@ -357,13 +343,16 @@ describe("desktop IPC wiring", () => {
   const brain = fs.readFileSync(path.join(process.cwd(), "src/lib/friday/brain-engine.ts"), "utf8");
 
   it("lists, enables, loads, and dispatches through capabilityRoots()", () => {
-    expect(main).toContain("plugins.list(capabilityRoots())");
+    expect(main).toContain("plugins.list(capabilityRoots(), pluginServices)");
     expect(main).toContain("plugins.load(capabilityRoots()");
     expect(main).toContain('key.startsWith("plugins/")');
     expect(main).toContain("plugins.setEnabled(capabilityRoots()");
-    expect(main).toContain("plugins.invoke(capabilityRoots()");
+    // A command of a plugin goes through the one gate of every tool call.
+    expect(main).toContain('ipcMain.handle("plugins:invoke"');
+    expect(main).toContain('invokeCatalogTool(`${String(id || "")}#${String(command || "")}`');
+    expect(main).not.toContain("plugins.invoke(capabilityRoots()");
     expect(main).toContain("loadEnabled(capabilityRoots()");
-    expect(main).toMatch(/pluginId:\s*\n?\s*options && \(options\.pluginId \|\| options\.id\)/);
+    expect(main).toMatch(/options && \(options\.pluginId \|\| options\.id\)/);
     expect(main).toContain("plugins.checkUpdates(capabilityRoots())");
     expect(preload).toContain("plugins:check-updates");
     expect(preload).toContain("options || {}");

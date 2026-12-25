@@ -64,7 +64,9 @@ it("says the summary once, in the chat that asked", async () => {
   const second = await defaultHost.create({ goal: "count lines" }, { runId: "run-1" });
   expect(second.ok).toBe(false);
   expect(second.detail).toMatch(/still being written/);
-  expect(forge.specs).toEqual([{ goal: "count words", origin: "chat:run-1" }]);
+  expect(forge.specs).toEqual([
+    { tree: "tools", goal: "count words", origin: "chat:run-1" },
+  ]);
   forge.finish(run({ summary: "Word Counter is installed. On: count." }));
   await vi.waitFor(() => expect(said()).toEqual(["Word Counter is installed. On: count."]));
 });
@@ -73,6 +75,7 @@ it("says the plain error, and a change names the tool it changes", async () => {
   const tool = { id: "tools/custom/csv", name: "CSV Cleaner" } as never;
   expect((await defaultHost.edit!(tool, "keep the header", { runId: "run-1" })).ok).toBe(true);
   expect(forge.specs[0]).toEqual({
+    tree: "tools",
     goal: "keep the header",
     change: "keep the header",
     repairOf: { id: "tools/custom/csv" },

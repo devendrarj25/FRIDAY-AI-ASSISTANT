@@ -2,8 +2,9 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
+const agentFiles = require("../../../electron/agent-files.cjs");
 
-const DEFAULT_FOLDER = process.cwd();
+const DEFAULT_FOLDER = agentFiles.defaultFolder("Documents");
 
 function humanSize(bytes) {
   const units = ["B", "KB", "MB", "GB"];

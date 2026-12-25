@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { writePlugin as writeInstalled } from "./helpers/workspace-plugins";
 
 const require = createRequire(import.meta.url);
 const plugins = require("../../electron/plugins.cjs");
@@ -10,21 +11,13 @@ const { rollbackUpdate } = require("../../electron/updater.cjs");
 
 let root: string;
 
-const writePlugin = (
-  id: string,
-  body: string,
-  enabled: boolean | Record<string, unknown> = true,
-) => {
-  const extra = typeof enabled === "object" ? enabled : { enabled };
-  const dir = path.join(root, "plugins", id);
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(
-    path.join(dir, "manifest.json"),
-    JSON.stringify({ id, name: id, version: "1.0.0", entry: "index.cjs", ...extra }),
-  );
-  fs.writeFileSync(path.join(dir, "index.cjs"), body);
-  return dir;
-};
+const writePlugin = (id: string, body: string, extra: boolean | Record<string, unknown> = true) =>
+  writeInstalled(root, {
+    slug: id,
+    code: body,
+    manifest: typeof extra === "object" ? extra : {},
+    on: extra !== false,
+  });
 
 const services = {
   workspaceRoot: () => root,
@@ -37,7 +30,10 @@ const services = {
 beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), "friday-plugins-"));
 });
-afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+afterEach(async () => {
+  await plugins.stopAll("test");
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
 
 describe("workspace plugin host", () => {
   it("loads a plugin and invokes its registered command", async () => {
@@ -45,8 +41,7 @@ describe("workspace plugin host", () => {
     expect(plugins.list(root)).toHaveLength(1);
     const loaded = await plugins.load(root, "demo", services);
     expect(loaded.ok).toBe(true);
-    // The plugin now runs through sandbox.runIsolated(), not a direct
-    // require() in the Electron main process.
+    // The plugin runs in its own closed process, never by a require() in the Electron main process.
     expect(await plugins.invoke(root, "demo", "ping", { v: 7 }, services)).toEqual({
       ok: true,
       result: { pong: 7 },

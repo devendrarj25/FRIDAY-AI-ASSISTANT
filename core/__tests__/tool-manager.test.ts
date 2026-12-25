@@ -21,7 +21,7 @@ import {
   type ManagedTool,
   type ToolManagerHost,
 } from "../../src/lib/friday/brain/tool-manager";
-import type { GateOutcome } from "../../src/lib/friday/brain/skill-manager";
+import type { GateOutcome } from "../../src/lib/friday/brain/approval-gate";
 import type {
   CapabilityEnableChange,
   ToolActionInfo,
@@ -685,23 +685,20 @@ describe("wired into the chat and voice turn", () => {
   );
 
   it("tool management is answered first, and such a turn routes no skill, agent or tool", () => {
-    const tool = brain.indexOf("manageToolsFromPrompt(prompt");
-    const packs = brain.indexOf("await managePacks(prompt)");
-    const plugin = brain.indexOf("managePluginsFromPrompt(prompt)");
-    const skill = brain.indexOf("manageSkillsFromPrompt(prompt)");
+    // One manager for every kind, loaded only when the words name one of them.
+    const manager = brain.indexOf("manageCapabilitiesFromPrompt(prompt");
     const route = brain.indexOf("await routeSkills(prompt)");
-    expect(tool).toBeGreaterThan(-1);
-    expect(packs).toBeGreaterThan(tool);
-    expect(route).toBeGreaterThan(packs);
-    // Plugins before skills, both loaded only when the words name one.
-    expect(skill).toBeGreaterThan(plugin);
-    expect(brain).toContain("if (!PACK_MANAGER_WORDS.test(prompt)) return null;");
-    expect(brain).toContain("manageToolsFromPrompt(prompt, { voice: spoken })");
-    // A turn the manager answered routes no tool; the live-fact lane's runs are reused, never run twice.
-    expect(brain).toContain(
-      "liveToolRuns ?? (managed ? [] : await routeTools(prompt).catch(() => [] as ToolRun[]))",
-    );
-    expect(brain).toContain("const tools = managed ? null : boundTools();");
+    expect(manager).toBeGreaterThan(-1);
+    expect(route).toBeGreaterThan(manager);
+    expect(brain).toContain("!content && TOOL_MANAGER_WORDS.test(prompt)");
+    expect(brain).not.toContain("managePacks");
+    // A turn the manager answered asks no router of any kind; the live-fact lane's runs are reused, never run twice.
+    const wants = brain.slice(brain.indexOf("const wants = (tree"), brain.indexOf("const joinRun"));
+    expect(wants).toMatch(/!managed &&/);
+    for (const kind of ["skills", "agents", "tools", "modules", "workflows"])
+      expect(brain).toMatch(new RegExp(`wants\\("${kind}"\\)\\s*\\?\\s*(?:await route|bound)`));
+    expect(brain).toMatch(/liveToolRuns \?\?\s*\(wants\("tools"\)/);
+    expect(brain).toMatch(/connectorRuns = managed\s*\?\s*\[\]/);
   });
 
   it("the real host uses the batch switch, the gate, the forge and the uninstall of the Tools page", () => {
@@ -710,7 +707,7 @@ describe("wired into the chat and voice turn", () => {
       "utf8",
     );
     expect(source).toContain("setCapabilitiesEnabled(changes)");
-    expect(source).toContain("skillHost.gate(");
+    expect(source).toContain("gate: submitForApproval");
     expect(source).toContain("forgeTool(");
     expect(source).toContain("uninstallPack(tool.id)");
     expect(source).toContain("invokeToolPack(id, input)");
@@ -732,9 +729,9 @@ describe("the chat turn loads the tool manager only for words that name a tool",
       path.join(__dirname, "../../src/lib/friday/brain/core-brain.ts"),
       "utf8",
     );
-    expect(brain).toContain(
-      // Text FRIDAY composed from a page or a file ("content") manages no tool.
-      '(!content && TOOL_MANAGER_WORDS.test(prompt)\n          ? await (await import("./tool-manager"))',
+    // Text FRIDAY composed from a page or a file ("content") manages nothing.
+    expect(brain).toMatch(
+      /\(!content && TOOL_MANAGER_WORDS\.test\(prompt\)\s*\?\s*await \(\s*await import\("\.\/tool-manager"\)/,
     );
     expect(brain).not.toMatch(/^import (?!type )[^;]* from "\.\/tool-manager";$/m);
   });

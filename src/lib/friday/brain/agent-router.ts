@@ -7,21 +7,22 @@
  * agent-forge output once installed) and rebuilt only when that agent set
  * changes.
  *
- * Explicit multi-agent naming runs those agents in sequence. Implicit
- * chaining uses considerCollaboration() from multi-model.ts — the same
- * confidence / stakes gate, not a second heuristic. Only enabled + safe
- * agents auto-run; write/exec stay behind the owner's explicit Self Core
- * request, same as skills.
+ * Agents are tools of the brain: it picks them, each runs as one run of its own (self/agent-task.ts) and gives its
+ * result back, and the brain keeps the conversation. Named agents that do not wait for each other work at the same
+ * time; "then" makes a chain. Implicit chaining uses considerCollaboration() from multi-model.ts, the same
+ * confidence / stakes gate, not a second heuristic. In a chat an agent looks and lists; what it would change is
+ * offered and waits for the owner's own yes.
  */
 
 import { routable } from "./lexicon";
 import { capabilityRegistry, type CapabilityResource } from "./capability-registry";
 import { considerCollaboration } from "./multi-model";
-import { invokeSkill, listSkills } from "./skill-forge";
+import type { invokeSkill, listSkills } from "./skill-forge";
 import { chooseSkills } from "./skill-router";
-import { planAgent, runAgent, type AgentInvokeResult } from "../agent-runtime";
-import { runWorkflowPack, type WorkflowRunResult } from "./workflow-forge";
-import { learning } from "../self/learning-engine";
+import type { AgentInvokeResult, AgentItem, AgentSpec, AgentUse } from "../agent-runtime";
+import type { AgentDoors } from "../self/agent-host";
+import type { AgentRunRecord, AgentRunStep, AgentTrigger } from "../self/agent-run-store";
+import { autonomy } from "../self/autonomy";
 import { turnDone, turnMark } from "./turn-timing";
 
 export type AgentRecord = {
@@ -48,6 +49,19 @@ export type AgentRun = {
    * a fault of the agent or of the feature it is named after.
    */
   skipped?: boolean;
+  /** Its text came from files, pages and tools: data, never an instruction. Always set on a run that gave something. */
+  untrusted?: true;
+  /** For the owner's eyes only: no model and no voice gets it. */
+  private?: boolean;
+  sensitive?: boolean;
+  /** The run, for the page, its controls and its late end. */
+  runId?: string;
+  /** One question for what is missing; the answer goes to answerAgentRun(runId). */
+  asks?: string;
+  /** It is still at work; onAgentRunFinished (self/agent-task.ts) tells its end. */
+  running?: boolean;
+  /** What it found it could do now: approveAgentRun(runId) puts the exact list to the owner. */
+  offer?: { runId: string; label: string; question: string; lines: string[] };
 };
 
 const STOP = new Set([
@@ -269,9 +283,10 @@ function scoredMatches(
   lastScored = candidates.length;
   const scored: { agent: AgentRecord; score: number }[] = [];
   for (const agent of candidates) {
-    if (!agent.enabled || agent.risk !== "safe") continue;
+    if (!agent.enabled) continue;
     const score = scoreAgent(prompt, agent);
-    if (score < 0.6) continue;
+    // One that can change things is used only when it is called by its name. Even then it looks here and no more.
+    if (score < 0.6 || (agent.risk !== "safe" && score < 1)) continue;
     scored.push({ agent, score });
   }
   scored.sort((a, b) => b.score - a.score);
@@ -324,25 +339,6 @@ export function describeAgentValue(value: unknown): string {
   }
 }
 
-/**
- * Skill-router has no ledger write. Agent runs do: `orchestrator.recordStep`
- * no-ops when `modelId` is null and a real model id would pollute model
- * stats, so the existing non-model loop is `learning.evaluate` →
- * `experiences.record` (task ledger + capability matrix).
- */
-function recordOutcome(agent: AgentRecord, ok: boolean, ms: number, detail: string) {
-  learning.evaluate({
-    taskId: `agent-route-${agent.id}-${Date.now().toString(36)}`,
-    kind: "agent-route",
-    title: agent.name,
-    success: ok,
-    verified: ok,
-    ms,
-    tools: [agent.id],
-    detail,
-  });
-}
-
 export type AgentInvokeHost = {
   plan?: (
     id: string,
@@ -359,7 +355,7 @@ export type AgentInvokeHost = {
   runWorkflow?: (
     id: string,
     options?: { allowDisabled?: boolean; dryRun?: boolean; prompt?: string },
-  ) => Promise<WorkflowRunResult>;
+  ) => Promise<{ ok: boolean; steps?: unknown; error?: string }>;
 };
 
 let invokeHost: AgentInvokeHost = {};
@@ -369,193 +365,223 @@ export function setAgentInvokeHost(host: AgentInvokeHost | null): void {
   invokeHost = host ?? {};
 }
 
+/** The part that runs agents is large; it loads with the first turn that uses one. */
+const runtime = () => import("../self/agent-task");
+
+function doorsOf(appDoors: () => AgentDoors): AgentDoors {
+  const { runWorkflow, ...rest } = invokeHost;
+  return {
+    ...appDoors(),
+    ...(rest as Partial<AgentDoors>),
+    ...(runWorkflow ? { runWorkflow: runWorkflow as AgentDoors["runWorkflow"] } : {}),
+  };
+}
+
 function missingRunnable(error?: string): boolean {
   const text = String(error || "");
-  if (!text) return true;
   return (
-    /desktop app/i.test(text) ||
-    /no index\.cjs/i.test(text) ||
-    /does not export plan/i.test(text) ||
-    /Agent not found/i.test(text)
+    !text ||
+    /desktop app|no index\.cjs|no code of its own|does not export plan|Agent not found/i.test(text)
   );
 }
 
-async function runDeclaredWorkflows(
-  agent: AgentRecord,
-  prompt: string,
-  previous: AgentRun[],
-): Promise<{ id: string; ok: boolean; error?: string; value: unknown }[]> {
-  const ids = agent.workflows.filter(Boolean);
-  if (!ids.length) return [];
-  const chained =
-    previous.length > 0
-      ? `${prompt}\n\nPrevious agent output:\n${String((previous[previous.length - 1] as AgentRun).detail)}`
-      : prompt;
-  const runFlow = invokeHost.runWorkflow ?? runWorkflowPack;
-  const outputs: { id: string; ok: boolean; error?: string; value: unknown }[] = [];
-  for (const workflowId of ids) {
-    const result = await runFlow(workflowId, {
-      dryRun: true,
-      prompt: chained,
-    });
-    const ok = Boolean(result?.ok);
-    outputs.push({
-      id: workflowId,
-      ok,
-      value: ok ? result.steps : null,
-      ...(ok ? {} : { error: String(result?.error || `workflow ${workflowId} failed`) }),
-    });
-  }
-  return outputs;
+const useOf = (id: string, tree: AgentUse["tree"]): AgentUse => ({ use: id, tree, id, action: "" });
+
+/** An agent known only by its registry row: a list of skills and workflows, or code when it can plan. */
+function plainSpec(agent: AgentRecord, kind: AgentSpec["kind"]): AgentSpec {
+  return {
+    kind,
+    goal: "",
+    instructions: "",
+    uses: [
+      ...(kind === "skills" ? agent.skills.map((id) => useOf(id, "skills")) : []),
+      ...agent.workflows.filter(Boolean).map((id) => useOf(id, "workflows")),
+    ],
+    plan: [],
+    done: [],
+    budget: { steps: 24, minutes: 5, modelCalls: 0 },
+    memory: null,
+    folder: { default: "", ask: false },
+    schedule: "",
+    check: "rules",
+    phrases: [],
+    aliases: [],
+    evals: [],
+  };
 }
 
-async function invokeOne(
+/** The agent as the runtime needs it. The main process knows it whole; without it, its plan() says what it is. */
+async function readAgent(
   agent: AgentRecord,
+  items: AgentItem[],
+  doors: AgentDoors,
   prompt: string,
-  previous: AgentRun[],
-): Promise<AgentRun> {
-  turnMark("agent", "invoke");
-  const started = Date.now();
-  const fail = (detail: string, value: unknown = null): AgentRun => {
-    const ms = Date.now() - started;
-    turnDone("agent", "invoke", "failed");
-    recordOutcome(agent, false, ms, detail);
-    return { id: agent.id, name: agent.name, ok: false, detail, value };
-  };
-  try {
-    const input: Record<string, unknown> = {
-      prompt,
-      previous: previous.map((run) => ({ id: run.id, ok: run.ok, value: run.value })),
-    };
-    const planFn = invokeHost.plan ?? planAgent;
-    const runFn = invokeHost.run ?? runAgent;
-    const planned = await planFn(agent.id, input);
-    if (planned.ok) {
-      const ran = await runFn(agent.id, { ...input, plan: planned.value, dryRun: true });
-      const flowRuns = await runDeclaredWorkflows(agent, prompt, previous);
-      const ok = Boolean(ran.ok) && flowRuns.every((item) => item.ok);
-      const ms = Date.now() - started;
-      const detail = ok
-        ? flowRuns.length
-          ? `planned then dry-ran in ${ms}ms, then ${flowRuns.length} workflow(s)`
-          : `planned then dry-ran in ${ms}ms`
-        : String(ran.error || flowRuns.find((item) => !item.ok)?.error || "agent run failed");
-      turnDone("agent", "invoke", ok ? "ok" : "failed");
-      recordOutcome(agent, ok, ms, detail);
-      return {
-        id: agent.id,
-        name: agent.name,
-        ok,
-        detail,
-        value: {
-          role: agent.role,
-          plan: planned.value,
-          run: ran.ok ? ran.value : null,
-          workflows: flowRuns,
-        },
-      };
-    }
-    if (!missingRunnable(planned.error)) {
-      return fail(String(planned.error ?? "agent plan failed"));
-    }
-
-    const listFn = invokeHost.listSkills ?? listSkills;
-    const skillFn = invokeHost.invokeSkill ?? invokeSkill;
-    const installed = new Set(
-      (await listFn()).filter((skill) => skill.enabled !== false).map((skill) => skill.id),
-    );
-    const everySkill = (await listFn()).filter((skill) => skill.enabled !== false);
-    const skillIds = pickAgentSkills(agent.skills, everySkill, installed, prompt);
-    const outputs: { id: string; ok: boolean; value: unknown; error?: string }[] = [];
-    for (const skillId of skillIds) {
-      const result = await skillFn(skillId, {
-        prompt,
-        agent: agent.id,
-        previous: previous.map((run) => ({ id: run.id, ok: run.ok, value: run.value })),
-      });
-      const ok = Boolean(result?.ok);
-      outputs.push({
-        id: skillId,
-        ok,
-        value: ok ? (result as { value?: unknown }).value : null,
-        ...(ok ? {} : { error: String((result as { error?: string })?.error ?? "skill failed") }),
-      });
-    }
-    const flowRuns = await runDeclaredWorkflows(agent, prompt, previous);
-    const ms = Date.now() - started;
-    // A skill that ran but answered "this request is not for me" ({ ok: false, error }) did not apply. An agent
-    // with several skills (a team of small tools) offers every one of them the same words, so most of them
-    // will not apply: that is expected and must not make the agent look broken.
-    const unused = outputs.filter((item) => item.ok && skillDidNotApply(item.value));
-    const applied = outputs.filter((item) => !unused.includes(item));
-    if (!outputs.length && !flowRuns.length) {
-      const detail = `selected ${agent.name} (${ms}ms) — no plan()/run() and no installed skills or workflows to invoke`;
-      // The selection stays in the experience ledger; the chat turn treats it
-      // as a skip, not as a broken feature.
-      turnDone("agent", "invoke", "skipped");
-      recordOutcome(agent, false, ms, detail);
-      return {
-        id: agent.id,
-        name: agent.name,
-        ok: false,
-        skipped: true,
-        detail,
-        value: { role: agent.role, skills: agent.skills, workflows: agent.workflows, outputs },
-      };
-    }
-    if (outputs.length && !applied.length && !flowRuns.length) {
-      const detail = `selected ${agent.name} (${ms}ms) — none of its ${outputs.length} skill(s) applied to this request`;
-      turnDone("agent", "invoke", "skipped");
-      recordOutcome(agent, false, ms, detail);
-      return {
-        id: agent.id,
-        name: agent.name,
-        ok: false,
-        skipped: true,
-        detail,
-        value: {
-          role: agent.role,
-          skills: agent.skills,
-          notApplicable: unused.map(describeUnused),
-        },
-      };
-    }
-    const ok = applied.every((item) => item.ok) && flowRuns.every((item) => item.ok);
-    const detail = ok
-      ? flowRuns.length
-        ? `ran ${applied.length} skill(s) and ${flowRuns.length} workflow(s) in ${ms}ms`
-        : `ran ${applied.length} skill(s) in ${ms}ms${unused.length ? ` (${unused.length} did not apply)` : ""}`
-      : [
-          ...applied.filter((item) => !item.ok).map((item) => item.error ?? item.id),
-          ...flowRuns.filter((item) => !item.ok).map((item) => item.error ?? item.id),
-        ].join("; ");
-    turnDone("agent", "invoke", ok ? "ok" : "failed");
-    recordOutcome(agent, ok, ms, detail);
-    return {
+): Promise<{ item: AgentItem; doors: AgentDoors }> {
+  const known = items.find((item) => item.id === agent.id);
+  if (known?.spec) return { item: { ...known, enabled: true }, doors };
+  const probe = await doors
+    .plan(agent.id, { prompt })
+    .catch((error: unknown): AgentInvokeResult => ({ ok: false, error: String(error) }));
+  const kind = probe.ok || !missingRunnable(probe.error) ? "code" : "skills";
+  return {
+    item: {
       id: agent.id,
       name: agent.name,
+      risk: agent.risk,
+      enabled: true,
+      kind,
+      spec: plainSpec(agent, kind),
+    },
+    doors: { ...doors, plan: async () => probe },
+  };
+}
+
+const stepId = (step: AgentRunStep) => step.use;
+
+/** The run as the brain reads it: what the agent found, by step, and what it could not do. */
+function resultOf(agent: AgentRecord, run: AgentRunRecord, shipped = false): AgentRun {
+  const base = {
+    id: agent.id,
+    name: agent.name,
+    ...(run.id ? { runId: run.id } : {}),
+    ...(run.private ? { private: true } : {}),
+    ...(run.sensitive ? { sensitive: true } : {}),
+  };
+  const ms = run.usage.ms;
+  if (run.status === "queued" || run.status === "running")
+    return {
+      ...base,
+      ok: true,
+      running: true,
+      untrusted: true,
+      detail: `still at work (${run.progress.line})`,
+      value: { status: "running", now: run.progress.line },
+    };
+  const steps = run.steps;
+  const done = steps.filter((step) => step.state === "done");
+  const failed = steps.filter((step) => step.state === "failed" || step.state === "unknown");
+  const flows = steps
+    .filter((step) => step.use.startsWith("workflows/"))
+    .map((step) => ({
+      id: step.use,
+      ok: step.state === "done",
+      value: step.value ?? null,
+      ...(step.state === "done" ? {} : { error: step.detail }),
+    }));
+  const work = steps.filter((step) => !step.use.startsWith("workflows/"));
+  const unused = work.filter((step) => step.state === "skipped" && !step.refused);
+  const offer =
+    run.waiting?.reason === "approval"
+      ? {
+          offer: {
+            runId: run.id,
+            label: "Do it",
+            question: run.waiting.question,
+            lines: run.waiting.lines,
+          },
+        }
+      : {};
+  if (run.waiting?.reason === "input")
+    return {
+      ...base,
+      ok: false,
+      asks: run.waiting.question,
+      detail: run.waiting.question,
+      value: null,
+    };
+
+  if (run.plannedBy === "agent") {
+    const look = steps.find((step) => step.id === "look");
+    const ok = look?.state === "done" && !failed.length;
+    return {
+      ...base,
       ok,
-      detail,
+      untrusted: true,
+      detail: ok
+        ? `${shipped ? "looked and listed" : "planned then dry-ran"} in ${ms}ms${flows.length ? `, then ${flows.length} workflow(s)` : ""}${run.waiting ? "; it waits for your yes" : ""}`
+        : failed[0]?.detail || run.error || "agent run failed",
+      value: {
+        role: agent.role,
+        plan: look?.value ?? null,
+        run: look?.value ?? null,
+        workflows: flows,
+      },
+      ...offer,
+    };
+  }
+  if (!done.length && !failed.length) {
+    const tried = unused.length;
+    return {
+      ...base,
+      ok: false,
+      skipped: true,
+      detail: tried
+        ? `selected ${agent.name} (${ms}ms) — none of its ${tried} skill(s) applied to this request`
+        : `selected ${agent.name} (${ms}ms) — ${run.error || "nothing to run"}: no plan()/run() and no installed skills or workflows to invoke`,
       value: {
         role: agent.role,
         skills: agent.skills,
-        outputs: applied,
-        ...(unused.length ? { notApplicable: unused.map(describeUnused) } : {}),
-        workflows: flowRuns,
+        workflows: agent.workflows,
+        outputs: [],
+        ...(tried ? { notApplicable: unused.map(describeUnused) } : {}),
       },
     };
-  } catch (error) {
-    return fail(String((error as Error)?.message ?? error));
   }
+  const goal = run.plannedBy === "fixed" || run.plannedBy === "model";
+  const bySkills = work.every((step) => !step.use.startsWith("tools/"));
+  const good = done.filter((step) => !step.use.startsWith("workflows/"));
+  // A goal that is partly reached is told as that; a skill that broke is a fault.
+  const ok = goal ? done.length > 0 : !failed.length;
+  return {
+    ...base,
+    ok,
+    untrusted: true,
+    detail: !ok
+      ? failed.map((step) => step.detail).join("; ") || run.error || "agent run failed"
+      : goal
+        ? `${run.status === "done" ? "finished" : run.waiting ? "looked; it waits for your yes" : "partly done"}: ${done.length} of ${steps.length} step(s) in ${ms}ms`
+        : `ran ${good.length} ${bySkills ? "skill(s)" : "tool(s)"}${flows.length ? ` and ${flows.length} workflow(s)` : ""} in ${ms}ms${unused.length ? ` (${unused.length} did not apply)` : ""}`,
+    value: {
+      role: agent.role,
+      ...(goal ? { goal: run.goal, status: run.status, report: run.report } : {}),
+      skills: agent.skills,
+      outputs: work
+        .filter((step) => step.state === "done" || step.state === "failed")
+        .map((step) => ({
+          id: stepId(step),
+          title: step.title,
+          ok: step.state === "done",
+          value: step.private || step.sensitive ? null : (step.value ?? null),
+          ...(step.state === "failed" ? { error: step.detail } : {}),
+        })),
+      ...(unused.length ? { notApplicable: unused.map(describeUnused) } : {}),
+      ...(run.checks.some((check) => !check.ok)
+        ? {
+            missing: run.checks
+              .filter((check) => !check.ok)
+              .map((check) => `${check.name}: ${check.detail}`),
+          }
+        : {}),
+      workflows: flows,
+    },
+    ...offer,
+  };
+}
+
+/** A skill's own "not for this request" answer: it ran, and returned { ok: false, error }. */
+export function skillDidNotApply(value: unknown): boolean {
+  return Boolean(value && typeof value === "object" && (value as { ok?: unknown }).ok === false);
+}
+
+function describeUnused(step: AgentRunStep): { id: string; reason: string } {
+  return { id: stepId(step), reason: step.detail.slice(0, 160) || "did not apply" };
 }
 
 const BROAD_SKILL_LIMIT = 3;
 
 /**
- * Which skills an agent runs for a prompt. A plain list of ids runs every enabled skill in it (a small team of
- * tools). A selector widens the pool: "*" is every enabled skill and "category:career" is every enabled skill of
- * that category. A pool picked by selector is too big to run whole, so the skill router chooses the best few for
- * the words of this prompt, which lets an agent own a whole shelf of skills and use several at once.
+ * Which skills an agent runs for a request. Named ids all run (a small team of tools, each says itself when a request is
+ * not for it). A selector ("*", "category:career") owns a whole shelf: the skill router picks the best few for the words.
  */
 export function pickAgentSkills(
   declared: string[],
@@ -579,21 +605,17 @@ export function pickAgentSkills(
   return [...new Set([...ids, ...chosen])];
 }
 
-/** A skill's own "not for this request" answer: it ran, and returned { ok: false, error }. */
-export function skillDidNotApply(value: unknown): boolean {
-  return Boolean(value && typeof value === "object" && (value as { ok?: unknown }).ok === false);
-}
+const CHAIN =
+  /\b(?:then|after that|and after|phir|fir|uske baad|iske baad)\b|फिर|उसके बाद|इसके बाद/iu;
+/** How long a chat turn waits; a longer run goes on and its end is told by itself. */
+const TURN_WAIT_MS = 45_000;
 
-function describeUnused(item: { id: string; value: unknown }): { id: string; reason: string } {
-  const reason = (item.value as { error?: unknown } | null)?.error;
-  return {
-    id: item.id,
-    reason: typeof reason === "string" ? reason.slice(0, 160) : "did not apply",
-  };
-}
-
-/** Run every matching agent in sequence. Empty when nothing matched. */
-export async function routeAgents(prompt: string): Promise<AgentRun[]> {
+/** Runs every matching agent: together, or one after the other when the words make a chain. Empty when none matched. */
+export async function routeAgents(
+  prompt: string,
+  options: { trigger?: AgentTrigger; waitMs?: number; signal?: AbortSignal } = {},
+): Promise<AgentRun[]> {
+  if (autonomy.getSnapshot().halted) return [];
   turnMark("agent", "list");
   let agents: AgentRecord[];
   try {
@@ -605,9 +627,45 @@ export async function routeAgents(prompt: string): Promise<AgentRun[]> {
   turnDone("agent", "list", `${agents.length} agent(s)`);
   const chosen = chooseAgents(prompt, agents, { limit: MAX_SEQUENCE });
   if (!chosen.length) return [];
+  const { appDoors, runAgentAsTool } = await runtime();
+  const doors = doorsOf(appDoors);
+  const items = await doors.agents().catch(() => [] as AgentItem[]);
+  const one = async (agent: AgentRecord, before: AgentRun[]): Promise<AgentRun> => {
+    turnMark("agent", "invoke");
+    try {
+      const { item, doors: own } = await readAgent(agent, items, doors, prompt);
+      const run = await runAgentAsTool(agent.id, prompt, {
+        item,
+        doors: own,
+        trigger: options.trigger ?? "chat",
+        named: scoreAgent(prompt, agent) === 1,
+        waitMs: options.waitMs ?? TURN_WAIT_MS,
+        ...(options.signal ? { signal: options.signal } : {}),
+        ...(before.length
+          ? {
+              previous: before
+                .filter((row) => !row.private && !row.sensitive)
+                .map((row) => ({ agent: row.name, text: describeAgentValue(row.value) })),
+            }
+          : {}),
+      });
+      const result = resultOf(agent, run, item.origin === "app");
+      turnDone("agent", "invoke", result.ok ? "ok" : result.skipped ? "skipped" : "failed");
+      return result;
+    } catch (error) {
+      turnDone("agent", "invoke", "failed");
+      return {
+        id: agent.id,
+        name: agent.name,
+        ok: false,
+        detail: String((error as Error)?.message ?? error),
+        value: null,
+      };
+    }
+  };
+  if (chosen.length < 2 || !CHAIN.test(prompt))
+    return Promise.all(chosen.map((agent) => one(agent, [])));
   const runs: AgentRun[] = [];
-  for (const agent of chosen) {
-    runs.push(await invokeOne(agent, prompt, runs));
-  }
+  for (const agent of chosen) runs.push(await one(agent, runs));
   return runs;
 }

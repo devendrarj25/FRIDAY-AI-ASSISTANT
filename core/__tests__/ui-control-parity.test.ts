@@ -91,12 +91,44 @@ export const RENAMES: Record<string, string> = {
   route: "speaking route",
 };
 
+/**
+ * Labels of the Tools page that the shared page kit writes from the page's own words (`wordsOf("tool", …)` in
+ * src/routes/tools.tsx), so every kind of page has the same control under its own name. What is on screen is unchanged
+ * (core/__tests__/tools-page.test.ts presses them by these words); here each one names the source that writes it.
+ */
+const KIT = "src/components/friday/capability";
+const FROM_WORDS: Record<string, { file: string; writes: string }> = {
+  "Category of the new tool": {
+    file: `${KIT}/CreatePanel.tsx`,
+    writes: "`Category of the new ${words.one}`",
+  },
+  "Risk of the new tool": {
+    file: `${KIT}/CreatePanel.tsx`,
+    writes: "`Risk of the new ${words.one}`",
+  },
+  "Create tool": { file: `${KIT}/CreatePanel.tsx`, writes: "Create {words.one}" },
+  "Describe a new tool FRIDAY should write…": {
+    file: `${KIT}/CreatePanel.tsx`,
+    writes: "`Describe a new ${words.one} FRIDAY should write…`",
+  },
+  "Search tools": { file: `${KIT}/CapabilityPage.tsx`, writes: "`Search ${words.many}`" },
+  "Tool permissions": { file: "src/routes/tools.tsx", writes: 'listTitle: "Tool permissions"' },
+  "https://github.com/owner/tools-repo": {
+    file: "src/routes/tools.tsx",
+    writes: 'gitExample: "https://github.com/owner/tools-repo"',
+  },
+};
+
 describe("UI control parity", () => {
   const now = collectLabels(ROOT);
+  const written = (label: string) => {
+    const from = FROM_WORDS[label];
+    return Boolean(from && readFileSync(`${ROOT}/${from.file}`, "utf8").includes(from.writes));
+  };
 
   it("keeps every baseline control label (or its reviewed rename)", () => {
     const missing = baseline.labels.filter((label) => {
-      if (now[label]) return false;
+      if (now[label] || written(label)) return false;
       const renamed = RENAMES[label];
       return !(renamed && now[renamed]);
     });

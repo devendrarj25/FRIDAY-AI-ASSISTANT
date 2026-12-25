@@ -25,8 +25,10 @@ import {
   planToolCall,
   resolveToolStep,
   type ToolStep,
+  toolCatalogLines,
 } from "../../src/lib/friday/brain/workflow-tools";
 import { listToolPacks, type ToolPackManifest } from "../../src/lib/friday/brain/tool-forge";
+import type { ForgePack } from "../../src/lib/friday/brain/tool-forge-packs";
 import {
   asWorkflowStep,
   catalogToStep,
@@ -317,7 +319,8 @@ describe("running a tool step", () => {
     expect(real.invokeTool).toHaveBeenCalledWith(
       "tools/filesystem/files",
       { action: "write", path: "a.txt", content: "x" },
-      {},
+      // Main sees which workflow makes the call.
+      { trigger: "workflow", workflow: "workflows/saved/demo" },
     );
   });
 
@@ -466,7 +469,15 @@ describe("writing and saving a workflow with tool steps", () => {
     ];
     const run = await forgeWorkflow("write a note into a text file", {
       host: {
-        ...host(written),
+        tools: async () => tools,
+        catalog: async (goal) => toolCatalogLines(goal, tools),
+        check: async () => ({ ok: true }),
+        list: async () => [],
+        write: async (pack: ForgePack) => {
+          written.push(pack as unknown as WorkflowPackWrite);
+          return { ok: true, id: "workflows/saved/x" };
+        },
+        submit: approve,
         complete: async (messages) => {
           prompts.push(messages[0]!.content);
           return { ok: true, text: answers[prompts.length - 1]! };

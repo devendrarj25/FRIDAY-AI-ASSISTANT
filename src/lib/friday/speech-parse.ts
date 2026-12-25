@@ -580,10 +580,18 @@ export function dueFromText(
 }
 
 export type Recurrence = {
-  every: "hour" | "day" | "week" | "month";
+  /** `interval` is every `minutes` minutes, counted from midnight. */
+  every: "interval" | "hour" | "day" | "week" | "month";
+  minutes?: number;
+  /** Every second day or third week: `step` is 2 or 3. */
+  step?: number;
   /** JS getDay() values for a weekly rule (Sunday is 0). */
   weekdays?: number[];
   dayOfMonth?: number;
+  /** The last day of the month that is Monday to Friday. */
+  lastWorkingDay?: boolean;
+  /** The months (0 to 11) of a quarterly or yearly rule; without it every month. */
+  months?: number[];
   hour: number;
   minute: number;
 };
@@ -591,7 +599,42 @@ export type Recurrence = {
 /** "every month on the last day": the 31st, which is the last day of a shorter month too. */
 const LAST_DAY = /\blast day\b|\b(?:aa?khri|aa?khiri) (?:din|tarikh)\b/;
 
-/** "daily 9am", "every monday", "har somvar subah 8 baje", "monthly on the 5th", "weekdays at 7pm". Otherwise null. */
+const LAST_WORKING_DAY =
+  /\blast (?:working|business|week) ?day\b|\b(?:aa?khri|aa?khiri) (?:kaam ka|working) (?:din|day)\b/;
+const EACH_COUNT =
+  /\b(?:every|each|har)\s+(\d{1,4})\s*(m|mins?|minutes?|minat|h|hrs?|hours?|ghante|ghanta|days?|din|weeks?|hafte|hafta)\b/;
+const MONTH_NAMES = [
+  "jan",
+  "feb",
+  "mar",
+  "apr",
+  "may",
+  "jun",
+  "jul",
+  "aug",
+  "sep",
+  "oct",
+  "nov",
+  "dec",
+];
+const MONTH_WORD =
+  "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
+
+/** The day and month a yearly rule names ("on 1 april", "15th march", "march 15"). */
+function yearlyDay(raw: string): { dayOfMonth: number; month: number } | null {
+  const first = new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?(${MONTH_WORD})\\b`).exec(
+    raw,
+  );
+  const second = first ? null : new RegExp(`\\b(${MONTH_WORD})\\s+(\\d{1,2})\\b`).exec(raw);
+  const day = Number(first?.[1] ?? second?.[2]);
+  const month = MONTH_NAMES.indexOf(String(first?.[2] ?? second?.[1]).slice(0, 3));
+  return month >= 0 && day >= 1 && day <= 31 ? { dayOfMonth: day, month } : null;
+}
+
+/**
+ * "daily 9am", "every monday", "har somvar subah 8 baje", "monthly on the 5th", "weekdays at 7pm", "every 15 minutes",
+ * "every 6h", "quarterly", "yearly on 1 april", "last working day of the month". Otherwise null.
+ */
 export function parseRecurrence(text: string): Recurrence | null {
   const raw = plainWhen(text).trim();
   if (!raw || /^(on demand|manual|manually|event|webhook|none|never)$/.test(raw)) return null;
@@ -605,6 +648,33 @@ export function parseRecurrence(text: string): Recurrence | null {
   else if (/\b(shaam|sham|evening)\b/.test(raw)) hour = 18;
   else if (/\b(raat|night)\b/.test(raw)) hour = 21;
   const at = { hour, minute };
+
+  const each = EACH_COUNT.exec(raw);
+  if (each) {
+    const count = Number(each[1]);
+    const unit = each[2]!;
+    if (count < 1) return null;
+    if (/^m/.test(unit))
+      return { every: "interval", minutes: Math.min(count, 1440), hour: 0, minute: 0 };
+    if (/^(?:h|g)/.test(unit) && !/^haf/.test(unit))
+      return { every: "interval", minutes: Math.min(count * 60, 1440), hour: 0, minute: 0 };
+    if (/^d/.test(unit)) return { every: "day", ...(count > 1 ? { step: count } : {}), ...at };
+    return { every: "week", weekdays: [1], ...(count > 1 ? { step: count } : {}), ...at };
+  }
+  const monthly = /\b(?:monthly|(?:every|each|har|the|of)\s+(?:month|mah?ine?a?))\b/.test(raw);
+  if (LAST_WORKING_DAY.test(raw) && (monthly || !/\b(?:every|each|har)\b/.test(raw)))
+    return { every: "month", lastWorkingDay: true, ...at };
+  if (/\b(?:quarterly|(?:every|each|har)\s+(?:quarter|timahi))\b/.test(raw))
+    return LAST_DAY.test(raw)
+      ? { every: "month", months: [2, 5, 8, 11], dayOfMonth: 31, ...at }
+      : { every: "month", months: [0, 3, 6, 9], dayOfMonth: 1, ...at };
+  if (/\b(?:yearly|annually|(?:every|each|har)\s+(?:year|saal))\b/.test(raw)) {
+    const day = yearlyDay(raw);
+    return day
+      ? { every: "month", months: [day.month], dayOfMonth: day.dayOfMonth, ...at }
+      : { every: "month", months: [0], dayOfMonth: 1, ...at };
+  }
+  if (LAST_DAY.test(raw) && monthly) return { every: "month", dayOfMonth: 31, ...at };
 
   if (/\b(hourly|every\s+hour|har\s+ghante)\b/.test(raw)) return { every: "hour", ...at };
   if (/\b(weekdays?|working days)\b/.test(raw) && !/\bweekday of\b/.test(raw)) {
@@ -635,8 +705,21 @@ export function parseRecurrence(text: string): Recurrence | null {
 }
 
 function matchesDay(rule: Recurrence, day: Date): boolean {
-  if (rule.every === "week") return (rule.weekdays ?? [1]).includes(day.getDay());
+  // Counted from a fixed Monday, so every second day or week stays the same after a restart.
+  const step = rule.step ?? 1;
+  const count = Math.round(
+    (Date.UTC(day.getFullYear(), day.getMonth(), day.getDate()) - Date.UTC(2024, 0, 1)) / DAY_MS,
+  );
+  if (rule.every === "day") return count % step === 0;
+  if (rule.every === "week")
+    return (rule.weekdays ?? [1]).includes(day.getDay()) && Math.floor(count / 7) % step === 0;
   if (rule.every === "month") {
+    if (rule.months && !rule.months.includes(day.getMonth())) return false;
+    if (rule.lastWorkingDay) {
+      const end = new Date(day.getFullYear(), day.getMonth() + 1, 0);
+      while (end.getDay() === 0 || end.getDay() === 6) end.setDate(end.getDate() - 1);
+      return day.getDate() === end.getDate();
+    }
     // The 31st is the last day of a shorter month.
     const last = new Date(day.getFullYear(), day.getMonth() + 1, 0).getDate();
     return day.getDate() === Math.min(rule.dayOfMonth ?? 1, last);
@@ -644,8 +727,17 @@ function matchesDay(rule: Recurrence, day: Date): boolean {
   return true;
 }
 
+/** The moment of an interval rule at or before `at`, counted from that day's midnight. */
+function intervalAt(rule: Recurrence, at: number): number {
+  const start = new Date(at);
+  start.setHours(0, 0, 0, 0);
+  const step = Math.max(1, rule.minutes ?? 60) * 60_000;
+  return start.getTime() + Math.floor((at - start.getTime()) / step) * step;
+}
+
 /** The latest scheduled moment at or before `now`, looking back at most 400 days; null when none. */
 export function lastOccurrence(rule: Recurrence, now: number): number | null {
+  if (rule.every === "interval") return intervalAt(rule, now);
   if (rule.every === "hour") {
     const d = new Date(now);
     d.setMinutes(rule.minute, 0, 0);
@@ -665,6 +757,12 @@ export function lastOccurrence(rule: Recurrence, now: number): number | null {
 
 /** The first scheduled moment after `after`, looking ahead at most 400 days; null when none. */
 export function nextOccurrence(rule: Recurrence, after: number): number | null {
+  if (rule.every === "interval") {
+    const next = intervalAt(rule, after) + Math.max(1, rule.minutes ?? 60) * 60_000;
+    const midnight = new Date(after);
+    midnight.setHours(24, 0, 0, 0);
+    return Math.min(next, midnight.getTime());
+  }
   if (rule.every === "hour") {
     const d = new Date(after);
     d.setMinutes(rule.minute, 0, 0);

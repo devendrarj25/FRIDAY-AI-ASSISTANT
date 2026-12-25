@@ -221,16 +221,15 @@ describe("FRIDAY core skills: discovered and enabled by the real runtime", () =>
     for (const id of ids) expect(byId.get(id)?.enabled, id).toBe(true);
   });
 
-  it("the 210 catalog skills that need no permission ship on too; the four that read files or the web stay off", () => {
+  it("the 210 catalog skills that need no permission ship on too; the four that read files or the web are native, listed once", () => {
     const listed = fridaySkills.list(ROOT);
     const custom = listed.skills.filter((s) => !ids.includes(s.id) && !s.id.includes("."));
     expect(custom.length).toBeGreaterThan(200);
     expect(custom.every((s) => s.enabled === true)).toBe(true);
     for (const id of ["docs.extract", "tender.read", "web.read", "web.search"]) {
-      expect(
-        listed.skills.find((s) => s.id === id && !(s as { builtin?: boolean }).builtin)?.enabled,
-        id,
-      ).toBe(false);
+      const rows = listed.skills.filter((s) => s.id === id);
+      expect(rows, id).toHaveLength(1);
+      expect(rows[0], id).toMatchObject({ builtin: true, enabled: true });
     }
   });
 

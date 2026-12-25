@@ -8,5 +8,5 @@
   "permissions": ["fs.read", "fs.write"],
   "risk": "write",
   "enabled": false,
-  "approvalPrompt": "FRIDAY wants to DELETE {count} duplicate photo(s) ({size}) from “{folder}”, keeping the first file in each group. This is permanent. Review the previewed list before allowing."
+  "approvalPrompt": "FRIDAY wants to move {count} duplicate photo(s) ({size}) from “{folder}” to the Recycle Bin, keeping the first file in each group. Review the previewed list before allowing."
 }

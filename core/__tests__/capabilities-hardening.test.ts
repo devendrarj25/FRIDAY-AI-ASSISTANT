@@ -11,6 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { trustItem } from "./helpers/capability-trust";
 import { CapabilityRegistry } from "../discovery";
 
 const require_ = createRequire(import.meta.url);
@@ -327,6 +328,7 @@ describe("list() hashing is safe and cheap", () => {
     put(appRoot, "demo", "1.0.0");
     const copy = put(workspaceRoot, "demo", "1.0.0");
     fs.writeFileSync(path.join(copy, "locked.bin"), "x");
+    trustItem(workspaceRoot, ID);
     ship("1.0.0.0");
     const real = fs.readFileSync;
     vi.spyOn(fs, "readFileSync").mockImplementation(((
@@ -380,6 +382,7 @@ describe("the Doctor row reads live counts", () => {
     const report = sync.run({ appRoot, workspaceRoot });
     expect(sync.doctorRow(report).detail).toBe("Built-ins 1, overridden 0, stale 0");
     put(workspaceRoot, "demo", "1.0.0", { summary: "my edit" });
+    trustItem(workspaceRoot, ID);
     expect(sync.doctorRow(report).detail).toBe("Built-ins 1, overridden 1, stale 0");
     expect(sync.doctorRow({ ...report, roots: undefined } as Report).detail).toBe(
       "Built-ins 1, overridden 0, stale 0",
@@ -395,7 +398,8 @@ describe("provenance comes from a trusted argument, never from the pack body", (
   it("stores a pack that claims release-content as marketplace, with or without a hint", () => {
     const claim = { ...pack, provenance: "release-content" };
     expect(stored(capabilities.installPack({ workspaceRoot }, claim))).toBe("marketplace");
-    expect(stored(capabilities.installPack({ workspaceRoot }, claim, "skills"))).toBe("import");
+    const other = { ...claim, id: "prov-hard-2" };
+    expect(stored(capabilities.installPack({ workspaceRoot }, other, "skills"))).toBe("import");
   });
 
   it("takes a value from the trusted options argument and never release-content from it", () => {
@@ -404,7 +408,7 @@ describe("provenance comes from a trusted argument, never from the pack body", (
     ).toBe("forge");
     expect(
       stored(
-        capabilities.installPack({ workspaceRoot }, pack, undefined, {
+        capabilities.installPack({ workspaceRoot }, { ...pack, id: "prov-hard-3" }, undefined, {
           provenance: "release-content",
         }),
       ),

@@ -30,6 +30,11 @@
       html,
       body {
         margin: 0;
+      }
+      /* The colours of the first frame, for every theme but Daylight: this block is outside the stylesheet's layers,
+         so it beats the theme's own body rule. In Daylight that left light words on a black page. */
+      html:not(.theme-daylight),
+      html:not(.theme-daylight) body {
         background: #030b1a;
         color: #e8edf5;
       }

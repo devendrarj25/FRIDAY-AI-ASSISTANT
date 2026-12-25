@@ -12,6 +12,8 @@
  */
 import { resultLine } from "./tool-proposals";
 import { listToolPacks } from "./tool-forge";
+
+export { toolRoute } from "../tool-sections";
 import { chooseActions, describeToolValue, proposeAction, type ToolRun } from "./tool-router";
 
 /** How closely a reading action must match before it takes a line from the handlers that would claim it. */

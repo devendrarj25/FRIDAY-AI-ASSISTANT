@@ -8,6 +8,8 @@ const fs = require("fs");
 const path = require("path");
 
 const capabilities = require("./capabilities.cjs");
+const trust = require("./capability-trust.cjs");
+const kinds = require("./capability-kinds.cjs");
 const { lazyModule } = require("./lazy-module.cjs");
 
 const toolPack = lazyModule(() => require("./tool-pack.cjs"));
@@ -15,6 +17,15 @@ const toolPack = lazyModule(() => require("./tool-pack.cjs"));
 const toolkitRuntime = lazyModule(() => require("./toolkit-runtime.cjs"));
 // What an added tool's folder holds now, its run in the sandbox, its settings and its versions.
 const lifecycle = lazyModule(() => require("./tool-lifecycle.cjs"));
+// The one run log of every kind; its functions stay reachable here for the callers they always had.
+const {
+  recordRun,
+  runs,
+  clearRuns,
+  usage,
+  reliability,
+  failureClass,
+} = require("./capability-runs.cjs");
 
 function isRoots(value) {
   return Boolean(
@@ -40,7 +51,9 @@ function decorated(roots) {
   const items = capabilities.derived(roots, "tools:runnable", (report) =>
     (report.items || []).filter((item) => item.tree === "tools").map(withRunnable),
   );
-  return items.some(isAdded) ? items.map((item) => (isAdded(item) ? asOnDisk(item) : item)) : items;
+  return items.some(isAdded)
+    ? items.map((item) => (isAdded(item) ? asOnDisk(item, roots.workspaceRoot) : item))
+    : items;
 }
 
 const isAdded = (item) => item.origin === "workspace" && Boolean(item.manifestFile);
@@ -48,11 +61,12 @@ const liveItems = new WeakMap();
 
 /**
  * An added tool as its files are now, never only as its manifest says: every action's tier raised to what the code of every
- * file does, off when its files changed since the sandbox check (`changedOnDisk`), off while it has no code (`draft`). The
+ * file does, off when its files are not the ones FRIDAY's own record names (`changedOnDisk`, or `untested` when nobody ever
+ * checked it), off while it has no code (`draft`). The
  * catalogue is cached until a folder changes, and an edited helper file does not change one, so this reads the file stamps.
  */
-function asOnDisk(item) {
-  const state = lifecycle.diskState(item.path);
+function asOnDisk(item, workspaceRoot) {
+  const state = lifecycle.diskState(item.path, { id: item.id, workspaceRoot });
   const known = liveItems.get(item);
   if (known && known.state === state) return known.item;
   const blocked = Boolean(state.problem) || state.draft;
@@ -85,7 +99,8 @@ function asOnDisk(item) {
     ...(enabled ? {} : { stateSummary: "off" }),
     ...(state.source ? { source: state.source } : {}),
     ...(state.draft ? { draft: true } : {}),
-    ...(state.problem ? { changedOnDisk: true, changedReason: state.problem } : {}),
+    ...(state.changed ? { changedOnDisk: true, changedReason: state.problem } : {}),
+    ...(state.untested && !state.draft ? { untested: true, untestedReason: state.problem } : {}),
     ...(state.warnings.length ? { warnings: state.warnings } : {}),
   };
   liveItems.set(item, { state, item: live });
@@ -493,6 +508,7 @@ function resolveAction(rootOrRoots, id, input = {}) {
     enabled: Boolean(action.enabled),
     // The files of an added tool changed since its check, or it has no code yet: it does not run, and this says why.
     ...(item.changedOnDisk ? { changed: true, blocked: item.changedReason } : {}),
+    ...(item.untested ? { untested: true, blocked: item.untestedReason } : {}),
     ...(item.draft ? { draft: true, blocked: lifecycle.NO_CODE } : {}),
     effectiveRisk: firstRunAsk ? capabilities.maxRisk(tierNow, "write") : tierNow,
     ...(firstRunAsk ? { firstRunAsk: true } : {}),
@@ -564,134 +580,6 @@ function prepareArgs(resolution, workspaceRoot) {
   return { ok: true, args: full, clean };
 }
 
-/* -------------------------------------------------------------------- runs */
-
-const RUN_LOG = path.join("logs", "tool-runs.jsonl");
-const RUN_LOG_OLD = path.join("logs", "tool-runs.1.jsonl");
-const RUN_LOG_MAX = 1024 * 1024;
-
-/** Why a run failed. Only "tool" and "timeout" say something about the tool itself. */
-const FAILURE_CLASSES = new Set([
-  "tool",
-  "timeout",
-  "input",
-  "offline",
-  "needsInstall",
-  "unsupported",
-  "denied",
-  "cancelled",
-]);
-const COUNTED_FAILURES = new Set(["tool", "timeout"]);
-
-/**
- * The failure class of a result, from what the runtime said about it. The text of an error is read for one thing only:
- * a file or a thing the owner named that is not there, which is no fault of the tool.
- */
-function failureClass(result) {
-  if (!result || result.ok) return null;
-  const value = result.value && typeof result.value === "object" ? result.value : {};
-  const says = (key) => Boolean(result[key] || value[key]);
-  if (says("cancelled") || says("halted") || says("aborted")) return "cancelled";
-  if (says("denied") || result.disabled || result.changed || result.draft) return "denied";
-  if (says("invalid")) return "input";
-  if (says("needsInstall") || says("needsSecret")) return "needsInstall";
-  if (says("unsupported") || result.needsKernel) return "unsupported";
-  if (says("offline")) return "offline";
-  if (says("timedOut")) return "timeout";
-  if (
-    /\b(?:was not found|file not found|no such file)\b/i.test(
-      String(result.error || value.error || ""),
-    )
-  )
-    return "input";
-  return "tool";
-}
-
-/**
- * Appends one run to `<workspace>/logs/tool-runs.jsonl` (rotated at 1 MB, two files kept).
- * A run records what ran and how it went; never its input or its output.
- */
-function recordRun(workspaceRoot, entry) {
-  if (!workspaceRoot || !entry || typeof entry !== "object") return false;
-  const file = path.join(workspaceRoot, RUN_LOG);
-  const row = {
-    at: Number(entry.at) || Date.parse(String(entry.at || "")) || Date.now(),
-    id: String(entry.id || ""),
-    action: entry.action == null ? null : String(entry.action),
-    risk: entry.risk == null ? null : String(entry.risk),
-    decision: entry.decision == null ? null : String(entry.decision),
-    ok: Boolean(entry.ok),
-    ms: Number(entry.ms) || 0,
-    error: entry.ok
-      ? null
-      : entry.sensitive || entry.private
-        ? "failed (details withheld)"
-        : entry.error == null
-          ? null
-          : String(entry.error).slice(0, 300),
-    ...(entry.via ? { via: String(entry.via) } : {}),
-    ...(entry.ok
-      ? {}
-      : {
-          failure:
-            entry.decision === "deny"
-              ? "denied"
-              : FAILURE_CLASSES.has(entry.failure)
-                ? entry.failure
-                : "tool",
-        }),
-  };
-  try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    try {
-      if (fs.statSync(file).size >= RUN_LOG_MAX)
-        fs.renameSync(file, path.join(workspaceRoot, RUN_LOG_OLD));
-    } catch {
-      /* no log yet */
-    }
-    fs.appendFileSync(file, `${JSON.stringify(row)}\n`, "utf8");
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * The newest runs (newest first) of a toolkit, a toolkit action (`id#action`), or all. `limit` is capped at 200 for a
- * caller; the usage summary reads the whole journal (`unbounded`).
- */
-function runs(workspaceRoot, id, limit = 10, { unbounded = false } = {}) {
-  if (!workspaceRoot) return [];
-  const wanted = String(id || "");
-  const rows = [];
-  for (const name of [RUN_LOG_OLD, RUN_LOG]) {
-    let text = "";
-    try {
-      text = fs.readFileSync(path.join(workspaceRoot, name), "utf8");
-    } catch {
-      continue;
-    }
-    for (const line of text.split(/\r?\n/)) {
-      if (!line.trim()) continue;
-      try {
-        const row = JSON.parse(line);
-        if (
-          !wanted ||
-          row.id === wanted ||
-          `${row.id}#${row.action}` === wanted ||
-          row.via === wanted
-        )
-          rows.push(row);
-      } catch {
-        /* a torn line */
-      }
-    }
-  }
-  if (unbounded) return rows.reverse();
-  const max = Math.max(1, Math.min(200, Number(limit) || 10));
-  return rows.slice(-max).reverse();
-}
-
 /**
  * Does this toolkit still owe its first-run question? Only a workspace (custom) pack that asked for the "network"
  * permission does, until the run log holds one run of it that the owner let through (asked or allowed, and ok). The
@@ -711,133 +599,9 @@ function firstRunPending(workspaceRoot, item) {
   );
 }
 
-/** Removes the run journal (both files). The Tools page's "Clear history"; returns how many files went. */
-function clearRuns(workspaceRoot) {
-  if (!workspaceRoot) return { ok: false, removed: 0, error: "No FRIDAY workspace is selected." };
-  let removed = 0;
-  for (const name of [RUN_LOG, RUN_LOG_OLD]) {
-    try {
-      fs.rmSync(path.join(workspaceRoot, name));
-      removed += 1;
-    } catch {
-      /* not there */
-    }
-  }
-  return { ok: true, removed };
-}
-
-const startOfDay = (at) => {
-  const day = new Date(at);
-  day.setHours(0, 0, 0, 0);
-  return day.getTime();
-};
-
-const RELIABILITY_WINDOW = 20;
-const RELIABILITY_MIN = 5;
-const RELIABILITY_COOL_MS = 10 * 60_000;
-
-/**
- * How far one action can be trusted right now, from its newest runs (newest first): `{ state, score, failures, counted,
- * lastError, lastFailAt, until }`. Over the last 20 runs, 3 failures in a row or half of at least 5 pauses automatic use
- * for 10 minutes ("cooling"); then one trial is allowed ("trial"), and a success ends it. Only a failure of the tool itself
- * counts: a refusal, bad input, no internet or a missing program says nothing about it, and an old row without a class is
- * not guessed. It decides what FRIDAY offers by herself; the owner's own Run always works. Pure.
- */
-function reliability(rows, now = Date.now()) {
-  const counted = (Array.isArray(rows) ? rows : [])
-    .slice(0, RELIABILITY_WINDOW)
-    .filter((row) => row && (row.ok === true || COUNTED_FAILURES.has(row.failure)));
-  const failed = counted.filter((row) => !row.ok);
-  const streak = counted.findIndex((row) => row.ok);
-  const inRow = streak === -1 ? counted.length : streak;
-  const lastFailAt = failed.length ? Number(failed[0].at) || 0 : null;
-  const tripped =
-    inRow > 0 &&
-    (inRow >= 3 || (counted.length >= RELIABILITY_MIN && failed.length * 2 >= counted.length));
-  const until = tripped ? lastFailAt + RELIABILITY_COOL_MS : null;
-  return {
-    state: tripped
-      ? now < until
-        ? "cooling"
-        : "trial"
-      : counted.length < RELIABILITY_MIN
-        ? "new"
-        : "ready",
-    score: Math.round(((counted.length - failed.length + 1) / (counted.length + 2)) * 100) / 100,
-    failures: failed.length,
-    counted: counted.length,
-    lastError: failed.length ? failed[0].error || null : null,
-    lastFailAt,
-    until,
-  };
-}
-
 /** Forgets the recent failures of a tool or one action (`id#action`); the run history stays. */
 function resetReliability(workspaceRoot, id) {
   return lifecycle.resetReliability(workspaceRoot, id);
-}
-
-/**
- * How the catalogue is used, from the run journal: per toolkit and per `toolkit#action`, `{ runs, ok, okPct, lastAt,
- * avgMs }`, `today` (runs since local midnight), and `reliability` per `toolkit#action`. Nothing about inputs or outputs exists to read.
- */
-function usage(workspaceRoot, { now = Date.now() } = {}) {
-  const rows = runs(workspaceRoot, "", 0, { unbounded: true });
-  const toolkits = {};
-  const actions = {};
-  const bump = (map, key, row) => {
-    const entry = map[key] || (map[key] = { runs: 0, ok: 0, totalMs: 0, lastAt: 0 });
-    entry.runs += 1;
-    if (row.ok) entry.ok += 1;
-    entry.totalMs += Number(row.ms) || 0;
-    entry.lastAt = Math.max(entry.lastAt, Number(row.at) || 0);
-  };
-  const midnight = startOfDay(now);
-  const resets = lifecycle.reliabilityResets(workspaceRoot);
-  const recent = {};
-  let today = 0;
-  for (const row of rows) {
-    if (!row || !row.id) continue;
-    bump(toolkits, row.id, row);
-    if (row.action) {
-      const key = `${row.id}#${row.action}`;
-      bump(actions, key, row);
-      const since = Math.max(resets[row.id] || 0, resets[key] || 0);
-      if ((Number(row.at) || 0) > since) (recent[key] ||= []).push(row);
-    }
-    if ((Number(row.at) || 0) >= midnight) today += 1;
-  }
-  const finish = (map) =>
-    Object.fromEntries(
-      Object.entries(map).map(([key, entry]) => [
-        key,
-        {
-          runs: entry.runs,
-          ok: entry.ok,
-          okPct: entry.runs ? Math.round((entry.ok / entry.runs) * 100) : 0,
-          lastAt: entry.lastAt || null,
-          avgMs: entry.runs ? Math.round(entry.totalMs / entry.runs) : 0,
-        },
-      ]),
-    );
-  const perAction = finish(actions);
-  const perToolkit = finish(toolkits);
-  for (const [id, entry] of Object.entries(perToolkit)) {
-    // The page reads a toolkit's actions under it, keyed by the action name.
-    entry.actions = {};
-    for (const [key, row] of Object.entries(perAction))
-      if (key.startsWith(`${id}#`)) entry.actions[key.slice(id.length + 1)] = row;
-  }
-  return {
-    ok: true,
-    total: rows.length,
-    today,
-    toolkits: perToolkit,
-    actions: perAction,
-    reliability: Object.fromEntries(
-      Object.keys(actions).map((key) => [key, reliability(recent[key], now)]),
-    ),
-  };
 }
 
 /* ------------------------------------------------------- settings transfer */
@@ -1061,23 +825,19 @@ async function verifyCandidate(
 }
 
 /**
- * Saves a tool the owner or the forge wrote: `{ ok, id, version, replaced }`. An id that is taken is refused with
+ * Saves an item of any kind (`pack.tree`, a tool when it is left out) the owner or the forge wrote: `{ ok, id, version, replaced }`. An id that is taken is refused with
  * `{ exists: true, name, suggestedId }` unless `opts.replace`; a replace gets a higher version and keeps the one before.
  */
 function write(rootOrRoots, pack, opts = {}) {
   const options = opts && typeof opts === "object" ? opts : {};
-  return capabilities.installPack(
-    normalizeRoots(rootOrRoots),
-    { ...pack, tree: "tools" },
-    "tools",
-    {
-      replace: options.replace === true,
-      bump: true,
-      reason: options.reason,
-      source: options.source,
-      fallbackSource: { type: pack?.provenance === "forge" ? "forge" : "dialog" },
-    },
-  );
+  const tree = kinds.treeOf(pack?.tree) || "tools";
+  return capabilities.installPack(normalizeRoots(rootOrRoots), { ...pack, tree }, tree, {
+    replace: options.replace === true,
+    bump: true,
+    reason: options.reason,
+    source: options.source,
+    fallbackSource: { type: pack?.provenance === "forge" ? "forge" : "dialog" },
+  });
 }
 
 /**
@@ -1176,8 +936,14 @@ async function invokeCustom(item, input, workspace, ctx, timeoutMs, fetchWithSec
   if (pack.draft) return { ok: false, draft: true, error: lifecycle.NO_CODE };
   if (!pack.entry)
     return { ok: false, error: "This tool has no index.cjs, index.mjs or main.py to run." };
-  const problem = lifecycle.pinProblem(pack.manifest, pack.sha256);
-  if (problem) return { ok: false, changed: true, error: problem };
+  const row = trust.trustOf(workspace, item.id);
+  const problem = lifecycle.pinProblem(pack.manifest, pack.sha256, { row });
+  if (problem)
+    return {
+      ok: false,
+      ...(trust.wasTrusted(row) ? { changed: true } : { untested: true }),
+      error: problem,
+    };
   const result = await lifecycle.runPack({
     root: workspace,
     pack,
@@ -1620,6 +1386,7 @@ async function invoke(rootOrRoots, id, input = {}, ctx = {}) {
         ok: false,
         error: resolution.blocked,
         ...(resolution.changed ? { changed: true } : {}),
+        ...(resolution.untested ? { untested: true } : {}),
         ...(resolution.draft ? { draft: true } : {}),
       },
       resolution,

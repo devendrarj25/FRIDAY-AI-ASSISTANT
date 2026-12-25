@@ -21,6 +21,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { iconForTitle } from "@/components/friday/button-icons";
+import { toneChip, toneText, type Tone } from "@/components/friday/tones";
 import { toolbarFit, useMeasuredWidth } from "@/lib/friday/chat-level";
 import { cn } from "@/lib/utils";
 
@@ -31,17 +32,6 @@ import { cn } from "@/lib/utils";
  * surfaces, so the Appearance settings reach every page. All are SSR-safe:
  * nothing reads `window` while rendering.
  */
-
-type Tone = "primary" | "accent" | "warning" | "magenta" | "destructive" | "muted";
-
-const toneText: Record<Tone, string> = {
-  primary: "text-primary",
-  accent: "text-accent",
-  warning: "text-warning",
-  magenta: "text-magenta",
-  destructive: "text-destructive",
-  muted: "text-muted-foreground",
-};
 
 export function HudPanel({
   title,
@@ -119,12 +109,12 @@ export function StatTile({
 }) {
   return (
     <div className="hud-tile motion-friday group relative overflow-hidden rounded-surface px-3 py-3 text-center transition-[border-color,transform] hover:-translate-y-px hover:border-primary/45">
-      <div className={cn("flex items-center justify-center gap-1.5", toneText[tone])}>
+      <div className={cn("flex items-center justify-center gap-1.5", toneText(tone))}>
         {icon}
         <span className="label-xs">{label}</span>
       </div>
       <p className="mt-2 font-display text-2xl font-bold leading-none text-foreground">{value}</p>
-      {state ? <p className={cn("mt-1.5 text-meta", toneText[tone])}>{state}</p> : null}
+      {state ? <p className={cn("mt-1.5", toneText(tone))}>{state}</p> : null}
     </div>
   );
 }
@@ -139,19 +129,11 @@ export function StatusPill({
   /** An optional leading icon, so a chip never relies on color alone. */
   icon?: LucideIcon | undefined;
 }) {
-  const bg: Record<Tone, string> = {
-    primary: "bg-primary/12 text-primary border-primary/30",
-    accent: "bg-accent/12 text-accent border-accent/30",
-    warning: "bg-warning/12 text-warning border-warning/30",
-    magenta: "bg-magenta/12 text-magenta border-magenta/30",
-    destructive: "bg-destructive/12 text-destructive border-destructive/30",
-    muted: "bg-muted text-muted-foreground border-border",
-  };
   return (
     <span
       className={cn(
-        "friday-chip inline-flex items-center gap-1 rounded-ctl border px-1.5 py-0.5 text-meta-sm uppercase tracking-wider",
-        bg[tone],
+        "friday-chip inline-flex items-center gap-1 rounded-ctl border px-1.5 py-0.5 uppercase tracking-wider",
+        toneChip(tone),
       )}
     >
       {Icon ? <Icon className="size-3 shrink-0" aria-hidden="true" /> : null}
@@ -419,7 +401,7 @@ export function Ring({
           <span className="font-display text-sm font-bold text-foreground">{value}%</span>
         </div>
       </div>
-      <p className={cn("label-xs", toneText[tone])}>{label}</p>
+      <p className={cn("label-xs", toneText(tone))}>{label}</p>
       {sub ? <p className="text-meta-sm text-muted-foreground">{sub}</p> : null}
     </div>
   );
@@ -449,7 +431,7 @@ export function MetricBar({
       <div className="min-w-0">
         <div className="flex items-baseline justify-between gap-2">
           <span className="label-xs text-muted-foreground">{label}</span>
-          <span className={cn("text-meta", toneText[tone])}>{value}%</span>
+          <span className={toneText(tone)}>{value}%</span>
         </div>
         <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-muted">
           <div
@@ -558,11 +540,14 @@ export function ToggleRow({
   hint,
   on,
   onToggle,
+  disabled = false,
 }: {
   label: string;
-  hint?: string;
+  hint?: string | undefined;
   on: boolean;
   onToggle: () => void;
+  /** The switch cannot be used now; the hint says why. */
+  disabled?: boolean;
 }) {
   const hintId = useId();
   return (
@@ -581,9 +566,10 @@ export function ToggleRow({
         aria-checked={on}
         aria-label={label}
         {...(hint ? { "aria-describedby": hintId } : {})}
+        disabled={disabled}
         onClick={onToggle}
         className={cn(
-          "friday-btn friday-switch relative h-5 w-9 shrink-0 rounded-full border transition-colors after:absolute after:-inset-y-0.5 after:inset-x-0 after:content-[''] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+          "friday-btn friday-switch relative h-5 w-9 shrink-0 rounded-full border transition-colors after:absolute after:-inset-y-0.5 after:inset-x-0 after:content-[''] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50",
           on ? "border-accent/60 bg-accent/30" : "border-border bg-muted",
         )}
       >

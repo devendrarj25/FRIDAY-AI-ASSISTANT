@@ -36,7 +36,13 @@ async function run({ folder, dryRun = false, root = contract.rootFromEnv() } = {
       error: "The FRIDAY folder itself keeps its own files at the top. Name a folder inside it.",
     };
   const organise = async (plan) => {
-    const result = await skills.invoke(root, "file.organise", { folder: place.path, dryRun: plan });
+    // This action has its own switch in Tools; the skill of the same work has another.
+    const result = await skills.invoke(
+      root,
+      "file.organise",
+      { folder: place.path, dryRun: plan },
+      { allowDisabled: true },
+    );
     return result.ok
       ? {
           ok: true,

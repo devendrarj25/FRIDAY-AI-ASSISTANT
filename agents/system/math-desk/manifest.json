@@ -4,6 +4,7 @@
   "description": "Exact arithmetic and money maths offline: calculator, primes, combinations, equations, geometry, CAGR, break-even, inflation and Indian income tax.",
   "category": "math",
   "role": "math-desk",
+  "tools": ["tools/math/math-units", "tools/math/calc-time"],
   "skills": ["math-tools", "fin-invest-tax"],
   "workflows": [],
   "inputs": ["prompt"],

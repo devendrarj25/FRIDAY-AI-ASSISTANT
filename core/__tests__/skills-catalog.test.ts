@@ -30,8 +30,12 @@ const fridaySkills = require("../../electron/skills.cjs") as {
   list: (root: string) => { ok: boolean; skills: { id: string; name: string; enabled: boolean }[] };
 };
 
-/** A skill that asks for a permission (web access, reading files) is never switched on by shipping. */
-const wantsNoPermission = (data: { permissions: unknown[] }) => data.permissions.length === 0;
+/**
+ * A skill that asks for a permission (web access, reading files) is never switched on by shipping, except the native ones:
+ * they are FRIDAY's own code, always there, and their row is the switch that really turns them off.
+ */
+const shipsOn = (data: { permissions: unknown[]; native?: boolean }) =>
+  data.permissions.length === 0 || data.native === true;
 
 const REQUIRED = [
   "id",
@@ -61,6 +65,7 @@ type SkillManifestFile = {
   enabled: boolean;
   permissions: unknown[];
   description: string;
+  native?: boolean;
 };
 
 function customManifestDirs(): string[] {
@@ -89,19 +94,30 @@ describe("custom skill catalog", () => {
     expect(ids).toContain("sec-password-hygiene");
   });
 
-  it("every manifest matches the existing skill.json shape; skills that need no permission ship enabled, the four that read files or the web stay off", () => {
+  it("every manifest matches the existing skill.json shape; skills that need no permission ship enabled, and only native ones may ask for one", () => {
     for (const { slug, data } of manifests) {
       for (const key of REQUIRED) {
         expect(data, `${slug} missing ${key}`).toHaveProperty(key);
       }
       expect(data.id, slug).toBe(slug);
-      expect(data.enabled, slug).toBe(wantsNoPermission(data));
+      expect(data.enabled, slug).toBe(shipsOn(data));
       expect(data.risk, slug).toBe("safe");
       expect(data.risk, slug).toBe("safe");
       expect(String(data.summary).length, `${slug} summary`).toBeGreaterThan(20);
       expect(String(data.description).length, `${slug} description`).toBeGreaterThan(40);
       expect(fs.existsSync(path.join(CUSTOM, slug, "skill.mjs")), `${slug} skill.mjs`).toBe(true);
     }
+  });
+
+  it("only the four native ones ask for a permission, and nothing else may call itself native", () => {
+    const native = manifests.filter((m) => m.data.native).map((m) => m.slug);
+    expect(native.sort()).toEqual(["docs.extract", "tender.read", "web.read", "web.search"]);
+    expect(
+      manifests
+        .filter((m) => m.data.permissions.length)
+        .map((m) => m.slug)
+        .sort(),
+    ).toEqual(native);
   });
 
   it("appears in capabilities.list — the Skills page's real count", () => {
@@ -115,7 +131,7 @@ describe("custom skill catalog", () => {
       expect(item?.name).toBe(data.name);
       expect(item?.summary).toBe(data.summary);
       expect(item?.inputs).toEqual(data.inputs);
-      expect(item?.enabled).toBe(wantsNoPermission(data));
+      expect(item?.enabled).toBe(shipsOn(data));
     }
   });
 
@@ -129,7 +145,7 @@ describe("custom skill catalog", () => {
       const skill = byId.get(slug);
       expect(skill, `skills.cjs missing ${slug}`).toBeDefined();
       expect(skill?.name).toBe(data.name);
-      expect(skill?.enabled).toBe(wantsNoPermission(data));
+      expect(skill?.enabled).toBe(shipsOn(data));
     }
   });
 

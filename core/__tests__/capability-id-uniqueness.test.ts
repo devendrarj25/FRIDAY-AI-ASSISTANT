@@ -144,11 +144,10 @@ describe("combined capability ids and fresh-install listing", () => {
     const ids = items.map((item) => item.id);
     expect(new Set(ids).size).toBe(ids.length);
     // The safe skill catalog ships on (it is FRIDAY's built-in skill set); background agents stay off.
-    // The four that need web access or file reading (docs.extract, tender.read, web.read, web.search) stay off.
-    const needPermission = new Set(["docs.extract", "tender.read", "web.read", "web.search"]);
-    for (const item of skills) {
-      expect(item.enabled, item.id).toBe(!needPermission.has(item.id.split("/").pop()!));
-    }
+    // What FRIDAY does herself (web, files, system) is on too, and its row on the page is its real switch; only the one
+    // that runs programs waits for the owner.
+    for (const item of skills)
+      expect(item.enabled, item.id).toBe(item.id !== "skills/system/sandbox.run");
     for (const item of agents) {
       expect(item.enabled, item.id).toBe(false);
     }
@@ -188,7 +187,8 @@ describe("combined capability ids and fresh-install listing", () => {
       ]),
     );
     const enabledModules = modules.filter((item) => item.enabled);
-    expect(enabledModules.map((item) => item.id)).toEqual(["modules/repo-import"]);
+    // Not even the project import: it writes a folder and starts git, so it waits for the owner.
+    expect(enabledModules.map((item) => item.id)).toEqual([]);
     const pluginItems = items.filter((item) => item.tree === "plugins");
     expect(pluginItems.length).toBeGreaterThanOrEqual(70);
     expect(pluginItems.map((item) => item.id)).toEqual(
@@ -222,7 +222,12 @@ describe("combined capability ids and fresh-install listing", () => {
     const { items } = capabilities.list({ appRoot: ROOT, workspaceRoot: null });
     const section = items.filter((item) => ["skills", "agents"].includes(item.tree));
     const writeExecOn = section.filter((item) => item.enabled && item.risk !== "safe");
-    expect(writeExecOn, writeExecOn.map((item) => item.id).join(", ")).toEqual([]);
+    // Two native skills change files: they are on like the tool actions of the same work, and ask before every run.
+    expect(writeExecOn.map((item) => item.id).sort()).toEqual([
+      "skills/system/file.organise",
+      "skills/system/web.download",
+    ]);
+    expect(writeExecOn.every((item) => item.risk === "write")).toBe(true);
     const safeDisabled = section.filter((item) => item.risk === "safe" && !item.enabled);
     expect(safeDisabled.length).toBeGreaterThan(0);
     // Tool actions are judged one by one: nothing exec-tier or sensitive is on, a write action that is on still asks

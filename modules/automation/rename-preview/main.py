@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import tempfile
 
 from pathlib import Path
+
+from friday_kit import iter_paths as _iter_paths, truncated
 
 MANIFEST = None
 
@@ -31,29 +32,6 @@ def _resolve(tools, listing: dict, path: str):
         except OSError:
             continue
     return None
-
-_SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "dist", ".friday"}
-
-
-def _iter_paths(root: Path, files_only: bool = False, limit: int = 4000):
-    count = 0
-    if root.is_file():
-        yield root
-        return
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [name for name in dirnames if name not in _SKIP_DIRS]
-        base = Path(dirpath)
-        if not files_only:
-            for name in dirnames:
-                yield base / name
-                count += 1
-                if count >= limit:
-                    return
-        for name in filenames:
-            yield base / name
-            count += 1
-            if count >= limit:
-                return
 
 
 async def run(tools, folder: str = ".", ext: str = ".txt", prefix: str = "", suffix: str = "", apply: bool = False) -> dict:
@@ -85,6 +63,8 @@ async def run(tools, folder: str = ".", ext: str = ".txt", prefix: str = "", suf
     target = f"{folder.rstrip('/\\')}/.friday-rename-plan.json"
     if not apply:
         return {"ok": True, "dryRun": True, "reportPath": target, **report}
+    if truncated():
+        return {"ok": False, "error": "That folder has too many files for one list, so nothing was written. Pick a folder inside it."}
     written = await tools.execute("fs.write", {"path": target, "content": json.dumps(report, indent=2) + "\n"})
     if not written.get("ok"):
         return written

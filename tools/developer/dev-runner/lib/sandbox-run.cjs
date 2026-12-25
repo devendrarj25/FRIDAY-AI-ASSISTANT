@@ -10,7 +10,13 @@ async function run({ code, language = "node", allowNetwork = false, root, probe 
   if (!code) return { ok: false, error: "Code is required." };
   if (probe) return { ok: true, probe: true, language, allowNetwork: Boolean(allowNetwork) };
   const skills = require(path.join(ELECTRON, "skills.cjs"));
-  return skills.invoke(dir, "sandbox.run", { code, language, allowNetwork });
+  // This action has its own switch in Tools; the skill of the same work has another.
+  return skills.invoke(
+    dir,
+    "sandbox.run",
+    { code, language, allowNetwork },
+    { allowDisabled: true },
+  );
 }
 
 module.exports = { run };

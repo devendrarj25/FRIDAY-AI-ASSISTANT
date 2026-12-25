@@ -24,10 +24,10 @@ const caps = require_("../../electron/capabilities.cjs") as {
 describe("capabilities:list off the main thread", () => {
   it("the IPC handler answers through listAsync, not the synchronous list", () => {
     const main = fs.readFileSync(path.join(root, "electron/main.cjs"), "utf8");
-    expect(main).toContain(
-      'ipcMain.handle("capabilities:list", () => capabilityIndex.listAsync(capabilityRoots()));',
-    );
-    expect(main).not.toContain('ipcMain.handle("capabilities:list", () => capabilityIndex.list(');
+    const from = main.indexOf('ipcMain.handle("capabilities:list"');
+    const body = main.slice(from, main.indexOf("\n});", from));
+    expect(body).toContain("await capabilityIndex.listAsync(roots)");
+    expect(body).not.toContain("capabilityIndex.list(");
   });
 
   it("the renderer read goes through safeCall, which shares one call in flight per channel", () => {

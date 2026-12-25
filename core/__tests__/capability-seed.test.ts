@@ -28,7 +28,7 @@ describe("preinstalled capability pack", () => {
 
   it("covers every capability tree with unique ids", () => {
     const trees = new Set(essentialPacks().map((p) => p.tree));
-    for (const tree of ["skills", "agents", "modules", "plugins", "workflows"]) {
+    for (const tree of ["skills", "agents", "modules", "plugins"]) {
       expect(trees.has(tree as never)).toBe(true);
     }
     // Tools ship built in as toolkits with their safe actions on, so the starter kit seeds none, and every
@@ -60,6 +60,8 @@ describe("preinstalled capability pack", () => {
         expect(manifest.actions[action], `${pack.slug} -> ${pack.builtin}`).toBeDefined();
       }
     }
+    // Workflows ship built in too, all switched off: a new PC never starts one by itself.
+    expect(ESSENTIAL_SLUGS.workflows).toEqual([]);
     const ids = essentialPacks().map(capabilityId);
     expect(new Set(ids).size).toBe(ids.length);
   });

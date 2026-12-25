@@ -30,8 +30,8 @@ import {
   toolkitView,
   type ToolkitView,
 } from "../../src/components/friday/tools/tool-model";
-import { importReport } from "../../src/components/friday/tools/use-tool-import";
-import { waitingForTools } from "../../src/components/friday/tools/use-tool-approvals";
+import { importReport } from "../../src/components/friday/capability/use-import";
+import { waitingFor } from "../../src/components/friday/capability/use-approvals";
 import type { CapabilityItem } from "../../src/lib/friday/capability-trees";
 import { TOOL_SECTIONS, parseToolsSearch, toolLink } from "../../src/lib/friday/tool-sections";
 import type { GovItem } from "../../src/lib/friday/self/governance";
@@ -407,7 +407,7 @@ describe("small rules", () => {
   it("shows only approvals about tools that still wait", () => {
     const item = (stage: string, evidence: string[], kind = "install") =>
       ({ id: evidence[0], stage, kind, evidence }) as unknown as GovItem;
-    const waiting = waitingForTools([
+    const waiting = waitingFor("tools", [
       item("waiting-approval", ["capability:tools/custom/a"]),
       item("waiting-approval", ["forge:tool-forge-1", "tool:x"]),
       item("completed", ["capability:tools/custom/b"]),

@@ -35,6 +35,9 @@ const agentPack = require("../../electron/agent-pack.cjs") as {
     nonAgentKinds: string[];
   };
 };
+const kinds = require("../../electron/capability-kinds.cjs") as {
+  readersOf: (tree: string) => { collect: unknown; prepare: unknown };
+};
 const capabilities = require("../../electron/capabilities.cjs") as {
   installPack: (
     roots: { workspaceRoot: string },
@@ -258,11 +261,13 @@ describe("real zip import of market-data-agent", () => {
       { id: installed.id!, tree: "agents", dir: installed.path! },
       { allowInstall: false },
     );
-    expect(checked.ok).toBe(true);
+    // A role and a list of skill names is nothing to run: it is a draft, never "tested and on".
+    expect(checked).toMatchObject({ ok: false, status: "draft" });
     capabilities.markVerified({ workspaceRoot }, installed.id!, checked);
     const after = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-    expect(after.enabled).toBe(true);
-    expect(after.verification.status).toBe("verified");
+    expect(after.enabled).toBe(false);
+    expect(after.draft).toBe(true);
+    expect(after.verification.status).toBe("draft");
   }, 60000);
 
   it("refuses a skill pack zip on the Agents page", async () => {
@@ -297,12 +302,14 @@ describe("Agents page zip/folder/git wiring", () => {
     expect(main).toContain('ipcMain.handle("capabilities:install-agent-zip"');
     expect(main).toContain('ipcMain.handle("capabilities:install-agent-folder"');
     expect(main).toContain('ipcMain.handle("capabilities:install-agent-git"');
-    expect(main).toContain("agentPack.prepareAgentsOnly");
-    expect(main).toContain("collectAgentPacksFromDir");
+    // One reader and one gate for every kind (capability-kinds.cjs readersOf); main names none of them itself.
+    expect(main).toContain("capabilityKinds.readersOf(tree)");
+    expect(kinds.readersOf("agents").prepare).toBe(agentPack.prepareAgentsOnly);
+    expect(kinds.readersOf("agents").collect).toBe(agentPack.collectAgentPacksFromDir);
     expect(main.match(/function installCapabilityPayload\(/g)?.length).toBe(1);
     expect(
-      main.match(/installCapabilityPayload\((?:payload, hint|found\.packs, "tools")/g),
-    ).toHaveLength(5);
+      main.match(/installCapabilityPayload\((?:payload, hint|found\.packs, tree)/g),
+    ).toHaveLength(4);
 
     const preload = read("electron/preload.cjs");
     expect(preload).toContain("capabilities:install-agent-zip");

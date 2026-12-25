@@ -54,6 +54,8 @@ module.exports = {
     if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(t)) kinds.push("private key");
     if (/\b(?:password|passwd|secret|token)\s*[=:]\s*\S{6,}/i.test(t))
       kinds.push("credential assignment");
+    // FRIDAY takes a key out of the text before a plugin sees it, and says that she did.
+    if (!kinds.length && payload && payload.secret) kinds.push("key or password");
     const s = jr(ctx, "counts.json", { errors: 0, flagged: 0 });
     s.errors += 1;
     if (kinds.length) s.flagged += 1;

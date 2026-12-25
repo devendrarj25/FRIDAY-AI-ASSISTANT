@@ -4,6 +4,7 @@
   "description": "Works out dates and times: working days, date maths, time zones, Unix timestamps, calendar files and how long a download takes.",
   "category": "office",
   "role": "time-planner",
+  "tools": ["tools/time/holidays", "tools/math/calc-time"],
   "skills": ["cal-date-time", "cal-planner"],
   "workflows": [],
   "inputs": ["prompt"],

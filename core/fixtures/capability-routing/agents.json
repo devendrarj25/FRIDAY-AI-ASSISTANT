@@ -1,0 +1,507 @@
+{
+ "about": "What the owner says about agents in English, Hinglish and Hindi and the command or item it must become, on the small list below; everyday talk that must be left alone.",
+ "items": [
+  {
+   "id": "agents/installed/downloads-cleanup",
+   "name": "Downloads cleanup",
+   "phrases": [
+    "clean up my downloads folder",
+    "downloads folder saaf karo",
+    "डाउनलोड फोल्डर साफ करो"
+   ],
+   "keywords": [
+    "downloads folder"
+   ]
+  },
+  {
+   "id": "agents/installed/bill-finder",
+   "name": "Bill finder",
+   "phrases": [
+    "find my bills in {folder}",
+    "{folder} me mere bill dhundo",
+    "{folder} में मेरे बिल ढूंढो"
+   ],
+   "keywords": [
+    "find bills"
+   ]
+  },
+  {
+   "id": "agents/installed/research-desk",
+   "name": "Research desk",
+   "phrases": [
+    "research {topic} and write a report",
+    "{topic} par research karke report likho",
+    "{topic} पर रिसर्च करके रिपोर्ट लिखो"
+   ],
+   "keywords": [
+    "research report"
+   ]
+  },
+  {
+   "id": "agents/installed/tender-watch",
+   "name": "Tender watch",
+   "phrases": [
+    "which tenders close this week",
+    "is hafte kaun se tender band honge",
+    "इस हफ्ते कौन से टेंडर बंद होंगे"
+   ],
+   "keywords": [
+    "tenders closing"
+   ]
+  }
+ ],
+ "requests": [
+  {
+   "say": "what agents do you have",
+   "lang": "en",
+   "do": "list"
+  },
+  {
+   "say": "tumhare paas kaun se agents hain",
+   "lang": "hinglish",
+   "do": "list"
+  },
+  {
+   "say": "सभी एजेंट दिखाओ",
+   "lang": "hi",
+   "do": "list"
+  },
+  {
+   "say": "which agents are off",
+   "lang": "en",
+   "do": "list"
+  },
+  {
+   "say": "kitne agents on hain",
+   "lang": "hinglish",
+   "do": "list"
+  },
+  {
+   "say": "how many agents do you have",
+   "lang": "en",
+   "do": "list"
+  },
+  {
+   "say": "turn off the downloads cleanup agent",
+   "lang": "en",
+   "do": "disable",
+   "item": "downloads-cleanup"
+  },
+  {
+   "say": "downloads cleanup agent band karo",
+   "lang": "hinglish",
+   "do": "disable",
+   "item": "downloads-cleanup"
+  },
+  {
+   "say": "बिल फाइंडर एजेंट बंद करो",
+   "lang": "hi",
+   "do": "disable",
+   "item": "bill-finder"
+  },
+  {
+   "say": "turn on the bill finder agent",
+   "lang": "en",
+   "do": "enable",
+   "item": "bill-finder"
+  },
+  {
+   "say": "bill finder wala agent chalu kar do",
+   "lang": "hinglish",
+   "do": "enable",
+   "item": "bill-finder"
+  },
+  {
+   "say": "बिल फाइंडर एजेंट चालू करो",
+   "lang": "hi",
+   "do": "enable",
+   "item": "bill-finder"
+  },
+  {
+   "say": "agent research-desk on karo",
+   "lang": "hinglish",
+   "do": "enable",
+   "item": "research-desk"
+  },
+  {
+   "say": "what does the bill finder agent do",
+   "lang": "en",
+   "do": "describe",
+   "item": "bill-finder"
+  },
+  {
+   "say": "research desk agent kya karta hai",
+   "lang": "hinglish",
+   "do": "describe",
+   "item": "research-desk"
+  },
+  {
+   "say": "बिल फाइंडर एजेंट क्या करता है",
+   "lang": "hi",
+   "do": "describe",
+   "item": "bill-finder"
+  },
+  {
+   "say": "run the downloads cleanup agent",
+   "lang": "en",
+   "do": "run",
+   "item": "downloads-cleanup"
+  },
+  {
+   "say": "tender watch agent chalao",
+   "lang": "hinglish",
+   "do": "run",
+   "item": "tender-watch"
+  },
+  {
+   "say": "बिल फाइंडर एजेंट चलाओ",
+   "lang": "hi",
+   "do": "run",
+   "item": "bill-finder"
+  },
+  {
+   "say": "why is the downloads cleanup agent off",
+   "lang": "en",
+   "do": "why",
+   "item": "downloads-cleanup"
+  },
+  {
+   "say": "bill finder agent band kyun hai",
+   "lang": "hinglish",
+   "do": "why",
+   "item": "bill-finder"
+  },
+  {
+   "say": "why did the research desk agent fail",
+   "lang": "en",
+   "do": "why",
+   "item": "research-desk"
+  },
+  {
+   "say": "research desk agent kyun fail hua",
+   "lang": "hinglish",
+   "do": "why",
+   "item": "research-desk"
+  },
+  {
+   "say": "बिल फाइंडर एजेंट क्यों बंद है",
+   "lang": "hi",
+   "do": "why",
+   "item": "bill-finder"
+  },
+  {
+   "say": "test the tender watch agent",
+   "lang": "en",
+   "do": "test",
+   "item": "tender-watch"
+  },
+  {
+   "say": "tender watch agent test karo",
+   "lang": "hinglish",
+   "do": "test",
+   "item": "tender-watch"
+  },
+  {
+   "say": "test agent downloads-cleanup",
+   "lang": "en",
+   "do": "test",
+   "item": "downloads-cleanup"
+  },
+  {
+   "say": "fix the downloads cleanup agent",
+   "lang": "en",
+   "do": "repair",
+   "item": "downloads-cleanup"
+  },
+  {
+   "say": "bill finder agent theek karo",
+   "lang": "hinglish",
+   "do": "repair",
+   "item": "bill-finder"
+  },
+  {
+   "say": "fix my agents",
+   "lang": "en",
+   "do": "repair-all"
+  },
+  {
+   "say": "delete the research desk agent",
+   "lang": "en",
+   "do": "remove",
+   "item": "research-desk"
+  },
+  {
+   "say": "research desk agent hatao",
+   "lang": "hinglish",
+   "do": "remove",
+   "item": "research-desk"
+  },
+  {
+   "say": "बिल फाइंडर एजेंट हटाओ",
+   "lang": "hi",
+   "do": "remove",
+   "item": "bill-finder"
+  },
+  {
+   "say": "which agents did you use today",
+   "lang": "en",
+   "do": "history"
+  },
+  {
+   "say": "aaj kaun se agents use kiye",
+   "lang": "hinglish",
+   "do": "history"
+  },
+  {
+   "say": "which agent failed today",
+   "lang": "en",
+   "do": "failed"
+  },
+  {
+   "say": "show the versions of the downloads cleanup agent",
+   "lang": "en",
+   "do": "versions",
+   "item": "downloads-cleanup"
+  },
+  {
+   "say": "roll back the downloads cleanup agent",
+   "lang": "en",
+   "do": "rollback",
+   "item": "downloads-cleanup"
+  },
+  {
+   "say": "bill finder agent ko rollback karo",
+   "lang": "hinglish",
+   "do": "rollback",
+   "item": "bill-finder"
+  },
+  {
+   "say": "export the tender watch agent",
+   "lang": "en",
+   "do": "export",
+   "item": "tender-watch"
+  },
+  {
+   "say": "tender watch agent export karo",
+   "lang": "hinglish",
+   "do": "export",
+   "item": "tender-watch"
+  },
+  {
+   "say": "make a copy of the bill finder agent",
+   "lang": "en",
+   "do": "duplicate",
+   "item": "bill-finder"
+  },
+  {
+   "say": "update the research desk agent",
+   "lang": "en",
+   "do": "update",
+   "item": "research-desk"
+  },
+  {
+   "say": "update my agents",
+   "lang": "en",
+   "do": "update-all"
+  },
+  {
+   "say": "pin the downloads cleanup agent",
+   "lang": "en",
+   "do": "pin",
+   "item": "downloads-cleanup"
+  },
+  {
+   "say": "reset the bill finder agent",
+   "lang": "en",
+   "do": "reset",
+   "item": "bill-finder"
+  },
+  {
+   "say": "show the code of the bill finder agent",
+   "lang": "en",
+   "do": "show-code",
+   "item": "bill-finder"
+  },
+  {
+   "say": "change my bill finder agent to answer in hindi",
+   "lang": "en",
+   "do": "edit",
+   "item": "bill-finder"
+  },
+  {
+   "say": "bill finder agent me hindi jawab add karo",
+   "lang": "hinglish",
+   "do": "edit",
+   "item": "bill-finder"
+  },
+  {
+   "say": "create an agent that finds my bills and lists what is due",
+   "lang": "en",
+   "do": "create"
+  },
+  {
+   "say": "ek agent banao jo mere bill dhundhe aur list banaye",
+   "lang": "hinglish",
+   "do": "create"
+  },
+  {
+   "say": "एक एजेंट बनाओ जो मेरे बिल ढूंढे और सूची बनाए",
+   "lang": "hi",
+   "do": "create"
+  },
+  {
+   "say": "create an agent that watches my tender folder",
+   "lang": "en",
+   "do": "create"
+  },
+  {
+   "say": "ek agent banao jo tender folder par nazar rakhe",
+   "lang": "hinglish",
+   "do": "create"
+  },
+  {
+   "say": "एक एजेंट बनाओ जो टेंडर फोल्डर पर नज़र रखे",
+   "lang": "hi",
+   "do": "create"
+  },
+  {
+   "say": "make a new agent",
+   "lang": "en",
+   "do": "create-ask"
+  },
+  {
+   "say": "naya agent banao",
+   "lang": "hinglish",
+   "do": "create-ask"
+  },
+  {
+   "say": "नया एजेंट बनाओ",
+   "lang": "hi",
+   "do": "create-ask"
+  },
+  {
+   "say": "is my new agent ready",
+   "lang": "en",
+   "do": "forge-status"
+  },
+  {
+   "say": "install agents from https://github.com/owner/repo",
+   "lang": "en",
+   "do": "import"
+  },
+  {
+   "say": "open the agents page",
+   "lang": "en",
+   "do": "open"
+  },
+  {
+   "say": "disable all agents",
+   "lang": "en",
+   "do": "disable-all"
+  },
+  {
+   "say": "stop the downloads cleanup agent",
+   "lang": "en",
+   "do": "stop",
+   "item": "downloads-cleanup"
+  },
+  {
+   "say": "preview the downloads cleanup agent",
+   "lang": "en",
+   "do": "preview",
+   "item": "downloads-cleanup"
+  },
+  {
+   "say": "clean up my downloads folder",
+   "lang": "en",
+   "pick": "downloads-cleanup"
+  },
+  {
+   "say": "downloads folder saaf karo",
+   "lang": "hinglish",
+   "pick": "downloads-cleanup"
+  },
+  {
+   "say": "डाउनलोड फोल्डर साफ करो",
+   "lang": "hi",
+   "pick": "downloads-cleanup"
+  },
+  {
+   "say": "find my bills in Documents",
+   "lang": "en",
+   "pick": "bill-finder"
+  },
+  {
+   "say": "Documents me mere bill dhundo",
+   "lang": "hinglish",
+   "pick": "bill-finder"
+  },
+  {
+   "say": "Documents में मेरे बिल ढूंढो",
+   "lang": "hi",
+   "pick": "bill-finder"
+  },
+  {
+   "say": "research solar pumps and write a report",
+   "lang": "en",
+   "pick": "research-desk"
+  },
+  {
+   "say": "solar pump par research karke report likho",
+   "lang": "hinglish",
+   "pick": "research-desk"
+  },
+  {
+   "say": "सोलर पंप पर रिसर्च करके रिपोर्ट लिखो",
+   "lang": "hi",
+   "pick": "research-desk"
+  },
+  {
+   "say": "which tenders close this week",
+   "lang": "en",
+   "pick": "tender-watch"
+  },
+  {
+   "say": "is hafte kaun se tender band honge",
+   "lang": "hinglish",
+   "pick": "tender-watch"
+  },
+  {
+   "say": "ask the research desk agent about cement prices",
+   "lang": "en",
+   "pick": "research-desk"
+  }
+ ],
+ "talk": [
+  "my insurance agent called me today",
+  "why did the travel agent cancel my booking",
+  "I need an agent to sell my house",
+  "the secret agent movie was good",
+  "which agent should I hire for rent",
+  "agent ne kal call kiya tha",
+  "property agent ka number do",
+  "travel agent se baat karni hai",
+  "he is a free agent now",
+  "real estate agent kitna commission leta hai",
+  "मेरा बीमा एजेंट कल आया था",
+  "एजेंट ने फोन किया",
+  "ट्रैवल एजेंट महंगा है",
+  "is an ai agent better than a chatbot",
+  "agent vinod movie kab aayi thi",
+  "the FBI agent in the story",
+  "cleaning agents are harmful",
+  "a chemical agent",
+  "LIC agent kaise bane",
+  "my visa agent wants more money",
+  "agent orange history",
+  "who is the agent of this actor",
+  "the estate agent lied to me",
+  "agents ki salary kitni hoti hai",
+  "gas agency ka agent",
+  "good night",
+  "kaise ho",
+  "tell me something nice",
+  "passport agent se bacho",
+  "football agents earn a lot"
+ ]
+}

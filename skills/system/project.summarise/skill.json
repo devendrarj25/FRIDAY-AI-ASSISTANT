@@ -1,0 +1,16 @@
+{
+  "id": "project.summarise",
+  "name": "Summarise the workspace",
+  "summary": "Counts and names what lives in your FRIDAY workspace folder right now.",
+  "category": "project",
+  "capabilities": ["fs.read"],
+  "risk": "safe",
+  "inputs": [],
+  "version": 1,
+  "author": "friday-core",
+  "enabled": true,
+  "native": true,
+  "permissions": ["fs.read"],
+  "triggers": ["summarise the workspace", "summarize the workspace"],
+  "description": "Lists the top folders of your FRIDAY workspace with how many entries each one holds. It reads names and counts only, never the content of a file."
+}

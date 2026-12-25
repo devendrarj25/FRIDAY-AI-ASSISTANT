@@ -15,6 +15,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { deferEffect } from "./defer-effect";
 import { desktopApi, isDesktopApp, safeCall } from "./desktop";
 import { governance } from "./self/governance";
+import { n8nSettings } from "./n8n-settings";
 import { capabilityRegistry } from "./brain/capability-registry";
 
 export type ConnectorRisk = "safe" | "write" | "exec";
@@ -350,7 +351,11 @@ export interface ConnectorTool {
 }
 
 export function connectorTools(connectors: Connector[] = knownConnectors()): ConnectorTool[] {
-  return connectors.flatMap((connector) =>
+  // The owner can keep n8n to its own page.
+  const offered = n8nSettings().exposeTools
+    ? connectors
+    : connectors.filter((connector) => connector.id !== "n8n");
+  return offered.flatMap((connector) =>
     connector.actions.map((action) => ({
       tool: `connector.${connector.id}.${action.id}`,
       connectorId: connector.id,

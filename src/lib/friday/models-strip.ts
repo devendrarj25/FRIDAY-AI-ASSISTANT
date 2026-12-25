@@ -12,6 +12,7 @@
 import { QUALITY_TARGET_LABELS, ROUTE_MODE_LABELS, type RegistryModel } from "./model-registry";
 import type { ModeResolution } from "./model-modes";
 import type { ModelsLink } from "./model-sections";
+import { displayName, earEngineOf, lastPathPart } from "./models-voice";
 import type { VoiceModeStatus } from "./desktop";
 
 export type StripTileId = "brain" | "ear" | "voice" | "privacy" | "paid" | "memory" | "activity";
@@ -149,10 +150,12 @@ const MODE_WORDS: Record<string, string> = {
   hybrid: "Hybrid",
 };
 
-/** "faster-whisper" + "small" -> "Whisper small"; anything else keeps its own name. */
+/** "faster-whisper" + "small" -> "Whisper small", a weights folder -> its registry name; anything else keeps its own. */
 export function earNameOf(engine: string, model: string): string {
-  const m = model.trim();
+  const known = earEngineOf(engine, model);
+  const m = lastPathPart(model);
   const e = engine.trim();
+  if (known && m !== model.trim()) return displayName(known);
   if (/whisper/i.test(e) || /whisper/i.test(m)) {
     const size = m
       .replace(/whisper/i, "")

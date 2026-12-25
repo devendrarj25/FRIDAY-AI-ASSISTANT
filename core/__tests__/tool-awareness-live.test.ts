@@ -158,7 +158,17 @@ describe("the registry and the self-model", () => {
       health: "degraded",
       detail: "needs qpdf; Weather now",
     });
-    expect(installedResource(item({ tree: "skills", enabled: false }))).toBeNull();
+    // One of any kind that is off, unfinished or changed is known, and never taken for one that can be used.
+    expect(installedResource(item({ tree: "skills", enabled: false }))).toMatchObject({
+      available: false,
+      detail: "switched off; Weather now",
+    });
+    expect(installedResource(item({ tree: "agents", changedOnDisk: true } as never))).toMatchObject(
+      {
+        available: false,
+        health: "degraded",
+      },
+    );
     expect(installedResource(item({ tree: "models" }))).toBeNull();
   });
 });

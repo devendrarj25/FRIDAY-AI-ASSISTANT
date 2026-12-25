@@ -276,7 +276,7 @@ export function CapabilityMarket({
             {packs.map((pack) => {
               const id = capabilityId(pack);
               const isInstalled = installed.has(id);
-              const builtin = tree === "tools" ? builtinTarget(pack) : null;
+              const builtin = builtinTarget(pack);
               return (
                 <li
                   key={id}

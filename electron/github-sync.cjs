@@ -2655,5 +2655,6 @@ module.exports = {
   isTestRelease,
   normalizeUpdateChannel,
   configFile,
+  failureAnswer,
   api,
 };

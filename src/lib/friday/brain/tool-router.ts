@@ -14,7 +14,12 @@ import type { ToolActionInfo, ToolParamSchema, ToolParamsSchema } from "../capab
 import { capabilityRegistry } from "./capability-registry";
 import { foldScript, routable } from "./lexicon";
 import { calendarDayIn, dueFromText, parseWhen } from "../speech-parse";
-import { invokeToolPack, listToolPacks, type ToolPackManifest } from "./tool-forge";
+import {
+  invokeToolPack,
+  listPluginTools,
+  listToolPacks,
+  type ToolPackManifest,
+} from "./tool-forge";
 import {
   aligned,
   barePercent,
@@ -398,8 +403,11 @@ function phraseBook(tools: ToolPackManifest[]): PhraseBook<string> {
   return book;
 }
 
+let packIndex: ToolIndex | null = null;
+
 export function resetToolIndex(): void {
   cachedIndex = null;
+  packIndex = null;
   lastRank = null;
   lastScored = 0;
 }
@@ -409,6 +417,13 @@ export function lastToolScoredCount(): number {
 }
 
 export function toolIndex(tools: ToolPackManifest[]): ToolIndex {
+  // The other kinds, ranked by the same rules (capability-choice.ts), keep their own index beside the toolkits'.
+  if (tools[0] && !tools[0].id.startsWith("tools/")) {
+    if (packIndex?.tools !== tools)
+      packIndex =
+        packIndex?.signature === signatureOf(tools) ? { ...packIndex, tools } : buildIndex(tools);
+    return packIndex;
+  }
   if (cachedIndex?.tools === tools) return cachedIndex;
   const signature = signatureOf(tools);
   if (cachedIndex && cachedIndex.signature === signature) {
@@ -3453,6 +3468,8 @@ export function hintsFor(prompt: string, tools: ToolPackManifest[]): string[] {
   const request = requestOf(prompt, toolIndex(tools).book);
   const near = new Map<string, number>();
   for (const tool of candidateTools(prompt, tools)) {
+    // The kernel offers toolkit actions; a plugin's tool is run by the router alone.
+    if (!tool.id.startsWith("tools/")) continue;
     if (tool.runnable === false || tool.healthy === false || tool.warnings?.length) continue;
     for (const entry of actionEntries(tool)) {
       if (!entry.action?.enabled || entry.action.sensitive) continue;
@@ -3467,11 +3484,20 @@ export function hintsFor(prompt: string, tools: ToolPackManifest[]): string[] {
     .map(([key]) => key);
 }
 
+/** What the router chooses from: the toolkits, and the tools the owner's plugins bring. */
+export async function routablePacks(): Promise<ToolPackManifest[]> {
+  const [tools, fromPlugins] = await Promise.all([
+    listToolPacks(),
+    listPluginTools().catch(() => [] as ToolPackManifest[]),
+  ]);
+  return fromPlugins.length ? [...tools, ...fromPlugins] : tools;
+}
+
 export async function routeTools(prompt: string, options: RouteOptions = {}): Promise<ToolRun[]> {
   turnMark("tool", "list");
   let tools: ToolPackManifest[];
   try {
-    tools = await listToolPacks();
+    tools = await routablePacks();
   } catch {
     turnDone("tool", "list", "failed");
     return [];

@@ -170,6 +170,12 @@ const ghError = (what, result) =>
 
 /* --------------------------------------------------------------- registry */
 
+const n8nSite = (fields) => text(fields.site).replace(/\/+$/, "");
+const n8nSwitch = (fields, params, to) => ({
+  url: `${n8nSite(fields)}/api/v1/workflows/${encodeURIComponent(text(params.id))}/${to}`,
+  method: "POST",
+});
+
 const CONNECTORS = {
   github: {
     name: "GitHub",
@@ -3749,6 +3755,107 @@ const CONNECTORS = {
           url: `${text(fields.site).replace(/\/+$/, "")}/api/v1/workflows?limit=20`,
         }),
         summary: (body) => list(body?.data ?? [], (w) => w.name),
+      },
+      executions: {
+        label: "Recent runs",
+        risk: "safe",
+        inputs: ["id"],
+        request: (fields, params) => ({
+          url: `${n8nSite(fields)}/api/v1/executions?limit=20${params.id ? `&workflowId=${encodeURIComponent(text(params.id))}` : ""}`,
+        }),
+        summary: (body) =>
+          list(
+            body?.data ?? [],
+            (run) => `${run.workflowId} — ${run.status || (run.finished ? "success" : "running")}`,
+          ),
+      },
+      activate: {
+        label: "Switch a workflow on",
+        risk: "write",
+        inputs: ["id"],
+        request: (fields, params) => n8nSwitch(fields, params, "activate"),
+        summary: (body) => (body?.name ? [`${body.name} is on`] : []),
+      },
+      deactivate: {
+        label: "Switch a workflow off",
+        risk: "write",
+        inputs: ["id"],
+        request: (fields, params) => n8nSwitch(fields, params, "deactivate"),
+        summary: (body) => (body?.name ? [`${body.name} is off`] : []),
+      },
+      // n8n's API cannot start a workflow; its own webhook does, and only while the workflow is on.
+      run: {
+        label: "Run a workflow by its webhook",
+        risk: "write",
+        inputs: ["id", "payload"],
+        run: async ({ fields, params, call }) => {
+          const found = await call({
+            url: `${n8nSite(fields)}/api/v1/workflows/${encodeURIComponent(text(params.id))}`,
+          });
+          if (!found.ok)
+            return { ok: false, error: `n8n answered ${found.status} for that workflow.` };
+          const hook = (found.body?.nodes ?? []).find(
+            (node) => /\.webhook$/i.test(text(node?.type)) && !node.disabled,
+          );
+          const name = text(found.body?.name) || "That workflow";
+          const address = text(hook?.parameters?.path).replace(/^\/+|\/+$/g, "");
+          if (!address)
+            return { ok: false, error: `${name} has no webhook, so only n8n itself can run it.` };
+          if (!found.body?.active) return { ok: false, error: `${name} is switched off in n8n.` };
+          const method = text(hook.parameters.httpMethod || "GET").toUpperCase();
+          const payload =
+            typeof params.payload === "string"
+              ? params.payload
+              : JSON.stringify(params.payload ?? {});
+          const sent = await call({
+            url: `${n8nSite(fields)}/webhook/${address.split("/").map(encodeURIComponent).join("/")}`,
+            method,
+            ...(method === "GET"
+              ? {}
+              : { headers: { "content-type": "application/json" }, body: payload || "{}" }),
+          });
+          return sent.ok
+            ? { ok: true, lines: [`${name} was started`], data: sent.body }
+            : { ok: false, error: `${name} answered ${sent.status}.` };
+        },
+      },
+      import: {
+        label: "Add a workflow",
+        risk: "write",
+        inputs: ["workflow"],
+        run: async ({ fields, params, call }) => {
+          let made;
+          try {
+            made =
+              typeof params.workflow === "string" ? JSON.parse(params.workflow) : params.workflow;
+          } catch {
+            made = null;
+          }
+          if (!made || !Array.isArray(made.nodes))
+            return { ok: false, error: "That is not an n8n workflow." };
+          const { name, nodes, connections, settings } = made;
+          const sent = await call({
+            url: `${n8nSite(fields)}/api/v1/workflows`,
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              name: text(name) || "From FRIDAY",
+              nodes,
+              connections: connections && typeof connections === "object" ? connections : {},
+              settings: settings && typeof settings === "object" ? settings : {},
+            }),
+          });
+          return sent.ok
+            ? {
+                ok: true,
+                lines: [`${text(sent.body?.name) || "The workflow"} was added, switched off`],
+                data: sent.body,
+              }
+            : {
+                ok: false,
+                error: `n8n answered ${sent.status}${sent.body?.message ? `: ${text(sent.body.message).slice(0, 160)}` : ""}.`,
+              };
+        },
       },
     },
   },

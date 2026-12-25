@@ -4,6 +4,7 @@ const path = require("node:path");
 const os = require("node:os");
 const crypto = require("node:crypto");
 const { execFileSync } = require("node:child_process");
+const agentFiles = require("../../../electron/agent-files.cjs");
 
 const SKIP = new Set([
   "node_modules",
@@ -95,7 +96,7 @@ function readText(file, limit = 200000) {
   }
 }
 
-const DEFAULT_FOLDER = process.cwd();
+const DEFAULT_FOLDER = agentFiles.defaultFolder("Documents");
 const MAX_DEPTH = 1;
 
 function plan(input = {}) {

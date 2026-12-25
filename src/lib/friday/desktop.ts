@@ -13,6 +13,7 @@ import {
   type BootPlan,
 } from "./boot-progress";
 import type { SystemPressure } from "./system-pressure";
+import type { ModuleDataChange, ModuleReportAnswer } from "./module-views";
 import type { SttProgressPayload } from "./voice-download";
 import type { TrayVoiceCommand } from "./tray-commands";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
@@ -32,6 +33,16 @@ import type {
   ToolWriteOptions,
   ToolWriteResult,
 } from "./brain/tool-forge";
+
+/** How an agent is called: who started it, whether it is one part of a larger run, and which list the owner saw. */
+export type AgentCallOptions = {
+  allowDisabled?: boolean;
+  trigger?: string;
+  partOf?: string;
+  planHash?: string;
+  /** The files of an agent's list the owner ticked. */
+  only?: string[];
+};
 
 /**
  * Billing safety record, owned by the main process. A stored paid API key is
@@ -1102,14 +1113,19 @@ type DesktopApi = {
   reloadPlugin?: (id: string) => Promise<PluginResult>;
   unloadPlugin?: (id: string) => Promise<{ ok: boolean }>;
   setPluginEnabled?: (id: string, enabled: boolean) => Promise<PluginResult>;
-  removePlugin?: (id: string) => Promise<{ ok: boolean; error?: string }>;
-  installPlugin?: () => Promise<PluginResult & { cancelled?: boolean }>;
+  /** The one table of permissions and the one table of events a plugin.json may name. */
+  pluginFacts?: () => Promise<PluginFacts>;
+  /** Asks the owner for what a plugin wants (`true`), or takes his yes back. */
+  grantPlugin?: (
+    id: string,
+    allowed: boolean,
+  ) => Promise<{ ok: boolean; declined?: boolean; error?: string }>;
   invokePlugin?: <T = unknown>(
     id: string,
     command: string,
     args?: Record<string, unknown>,
   ) => Promise<{ ok: boolean; result?: T; error?: string }>;
-  pluginTools?: () => Promise<{ plugin: string; name: string }[]>;
+  pluginTools?: () => Promise<PluginToolkit[]>;
   telemetrySnapshot?: () => Promise<TelemetrySnapshot>;
   telemetryClear?: () => Promise<{ ok: boolean }>;
   telemetryFiles?: () => Promise<TelemetryFiles>;
@@ -1778,8 +1794,15 @@ type DesktopApi = {
   duplicateToolPack?: (id: string, name?: string) => Promise<ToolChangeResult>;
   checkToolUpdate?: (id: string) => Promise<ToolUpdateCheck>;
   updateToolPackFromSource?: (id: string) => Promise<ToolUpdateResult>;
-  importToolPaths?: (paths: string[]) => Promise<ToolImportResult>;
-  saveToolTemplate?: (kind: "js" | "python") => Promise<ToolFileResult>;
+  /** Dropped or picked paths; `tree` is the kind of the page ("skills", …), tools when it is left out. */
+  importToolPaths?: (paths: string[], tree?: string) => Promise<ToolImportResult>;
+  /** A working sample of a kind ("skills", …); "js" and "python" mean a tool in that language. */
+  saveToolTemplate?: (kind: string, language?: "js" | "python") => Promise<ToolFileResult>;
+  /** Brings back what `uninstallCapability` removed, with its switch, its check and its data. */
+  undoUninstallCapability?: (undo: {
+    id: string;
+    stamp: string;
+  }) => Promise<{ ok: boolean; id?: string; error?: string }>;
   openToolFolder?: (id: string) => Promise<{ ok: boolean; error?: string }>;
   resetToolReliability?: (id: string) => Promise<{ ok: boolean; error?: string }>;
   /** Puts the sample files an example names into <workspace>/samples and answers the example with those paths. */
@@ -1802,24 +1825,65 @@ type DesktopApi = {
     workflows?: { ok: boolean; id: string; name?: string; error?: string }[];
   }>;
   onLaunchWorkflow?: (cb: (payload: unknown) => void) => () => void;
-  /** Background agents — plan() is read-only; run() stays dry-run unless approved. */
+  /** Reads a workflow against what is installed: every step, detail, template and trigger. Runs nothing. */
+  checkWorkflow?: (pack: unknown) => Promise<{
+    ok: boolean;
+    checks?: { name: string; ok: boolean; detail: string }[];
+    risk?: "safe" | "write" | "exec";
+    error?: string;
+  }>;
+  /** An n8n export as a FRIDAY workflow, with the nodes that have no step here named. Writes nothing. */
+  workflowFromN8n?: (source: unknown) => Promise<{
+    ok: boolean;
+    pack?: Record<string, unknown>;
+    mapped?: number;
+    unmapped?: { name: string; type: string }[];
+    error?: string;
+  }>;
+  /** Puts the changes a run is about to make to the owner in one question that main writes itself. */
+  approveWorkflowPlan?: (plan: unknown) => Promise<{
+    ok: boolean;
+    granted?: boolean;
+    timedOut?: boolean;
+    error?: string;
+  }>;
+  saveWorkflowRun?: (run: unknown) => Promise<{ ok: boolean; error?: string }>;
+  workflowRuns?: (
+    id?: string,
+    limit?: number,
+    onlyOpen?: boolean,
+  ) => Promise<{ ok: boolean; runs?: unknown[]; error?: string }>;
+  workflowRunRecord?: (runId: string) => Promise<{ ok: boolean; run?: unknown; error?: string }>;
+  /** Agents: plan() only looks. run() with dryRun:false looks again, asks the owner for the exact list, then acts. */
   listAgents?: () => Promise<{ ok?: boolean; agents?: unknown[] }>;
   planAgent?: (
     id: string,
     input?: Record<string, unknown>,
-    options?: { allowDisabled?: boolean },
+    options?: AgentCallOptions,
   ) => Promise<Record<string, unknown>>;
   runAgent?: (
     id: string,
     input?: Record<string, unknown>,
-    options?: { allowDisabled?: boolean },
+    options?: AgentCallOptions,
   ) => Promise<Record<string, unknown>>;
+  /** One run-log row for a whole agent run. */
+  recordAgentRun?: (row: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
+  /** Puts back the files one run of an agent moved. */
+  undoAgentRun?: (undoId: string) => Promise<{ ok: boolean; restored?: number; error?: string }>;
   listModulePacks?: () => Promise<{ ok?: boolean; modules?: unknown[] }>;
   invokeModulePack?: (
     id: string,
     input?: unknown,
-    options?: { allowDisabled?: boolean },
+    options?: { allowDisabled?: boolean; test?: boolean; trigger?: string },
   ) => Promise<Record<string, unknown>>;
+  /** A module as a small app: its forms, saved records and the views over them. */
+  moduleReport?: (id: string) => Promise<ModuleReportAnswer>;
+  /** The system's own dialog; what the owner picks there a module may read (or, for "save", write) until FRIDAY closes. */
+  pickModulePlace?: (
+    kind: "file" | "folder" | "save",
+  ) => Promise<{ ok: boolean; path?: string; cancelled?: boolean; error?: string }>;
+  /** The owner's own change of one saved record of a module. */
+  changeModuleData?: (id: string, change: ModuleDataChange) => Promise<ModuleReportAnswer>;
   dispatchPluginHooks?: (
     hook: string,
     payload?: Record<string, unknown>,
@@ -2186,12 +2250,93 @@ export type ModelPullProgress = {
   etaSeconds?: number;
 };
 
+export type PluginRisk = "safe" | "write" | "exec";
+
+/** One permission of the one table (electron/plugin-permissions.cjs). */
+export type PluginPermission = {
+  name: string;
+  label: string;
+  /** Reads after "it": "may reach the internet". */
+  meaning: string;
+  risk: PluginRisk;
+  /** It shows the plugin the owner's own things. */
+  private: boolean;
+};
+
+/** One event of the one table (electron/plugin-events.cjs). */
+export type PluginEvent = {
+  hook: string;
+  summary: string;
+  fields: Record<string, string>;
+  permission: string | null;
+  /** The owner's switch this event needs, and whether it is on. */
+  sense: string | null;
+  senseOn: boolean | null;
+};
+
+export type PluginFacts = {
+  ok: boolean;
+  permissions: PluginPermission[];
+  events: PluginEvent[];
+};
+
+/** A tool or command a plugin offers, in the shape of a toolkit action. */
+export type PluginAction = {
+  name: string;
+  kind: "tool" | "command";
+  label: string;
+  summary: string;
+  risk: PluginRisk;
+  params: Record<string, unknown>;
+  example?: Record<string, unknown>;
+  phrases: string[];
+  keywords: string[];
+  enabled: boolean;
+  private: boolean;
+};
+
+/** A plugin that offers something to run: `id#action` goes to `invokeToolPack`, through the one gate. */
+export type PluginToolkit = {
+  id: string;
+  name: string;
+  tree: "plugins";
+  category: string;
+  summary: string;
+  description: string;
+  /** The highest tier of its actions. */
+  risk: PluginRisk;
+  origin: string;
+  enabled: boolean;
+  granted: boolean;
+  permissions: string[];
+  aliases: string[];
+  actions: PluginAction[];
+};
+
 export type DesktopPlugin = {
   id: string;
   name: string;
   version: string | null;
   description: string;
+  /** 2 for a plugin that takes events in batches. */
+  api?: number;
+  risk?: PluginRisk;
   permissions: string[];
+  permissionInfo?: PluginPermission[];
+  /** The tools it may ask for (`tools/<category>/<toolkit>#action`). */
+  uses?: string[];
+  /** The owner said yes to everything it asks for now. */
+  granted?: boolean;
+  needsGrant?: boolean;
+  /** Switches its events need, that are off. */
+  needs?: { kind: "sense"; id: string; label: string; hook: string }[];
+  hookProblems?: string[];
+  schedule?: Record<string, unknown>[];
+  toolInfo?: Omit<PluginAction, "kind" | "enabled">[];
+  commandInfo?: Omit<PluginAction, "kind" | "enabled">[];
+  /** It failed again and again, so its events rest for half an hour. */
+  paused?: boolean;
+  lastRun?: { at: number; ok: boolean; hook: string; ms: number; error?: string } | null;
   hooks: string[];
   enabled: boolean;
   loaded: boolean;
@@ -2319,7 +2464,7 @@ function bridgeDeadline(key: string, requested?: number): number {
     key === "voice:repair" ||
     key === "voice:transcribe" ||
     key === "chat:parallel" ||
-    key === "agents:run" ||
+    key.startsWith("agents:run") ||
     key === "toolpacks:invoke" ||
     // Saving, restoring, copying or updating a tool runs its sandbox test, and export and template wait for a dialog.
     TOOL_PACK_WORK.test(key) ||
@@ -2492,6 +2637,12 @@ export type PluginInsight = {
   title: string;
   text: string;
   metrics: Record<string, unknown>;
+  /** Buttons of the note: each runs a command of the plugin (`<id>#<command>`), through the one gate. */
+  actions?: { label: string; command: string; args: Record<string, unknown> }[];
+  /** The plugin sees the owner's own things, so its words stay on this PC. */
+  private?: boolean;
+  /** Its text reads like an order to FRIDAY, so she does not take it up. */
+  flagged?: boolean;
   at: number;
 };
 
@@ -2511,8 +2662,17 @@ export async function reloadPlugin(id: string) {
   return (await api()?.reloadPlugin?.(id)) ?? { ok: false, error: "Desktop only" };
 }
 
-export async function installPluginFolder() {
-  return (await api()?.installPlugin?.()) ?? { ok: false, error: "Desktop only" };
+export async function pluginFacts(): Promise<PluginFacts> {
+  return (await api()?.pluginFacts?.()) ?? { ok: false, permissions: [], events: [] };
+}
+
+/** What the plugins offer FRIDAY to run. */
+export async function pluginToolCatalog(): Promise<PluginToolkit[]> {
+  return (await api()?.pluginTools?.()) ?? [];
+}
+
+export async function grantPlugin(id: string, allowed: boolean) {
+  return (await api()?.grantPlugin?.(id, allowed)) ?? { ok: false, error: "Desktop only" };
 }
 
 export async function invokePlugin<T = unknown>(

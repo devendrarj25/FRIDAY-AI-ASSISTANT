@@ -30,6 +30,13 @@ const gate = require_("../../electron/tool-gate.cjs") as {
     signalHalted: (value: unknown) => boolean;
   };
 };
+const { createWorkflowPlans } = require_("../../electron/workflow-plan.cjs") as {
+  createWorkflowPlans: (options?: { now?: () => number }) => {
+    grant: (calls: { name: string; args: unknown }[]) => void;
+    take: (keys: string[], args: unknown) => boolean;
+    clear: () => void;
+  };
+};
 const toolAuthority = require_("../../electron/tool-authority.cjs") as {
   decide: (name: string, risk: string, policy: Record<string, string>) => string;
   hashArgs: (args: unknown) => string;
@@ -58,9 +65,15 @@ function extract(signature: string): string {
 
 type Deps = Record<string, unknown>;
 function build<T>(source: string, name: string, deps: Deps): T {
-  const names = Object.keys(deps);
+  // Beside what a test gives: no plugin listens or stands on guard, and somebody is watching the call.
+  const world: Record<string, unknown> = {
+    plugins: { emitEvent: () => undefined, guardTool: async () => ({ ok: true }) },
+    unwatchedCall: { getStore: () => undefined },
+    ...deps,
+  };
+  const names = Object.keys(world);
   const factory = new Function(...names, `${source}\nreturn ${name};`);
-  return factory(...names.map((key) => deps[key])) as T;
+  return factory(...names.map((key) => world[key])) as T;
 }
 
 const RISK_RANK = { safe: 0, write: 1, exec: 2 };
@@ -74,6 +87,16 @@ const strictestStoredChoice = build<(keys: string[], policy: Record<string, stri
   "strictestStoredChoice",
   {},
 );
+
+/** The two things gateToolCall reads beside its own text: what the rules say, and the yes of a workflow's plan. */
+function weighing(deps: Deps) {
+  deps["workflowPlans"] ??= createWorkflowPlans();
+  deps["weighToolCall"] = build(
+    extract("function weighToolCall(name, risk, policyKeys = []) {"),
+    "weighToolCall",
+    deps,
+  );
+}
 
 type Verdict = {
   allowed: boolean;
@@ -115,9 +138,10 @@ function authorizer(options: {
   };
   deps["strongerRisk"] = strongerRisk;
   deps["strictestStoredChoice"] = strictestStoredChoice;
+  weighing(deps);
   deps["gateToolCall"] = build(
     extract(
-      'async function gateToolCall(name, risk, args, { policyKeys = [], prompt = "" } = {}) {',
+      'async function gateToolCall(name, risk, args, { policyKeys = [], prompt = "", planArgs } = {}) {',
     ),
     "gateToolCall",
     deps,
@@ -272,12 +296,15 @@ describe("authorizeToolCall in electron/main.cjs", () => {
     expect(body.match(/allowed: true/g)?.length).toBe(3);
     expect(body.match(/toolAuthority\.issue\(/g)?.length).toBe(1);
     const gateBody = extract(
-      'async function gateToolCall(name, risk, args, { policyKeys = [], prompt = "" } = {}) {',
+      'async function gateToolCall(name, risk, args, { policyKeys = [], prompt = "", planArgs } = {}) {',
     );
-    expect(gateBody).toContain("toolGate.gateDecision(");
+    expect(gateBody).toContain("weighToolCall(");
     expect(gateBody).toContain("ownerAutonomyState()");
-    expect(gateBody).toContain("toolAuthority.decide(");
-    expect(gateBody).toContain("applyOwnerPermissionOverlay(");
+    const weighed = extract("function weighToolCall(name, risk, policyKeys = []) {");
+    expect(weighed).toContain("toolGate.gateDecision(");
+    expect(weighed).toContain("ownerAutonomyState()");
+    expect(weighed).toContain("toolAuthority.decide(");
+    expect(weighed).toContain("applyOwnerPermissionOverlay(");
     expect(gateBody).not.toContain("toolAuthority.issue(");
   });
 
@@ -328,6 +355,9 @@ describe("the one gate for catalog toolkit actions, skills and modules", () => {
     haltAfterAsk?: boolean;
     policy?: Record<string, string>;
     answer?: { granted: boolean; remember: boolean; timedOut?: boolean };
+    plans?: ReturnType<typeof createWorkflowPlans>;
+    /** A call nobody is watching (a plugin that heard an event), and the one action the owner allowed it. */
+    alone?: { granted: string };
   }) {
     const asked: string[] = [];
     let halted = options.halted === true;
@@ -346,7 +376,11 @@ describe("the one gate for catalog toolkit actions, skills and modules", () => {
       strongerRisk,
       strictestStoredChoice,
       log: () => undefined,
+      workflowPlans: options.plans ?? createWorkflowPlans(),
+      unwatchedCall: { getStore: () => options.alone },
+      toolModelBridge: { isPcControl: (name: string) => name.includes("desktop-control") },
     };
+    weighing(deps);
     const call = build<
       (
         name: string,
@@ -356,18 +390,94 @@ describe("the one gate for catalog toolkit actions, skills and modules", () => {
       ) => Promise<Verdict & { halted?: boolean; asked?: boolean; timedOut?: boolean }>
     >(
       extract(
-        'async function gateToolCall(name, risk, args, { policyKeys = [], prompt = "" } = {}) {',
+        'async function gateToolCall(name, risk, args, { policyKeys = [], prompt = "", planArgs } = {}) {',
       ),
       "gateToolCall",
       deps,
     );
     return { call, asked };
   }
+
+  it("the owner's yes to a workflow's list stands for exactly those calls, once each", async () => {
+    let now = 1_000;
+    const plans = createWorkflowPlans({ now: () => now });
+    const move = "tools/filesystem/files#move";
+    const args = { from: "a.pdf", to: "bills" };
+    const yes = () => plans.grant([{ name: move, args: { to: "bills", from: "a.pdf" } }]);
+
+    yes();
+    const { call, asked } = gater({ plans, answer: { granted: false, remember: false } });
+    expect(await call(move, "write", args)).toMatchObject({ allowed: true, asked: true });
+    expect(asked).toEqual([]);
+    // The same call a second time, another value and another action ask for themselves.
+    expect((await call(move, "write", args)).allowed).toBe(false);
+    yes();
+    expect((await call(move, "write", { ...args, to: "elsewhere" })).allowed).toBe(false);
+    expect((await call("tools/filesystem/files#delete", "exec", args)).allowed).toBe(false);
+    expect(asked).toHaveLength(3);
+    // A kernel call is matched by the values the owner read, not by the kernel's own.
+    expect(
+      await call("fs.move", "write", { src: "/x/a.pdf" }, { policyKeys: [move], planArgs: args }),
+    ).toMatchObject({ allowed: true });
+
+    // A stop, a rule that says no or "always ask", and time all win over the yes.
+    for (const options of [
+      { halted: true },
+      { policy: { [move]: "deny" } },
+      { policy: { [move]: "ask" } },
+    ]) {
+      yes();
+      const other = gater({ plans, answer: { granted: false, remember: false }, ...options });
+      expect((await other.call(move, "write", args)).allowed).toBe(false);
+      plans.clear();
+    }
+    yes();
+    now += 31 * 60_000;
+    expect((await call(move, "write", args)).allowed).toBe(false);
+  });
   const names: [string, string, string] = [
     "tools/filesystem/files#write",
     "skills/notes/summarise",
     "modules/office/report",
   ];
+
+  it("a call nobody is watching opens no question: only the one write the owner allowed runs", async () => {
+    const id = "tools/system/windows-settings#set_theme";
+    const alone = { granted: id };
+    const allowed = gater({ alone });
+    expect(await allowed.call(id, "write", {})).toMatchObject({ allowed: true, asked: true });
+    // Another action that this one starts, a program, or a control of the PC is not covered by that yes.
+    for (const [name, risk] of [
+      ["tools/system/windows-settings#set_volume", "write"],
+      [id, "exec"],
+    ] as const)
+      expect(await allowed.call(name, risk, {})).toMatchObject({
+        allowed: false,
+        needsOwner: true,
+      });
+    const pc = "tools/automation/desktop-control#type_text";
+    expect(await gater({ alone: { granted: pc } }).call(pc, "write", {})).toMatchObject({
+      allowed: false,
+      needsOwner: true,
+    });
+    expect(await gater({ alone: { granted: "" } }).call(id, "write", {})).toMatchObject({
+      allowed: false,
+    });
+    // What he set to ask, a deny and Stop everything stand above the yes; a read runs.
+    expect(await gater({ alone, policy: { [id]: "ask" } }).call(id, "write", {})).toMatchObject({
+      allowed: false,
+      needsOwner: true,
+    });
+    expect((await gater({ alone, policy: { [id]: "deny" } }).call(id, "write", {})).allowed).toBe(
+      false,
+    );
+    expect(await gater({ alone, halted: true }).call(id, "write", {})).toMatchObject({
+      allowed: false,
+      halted: true,
+    });
+    expect((await gater({ alone: { granted: "" } }).call(id, "safe", {})).allowed).toBe(true);
+    expect(allowed.asked).toEqual([]);
+  });
 
   it("Stop everything refuses a write or exec call at every dial, without a question", async () => {
     for (const name of names)

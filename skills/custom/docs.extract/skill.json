@@ -8,8 +8,14 @@
   "inputs": ["path", "filename", "text", "url", "prompt"],
   "version": 1,
   "author": "friday-core",
-  "enabled": false,
+  "enabled": true,
   "permissions": ["fs.read"],
-  "triggers": ["extract document text"],
-  "description": "Read-only document extract. File bytes and URLs run as the built-in docs.extract skill (electron/document-extract.cjs). This sandbox pack extracts pasted text or CSV so capability-verify can run offline. Scanned PDFs fail honestly until OCR is wired on the same extract path."
+  "triggers": [
+    "extract document text",
+    "extract text from document",
+    "document ka text nikalo",
+    "दस्तावेज़ का टेक्स्ट निकालो"
+  ],
+  "description": "Reads the real text and rows of a CSV, XLSX, DOCX or text PDF, from a file, a link or pasted text. A scanned PDF has no text to read and says so. Runs on this PC.",
+  "native": true
 }

@@ -8,5 +8,5 @@
   "permissions": ["fs.read", "fs.write"],
   "risk": "write",
   "enabled": false,
-  "approvalPrompt": "FRIDAY wants to DELETE {count} cache file(s) ({size}) from “{folder}” older than {olderThanDays} days. This is permanent. Review the previewed list before allowing."
+  "approvalPrompt": "FRIDAY wants to move {count} cache file(s) ({size}) from “{folder}” older than {olderThanDays} days to the Recycle Bin. Review the previewed list before allowing."
 }

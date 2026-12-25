@@ -1,0 +1,144 @@
+{
+  "schema": 2,
+  "name": "Skill library",
+  "version": "1.0.0",
+  "category": "productivity",
+  "summary": "Finds the skill that fits a request among the ones that are on, opens its method or its inputs, and uses it.",
+  "description": "FRIDAY's own shelf of skills for the moment a request fits one without naming it. Find lists the few skills that come closest, each with one line. Open shows what one skill is: the method of an instruction skill, one part of it or one of its files, or the inputs and an example of a calculator. Use runs one skill that only reads or calculates and gives its answer. Only skills that are switched on are seen; a skill that changes something or runs programs is never started from here, and Skills and Stop everything decide as always. Runs on this PC.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.read"],
+  "risk": "safe",
+  "keywords": [
+    "skill library",
+    "skills shelf",
+    "which skill",
+    "skill finder",
+    "kaun si skill",
+    "कौन सी स्किल"
+  ],
+  "inputs": ["request", "limit", "skill", "section", "file", "inputs"],
+  "approvalPrompt": "FRIDAY wants to look through your skills. Allow this?",
+  "actions": {
+    "find": {
+      "summary": "Find the skills that fit a request",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["find skill", "suitable skill"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["request"],
+        "properties": {
+          "request": {
+            "type": "string",
+            "description": "What the skill should help with, in plain words.",
+            "maxLength": 400
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many, 1 to 10 (5 when left out).",
+            "minimum": 1,
+            "maximum": 10
+          }
+        }
+      },
+      "example": {
+        "request": "split a stair rise into steps"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "which skill can help with {request}",
+        "is there a skill for {request}",
+        "{request} ke liye kaun si skill hai",
+        "{request} ke liye koi skill hai kya",
+        "{request} के लिए कौन सी स्किल है"
+      ]
+    },
+    "open": {
+      "summary": "Open what a skill is: its method, one part of it, or its inputs",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["skill method", "skill inputs"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["skill"],
+        "properties": {
+          "skill": {
+            "type": "string",
+            "description": "The id or name of the skill, like cal-date-time.",
+            "maxLength": 120
+          },
+          "section": {
+            "type": "string",
+            "description": "One part of its method, by its heading.",
+            "maxLength": 200
+          },
+          "file": {
+            "type": "string",
+            "description": "One of its own files to read, like references/guide.md.",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": {
+        "skill": "cal-date-time"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "open the method of the {skill} skill",
+        "what inputs does the {skill} skill take",
+        "{skill} skill ka tarika dikhao",
+        "{skill} स्किल का तरीका दिखाओ"
+      ]
+    },
+    "use": {
+      "summary": "Use one skill that only reads or calculates, and give its answer",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["use skill", "apply skill"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["skill", "request"],
+        "properties": {
+          "skill": {
+            "type": "string",
+            "description": "The id or name of the skill, like cal-date-time.",
+            "maxLength": 120
+          },
+          "request": {
+            "type": "string",
+            "description": "What the owner asked, in his own words, with the numbers in it.",
+            "maxLength": 4000
+          },
+          "inputs": {
+            "type": "object",
+            "description": "Named inputs of the skill, when open listed any."
+          }
+        }
+      },
+      "example": {
+        "skill": "cal-date-time",
+        "request": "days between 2026-01-01 and 2026-02-01"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "use the {skill} skill on this: {request}",
+        "apply the {skill} skill to {request}",
+        "{skill} skill se karo: {request}",
+        "{skill} स्किल से करो: {request}"
+      ]
+    }
+  }
+}

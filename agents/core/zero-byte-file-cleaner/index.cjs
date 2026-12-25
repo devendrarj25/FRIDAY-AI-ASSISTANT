@@ -4,6 +4,7 @@ const path = require("node:path");
 const os = require("node:os");
 const crypto = require("node:crypto");
 const { execFileSync } = require("node:child_process");
+const agentFiles = require("../../../electron/agent-files.cjs");
 
 const SKIP = new Set([
   "node_modules",
@@ -95,8 +96,11 @@ function readText(file, limit = 200000) {
   }
 }
 
-const DEFAULT_FOLDER = process.cwd();
+const DEFAULT_FOLDER = agentFiles.defaultFolder("Documents");
 const MAX_DEPTH = 2;
+// Empty on purpose: the name alone says something to git, Python, a web host or a running program.
+const MARKER =
+  /^\.|^__init__\.py[iw]?$|^py\.typed$|^(?:cname|keep|gitkeep|empty|placeholder|lock|icon\r?)$|\.(?:lock|lck|pid|keep|flag|marker|stamp|done|ok|py|pyi)$/i;
 
 function plan(input = {}) {
   const folder = input.folder || DEFAULT_FOLDER;
@@ -116,7 +120,8 @@ function plan(input = {}) {
   );
   const candidates = [];
   for (const file of scanned) {
-    if (file.bytes === 0) candidates.push({ ...file, size: "0 B", reason: "zero byte" });
+    if (file.bytes === 0 && !MARKER.test(file.name))
+      candidates.push({ ...file, size: "0 B", reason: "zero byte" });
   }
   const reclaimBytes = candidates.reduce((sum, f) => sum + (Number(f.bytes) || 0), 0);
   return {
@@ -134,24 +139,15 @@ function plan(input = {}) {
   };
 }
 
-async function run(input = {}) {
+async function run(input = {}, ctx = {}) {
   const preview = plan(input);
   if (!preview.ok) return preview;
   const dryRun = input.dryRun !== false;
   if (dryRun) return { ...preview, dryRun: true, deleted: [] };
   if (!input.approved)
     return { ...preview, dryRun: true, error: "Deletion requires an approved plan." };
-  const deleted = [];
-  const failed = [];
-  for (const file of preview.candidates || []) {
-    try {
-      fs.rmSync(file.path, { force: true, recursive: Boolean(file.recursive) });
-      deleted.push(file.name);
-    } catch (error) {
-      failed.push({ name: file.name, error: String(error.message || error) });
-    }
-  }
-  return { ...preview, dryRun: false, deleted, failed, freed: preview.reclaim };
+  const done = await agentFiles.removeAll(preview.candidates, input, ctx);
+  return { ...preview, dryRun: false, ...done, freed: agentFiles.freed(preview.candidates, done) };
 }
 
 module.exports = { plan, run };

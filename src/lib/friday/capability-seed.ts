@@ -3,7 +3,7 @@
  *
  * FRIDAY ships useful, real, executable capabilities out of the box: skills she
  * can invoke, tools she may use, agents that do background work, plugins that
- * register extra tools, modules and scheduled workflows.
+ * register extra tools and modules.
  *
  * Nothing here is decorative and nothing is duplicated:
  *   • the packs themselves come from the one canonical catalog (marketplace.ts);
@@ -72,7 +72,8 @@ export const ESSENTIAL_SLUGS: Record<Exclude<CapabilityTree, "models">, string[]
     "learning-agent",
     "data-agent",
   ],
-  modules: ["rag-index", "prompt-library", "speech-notes"],
+  // The other modules ship built in, off. The three seeded before this one were names without code.
+  modules: ["usage-analytics"],
   plugins: [
     "uuid-kit",
     "hash-kit",
@@ -83,14 +84,9 @@ export const ESSENTIAL_SLUGS: Record<Exclude<CapabilityTree, "models">, string[]
     "password-kit",
     "env-doctor",
   ],
-  workflows: [
-    "morning-briefing",
-    "workspace-cleanup",
-    "research-brief",
-    "disk-guard",
-    "inbox-triage",
-    "model-warmup",
-  ],
+  // Workflows ship built in, each switched off until the owner turns it on: nothing to seed, and nothing that starts by
+  // itself on a new PC. The empty ones an older FRIDAY seeded go to the backup (electron/workflow-seeds.cjs).
+  workflows: [],
 };
 
 const essentialKey = (pack: MarketPack) => `${pack.tree}:${pack.slug}`;

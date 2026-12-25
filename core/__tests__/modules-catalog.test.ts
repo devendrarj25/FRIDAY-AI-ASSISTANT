@@ -2,7 +2,7 @@
  * Shipped modules: real manifests, real self_test / run(), kernel + Electron
  * discovery, and two modules can run together without sharing temp paths.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -79,10 +79,10 @@ describe("shipped modules catalog", () => {
     for (const id of expected) expect(ids, id).toContain(id);
     for (const id of LEGACY) expect(ids, id).toContain(id);
     const repo = modules.find((item) => item.id === "modules/repo-import");
-    expect(repo?.enabled).toBe(true);
+    // It starts git and goes online, so like every other shipped module it is off until the owner turns it on.
+    expect(repo?.enabled).toBe(false);
     expect(repo?.entry).toBe("main.py");
-    const enabled = modules.filter((item) => item.enabled).map((item) => item.id);
-    expect(enabled).toEqual(["modules/repo-import"]);
+    expect(modules.filter((item) => item.enabled)).toEqual([]);
   });
 
   it("kernel discover finds one-level and two-level module manifests", () => {
@@ -98,10 +98,7 @@ import json, sys
 from pathlib import Path
 sys.path.insert(0, ${JSON.stringify(path.join(ROOT, "kernel"))})
 from modules import ModuleRegistry
-class Storage:
-    def enabled_tools(self):
-        return {}
-reg = ModuleRegistry(Path(${JSON.stringify(path.join(ROOT, "modules"))}), Storage())
+reg = ModuleRegistry(Path(${JSON.stringify(path.join(ROOT, "modules"))}))
 names = sorted(m["name"] for m in reg.discover())
 print(json.dumps(names))
 `;
@@ -116,75 +113,38 @@ print(json.dumps(names))
     expect(new Set(names).size).toBe(names.length);
   });
 
-  it("each module with self_test actually runs and returns ok", () => {
-    const entries = walkNamed(path.join(ROOT, "modules"), "main.py").filter(
-      (file) => path.basename(path.dirname(file)) !== "repo-import",
-    );
-    expect(entries.length).toBeGreaterThanOrEqual(70);
-    const script = `
-import importlib.util, json, sys
-from pathlib import Path
-fails = []
-ok = 0
-for entry in ${JSON.stringify(entries)}:
-    spec = importlib.util.spec_from_file_location("friday_mod", entry)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    if not hasattr(mod, "self_test"):
-        fails.append({"entry": entry, "error": "no self_test"})
-        continue
-    mod.register({"name": Path(entry).parent.name, "version": "1"})
-    result = mod.self_test({})
-    if not isinstance(result, dict) or result.get("ok") is not True:
-        fails.append({"entry": entry, "result": result})
-        continue
-    ok += 1
-print(json.dumps({"ok": ok, "fails": fails}))
-`;
-    const out = JSON.parse(runPython(script)) as { ok: number; fails: unknown[] };
-    expect(out.fails, JSON.stringify(out.fails)).toEqual([]);
-    expect(out.ok).toBe(entries.length);
-  });
-
-  it("repo-import run() clones via tools then reports stack without shared ports", () => {
-    const entry = path.join(ROOT, "modules", "repo-import", "main.py");
-    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "friday-repo-import-"));
+  it("every shipped module passes its own check in the sandbox it runs in", async () => {
+    vi.spyOn(
+      require("../../electron/sandbox-engines.cjs") as { ensureSelected: () => Promise<unknown> },
+      "ensureSelected",
+    ).mockResolvedValue({ id: "process", isolated: false });
+    const { loadPack } = require("../../electron/tool-lifecycle.cjs") as {
+      loadPack: (dir: string, tree: string) => Record<string, unknown>;
+    };
+    const { checkPack } = require("../../electron/modules.cjs") as {
+      checkPack: (
+        pack: unknown,
+        deps: { root: string },
+      ) => Promise<{ ok: boolean; checks: { name: string; ok: boolean }[] }>;
+    };
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "friday-module-check-"));
     try {
-      const script = `
-import asyncio, importlib.util, json, os
-from pathlib import Path
-spec = importlib.util.spec_from_file_location("friday_mod", ${JSON.stringify(entry)})
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-mod.register({"name": "repo-import", "version": "0.2.0"})
-root = Path(${JSON.stringify(workspace)})
-
-class Tools:
-    async def execute(self, name, args, **kw):
-        if name == "git":
-            dest = root / args["args"][2]
-            dest.mkdir()
-            (dest / "package.json").write_text("{}", encoding="utf-8")
-            return {"ok": True}
-        if name == "fs.read":
-            target = root / args["path"]
-            return {"ok": True, "entries": sorted(p.name for p in target.iterdir())}
-        return {"ok": False, "error": name}
-
-result = asyncio.run(mod.run(Tools(), "https://example.invalid/demo.git", "cloned"))
-print(json.dumps(result))
-`;
-      const lines = runPython(script)
-        .trim()
-        .split(/\r?\n/)
-        .filter((line) => line.startsWith("{"));
-      const result = JSON.parse(lines.at(-1) || "{}");
-      expect(result.ok).toBe(true);
-      expect(result.stack).toContain("node");
+      const dirs = walkNamed(path.join(ROOT, "modules"), "manifest.json").map((file) =>
+        path.dirname(file),
+      );
+      expect(dirs.length).toBeGreaterThanOrEqual(70);
+      const failed: unknown[] = [];
+      for (const dir of dirs) {
+        const result = await checkPack(loadPack(dir, "modules"), { root });
+        const tested = result.checks.some((check) => check.name === "Self-test" && check.ok);
+        if (!result.ok || !tested) failed.push([path.basename(dir), result.checks]);
+      }
+      expect(failed, JSON.stringify(failed)).toEqual([]);
     } finally {
-      fs.rmSync(workspace, { recursive: true, force: true });
+      vi.restoreAllMocks();
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
     }
-  });
+  }, 180_000);
 
   it("runs two modules at once with isolated temp prefixes (no shared path)", () => {
     const a = path.join(ROOT, "modules", "developer", "project-scaffold", "main.py");

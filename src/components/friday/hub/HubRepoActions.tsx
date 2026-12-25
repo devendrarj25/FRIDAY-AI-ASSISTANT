@@ -26,17 +26,24 @@ export function HubRepoActions() {
   const [busy, setBusy] = useState<string | null>(null);
   const [ref, setRef] = useState("main");
   const [confirmWrite, setConfirmWrite] = useState(false);
+  const [problems, setProblems] = useState<string[]>([]);
 
   const refresh = useCallback(async () => {
     let read;
     try {
       read = await Promise.all([listHubWorkflows(), listHubReleases(), listHubConnections()]);
     } catch {
-      toast.error("Could not list workflows.");
-      toast.error("Could not list releases.");
+      setProblems(["The repository could not be read."]);
       return;
     }
     const [wf, rel, listed] = read;
+    // The same reason for both reads (a rate limit) is said once, here in the panel.
+    setProblems([
+      ...new Set([
+        ...(wf.ok ? [] : [wf.error || "Could not list workflows."]),
+        ...(rel.ok ? [] : [rel.error || "Could not list releases."]),
+      ]),
+    ]);
     const selected =
       (listed.connections ?? []).find((conn) => conn.id === listed.selectedId) ||
       (listed.connections ?? [])[0];
@@ -50,9 +57,8 @@ export function HubRepoActions() {
           return !/(^|\/)release\.yml$/i.test(file) && !/(^|\/)test-build\.yml$/i.test(file);
         }),
       );
-    } else toast.error(wf.error || "Could not list workflows.");
+    }
     if (rel.ok) setReleases(rel.releases ?? []);
-    else toast.error(rel.error || "Could not list releases.");
   }, []);
 
   useEffect(() => {
@@ -102,6 +108,16 @@ export function HubRepoActions() {
           </Button>
         </div>
 
+        {problems.length ? (
+          <div role="status" className="space-y-1 text-meta text-warning">
+            {problems.map((problem) => (
+              <p key={problem}>{problem}</p>
+            ))}
+            <p className="text-muted-foreground">
+              Refresh tries again. A token is added with the repository above.
+            </p>
+          </div>
+        ) : null}
         {workflows.length ? (
           workflows.map((workflow) => (
             <div
@@ -138,7 +154,7 @@ export function HubRepoActions() {
             </div>
           ))
         ) : (
-          <p className="text-xs text-muted-foreground">
+          <p className="text-xs text-muted-foreground" hidden={problems.length > 0}>
             No active workflows reported for this repository (token may be required).
           </p>
         )}

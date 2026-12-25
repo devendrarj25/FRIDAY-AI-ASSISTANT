@@ -88,6 +88,8 @@ export interface ToolkitView {
   requires: string[];
   approvalPrompt: string;
   keywords: string[];
+  /** How the owner may ask for it, its own and its actions'. */
+  phrases: string[];
   /** Legacy single-purpose ids that still resolve to this toolkit. */
   aliases: string[];
   actions: ToolActionView[];
@@ -340,7 +342,10 @@ export function toolkitView(item: CapabilityItem): ToolkitView {
     requires: requiresList(extra["requires"]),
     approvalPrompt,
     keywords: strings(extra["keywords"]),
-    aliases: Object.keys(normalizeToolAliases(item.aliases)),
+    phrases: [...new Set([...strings(extra["phrases"]), ...actions.flatMap((a) => a.phrases)])],
+    aliases: Array.isArray(item.aliases)
+      ? strings(item.aliases)
+      : Object.keys(normalizeToolAliases(item.aliases)),
     actions,
     single,
     verification,
@@ -458,13 +463,15 @@ function searchIndexOf(t: ToolkitView): SearchIndex {
   const source = JSON.stringify([
     kitNames,
     t.summary,
+    t.phrases,
     t.actions.map((a) => [a.name, a.summary, a.keywords, a.phrases]),
   ]);
   const held = searchIndexes.get(t.id);
   if (held?.source === source) return held;
   const index: SearchIndex = {
     source,
-    kit: searchTextOf(kitNames, t.summary, []),
+    // An item without actions of its own is found by its phrases; a toolkit's phrases find the action they name.
+    kit: searchTextOf(kitNames, t.summary, t.single ? t.phrases : []),
     actions: new Map(
       t.actions.map((a) => [
         a.key,
@@ -1049,7 +1056,7 @@ export type HealthPill = {
 export function healthPill(h: ToolHealth | undefined, online: boolean): HealthPill | null {
   if (!h) return null;
   if (!h.platformOk)
-    return { label: "Windows only", tone: "muted", hint: "This toolkit runs on Windows only." };
+    return { label: "Windows only", tone: "muted", hint: "It runs on Windows only." };
   if (h.missing.length) {
     const first = h.missing[0]!;
     const more = h.missing.length > 1 ? ` +${h.missing.length - 1}` : "";
@@ -1066,7 +1073,7 @@ export function healthPill(h: ToolHealth | undefined, online: boolean): HealthPi
       hint: `Python packages missing: ${h.python.join(", ")}. Run Setup or Doctor to repair the kernel.`,
     };
   if (h.network && !online)
-    return { label: "Offline", tone: "muted", hint: "This toolkit needs the network." };
+    return { label: "Offline", tone: "muted", hint: "It needs the network." };
   return { label: "Ready", tone: "accent", hint: "Everything it needs is on this PC." };
 }
 
@@ -1220,6 +1227,7 @@ export function attentionItems(
   toolkits: readonly ToolkitView[],
   health: Record<string, ToolHealth>,
   reliability: Record<string, ToolReliability>,
+  units = "toolkits",
 ): ToolAttentionItem[] {
   const out: ToolAttentionItem[] = [];
   const paused: ToolAttentionItem[] = [];
@@ -1287,7 +1295,7 @@ export function attentionItems(
     paused.push({
       id: `missing:${m.catalogId}`,
       toolId: "",
-      text: `${names.length === 1 ? names[0] : `${names.length} toolkits`} need${names.length === 1 ? "s" : ""} ${m.name}`,
+      text: `${names.length === 1 ? names[0] : `${names.length} ${units}`} need${names.length === 1 ? "s" : ""} ${m.name}`,
       detail: names.join(", "),
       fix: "install",
       tone: "warning",
@@ -1297,7 +1305,7 @@ export function attentionItems(
     paused.push({
       id: "python",
       toolId: "",
-      text: `${python.length === 1 ? `${python[0]} needs` : `${python.length} toolkits need`} Python packages`,
+      text: `${python.length === 1 ? `${python[0]} needs` : `${python.length} ${units} need`} Python packages`,
       detail: `${python.join(", ")}. Doctor repairs them.`,
       fix: "doctor",
       tone: "warning",
@@ -1307,12 +1315,15 @@ export function attentionItems(
 
 /** What a tool may do, in plain words, from its permissions and the tier each action is gated at. Pure. */
 export function permissionLines(tool: {
+  /** It is one thing with no actions of its own, so none is named. */
+  single?: boolean;
   permissions: readonly string[];
   actions: readonly { name: string; risk: Tier; network?: boolean; sensitive?: boolean }[];
 }): string[] {
   const names = (tier: Tier) => tool.actions.filter((a) => a.risk === tier).map((a) => a.name);
   const listed = (all: string[]) =>
     all.length > 6 ? `${all.slice(0, 6).join(", ")} and ${all.length - 6} more` : all.join(", ");
+  const what = (all: string[]) => (tool.single ? "" : `: ${listed(all)}`);
   const safe = names("safe");
   const write = names("write");
   const exec = names("exec");
@@ -1321,11 +1332,9 @@ export function permissionLines(tool: {
     tool.actions.some((a) => a.network);
   const secret = tool.actions.filter((a) => a.sensitive).map((a) => a.name);
   return [
-    ...(safe.length ? [`Reads and answers without asking: ${listed(safe)}.`] : []),
-    ...(write.length ? [`Changes files or settings, and asks first: ${listed(write)}.`] : []),
-    ...(exec.length
-      ? [`Runs programs or opens connections, and asks first: ${listed(exec)}.`]
-      : []),
+    ...(safe.length ? [`Reads and answers without asking${what(safe)}.`] : []),
+    ...(write.length ? [`Changes files or settings, and asks first${what(write)}.`] : []),
+    ...(exec.length ? [`Runs programs or opens connections, and asks first${what(exec)}.`] : []),
     network ? "Can use the network." : "Does not use the network.",
     ...(secret.length ? [`Private output, shown only to you: ${listed(secret)}.`] : []),
   ];

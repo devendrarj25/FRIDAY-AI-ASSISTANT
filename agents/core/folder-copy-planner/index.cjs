@@ -4,6 +4,7 @@ const path = require("node:path");
 const os = require("node:os");
 const crypto = require("node:crypto");
 const { execFileSync } = require("node:child_process");
+const agentFiles = require("../../../electron/agent-files.cjs");
 
 const SKIP = new Set([
   "node_modules",
@@ -95,7 +96,7 @@ function readText(file, limit = 200000) {
   }
 }
 
-const DEFAULT_FOLDER = process.cwd();
+const DEFAULT_FOLDER = agentFiles.defaultFolder("Documents");
 
 function plan(input = {}) {
   const folder = input.folder || DEFAULT_FOLDER;
@@ -133,25 +134,15 @@ function plan(input = {}) {
   };
 }
 
-async function run(input = {}) {
+async function run(input = {}, ctx = {}) {
   const preview = plan(input);
   if (!preview.ok) return preview;
   const dryRun = input.dryRun !== false;
   if (dryRun) return { ...preview, dryRun: true, copied: [] };
   if (!input.approved)
     return { ...preview, dryRun: true, error: "Copying requires an approved plan." };
-  const copied = [];
-  const failed = [];
-  for (const file of preview.candidates || []) {
-    try {
-      fs.mkdirSync(path.dirname(file.dest), { recursive: true });
-      fs.copyFileSync(file.path, file.dest);
-      copied.push(file.relative || file.name);
-    } catch (error) {
-      failed.push({ name: file.name, error: String(error.message || error) });
-    }
-  }
-  return { ...preview, dryRun: false, copied, failed };
+  const done = await agentFiles.copyAll(preview.candidates, input, ctx);
+  return { ...preview, dryRun: false, ...done };
 }
 
 module.exports = { plan, run };

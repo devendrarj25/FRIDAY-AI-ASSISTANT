@@ -10,7 +10,7 @@
  * continuous full-system scan and no background loop.
  */
 
-import { doctor, isProblem, isWarning, type DoctorCheck } from "../doctor-engine";
+import { doctor, isProblem, isProblemCheck, isWarning, type DoctorCheck } from "../doctor-engine";
 import { autonomousCore } from "./autonomous-core";
 import { isDesktopApp } from "../desktop";
 import { learning } from "./learning-engine";
@@ -364,7 +364,7 @@ class SelfManager {
     const failed = recent.filter((t) => t.status === "failed" || t.status === "timeout");
     const mem = memory.getSnapshot();
     const doc = doctor.getSnapshot();
-    const problems = (doc.checks ?? []).filter((c: DoctorCheck) => isProblem(c.status));
+    const problems = (doc.checks ?? []).filter((c: DoctorCheck) => isProblemCheck(c));
     const warnings = (doc.checks ?? []).filter((c: DoctorCheck) => isWarning(c.status));
 
     const signals: HealthSignal[] = [
@@ -650,7 +650,7 @@ class SelfManager {
   /** Runs every safe automated fix for the checks currently reported broken. */
   autoSafeFix() {
     const checks = (doctor.getSnapshot().checks ?? []).filter(
-      (c: DoctorCheck) => isProblem(c.status) && c.fixable,
+      (c: DoctorCheck) => isProblemCheck(c) && c.fixable,
     );
 
     checks.forEach((c: DoctorCheck) => this.repair(c, "auto-safe"));

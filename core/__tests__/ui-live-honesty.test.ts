@@ -257,11 +257,11 @@ describe("FRIDAY Browser section", () => {
 describe("Tools page live data", () => {
   it("reads health, usage, runs and jobs from main and follows broadcasts, never a poll or a sample", () => {
     const page = toolsPageSource();
-    const jobs = read("src/components/friday/tools/ToolJobsPanel.tsx");
-    const runs = read("src/components/friday/tools/ToolRunsPanel.tsx");
+    const jobs = read("src/components/friday/capability/JobsPanel.tsx");
+    const runs = read("src/components/friday/capability/RunsPanel.tsx");
     expect(page).toContain('"toolpacks:health"');
     expect(page).toContain('"toolpacks:usage"');
-    expect(page).toContain('toolRuns("", 100)');
+    expect(page).toContain("toolRuns(kind, READ)");
     expect(page).toContain("onInstallerCatalogChanged(");
     expect(page).toContain("onVisibleSecond(");
     expect(jobs).toContain('"toolpacks:jobs"');

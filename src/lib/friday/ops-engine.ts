@@ -500,45 +500,6 @@ class OpsStore {
     return outdated;
   }
 
-  // ---------- workflows ----------
-  addWorkflow(name: string, when: string) {
-    if (!name.trim()) return;
-    this.set({
-      workflows: [
-        ...this.state.workflows,
-        {
-          name: name.trim(),
-          status: "Scheduled",
-          lastRun: "never",
-          nextRun: when.trim() || "on demand",
-        },
-      ],
-    });
-    this.log("ok", `workflow ${name} scheduled`);
-  }
-
-  runWorkflow(name: string) {
-    this.set({
-      workflows: this.state.workflows.map((w) =>
-        w.name === name ? { ...w, status: "Running" } : w,
-      ),
-    });
-    this.log("info", `workflow ${name} started`);
-    setTimeout(() => {
-      this.set({
-        workflows: this.state.workflows.map((w) =>
-          w.name === name ? { ...w, status: "Completed", lastRun: "just now" } : w,
-        ),
-      });
-      this.log("ok", `workflow ${name} completed`);
-    }, 1800);
-  }
-
-  removeWorkflow(name: string) {
-    this.set({ workflows: this.state.workflows.filter((w) => w.name !== name) });
-    this.log("warn", `workflow ${name} deleted`);
-  }
-
   // ---------- tasks ----------
   resolveTask(id: string, allow: boolean) {
     this.set({

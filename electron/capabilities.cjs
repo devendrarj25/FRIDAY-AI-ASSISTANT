@@ -35,6 +35,17 @@ const builtinsSync = require("./builtins-sync.cjs");
 const idx = require("./capability-index.cjs");
 const { drain, runSliced } = require("./slice.cjs");
 const { isUnsafeSegment } = require("./archive-safe.cjs");
+const { lazyModule } = require("./lazy-module.cjs");
+const trust = require("./capability-trust.cjs");
+
+// The table of kinds and the life cycle read this file too, so they are loaded at the first use.
+const workflowModel = require("./workflow-model.cjs");
+const { packSteps, packSchedule } = workflowModel;
+const workflows = lazyModule(() => require("./workflows.cjs"));
+const kinds = lazyModule(() => require("./capability-kinds.cjs"));
+const lifecycle = lazyModule(() => require("./tool-lifecycle.cjs"));
+const toolPack = lazyModule(() => require("./tool-pack.cjs"));
+const runLog = lazyModule(() => require("./capability-runs.cjs"));
 
 const RISKS = new Set(["safe", "write", "exec"]);
 const RISK_RANK = { safe: 0, write: 1, exec: 2 };
@@ -188,6 +199,8 @@ function editState(workspaceRoot, mutate, { write = writeState } = {}) {
     };
   const edited = mutate(current.value);
   if (edited === false) return { ok: true, changed: false };
+  // The first record of a workspace starts the trust record beside it: from here on nothing is taken over from old days.
+  if (!current.exists && !trust.read(workspaceRoot).exists) trust.edit(workspaceRoot, () => true);
   return write(workspaceRoot, isPlain(edited) ? edited : current.value)
     ? { ok: true, changed: true }
     : { ok: false, error: "could not write config/capabilities.json" };
@@ -259,53 +272,6 @@ function packWorkflows(m) {
 function packRole(m) {
   if (m && m.role) return String(m.role);
   if (m && m.manifest && m.manifest.role) return String(m.manifest.role);
-  return "";
-}
-
-/** What a step says beyond its ref: conditions, groups, undo, and for a tool step its action and arguments. */
-function stepExtras(rec, kind) {
-  const out = {};
-  for (const key of ["when", "parallel", "onError", "postcondition", "undo"])
-    if (typeof rec[key] === "string" && rec[key].trim()) out[key] = rec[key].trim().slice(0, 240);
-  const loopMax = Math.floor(Number(rec.loopMax));
-  if (loopMax > 1) out.loopMax = Math.min(8, loopMax);
-  if (rec.approvesSelf === true) out.approvesSelf = true;
-  if (kind === "tool") {
-    if (ACTION_NAME.test(String(rec.action || ""))) out.action = String(rec.action);
-    const args = plainCopy(rec.args);
-    if (args) out.args = args;
-  }
-  return out;
-}
-
-function packSteps(m) {
-  const nested = m && m.manifest && Array.isArray(m.manifest.steps) ? m.manifest.steps : [];
-  const top = Array.isArray(m && m.steps) ? m.steps : nested;
-  return top.map((item, index) => {
-    if (typeof item === "string") {
-      const label = String(item).trim() || `step-${index + 1}`;
-      return { id: `s${index + 1}`, label, kind: "note", ref: label, risk: "safe" };
-    }
-    const rec = item && typeof item === "object" ? item : {};
-    const kind = String(rec.kind || "note");
-    const risk = String(rec.risk || "safe");
-    const label = String(rec.label || rec.name || rec.ref || `step-${index + 1}`);
-    return {
-      id: String(rec.id || `s${index + 1}`),
-      label,
-      kind: kind || "note",
-      ref: String(rec.ref || rec.id || label),
-      risk: risk === "write" || risk === "exec" ? risk : "safe",
-      ...stepExtras(rec, kind),
-    };
-  });
-}
-
-function packSchedule(m) {
-  if (m && m.schedule) return String(m.schedule);
-  if (m && m.trigger) return String(m.trigger);
-  if (m && m.manifest && m.manifest.schedule) return String(m.manifest.schedule);
-  if (m && m.manifest && m.manifest.trigger) return String(m.manifest.trigger);
   return "";
 }
 
@@ -739,6 +705,14 @@ function normalize(
     ? toolSpec.actions.reduce((tier, action) => maxRisk(tier, action.risk), "safe")
     : tierOf(m.risk);
   const name = String(m.name || path.basename(target, path.extname(target)));
+  const said = saidByManifest(tree, m, state.missingDependencies);
+  // What came from outside may have other names of its own, never the id of something else.
+  if (
+    origin === "workspace" &&
+    UNTRUSTED_PROVENANCE.has(m.provenance) &&
+    Array.isArray(said.aliases)
+  )
+    said.aliases = said.aliases.filter((name) => !name.includes("/"));
   // A hook is a name, or { hook, when } (the filters are read by electron/plugins.cjs from the manifest file).
   const hooks = Array.isArray(m.hooks)
     ? m.hooks.map((h) => String(h && typeof h === "object" ? h.hook : h))
@@ -766,7 +740,7 @@ function normalize(
         ? m.capabilities.map(String)
         : [],
     hooks,
-    steps: packSteps(m),
+    steps: tree === "workflows" ? [] : packSteps(m),
     schedule,
     // Registry facts (capability-index.cjs): the hash of the manifest bytes, what wakes the item,
     // the tools and commands it declares, and what it costs while running. All of it is read from
@@ -785,12 +759,24 @@ function normalize(
     tools: idx.normalizeNames(m.tools),
     commands: idx.normalizeNames(m.commands),
     cost: idx.deriveCost(tree, m),
-    inputs: Array.isArray(m.inputs) ? m.inputs.map(String) : [],
+    inputs: Array.isArray(m.inputs)
+      ? m.inputs
+          .map((input) => String(isPlain(input) ? input.name || input.id || "" : input))
+          .filter(Boolean)
+      : [],
     approvalPrompt: m.approvalPrompt == null ? "" : String(m.approvalPrompt),
+    // What a workflow is made of: its steps, inputs, triggers and what happens when it fails (workflow-model.cjs).
+    ...(tree === "workflows" ? workflowModel.workflowFields(m) : {}),
     uiPage: m.ui && typeof m.ui === "object" && !Array.isArray(m.ui) ? String(m.ui.page || "") : "",
     uiIcon: m.ui && typeof m.ui === "object" && !Array.isArray(m.ui) ? String(m.ui.icon || "") : "",
     keywords: Array.isArray(m.keywords) ? m.keywords.map(String).slice(0, 24) : [],
     risk,
+    editable: origin === "workspace",
+    ...said,
+    // Written by an install of FRIDAY's, in a workspace that is also the program folder (a checkout).
+    ...(origin === "workspace" && (Number(m.installedAt) || PROVENANCE.has(m.provenance))
+      ? { added: true }
+      : {}),
     // Who put a workspace item there; a missing value reads as the owner's own.
     provenance:
       origin === "workspace" ? (PROVENANCE.has(m.provenance) ? m.provenance : "user") : null,
@@ -829,6 +815,50 @@ function normalize(
   };
 }
 
+const words = (value, max = 24) =>
+  Array.isArray(value)
+    ? value
+        .filter((entry) => typeof entry === "string" && entry.trim())
+        .map((entry) => entry.trim().slice(0, 120))
+        .slice(0, max)
+    : [];
+
+const onPath = new Map();
+/** Is a program of this name on this PC's PATH? Asked once a minute at most. */
+function programHere(name) {
+  const hit = onPath.get(name);
+  if (hit && Date.now() - hit.at < 60_000) return hit.here;
+  const ends =
+    process.platform === "win32"
+      ? ["", ...String(process.env.PATHEXT || ".EXE;.CMD;.BAT").split(";")]
+      : [""];
+  const here = String(process.env.PATH || "")
+    .split(path.delimiter)
+    .filter(Boolean)
+    .some((dir) => ends.some((end) => fs.existsSync(path.join(dir, `${name}${end}`))));
+  onPath.set(name, { at: Date.now(), here });
+  return here;
+}
+
+/**
+ * The words every kind of item is found by, as its manifest says them: other names (`aliases`; a tool keeps its own map),
+ * example phrases, trigger words, and what it needs that is not here (`needs`).
+ */
+function saidByManifest(tree, m, missing) {
+  const programs = [
+    ...words(m.requiresTools),
+    ...(isPlain(m.requires)
+      ? (normalizeRequires(m.requires)?.bins || []).map((row) => row.bin)
+      : []),
+  ];
+  return {
+    ...(tree === "tools" ? {} : { aliases: words(m.aliases) }),
+    phrases: normalizePhrases(m.phrases),
+    triggers: words(m.triggers, 80),
+    needs: [...missing, ...programs.filter((name) => BIN_NAME.test(name) && !programHere(name))],
+  };
+}
+
 /** What the last sandbox check of an installed pack found, kept with the pack. */
 function verificationOf(raw) {
   if (!isPlain(raw)) return null;
@@ -841,11 +871,21 @@ function verificationOf(raw) {
   };
 }
 
-function readManifestIn(target, names) {
+function readManifestIn(target, names, tree = "") {
   for (const candidate of names) {
     const file = path.join(target, candidate);
     const read = fs.existsSync(file) ? readJsonHashed(file) : { value: null, hash: null };
     if (read.value) return { manifestFile: file, manifest: read.value, manifestHash: read.hash };
+  }
+  // A skill in the open form is a folder with a SKILL.md and nothing else FRIDAY's own.
+  if (tree === "skills" && fs.existsSync(path.join(target, "SKILL.md"))) {
+    const found = kinds.manifestIn(target, tree);
+    if (found.manifest)
+      return {
+        manifestFile: found.file,
+        manifest: found.manifest,
+        manifestHash: idx.sha1(found.raw),
+      };
   }
   return { manifestFile: null, manifest: null, manifestHash: null };
 }
@@ -872,7 +912,7 @@ function* scanSegment(root, origin, tree, segment, names, roots = [root]) {
       yield;
       const target = path.join(base, entry.name);
       const rel = [...relParts, entry.name];
-      const { manifestFile, manifest, manifestHash } = readManifestIn(target, names);
+      const { manifestFile, manifest, manifestHash } = readManifestIn(target, names, tree);
       if (manifest) {
         out.push(
           normalize(
@@ -1054,7 +1094,7 @@ function versionGreater(a, b) {
  * Workspace entries win over app entries with the same id (user override),
  * unless the built-in is strictly newer.
  */
-function* mergeScans({ appRoot, workspaceRoot, appItems, workspaceItems, overrides }) {
+function* mergeScans({ appRoot, workspaceRoot, appItems, workspaceItems, overrides, rows = {} }) {
   const forks = isPlain(overrides.forks) ? overrides.forks : {};
   const removed = isPlain(overrides.removedBuiltins) ? overrides.removedBuiltins : {};
   const shipped = builtinsSync.readBuiltins(appRoot);
@@ -1078,6 +1118,14 @@ function* mergeScans({ appRoot, workspaceRoot, appItems, workspaceItems, overrid
     yield;
     const builtIn = merged.get(entry.id);
     const key = entry.id.toLowerCase();
+    // A checkout that is also the workspace: the same folder read twice is what ships, unless FRIDAY put it there.
+    if (
+      builtIn &&
+      path.resolve(builtIn.path) === path.resolve(entry.path) &&
+      !entry.added &&
+      !own(rows, entry.id)
+    )
+      continue;
     const shippedItem = shipped.ok ? shipped.byId.get(key) : null;
     // shadowHash never throws (a locked file reads as "not identical") and caches per item.
     if (builtIn && shippedItem) shadowed.push(entry.path);
@@ -1103,6 +1151,20 @@ function* mergeScans({ appRoot, workspaceRoot, appItems, workspaceItems, overrid
         shadows: { origin: builtIn.origin, path: builtIn.path, version: builtIn.version },
         status: behind ? "forked-stale" : "overridden",
         fork,
+      });
+      continue;
+    }
+    // A folder that came past FRIDAY (or an old private copy) never takes the place of what ships with her: it would
+    // switch off or change something the owner trusts. It is named beside it, and counts once it came through her.
+    if (builtIn && !own(rows, entry.id)) {
+      merged.set(entry.id, {
+        ...builtIn,
+        shadows: null,
+        status: "builtin",
+        untestedCopy: { origin: "workspace", path: entry.path, version: entry.version },
+        ...(versionGreater(builtIn.version, entry.version)
+          ? { staleOverride: { origin: "workspace", path: entry.path, version: entry.version } }
+          : {}),
       });
       continue;
     }
@@ -1175,7 +1237,10 @@ function* fingerprintSteps(appRoot, workspaceRoot) {
   for (const root of [appRoot, workspaceRoot]) {
     const trees = [];
     for (const [tree, config] of Object.entries(TREES)) {
-      trees.push(idx.fingerprintRoot(root, { trees: { [tree]: config }, skip: SKIP_SCAN }));
+      const names = tree === "skills" ? [...config.names, "SKILL.md"] : config.names;
+      trees.push(
+        idx.fingerprintRoot(root, { trees: { [tree]: { ...config, names } }, skip: SKIP_SCAN }),
+      );
       yield;
     }
     parts.push(trees.join(","));
@@ -1341,16 +1406,181 @@ function stateToken(appRoot, workspaceRoot, state) {
   const built = builtinsSync.readBuiltins(appRoot);
   // Tool tiers follow the kernel's own table, so a new table is a new merged view.
   const shipped = `${built.ok ? built.sha256 : built.reason}:k${kernelRisk.version}`;
-  if (state) return `s:${shipped}:${JSON.stringify(state)}`;
+  if (state) return `s:${shipped}:t${trust.token(workspaceRoot)}:${JSON.stringify(state)}`;
   if (!workspaceRoot) return `n:${shipped}`;
   const file = overridesFile(workspaceRoot);
   const main = idx.fileToken(file);
-  return `f:${shipped}:${main !== "-" ? main : `b${idx.fileToken(`${file}.bak`)}`}`;
+  return `f:${shipped}:t${trust.token(workspaceRoot)}:${main !== "-" ? main : `b${idx.fileToken(`${file}.bak`)}`}`;
+}
+
+/**
+ * One time per workspace, when FRIDAY starts to keep a trust record: what already came through her and is in use is taken
+ * over with the bytes it has now. A tool must hold a passed check of exactly these files, and anything else needs a switch
+ * FRIDAY wrote for it (config/capabilities.json). A copy of something that ships is not taken over (migratePrivateCopies
+ * clears those), except the owner's recorded fork. Everything else is untested until its check.
+ */
+function adoptTrust(workspaceRoot, workspaceItems, appItems, overrides) {
+  const current = readStateFile(workspaceRoot);
+  if (!current.exists || !current.readable || trust.read(workspaceRoot).exists) return;
+  const shipped = new Set(appItems.map((item) => item.id));
+  trust.edit(workspaceRoot, (rows) => {
+    for (const item of workspaceItems) {
+      if (!kinds.kindOf(item.tree)) continue;
+      const fork = isPlain(overrides.forks) && own(overrides.forks, item.id);
+      const known = Object.keys(overrides).some(
+        (key) => (key === item.id || key.startsWith(`${item.id}#`)) && overrides[key] === true,
+      );
+      const checked = item.tree === "tools" && item.verification?.ok === true;
+      if (!fork && !known && !checked) continue;
+      if (shipped.has(item.id) && !fork && !checked) continue;
+      const pack = lifecycle.loadPack(item.path, item.tree, item.id);
+      if (!pack.ok || pack.draft) continue;
+      const check = isPlain(pack.manifest.verification) ? pack.manifest.verification : null;
+      if (!fork && item.tree === "tools" && check && check.sha256 !== pack.sha256) {
+        if (check.sha256) rows[item.id] = rowOfCheck(check, check.sha256, pack);
+        continue;
+      }
+      rows[item.id] = check
+        ? rowOfCheck(check, pack.sha256, pack)
+        : { status: "owner", sha256: pack.sha256, risk: pack.derived, at: Date.now() };
+      const source = lifecycle.cleanSource(pack.manifest.source);
+      if (source) rows[item.id].source = source;
+    }
+    return true;
+  });
+}
+const rowOfCheck = (check, sha256, pack) => ({
+  status: "verified",
+  sha256,
+  risk: pack.derived,
+  at: Number(check.at) || Date.now(),
+  check: { ...check, status: "verified", sha256 },
+});
+
+const liveItems = new WeakMap();
+
+/**
+ * An added item of any kind as its files and FRIDAY's record are now (tools.cjs does the same per action). It is
+ * on only when the owner's record switches it on AND names exactly these files; what its manifest says about being on,
+ * tested or safe counts for nothing.
+ */
+function liveItem(item, workspaceRoot, overrides) {
+  const state = lifecycle.diskState(item.path, { id: item.id, workspaceRoot });
+  const row = trust.trustOf(workspaceRoot, item.id);
+  if (item.tree === "tools") return liveTool(item, state);
+  const wanted =
+    typeof overrides[item.id] === "boolean"
+      ? overrides[item.id]
+      : row?.status === "release" && item.enabled !== false;
+  const known = liveItems.get(item);
+  if (known && known.state === state && known.wanted === wanted && known.row === row)
+    return known.live;
+  const live = {
+    ...item,
+    enabled: wanted && !state.problem && !state.draft,
+    risk: maxRisk(item.risk, state.derived),
+    derivedRisk: state.derived,
+    language: state.language,
+    warnings: state.warnings,
+    verification: verificationOf(row?.check || (row ? { ...row } : null)),
+    ...(state.source ? { source: state.source } : {}),
+    ...(state.installedAt ? { installedAt: state.installedAt } : {}),
+    ...(state.draft ? { draft: true } : {}),
+    ...(state.changed && !state.draft ? { changedOnDisk: true, changedReason: state.problem } : {}),
+    ...(state.untested && !state.draft ? { untested: true, untestedReason: state.problem } : {}),
+  };
+  liveItems.set(item, { state, wanted, row, live });
+  return live;
+}
+
+/** The same for a tool: with every action off while it may not run, for whoever reads this list instead of tools.cjs. */
+function liveTool(item, state) {
+  const known = liveItems.get(item);
+  if (known && known.state === state) return known.live;
+  const blocked = Boolean(state.problem) || state.draft;
+  const live = {
+    ...item,
+    language: state.language,
+    ...(state.warnings.length ? { warnings: state.warnings } : {}),
+    ...(state.source ? { source: state.source } : {}),
+    ...(state.installedAt ? { installedAt: state.installedAt } : {}),
+    ...(blocked
+      ? {
+          enabled: false,
+          stateSummary: "off",
+          actions: (item.actions || []).map((action) => ({ ...action, enabled: false })),
+        }
+      : {}),
+    ...(state.draft ? { draft: true } : {}),
+    ...(state.changed && !state.draft ? { changedOnDisk: true, changedReason: state.problem } : {}),
+    ...(state.untested && !state.draft ? { untested: true, untestedReason: state.problem } : {}),
+  };
+  liveItems.set(item, { state, live });
+  return live;
+}
+
+const needsLive = (item) =>
+  item.origin === "workspace" && Boolean(item.manifestFile) && Boolean(kinds.kindOf(item.tree));
+
+/**
+ * The listing with every added item as it is now. The same arrays and memos stay while nothing changed. A step per item,
+ * so a workspace full of them is read in slices at the start (slice.cjs).
+ */
+function* refreshSteps(final, workspaceRoot) {
+  if (final.liveAt === index.generation && final.watched) return final;
+  let same = Boolean(final.result);
+  const items = [];
+  for (const item of final.base) {
+    if (!needsLive(item)) {
+      items.push(item);
+      continue;
+    }
+    const live = liveItem(item, workspaceRoot, final.overrides);
+    if (final.live.get(item.id) !== live) {
+      final.live.set(item.id, live);
+      same = false;
+    }
+    items.push(live);
+    yield;
+  }
+  final.liveAt = index.generation;
+  if (same) return final;
+  // A workflow is as strong as what its steps start, and says which of them are not here.
+  for (const [at, item] of items.entries()) {
+    if (item.tree !== "workflows" || !item.steps.length) continue;
+    const steps = workflows.deriveSteps(item.steps, items);
+    const missing = workflowModel.flatten(steps).filter((step) => step?.missing);
+    items[at] = {
+      ...item,
+      steps,
+      risk: maxRisk(item.risk, workflowModel.stepsRisk(steps)),
+      ...(missing.length
+        ? { needs: [...new Set([...item.needs, ...missing.map((step) => String(step.ref))])] }
+        : {}),
+    };
+  }
+  const counts = {};
+  for (const item of items) {
+    counts[item.tree] = counts[item.tree] || { total: 0, enabled: 0 };
+    counts[item.tree].total += 1;
+    if (item.enabled) counts[item.tree].enabled += 1;
+  }
+  Object.freeze(items);
+  final.result = { ...final.about, items, counts };
+  final.byId = null;
+  final.rows = null;
+  final.derived.clear();
+  return final;
 }
 
 function* finalSteps(entry, appRoot, workspaceRoot, state) {
+  if (workspaceRoot && !trust.read(workspaceRoot).exists)
+    adoptTrust(workspaceRoot, entry.workspace, entry.app, state || readOverrides(workspaceRoot));
   const token = stateToken(appRoot, workspaceRoot, state);
-  if (entry.final && entry.final.token === token) return entry.final;
+  if (entry.final && entry.final.token === token) {
+    entry.final.watched = isWatched(rootsKey(appRoot, workspaceRoot));
+    return yield* refreshSteps(entry.final, workspaceRoot);
+  }
   const overrides = state || readOverrides(workspaceRoot);
   const { merged, shadowed } = yield* mergeScans({
     appRoot,
@@ -1358,6 +1588,7 @@ function* finalSteps(entry, appRoot, workspaceRoot, state) {
     appItems: entry.app,
     workspaceItems: entry.workspace,
     overrides,
+    rows: trust.read(workspaceRoot).items,
   });
   const shadowHashes = new Map();
   for (const file of shadowed) {
@@ -1373,30 +1604,46 @@ function* finalSteps(entry, appRoot, workspaceRoot, state) {
         : { ...item, enabled: Boolean(overrides[item.id]) },
   );
   items.sort((a, b) => a.id.localeCompare(b.id));
-  const aliasIndex = buildAliasIndex(items);
-  const counts = {};
-  for (const item of items) {
-    counts[item.tree] = counts[item.tree] || { total: 0, enabled: 0 };
-    counts[item.tree].total += 1;
-    if (item.enabled) counts[item.tree].enabled += 1;
-  }
-  Object.freeze(items);
   index.stats.finals += 1;
   entry.final = {
     token,
-    result: {
-      items,
-      counts,
-      aliasIndex,
+    base: items,
+    overrides,
+    live: new Map(),
+    watched: isWatched(rootsKey(appRoot, workspaceRoot)),
+    about: {
+      aliasIndex: buildAliasIndex(items),
       scannedAt: Date.now(),
       appRoot: appRoot || null,
       workspaceRoot: workspaceRoot || null,
     },
+    result: null,
     byId: null,
     rows: null,
     derived: new Map(),
   };
-  return entry.final;
+  return yield* refreshSteps(entry.final, workspaceRoot);
+}
+
+/**
+ * The listing with what the run log says about each item: `uses`, `lastRun`, `success` (percent) and `health` ("ok",
+ * "warn", "error"; "error" too when it changed or misses something, null when nothing is known yet). For the pages; the
+ * plain list stays free of it, so a run does not rebuild everything that is derived from the list.
+ */
+function withRuns(result, workspaceRoot) {
+  const stats = runLog.stats(workspaceRoot);
+  return {
+    ...result,
+    items: result.items.map((item) => {
+      const known = stats[item.id] || { uses: 0, lastRun: null, success: null, health: null };
+      const broken = item.changedOnDisk || !item.healthy;
+      return {
+        ...item,
+        ...known,
+        health: broken ? "error" : item.needs?.length ? "warn" : known.health,
+      };
+    }),
+  };
 }
 
 /**
@@ -1721,6 +1968,61 @@ function setEnabled(roots, id, enabled, options = {}) {
   };
 }
 
+/** The listed item with exactly this id (a suffix does not count here). */
+function findExactIn(listing, id) {
+  const hit = findIn(listing.items, id);
+  return hit?.id === id ? hit : null;
+}
+
+/** Why an added item cannot be switched on: it has no code, or its files are not the ones that were checked. */
+function blockedItem(item) {
+  if (!item || item.origin !== "workspace" || !kinds.kindOf(item.tree) || !item.manifestFile)
+    return null;
+  const state = lifecycle.diskState(item.path, workspaceOf(item));
+  if (state.draft) return kinds.kindOf(item.tree).noCode;
+  return state.changed ? state.problem : null;
+}
+/** The workspace an added item lies in, for the calls that need its record: `{ id, workspaceRoot }`. */
+function workspaceOf(item) {
+  const depth = item.id.split("/").length;
+  const file = item.manifestFile === item.path;
+  return {
+    id: item.id,
+    workspaceRoot: path.resolve(item.path, ...Array(file ? 3 : depth).fill("..")),
+  };
+}
+/** The owner's yes to items nobody tested, each pinned to the files it has now, in one write of the trust record. */
+function trustByOwner(workspaceRoot, items) {
+  const rows = [];
+  for (const item of items) {
+    if (item?.origin !== "workspace" || !kinds.kindOf(item.tree) || !item.manifestFile) continue;
+    const state = lifecycle.diskState(item.path, { id: item.id, workspaceRoot });
+    if (!state.sha256 || !state.problem || state.draft) continue;
+    const { manifest } = kinds.manifestIn(item.path, item.tree);
+    const row = trust.trustOf(workspaceRoot, item.id) || {};
+    const { error: _error, ...kept } = row;
+    const { sha256, derived } = state;
+    rows.push([
+      item.id,
+      {
+        ...kept,
+        status: "owner",
+        sha256,
+        risk: derived,
+        at: Date.now(),
+        check: {
+          ...(row.check || {}),
+          trusted: { sha256, tiers: tiersOf(item.tree, manifest, derived) },
+        },
+      },
+    ]);
+  }
+  if (rows.length)
+    trust.edit(workspaceRoot, (known) => {
+      for (const [id, row] of rows) known[id] = row;
+    });
+}
+
 /**
  * Many switches in one guarded write of the record. `changes` is `[{ id, enabled, explicit? }]`
  * (`enabled: null` removes the switch). Legacy tool ids are rewritten to their toolkit action;
@@ -1732,7 +2034,9 @@ function setEnabledMany(roots, changes) {
   if (!workspaceRoot)
     return { ok: false, error: "no workspace root selected", applied: [], refused: [] };
   const wanted = Array.isArray(changes) ? changes.filter(isPlain) : [];
-  const needsCatalog = wanted.some((change) => String(change.id ?? "").startsWith("tools/"));
+  const needsCatalog = wanted.some(
+    (change) => String(change.id ?? "").startsWith("tools/") || change.enabled === true,
+  );
   let listing = null;
   if (needsCatalog) {
     try {
@@ -1755,13 +2059,20 @@ function setEnabledMany(roots, changes) {
       String(change.id ?? "").startsWith("tools/")
         ? "the tool catalogue could not be read, so this tool is not turned on"
         : null;
-    const reason = blind || refusalOf(change, resolved);
+    const item = resolved.item || (listing ? findExactIn(listing, resolved.key) : null);
+    const reason =
+      blind || refusalOf(change, resolved) || (change.enabled === true && blockedItem(item));
     if (reason) {
       refused.push({ id: String(change.id ?? ""), reason });
       continue;
     }
-    plan.push({ change, resolved });
+    plan.push({ change, resolved, item });
   }
+  // His own yes to something nobody tested counts for the files it has now, and for no others.
+  trustByOwner(
+    workspaceRoot,
+    plan.filter(({ change }) => change.enabled === true).map(({ item }) => item),
+  );
   if (!plan.length) return { ok: refused.length === 0, applied, refused };
   const written = editState(workspaceRoot, (record) => {
     if (listing && !own(record, "_toolsSchema")) migrateToolToggles(record, listing);
@@ -1935,12 +2246,7 @@ const DEFAULT_SEGMENT = {
   models: "configs",
 };
 
-const slugify = (value) =>
-  String(value || "")
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "");
+const slugify = (value, noun) => toolPack.slugify(value, noun);
 
 // Historical / singular / display spellings a pack author may write. Routing
 // must never depend on the exact word used: "Agent", "agent", "ai-agent" and
@@ -2012,9 +2318,6 @@ function packDir(workspaceRoot, tree, segment, slug) {
   return path.join(workspaceRoot, tree, segment, slug);
 }
 
-const toolPackHelpers = () => require("./tool-pack.cjs");
-const toolLifecycle = () => require("./tool-lifecycle.cjs");
-
 /**
  * The `actions` map an installed (imported, forged or written) tool pack gets: every action
  * off, no kernel tool, no mirror, each tier raised to what the code does. Null for a schema-1
@@ -2056,30 +2359,40 @@ function installedToolActions(pack, derived) {
 /** Is this action turned on by a passing check alone: safe and not sensitive. */
 const quietAction = (action) => effectiveRiskOf(action) === "safe" && !action.sensitive;
 
-/** The actions of an installed tool with their tiers raised to what its code does (`derived`). */
-const checkedActions = (manifest, derived) =>
-  parseToolSpec(manifest, { trustKernel: false }).actions.map((action) => ({
-    ...action,
-    risk: maxRisk(action.risk, derived),
-  }));
+/**
+ * What of an item has a switch of its own, with its tier raised to what the code does (`derived`): every action of a tool;
+ * any other kind is one thing (`run`) with one switch, its id.
+ */
+const checkedActions = (tree, manifest, derived) =>
+  tree === "tools"
+    ? parseToolSpec(manifest, { trustKernel: false }).actions.map((action) => ({
+        ...action,
+        risk: maxRisk(action.risk, derived),
+      }))
+    : [{ name: "run", risk: maxRisk(tierOf(manifest?.risk), derived), sensitive: false }];
+const switchKey = (tree, id, name) => (tree === "tools" ? `${id}#${name}` : id);
+const tiersOf = (tree, manifest, derived) =>
+  Object.fromEntries(
+    checkedActions(tree, manifest, derived).map((action) => [action.name, action.risk]),
+  );
 
 /**
  * The switches the owner set himself, `{ action: boolean }`: what the record says now where it differs from what FRIDAY
- * last wrote (`verification.applied`), over the choices already known. A check or an update never loses one.
+ * last wrote (`check.applied`), over the choices already known. A check or an update never loses one. `check` comes from
+ * FRIDAY's trust record, never from the pack.
  */
-function ownerChoices(manifest, record, id) {
-  const check = isPlain(manifest?.verification) ? manifest.verification : {};
-  const choices = isPlain(check.choices) ? { ...check.choices } : {};
+function ownerChoices(tree, manifest, check, record, id) {
+  const choices = isPlain(check?.choices) ? { ...check.choices } : {};
   if (!manifest) return choices;
-  for (const action of parseToolSpec(manifest, { trustKernel: false }).actions) {
-    const ownSwitch = record[`${id}#${action.name}`];
+  for (const action of checkedActions(tree, manifest, "safe")) {
+    const ownSwitch = record[switchKey(tree, id, action.name)];
     const now = typeof ownSwitch === "boolean" ? ownSwitch : record[id];
     if (typeof now !== "boolean") continue;
-    const applied = isPlain(check.applied)
+    const applied = isPlain(check?.applied)
       ? check.applied[action.name] === true
-      : check.status === "verified"
-        ? quietAction(action)
-        : check.status
+      : check?.status === "verified"
+        ? tree !== "workflows" && quietAction(action)
+        : check?.status
           ? false
           : null;
     // A toolkit-wide "on" never turned a default-off action on, so it is no choice about one.
@@ -2089,29 +2402,36 @@ function ownerChoices(manifest, record, id) {
   return choices;
 }
 
-/** The hash and tiers of the last version that passed its check: an owner's "on" of a write action holds only for it. */
-function trustedOf(manifest) {
-  const check = isPlain(manifest?.verification) ? manifest.verification : {};
-  if (check.status !== "verified" || !check.sha256)
-    return isPlain(check.trusted) ? check.trusted : null;
-  return {
-    sha256: check.sha256,
-    tiers: isPlain(check.tiers) ? check.tiers : {},
-  };
+/** The hash and tiers of the last version that was trusted: an owner's "on" of a write action holds only for it. */
+function trustedOf(check) {
+  if (check?.status !== "verified" || !check.sha256)
+    return isPlain(check?.trusted) ? check.trusted : null;
+  return { sha256: check.sha256, tiers: isPlain(check.tiers) ? check.tiers : {} };
 }
 
 /**
- * The `verification` a tool version starts with before its check: pending, with what must outlive the change (the owner's
- * choices, the last trusted hash). `diff` (tool-pack.cjs diffPacks) names what the new version asks for on top: a new
- * permission or host, or a raised tier, keeps the actions it touches off until the owner turns them on.
+ * The check a version starts with: pending, with what must outlive the change (the owner's choices, the last trusted
+ * hash). `diff` (tool-pack.cjs diffPacks) names what the new version asks for on top: a new permission or host, or a
+ * raised tier, keeps what it touches off until the owner turns it on.
  */
-function pendingVerification(workspaceRoot, id, current, diff, next = null) {
-  const choices = ownerChoices(current, readOverrides(workspaceRoot), id);
-  const trusted = trustedOf(current);
+function pendingVerification(workspaceRoot, id, diff, next = null) {
+  const tree = kinds.treeOf(id);
+  const check = trust.trustOf(workspaceRoot, id)?.check || null;
+  const dir = packPath(workspaceRoot, id);
+  const current = dir && fs.existsSync(dir) ? kinds.manifestIn(dir, tree).manifest : null;
+  // A folder nobody installed has a switch of the owner's at most by accident: it chooses nothing for the new version.
+  const choices = check ? ownerChoices(tree, current, check, readOverrides(workspaceRoot), id) : {};
+  const trusted = trustedOf(check);
   const wider = Boolean(diff && (diff.newPermissions.length || diff.newHosts.length));
-  const held = wider
-    ? parseToolSpec(next, { trustKernel: false }).actions.map((action) => action.name)
-    : (diff?.raisedTiers || []).map((row) => row.action);
+  const raised = (diff?.raisedTiers || []).map((row) => row.action);
+  const held =
+    tree !== "tools"
+      ? wider || raised.length
+        ? ["run"]
+        : []
+      : wider
+        ? checkedActions(tree, next, "safe").map((action) => action.name)
+        : raised;
   for (const name of held) choices[name] = false;
   return {
     status: "pending",
@@ -2122,13 +2442,14 @@ function pendingVerification(workspaceRoot, id, current, diff, next = null) {
   };
 }
 
-/** Turns a tool and every action of it off in the owner's record, so nothing old stays on while a new version is checked. */
+/** Turns an item and every action of it off in the owner's record, so nothing old stays on while a new version is checked. */
 function switchOff(workspaceRoot, id, manifest) {
+  const tree = kinds.treeOf(id);
   return editState(workspaceRoot, (record) => {
     for (const key of Object.keys(record)) if (key.startsWith(`${id}#`)) delete record[key];
     record[id] = false;
-    for (const action of parseToolSpec(manifest, { trustKernel: false }).actions)
-      record[`${id}#${action.name}`] = false;
+    for (const action of checkedActions(tree, manifest, "safe"))
+      record[switchKey(tree, id, action.name)] = false;
   });
 }
 
@@ -2139,46 +2460,53 @@ function nextVersion(version) {
   return parts.join(".");
 }
 
-/**
- * Installs or replaces one added tool. A tool that is already there is never overwritten unless the caller says `replace`:
- * the answer is `{ ok: false, exists: true, id, name, suggestedId, diff }`. A replace keeps the version in use first
- * (with its switches), turns every switch off, and puts the new files in whole; markVerified then keeps the new version or
- * puts the old one back. An id that ships with FRIDAY is installed beside the toolkit, in tools/custom, unless `replace`.
- */
-function installTool(roots, pack, { segment: asked, slug: wanted, provenance }, options) {
-  const { workspaceRoot, appRoot } = roots;
-  const helpers = toolPackHelpers();
-  const lifecycle = toolLifecycle();
-  const replace = options.replace === true;
-  const shippedAt = (seg, name) =>
+/** The place a new item gets: its own, or beside the one that ships with FRIDAY under that id, unless `replace`. */
+function placeOf(roots, tree, segment, slug, replace) {
+  const { appRoot, workspaceRoot } = roots;
+  const names = kinds.manifestNames(tree);
+  const ships = (seg, name) =>
     Boolean(appRoot) &&
     path.resolve(appRoot) !== path.resolve(workspaceRoot) &&
-    fs.existsSync(path.join(appRoot, "tools", seg, name, "tool.json"));
-  let segment = asked;
-  let slug = wanted;
-  let renamedFrom = null;
+    names.some((file) => fs.existsSync(path.join(appRoot, tree, seg, name, file)));
   if (
-    !replace &&
-    shippedAt(segment, slug) &&
-    !fs.existsSync(packDir(workspaceRoot, "tools", segment, slug))
-  ) {
-    renamedFrom = `tools/${segment}/${slug}`;
-    segment = "custom";
-    slug = `${slug}-custom`;
-  }
-  const refused = helpers.scriptHelper(pack);
+    replace ||
+    !ships(segment, slug) ||
+    fs.existsSync(packDir(workspaceRoot, tree, segment, slug))
+  )
+    return { segment, slug, shipped: ships(segment, slug), renamedFrom: null };
+  return {
+    segment: DEFAULT_SEGMENT[tree],
+    slug: `${slug}-custom`,
+    shipped: false,
+    renamedFrom: `${tree}/${segment}/${slug}`,
+  };
+}
+
+/**
+ * Installs or replaces one added tool: its manifest in the shape a tool has, then the one placing step every kind goes
+ * through (`placeInstalled`).
+ */
+function installTool(roots, pack, { segment: asked, slug: wanted, provenance }, options) {
+  const { segment, slug, renamedFrom, shipped } = placeOf(
+    roots,
+    "tools",
+    asked,
+    wanted,
+    options.replace === true,
+  );
+  const refused = toolPack.scriptHelper(pack);
   if (refused) return { ok: false, error: refused };
-  const set = helpers.packFileSet(pack);
+  const set = toolPack.packFileSet(pack);
   // A tool whose code uses the internet asks for it, said or not: its first run then asks, and it shows "network".
-  const permissions = helpers.honestPermissions(pack.permissions, set.files);
+  const permissions = toolPack.honestPermissions(pack.permissions, set.files);
   const network = permissions.includes("network");
-  const settings = helpers.normalizeSettings(pack.settings);
+  const settings = toolPack.normalizeSettings(pack.settings);
   if (!settings.ok) return settings;
-  const secrets = helpers.normalizeSecrets(pack.requires, permissions);
+  const secrets = toolPack.normalizeSecrets(pack.requires, permissions);
   if (!secrets.ok) return secrets;
 
   // The tier is never lower than what the code itself does, in every file of the pack (tool-pack.cjs derivePackRisk).
-  const derived = helpers.derivePackRisk(set.files, permissions);
+  const derived = toolPack.derivePackRisk(set.files, permissions);
   const actions = installedToolActions(network ? { ...pack, network } : pack, derived);
   const risk = actions
     ? Object.values(actions).reduce((tier, action) => maxRisk(tier, action.risk), "safe")
@@ -2217,12 +2545,108 @@ function installTool(roots, pack, { segment: asked, slug: wanted, provenance }, 
     ...(Array.isArray(pack.keywords) ? { keywords: pack.keywords.map(String).slice(0, 24) } : {}),
     ...(pack.selfTest ? { selfTest: pack.selfTest } : {}),
   };
-  const id = `tools/${segment}/${slug}`;
-  const dir = packDir(workspaceRoot, "tools", segment, slug);
+  return placeInstalled(
+    roots,
+    { tree: "tools", segment, slug, pack, manifest, set, derived, renamedFrom, shipped },
+    options,
+  );
+}
+
+/**
+ * Installs or replaces one added skill, plugin, agent, workflow or module. Every field and file it brought is kept; an
+ * entry that is not in the pack is refused, never replaced by code it did not have; a pack without anything to run is a
+ * draft that stays off.
+ */
+function installKind(roots, pack, { tree, segment: asked, slug: wanted, provenance }, options) {
+  const kind = kinds.KINDS[tree];
+  const said = isPlain(pack.manifest) ? pack.manifest : {};
+  const declared = pack.entry ?? said.entry;
+  const bad = kinds.entryProblem(declared);
+  if (bad) return { ok: false, error: bad };
+  const place = placeOf(roots, tree, asked, wanted, options.replace === true);
+  const code = tree === "workflows" ? "" : String(pack.code || said.code || "");
+  const python = /\.pyw?$/i.test(kinds.safeEntry(declared));
+  const usual = code.trim()
+    ? tree === "skills"
+      ? toolPack.isModuleCode(code) || !/\bexports\b/.test(code)
+        ? "skill.mjs"
+        : "skill.cjs"
+      : tree === "modules" && !/\bexports\b|\bexport\b/.test(code)
+        ? "main.py"
+        : toolPack.isModuleCode(code)
+          ? "index.mjs"
+          : "index.cjs"
+    : "";
+  const files = Array.isArray(pack.files) ? pack.files : [];
+  const named = kinds.safeEntry(declared);
+  // Its own files may hold the code under the usual name without the manifest saying so.
+  const found = kinds.entryOf(
+    tree,
+    { entry: named },
+    new Set(files.map((file) => toolPack.packRelative(file?.path)).filter(Boolean)),
+  );
+  const entry = code.trim() ? named || usual : found;
+  if (!code.trim() && named && found !== named && files.length)
+    return {
+      ok: false,
+      error: `Its manifest names "${named}" as the code to run, but that file is not in it, so nothing was written.`,
+    };
+  const set = toolPack.packFileSet(
+    { code, files, language: python ? "python" : "js" },
+    { entry: entry || "-", noun: kind.noun },
+  );
+  if (!code.trim() && !entry) set.files = set.files.filter((file) => file.path !== "-");
+  const steps =
+    tree === "workflows"
+      ? packSteps({
+          steps: [pack.steps, said.steps, pack.nodes, said.nodes].find(Array.isArray) || [],
+        })
+      : undefined;
+  const base = kinds.carry(pack);
+  const permissions = toolPack.honestPermissions(base.permissions, set.files);
+  if (permissions.length > (Array.isArray(base.permissions) ? base.permissions.length : 0))
+    if (kind.network({ permissions: base.permissions, capabilities: base.capabilities }))
+      permissions.pop();
+  const derived = kinds.deriveRisk(tree, set.files, { ...base, permissions });
+  const risk =
+    tree === "workflows"
+      ? maxRisk(tierOf(base.risk), workflowModel.stepsRisk(steps))
+      : maxRisk(tierOf(base.risk), derived);
+  const manifest = kinds.buildManifest(tree, pack, {
+    segment: place.segment,
+    slug: place.slug,
+    provenance,
+    entry,
+    risk,
+    permissions,
+    steps,
+    draft: false,
+    now: Date.now(),
+  });
+  if (JSON.stringify(manifest).length > MAX_MANIFEST_BYTES)
+    return { ok: false, error: `Its manifest is larger than ${MAX_MANIFEST_BYTES / 1024} KB.` };
+  if (pack.draft === true || (!entry && !kind.hasWork(manifest, set.files))) manifest.draft = true;
+  return placeInstalled(roots, { tree, ...place, pack, manifest, set, derived }, options);
+}
+
+const MAX_MANIFEST_BYTES = 512 * 1024;
+
+/**
+ * The one step that writes an added item of any kind. What is already there is never overwritten unless the caller says
+ * `replace`: the answer is `{ ok: false, exists: true, id, name, suggestedId, diff }`. A replace keeps the version in use
+ * first (with its switches and its check), turns every switch off, and puts the new files in whole; markVerified then keeps
+ * the new version or puts the old one back. An id that ships with FRIDAY is installed beside it unless `replace`.
+ */
+function placeInstalled(roots, item, options) {
+  const { workspaceRoot } = roots;
+  const { tree, segment, slug, pack, manifest, set, derived, renamedFrom, shipped } = item;
+  const { noun, write: manifestName } = kinds.KINDS[tree];
+  const id = `${tree}/${segment}/${slug}`;
+  const dir = packDir(workspaceRoot, tree, segment, slug);
   const answer = {
     ok: true,
     id,
-    tree: "tools",
+    tree,
     segment,
     slug,
     path: dir,
@@ -2230,27 +2654,22 @@ function installTool(roots, pack, { segment: asked, slug: wanted, provenance }, 
     // The caller (main.cjs) must run capability-verify before this pack counts
     // as working; discovery keeps it visible but disabled until then.
     needsVerification: true,
-    ...(set.draft ? { draft: true } : {}),
+    ...(manifest.draft ? { draft: true } : {}),
     ...(set.skipped.length ? { skippedFiles: set.skipped } : {}),
     ...(renamedFrom ? { renamedFrom } : {}),
   };
 
   const existing = fs.existsSync(dir);
-  const old = existing ? lifecycle.loadPack(dir) : null;
-  const current = old?.ok
-    ? old.manifest
-    : existing
-      ? readJson(path.join(dir, "tool.json")) || readJson(path.join(dir, "manifest.json"))
-      : null;
-  const same = (value) => ({ ...value, author: null, provenance: null });
-  if (
-    old?.ok &&
-    helpers.packHash(same(old.manifest), old.files) === helpers.packHash(same(manifest), set.files)
-  )
+  const old = existing ? lifecycle.loadPack(dir, tree, id) : null;
+  const current = old?.ok ? old.manifest : existing ? kinds.manifestIn(dir, tree).manifest : null;
+  const row = trust.trustOf(workspaceRoot, id);
+  const plain = (value) => ({ ...value, author: null, provenance: null });
+  const hashOf = (value, files) => toolPack.packHash(plain(value), files, { tree });
+  if (old?.ok && hashOf(old.manifest, old.files) === hashOf(manifest, sorted(set.files)))
     return { ...answer, version: manifest.version, unchanged: true, replaced: false };
-  const diff = current ? helpers.diffPacks(current, manifest) : null;
-  if (existing && !replace) {
-    const free = `tools/${segment}/${lifecycle.freeSlug(roots, segment, slug)}`;
+  const diff = current ? toolPack.diffPacks(current, manifest) : null;
+  if (existing && options.replace !== true) {
+    const free = `${tree}/${segment}/${lifecycle.freeSlug(roots, segment, slug, tree)}`;
     const shown = String(current?.name || slug);
     return {
       ok: false,
@@ -2260,26 +2679,28 @@ function installTool(roots, pack, { segment: asked, slug: wanted, provenance }, 
       version: String(current?.version || ""),
       suggestedId: free,
       ...(diff ? { diff } : {}),
-      error: `You already have a tool named “${shown}” (${id}). Replace it, or save this one as ${free}.`,
+      error: `You already have ${/^[aeiou]/.test(noun) ? "an" : "a"} ${noun} named “${shown}” (${id}). Replace it, or save this one as ${free}.`,
     };
   }
   const from = current ? String(current.version || "1.0.0") : null;
-  if (current && options.bump === true && !versionGreater(manifest.version, from))
-    manifest.version = nextVersion(from);
-  // An edit keeps where the tool came from, so its source can still bring an update.
+  if (current && options.bump === true && !versionGreater(manifest.version, from)) {
+    const next = nextVersion(from);
+    manifest.version =
+      typeof current.version === "number" && /^\d+$/.test(next) ? Number(next) : next;
+  }
+  // An edit keeps where the item came from, so its source can still bring an update.
   const source =
     lifecycle.cleanSource(options.source) ||
-    lifecycle.cleanSource(current?.source) ||
+    lifecycle.cleanSource(row?.source) ||
     lifecycle.cleanSource(options.fallbackSource);
   if (source) manifest.source = source;
   const switches = lifecycle.switchesOf(workspaceRoot, id);
-  // A copy that stands in for a shipped toolkit remembers the switches of the toolkit, for when the copy is removed.
-  if (current?.shadowedSwitches) manifest.shadowedSwitches = current.shadowedSwitches;
-  else if (!existing && shippedAt(segment, slug)) manifest.shadowedSwitches = switches;
-  manifest.verification = pendingVerification(workspaceRoot, id, current, diff, manifest);
-  // Text that reads as an order to the model keeps the tool out of the model's catalogue until the owner clears it.
-  const warnings = helpers.scanDescriptions(manifest);
-  if (warnings.length) manifest.verification.warnings = warnings;
+  // A copy that stands in for something that ships remembers the switches it had, for when the copy is removed.
+  const shadowed = row?.shadowedSwitches || (!existing && shipped ? switches : null);
+  const pending = pendingVerification(workspaceRoot, id, diff, manifest);
+  // Text that reads as an order to the model keeps the item out of the model's catalogue until the owner clears it.
+  const warnings = toolPack.scanDescriptions(manifest);
+  if (warnings.length) pending.warnings = warnings;
   if (existing) {
     const kept = lifecycle.archiveVersion(
       roots,
@@ -2287,29 +2708,40 @@ function installTool(roots, pack, { segment: asked, slug: wanted, provenance }, 
       options.reason || `Before version ${manifest.version}`,
     );
     if (!kept.ok) return kept;
-    const back = current ? lifecycle.fallbackStamp(current, kept.stamp) : null;
-    if (back) manifest.verification.previous = back;
+    const back = current ? lifecycle.fallbackStamp(row?.check, kept.stamp) : null;
+    if (back) pending.previous = back;
   }
+  manifest.verification = pending;
   const off = switchOff(workspaceRoot, id, manifest);
   if (!off.ok) return { ok: false, error: off.error };
   const placed = lifecycle.placePack(workspaceRoot, dir, (staged) => {
     for (const file of set.files) {
       const target = path.join(staged, ...file.path.split("/"));
+      if (!contains(staged, target)) throw new Error(`${file.path} is outside the pack`);
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.writeFileSync(target, file.data);
     }
     if (!set.files.some((file) => /^readme\.md$/i.test(file.path)))
       fs.writeFileSync(
         path.join(staged, "README.md"),
-        `# ${name}\n\n${pack.description || ""}\n\n- tree: tools/${segment}\n- installed: ${new Date().toISOString()}\n`,
+        `# ${manifest.name}\n\n${pack.description || manifest.description || ""}\n\n- tree: ${tree}/${segment}\n- installed: ${new Date().toISOString()}\n`,
         "utf8",
       );
-    fs.writeFileSync(path.join(staged, "tool.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+    fs.writeFileSync(path.join(staged, manifestName), `${JSON.stringify(manifest, null, 2)}\n`);
   });
   if (!placed.ok) {
     lifecycle.writeSwitches(workspaceRoot, id, switches);
     return placed;
   }
+  const noted = trust.setTrust(workspaceRoot, id, {
+    status: "pending",
+    risk: derived,
+    at: Date.now(),
+    check: pending,
+    ...(source ? { source } : {}),
+    ...(shadowed ? { shadowedSwitches: shadowed } : {}),
+  });
+  invalidate();
   return {
     ...answer,
     version: manifest.version,
@@ -2322,8 +2754,13 @@ function installTool(roots, pack, { segment: asked, slug: wanted, provenance }, 
         }
       : {}),
     ...(warnings.length ? { warnings } : {}),
+    ...(noted.ok ? {} : { warning: noted.error }),
   };
 }
+
+/** A pack's files in the order they are read from disk. */
+const sorted = (files) =>
+  [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 
 /** Writes one capability pack into the workspace. Returns { ok, id, path }. */
 function installPack(roots, pack, hint, options = {}) {
@@ -2357,13 +2794,11 @@ function installPack(roots, pack, hint, options = {}) {
     };
   }
 
-  const segment = TREES[tree].segments.includes(pack.segment)
-    ? pack.segment
-    : DEFAULT_SEGMENT[tree];
-  const slug =
-    tree === "tools"
-      ? toolPackHelpers().slugify(pack.slug || pack.id || pack.name)
-      : slugify(pack.slug || pack.id || pack.name);
+  // A full id ("agents/custom/x") says its place too, so an edit lands on the item it edits.
+  const [idTree, idSegment, idName] = String(pack.id || "").split("/");
+  const asked = pack.segment || (tree !== "tools" && idTree === tree && idName ? idSegment : "");
+  const segment = TREES[tree].segments.includes(asked) ? asked : DEFAULT_SEGMENT[tree];
+  const slug = slugify(pack.slug || pack.id || pack.name, kinds.KINDS[tree]?.noun);
   if (!slug) return { ok: false, error: "The pack needs an id." };
   // The id becomes a folder name: never one that points elsewhere or that Windows cannot hold.
   if (!/^[a-z0-9_]/.test(slug) || slug.length > 100 || isUnsafeSegment(slug))
@@ -2384,189 +2819,36 @@ function installPack(roots, pack, hint, options = {}) {
   if (tree === "tools")
     return installTool(roots, pack, { segment, slug, provenance }, options || {});
 
-  const dir = packDir(workspaceRoot, tree, segment, slug);
-  try {
-    fs.mkdirSync(dir, { recursive: true });
+  if (kinds.KINDS[tree])
+    return installKind(roots, pack, { tree, segment, slug, provenance }, options || {});
+  return installModelConfig(roots, pack, { segment, slug, provenance });
+}
 
-    if (tree === "skills") {
-      // Skill manifests follow the custom-skill runtime shape so the installed
-      // skill is really invocable through skills:invoke.
-      const existing = readJson(path.join(dir, "skill.json"));
-      const summary = String(pack.summary || pack.description || "").trim();
-      const description = String(pack.description || pack.summary || "").trim();
-      const capabilities = Array.isArray(pack.capabilities)
-        ? pack.capabilities
-        : Array.isArray(pack.permissions)
-          ? pack.permissions
-          : [];
-      const permissions = Array.isArray(pack.permissions)
-        ? pack.permissions
-        : Array.isArray(pack.capabilities)
-          ? pack.capabilities
-          : [];
-      const manifest = {
-        id: slug,
-        name: pack.name || slug,
-        summary,
-        description,
-        category: pack.category || segment,
-        capabilities,
-        permissions,
-        risk: pack.risk || "safe",
-        inputs: Array.isArray(pack.inputs) ? pack.inputs : [],
-        version: Number(existing?.version || 0) + 1,
-        author: pack.author || "friday-marketplace",
-        provenance,
-        createdAt: Number(existing?.createdAt || Date.now()),
-        updatedAt: Date.now(),
-        runs: Number(existing?.runs || 0),
-        failures: Number(existing?.failures || 0),
-        // Installed-but-not-yet-proven. capability-verify.cjs flips this to
-        // true only after the pack really ran inside the sandbox.
-        enabled: false,
-        verification: { status: "pending", at: Date.now() },
-        ...(pack.selfTest ? { selfTest: pack.selfTest } : {}),
-      };
-      writeJson(path.join(dir, "skill.json"), manifest);
-      if (pack.code) fs.writeFileSync(path.join(dir, "skill.mjs"), String(pack.code), "utf8");
-    } else if (tree === "modules") {
-      const entryName = String(pack.entry || "main.py").replace(/^[\\/]+/, "") || "main.py";
-      const rawUi =
-        pack.ui && typeof pack.ui === "object" && !Array.isArray(pack.ui) ? pack.ui : null;
-      const manifest = {
-        name: pack.name || slug,
-        version: String(pack.version || "1.0.0"),
-        description: String(pack.description || pack.summary || "").trim(),
-        category: pack.category || segment,
-        permissions: Array.isArray(pack.permissions) ? pack.permissions.map(String) : [],
-        entry: entryName,
-        author: pack.author || "friday-marketplace",
-        provenance,
-        enabled: false,
-        verification: { status: "pending", at: Date.now() },
-        installedAt: Date.now(),
-        ...(rawUi
-          ? { ui: { page: String(rawUi.page || ""), icon: String(rawUi.icon || "") } }
-          : {}),
-        ...(pack.selfTest ? { selfTest: pack.selfTest } : {}),
-      };
-      writeJson(path.join(dir, "manifest.json"), manifest);
-      if (pack.code) fs.writeFileSync(path.join(dir, entryName), String(pack.code), "utf8");
-    } else if (tree === "plugins") {
-      const entryName = String(pack.entry || "index.cjs").replace(/^[\\/]+/, "") || "index.cjs";
-      const hooks = Array.isArray(pack.hooks) ? pack.hooks.map(String) : [];
-      const manifest = {
-        id: slug,
-        name: pack.name || slug,
-        version: String(pack.version || "1.0.0"),
-        description: String(pack.description || pack.summary || "").trim(),
-        category: pack.category || segment,
-        permissions: Array.isArray(pack.permissions) ? pack.permissions.map(String) : [],
-        hooks,
-        entry: entryName,
-        author: pack.author || "friday-marketplace",
-        provenance,
-        enabled: false,
-        verification: { status: "pending", at: Date.now() },
-        installedAt: Date.now(),
-        ...(pack.selfTest ? { selfTest: pack.selfTest } : {}),
-      };
-      writeJson(path.join(dir, "plugin.json"), manifest);
-      if (pack.code) fs.writeFileSync(path.join(dir, entryName), String(pack.code), "utf8");
-    } else if (tree === "workflows") {
-      const extra = pack.manifest && typeof pack.manifest === "object" ? pack.manifest : {};
-      const rawSteps = Array.isArray(pack.steps)
-        ? pack.steps
-        : Array.isArray(extra.steps)
-          ? extra.steps
-          : Array.isArray(pack.nodes)
-            ? pack.nodes
-            : [];
-      const steps = packSteps({ steps: rawSteps });
-      const schedule =
-        String(pack.schedule || extra.schedule || extra.trigger || "on demand").trim() ||
-        "on demand";
-      const manifest = {
-        id: slug,
-        name: pack.name || slug,
-        version: String(pack.version || "1.0.0"),
-        description: String(pack.description || pack.summary || "").trim(),
-        category: pack.category || segment,
-        permissions: Array.isArray(pack.permissions) ? pack.permissions.map(String) : [],
-        risk: pack.risk || "safe",
-        schedule,
-        steps: steps.length
-          ? steps
-          : [
-              {
-                id: "s1",
-                label: String(pack.name || slug),
-                kind: "note",
-                ref: slug,
-                risk: "safe",
-              },
-            ],
-        inputs: Array.isArray(pack.inputs) ? pack.inputs.map(String) : [],
-        author: pack.author || "friday-marketplace",
-        provenance,
-        enabled: false,
-        verification: { status: "pending", at: Date.now() },
-        installedAt: Date.now(),
-        ...(pack.selfTest ? { selfTest: pack.selfTest } : {}),
-      };
-      writeJson(path.join(dir, "workflow.json"), manifest);
-    } else {
-      const manifest = {
-        id: `${tree}/${segment}/${slug}`,
-        name: pack.name || slug,
-        version: String(pack.version || "1.0.0"),
-        description: pack.description || "",
-        category: pack.category || segment,
-        permissions: Array.isArray(pack.permissions) ? pack.permissions : [],
-        risk: pack.risk || "safe",
-        entry: pack.entry || (tree === "plugins" ? "index.cjs" : null),
-        author: pack.author || "friday-marketplace",
-        // Same contract as skills: enabled is earned by a real sandbox run.
-        enabled: false,
-        verification: { status: "pending", at: Date.now() },
-        installedAt: Date.now(),
-        ...(pack.manifest || {}),
-        ...(Array.isArray(pack.skills) ? { skills: pack.skills.map(String) } : {}),
-        ...(Array.isArray(pack.workflows) ? { workflows: pack.workflows.map(String) } : {}),
-        provenance,
-      };
-      writeJson(path.join(dir, "manifest.json"), manifest);
-      if (pack.code)
-        fs.writeFileSync(path.join(dir, manifest.entry || "index.cjs"), String(pack.code), "utf8");
-    }
-
-    for (const file of Array.isArray(pack.files) ? pack.files : []) {
-      if (!file || !file.path) continue;
-      const target = path.join(dir, String(file.path).replace(/^[\\/]+/, ""));
-      if (!contains(dir, target)) continue;
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(target, String(file.content ?? ""), "utf8");
-    }
-
-    fs.writeFileSync(
-      path.join(dir, "README.md"),
-      `# ${pack.name || slug}\n\n${pack.description || ""}\n\n- tree: ${tree}/${segment}\n- installed: ${new Date().toISOString()}\n`,
-      "utf8",
-    );
-  } catch (error) {
-    return { ok: false, error: String(error?.message || error) };
-  }
-
+/** A model row is data, not code: its manifest is written and there is nothing to run or to switch on by a check. */
+function installModelConfig({ workspaceRoot }, pack, { segment, slug, provenance }) {
+  const dir = packDir(workspaceRoot, "models", segment, slug);
+  const manifest = {
+    ...kinds.carry(pack),
+    id: `models/${segment}/${slug}`,
+    name: pack.name || slug,
+    version: String(pack.version || "1.0.0"),
+    description: pack.description || "",
+    category: pack.category || segment,
+    author: pack.author || "friday-marketplace",
+    enabled: false,
+    installedAt: Date.now(),
+    provenance,
+  };
+  if (!writeJson(path.join(dir, "manifest.json"), manifest))
+    return { ok: false, error: "The model row could not be written." };
   return {
     ok: true,
-    id: `${tree}/${segment}/${slug}`,
-    tree,
+    id: `models/${segment}/${slug}`,
+    tree: "models",
     segment,
     slug,
     path: dir,
     enabled: false,
-    // The caller (main.cjs) must run capability-verify before this pack counts
-    // as working; discovery keeps it visible but disabled until then.
     needsVerification: true,
   };
 }
@@ -2587,56 +2869,9 @@ function packPath(workspaceRoot, id) {
   const home = path.join(workspaceRoot, ...parts);
   // A folder the owner made himself may carry capitals or spaces; a pack FRIDAY wrote has its id as its name.
   if (fs.existsSync(path.join(home, name))) return path.join(home, name);
-  const slug = slugify(name);
+  // A name with no Latin letter names no folder FRIDAY wrote; the id she made for it does.
+  const slug = /[a-z0-9]/i.test(name) ? slugify(name) : "";
   return plain(slug) ? path.join(home, slug) : null;
-}
-
-/**
- * Records the real outcome of a sandbox smoke test on the installed pack.
- * `enabled` is written to the manifest AND the override file, so a pack that
- * failed stays installed-but-disabled with its real error attached.
- */
-function markVerified({ workspaceRoot }, id, result) {
-  invalidate(); // the tree changes in here; the index re-reads it at the next list()
-  if (RESERVED_KEYS.has(String(id)) || NOT_AN_ID.has(String(id)))
-    return { ok: false, error: "not a capability id" };
-  const dir = packPath(workspaceRoot, id);
-  if (!dir || !fs.existsSync(dir)) return { ok: false, error: "Not installed in this workspace." };
-  const tree = String(id).split("/")[0];
-  const preferred =
-    tree === "skills"
-      ? "skill.json"
-      : tree === "tools"
-        ? "tool.json"
-        : tree === "workflows"
-          ? "workflow.json"
-          : "manifest.json";
-  const file = fs.existsSync(path.join(dir, preferred))
-    ? path.join(dir, preferred)
-    : path.join(dir, "manifest.json");
-  const manifest = readJson(file);
-  if (!manifest) return { ok: false, error: "The installed pack has no readable manifest." };
-  if (tree === "tools") return markToolVerified(workspaceRoot, id, { dir, file, manifest }, result);
-  const ok = Boolean(result?.ok);
-  manifest.enabled = ok;
-  // What the smoke test found the pack to offer is written once, and never over what the
-  // manifest already declares: the registry then lists its tools without running it again.
-  for (const field of ["tools", "commands"]) {
-    const found = idx.normalizeNames(result?.[field]);
-    if (found.length && !Array.isArray(manifest[field])) manifest[field] = found;
-  }
-  manifest.verification = verificationRecord(ok, result);
-  writeJson(file, manifest);
-  const recorded = editState(workspaceRoot, (overrides) => {
-    overrides[id] = ok;
-  });
-  return {
-    ok: true,
-    id,
-    enabled: ok,
-    verification: manifest.verification,
-    ...(recorded.ok ? {} : { warning: recorded.error }),
-  };
 }
 
 /** What a smoke test found, as it is kept in the pack's manifest. */
@@ -2652,38 +2887,48 @@ function verificationRecord(ok, result) {
 }
 
 /**
- * The outcome of a tool's check. A pass pins the hash of what was tested and turns on only its safe actions the owner has
+ * Records what the check of an installed item of any kind found. A pass pins the hash of what was tested and turns on only its safe actions the owner has
  * not switched off (by the tier FRIDAY derived from every file); an action that writes or runs stays on only when the owner
  * turned it on for exactly these files. A failure turns everything off, or, when the version before is kept, puts that
  * version back as it was (`restored`). A result for other files than the ones on disk changes nothing.
  */
-function markToolVerified(workspaceRoot, id, { dir, file, manifest }, result) {
-  const lifecycle = toolLifecycle();
-  const helpers = toolPackHelpers();
-  const pack = lifecycle.loadPack(dir);
+function markVerified({ workspaceRoot }, id, result) {
+  invalidate(); // the tree changes in here; the index re-reads it at the next list()
+  if (RESERVED_KEYS.has(String(id)) || NOT_AN_ID.has(String(id)))
+    return { ok: false, error: "not a capability id" };
+  const dir = packPath(workspaceRoot, id);
+  if (!dir || !fs.existsSync(dir)) return { ok: false, error: "Not installed in this workspace." };
+  const tree = kinds.treeOf(id);
+  if (!tree) return markModelRow(workspaceRoot, id, dir, result);
+  const found = kinds.manifestIn(dir, tree);
+  const { manifest } = found;
+  if (!manifest) return { ok: false, error: "The installed pack has no readable manifest." };
+  const pack = lifecycle.loadPack(dir, tree, id);
   if (pack.ok && result?.sha256 && result.sha256 !== pack.sha256)
     return {
       ok: false,
       id,
       changed: true,
-      error: "The tool changed while it was tested. Test it again.",
+      error: `The ${kinds.kindOf(id).noun} changed while it was tested. Test it again.`,
     };
-  // FRIDAY writes a switch for every tool it installs. A folder without one was put here by hand, and what its own
-  // tool.json says about a check, a choice of the owner or a cleared warning is only its author's word.
+  // A folder without a row was put here by hand: what its own manifest says about a check, a choice of the owner or a
+  // cleared warning is only its author's word, and is never read.
+  const row = trust.trustOf(workspaceRoot, id);
+  const before = isPlain(row?.check) ? row.check : {};
   const record = readOverrides(workspaceRoot);
-  const known = Object.keys(record).some((key) => key === id || key.startsWith(`${id}#`));
-  if (!known) delete manifest.verification;
-  const before = isPlain(manifest.verification) ? manifest.verification : {};
   const ok = Boolean(result?.ok) && pack.ok && !pack.draft;
   const check = verificationRecord(ok, pack.ok ? result : { ...result, error: pack.error });
   if (!ok && before.previous) {
     const back = lifecycle.reinstateVersion({ workspaceRoot }, id, before.previous);
     if (back.ok) {
       const switches = lifecycle.switchesOf(workspaceRoot, id);
+      const actions = Object.entries(switches).filter(
+        ([key]) => tree !== "tools" || key.includes("#"),
+      );
       const names = (on) =>
-        Object.keys(switches)
-          .filter((key) => key.includes("#") && switches[key] === on)
-          .map((key) => key.split("#")[1]);
+        actions
+          .filter(([, value]) => value === on)
+          .map(([key]) => (tree === "tools" ? key.split("#")[1] : "run"));
       return {
         ok: true,
         id,
@@ -2699,20 +2944,34 @@ function markToolVerified(workspaceRoot, id, { dir, file, manifest }, result) {
   }
   manifest.enabled = ok;
   for (const field of ["tools", "commands"]) {
-    const found = idx.normalizeNames(result?.[field]);
-    if (found.length && !Array.isArray(manifest[field])) manifest[field] = found;
+    const names = idx.normalizeNames(result?.[field]);
+    if (names.length && !Array.isArray(manifest[field])) manifest[field] = names;
   }
   const derived = pack.ok ? pack.derived : "exec";
-  const actions = checkedActions(manifest, derived);
-  const choices = ownerChoices(manifest, record, id);
-  const trusted = trustedOf(manifest);
-  const sha256 = pack.ok ? helpers.packHash(manifest, pack.files) : null;
+  const actions = checkedActions(
+    tree,
+    result?.risk
+      ? { ...manifest, risk: maxRisk(tierOf(manifest.risk), tierOf(result.risk)) }
+      : manifest,
+    derived,
+  );
+  const choices = row ? ownerChoices(tree, manifest, before, record, id) : {};
+  const trusted = trustedOf(before);
+  const sha256 = pack.ok ? toolPack.packHash(manifest, pack.files, { tree }) : null;
   const applied = {};
   for (const action of actions) {
     const same =
       Boolean(trusted) && trusted.sha256 === sha256 && trusted.tiers?.[action.name] === action.risk;
     const choice = choices[action.name];
-    const on = choice === false ? false : quietAction(action) || (choice === true && same);
+    // A workflow may have a timetable, so a check never starts one: it stays as the owner had it, unless its steps may
+    // now do more than before.
+    const keeps =
+      tree === "workflows" &&
+      choice === true &&
+      Boolean(trusted) &&
+      RISK_RANK[action.risk] <= (RISK_RANK[trusted.tiers?.[action.name]] ?? 0);
+    const quiet = tree !== "workflows" && quietAction(action);
+    const on = choice === false ? false : quiet || keeps || (choice === true && same);
     if (ok && choice === true && !on) delete choices[action.name];
     applied[action.name] = ok && on;
   }
@@ -2725,38 +2984,117 @@ function markToolVerified(workspaceRoot, id, { dir, file, manifest }, result) {
   check.applied = applied;
   if (Object.keys(choices).length) check.choices = choices;
   if (!ok && trusted) check.trusted = trusted;
-  const warnings = helpers.scanDescriptions(manifest);
+  const warnings = toolPack.scanDescriptions(manifest);
   if (warnings.length) check.warnings = warnings;
   if (before.warningsCleared === true) check.warningsCleared = true;
+  if (Array.isArray(result?.checks)) check.checks = shortChecks(result.checks);
   manifest.verification = check;
-  writeJson(file, manifest);
+  lifecycle.noteCheck(dir, tree, manifest, found.name);
+  const on = Object.values(applied).some(Boolean);
+  const noted = trust.setTrust(workspaceRoot, id, {
+    status: ok ? "verified" : "failed",
+    ...(sha256 ? { sha256 } : {}),
+    risk: derived,
+    at: Date.now(),
+    check,
+    ...(ok || !check.error ? {} : { error: failedText(kinds.kindOf(id).noun, result) }),
+    ...(row?.source ? { source: row.source } : {}),
+    ...(row?.shadowedSwitches ? { shadowedSwitches: row.shadowedSwitches } : {}),
+  });
+  if (!noted.ok) return { ok: false, id, error: noted.error };
   const recorded = editState(workspaceRoot, (overrides) => {
-    overrides[id] = ok;
-    for (const [name, on] of Object.entries(applied)) overrides[`${id}#${name}`] = on;
+    overrides[id] = tree === "tools" ? ok : on;
+    for (const [name, value] of Object.entries(applied))
+      overrides[switchKey(tree, id, name)] = value;
   });
   return {
     ok: true,
     id,
-    enabled: ok,
+    enabled: tree === "tools" ? ok : on,
     enabledActions: Object.keys(applied).filter((name) => applied[name]),
     waitingActions: Object.keys(applied).filter((name) => !applied[name]),
+    ...(ok && !on ? { waiting: true, reason: waitingReason(tree, actions, choices) } : {}),
     verification: check,
     ...(recorded.ok ? {} : { warning: recorded.error }),
   };
 }
 
-/** Removes an installed pack (workspace only — shipped capabilities stay). */
-function uninstallPack({ workspaceRoot, keyRoot }, id) {
+const shortChecks = (checks) =>
+  checks.slice(0, 40).map((row) => ({
+    name: String(row?.name || "").slice(0, 120),
+    ok: row?.ok === true,
+    detail: String(row?.detail || "").slice(0, 300),
+  }));
+
+const failedText = (noun, result) =>
+  result?.status === "draft"
+    ? String(result.error || "")
+    : `This ${noun} did not pass its last test, so it stays off until a test passes.`;
+
+/** Why something that passed is still off, in the owner's words. */
+function waitingReason(tree, actions, choices) {
+  if (Object.values(choices).includes(false))
+    return "It passed its test and stays off, as you had it.";
+  if (tree === "workflows") return "It passed its check. Turn it on when you want it to run.";
+  return actions.some((action) => action.risk === "exec")
+    ? "It passed its test. It may run programs, so it waits for you to turn it on."
+    : "It passed its test. It may change files, so it waits for you to turn it on.";
+}
+
+/** A model row has no code: the outcome is noted in its own manifest and in the owner's record. */
+function markModelRow(workspaceRoot, id, dir, result) {
+  const file = path.join(dir, "manifest.json");
+  const manifest = readJson(file);
+  if (!manifest) return { ok: false, error: "The installed pack has no readable manifest." };
+  const ok = Boolean(result?.ok);
+  manifest.enabled = ok;
+  manifest.verification = verificationRecord(ok, result);
+  writeJson(file, manifest);
+  const recorded = editState(workspaceRoot, (overrides) => {
+    overrides[id] = ok;
+  });
+  return {
+    ok: true,
+    id,
+    enabled: ok,
+    verification: manifest.verification,
+    ...(recorded.ok ? {} : { warning: recorded.error }),
+  };
+}
+
+/**
+ * Removes an added item (what ships with FRIDAY stays). The copy is kept for an undo: `undo: { id, stamp }` brings it back
+ * with its switch, its check and its data (undoUninstall). `data` says what happens to what it saved for the owner (a
+ * plugin's data folder, a module's records, a tool's settings and keys): "keep" or "remove"; without a word a tool's
+ * settings go and the saved data of any other kind stays, and the answer says which (`dataKept`).
+ */
+function uninstallPack({ workspaceRoot, appRoot, keyRoot }, id, { data } = {}) {
   invalidate(); // the tree changes in here; the index re-reads it at the next list()
   if (!workspaceRoot) return { ok: false, error: "No FRIDAY workspace is selected." };
-  const parts = String(id || "").split("/");
-  if (!own(TREES, parts[0])) return { ok: false, error: "Unknown capability tree." };
+  const [tree] = String(id || "").split("/");
+  if (!own(TREES, tree)) return { ok: false, error: "Unknown capability tree." };
   const dir = packPath(workspaceRoot, id);
   if (!dir) return { ok: false, error: "Unknown capability id." };
   if (!fs.existsSync(dir)) return { ok: false, error: "Not installed in this workspace." };
-  // A copy that stood in for a shipped toolkit gives the toolkit its own switches back.
-  const shadowed =
-    parts[0] === "tools" ? readJson(path.join(dir, "tool.json"))?.shadowedSwitches : null;
+  const kind = kinds.KINDS[tree];
+  const row = trust.trustOf(workspaceRoot, id);
+  const saved = kind && kinds.dataPath(id) ? path.join(workspaceRoot, kinds.dataPath(id)) : "";
+  const hasData = Boolean(saved) && fs.existsSync(saved);
+  const removeData = data === "remove" || (data !== "keep" && tree === "tools");
+  let undo = null;
+  if (kinds.isPackId(id)) {
+    const kept = lifecycle.archiveVersion(
+      { workspaceRoot, appRoot },
+      id,
+      "Before it was removed",
+      Date.now(),
+      { data: hasData && removeData ? saved : null },
+    );
+    if (kept.ok) undo = { id: String(id), stamp: kept.stamp };
+    else if (data === "remove") return kept;
+  }
+  // A copy that stood in for something that ships gives it its own switches back.
+  const shadowed = row?.shadowedSwitches;
   // Moved away whole first: a file somebody holds open leaves the pack as it was, never half of it.
   const { removeTree, renameWithRetry } = require("./archive-safe.cjs");
   const gone = path.join(
@@ -2777,6 +3115,7 @@ function uninstallPack({ workspaceRoot, keyRoot }, id) {
     return { ok: false, error: String(error?.message || error) };
   }
   removeTree(gone);
+  if (hasData && removeData) removeTree(saved);
   const recorded = editState(workspaceRoot, (overrides) => {
     const hadFork = isPlain(overrides.forks) && own(overrides.forks, id);
     if (hadFork) delete overrides.forks[id];
@@ -2789,9 +3128,29 @@ function uninstallPack({ workspaceRoot, keyRoot }, id) {
         overrides[key] = value;
     return true;
   });
-  // The tool's settings and key grants go with it; the store entry of a key is cleared after (never awaited here).
-  if (parts[0] === "tools") void toolLifecycle().forgetTool(id, { workspaceRoot, keyRoot });
-  return { ok: true, id, ...(recorded.ok ? {} : { warning: recorded.error }) };
+  if (row) trust.setTrust(workspaceRoot, id, null);
+  // Its settings and key grants go with its data; the store entry of a key is cleared after (never awaited here).
+  if (kind && removeData) void lifecycle.forgetTool(id, { workspaceRoot, keyRoot });
+  return {
+    ok: true,
+    id,
+    dataKept: tree === "tools" ? !removeData : hasData && !removeData,
+    ...(undo ? { undo } : {}),
+    ...(recorded.ok ? {} : { warning: recorded.error }),
+  };
+}
+
+/** Brings a removed item back exactly as it was (`undo` of uninstallPack). A key has to be given again. */
+function undoUninstall(roots, undo) {
+  const id = String(undo?.id || "");
+  if (!kinds.isPackId(id) || !roots?.workspaceRoot)
+    return { ok: false, error: "That is not something FRIDAY removed." };
+  if (lifecycle.addedDir(roots, id))
+    return {
+      ok: false,
+      error: "Something with that name is installed again, so nothing was changed.",
+    };
+  return lifecycle.reinstateVersion(roots, id, String(undo.stamp || ""));
 }
 
 /** Installs a pack described by a remote JSON document (marketplace/gist/repo). */
@@ -2858,7 +3217,21 @@ function recordFork({ appRoot, workspaceRoot }, id, now = Date.now) {
     state.forks[builtIn.id] = fork;
     return state;
   });
-  return written.ok ? { ok: true, id: builtIn.id } : { ok: false, error: written.error };
+  if (!written.ok) return { ok: false, error: written.error };
+  // His copy is his: it counts with the bytes it has now, and a later change by hand waits for a test like any other.
+  const copy = path.join(workspaceRoot, path.relative(appRoot, builtIn.path));
+  const pack =
+    kinds.kindOf(builtIn.tree) && contains(workspaceRoot, copy) && fs.existsSync(copy)
+      ? lifecycle.loadPack(copy, builtIn.tree, builtIn.id)
+      : null;
+  if (pack?.ok)
+    trust.setTrust(workspaceRoot, builtIn.id, {
+      status: "owner",
+      sha256: pack.sha256,
+      risk: pack.derived,
+      at: now(),
+    });
+  return { ok: true, id: builtIn.id };
 }
 
 /** Copies a built-in into the workspace (never over an existing copy) and records the fork. */
@@ -2925,6 +3298,7 @@ function resetBuiltin({ appRoot, workspaceRoot }, id, { now = Date.now } = {}) {
     delete record.forks[copy.id];
     return true;
   });
+  if (trust.trustOf(workspaceRoot, copy.id)) trust.setTrust(workspaceRoot, copy.id, null);
   // `backup` is the absolute folder, for the main process only (publicResetResult drops it
   // before anything goes to a window). `undo` is what a caller records in the undo journal: the
   // id and the backup's name under <workspace>/backup; resolveUndo re-derives both paths.
@@ -2939,6 +3313,184 @@ function resetBuiltin({ appRoot, workspaceRoot }, id, { now = Date.now } = {}) {
       ? {}
       : { warning: `${recorded.error}; the fork record of ${copy.id} may still be there` }),
   };
+}
+
+const BOOKKEEPING = new Set([
+  "enabled",
+  "verification",
+  "createdAt",
+  "updatedAt",
+  "installedAt",
+  "runs",
+  "failures",
+]);
+/** What an older FRIDAY wrote when it copied a shipped skill to run or switch it; everything else was lost in the copy. */
+const COPIED_SKILL_KEYS = new Set([
+  "id",
+  "name",
+  "summary",
+  "category",
+  "capabilities",
+  "risk",
+  "inputs",
+  "version",
+  "author",
+  "triggers",
+]);
+
+/**
+ * Is this workspace copy of a shipped plugin or skill one an older FRIDAY made only to switch it or to run it? Its files
+ * are the shipped ones and its manifest says nothing of its own. Anything the owner changed makes it his.
+ */
+function isPrivateCopy(tree, copy, shipped) {
+  const mine = lifecycle.loadPack(copy, tree);
+  const theirs = lifecycle.loadPack(shipped, tree);
+  if (!mine.ok || !theirs.ok) return false;
+  const text = (data) => data.toString("latin1").replace(/\r\n/g, "\n");
+  const filesOf = (pack) =>
+    new Map(
+      pack.files
+        .filter((file) => !/^(?:readme\.md|versions\/.*|config\.json|data\/.*)$/i.test(file.path))
+        .map((file) => [file.path, text(file.data)]),
+    );
+  const own1 = filesOf(mine);
+  const own2 = filesOf(theirs);
+  if (own1.size !== own2.size || [...own1].some(([name, body]) => own2.get(name) !== body))
+    return false;
+  const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  const defaults = {
+    capabilities: [],
+    inputs: [],
+    triggers: [],
+    risk: "safe",
+    summary: "",
+    version: 1,
+  };
+  return Object.entries(mine.manifest).every(([key, value]) => {
+    if (BOOKKEEPING.has(key)) return true;
+    const theirsSays = theirs.manifest[key] ?? defaults[key];
+    if (same(value, theirsSays)) return true;
+    // An old copy dropped the long fields: a shorter description is not an edit of his.
+    return tree === "skills" && COPIED_SKILL_KEYS.has(key) && key === "summary" && value === "";
+  });
+}
+
+/**
+ * Tidies a workspace of an older FRIDAY, once at start and again only when something is left to do:
+ *  - a private copy of a shipped plugin or skill goes to <workspace>/backup/capabilities, its switch stays in the record,
+ *    and what ships runs from the program folder again;
+ *  - the old in-folder versions of a skill (`versions/v1` …) become kept versions like everybody else's.
+ * `{ ok, moved: [id], versions: [id] }`. Nothing is deleted.
+ */
+function migrateWorkspace({ appRoot, workspaceRoot }, now = Date.now) {
+  const report = { ok: true, moved: [], versions: [], problems: [] };
+  if (!workspaceRoot || !fs.existsSync(workspaceRoot)) return report;
+  const apart = appRoot && path.resolve(appRoot) !== path.resolve(workspaceRoot);
+  const stamp = new Date(now()).toISOString().replace(/[-:.]/g, "").replace("Z", "");
+  const { renameWithRetry } = require("./archive-safe.cjs");
+  const state = readStateFile(workspaceRoot).value;
+  for (const tree of ["plugins", "skills"])
+    for (const segment of TREES[tree].segments) {
+      const home = path.join(workspaceRoot, tree, segment);
+      let names = [];
+      try {
+        names = fs
+          .readdirSync(home, { withFileTypes: true })
+          .filter((entry) => entry.isDirectory());
+      } catch {
+        continue;
+      }
+      for (const { name } of names) {
+        const id = `${tree}/${segment}/${name}`;
+        const dir = path.join(home, name);
+        try {
+          if (
+            tree === "skills" &&
+            fs.existsSync(path.join(dir, "versions")) &&
+            keepOldVersions(workspaceRoot, id, dir)
+          )
+            report.versions.push(id);
+          const forked = isPlain(state.forks) && own(state.forks, id);
+          if (!apart || forked || trust.trustOf(workspaceRoot, id)) continue;
+          const shipped = shippedTwin(appRoot, tree, name);
+          if (!shipped) continue;
+          const manifest = kinds.manifestIn(dir, tree).manifest || {};
+          if (!isPrivateCopy(tree, dir, shipped.dir)) {
+            // An older copy of something that ships steps back; an "off" the owner gave it is still his "off".
+            if (manifest.enabled === false && typeof state[shipped.id] !== "boolean")
+              editState(workspaceRoot, (record) => {
+                record[shipped.id] = false;
+              });
+            continue;
+          }
+          let backup = path.join(
+            workspaceRoot,
+            "backup",
+            "capabilities",
+            `${id.replace(/\//g, "__")}-${stamp}`,
+          );
+          for (let n = 2; fs.existsSync(backup); n += 1)
+            backup = `${backup.replace(/-\d$/, "")}-${n}`;
+          fs.mkdirSync(path.dirname(backup), { recursive: true });
+          const moved = renameWithRetry(dir, backup);
+          if (!moved.ok) throw moved.error || new Error("in use");
+          editState(workspaceRoot, (record) => {
+            const said = typeof record[id] === "boolean" ? record[id] : manifest.enabled;
+            if (typeof record[shipped.id] !== "boolean" && typeof said === "boolean")
+              record[shipped.id] = said;
+            if (id !== shipped.id) delete record[id];
+          });
+          report.moved.push(id);
+        } catch (error) {
+          report.problems.push({ id, error: String(error?.message || error) });
+        }
+      }
+    }
+  if (report.moved.length || report.versions.length) invalidate();
+  return report;
+}
+
+/** The shipped item an old copy was made from: the same folder name in any segment (a skill was copied to `custom`). */
+function shippedTwin(appRoot, tree, name) {
+  for (const segment of TREES[tree].segments) {
+    const dir = path.join(appRoot, tree, segment, name);
+    if (kinds.manifestIn(dir, tree).manifest) return { id: `${tree}/${segment}/${name}`, dir };
+  }
+  return null;
+}
+
+/** Turns `versions/v<n>` of an old skill into kept versions; the old folder leaves the skill so its files are its own. */
+function keepOldVersions(workspaceRoot, id, dir) {
+  const old = path.join(dir, "versions");
+  const { removeTree } = require("./archive-safe.cjs");
+  let kept = 0;
+  for (const name of fs.readdirSync(old)) {
+    const from = path.join(old, name);
+    const found = kinds.manifestIn(from, "skills");
+    if (!/^v\d+$/.test(name) || !found.manifest) continue;
+    const at = Math.trunc(fs.statSync(found.file).mtimeMs);
+    const stamp = `${new Date(at).toISOString().replace(/[-:.]/g, "").replace("Z", "")}-${name.slice(1)}`;
+    const target = path.join(
+      workspaceRoot,
+      "backup",
+      "capabilities",
+      `${id.replace(/\//g, "__")}-v-${stamp}`,
+    );
+    if (fs.existsSync(target)) continue;
+    fs.mkdirSync(target, { recursive: true });
+    fs.cpSync(from, path.join(target, "pack"), { recursive: true });
+    writeJson(path.join(target, "version.json"), {
+      id,
+      version: String(found.manifest.version || name.slice(1)),
+      at,
+      reason: "Kept by an earlier FRIDAY",
+      actions: ["run"],
+      switches: {},
+    });
+    kept += 1;
+  }
+  removeTree(old);
+  return kept > 0;
 }
 
 /** What a window may see of a reset: ids and names, never an absolute path. */
@@ -3001,6 +3553,7 @@ module.exports = {
   recordFork,
   forkBuiltin,
   resetBuiltin,
+  migrateWorkspace,
   TREES,
   list,
   listAsync,
@@ -3043,8 +3596,12 @@ module.exports = {
   detectPackShape: packShape.detectPackShape,
   assertMatchesSection: packShape.assertMatchesSection,
 
+  packSteps,
+  versionGreater,
+  withRuns,
   packPath,
   markVerified,
   uninstallPack,
+  undoUninstall,
   installFromUrl,
 };

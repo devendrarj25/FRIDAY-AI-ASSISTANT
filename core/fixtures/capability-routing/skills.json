@@ -1,0 +1,501 @@
+{
+ "about": "What the owner says about skills in English, Hinglish and Hindi and the command or item it must become, on the small list below; everyday talk that must be left alone.",
+ "items": [
+  {
+   "id": "skills/custom/swot",
+   "name": "SWOT analysis",
+   "phrases": [
+    "swot of {topic}",
+    "{topic} ka swot banao",
+    "{topic} का स्वॉट बनाओ"
+   ],
+   "keywords": [
+    "strengths weaknesses"
+   ]
+  },
+  {
+   "id": "skills/custom/acre",
+   "name": "Acre to gunta",
+   "phrases": [
+    "{acre} acre in gunta",
+    "{acre} acre kitna gunta hai",
+    "{acre} एकड़ कितना गुंठा है"
+   ],
+   "keywords": [
+    "land measure"
+   ]
+  },
+  {
+   "id": "skills/custom/minutes",
+   "name": "Meeting minutes",
+   "phrases": [
+    "write the minutes of {meeting}",
+    "{meeting} ke minutes likho",
+    "{meeting} के मिनट्स लिखो"
+   ],
+   "keywords": [
+    "meeting minutes"
+   ]
+  },
+  {
+   "id": "skills/custom/emi",
+   "name": "Loan compare",
+   "phrases": [
+    "compare the loans {offers}",
+    "{offers} loan compare karo",
+    "{offers} लोन की तुलना करो"
+   ],
+   "keywords": [
+    "compare loans"
+   ]
+  }
+ ],
+ "requests": [
+  {
+   "say": "what skills do you have",
+   "lang": "en",
+   "do": "list"
+  },
+  {
+   "say": "tumhare paas kaun se skills hain",
+   "lang": "hinglish",
+   "do": "list"
+  },
+  {
+   "say": "सभी स्किल दिखाओ",
+   "lang": "hi",
+   "do": "list"
+  },
+  {
+   "say": "which skills are off",
+   "lang": "en",
+   "do": "list"
+  },
+  {
+   "say": "kitne skills on hain",
+   "lang": "hinglish",
+   "do": "list"
+  },
+  {
+   "say": "how many skills do you have",
+   "lang": "en",
+   "do": "list"
+  },
+  {
+   "say": "turn off the swot analysis skill",
+   "lang": "en",
+   "do": "disable",
+   "item": "swot"
+  },
+  {
+   "say": "swot analysis skill band karo",
+   "lang": "hinglish",
+   "do": "disable",
+   "item": "swot"
+  },
+  {
+   "say": "एकर टू गुंटा स्किल बंद करो",
+   "lang": "hi",
+   "do": "disable",
+   "item": "acre"
+  },
+  {
+   "say": "turn on the acre to gunta skill",
+   "lang": "en",
+   "do": "enable",
+   "item": "acre"
+  },
+  {
+   "say": "acre to gunta wala skill chalu kar do",
+   "lang": "hinglish",
+   "do": "enable",
+   "item": "acre"
+  },
+  {
+   "say": "एकर टू गुंटा स्किल चालू करो",
+   "lang": "hi",
+   "do": "enable",
+   "item": "acre"
+  },
+  {
+   "say": "skill minutes on karo",
+   "lang": "hinglish",
+   "do": "enable",
+   "item": "minutes"
+  },
+  {
+   "say": "what does the acre to gunta skill do",
+   "lang": "en",
+   "do": "describe",
+   "item": "acre"
+  },
+  {
+   "say": "meeting minutes skill kya karta hai",
+   "lang": "hinglish",
+   "do": "describe",
+   "item": "minutes"
+  },
+  {
+   "say": "एकर टू गुंटा स्किल क्या करता है",
+   "lang": "hi",
+   "do": "describe",
+   "item": "acre"
+  },
+  {
+   "say": "run the swot analysis skill",
+   "lang": "en",
+   "do": "run",
+   "item": "swot"
+  },
+  {
+   "say": "loan compare skill chalao",
+   "lang": "hinglish",
+   "do": "run",
+   "item": "emi"
+  },
+  {
+   "say": "एकर टू गुंटा स्किल चलाओ",
+   "lang": "hi",
+   "do": "run",
+   "item": "acre"
+  },
+  {
+   "say": "why is the swot analysis skill off",
+   "lang": "en",
+   "do": "why",
+   "item": "swot"
+  },
+  {
+   "say": "acre to gunta skill band kyun hai",
+   "lang": "hinglish",
+   "do": "why",
+   "item": "acre"
+  },
+  {
+   "say": "why did the meeting minutes skill fail",
+   "lang": "en",
+   "do": "why",
+   "item": "minutes"
+  },
+  {
+   "say": "meeting minutes skill kyun fail hua",
+   "lang": "hinglish",
+   "do": "why",
+   "item": "minutes"
+  },
+  {
+   "say": "एकर टू गुंटा स्किल क्यों बंद है",
+   "lang": "hi",
+   "do": "why",
+   "item": "acre"
+  },
+  {
+   "say": "test the loan compare skill",
+   "lang": "en",
+   "do": "test",
+   "item": "emi"
+  },
+  {
+   "say": "loan compare skill test karo",
+   "lang": "hinglish",
+   "do": "test",
+   "item": "emi"
+  },
+  {
+   "say": "test skill swot",
+   "lang": "en",
+   "do": "test",
+   "item": "swot"
+  },
+  {
+   "say": "fix the swot analysis skill",
+   "lang": "en",
+   "do": "repair",
+   "item": "swot"
+  },
+  {
+   "say": "acre to gunta skill theek karo",
+   "lang": "hinglish",
+   "do": "repair",
+   "item": "acre"
+  },
+  {
+   "say": "fix my skills",
+   "lang": "en",
+   "do": "repair-all"
+  },
+  {
+   "say": "delete the meeting minutes skill",
+   "lang": "en",
+   "do": "remove",
+   "item": "minutes"
+  },
+  {
+   "say": "meeting minutes skill hatao",
+   "lang": "hinglish",
+   "do": "remove",
+   "item": "minutes"
+  },
+  {
+   "say": "एकर टू गुंटा स्किल हटाओ",
+   "lang": "hi",
+   "do": "remove",
+   "item": "acre"
+  },
+  {
+   "say": "which skills did you use today",
+   "lang": "en",
+   "do": "history"
+  },
+  {
+   "say": "aaj kaun se skills use kiye",
+   "lang": "hinglish",
+   "do": "history"
+  },
+  {
+   "say": "which skill failed today",
+   "lang": "en",
+   "do": "failed"
+  },
+  {
+   "say": "show the versions of the swot analysis skill",
+   "lang": "en",
+   "do": "versions",
+   "item": "swot"
+  },
+  {
+   "say": "roll back the swot analysis skill",
+   "lang": "en",
+   "do": "rollback",
+   "item": "swot"
+  },
+  {
+   "say": "acre to gunta skill ko rollback karo",
+   "lang": "hinglish",
+   "do": "rollback",
+   "item": "acre"
+  },
+  {
+   "say": "export the loan compare skill",
+   "lang": "en",
+   "do": "export",
+   "item": "emi"
+  },
+  {
+   "say": "loan compare skill export karo",
+   "lang": "hinglish",
+   "do": "export",
+   "item": "emi"
+  },
+  {
+   "say": "make a copy of the acre to gunta skill",
+   "lang": "en",
+   "do": "duplicate",
+   "item": "acre"
+  },
+  {
+   "say": "update the meeting minutes skill",
+   "lang": "en",
+   "do": "update",
+   "item": "minutes"
+  },
+  {
+   "say": "update my skills",
+   "lang": "en",
+   "do": "update-all"
+  },
+  {
+   "say": "pin the swot analysis skill",
+   "lang": "en",
+   "do": "pin",
+   "item": "swot"
+  },
+  {
+   "say": "reset the acre to gunta skill",
+   "lang": "en",
+   "do": "reset",
+   "item": "acre"
+  },
+  {
+   "say": "show the code of the acre to gunta skill",
+   "lang": "en",
+   "do": "show-code",
+   "item": "acre"
+  },
+  {
+   "say": "change my acre to gunta skill to answer in hindi",
+   "lang": "en",
+   "do": "edit",
+   "item": "acre"
+  },
+  {
+   "say": "acre to gunta skill me hindi jawab add karo",
+   "lang": "hinglish",
+   "do": "edit",
+   "item": "acre"
+  },
+  {
+   "say": "create a skill that turns acres into gunta",
+   "lang": "en",
+   "do": "create"
+  },
+  {
+   "say": "ek skill banao jo acre ko gunta me badle",
+   "lang": "hinglish",
+   "do": "create"
+  },
+  {
+   "say": "एक स्किल बनाओ जो एकड़ को गुंठा में बदले",
+   "lang": "hi",
+   "do": "create"
+  },
+  {
+   "say": "create a skill that writes a polite reply",
+   "lang": "en",
+   "do": "create"
+  },
+  {
+   "say": "ek skill banao jo vinamra jawab likhe",
+   "lang": "hinglish",
+   "do": "create"
+  },
+  {
+   "say": "एक स्किल बनाओ जो विनम्र जवाब लिखे",
+   "lang": "hi",
+   "do": "create"
+  },
+  {
+   "say": "make a new skill",
+   "lang": "en",
+   "do": "create-ask"
+  },
+  {
+   "say": "naya skill banao",
+   "lang": "hinglish",
+   "do": "create-ask"
+  },
+  {
+   "say": "नया स्किल बनाओ",
+   "lang": "hi",
+   "do": "create-ask"
+  },
+  {
+   "say": "is my new skill ready",
+   "lang": "en",
+   "do": "forge-status"
+  },
+  {
+   "say": "install skills from https://github.com/owner/repo",
+   "lang": "en",
+   "do": "import"
+  },
+  {
+   "say": "open the skills page",
+   "lang": "en",
+   "do": "open"
+  },
+  {
+   "say": "disable all skills",
+   "lang": "en",
+   "do": "disable-all"
+  },
+  {
+   "say": "stop the swot analysis skill",
+   "lang": "en",
+   "do": "stop",
+   "item": "swot"
+  },
+  {
+   "say": "swot of my tea stall",
+   "lang": "en",
+   "pick": "swot"
+  },
+  {
+   "say": "meri dukaan ka swot banao",
+   "lang": "hinglish",
+   "pick": "swot"
+  },
+  {
+   "say": "मेरी दुकान का स्वॉट बनाओ",
+   "lang": "hi",
+   "pick": "swot"
+  },
+  {
+   "say": "5 acre in gunta",
+   "lang": "en",
+   "pick": "acre"
+  },
+  {
+   "say": "3 acre kitna gunta hai",
+   "lang": "hinglish",
+   "pick": "acre"
+  },
+  {
+   "say": "2 एकड़ कितना गुंठा है",
+   "lang": "hi",
+   "pick": "acre"
+  },
+  {
+   "say": "write the minutes of the site meeting",
+   "lang": "en",
+   "pick": "minutes"
+  },
+  {
+   "say": "kal ki meeting ke minutes likho",
+   "lang": "hinglish",
+   "pick": "minutes"
+  },
+  {
+   "say": "आज की मीटिंग के मिनट्स लिखो",
+   "lang": "hi",
+   "pick": "minutes"
+  },
+  {
+   "say": "compare the loans from two banks",
+   "lang": "en",
+   "pick": "emi"
+  },
+  {
+   "say": "do bank ke loan compare karo",
+   "lang": "hinglish",
+   "pick": "emi"
+  },
+  {
+   "say": "use the swot analysis skill for my shop",
+   "lang": "en",
+   "pick": "swot"
+  }
+ ],
+ "talk": [
+  "what skills do I need for a data job",
+  "improve my writing skill",
+  "how can I improve my communication skills",
+  "I need a skill that pays well",
+  "communication skills bahut zaroori hain",
+  "mujhe naya skill seekhna hai",
+  "write a list of skills for my resume",
+  "soft skills kya hote hain",
+  "she has great people skills",
+  "which skill is in demand in 2027",
+  "मुझे नई स्किल सीखनी है",
+  "स्किल इंडिया क्या है",
+  "कौन सी स्किल से नौकरी मिलती है",
+  "skill development course kitne ka hai",
+  "my son's reading skill is improving",
+  "I lost my driving skills",
+  "cooking is a skill",
+  "negotiation skill par ek kahani sunao",
+  "the job needs three skills",
+  "how do I add a skill to my CV",
+  "resume me skills kahan likhe",
+  "teamwork is a skill too",
+  "is singing a skill or a talent",
+  "skill gap analysis for my resume",
+  "कम्युनिकेशन स्किल कैसे सुधारें",
+  "good morning",
+  "aaj ka din kaisa tha",
+  "tell me a joke",
+  "thank you friday",
+  "motor skills of a two year old"
+ ]
+}

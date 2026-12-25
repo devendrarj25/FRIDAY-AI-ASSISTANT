@@ -1,0 +1,501 @@
+{
+ "about": "What the owner says about modules in English, Hinglish and Hindi and the command or item it must become, on the small list below; everyday talk that must be left alone.",
+ "items": [
+  {
+   "id": "modules/custom/disk-usage",
+   "name": "Disk usage",
+   "phrases": [
+    "what takes space in {folder}",
+    "{folder} me jagah kya le raha hai",
+    "{folder} में जगह क्या ले रहा है"
+   ],
+   "keywords": [
+    "folder size report"
+   ]
+  },
+  {
+   "id": "modules/custom/csv-profile",
+   "name": "CSV profile",
+   "phrases": [
+    "profile the csv {file}",
+    "{file} csv ki profile banao",
+    "{file} सीएसवी की प्रोफाइल बनाओ"
+   ],
+   "keywords": [
+    "csv columns report"
+   ]
+  },
+  {
+   "id": "modules/custom/bill-book",
+   "name": "Bill book",
+   "phrases": [
+    "show my bill book",
+    "meri bill book dikhao",
+    "मेरी बिल बुक दिखाओ"
+   ],
+   "keywords": [
+    "bill book"
+   ]
+  },
+  {
+   "id": "modules/custom/photo-report",
+   "name": "Photo report",
+   "phrases": [
+    "report on the photos of {folder}",
+    "{folder} ki photos ki report",
+    "{folder} की फोटो की रिपोर्ट"
+   ],
+   "keywords": [
+    "photo folder report"
+   ]
+  }
+ ],
+ "requests": [
+  {
+   "say": "what modules do you have",
+   "lang": "en",
+   "do": "list"
+  },
+  {
+   "say": "tumhare paas kaun se modules hain",
+   "lang": "hinglish",
+   "do": "list"
+  },
+  {
+   "say": "सभी मॉड्यूल दिखाओ",
+   "lang": "hi",
+   "do": "list"
+  },
+  {
+   "say": "which modules are off",
+   "lang": "en",
+   "do": "list"
+  },
+  {
+   "say": "kitne modules on hain",
+   "lang": "hinglish",
+   "do": "list"
+  },
+  {
+   "say": "how many modules do you have",
+   "lang": "en",
+   "do": "list"
+  },
+  {
+   "say": "turn off the disk usage module",
+   "lang": "en",
+   "do": "disable",
+   "item": "disk-usage"
+  },
+  {
+   "say": "disk usage module band karo",
+   "lang": "hinglish",
+   "do": "disable",
+   "item": "disk-usage"
+  },
+  {
+   "say": "डिस्क यूसेज मॉड्यूल बंद करो",
+   "lang": "hi",
+   "do": "disable",
+   "item": "disk-usage"
+  },
+  {
+   "say": "turn on the csv profile module",
+   "lang": "en",
+   "do": "enable",
+   "item": "csv-profile"
+  },
+  {
+   "say": "csv profile wala module chalu kar do",
+   "lang": "hinglish",
+   "do": "enable",
+   "item": "csv-profile"
+  },
+  {
+   "say": "डिस्क यूसेज मॉड्यूल चालू करो",
+   "lang": "hi",
+   "do": "enable",
+   "item": "disk-usage"
+  },
+  {
+   "say": "module bill-book on karo",
+   "lang": "hinglish",
+   "do": "enable",
+   "item": "bill-book"
+  },
+  {
+   "say": "what does the csv profile module do",
+   "lang": "en",
+   "do": "describe",
+   "item": "csv-profile"
+  },
+  {
+   "say": "bill book module kya karta hai",
+   "lang": "hinglish",
+   "do": "describe",
+   "item": "bill-book"
+  },
+  {
+   "say": "डिस्क यूसेज मॉड्यूल क्या करता है",
+   "lang": "hi",
+   "do": "describe",
+   "item": "disk-usage"
+  },
+  {
+   "say": "run the disk usage module",
+   "lang": "en",
+   "do": "run",
+   "item": "disk-usage"
+  },
+  {
+   "say": "photo report module chalao",
+   "lang": "hinglish",
+   "do": "run",
+   "item": "photo-report"
+  },
+  {
+   "say": "डिस्क यूसेज मॉड्यूल चलाओ",
+   "lang": "hi",
+   "do": "run",
+   "item": "disk-usage"
+  },
+  {
+   "say": "why is the disk usage module off",
+   "lang": "en",
+   "do": "why",
+   "item": "disk-usage"
+  },
+  {
+   "say": "csv profile module band kyun hai",
+   "lang": "hinglish",
+   "do": "why",
+   "item": "csv-profile"
+  },
+  {
+   "say": "why did the bill book module fail",
+   "lang": "en",
+   "do": "why",
+   "item": "bill-book"
+  },
+  {
+   "say": "bill book module kyun fail hua",
+   "lang": "hinglish",
+   "do": "why",
+   "item": "bill-book"
+  },
+  {
+   "say": "डिस्क यूसेज मॉड्यूल क्यों बंद है",
+   "lang": "hi",
+   "do": "why",
+   "item": "disk-usage"
+  },
+  {
+   "say": "test the photo report module",
+   "lang": "en",
+   "do": "test",
+   "item": "photo-report"
+  },
+  {
+   "say": "photo report module test karo",
+   "lang": "hinglish",
+   "do": "test",
+   "item": "photo-report"
+  },
+  {
+   "say": "test module disk-usage",
+   "lang": "en",
+   "do": "test",
+   "item": "disk-usage"
+  },
+  {
+   "say": "fix the disk usage module",
+   "lang": "en",
+   "do": "repair",
+   "item": "disk-usage"
+  },
+  {
+   "say": "csv profile module theek karo",
+   "lang": "hinglish",
+   "do": "repair",
+   "item": "csv-profile"
+  },
+  {
+   "say": "fix my modules",
+   "lang": "en",
+   "do": "repair-all"
+  },
+  {
+   "say": "delete the bill book module",
+   "lang": "en",
+   "do": "remove",
+   "item": "bill-book"
+  },
+  {
+   "say": "bill book module hatao",
+   "lang": "hinglish",
+   "do": "remove",
+   "item": "bill-book"
+  },
+  {
+   "say": "डिस्क यूसेज मॉड्यूल हटाओ",
+   "lang": "hi",
+   "do": "remove",
+   "item": "disk-usage"
+  },
+  {
+   "say": "which modules did you use today",
+   "lang": "en",
+   "do": "history"
+  },
+  {
+   "say": "aaj kaun se modules use kiye",
+   "lang": "hinglish",
+   "do": "history"
+  },
+  {
+   "say": "which module failed today",
+   "lang": "en",
+   "do": "failed"
+  },
+  {
+   "say": "show the versions of the disk usage module",
+   "lang": "en",
+   "do": "versions",
+   "item": "disk-usage"
+  },
+  {
+   "say": "roll back the disk usage module",
+   "lang": "en",
+   "do": "rollback",
+   "item": "disk-usage"
+  },
+  {
+   "say": "csv profile module ko rollback karo",
+   "lang": "hinglish",
+   "do": "rollback",
+   "item": "csv-profile"
+  },
+  {
+   "say": "export the photo report module",
+   "lang": "en",
+   "do": "export",
+   "item": "photo-report"
+  },
+  {
+   "say": "photo report module export karo",
+   "lang": "hinglish",
+   "do": "export",
+   "item": "photo-report"
+  },
+  {
+   "say": "make a copy of the csv profile module",
+   "lang": "en",
+   "do": "duplicate",
+   "item": "csv-profile"
+  },
+  {
+   "say": "update the bill book module",
+   "lang": "en",
+   "do": "update",
+   "item": "bill-book"
+  },
+  {
+   "say": "update my modules",
+   "lang": "en",
+   "do": "update-all"
+  },
+  {
+   "say": "pin the disk usage module",
+   "lang": "en",
+   "do": "pin",
+   "item": "disk-usage"
+  },
+  {
+   "say": "reset the csv profile module",
+   "lang": "en",
+   "do": "reset",
+   "item": "csv-profile"
+  },
+  {
+   "say": "show the code of the csv profile module",
+   "lang": "en",
+   "do": "show-code",
+   "item": "csv-profile"
+  },
+  {
+   "say": "change my csv profile module to answer in hindi",
+   "lang": "en",
+   "do": "edit",
+   "item": "csv-profile"
+  },
+  {
+   "say": "csv profile module me hindi jawab add karo",
+   "lang": "hinglish",
+   "do": "edit",
+   "item": "csv-profile"
+  },
+  {
+   "say": "create a module that counts the words of a text",
+   "lang": "en",
+   "do": "create"
+  },
+  {
+   "say": "ek module banao jo text ke shabd gine",
+   "lang": "hinglish",
+   "do": "create"
+  },
+  {
+   "say": "एक मॉड्यूल बनाओ जो टेक्स्ट के शब्द गिने",
+   "lang": "hi",
+   "do": "create"
+  },
+  {
+   "say": "create a module that keeps a list of my borrowed books",
+   "lang": "en",
+   "do": "create"
+  },
+  {
+   "say": "ek module banao jo udhaar ki kitabon ki list rakhe",
+   "lang": "hinglish",
+   "do": "create"
+  },
+  {
+   "say": "एक मॉड्यूल बनाओ जो उधार की किताबों की सूची रखे",
+   "lang": "hi",
+   "do": "create"
+  },
+  {
+   "say": "make a new module",
+   "lang": "en",
+   "do": "create-ask"
+  },
+  {
+   "say": "naya module banao",
+   "lang": "hinglish",
+   "do": "create-ask"
+  },
+  {
+   "say": "नया मॉड्यूल बनाओ",
+   "lang": "hi",
+   "do": "create-ask"
+  },
+  {
+   "say": "is my new module ready",
+   "lang": "en",
+   "do": "forge-status"
+  },
+  {
+   "say": "install modules from https://github.com/owner/repo",
+   "lang": "en",
+   "do": "import"
+  },
+  {
+   "say": "open the modules page",
+   "lang": "en",
+   "do": "open"
+  },
+  {
+   "say": "disable all modules",
+   "lang": "en",
+   "do": "disable-all"
+  },
+  {
+   "say": "stop the disk usage module",
+   "lang": "en",
+   "do": "stop",
+   "item": "disk-usage"
+  },
+  {
+   "say": "what takes space in Downloads",
+   "lang": "en",
+   "pick": "disk-usage"
+  },
+  {
+   "say": "Downloads me jagah kya le raha hai",
+   "lang": "hinglish",
+   "pick": "disk-usage"
+  },
+  {
+   "say": "Downloads में जगह क्या ले रहा है",
+   "lang": "hi",
+   "pick": "disk-usage"
+  },
+  {
+   "say": "profile the csv sales.csv",
+   "lang": "en",
+   "pick": "csv-profile"
+  },
+  {
+   "say": "sales.csv csv ki profile banao",
+   "lang": "hinglish",
+   "pick": "csv-profile"
+  },
+  {
+   "say": "show my bill book",
+   "lang": "en",
+   "pick": "bill-book"
+  },
+  {
+   "say": "meri bill book dikhao",
+   "lang": "hinglish",
+   "pick": "bill-book"
+  },
+  {
+   "say": "मेरी बिल बुक दिखाओ",
+   "lang": "hi",
+   "pick": "bill-book"
+  },
+  {
+   "say": "report on the photos of Pictures",
+   "lang": "en",
+   "pick": "photo-report"
+  },
+  {
+   "say": "Pictures ki photos ki report",
+   "lang": "hinglish",
+   "pick": "photo-report"
+  },
+  {
+   "say": "Pictures की फोटो की रिपोर्ट",
+   "lang": "hi",
+   "pick": "photo-report"
+  },
+  {
+   "say": "run the disk usage module on D:\\Work",
+   "lang": "en",
+   "pick": "disk-usage"
+  }
+ ],
+ "talk": [
+  "list the modules in this python course",
+  "how many modules does this course have",
+  "module 3 ka exam kab hai",
+  "is there a module on thermodynamics in the syllabus",
+  "run the login module past me",
+  "show me python modules",
+  "the lunar module landed in 1969",
+  "npm module not found error",
+  "solar module price per watt",
+  "first module bahut kathin tha",
+  "मॉड्यूल 2 की परीक्षा कब है",
+  "सोलर मॉड्यूल कितने का है",
+  "इस कोर्स में कितने मॉड्यूल हैं",
+  "node module ka size bada hai",
+  "the camera module of my phone broke",
+  "which module should I study first",
+  "memory module for my laptop",
+  "english module ke notes chahiye",
+  "airbag module fault in my car",
+  "module ka hindi matlab",
+  "my teacher skipped a module",
+  "module leader ne bulaya",
+  "a kernel module in linux",
+  "typescript module resolution is confusing",
+  "good morning friday",
+  "chai pi li",
+  "I am tired",
+  "what is love",
+  "the abs module costs 20000",
+  "training module kab khatam hoga"
+ ]
+}

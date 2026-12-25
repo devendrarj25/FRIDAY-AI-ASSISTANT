@@ -43,6 +43,7 @@ import {
   capabilityRegistry,
   type ResourceType,
   type CapabilityResource,
+  itemConditionOf,
 } from "./brain/capability-registry";
 import { hub, type HubKind } from "./hub-engine";
 import { watchStartup } from "./startup";
@@ -542,21 +543,21 @@ function seedStarterKitWhenIdle(): void {
 let installedCapabilities: CapabilityItem[] = [];
 
 /**
- * One listed pack as a registry resource. A toolkit that is off or held back stays in the list, marked unavailable
- * with the reason, so "what can you do" and the self-model know it exists; any other pack is listed while it is on.
+ * One listed pack as a registry resource. One of any kind that is off or held back stays in the list, marked
+ * unavailable with the reason, so "what can you do" and the self-model know it exists.
  */
 export function installedResource(item: CapabilityItem): CapabilityResource | null {
   const tool = item.tree === "tools";
   const on = item.enabled && item.stateSummary !== "off";
-  if (!(item.tree !== "models" && (tool || item.enabled))) return null;
+  if (item.tree === "models") return null;
   const type = (WORKSPACE_TYPE[item.tree as CapabilityKind] ?? "tool") as ResourceType;
-  const condition = tool ? capabilityRegistry.toolConditionOf(item.id) : undefined;
+  const condition = tool ? capabilityRegistry.toolConditionOf(item.id) : itemConditionOf(item);
   const why = condition?.blocked
     ? condition.blocked
     : condition?.needs?.length
       ? `needs ${condition.needs.join(", ")}`
       : "";
-  const available = !tool || (on && !condition?.blocked);
+  const available = on && !condition?.blocked;
   return {
     id: `${type}:${item.id}`,
     type,
@@ -579,11 +580,7 @@ export function installedResource(item: CapabilityItem): CapabilityResource | nu
     latencyMs: null,
     cost: "free",
     permission: item.risk === "safe" ? "open" : "ask",
-    detail: [
-      tool && !on ? "switched off" : "",
-      why,
-      item.description || `${item.tree}/${item.segment}`,
-    ]
+    detail: [on ? "" : "switched off", why, item.description || `${item.tree}/${item.segment}`]
       .filter(Boolean)
       .join("; "),
   };

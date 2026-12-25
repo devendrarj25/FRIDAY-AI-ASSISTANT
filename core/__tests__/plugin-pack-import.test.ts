@@ -101,8 +101,10 @@ describe("plugin-pack heal and plugins-only prepare", () => {
 describe("main process wires preparePluginsOnly", () => {
   it("installCapabilityPayload and classified source mention plugins", () => {
     const main = fs.readFileSync(path.join(ROOT, "electron/main.cjs"), "utf8");
-    expect(main).toContain("pluginPack.preparePluginsOnly");
-    expect(main).toContain("collectPluginPacksFromDir");
+    expect(main).toContain("capabilityKinds.readersOf(tree)");
+    const kinds = require("../../electron/capability-kinds.cjs");
+    expect(kinds.readersOf("plugins").prepare).toBe(pluginPack.preparePluginsOnly);
+    expect(kinds.readersOf("plugins").collect).toBe(pluginPack.collectPluginPacksFromDir);
     expect(main).toContain("capabilities:install-plugin-zip");
   });
 });

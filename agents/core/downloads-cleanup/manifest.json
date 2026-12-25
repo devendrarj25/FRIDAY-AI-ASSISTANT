@@ -8,5 +8,5 @@
   "permissions": ["fs.read", "fs.write"],
   "risk": "write",
   "enabled": false,
-  "approvalPrompt": "FRIDAY wants to DELETE {count} file(s) ({size}) from “{folder}” that are older than {olderThanDays} days or duplicated. This is permanent — files go to the recycle bin only if your system does that by default. Review the previewed list before allowing."
+  "approvalPrompt": "FRIDAY wants to move {count} file(s) ({size}) from “{folder}” that are older than {olderThanDays} days or duplicated to the Recycle Bin. Review the previewed list before allowing."
 }

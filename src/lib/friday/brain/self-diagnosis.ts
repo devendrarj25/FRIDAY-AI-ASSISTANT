@@ -160,6 +160,35 @@ const APPROVAL_NOTE =
 
 const knowledgeFor = (query: string): ExpertiseEntry | undefined => searchExpertise(query, 1)[0];
 
+/** Words that name a kind of thing, not the thing: sharing one says nothing about the fault. */
+const KIND_WORDS = new Set(
+  "add-on addon check checks compiler engine helper local missing model models package runtime server service services status support system tool tools version windows".split(
+    " ",
+  ),
+);
+
+/**
+ * What FRIDAY knows about exactly this thing. The search also answers with entries that only share common words with
+ * the detail, and their steps would be offered as the fix, so an entry counts only when its title or its keywords name
+ * the thing itself, or one of its known symptoms is in the text.
+ */
+export function knowledgeAbout(label: string, text: string): ExpertiseEntry | undefined {
+  const named = label
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}+#.-]+/u)
+    .filter((word) => word.length > 2 && !KIND_WORDS.has(word));
+  const lower = text.toLowerCase();
+  return searchExpertise(text, 3).find((entry) => {
+    if (entry.symptoms?.some((symptom) => lower.includes(symptom.toLowerCase()))) return true;
+    const about = new Set(
+      [entry.title, ...entry.keywords].flatMap((one) =>
+        one.toLowerCase().split(/[^\p{L}\p{N}+#.-]+/u),
+      ),
+    );
+    return named.some((word) => about.has(word));
+  });
+}
+
 /* ---------------------------------------------------------- source health */
 
 function problemFromVerifyCheck(check: {
@@ -746,7 +775,7 @@ export function inspectSelf(): SelfReport {
       if (!isProblem(check.status) && !isWarning(check.status)) continue;
       const query = `${check.label} ${check.detail} ${check.cause ?? ""}`;
       const guidance = guidanceFor(check);
-      const knowledge = searchExpertise(query, 1)[0];
+      const knowledge = knowledgeAbout(check.label, query);
       const steps = guidance?.steps ?? check.steps ?? knowledge?.steps;
       problems.push({
         id: `doctor:${check.id}`,
@@ -786,14 +815,17 @@ export function inspectSelf(): SelfReport {
       // Dedicated source-health check owns these — skip the generic map fold.
       if (sourceInspected && SOURCE_MAP_IDS.has(entry.id)) continue;
       if (entry.id === "development/source-health") continue;
-      const query = `${entry.label} ${entry.detail}`;
+      // Every Doctor check is in the map as services/*; the Doctor above has already said which of them is a fault.
+      if (doc?.checks.length && entry.group === "services") continue;
+      if (entry.optional) continue;
+      const knowledge = knowledgeAbout(entry.label, `${entry.label} ${entry.detail}`);
       problems.push({
         id: `map:${entry.id}`,
         severity: entry.status === "missing" ? "critical" : "warning",
         area: entry.group,
         title: `${entry.label} is ${entry.status}`,
         detail: entry.detail || "No detail reported.",
-        ...(searchExpertise(query, 1)[0] ? { knowledge: searchExpertise(query, 1)[0]! } : {}),
+        ...(knowledge ? { knowledge } : {}),
       });
     }
     facts.push(`FRIDAY v${map.version} (${map.build}) on ${map.platform}.`);

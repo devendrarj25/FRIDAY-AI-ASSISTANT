@@ -207,7 +207,7 @@ describe("Shipped background-agent library", () => {
         expect(typeof mod.plan, `${slug}.plan`).toBe("function");
         expect(typeof mod.run, `${slug}.run`).toBe("function");
         const input = samples[slug] ?? { folder: tmp };
-        const preview = mod.plan(input);
+        const preview = await mod.plan(input);
         expect(preview, slug).toBeTruthy();
         expect(preview.ok, `${slug} plan ok: ${String(preview.error || "")}`).toBe(true);
         const dry = await mod.run(input);

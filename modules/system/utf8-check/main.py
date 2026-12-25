@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import tempfile
 
 from pathlib import Path
+
+from friday_kit import iter_paths as _iter_paths, file_bytes
 
 MANIFEST = None
 
@@ -31,29 +32,6 @@ def _resolve(tools, listing: dict, path: str):
             continue
     return None
 
-_SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "dist", ".friday"}
-
-
-def _iter_paths(root: Path, files_only: bool = False, limit: int = 4000):
-    count = 0
-    if root.is_file():
-        yield root
-        return
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [name for name in dirnames if name not in _SKIP_DIRS]
-        base = Path(dirpath)
-        if not files_only:
-            for name in dirnames:
-                yield base / name
-                count += 1
-                if count >= limit:
-                    return
-        for name in filenames:
-            yield base / name
-            count += 1
-            if count >= limit:
-                return
-
 
 _TEXT = {".py", ".ts", ".js", ".json", ".md", ".txt", ".yml", ".yaml", ".toml", ".css", ".html", ".csv"}
 
@@ -74,8 +52,10 @@ async def run(tools, folder: str = ".") -> dict:
     for path in _iter_paths(root, files_only=True):
         if path.suffix.lower() not in _TEXT:
             continue
+        raw = file_bytes(path)
+        if raw is None:
+            continue
         checked += 1
-        raw = path.read_bytes()
         try:
             raw.decode("utf-8")
         except UnicodeDecodeError as exc:

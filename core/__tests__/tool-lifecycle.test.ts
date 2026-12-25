@@ -18,6 +18,7 @@ const lifecycle = require_("../../electron/tool-lifecycle.cjs") as Json;
 const capabilities = require_("../../electron/capabilities.cjs") as Json;
 const tools = require_("../../electron/tools.cjs") as Json;
 const importer = require_("../../electron/importer.cjs") as Json;
+const trust = require_("../../electron/capability-trust.cjs") as Json;
 const verifier = require_("../../electron/capability-verify.cjs") as Json;
 
 const APP = path.resolve(__dirname, "../..");
@@ -378,6 +379,7 @@ describe("the tier comes from every file, and only what was checked runs", () =>
       ],
     });
     expect(swapped.skippedFiles).toEqual([
+      { file: "tool.json", reason: "FRIDAY uses that name itself; put it in a folder" },
       { file: "../../out.txt", reason: "its path is not allowed" },
     ]);
     expect(lifecycle.readPack(swapped.id, roots).code).toBe(CODE);
@@ -401,14 +403,17 @@ describe("the tier comes from every file, and only what was checked runs", () =>
     expect((await check(ID)).marked.enabledActions).toEqual(["shout"]);
     expect(await run(`${ID}#shout`, { text: "x" })).toMatchObject({ value: { text: "X!" } });
 
+    // Only FRIDAY's own record counts: without its row the tool is untested, whatever its tool.json still says.
     const file = path.join(root, "tools", "custom", "word-kit", "tool.json");
     const manifest = JSON.parse(fs.readFileSync(file, "utf8"));
     delete manifest.verification.sha256;
     fs.writeFileSync(file, JSON.stringify(manifest));
+    trust.setTrust(root, ID, null);
     capabilities.invalidate();
     expect(listed(ID)).toMatchObject({
-      changedOnDisk: true,
-      changedReason: expect.stringMatching(/earlier FRIDAY/),
+      untested: true,
+      enabled: false,
+      untestedReason: expect.stringMatching(/earlier FRIDAY/),
     });
     expect((await run(`${ID}#shout`, { text: "x" })).ok).toBe(false);
     expect(fs.existsSync(helper)).toBe(true);
@@ -793,6 +798,8 @@ describe("how far a tool can be relied on", () => {
         "module.exports = { run: async (i, ctx) => ctx.action === 'shout' ? { ok: false, results: [{ ok: true }, { ok: false, error: 'needs force' }] } : { ok: false, reason: 'not running' } };",
       ),
     });
+    // The owner's own yes to a tool nobody tested lets exactly these files run.
+    switchTo(`${made.id}#shout`, true);
     for (const [action, error] of [
       ["shout", "needs force"],
       ["stash", "not running"],

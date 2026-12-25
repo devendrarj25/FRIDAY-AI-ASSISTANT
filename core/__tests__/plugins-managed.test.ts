@@ -1,8 +1,8 @@
 /**
  * Plugins start when the work needs them (electron/plugins.cjs): boot registers manifests only (no process, no plugin
- * code, whatever the library size), the first command or hook starts a plugin through the capability host, a checked
- * pack answers from one warm worker, the host stops it when idle, a hook that fires often is coalesced, dropped or
- * deferred by its policy, and a plugin in the main process can never hang FRIDAY. Fake pool and host where a process
+ * code, whatever the library size), the first command starts a plugin through the capability host, it answers from one
+ * warm worker, the host stops it when idle, an event reaches every plugin that hears it with nothing lost however busy
+ * the PC is, Stop everything holds every way in, and a plugin in the main process can never hang FRIDAY. Fake pool and host where a process
  * would start; one real worker test for the message protocol.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +10,7 @@ import { createRequire } from "node:module";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pluginId, writePlugin as writeInstalled, writePlugins } from "./helpers/workspace-plugins";
 
 const require_ = createRequire(import.meta.url);
 const plugins = require_(path.resolve("electron/plugins.cjs"));
@@ -26,21 +27,13 @@ const temp = () => {
   return dir;
 };
 
-function writePlugin(
+/** A plugin the owner has and switched on. */
+const writePlugin = (
   root: string,
-  id: string,
+  slug: string,
   manifest: Record<string, unknown> = {},
-  entry = "module.exports={register(ctx){ctx.tools.register('ping',()=>'pong');}}",
-) {
-  const dir = path.join(root, "plugins", id);
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(
-    path.join(dir, "manifest.json"),
-    JSON.stringify({ id, name: id, version: "1.0.0", entry: "index.cjs", ...manifest }),
-  );
-  fs.writeFileSync(path.join(dir, "index.cjs"), entry);
-  return dir;
-}
+  code = "module.exports={register(ctx){ctx.tools.register('ping',()=>'pong');}}",
+) => writeInstalled(root, { slug, manifest, code });
 
 const services = (root: string): Any => ({
   log: () => {},
@@ -57,6 +50,7 @@ function fakePool() {
   return {
     live,
     calls,
+    has: (key: string) => live.has(key),
     start: async (spec: Any) => {
       calls.push({ op: "start", key: spec.key });
       live.add(spec.key);
@@ -69,6 +63,8 @@ function fakePool() {
         ok: true,
         result: message.op === "hook" ? { hook: message.hook } : "pong",
         events: [],
+        tools: ["ping"],
+        commands: [],
       };
     },
     close: (key: string) => (calls.push({ op: "close", key }), live.delete(key)),
@@ -92,14 +88,14 @@ describe("boot registers manifests only", () => {
     it(`${count} plugins: no process, no plugin code, one result each`, async () => {
       const root = temp();
       const marker = path.join(root, "ran.txt");
-      for (let i = 0; i < count; i += 1) {
-        writePlugin(
-          root,
-          `p${String(i).padStart(4, "0")}`,
-          { tools: ["ping"] },
-          `require("fs").appendFileSync(${JSON.stringify(marker)}, "x");module.exports={register(){}}`,
-        );
-      }
+      writePlugins(
+        root,
+        Array.from({ length: count }, (_, i) => ({
+          slug: `p${String(i).padStart(4, "0")}`,
+          manifest: { tools: ["ping"] },
+          code: `require("fs").appendFileSync(${JSON.stringify(marker)}, "x");module.exports={register(){}}`,
+        })),
+      );
       const spawn = vi.spyOn(childProcess, "spawn");
       const exec = vi.spyOn(childProcess, "execFile");
       const pool = fakePool();
@@ -115,18 +111,18 @@ describe("boot registers manifests only", () => {
       expect(fs.existsSync(marker)).toBe(false);
       expect(plugins.status()).toMatchObject({ registered: count, active: [] });
       // The declared tool names are known without starting anything.
-      expect(plugins.tools().length).toBe(count);
+      expect(plugins.tools(root).length).toBe(count);
       expect(ms).toBeLessThan(count * 20 + 2000); // a stat per plugin, never a start
     });
   }
 
-  it("still reports a plugin whose entry file is missing, by name", async () => {
+  it("reports a plugin whose entry file is missing, by name", () => {
     const root = temp();
-    writePlugin(root, "good");
-    fs.rmSync(path.join(root, "plugins", "good", "index.cjs"));
-    const [row] = await plugins.loadEnabled(root, services(root));
-    expect(row).toMatchObject({ id: "good", ok: false });
-    expect(row.error).toMatch(/entry is missing/);
+    const dir = writePlugin(root, "good");
+    fs.rmSync(path.join(dir, "index.cjs"));
+    const row = plugins.register(root, { id: pluginId("good"), path: dir });
+    expect(row.ok).toBe(false);
+    expect(row.error).toMatch(/good.*entry is missing/);
   });
 
   it("starts only the plugins that declared onStartupFinished when the tier allows it, bounded by caps.spawn", async () => {
@@ -138,17 +134,18 @@ describe("boot registers manifests only", () => {
     const opts = plugins.bootOptions({ pluginsLazy: false, caps: { spawn: 2 } });
     expect(opts).toEqual({ lazy: false, concurrency: 2 });
     expect(plugins.bootOptions({ pluginsLazy: true, caps: { spawn: 1 } }).lazy).toBe(true);
-    // Unverified packs are never pooled, so activation here is one isolated run; the registration is what is asserted.
     const results = await plugins.loadEnabled(root, services(root), { lazy: true });
-    expect(results.map((r: Any) => r.id)).toEqual(["boot-one", "later-one"]);
+    expect(results.map((r: Any) => r.id)).toEqual([pluginId("boot-one"), pluginId("later-one")]);
     expect(plugins.status().active).toEqual([]);
+    await plugins.loadEnabled(root, services(root), opts);
+    expect(plugins.status().active).toEqual([pluginId("boot-one")]);
   });
 });
 
 describe("a checked pack answers from one warm worker, started by the host", () => {
   it("starts on the first command, shares one start, stops after the idle time, restarts on the next command", async () => {
     const root = temp();
-    writePlugin(root, "warm", { verification: { status: "verified" }, tools: ["ping"] });
+    writePlugin(root, "warm", { tools: ["ping"] });
     const pool = fakePool();
     plugins.configureForTests({ pool });
     let now = 1_000_000;
@@ -169,27 +166,27 @@ describe("a checked pack answers from one warm worker, started by the host", () 
     ]);
     expect(a).toMatchObject({ ok: true, result: "pong" });
     expect(b).toMatchObject({ ok: true, result: "pong" });
-    expect(pool.calls.filter((c) => c.op === "start").length).toBe(1);
-    expect(plugins.status().active).toEqual(["warm"]);
+    expect(pool.calls.filter((c) => c.op === "open").length).toBe(1);
+    expect(plugins.status().active).toEqual([pluginId("warm")]);
     expect(plugins.list(root)[0]).toMatchObject({ state: "active", tools: ["ping"] });
 
     // Not yet idle for long enough: it stays. Past the class time: the host unloads it and the worker closes.
     now += 30_000;
     expect(await host.sweep(now)).toEqual([]);
     now += 120_000;
-    expect(await host.sweep(now)).toEqual(["warm"]);
+    expect(await host.sweep(now)).toEqual([pluginId("warm")]);
     expect(plugins.status().active).toEqual([]);
     expect(pool.calls.some((c) => c.op === "close")).toBe(true);
     expect(plugins.list(root)[0]).toMatchObject({ state: "inactive", loaded: false });
 
     const again = await plugins.invoke(root, "warm", "ping", {}, services(root));
     expect(again.ok).toBe(true);
-    expect(pool.calls.filter((c) => c.op === "start").length).toBe(2);
+    expect(pool.calls.filter((c) => c.op === "open").length).toBe(2);
   });
 
   it("the kill switch stops every plugin and closes the pool", async () => {
     const root = temp();
-    writePlugin(root, "warm", { verification: { status: "verified" } });
+    writePlugin(root, "warm");
     const pool = fakePool();
     plugins.configureForTests({ pool });
     const host = createCapabilityHost({
@@ -199,7 +196,7 @@ describe("a checked pack answers from one warm worker, started by the host", () 
     });
     plugins.bindHost({ host, roots: root, services: services(root) });
     await plugins.invoke(root, "warm", "ping", {}, services(root));
-    expect(plugins.status().active).toEqual(["warm"]);
+    expect(plugins.status().active).toEqual([pluginId("warm")]);
     await host.stopAll("halt");
     await plugins.stopAll("halt");
     expect(plugins.status().active).toEqual([]);
@@ -208,7 +205,7 @@ describe("a checked pack answers from one warm worker, started by the host", () 
 
   it("a disabled or unknown plugin is refused by the host with its reason", async () => {
     const root = temp();
-    writePlugin(root, "off", { enabled: false, verification: { status: "verified" } });
+    writeInstalled(root, { slug: "off", manifest: { enabled: true }, on: false });
     const host = createCapabilityHost({
       registry: plugins.hostRegistry,
       drivers: { plugin: plugins.hostDriver },
@@ -227,12 +224,13 @@ describe("a checked pack answers from one warm worker, started by the host", () 
 
   it("a worker that crashes is reported to the host, which waits before the next start", async () => {
     const root = temp();
-    writePlugin(root, "warm", { verification: { status: "verified" } });
+    writePlugin(root, "warm");
     let exitFn: ((why: string, info: { closing: boolean }) => void) | null = null;
     const pool = fakePool();
-    pool.start = async (spec: Any) => {
+    const answer = pool.request;
+    pool.request = async (spec: Any, message: Any) => {
       exitFn = spec.onExit;
-      return { tools: ["ping"], commands: [] };
+      return answer(spec, message);
     };
     plugins.configureForTests({ pool });
     let now = 5_000;
@@ -270,33 +268,29 @@ describe("a plugin in the main process cannot hang FRIDAY", () => {
   });
 });
 
-describe("hook scheduler (managed mode)", () => {
+describe("events in a running FRIDAY", () => {
   function hookRoot(count: number, hook = "on-turn-complete") {
     const root = temp();
-    for (let i = 0; i < count; i += 1) {
-      writePlugin(root, `h${String(i).padStart(3, "0")}`, {
-        verification: { status: "verified" },
-        hooks: [hook],
-      });
-    }
+    writePlugins(
+      root,
+      Array.from({ length: count }, (_, i) => ({
+        slug: `h${String(i).padStart(3, "0")}`,
+        manifest: { api: 2, hooks: [hook] },
+      })),
+    );
     return root;
   }
   function managed(root: string, extra: Record<string, unknown> = {}) {
     const pool = fakePool();
     plugins.configureForTests({ pool });
-    const host = {
-      ensure: async (id: string) => {
-        await plugins.hostDriver.start({ id });
-        return { release: () => undefined };
-      },
-    };
-    plugins.bindHost({ host, roots: root, services: services(root), ...extra });
+    plugins.bindHost({ host: null, roots: root, services: services(root), ...extra });
     return { pool };
   }
   const hooksFired = (pool: ReturnType<typeof fakePool>) =>
     pool.calls.filter((c) => c.op === "hook");
+  const batchOf = (call: Any) => call.message.batch.map((p: Any) => p.ms);
 
-  it("without a managed host a hook reaches every subscriber, every time (unchanged)", async () => {
+  it("without a running host a hook reaches every subscriber, every time (unchanged)", async () => {
     const root = hookRoot(3);
     const pool = fakePool();
     plugins.configureForTests({ pool });
@@ -312,18 +306,18 @@ describe("hook scheduler (managed mode)", () => {
       const root = hookRoot(2);
       const { pool } = managed(root);
       const opts = { services: services(root) };
-      const first = await plugins.dispatch(root, "on-turn-complete", { n: 1 }, opts);
+      const first = await plugins.dispatch(root, "on-turn-complete", { ms: 1 }, opts);
       expect(first.fired.length).toBe(2);
-      const second = await plugins.dispatch(root, "on-turn-complete", { n: 2 }, opts);
-      const third = await plugins.dispatch(root, "on-turn-complete", { n: 3 }, opts);
+      const second = await plugins.dispatch(root, "on-turn-complete", { ms: 2 }, opts);
+      const third = await plugins.dispatch(root, "on-turn-complete", { ms: 3 }, opts);
       expect(second).toMatchObject({ coalesced: true, fired: [] });
       expect(third).toMatchObject({ coalesced: true });
       expect(hooksFired(pool).length).toBe(2);
       await vi.advanceTimersByTimeAsync(400);
       const calls = hooksFired(pool);
       expect(calls.length).toBe(4);
-      expect(calls[3]!.message.payload).toMatchObject({ n: 3, count: 2 });
-      expect(calls[3]!.message.payload.batch.map((p: Any) => p.n)).toEqual([2, 3]);
+      expect(calls[3]!.message).toMatchObject({ count: 2, lost: 0 });
+      expect(batchOf(calls[3])).toEqual([2, 3]);
       expect(plugins.hookStats()["on-turn-complete"]).toMatchObject({ coalesced: 2, fired: 4 });
     } finally {
       vi.useRealTimers();
@@ -347,36 +341,101 @@ describe("hook scheduler (managed mode)", () => {
     expect([s1.fired.length, s2.fired.length]).toEqual([1, 1]);
   });
 
-  it("waits while the PC is busy (the gate), and says why", async () => {
-    const root = hookRoot(2);
-    let busy: string | null = "loop-lag";
-    const { pool } = managed(root, { hookGate: () => busy });
-    const opts = { services: services(root) };
-    const held = await plugins.dispatch(root, "on-turn-complete", {}, opts);
-    expect(held).toMatchObject({ deferred: "loop-lag", fired: [] });
-    expect(hooksFired(pool)).toEqual([]);
-    busy = null;
-    expect((await plugins.dispatch(root, "on-turn-complete", {}, opts)).fired.length).toBe(2);
-    expect(plugins.hookStats()["on-turn-complete"].deferred).toBe(1);
-  });
-
-  it("reaches a rotating window of at most eight subscribers per dispatch", async () => {
-    const root = hookRoot(20, "on-error");
-    managed(root);
-    plugins.configureForTests({ hookPolicies: { "on-error": { coalesceMs: 0, minGapMs: 0 } } });
-    const seen: string[] = [];
-    const opts = { services: services(root) };
-    for (let i = 0; i < 3; i += 1) {
-      const r = await plugins.dispatch(root, "on-error", {}, opts);
-      expect(r.fired.length).toBeLessThanOrEqual(8);
-      expect(r.skipped).toBe(20 - r.fired.length);
-      seen.push(...r.fired.map((f: Any) => f.id));
+  it("waits while the PC is busy (the gate), says why, and brings what waited afterwards", async () => {
+    vi.useFakeTimers();
+    try {
+      const root = hookRoot(2);
+      let busy: string | null = "loop-lag";
+      const { pool } = managed(root, { hookGate: () => busy });
+      const opts = { services: services(root) };
+      for (const ms of [1, 2, 3])
+        expect(await plugins.dispatch(root, "on-turn-complete", { ms }, opts)).toMatchObject({
+          deferred: "loop-lag",
+          fired: [],
+        });
+      expect(hooksFired(pool)).toEqual([]);
+      busy = null;
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(hooksFired(pool).map(batchOf)).toEqual([
+        [1, 2, 3],
+        [1, 2, 3],
+      ]);
+      expect(plugins.hookStats()["on-turn-complete"].deferred).toBe(3);
+    } finally {
+      vi.useRealTimers();
     }
-    // 8 + 8 + 8 over a rotating window: every one of the 20 was reached at least once.
-    expect(new Set(seen).size).toBe(20);
   });
 
-  it("a named plugin (the Test button) runs at once, whatever the policy says", async () => {
+  it("brings every event to every one of 120 plugins, with the right count, and never more than the cap side by side", async () => {
+    vi.useFakeTimers();
+    try {
+      const root = hookRoot(120, "on-error");
+      const { pool } = managed(root, { poolMax: 2 });
+      const answer = pool.request;
+      let now = 0;
+      let most = 0;
+      pool.request = async (spec: Any, message: Any) => {
+        now += 1;
+        most = Math.max(most, now);
+        await new Promise((resolve) => setTimeout(resolve, 3));
+        now -= 1;
+        return answer(spec, message);
+      };
+      const opts = { services: services(root) };
+      for (let i = 0; i < 40; i += 1)
+        void plugins.dispatch(root, "on-error", { ms: i, error: "x" }, opts);
+      await vi.advanceTimersByTimeAsync(10_000);
+      const seen = new Map<string, number[]>();
+      for (const call of hooksFired(pool))
+        seen.set(call.key, [...(seen.get(call.key) ?? []), ...batchOf(call)]);
+      expect(seen.size).toBe(120);
+      for (const events of seen.values())
+        expect(events).toEqual(Array.from({ length: 40 }, (_, i) => i));
+      expect(most).toBeLessThanOrEqual(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("an event that finds every worker busy waits for one, it is not lost", async () => {
+    vi.useFakeTimers();
+    try {
+      const root = hookRoot(1);
+      const { pool } = managed(root);
+      const answer = pool.request;
+      let full = 3;
+      pool.request = async (spec: Any, message: Any) => {
+        if (message.op === "hook" && full-- > 0)
+          throw Object.assign(new Error("every plugin worker is busy"), { code: "POOL_FULL" });
+        return answer(spec, message);
+      };
+      const opts = { services: services(root) };
+      await plugins.dispatch(root, "on-turn-complete", { ms: 7 }, opts);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(hooksFired(pool).map(batchOf)).toEqual([[7]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a plugin whose events fail again and again rests, the others go on", async () => {
+    const root = hookRoot(2);
+    const { pool } = managed(root);
+    plugins.configureForTests({ hookPolicies: { "on-turn-complete": { coalesceMs: 0 } } });
+    const answer = pool.request;
+    pool.request = async (spec: Any, message: Any): Promise<Any> =>
+      spec.key.includes("h000") ? { ok: false, error: "broken" } : answer(spec, message);
+    const opts = { services: services(root) };
+    const fired: number[] = [];
+    for (let i = 0; i < 6; i += 1)
+      fired.push((await plugins.dispatch(root, "on-turn-complete", {}, opts)).fired.length);
+    expect(fired).toEqual([2, 2, 2, 2, 1, 1]);
+    expect(plugins.status().paused).toEqual([pluginId("h000")]);
+    const row = plugins.list(root).find((one: Any) => one.id === pluginId("h000"));
+    expect(row).toMatchObject({ paused: true, error: "broken" });
+  });
+
+  it("a named plugin (the owner's own run) goes at once, whatever the policy says", async () => {
     const root = hookRoot(1);
     const { pool } = managed(root, { hookGate: () => "busy" });
     const r = await plugins.dispatch(
@@ -387,14 +446,67 @@ describe("hook scheduler (managed mode)", () => {
     );
     expect(r.deferred).toBeUndefined();
     expect(r.fired.length).toBe(1);
-    expect(hooksFired(pool).length + pool.calls.length).toBeGreaterThan(0);
+    expect(hooksFired(pool).length).toBe(1);
   });
 
-  it("reads the filters of a hook from the manifest: onlyOnError, pathGlob, minIntervalMs", async () => {
+  it("Stop everything refuses every way in and forgets what waited", async () => {
+    vi.useFakeTimers();
+    try {
+      const root = hookRoot(1);
+      let halted = false;
+      const svc = { ...services(root), isHalted: () => halted };
+      const { pool } = managed(root, { services: svc });
+      const opts = { services: svc };
+      await plugins.dispatch(root, "on-turn-complete", { ms: 1 }, opts);
+      await plugins.dispatch(root, "on-turn-complete", { ms: 2 }, opts);
+      halted = true;
+      await plugins.stopAll("halt");
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(hooksFired(pool).length).toBe(1);
+      for (const answer of [
+        await plugins.dispatch(root, "on-app-start", {}, opts),
+        await plugins.dispatch(root, "on-turn-complete", {}, { ...opts, pluginId: "h000" }),
+        await plugins.dispatch(
+          root,
+          "on-turn-complete",
+          {},
+          { ...opts, pluginId: "h000", test: true },
+        ),
+        await plugins.invoke(root, "h000", "ping", {}, svc),
+        await plugins.load(root, "h000", svc),
+      ]) {
+        expect(answer).toMatchObject({ ok: false, halted: true });
+        expect(answer.error).toMatch(/Stop everything is on/);
+      }
+      expect(hooksFired(pool).length).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("work that was under way at the stop is not started again, and nothing starts while FRIDAY closes", async () => {
+    const root = hookRoot(1);
+    const { pool } = managed(root);
+    let sent = 0;
+    pool.request = async () => {
+      sent += 1;
+      void plugins.stopAll("quit");
+      throw Object.assign(new Error("the plugin worker stopped"), { code: "WORKER_EXIT" });
+    };
+    const opts = { services: services(root) };
+    const answer = await plugins.dispatch(root, "on-turn-complete", {}, opts);
+    expect(answer.fired).toEqual([expect.objectContaining({ ok: false, halted: true })]);
+    expect(sent).toBe(1);
+    expect(await plugins.dispatch(root, "on-app-start", {}, opts)).toMatchObject({ halted: true });
+  });
+
+  it("reads the filters of a hook from the manifest: onlyOnError, pathGlob, match, minIntervalMs", async () => {
     const root = temp();
     writePlugin(root, "picky", {
-      verification: { status: "verified" },
       hooks: [{ hook: "on-file-change", when: { pathGlob: "src/**/*.ts", minIntervalMs: 60_000 } }],
+    });
+    writePlugin(root, "zoomer", {
+      hooks: [{ hook: "on-meeting-start", when: { match: { app: "zoom" } } }],
     });
     expect(plugins.declaredHooks({ hooks: [{ hook: "on-file-change" }, "on-idle"] })).toEqual([
       "on-file-change",
@@ -402,7 +514,10 @@ describe("hook scheduler (managed mode)", () => {
     ]);
     const { pool } = managed(root);
     plugins.configureForTests({
-      hookPolicies: { "on-file-change": { coalesceMs: 0, minGapMs: 0 } },
+      hookPolicies: {
+        "on-file-change": { coalesceMs: 0, minGapMs: 0 },
+        "on-meeting-start": { coalesceMs: 0 },
+      },
     });
     const opts = { services: services(root) };
     const miss = await plugins.dispatch(root, "on-file-change", { path: "docs/readme.md" }, opts);
@@ -413,6 +528,12 @@ describe("hook scheduler (managed mode)", () => {
     expect(tooSoon.fired).toEqual([]);
     expect(plugins.hookStats()["on-file-change"].filtered).toBe(2);
     expect(hooksFired(pool).length).toBe(1);
+    expect(
+      (await plugins.dispatch(root, "on-meeting-start", { app: "Teams" }, opts)).fired.length,
+    ).toBe(0);
+    expect(
+      (await plugins.dispatch(root, "on-meeting-start", { app: "Zoom" }, opts)).fired.length,
+    ).toBe(1);
   });
 });
 
@@ -422,11 +543,11 @@ describe("the real warm worker (one process, many messages)", () => {
     writePlugin(
       root,
       "real",
-      { verification: { status: "verified" }, hooks: ["on-turn-complete"], permissions: [] },
+      { hooks: ["on-turn-complete"] },
       `let n = 0;
 module.exports = {
   register(ctx) { ctx.tools.register("count", () => ({ n: ++n, pid: process.pid })); },
-  "on-turn-complete": (payload) => ({ seen: payload.x, n: ++n, pid: process.pid }),
+  "on-turn-complete": (payload) => ({ seen: payload.ms, n: ++n, pid: process.pid }),
 };`,
     );
     const svc = services(root);
@@ -436,7 +557,7 @@ module.exports = {
       expect(a.ok).toBe(true);
       expect(b.result.n).toBe(a.result.n + 1);
       expect(b.result.pid).toBe(a.result.pid);
-      const hook = await plugins.dispatch(root, "on-turn-complete", { x: 7 }, { services: svc });
+      const hook = await plugins.dispatch(root, "on-turn-complete", { ms: 7 }, { services: svc });
       expect(hook.fired[0]).toMatchObject({ ok: true, result: { seen: 7, pid: a.result.pid } });
       expect(plugins.status().pool.live).toBe(1);
     } finally {

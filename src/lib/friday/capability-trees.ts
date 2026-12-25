@@ -90,6 +90,32 @@ export interface CapabilityItem {
   stateSummary?: ToolStateSummary;
   /** The last sandbox verification, kept so a failed import keeps its reason. */
   verification?: CapabilityVerificationState | null;
+  /** An item the owner added may be edited; what ships with FRIDAY is read only. */
+  editable?: boolean;
+  /** Where an added item came from, as the main process saw it. */
+  source?: { type: string; url?: string; ref?: string };
+  language?: "js" | "python";
+  /** An added item nobody has checked: it is off until its test, or the owner's own switch. */
+  untested?: boolean;
+  untestedReason?: string;
+  /** Its files are not the ones that passed the check, so it is off until a new test. */
+  changedOnDisk?: boolean;
+  changedReason?: string;
+  /** It has nothing to run yet. */
+  draft?: boolean;
+  /** Its text reads as an order to the model or hides characters. */
+  warnings?: { where: string; text: string; reason: string }[];
+  /** What it needs that is not on this PC: programs, other items. */
+  needs?: string[];
+  /** Example requests, and words that mean this item (for a workflow `triggers` are the events that start it). */
+  phrases?: string[];
+  triggers?: unknown[];
+  keywords?: string[];
+  /** From the one run log: how often it ran, when last, how often it worked (percent), and how it does now. */
+  uses?: number;
+  lastRun?: number | null;
+  success?: number | null;
+  health?: "ok" | "warn" | "error" | null;
 }
 
 /** Risk tier of one tool action; an unknown tier reads as "exec". */

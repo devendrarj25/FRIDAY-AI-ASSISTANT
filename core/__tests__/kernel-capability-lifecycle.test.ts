@@ -1,5 +1,5 @@
 /**
- * FRIDAY · what the kernel loads on demand: modules (manifest-only boot, `module.sync` from the desktop), the
+ * FRIDAY · what the kernel loads on demand: the list of modules (manifests only, `module.sync` from the desktop), the
  * embedder and the model keep_alive table. The Python behaviour is in kernel/tests (test_modules_lazy.py,
  * test_capability_ttl.py, test_embedder.py, test_router_keep_alive.py, test_router_parallel_cleanup.py); this file
  * pins the desktop-side contract those tests rely on.
@@ -40,13 +40,13 @@ describe("module.sync", () => {
   });
 });
 
-describe("kernel modules load on demand", () => {
+describe("what the kernel holds and loads", () => {
   const modules = read("kernel/modules.py");
 
-  it("boot registers manifests and imports no module code", () => {
-    const loadAll = modules.slice(modules.indexOf("def load_all"), modules.indexOf("def _load("));
-    expect(loadAll).not.toContain("self._load(");
-    expect(loadAll).not.toContain("exec_module");
+  it("the kernel lists modules and never imports the code of one", () => {
+    expect(modules).toContain("def load_all");
+    expect(modules).not.toContain("exec_module");
+    expect(modules).not.toContain("importlib");
   });
 
   it("a manifest without an enabled key is off", () => {
@@ -54,9 +54,8 @@ describe("kernel modules load on demand", () => {
     expect(modules).not.toContain('manifest.get("enabled", True)');
   });
 
-  it("the kernel sweeps idle modules and the tuned embedder from one timer", () => {
+  it("the kernel sweeps the tuned embedder from one timer", () => {
     const main = read("kernel/main.py");
-    expect(main).toContain("modules.sweep()");
     expect(main).toContain("embedder.sweep_loaded()");
     expect(main).toContain("sweeper.cancel()");
   });

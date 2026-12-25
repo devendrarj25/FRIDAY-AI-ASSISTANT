@@ -2,12 +2,13 @@
  * FRIDAY · a workflow a Windows task asked for (`FRIDAY.exe --run-workflow <id>`)
  *
  * Main reads the argument, checks that the workflow is installed and on, and hands it over once. Here it takes the same
- * way as a workflow the schedule runner finds due: a read-only one runs its safe steps, anything with a write or exec
- * step (and every one under Ask every time) is filed in the governance queue and runs only after the owner's yes, as
- * the dial decides, and Stop everything holds it. The owner always reads what happened.
+ * way as a workflow the clock starts (`startByItself`): one that only reads runs, anything with a write or exec step (and
+ * every one under Ask every time) is filed in the governance queue and runs only after the owner's yes, as the dial
+ * decides, and Stop everything holds it. The owner always reads what happened.
  */
 import type { WorkflowPackManifest } from "../brain/workflow-forge";
-import { packIsReadOnly, type ScheduleGate, type ScheduleHost } from "./workflow-schedule";
+import { startByItself, type ScheduleGate, type ScheduleHost } from "./workflow-schedule";
+import type { TriggerBridge } from "./workflow-triggers";
 
 export type LaunchedWorkflow = { ok: boolean; id: string; name?: string; error?: string };
 
@@ -32,67 +33,55 @@ export async function runLaunchedWorkflow(
   host: WorkflowLaunchHost,
 ): Promise<LaunchOutcome> {
   const label = request.name || request.id;
-  const notRun = (why: string) => host.notice("Scheduled workflow not run", why, "warn");
-  if (!request.ok) {
-    notRun(request.error || `"${label}" could not be run.`);
+  const held = (why: string): LaunchOutcome => {
+    host.notice("Scheduled workflow not run", why, "warn");
     return "held";
-  }
+  };
+  if (!request.ok) return held(request.error || `"${label}" could not be run.`);
   const gate = host.gate();
-  if (gate.halted) {
-    notRun(`Stop everything is on, so ${label} was not run.`);
-    return "held";
-  }
+  if (gate.halted) return held(`Stop everything is on, so ${label} was not run.`);
   let pack: WorkflowPackManifest | undefined;
   try {
     pack = (await host.list()).find((item) => item.id === request.id);
   } catch {
     pack = undefined;
   }
-  if (!pack || !pack.enabled) {
-    notRun(`${label} is not installed or is turned off.`);
-    return "held";
-  }
-  const { id, name, steps } = pack;
-  if (packIsReadOnly(pack) && gate.level !== "strict") {
-    const result = await host
-      .run(id, { dryRun: true })
-      .catch((error: unknown) => ({ ok: false, steps: [], error: String(error) }));
-    if (result.ok) host.notice(`${name} finished`, `${result.steps.length} step(s) ran.`, "info");
-    else host.notice(`${name} failed`, String(result.error || "A step did not finish."), "warn");
-    return result.ok ? "ran" : "failed";
-  }
-  const detailOf = (result: { ok: boolean; steps: unknown[]; error?: string }, verb: string) => ({
-    ok: result.ok,
-    detail: result.ok ? `${result.steps.length} step(s) ${verb}` : (result.error ?? "failed"),
-  });
-  const writes = steps.filter((step) => step.risk !== "safe").length;
-  host.notice(
-    `${name} needs your yes`,
-    "A Windows task started it. It runs as your autonomy setting allows; see Approvals.",
-    "action",
-  );
-  try {
-    await host.submit({
-      id: `gov:workflow-launch:${id}:${(host.now ?? Date.now)()}`,
-      kind: "system",
-      title: `Scheduled workflow — ${name}`,
-      rationale: `A Windows task asked for ${name}. ${
-        writes ? `${writes} step(s) write or run something` : "It runs under Ask every time"
-      }, so it waits for your yes.`,
-      risk: pack.risk === "exec" ? "risky" : "review",
-      evidence: ["started by a Windows task", ...steps.slice(0, 5).map((step) => step.label)],
-      dryRun: async () => detailOf(await host.run(id, { dryRun: true }), "checked"),
-      apply: async () => {
-        // The yes may come much later: Stop everything still wins.
-        if (host.gate().halted) return { ok: false, detail: "Stop everything is on." };
-        return detailOf(await host.run(id, { dryRun: false }), "ran");
+  if (!pack || !pack.enabled) return held(`${label} is not installed or is turned off.`);
+  const at = (host.now ?? Date.now)();
+  const { name } = pack;
+  const outcome = await startByItself(
+    pack,
+    {
+      key: `gov:workflow-launch:${pack.id}:${at}`,
+      trigger: { kind: "windows-task", label: "a Windows task", at },
+      because: "was asked for by a Windows task",
+      halted: () => host.gate().halted,
+    },
+    {
+      ...host,
+      submit: (action) => {
+        host.notice(
+          `${name} needs your yes`,
+          "A Windows task started it. It runs as your autonomy setting allows; see Approvals.",
+          "action",
+        );
+        return host.submit(action);
       },
-    });
-  } catch (error) {
-    notRun(`${name}: ${String(error)}`);
-    return "failed";
-  }
-  return "filed";
+      tell: (_pack, result) => {
+        if (result.state === "waiting")
+          host.notice(
+            `${name} waits for you`,
+            result.waitingFor?.question ?? result.summary,
+            "action",
+          );
+        else if (result.ok) host.notice(`${name} finished`, result.summary, "info");
+        else
+          host.notice(`${name} failed`, String(result.error || "A step did not finish."), "warn");
+      },
+    },
+    gate,
+  );
+  return outcome === "known" ? "filed" : outcome;
 }
 
 /** The real stores, loaded only when a workflow was really asked for. */
@@ -105,7 +94,7 @@ async function defaultHost(): Promise<WorkflowLaunchHost> {
   ]);
   return {
     list: forge.listWorkflowPacks,
-    run: (id, options) => forge.runWorkflowPack(id, { dryRun: options.dryRun }),
+    run: (id, options) => forge.runWorkflowPack(id, options),
     submit: (action) => governance.submit(action),
     has: (id) => Boolean(governance.get(id)),
     gate: () => {
@@ -119,14 +108,14 @@ async function defaultHost(): Promise<WorkflowLaunchHost> {
         detail,
         level,
         source: "Workflows",
-        route: "/workflows",
+        route: "/workflows?section=activity",
       }),
   };
 }
 
 /**
- * Takes what is waiting now (a first start) and whatever a second start brings later. The answer unsubscribes. A bridge
- * without the two calls (the web preview) does nothing.
+ * Takes what is waiting now (a first start) and whatever a second start brings later, and starts the watch for the other
+ * triggers (workflow-watch.ts). The answer unsubscribes. A bridge without the calls (the web preview) does nothing.
  */
 export function attachWorkflowLaunch(
   bridge: WorkflowLaunchBridge | null | undefined,
@@ -135,6 +124,12 @@ export function attachWorkflowLaunch(
   if (!bridge?.takeLaunchWorkflows) return () => undefined;
   let live = true;
   let chain: Promise<unknown> = Promise.resolve();
+  let offTriggers: (() => void) | undefined;
+  if (loadHost === defaultHost)
+    void import("./workflow-watch")
+      .then(({ attachWorkflowTriggers }) => attachWorkflowTriggers(bridge as TriggerBridge))
+      .then((off) => (live ? (offTriggers = off) : off()))
+      .catch(() => undefined);
   const drain = () => {
     chain = chain.then(async () => {
       if (!live) return;
@@ -151,5 +146,6 @@ export function attachWorkflowLaunch(
   return () => {
     live = false;
     off?.();
+    offTriggers?.();
   };
 }

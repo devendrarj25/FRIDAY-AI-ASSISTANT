@@ -118,7 +118,7 @@ describe("agents discovery skills/role", () => {
       .list({ workspaceRoot })
       .items.find((entry) => entry.id.endsWith("tender-analysis-agent"));
     expect(item?.role).toBe("tender-analysis");
-    expect(item?.skills).toEqual(["tender.read", "docs.extract", "csv.parse", "text.summarise"]);
+    expect(item?.skills).toEqual(["tender.read", "docs.extract"]);
   });
 });
 

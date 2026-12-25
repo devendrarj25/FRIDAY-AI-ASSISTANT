@@ -95,6 +95,7 @@ import { forgetEverywhere } from "./brain/memory-fabric";
 import { looksSensitive, packTurnContext, profileFacts } from "./brain/memory-policy";
 import { memory as memoryStore, type MemoryTier } from "./self/memory-engine";
 import { coreBrain, TOOL_NAME_WORDS, type Cognition, type LateTools } from "./brain/core-brain";
+import { CAPABILITY_WORDS, type CapabilityKindTree } from "./brain/capability-words";
 import type { ToolManagementResult } from "./brain/tool-manager";
 import { considerCollaboration, type CollaborationDecision } from "./brain/multi-model";
 import { noteUnderstanding, recordCollaboration, recordDecision } from "./brain/decision-trace";
@@ -1233,10 +1234,13 @@ export function planRepair(input: {
 }
 
 /** What a new tool should do, said as the answer to that question; null when he asks something else or drops it. */
-function toolGoalOf(text: string): string | null {
+function toolGoalOf(text: string, tree: CapabilityKindTree): string | null {
   const said = text
     .trim()
-    .replace(/^(?:one\s+|a\s+tool\s+)?(?:that|which|to|jo|it\s+should)\s+/i, "");
+    .replace(
+      /^(?:one\s+|an?\s+(?:tool|skill|plugin|agent|workflow|module)\s+)?(?:that|which|to|jo|it\s+should)\s+/i,
+      "",
+    );
   if (said.split(/\s+/).length < 2 || /\?\s*$/.test(text)) return null;
   if (
     /^(?:no|nahi|nahin|cancel|leave|forget|never\s?mind|rehne|chhodo|what|how|why|who|when|where)\b/i.test(
@@ -1244,8 +1248,20 @@ function toolGoalOf(text: string): string | null {
     )
   )
     return null;
-  return `create a tool that ${said}`;
+  return `create ${CAPABILITY_WORDS[tree].a} that ${said}`;
 }
+/** "Yes", "haan kar do", "हाँ करो", "do it": to what an agent has just shown. */
+const YES_DO_IT =
+  /^\s*(?:(?:yes|yeah|yep|ok|okay|sure|haan?|ji|theek hai|thik hai|हाँ|हां|जी|ठीक है)[\s,.!।]*)*(?:(?:please\s+)?(?:do it|go ahead|do that|go on|proceed)|kar\s*do|kardo|karo|कर\s*दो|करो)?[\s.!।]*$/iu;
+/** The stage of the flow chart a command about each kind is shown at. */
+const STAGE_OF_KIND: Record<CapabilityKindTree, string> = {
+  tools: "agents.tools",
+  skills: "agents.skills",
+  plugins: "agents.skills",
+  agents: "agents.registry",
+  workflows: "agents.workflows",
+  modules: "agents.modules",
+};
 /** "Can you …", "kya tum … kar sakti ho", "क्या तुम … कर सकती हो". */
 const ABILITY_ASK =
   /^\s*(?:friday[,\s]+)?(?:can|could)\s+you\b|^\s*kya\s+(?:tum|aap)\b.*\bsak(?:ti|te|ta)\s+ho\b|^\s*क्या\s+(?:तुम|आप)\s.*सक(?:ती|ते|ता)\s+हो/iu;
@@ -1328,6 +1344,10 @@ class BrainStore {
   private failedTool: { runId: string; text: string } | null = null;
   /** The run that asked what a new tool should do: the next line says it. */
   private toolGoalAskedIn: string | null = null;
+  /** What the owner is making there: a tool, a skill, an agent … */
+  private goalKind: CapabilityKindTree = "tools";
+  /** An agent showed what it would change; a yes on the very next turn lets that run go on. */
+  private agentOffer: { after: string; runId: string } | null = null;
 
   private desktopListenersReady = false;
   // Guards against a desktop request that never reports back: without it the
@@ -3116,6 +3136,18 @@ class BrainStore {
       toBrain(undefined, asked.line);
       return;
     }
+    const offer = this.agentOffer;
+    this.agentOffer = null;
+    if (offer && offer.after === this.state.runs[1]?.id && YES_DO_IT.test(text)) {
+      stampUnderstanding("the owner said yes to what the agent showed");
+      void this.manageToolTurn(run, [text, work], surface, {
+        otherwise: answerOrThink,
+        phrase: toBrain,
+        answered: () => undefined,
+        offer: offer.runId,
+      });
+      return;
+    }
     // "Why did it fail" right after a tool that did not work is about that tool, not the terminal's last command.
     const failed = this.failedTool;
     if (failed && WHY_FAILED.test(text) && failed.runId === this.state.runs[1]?.id) {
@@ -3126,7 +3158,7 @@ class BrainStore {
     // "Create a tool" - "What should it do?" - "turn celsius into fahrenheit": the answer is the order.
     const goal =
       this.toolGoalAskedIn === this.state.runs[1]?.id && !TOOL_NAME_WORDS.test(text)
-        ? toolGoalOf(text)
+        ? toolGoalOf(text, this.goalKind)
         : null;
     this.toolGoalAskedIn = null;
     if (goal || TOOL_NAME_WORDS.test(work) || ABILITY_ASK.test(text)) {
@@ -3144,8 +3176,8 @@ class BrainStore {
   }
 
   /**
-   * One tool command of the owner (tool-manager.ts), answered as it happened: no model is needed for a list, a state
-   * or a change, so the answer is the same with none reachable. Only the output of a tool he ran is handed to the
+   * One command of the owner about a tool, skill, plugin, agent, workflow or module (tool-manager.ts), answered as it
+   * happened: no model is needed for a list, a state or a change, so the answer is the same with none reachable. Only the output of a tool he ran is handed to the
    * model to phrase, when there is one. His own line is read first: the resolved one may carry a note about context.
    */
   private async manageToolTurn(
@@ -3156,6 +3188,8 @@ class BrainStore {
       otherwise: () => void;
       phrase: (managed: ToolManagementResult) => void;
       answered: () => void;
+      /** The run this line says yes to. */
+      offer?: string;
     },
   ) {
     let managed: ToolManagementResult | null = null;
@@ -3163,13 +3197,25 @@ class BrainStore {
     try {
       // Loaded on first use, so the manager stays out of the first bundle.
       const manager = await import("./brain/tool-manager");
-      const work = lines.find((line) => manager.parseToolCommand(line)) ?? lines[0];
-      const command = manager.parseToolCommand(work);
+      if (next.offer)
+        managed = await manager.acceptOffer(next.offer, {
+          voice: surface === "voice",
+          runId: run.id,
+        });
+      if (managed) spoken = manager.spokenAnswer(managed);
+      const work = lines.find((line) => manager.parseCapabilityCommand(line)) ?? lines[0];
+      const found = manager.parseCapabilityCommand(work);
+      const command = found?.command;
       // "Can you merge a.pdf and b.pdf" is a request; "can you download a video" asks what she is able to do.
       const polite =
         command?.kind === "can-do" && !command.explicit && !ANY_THING.test(command.ask);
-      if (command && !polite && !manager.installerOwns(work, command)) {
-        managed = await manager.manageToolsFromPrompt(work, {
+      if (
+        !next.offer &&
+        command &&
+        !polite &&
+        !(found.tree === "tools" && manager.installerOwns(work, command))
+      ) {
+        managed = await manager.manageCapabilitiesFromPrompt(work, {
           voice: surface === "voice",
           runId: run.id,
         });
@@ -3185,8 +3231,16 @@ class BrainStore {
         next.otherwise();
         return;
       }
-      this.noteTurn(run, "agents.tools", `tool command: ${managed.kind}`);
-      if (managed.kind === "create-ask") this.toolGoalAskedIn = run.id;
+      this.noteTurn(
+        run,
+        STAGE_OF_KIND[managed.tree ?? "tools"],
+        `${CAPABILITY_WORDS[managed.tree ?? "tools"].one} command: ${managed.kind}`,
+      );
+      this.agentOffer = managed.offer ? { after: run.id, runId: managed.offer.runId } : null;
+      if (managed.kind === "create-ask") {
+        this.toolGoalAskedIn = run.id;
+        this.goalKind = managed.tree ?? "tools";
+      }
       if (managed.kind === "run" && !managed.ok)
         this.failedTool = { runId: run.id, text: managed.text };
       this.noteTurnExtras(run.id, {

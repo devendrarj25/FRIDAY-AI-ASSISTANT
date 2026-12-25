@@ -12,6 +12,7 @@ const ROOT = path.resolve(__dirname, "../..");
 const require_ = createRequire(import.meta.url);
 const pluginsHost = require_(path.join(ROOT, "electron/plugins.cjs")) as {
   HOOKS: string[];
+  setEnabled: (root: string, id: string, enabled: boolean) => { ok: boolean; error?: string };
   dispatch: (
     roots: { workspaceRoot: string },
     hook: string,
@@ -22,6 +23,7 @@ const capabilities = require_(path.join(ROOT, "electron/capabilities.cjs")) as {
   list: (roots: { appRoot?: string | null; workspaceRoot?: string | null }) => {
     items: { id: string; tree: string; enabled: boolean; path: string }[];
   };
+  invalidate: () => void;
 };
 
 function walkPluginJson(dir: string, out: string[] = []): string[] {
@@ -95,13 +97,7 @@ describe("shipped plugin catalog", () => {
   });
 
   it("turn-complete-log actually writes when dispatched enabled in a workspace copy", async () => {
-    const src = path.join(ROOT, "plugins", "installed", "turn-complete-log");
-    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "friday-plugin-cat-"));
-    const dest = path.join(workspace, "plugins", "installed", "turn-complete-log");
-    fs.cpSync(src, dest, { recursive: true });
-    const manifest = JSON.parse(fs.readFileSync(path.join(dest, "plugin.json"), "utf8"));
-    manifest.enabled = true;
-    fs.writeFileSync(path.join(dest, "plugin.json"), JSON.stringify(manifest, null, 2));
+    const { workspace } = enableCopy("turn-complete-log");
     const result = await pluginsHost.dispatch({ workspaceRoot: workspace }, "on-turn-complete", {
       runId: "catalog-probe",
       ms: 12,
@@ -114,13 +110,14 @@ describe("shipped plugin catalog", () => {
     fs.rmSync(workspace, { recursive: true, force: true });
   }, 60000);
 
+  /** A private copy of a shipped plugin, switched on by the owner (its own "enabled" word would not do). */
   function enableCopy(slug: string) {
     const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "friday-plugin-lib-"));
     const dest = path.join(workspace, "plugins", "installed", slug);
     fs.cpSync(path.join(ROOT, "plugins", "installed", slug), dest, { recursive: true });
-    const manifest = JSON.parse(fs.readFileSync(path.join(dest, "plugin.json"), "utf8"));
-    manifest.enabled = true;
-    fs.writeFileSync(path.join(dest, "plugin.json"), JSON.stringify(manifest, null, 2));
+    capabilities.invalidate();
+    const on = pluginsHost.setEnabled(workspace, slug, true);
+    if (!on.ok) throw new Error(on.error);
     return { workspace, dest };
   }
 

@@ -45,6 +45,34 @@ export const SENSE_LABEL: Record<SenseId, string> = {
   clipboard: "Clipboard",
 };
 
+/**
+ * Senses only the plugins hear: they are events (a file arrived, a call started), never a line of the assistant's own
+ * conduct, so they are kept beside `SENSE_IDS`. Each is off until the owner turns it on.
+ */
+export const PLUGIN_SENSE_IDS = ["downloads", "meeting"] as const;
+export type PluginSenseId = (typeof PLUGIN_SENSE_IDS)[number];
+
+export const PLUGIN_SENSE_TOGGLE: Record<PluginSenseId, string> = {
+  downloads: "senseDownloads",
+  meeting: "senseMeeting",
+};
+export const PLUGIN_SENSE_LABEL: Record<PluginSenseId, string> = {
+  downloads: "Downloads",
+  meeting: "Calls and meetings",
+};
+export const PLUGIN_SENSE_HINT: Record<PluginSenseId, string> = {
+  downloads: "Names and sizes of new files. Nothing is opened",
+  meeting: "Whether a call holds the microphone. Nothing is heard",
+};
+
+/** Every switch a plugin may need, by its settings key: what it is called and what it means. */
+export function senseSwitch(toggle: string): { label: string; hint: string } | null {
+  const own = SENSE_IDS.find((id) => SENSE_TOGGLE[id] === toggle);
+  if (own) return { label: SENSE_LABEL[own], hint: senseHint(own) };
+  const extra = PLUGIN_SENSE_IDS.find((id) => PLUGIN_SENSE_TOGGLE[id] === toggle);
+  return extra ? { label: PLUGIN_SENSE_LABEL[extra], hint: PLUGIN_SENSE_HINT[extra] } : null;
+}
+
 /** Minimum gap between two kept events of the same sense. Tests inject a shorter gap. */
 export const SENSE_MIN_GAP_MS: Record<SenseId, number> = {
   foreground: 15_000,
@@ -116,6 +144,7 @@ export function senseHint(id: SenseId): string {
 export function stopAllPatch(): Record<string, boolean> {
   const patch: Record<string, boolean> = {};
   for (const id of SENSE_IDS) patch[SENSE_TOGGLE[id]] = false;
+  for (const id of PLUGIN_SENSE_IDS) patch[PLUGIN_SENSE_TOGGLE[id]] = false;
   return patch;
 }
 
@@ -248,9 +277,15 @@ export function ingestSenses(input: {
   return { events, memory };
 }
 
-/** The visible line. Off means she is not watching. */
-export function watchingLine(switches: SenseSwitches): string {
-  const on = SENSE_IDS.filter((id) => switches[id]);
+/** The visible line. Off means she is not watching. `toggles` adds the switches that only the plugins hear. */
+export function watchingLine(
+  switches: SenseSwitches,
+  toggles: Record<string, boolean> = {},
+): string {
+  const on: string[] = [
+    ...SENSE_IDS.filter((id) => switches[id]),
+    ...PLUGIN_SENSE_IDS.filter((id) => toggles[PLUGIN_SENSE_TOGGLE[id]] === true),
+  ];
   if (!on.length) return "FRIDAY is not watching.";
   return `FRIDAY is watching: ${on.join(", ")}.`;
 }

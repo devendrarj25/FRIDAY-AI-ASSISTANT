@@ -4,6 +4,7 @@ const path = require("node:path");
 const os = require("node:os");
 const crypto = require("node:crypto");
 const { execFileSync } = require("node:child_process");
+const agentFiles = require("../../../electron/agent-files.cjs");
 
 const SKIP = new Set([
   "node_modules",
@@ -95,9 +96,9 @@ function readText(file, limit = 200000) {
   }
 }
 
-const DEFAULT_FOLDER = process.cwd();
+const DEFAULT_FOLDER = agentFiles.defaultFolder("Documents");
 
-function plan(input = {}) {
+async function plan(input = {}, ctx = {}) {
   const folder = input.folder || DEFAULT_FOLDER;
   const maxDepth = Number(input.maxDepth) || 3;
   if (!fs.existsSync(folder)) return missing(folder);
@@ -105,26 +106,17 @@ function plan(input = {}) {
   walk(folder, 0, maxDepth, (file) => {
     if (/\.pdf$/i.test(file.name)) files.push(file);
   });
-  const seen = new Map();
   const extras = [];
-  for (const file of files) {
-    let key;
-    try {
-      key = `${file.bytes}:${hashOf(file.path)}`;
-    } catch {
-      continue;
-    }
-    if (!seen.has(key)) {
-      seen.set(key, file.name);
-      continue;
-    }
-    extras.push({
-      ...file,
-      size: humanSize(file.bytes),
-      duplicateOf: seen.get(key),
-      reason: "duplicate pdf",
-    });
-  }
+  // Only files that are the same to the last byte: a shared beginning and size prove nothing.
+  for (const [first, ...rest] of await agentFiles.sameFiles(files, { signal: ctx.signal }))
+    for (const file of rest)
+      extras.push({
+        ...file,
+        size: humanSize(file.bytes),
+        duplicateOf: first.name,
+        sameAs: first.path,
+        reason: `the same as ${path.relative(folder, first.path)}`,
+      });
   const reclaimBytes = extras.reduce((s, f) => s + f.bytes, 0);
   return {
     ok: true,
@@ -138,24 +130,15 @@ function plan(input = {}) {
   };
 }
 
-async function run(input = {}) {
-  const preview = plan(input);
+async function run(input = {}, ctx = {}) {
+  const preview = await plan(input, ctx);
   if (!preview.ok) return preview;
   const dryRun = input.dryRun !== false;
   if (dryRun) return { ...preview, dryRun: true, deleted: [] };
   if (!input.approved)
     return { ...preview, dryRun: true, error: "Deletion requires an approved plan." };
-  const deleted = [];
-  const failed = [];
-  for (const file of preview.candidates || []) {
-    try {
-      fs.rmSync(file.path, { force: true, recursive: Boolean(file.recursive) });
-      deleted.push(file.name);
-    } catch (error) {
-      failed.push({ name: file.name, error: String(error.message || error) });
-    }
-  }
-  return { ...preview, dryRun: false, deleted, failed, freed: preview.reclaim };
+  const done = await agentFiles.removeAll(preview.candidates, input, ctx);
+  return { ...preview, dryRun: false, ...done, freed: agentFiles.freed(preview.candidates, done) };
 }
 
 module.exports = { plan, run };

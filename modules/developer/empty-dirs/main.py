@@ -8,6 +8,8 @@ import tempfile
 
 from pathlib import Path
 
+from friday_kit import SKIP_DIRS
+
 MANIFEST = None
 
 
@@ -31,29 +33,6 @@ def _resolve(tools, listing: dict, path: str):
             continue
     return None
 
-_SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "dist", ".friday"}
-
-
-def _iter_paths(root: Path, files_only: bool = False, limit: int = 4000):
-    count = 0
-    if root.is_file():
-        yield root
-        return
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [name for name in dirnames if name not in _SKIP_DIRS]
-        base = Path(dirpath)
-        if not files_only:
-            for name in dirnames:
-                yield base / name
-                count += 1
-                if count >= limit:
-                    return
-        for name in filenames:
-            yield base / name
-            count += 1
-            if count >= limit:
-                return
-
 
 async def run(tools, folder: str = ".") -> dict:
 
@@ -68,7 +47,7 @@ async def run(tools, folder: str = ".") -> dict:
 
     empty = []
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [name for name in dirnames if name not in _SKIP_DIRS]
+        dirnames[:] = [name for name in dirnames if name not in SKIP_DIRS]
         if not dirnames and not filenames:
             rel = str(Path(dirpath).relative_to(root)).replace("\\", "/")
             if rel != ".":

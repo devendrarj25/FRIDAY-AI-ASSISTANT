@@ -163,17 +163,19 @@ describe("a private toolkit output is never spoken", () => {
   });
 
   it("the chat turn withholds a private run from the model and keeps it for the owner", async () => {
-    const { readFileSync } = await import("node:fs");
-    const path = await import("node:path");
-    const brain = readFileSync(
-      path.join(__dirname, "../../src/lib/friday/brain/core-brain.ts"),
-      "utf8",
-    );
-    expect(brain).toMatch(
-      /if \(tool\.private\)\s*ownerOnly\.push\(\{ label: tool\.name, text: ownerView\(tool\.value\) \}\);/,
-    );
-    expect(brain).toMatch(
-      /tool\.private\s*\?\s*`Your "\$\{tool\.name\}" tool \$\{WITHHELD_OUTPUT\}: it is private/,
-    );
+    const { joinCapabilityRun } = await import("../../src/lib/friday/brain/capability-results");
+    for (const kind of ["tool", "skill", "plugin", "agent", "workflow", "module"] as const) {
+      const joined = joinCapabilityRun(kind, {
+        id: "x",
+        name: "Vault",
+        ok: true,
+        detail: "ran",
+        value: { password: "hunter2" },
+        private: true,
+      });
+      expect(joined.evidence).not.toContain("hunter2");
+      expect(joined.evidence).toContain("it is private");
+      expect(joined.ownerOnly).toEqual({ label: "Vault", text: "hunter2" });
+    }
   });
 });

@@ -12,6 +12,7 @@
  */
 
 import kernelApi, { type KernelInFlightStep, type KernelStepResult } from "../kernel-api";
+import { watchOpenAgentRuns } from "./agent-scheduler";
 import { autonomousCore } from "./autonomous-core";
 import { autonomy } from "./autonomy";
 import { parallelParts, taskGraph, withEarlier, type RunnerResult } from "./task-graph";
@@ -401,6 +402,7 @@ const MAX_GATES = 8;
 export function registerTaskRunners(): void {
   if (wired) return;
   wired = true;
+  watchOpenAgentRuns();
 
   // A cancelled graph cancels the kernel task its waiting step belongs to, and one whose id has not arrived yet.
   taskGraph.onCancel((graph) => {

@@ -196,6 +196,13 @@ export const isWarning = (s: DoctorStatus) => s === "Warning" || s === "Outdated
 /** A problem FRIDAY needs fixed. An optional add-on that is not installed is not one. */
 export const isProblemCheck = (check: Pick<DoctorCheck, "status" | "optional">) =>
   isProblem(check.status) && !check.optional;
+/**
+ * One row for each check: the voice and hardware rows are read again at the end of a scan, and the later reading takes
+ * the place of the first instead of standing beside it.
+ */
+export function latestById<T extends { id: string }>(checks: readonly T[]): T[] {
+  return [...new Map(checks.map((check) => [check.id, check])).values()];
+}
 export const isHealthy = (s: DoctorStatus) => s === "Ready" || s === "Running";
 
 /**
@@ -433,14 +440,14 @@ class DoctorStore {
       // Cross-mode routing sync is a renderer-side truth: it compares what a
       // typed chat turn and an Auto Mode voice turn would really route to,
       // right now, from the same shared stores.
-      this.state.checks = [
+      this.state.checks = latestById([
         ...this.state.checks,
         await this.crossModeCheck(),
         ...waveCapabilityChecks({ toggles: preferences.getSnapshot().toggles }),
         ...voiceLayerChecks(voiceDoctorMarks(), earsDoctorInput()),
         ...fridayVoiceDoctorRows(),
         ...sttLadderChecks(),
-      ].map((check) => {
+      ]).map((check) => {
         const enriched = enrichCheck(check, this.triedIds);
         if (enriched.repairKind === "none-needed") this.triedIds.delete(check.id);
         return enriched;

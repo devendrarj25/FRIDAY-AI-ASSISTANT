@@ -8,20 +8,11 @@
 // so they stay on their own pages. This module does not write the workspace
 // — installPack() in capabilities.cjs remains the single writer. Git clone
 // reuses skill-pack.stageGitClone.
-const fs = require("fs");
-const path = require("path");
-const skillPack = require("./skill-pack.cjs");
+const kinds = require("./capability-kinds.cjs");
 const packShape = require("./pack-shape.cjs");
+const toolPack = require("./tool-pack.cjs");
 
-const KIND_FILES = {
-  "plugin.json": "plugins",
-  "module.json": "modules",
-  "agent.json": "agents",
-  "tool.json": "tools",
-  "workflow.json": "workflows",
-  "skill.json": "skills",
-};
-
+const { declaredTree } = packShape;
 const MODULE_SEGMENTS = new Set([
   "ai",
   "system",
@@ -31,17 +22,6 @@ const MODULE_SEGMENTS = new Set([
   "ui",
   "custom",
   "installed",
-]);
-
-const IGNORED = new Set([
-  "node_modules",
-  ".git",
-  ".venv",
-  "__pycache__",
-  ".cache",
-  "__MACOSX",
-  "dist",
-  "release",
 ]);
 
 const DEFAULT_MODULE_CODE = `"""FRIDAY module (healed import). Dry-run inspect of a folder via fs.read."""
@@ -63,55 +43,6 @@ async def run(tools, folder="."):
 def self_test(payload=None):
     return {"ok": True, "loaded": True, "name": (MANIFEST or {}).get("name")}
 `;
-
-const slugify = (value) =>
-  String(value || "")
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-
-function canonicalTree(value) {
-  const key = String(value || "")
-    .trim()
-    .toLowerCase()
-    .replace(/[\s_]+/g, "-");
-  if (!key) return null;
-  if (
-    key === "skills" ||
-    key === "plugins" ||
-    key === "tools" ||
-    key === "agents" ||
-    key === "modules" ||
-    key === "workflows" ||
-    key === "models"
-  )
-    return key;
-  return null;
-}
-
-function declaredTree(pack) {
-  const p = pack || {};
-  const aliases = {
-    skill: "skills",
-    plugin: "plugins",
-    tool: "tools",
-    agent: "agents",
-    "ai-agent": "agents",
-    assistant: "agents",
-    module: "modules",
-    extension: "modules",
-    workflow: "workflows",
-    model: "models",
-  };
-  const raw = String(p.tree || p.kind || p.type || p.manifestName || "")
-    .trim()
-    .toLowerCase()
-    .replace(/[\s_]+/g, "-");
-  if (!raw) return null;
-  if (canonicalTree(raw)) return canonicalTree(raw);
-  return aliases[raw] || null;
-}
 
 function nestedManifest(pack) {
   const extra = pack && pack.manifest && typeof pack.manifest === "object" ? pack.manifest : {};
@@ -138,26 +69,21 @@ function pickSegment(pack) {
   return MODULE_SEGMENTS.has(raw) ? raw : "custom";
 }
 
+/** The entry a module says it has, or the usual name for the code it brings. Never a path outside the pack. */
 function pickEntry(pack) {
   const extra = nestedManifest(pack);
-  const raw = String(pack.entry || extra.entry || "").trim();
-  if (raw) return raw.replace(/^[\\/]+/, "");
+  const said = kinds.safeEntry(pack.entry || extra.entry);
+  if (said) return said;
   const code = String(pack.code || extra.code || "");
-  if (code.includes("module.exports") || /exports\.run\s*=/.test(code)) return "index.cjs";
+  if (toolPack.isModuleCode(code)) return "index.mjs";
+  if (code.includes("module.exports") || /exports\.\w+\s*=/.test(code)) return "index.cjs";
   return "main.py";
 }
 
-function pickUi(pack) {
-  const extra = nestedManifest(pack);
-  const ui = pack.ui || extra.ui;
-  if (!ui || typeof ui !== "object" || Array.isArray(ui)) return undefined;
-  const page = String(ui.page || "").trim();
-  const icon = String(ui.icon || "").trim();
-  if (!page && !icon) return undefined;
-  return { ...(page ? { page } : {}), ...(icon ? { icon } : {}) };
-}
-
-/** Fill the modules-tree fields. Never enables the pack. */
+/**
+ * Fills the modules-tree fields and keeps everything the pack brought (actions, params, data, views, inputs, risk). A
+ * module without code gets a starting point to change and is a draft. Never enables the pack.
+ */
 function healModulePack(pack) {
   if (!looksLikeModule(pack)) {
     const tree = declaredTree(pack);
@@ -168,260 +94,61 @@ function healModulePack(pack) {
     };
   }
   const extra = nestedManifest(pack);
-  const slug = slugify(pack.id || pack.slug || pack.name);
+  const slug = toolPack.slugify(pack.id || pack.slug || pack.name, "module");
   if (!slug) return { ok: false, error: "The pack needs an id." };
-  const name = String(pack.name || slug);
-  const description = String(pack.description || pack.summary || pack.name || slug).trim();
-  const entry = pickEntry(pack);
-  const ui = pickUi(pack);
+  const bad = kinds.entryProblem(pack.entry || extra.entry);
+  if (bad) return { ok: false, refused: "entry", error: bad };
+  const kept = kinds.carry(pack);
   const segment = pickSegment(pack);
-  const permissions = Array.isArray(pack.permissions)
-    ? pack.permissions.map(String)
-    : Array.isArray(extra.permissions)
-      ? extra.permissions.map(String)
-      : [];
-  const code = pack.code || extra.code || "";
-  const missingDescription = !String(pack.description || pack.summary || "").trim();
-  const missingCode = !String(code).trim();
+  const code = String(pack.code || extra.code || "");
+  const files = Array.isArray(pack.files) ? pack.files : [];
+  const entry = pickEntry(pack);
+  // Files but not the one it names: nothing is invented, the install says which one is missing.
+  const missingCode = !code.trim();
+  const draft =
+    missingCode && !files.some((file) => /\.(?:[cm]?js|pyw?)$/i.test(String(file?.path)));
+  const described = String(pack.description || pack.summary || extra.description || "").trim();
   const healed = {
+    ...kept,
     tree: "modules",
     segment,
     slug,
     id: slug,
-    name,
-    description,
-    category: String(pack.category || segment),
-    permissions,
-    entry,
-    author: String(pack.author || "imported"),
+    name: String(kept.name || slug),
+    description: described || String(kept.name || slug),
+    category: String(kept.category || segment),
+    permissions: Array.isArray(kept.permissions) ? kept.permissions.map(String) : [],
+    entry: draft ? "main.py" : entry,
+    author: String(kept.author || "imported"),
     enabled: false,
-    ...(ui ? { ui } : {}),
-    code: missingCode ? DEFAULT_MODULE_CODE : String(code),
-    files: Array.isArray(pack.files) ? pack.files : [],
-    ...(pack.selfTest ? { selfTest: pack.selfTest } : {}),
-    healed: Boolean(missingDescription || missingCode || !pack.tree || !pack.entry),
+    ...(draft
+      ? { code: DEFAULT_MODULE_CODE, draft: true }
+      : missingCode
+        ? {}
+        : { code, ...(code.trim() === DEFAULT_MODULE_CODE.trim() ? { draft: true } : {}) }),
+    files,
+    healed: Boolean(!described || missingCode || !pack.tree || !pack.entry),
   };
   return { ok: true, pack: healed };
 }
 
-function flattenPayload(payload) {
-  return skillPack.flattenPayload(payload);
-}
-
 function prepareModulesOnly(payload, extra = {}) {
-  const items = flattenPayload(payload);
-  const nonModuleKinds = new Set(
-    extra.nonModuleKinds || extra.nonSkillKinds || extra.nonToolKinds || extra.nonAgentKinds || [],
-  );
-  const packs = [];
-  let skipped = 0;
-  for (const item of items) {
-    const mismatch = packShape.crossSectionMismatch(item, "modules");
-    if (mismatch) {
-      skipped += 1;
-      nonModuleKinds.add(mismatch.tree);
-      continue;
-    }
-    if (!looksLikeModule(item)) {
-      skipped += 1;
-      const tree = declaredTree(item) || packShape.detectPackShape(item).tree;
-      if (tree) nonModuleKinds.add(tree);
-      continue;
-    }
-    const healed = healModulePack(item);
-    if (!healed.ok) {
-      skipped += 1;
-      continue;
-    }
-    packs.push(healed.pack);
-  }
-  if (!packs.length) {
-    const mismatch = packShape.kindListMismatch(nonModuleKinds, "modules");
-    if (mismatch) {
-      return { ok: false, error: packShape.refuseError("modules", mismatch), skipped };
-    }
-    const named = [...nonModuleKinds].filter((k) => k !== "modules");
-    const other = named.length ? named.join(", ") : extra.otherHint || "non-module files";
-    return {
-      ok: false,
-      error: `Modules page only accepts module packs (manifest.json with entry and permissions, optional ui, or JSON with tree "modules"). ${other} belong on their own pages.`,
-      skipped,
-    };
-  }
-  return { ok: true, packs, skipped, healed: packs.filter((p) => p.healed).length };
-}
-
-function walkFiles(dir, base = dir, out = []) {
-  let entries = [];
-  try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return out;
-  }
-  for (const entry of entries) {
-    if (IGNORED.has(entry.name)) continue;
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) walkFiles(full, base, out);
-    else if (entry.isFile())
-      out.push({
-        name: entry.name,
-        full,
-        rel: path.relative(base, full).replace(/\\/g, "/"),
-      });
-  }
-  return out;
-}
-
-function readText(file, limit = 262_144) {
-  try {
-    if (!file || !fs.existsSync(file) || fs.statSync(file).size > limit) return "";
-    return fs.readFileSync(file, "utf8");
-  } catch {
-    return "";
-  }
-}
-
-function readJson(file) {
-  try {
-    const data = JSON.parse(fs.readFileSync(file, "utf8"));
-    return data && typeof data === "object" ? data : null;
-  } catch {
-    return null;
-  }
-}
-
-function siblingModuleCode(dir) {
-  for (const name of ["main.py", "index.cjs", "index.js", "index.mjs"]) {
-    const file = path.join(dir, name);
-    if (fs.existsSync(file) && fs.statSync(file).isFile()) return readText(file);
-  }
-  return "";
-}
-
-function extraFiles(dir, skipNames) {
-  const skip = new Set(skipNames);
-  const files = [];
-  for (const entry of walkFiles(dir)) {
-    if (skip.has(entry.name)) continue;
-    if (!/\.(md|txt|json|mjs|js|cjs|py)$/i.test(entry.name)) continue;
-    const content = readText(entry.full);
-    if (!content) continue;
-    files.push({ path: entry.rel || entry.name, content });
-  }
-  return files;
+  return kinds.preparePacks("modules", payload, {
+    heal: healModulePack,
+    looksLike: looksLikeModule,
+    needs: 'manifest.json with entry and permissions, optional ui, or JSON with tree "modules"',
+    otherKinds: extra.nonModuleKinds || extra.otherKinds,
+    otherHint: extra.otherHint,
+  });
 }
 
 /** Walk a folder (or extracted zip) and return module packs plus other kinds seen. */
-function collectModulePacksFromDir(dir) {
-  const packs = [];
-  const nonModuleKinds = new Set();
-  const seen = new Set();
-  if (!dir || !fs.existsSync(dir)) return { packs, nonModuleKinds: [] };
-
-  const files = walkFiles(dir);
-  for (const file of files) {
-    const kind = KIND_FILES[file.name.toLowerCase()];
-    if (kind && kind !== "modules") nonModuleKinds.add(kind);
-    if (file.name.toLowerCase() === "manifest.json") {
-      const data = readJson(file.full) || {};
-      const folder = path.dirname(file.full);
-      const shape = packShape.detectPackShape({
-        ...data,
-        filename: file.name,
-        code: data.code || siblingModuleCode(folder),
-      });
-      const tree = declaredTree(data) || shape.tree;
-      if (tree && tree !== "modules") nonModuleKinds.add(tree);
-    }
-  }
-
-  for (const file of files) {
-    if (file.name.toLowerCase() !== "module.json") continue;
-    const data = readJson(file.full) || {};
-    const folder = path.dirname(file.full);
-    const pack = {
-      ...data,
-      filename: file.name,
-      code: data.code || siblingModuleCode(folder),
-      files: extraFiles(
-        folder,
-        new Set(["module.json", "manifest.json", "main.py", "index.cjs", "index.js"]),
-      ),
-    };
-    const shape = packShape.detectPackShape(pack);
-    if (shape.tree && shape.tree !== "modules") {
-      nonModuleKinds.add(shape.tree);
-      continue;
-    }
-    const slug = slugify(pack.id || pack.slug || pack.name || path.basename(folder));
-    if (!slug || seen.has(slug)) continue;
-    seen.add(slug);
-    packs.push({
-      ...pack,
-      tree: data.tree || "modules",
-      manifestName: "module",
-      id: slug,
-      name: pack.name || slug,
-    });
-  }
-
-  for (const file of files) {
-    if (file.name.toLowerCase() !== "manifest.json") continue;
-    const data = readJson(file.full);
-    if (!data) continue;
-    const folder = path.dirname(file.full);
-    const pack = {
-      ...data,
-      filename: file.name,
-      code: data.code || siblingModuleCode(folder),
-      files: extraFiles(
-        folder,
-        new Set(["manifest.json", "module.json", "main.py", "index.cjs", "index.js"]),
-      ),
-    };
-    const shape = packShape.detectPackShape(pack);
-    if (shape.tree && shape.tree !== "modules") {
-      nonModuleKinds.add(shape.tree);
-      continue;
-    }
-    if (!looksLikeModule(pack)) continue;
-    const slug = slugify(data.id || data.slug || data.name || path.basename(folder));
-    if (!slug || seen.has(slug)) continue;
-    seen.add(slug);
-    packs.push({
-      ...pack,
-      tree: data.tree || "modules",
-      id: slug,
-      name: data.name || slug,
-    });
-  }
-
-  for (const file of files) {
-    if (!/\.json$/i.test(file.name)) continue;
-    const lower = file.name.toLowerCase();
-    if (lower === "module.json" || lower === "manifest.json") continue;
-    if (KIND_FILES[lower] && lower !== "module.json") continue;
-    const data = readJson(file.full);
-    if (!data) continue;
-    const folder = path.dirname(file.full);
-    const pack = {
-      ...data,
-      filename: file.name,
-      code: data.code || siblingModuleCode(folder),
-    };
-    const shape = packShape.detectPackShape(pack);
-    if (shape.tree && shape.tree !== "modules") {
-      nonModuleKinds.add(shape.tree);
-      continue;
-    }
-    if (!looksLikeModule(pack)) continue;
-    const slug = slugify(data.id || data.slug || data.name || file.name.replace(/\.json$/i, ""));
-    if (!slug || seen.has(slug)) continue;
-    seen.add(slug);
-    packs.push({ ...pack, tree: data.tree || "modules", id: slug, name: data.name || slug });
-  }
-
-  return { packs, nonModuleKinds: [...nonModuleKinds] };
+function collectModulePacksFromDir(dir, options = {}) {
+  const { otherKinds, ...found } = kinds.collectPacks("modules", dir, {
+    ...options,
+    looksLike: looksLikeModule,
+  });
+  return { ...found, nonModuleKinds: otherKinds };
 }
 
 module.exports = {

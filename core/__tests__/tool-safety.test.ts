@@ -591,8 +591,14 @@ describe("a folder nobody tested", () => {
     fs.writeFileSync(path.join(dir, "tool.json"), manifest({ enabled: true }));
     fs.writeFileSync(path.join(dir, "index.cjs"), OK);
     capabilities.invalidate();
-    expect(tools.find(roots, id)).toMatchObject({ enabled: false });
-    expect(await tools.invoke(roots, `${id}#go`, { text: "a" })).toMatchObject({ disabled: true });
+    expect(tools.find(roots, id)).toMatchObject({ enabled: false, untested: true });
+    // Not even a run that ignores the switch starts what nobody checked.
+    for (const ctx of [{}, { allowDisabled: true }])
+      expect(await tools.invoke(roots, `${id}#go`, { text: "a" }, ctx)).toMatchObject({
+        ok: false,
+        untested: true,
+        error: expect.stringMatching(/nobody has checked it/),
+      });
     expect((await check(id)).marked.enabledActions).toEqual(["go"]);
     expect(await tools.invoke(roots, `${id}#go`, { text: "a" })).toMatchObject({ ok: true });
   });

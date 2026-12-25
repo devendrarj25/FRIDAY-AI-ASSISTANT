@@ -5,8 +5,10 @@
  * hook of every subscriber (about 31 ms each, so a hook with a hundred subscribers took more than a second). A verified
  * plugin now gets one worker that stays up while the plugin is in use: it loads the plugin once, answers every command
  * and hook as a message, and goes away when the capability host stops the plugin (idle time, memory pressure, the kill
- * switch, quit). A pack that was not verified never comes here: it keeps running in its own throwaway isolated process
- * (electron/sandbox.cjs). The pool only moves messages; it decides nothing about what a plugin may do.
+ * switch, quit). All shipped plugins share one worker (`spec.standing`), which the cap on live workers does not count.
+ * A pack that was not verified never comes here: it keeps running in its own throwaway isolated process
+ * (electron/sandbox.cjs). The pool only moves messages; it decides nothing about what a plugin may do. What a plugin asks
+ * of FRIDAY (`{ type: "call" }`) is handed to `spec.onCall` and its answer goes back to the same worker.
  *
  * Bounded: at most `maxWorkers` live at once. A request for a new worker when all of them are busy answers POOL_FULL, and
  * the caller falls back to one isolated run, so nothing waits behind a full pool. A request that runs over its time kills
@@ -30,7 +32,7 @@ function coded(code, message, extra = {}) {
 /** The real worker: a node child process with an IPC channel, tracked so the kill switch and quit reach it. */
 function defaultSpawnWorker(spec) {
   const { spawn } = require("child_process");
-  const child = spawn(process.execPath, [spec.scriptFile], {
+  const child = spawn(process.execPath, [...(spec.nodeArgs || []), spec.scriptFile], {
     cwd: spec.cwd,
     windowsHide: true,
     shell: false,
@@ -105,7 +107,10 @@ function createPluginPool({
     if (workers.get(worker.key) === worker) workers.delete(worker.key);
     for (const [, waiter] of worker.pending) {
       clearTimer(waiter.timer);
-      waiter.reject(coded("WORKER_EXIT", `the plugin worker stopped: ${why}`));
+      // `begun`: the plugin had this one in hand when its worker ended, so it is not simply sent again.
+      waiter.reject(
+        coded("WORKER_EXIT", `the plugin worker stopped: ${why}`, { begun: Boolean(waiter.begun) }),
+      );
     }
     worker.pending.clear();
     if (!worker.ready.settled) {
@@ -145,6 +150,7 @@ function createPluginPool({
       key: spec.key,
       handle,
       pending: new Map(),
+      standing: spec.standing === true,
       info: null,
       lastUsedAt: clock(),
       ready: Object.assign(readyPromise, {
@@ -171,8 +177,16 @@ function createPluginPool({
         worker.ready.reject(coded("START_FAILED", String(message.error || "the plugin failed")));
         return;
       }
+      if (message.type === "call") {
+        if (!worker.closing) void answerCall(worker, spec, message);
+        return;
+      }
       const waiter = worker.pending.get(message.id);
       if (!waiter) return;
+      if (message.type === "begin") {
+        waiter.begin();
+        return;
+      }
       worker.pending.delete(message.id);
       clearTimer(waiter.timer);
       waiter.resolve(message);
@@ -207,12 +221,35 @@ function createPluginPool({
     return worker;
   }
 
+  /** What a plugin asked of FRIDAY, answered to its worker. Its own time limit stands still while the owner decides. */
+  async function answerCall(worker, spec, message) {
+    const waiter = worker.pending.get(message.job);
+    waiter?.hold();
+    let value;
+    try {
+      value =
+        typeof spec.onCall === "function"
+          ? await spec.onCall(message, { waiting: Boolean(waiter), kind: waiter?.op || "" })
+          : { ok: false, error: "FRIDAY does not answer this plugin here." };
+    } catch (error) {
+      value = { ok: false, error: String(error?.message || error) };
+    }
+    waiter?.release();
+    if (worker.closing) return;
+    try {
+      worker.handle.send({ type: "answer", call: message.call, value: value ?? { ok: true } });
+    } catch {
+      /* the worker is going away: its requests are rejected by its exit */
+    }
+  }
+
   /** The worker of `spec.key`, started if needed; null when the pool is full of busy workers. */
   function acquire(spec, startMs) {
     const existing = workers.get(spec.key);
     if (existing) return existing;
-    if (workers.size >= cap()) {
-      const idle = [...workers.values()]
+    const counted = [...workers.values()].filter((w) => !w.standing);
+    if (!spec.standing && counted.length >= cap()) {
+      const idle = counted
         .filter((w) => w.pending.size === 0)
         .sort((a, b) => a.lastUsedAt - b.lastUsedAt)[0];
       if (!idle) {
@@ -245,27 +282,55 @@ function createPluginPool({
     seq += 1;
     const id = `r${seq}`;
     return new Promise((resolve, reject) => {
-      const timer = setTimer(() => {
+      const expired = () => {
+        // Still in the line behind one the worker has in hand: that one's own clock says when the worker is stuck.
+        if (!waiter.begun && [...worker.pending.values()].some((other) => other.begun)) {
+          arm();
+          return;
+        }
         counters.timedOut += 1;
-        const waiter = worker.pending.get(id);
-        if (waiter) worker.pending.delete(id);
-        reject(coded("TIMEOUT", `the plugin did not answer in ${timeoutMs} ms`));
+        worker.pending.delete(id);
+        reject(
+          coded("TIMEOUT", `the plugin did not answer in ${timeoutMs} ms`, { begun: waiter.begun }),
+        );
         // A worker that stopped answering cannot be trusted with the next request.
         kill(worker, "request-timeout");
-      }, timeoutMs);
-      if (timer?.unref) timer.unref();
-      worker.pending.set(id, {
+      };
+      const arm = () => {
+        clearTimer(waiter.timer);
+        waiter.timer = setTimer(expired, timeoutMs);
+        if (waiter.timer?.unref) waiter.timer.unref();
+      };
+      let holds = 0;
+      const waiter = {
+        op: message.op,
+        begun: false,
+        timer: null,
+        // The clock of a request starts when its plugin starts on it, not while it stands in the line of the worker.
+        begin: () => {
+          waiter.begun = true;
+          arm();
+        },
+        hold: () => {
+          holds += 1;
+          clearTimer(waiter.timer);
+        },
+        release: () => {
+          holds -= 1;
+          if (holds === 0 && worker.pending.get(id) === waiter) arm();
+        },
         resolve: (reply) => {
           worker.lastUsedAt = clock();
           resolve(reply);
         },
         reject,
-        timer,
-      });
+      };
+      arm();
+      worker.pending.set(id, waiter);
       try {
         worker.handle.send({ ...message, id });
       } catch (error) {
-        clearTimer(timer);
+        clearTimer(waiter.timer);
         worker.pending.delete(id);
         kill(worker, "send-failed");
         reject(coded("WORKER_EXIT", String(error?.message || error)));

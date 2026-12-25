@@ -1,13 +1,142 @@
 {
+  "schema": 2,
   "name": "repo-import",
-  "version": "0.2.0",
-  "description": "Clone a Git repo, detect its stack and prepare a working environment.",
+  "title": "Project import",
+  "version": "1.0.0",
+  "summary": "Bring a Git project onto this PC and see at once what it is and how to start it.",
+  "description": "Give the address of a public Git project and a new folder. Preview checks the address and names the folder; Import copies the project there, reads what it is made of (Node, Python, Rust and more), and lists its start commands. Every import is kept in a list. Nothing of the project is run.",
   "category": "developer",
-  "permissions": ["fs.read", "fs.write", "git", "shell.cmd"],
+  "icon": "git-branch",
+  "permissions": ["fs.read", "fs.write", "git", "network", "shell.cmd"],
   "entry": "main.py",
-  "enabled": true,
-  "ui": {
-    "page": "Repo import",
-    "icon": "git-branch"
-  }
+  "enabled": false,
+  "keywords": ["import project", "clone", "git", "repository", "repo", "project laao"],
+  "phrases": [
+    "import the project {url}",
+    "import the git project {url} into {folder}",
+    "{url} wala project import karo",
+    "{url} प्रोजेक्ट इंपोर्ट करो"
+  ],
+  "actions": {
+    "preview": {
+      "title": "Check the address",
+      "summary": "Check the address and the folder; nothing is downloaded.",
+      "risk": "safe",
+      "network": false,
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["url"],
+        "properties": {
+          "url": {
+            "type": "string",
+            "title": "Project address",
+            "description": "An https address of a Git project.",
+            "maxLength": 500,
+            "examples": ["https://github.com/owner/project"]
+          },
+          "folder": {
+            "type": "string",
+            "format": "save",
+            "title": "New folder",
+            "description": "Where the project goes. Left empty: a new folder in projects with its name."
+          }
+        }
+      },
+      "example": { "url": "https://github.com/owner/project" }
+    },
+    "apply": {
+      "title": "Import",
+      "summary": "Copy the project into the new folder and say what it is.",
+      "risk": "exec",
+      "preview": "preview",
+      "timeoutMs": 600000,
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["url"],
+        "properties": {
+          "url": {
+            "type": "string",
+            "title": "Project address",
+            "description": "An https address of a Git project.",
+            "maxLength": 500,
+            "examples": ["https://github.com/owner/project"]
+          },
+          "folder": {
+            "type": "string",
+            "format": "save",
+            "title": "New folder",
+            "description": "Where the project goes. Left empty: a new folder in projects with its name."
+          }
+        }
+      },
+      "example": { "url": "https://github.com/owner/project" }
+    }
+  },
+  "data": {
+    "imports": {
+      "title": "Imported projects",
+      "key": "folder",
+      "limit": 200,
+      "full": "drop-oldest",
+      "fields": {
+        "name": { "type": "string", "label": "Project" },
+        "url": { "type": "string", "label": "Address" },
+        "folder": { "type": "string", "label": "Folder" },
+        "stack": { "type": "string", "label": "Made of" },
+        "at": { "type": "datetime", "label": "Imported" }
+      }
+    }
+  },
+  "views": [
+    {
+      "id": "form",
+      "type": "form",
+      "title": "Import a project",
+      "action": "apply",
+      "submit": "Import"
+    },
+    {
+      "id": "plan",
+      "type": "text",
+      "title": "What Import will do",
+      "action": "preview",
+      "text": "Copy {url} into {folder}. Nothing of the project is run."
+    },
+    {
+      "id": "summary",
+      "type": "tiles",
+      "title": "Imported",
+      "action": "apply",
+      "tiles": [
+        { "label": "Project", "value": "name" },
+        { "label": "Made of", "value": "stack" },
+        { "label": "Files", "value": "files" },
+        { "label": "Size", "value": "bytes", "format": "bytes" }
+      ]
+    },
+    {
+      "id": "commands",
+      "type": "table",
+      "title": "How to start it",
+      "action": "apply",
+      "source": "commands",
+      "columns": [
+        { "key": "command", "label": "Command" },
+        { "key": "from", "label": "Found in" }
+      ],
+      "empty": "The project names no start command. Read its README."
+    },
+    { "id": "about", "type": "text", "title": "About", "action": "apply", "source": "about" },
+    {
+      "id": "history",
+      "type": "table",
+      "title": "Imported projects",
+      "source": "data:imports",
+      "empty": "No project imported yet."
+    }
+  ],
+  "selfTest": { "export": "self_test", "input": {} },
+  "ui": { "page": "Project import", "icon": "git-branch" }
 }

@@ -1320,6 +1320,62 @@ function markReleaseContent({ target, manifestFile }) {
   fs.renameSync(temp, manifestFile);
 }
 
+/** The capability id of a placed item (`<tree>/<segment>/<name>`, or a flat manifest), or "" for anything else. */
+function placedId(root, target) {
+  const id = path
+    .relative(root, target)
+    .replace(/\\/g, "/")
+    .replace(/\.json$/i, "");
+  return !id.startsWith("..") && require("./capability-kinds.cjs").treeOf(id) ? id : "";
+}
+
+/**
+ * What a release placed may run as it was placed: FRIDAY's own trust record (never the pack) names its exact bytes. A file
+ * changed by hand afterwards waits for a test like any other.
+ */
+function trustReleaseContent(root, items) {
+  const trust = require("./capability-trust.cjs");
+  const { loadPack } = require("./tool-lifecycle.cjs");
+  const { treeOf } = require("./capability-kinds.cjs");
+  const rows = items
+    .map(({ target }) => ({ id: placedId(root, target), target }))
+    .filter((row) => row.id)
+    .map(({ id, target }) => [id, loadPack(target, treeOf(id), id)])
+    .filter(([, pack]) => pack.ok);
+  if (!rows.length) return;
+  trust.edit(root, (known) => {
+    for (const [id, pack] of rows)
+      known[id] = { status: "release", sha256: pack.sha256, risk: pack.derived, at: Date.now() };
+  });
+}
+
+/**
+ * The capability ids an import placed that FRIDAY has not checked in the form they have now: they stay off, and the caller
+ * tests them the way an import on their own page does.
+ */
+function waitingCapabilities(root, dests) {
+  const kinds = require("./capability-kinds.cjs");
+  const { diskState, addedDir } = require("./tool-lifecycle.cjs");
+  const ids = new Set(dests.map((dest) => String(dest).split("/").slice(0, 3).join("/")));
+  return [...ids].filter((id) => {
+    if (!kinds.isPackId(id) || id.split("/").length !== 3) return false;
+    const dir = addedDir({ workspaceRoot: root }, id);
+    if (!dir || !kinds.manifestIn(dir, kinds.treeOf(id)).manifest) return false;
+    return Boolean(diskState(dir, { id, workspaceRoot: root }).problem);
+  });
+}
+
+/** The trust rows of the items a content merge is about to place, kept with its backup so a rollback gives them back. */
+function trustBefore(root, items) {
+  const { trustOf } = require("./capability-trust.cjs");
+  const out = {};
+  for (const { target } of items) {
+    const id = placedId(root, target);
+    if (id) out[id] = trustOf(root, id);
+  }
+  return out;
+}
+
 /**
  * Copy a scanned import into the workspace after backing up every top-level
  * folder it touches. Returns { ok, backup, applied, restartRequired, areas }.
@@ -1455,7 +1511,11 @@ async function applyImport({
     root,
     prefix: "import",
     files: backupFiles,
-    details: { mode: scan.mode, files: files.map((f) => f.dest) },
+    details: {
+      mode: scan.mode,
+      files: files.map((f) => f.dest),
+      ...(plan?.landing.length ? { trustBefore: trustBefore(root, plan.landing) } : {}),
+    },
   });
   // The caller journals the backup before the first file is copied, so a crash from here on can roll back.
   if (typeof onBackup === "function") onBackup(backup);
@@ -1494,6 +1554,7 @@ async function applyImport({
     // Content that came with a release is marked, so it is never mistaken for
     // something the owner made (and a rollback of this apply removes the mark).
     for (const item of plan ? plan.landing : []) markReleaseContent(item);
+    if (plan) trustReleaseContent(root, plan.landing);
   } catch (error) {
     // Put everything back exactly as it was before this import started.
     const restored = transaction.restoreBackup({ root, backup });
@@ -1558,6 +1619,10 @@ async function applyImport({
   return {
     ok: true,
     applied,
+    capabilities: waitingCapabilities(
+      root,
+      files.map((f) => f.dest),
+    ),
     backup: keepBackup ? backup : null,
     areas: [...touched],
     placed: [...placed.entries()].map(([dir, count]) => ({ dir, files: count })),
@@ -1576,7 +1641,23 @@ async function applyImport({
 
 /** Restore a backup produced by applyImport. */
 function rollbackImport({ root, backup }) {
-  return transaction.restoreBackup({ root, backup });
+  let before = null;
+  try {
+    before = JSON.parse(
+      fs.readFileSync(path.join(String(backup), "import-manifest.json"), "utf8"),
+    ).trustBefore;
+  } catch {
+    /* an older backup: what it puts back is tested again */
+  }
+  const done = transaction.restoreBackup({ root, backup });
+  if (done.ok && before && typeof before === "object")
+    require("./capability-trust.cjs").edit(root, (rows) => {
+      for (const [id, row] of Object.entries(before)) {
+        if (row) rows[id] = row;
+        else delete rows[id];
+      }
+    });
+  return done;
 }
 
 /** How many documents are read at once after an import: each one may hold a worker thread and an OCR process. */
@@ -1631,7 +1712,7 @@ const KIND_TREE = {
  * the *-forge.ts sandboxVerify path uses). Packs without a runnable tree are
  * skipped honestly instead of faking a pass.
  */
-async function verifyStagedPacks({ root, scan }) {
+async function verifyStagedPacks({ root, scan, roots }) {
   const contentRoot = scan?.contentRoot;
   if (!root || !contentRoot || !fs.existsSync(contentRoot)) {
     return { ok: false, error: "This import is no longer staged — scan it again.", packs: [] };
@@ -1687,7 +1768,7 @@ async function verifyStagedPacks({ root, scan }) {
       }
     }
     const result = await capabilityVerify.verifyCapability(
-      { root },
+      { root, roots },
       { id: `${tree}/${item.name}`, tree: shaped.tree || tree, dir },
       { allowInstall: false },
     );

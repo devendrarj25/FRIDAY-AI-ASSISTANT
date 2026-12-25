@@ -69,12 +69,16 @@ function chain(files: Map<string, string | null>, target: string): string {
 const ON_DEMAND = [
   "components/friday/AutoMode.tsx",
   "components/friday/ImportBar.tsx",
-  // The skill and plugin managers and the marketplace behind them: only a line that names a skill or a plugin needs them.
-  "lib/friday/brain/plugin-manager.ts",
-  "lib/friday/brain/skill-manager.ts",
+  // The one manager of tools, skills, plugins, agents, workflows and modules, what it needs, and the marketplace behind
+  // it: only a line that names one of them needs it.
+  "lib/friday/brain/tool-manager.ts",
+  "lib/friday/brain/capability-hosts.ts",
+  "lib/friday/brain/capability-choice.ts",
+  "lib/friday/brain/capability-results.ts",
+  "lib/friday/brain/tool-forge-packs.ts",
+  "lib/friday/brain/approval-gate.ts",
   "lib/friday/marketplace.ts",
   "lib/friday/brain/tool-forge-engine.ts",
-  "lib/friday/brain/tool-manager.ts",
   // A change a model asked for, and the desk calls of a toolkit: loaded when one arrives.
   "lib/friday/brain/tool-proposals.ts",
   "lib/friday/desk-services.ts",

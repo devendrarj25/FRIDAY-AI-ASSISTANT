@@ -47,7 +47,59 @@ export type WorkflowSnapshot = {
   privacyLine: string;
   privacyTiers: { safeTools: boolean; workspaceWrites: boolean; execApproval: boolean };
   health: { at: number | null; checks: number; problems: number; warnings: number; note: string };
+  /** The owner's own workflows. Absent when they cannot be read in this build. */
+  workflows?: {
+    on: string[];
+    running: string[];
+    waiting: string[];
+    next?: { name: string; at: number };
+  };
 };
+
+/** The owner's workflows as they stand now; loaded only for this question. */
+async function ownWorkflows(): Promise<WorkflowSnapshot["workflows"]> {
+  try {
+    const [{ listWorkflowPacks }, { workflowRunStore }, { nextRunOf }] = await Promise.all([
+      import("./workflow-forge"),
+      import("./workflow-engine"),
+      import("../self/workflow-schedule"),
+    ]);
+    const on = (await listWorkflowPacks()).filter((pack) => pack.enabled);
+    const now = Date.now();
+    const next = on
+      .map((pack) => ({ name: pack.name, at: nextRunOf(pack, now) }))
+      .filter((row): row is { name: string; at: number } => row.at !== null)
+      .sort((a, b) => a.at - b.at)[0];
+    const { running, waiting } = workflowRunStore.get();
+    return {
+      on: on.map((pack) => pack.name),
+      running: running.map((run) => run.name),
+      waiting: waiting.filter((run) => run.waitingFor?.kind !== "wait").map((run) => run.name),
+      ...(next ? { next } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+const named = (names: string[]) =>
+  names.length > 5
+    ? `${names.slice(0, 5).join(", ")} and ${names.length - 5} more`
+    : names.join(", ");
+function workflowsLine(own: NonNullable<WorkflowSnapshot["workflows"]>): string {
+  if (!own.on.length && !own.running.length && !own.waiting.length)
+    return "9. Your workflows: none is switched on.";
+  return `9. Your workflows: ${[
+    own.on.length ? `on are ${named(own.on)}` : "none is switched on",
+    own.running.length ? `running now: ${named(own.running)}` : "",
+    own.waiting.length ? `waiting for you: ${named(own.waiting)}` : "",
+    own.next
+      ? `next is ${own.next.name} at ${new Date(own.next.at).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("; ")}.`;
+}
 
 /** Live registry read that never throws into a turn. */
 function registrySnapshot() {
@@ -117,7 +169,9 @@ export async function workflowSnapshot(): Promise<WorkflowSnapshot> {
     /* doctor unavailable — the "no scan yet" note stands */
   }
 
+  const workflows = await ownWorkflows();
   return {
+    ...(workflows ? { workflows } : {}),
     providers: connectors.map((c) => ({ id: c.id, name: c.name, connected: c.connected })),
     cloudModelProviders: [
       ...new Set(models.filter((m) => m.type === "cloud" && m.available).map((m) => m.provider)),
@@ -196,6 +250,7 @@ export function renderWorkflow(state: WorkflowSnapshot): string {
     state.health.note
       ? `8. Health: ${state.health.note}.`
       : `8. Health: last scan checked ${state.health.checks} items — ${state.health.problems} problem(s), ${state.health.warnings} warning(s).`,
+    state.workflows ? workflowsLine(state.workflows) : "",
   ];
   return lines.filter(Boolean).join("\n");
 }
@@ -205,6 +260,9 @@ export async function describeWorkflow(): Promise<string> {
   return renderWorkflow(await workflowSnapshot());
 }
 
-/** Does this prompt ask FRIDAY to describe her own current workflow? */
+/**
+ * Does this prompt ask FRIDAY to describe her own current workflow? "The workflow" alone is one of the owner's ("why did
+ * the workflow fail"), so it counts only with her in the question.
+ */
 export const WORKFLOW_ASK =
-  /\b(your|current|the)\s+(workflow|pipeline|routing|decision\s+process)\b|\bhow do you (decide|choose|pick)\b.*\bmodel\b|\bwhat happens when i (send|type|say|ask)\b|\bhow do you work\b|\bexplain your (workflow|pipeline|setup|routing)\b/i;
+  /\b(your|current)\s+(workflow|pipeline|routing|decision\s+process)\b(?!s)|\bthe\s+(pipeline|routing|decision\s+process)\b|\bhow do you (decide|choose|pick)\b.*\bmodel\b|\bwhat happens when i (send|type|say|ask)\b|\bhow do you work\b|\bexplain your (workflow|pipeline|setup|routing)\b/i;

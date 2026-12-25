@@ -33,7 +33,7 @@ const INPUTS: Record<string, unknown>[] = [
 ];
 
 describe("every shipped skill", () => {
-  it("lists 243 skills quickly and runs without crashing on odd input", async () => {
+  it("lists 248 skills quickly and runs without crashing on odd input", async () => {
     const roots = { appRoot: ROOT, workspaceRoot: workspace() };
     const started = Date.now();
     const listed = skills.list(roots);
@@ -44,7 +44,8 @@ describe("every shipped skill", () => {
     for (const skill of own) {
       for (const input of INPUTS) {
         const result = await skills.invoke(roots, skill.id, input, {});
-        if (!result.ok)
+        // "Not for this request" is an answer of the skill; anything else that is not ok is a crash.
+        if (!result.ok && !result.refused)
           crashed.push(`${skill.id}: ${String(result.error).split("\n").slice(-1)[0]}`);
       }
     }
@@ -57,13 +58,13 @@ describe("every shipped skill", () => {
       .list(roots)
       .items.filter((i: Any) => i.tree === "skills")
       .map((i: Any) => i.id as string);
-    expect(ids.length).toBe(243);
+    expect(ids.length).toBe(248);
     for (const id of ids) {
       caps.setEnabled(roots, id, false);
       skills.setEnabled(roots, id.split("/").pop(), false);
     }
     expect(caps.list(roots).items.filter((i: Any) => i.tree === "skills" && i.enabled)).toEqual([]);
-    expect(skills.list(roots).skills.filter((s: Any) => s.enabled && !s.builtin)).toEqual([]);
+    expect(skills.list(roots).skills.filter((s: Any) => s.enabled)).toEqual([]);
     expect(await skills.invoke(roots, "math-tools", { prompt: "1+1" }, {})).toMatchObject({
       ok: false,
       error: "Skill is disabled.",
@@ -78,5 +79,7 @@ describe("every shipped skill", () => {
     expect(await skills.invoke(roots, "math-tools", { prompt: "1+1" }, {})).toMatchObject({
       ok: true,
     });
+    // Five hundred switches later nothing was copied out of the app.
+    expect(fs.existsSync(path.join(roots.workspaceRoot, "skills"))).toBe(false);
   }, 120_000);
 });

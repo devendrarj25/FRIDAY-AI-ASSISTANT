@@ -291,7 +291,7 @@ describe("Tools page with a desktop bridge", () => {
     expect(invoke).toHaveBeenCalledWith(
       "tools/text/text-toolkit",
       { text: "try encode", action: "encode" },
-      { allowDisabled: true },
+      { allowDisabled: true, trigger: "page" },
     );
     await view.unmount();
   });
@@ -795,7 +795,7 @@ describe("Tools page, round 2 controls", () => {
     expect(invoke).toHaveBeenCalledWith(
       "tools/filesystem/files",
       { text: "try list", action: "list" },
-      { allowDisabled: true },
+      { allowDisabled: true, trigger: "page" },
     );
     await view.unmount();
   });
@@ -823,7 +823,7 @@ describe("Tools page, round 2 controls", () => {
     expect(invoke).toHaveBeenCalledWith(
       "tools/filesystem/files",
       { text: "samples/sample.txt", action: "list" },
-      { allowDisabled: true },
+      { allowDisabled: true, trigger: "page" },
     );
     const box = document.getElementById("tool-test-input") as HTMLTextAreaElement;
     expect(JSON.parse(box.value)).toEqual({ text: "samples/sample.txt" });
@@ -1508,7 +1508,7 @@ describe("Tools page sections, links and lists", () => {
     await click(rowOf("Files")?.querySelector('[role="checkbox"]'));
     const filled = button("Turn on selected")?.className.split(" ") ?? [];
     expect(filled).toEqual(
-      expect.arrayContaining(["bg-primary", "text-note", "text-primary-foreground!"]),
+      expect.arrayContaining(["bg-primary", "text-note", "text-primary-foreground"]),
     );
     await view.unmount();
   });
@@ -1611,7 +1611,10 @@ describe("Details of a toolkit", () => {
       await new Promise((next) => setTimeout(next, 500));
     });
     await settle(4);
-    expect(toolRuns.mock.calls.map((c) => c[0]).sort()).toEqual(["", "tools/filesystem/files"]);
+    expect(toolRuns.mock.calls.map((c) => c[0]).sort()).toEqual([
+      "tools",
+      "tools/filesystem/files",
+    ]);
     await view.unmount();
   });
 

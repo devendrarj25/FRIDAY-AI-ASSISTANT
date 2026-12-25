@@ -310,21 +310,49 @@ function inventory(facts: VoiceFacts): Map<string, InventoryRow> {
 
 /* ------------------------------------------------------------------ ears */
 
+/** The last name of a Windows or POSIX path; a plain name is itself. */
+export const lastPathPart = (value: string): string =>
+  value
+    .trim()
+    .replace(/[\\/]+$/, "")
+    .split(/[\\/]/)
+    .pop() ?? "";
+
+/** "FRIDAY Ear Hindi Backup" -> "friday-ear-hindi-backup": the folder FRIDAY keeps those weights in. */
+const folderOf = (engine: VoiceEngine): string =>
+  displayName(engine)
+    .toLowerCase()
+    .replace(/[^a-z0-9.]+/g, "-");
+
+/**
+ * The registry row of what the speech worker says it opened: a size ("small"), an id, or a folder of weights
+ * ("D:\\FRIDAY\\voices\\friday-ear-base"). The size decides before the engine's name, because every size runs on the same
+ * engine and that name alone would always mean the largest one.
+ */
+export function earEngineOf(engine: string, model: string): VoiceEngine | null {
+  const ears = VOICE_ENGINES.filter((row) => row.role === "stt" && row.runtime !== "cloud");
+  const name = lastPathPart(model).toLowerCase();
+  const size = name.replace(/^(?:friday-ear|faster-whisper|whisper)[-_]/, "");
+  return (
+    ears.find((row) => row.sizeRank !== undefined && size !== "" && size === speechSizeOf(row)) ??
+    ears.find((row) => name !== "" && (name === row.id.toLowerCase() || name === folderOf(row))) ??
+    ears.find((row) => row.sizeRank === undefined && name.includes(row.id.toLowerCase())) ??
+    // No size was named: only then may the engine's own name speak for the row.
+    (name === "" || name === engine.trim().toLowerCase()
+      ? ears.find((row) => engine.toLowerCase().includes(row.id.toLowerCase()))
+      : undefined) ??
+    ears.find(
+      (row) => row.sizeRank === undefined && engine.toLowerCase() === row.id.toLowerCase(),
+    ) ??
+    null
+  );
+}
+
 /** The ear that the speech worker reports as loaded now, as a registry row, or null. */
 export function loadedEar(facts: VoiceFacts): VoiceEngine | null {
   const stt = facts.status?.local?.stt;
   if (!stt || !stt.ready) return null;
-  const word = `${stt.engine || ""} ${stt.model || ""}`.toLowerCase();
-  const model = (stt.model || "").toLowerCase();
-  return (
-    VOICE_ENGINES.find(
-      (engine) =>
-        engine.role === "stt" &&
-        engine.runtime !== "cloud" &&
-        (word.includes(engine.id.toLowerCase()) ||
-          (engine.sizeRank !== undefined && model !== "" && model === speechSizeOf(engine))),
-    ) ?? null
-  );
+  return earEngineOf(stt.engine || "", stt.model || "");
 }
 
 /** The ear the owner pinned for a language, or "auto". */

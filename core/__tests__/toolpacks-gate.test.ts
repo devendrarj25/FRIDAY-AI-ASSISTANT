@@ -42,9 +42,15 @@ function handler(channel: string): string {
 
 type Deps = Record<string, unknown>;
 function build<T>(source: string, name: string, deps: Deps): T {
-  const names = Object.keys(deps);
+  // Beside what a test gives: no plugin listens or stands on guard, and somebody is watching the call.
+  const world: Record<string, unknown> = {
+    plugins: { emitEvent: () => undefined, guardTool: async () => ({ ok: true }) },
+    unwatchedCall: { getStore: () => undefined },
+    ...deps,
+  };
+  const names = Object.keys(world);
   const factory = new Function(...names, `${source}\nreturn ${name};`);
-  return factory(...names.map((key) => deps[key])) as T;
+  return factory(...names.map((key) => world[key])) as T;
 }
 
 const RISK_RANK = { safe: 0, write: 1, exec: 2 };
@@ -683,7 +689,7 @@ describe("a marketplace entry for a shipped toolkit", () => {
     const body = handler("capabilities:install");
     const early = body.indexOf("if (result.builtin) return result;");
     expect(early).toBeGreaterThan(-1);
-    expect(early).toBeLessThan(body.indexOf("verifyInstalledCapability(result.id)"));
+    expect(early).toBeLessThan(body.indexOf("verifyInstalledCapabilities([result.id])"));
   });
 
   it("set-enabled-many passes a reset through (the safe direction) and keeps explicit for the main window only", () => {

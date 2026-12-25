@@ -14,6 +14,7 @@ import { makeReal } from "./flow-bind";
 import { importChecked } from "./flow-codec";
 import { importD2, importDrawio, importJsonCanvas, importSvg } from "./flow-depth";
 import { explainGraph, nodeOf, safeFlowId, type FlowGraph, type FlowIssue } from "./flow-graph";
+import { describeDiagram } from "./flow-workflow";
 
 export type OcrBox = {
   text: string;
@@ -495,7 +496,8 @@ export async function buildFromDiagram(
   if (blocked) {
     return { stage: "failed", applied: false, reason: blocked, ran: [], called: false };
   }
-  const goal = graph.nodes.map((node) => node.label).join(" → ") || graph.title;
+  // The decisions and the order travel with the boxes, not only their names.
+  const goal = describeDiagram(graph);
   const run = await host.forge(goal);
   const ran = recordedForgeStages(run.log);
   const complete = STAGES.every((stage) => ran.includes(stage));

@@ -118,7 +118,8 @@ function run(command, args, cwd, timeoutMs) {
   return new Promise((resolve) => {
     let output = "";
     let done = false;
-    const env = { ...process.env, CI: "1", FORCE_COLOR: "0" };
+    // Checks of a copy of the project run its own scripts: they get no key or token either.
+    const env = { ...sandboxEnv(process.env), CI: "1", FORCE_COLOR: "0" };
     const child =
       WIN && commandNeedsWindowsShell(command)
         ? require("./load-win-spawn.cjs").loadWinSpawn(__dirname).spawnChild(command, args, {
@@ -502,7 +503,8 @@ async function runIsolated({
         : `python ${fileName}`
       : useContainer
         ? `node ${fileName}`
-        : `${process.execPath.replace(/"/g, "")} ${fileName}`;
+        : // The same Node holds the code to the same limits here as in the guarded process.
+          [process.execPath.replace(/"/g, ""), ...shellArgs(nodeArgs), fileName].join(" ");
     const container = useContainer
       ? { bin: selected.id, name: `friday-run-${randomBytes(8).toString("hex")}` }
       : null;
@@ -670,6 +672,15 @@ async function runIsolated({
     isolated,
     warning: isolated ? null : wrapNote || selected.warning || null,
   };
+}
+
+/**
+ * FRIDAY's own Node flags as words of the shell line they go into. cmd.exe has no quoting that survives every engine's own
+ * line, so there a set with an odd character (a folder with a space) is left out as a whole: the engine still isolates it.
+ */
+function shellArgs(args) {
+  if (!WIN) return args.map((value) => `'${String(value).replace(/'/g, "'\\''")}'`);
+  return args.every((value) => /^[\w:\\/.=*~-]+$/.test(value)) ? args : [];
 }
 
 /** The container image of an isolated Python run: the one series FRIDAY takes now (the python-fit answer), never a typed minor. */

@@ -24,8 +24,9 @@ import { governance } from "../self/governance";
 import { describeRecentActions, recentActions } from "../self/approvals-audit";
 import { ledger } from "../self/task-ledger";
 import { readSource, searchSource, selfIndex } from "../self/maintenance-bridge";
-import { readToolUsage } from "../capability-trees";
-import { capabilityRegistry } from "./capability-registry";
+import { listCapabilities, readToolUsage } from "../capability-trees";
+import { capabilityRegistry, kindPictureOf } from "./capability-registry";
+import { CAPABILITY_TREES, CAPABILITY_WORDS } from "./capability-words";
 import { lastDecision } from "./decision-trace";
 import { identity } from "./identity";
 
@@ -39,6 +40,7 @@ export type SelfSectionId =
   | "components"
   | "capabilities"
   | "tools"
+  | "kinds"
   | "pages"
   | "root"
   | "health"
@@ -50,6 +52,7 @@ export const SELF_SECTION_ORDER: SelfSectionId[] = [
   "components",
   "capabilities",
   "tools",
+  "kinds",
   "pages",
   "root",
   "health",
@@ -62,6 +65,7 @@ const SECTION_TITLES: Record<SelfSectionId, string> = {
   components: "My components",
   capabilities: "What I can do",
   tools: "My tools",
+  kinds: "My skills, plugins, agents, workflows and modules",
   pages: "My pages",
   root: "My folders",
   health: "My health",
@@ -431,6 +435,51 @@ export const defaultSelfSources = (deps: SelfDeps = defaultSelfDeps()): SelfSour
       );
     return { source: "tool catalogue, health and run journal", readAt: deps.now(), lines };
   },
+  kinds: async () => {
+    const index = await listCapabilities();
+    if (!index) throw new Error("the capability list has not been read yet (desktop app only)");
+    const named = (names: string[], max = 6) =>
+      `${names.slice(0, max).join(", ")}${names.length > max ? ` and ${names.length - max} more` : ""}`;
+    const { forgeRunsOf } = await import("./tool-forge");
+    const lines = CAPABILITY_TREES.filter((tree) => tree !== "tools").flatMap((tree) => {
+      const items = index.items.filter((item) => item.tree === tree);
+      const { one, many } = CAPABILITY_WORDS[tree];
+      if (!items.length) return [`${many}: none installed`];
+      const now = kindPictureOf(items);
+      const writing = forgeRunsOf(tree).find(
+        (run) => run.stage !== "done" && run.stage !== "failed",
+      );
+      return [
+        [
+          `${now.total} ${many}: ${now.on} on${now.asks ? ` (${now.asks} ask first)` : ""}, ${now.total - now.on} off`,
+          now.off.length ? `off: ${named(now.off)}` : "",
+          now.setup.length
+            ? `need setup: ${named(now.setup.map((row) => `${row.name} (${row.needs.join(", ")})`))}`
+            : "",
+          now.blocked.length
+            ? `held back: ${named(now.blocked.map((row) => `${row.name} (${row.why})`))}`
+            : "",
+          now.failed.length ? `last run failed: ${named(now.failed)}` : "",
+          now.added.length ? `added by you: ${named(now.added)}` : "",
+          now.lastRun
+            ? `last used: ${now.lastRun.name}, ${ageText(now.lastRun.at, deps.now())}`
+            : "",
+          writing
+            ? writing.awaitingApproval
+              ? `a new ${one} I wrote waits for your approval`
+              : `I am writing a new ${one} now`
+            : "",
+        ]
+          .filter(Boolean)
+          .join("; "),
+      ];
+    });
+    return {
+      source: "capability index and run journal",
+      readAt: index.scannedAt || deps.now(),
+      lines,
+    };
+  },
   pages: () => ({
     source: "navigation.ts",
     readAt: deps.now(),
@@ -529,6 +578,7 @@ const SECTION_ASK: [SelfSectionId, RegExp][] = [
     /\b(abilit|capabilit|can you do|skills?|tools?|agents?|workflows?|modules?)\w*/i,
   ],
   ["tools", /\b(?:tools?|toolkits?)\b|टूल/i],
+  ["kinds", /\b(?:skills?|plug-?ins?|agents?|work ?flows?|modules?)\b|स्किल|प्लग|एजेंट|वर्कफ|मॉड्यूल/iu],
   ["pages", /\b(pages?|sections?|screens?|tabs?|navigation|menu)\b/i],
   ["root", /\b(folders?|directory|directories|structure|layout|root|repo|owns?)\b/i],
   ["health", /\b(health|healthy|problems?|errors?|status|doctor|broken|wrong)\b/i],

@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { trustItem } from "./helpers/capability-trust";
 
 const require = createRequire(import.meta.url);
 const sandbox = require("../../electron/sandbox.cjs") as {
@@ -146,6 +147,7 @@ describe("a workspace tool reaches the network only with the exact permission", 
   ])("permissions %j -> allowNetwork %s", async (permissions, expected) => {
     const workspaceRoot = temp();
     writeTool(workspaceRoot, "probe", permissions);
+    trustItem(workspaceRoot, "tools/custom/probe");
     let seen: unknown = "not called";
     sandbox.runIsolated = async (options: Record<string, unknown>) => {
       seen = options["allowNetwork"];
@@ -155,7 +157,7 @@ describe("a workspace tool reaches the network only with the exact permission", 
       { workspaceRoot },
       "tools/custom/probe",
       {},
-      // A folder put here by hand is off until its test; the permission is what this checks.
+      // It passed its check and is switched off; the permission is what this checks.
       { allowDisabled: true },
     );
     expect(ran.ok).toBe(true);

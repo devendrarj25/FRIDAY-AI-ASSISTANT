@@ -1,0 +1,525 @@
+{
+ "about": "What the owner says about workflows in English, Hinglish and Hindi and the command or item it must become, on the small list below; everyday talk that must be left alone.",
+ "items": [
+  {
+   "id": "workflows/saved/morning-briefing",
+   "name": "Morning briefing",
+   "phrases": [
+    "give me my morning briefing",
+    "subah ki briefing do",
+    "सुबह की ब्रीफिंग दो"
+   ],
+   "keywords": [
+    "morning briefing"
+   ]
+  },
+  {
+   "id": "workflows/saved/month-close",
+   "name": "Month close",
+   "phrases": [
+    "close the month in my books",
+    "is mahine ki books close karo",
+    "इस महीने की किताबें बंद करो"
+   ],
+   "keywords": [
+    "month end books"
+   ]
+  },
+  {
+   "id": "workflows/saved/site-report",
+   "name": "Site report",
+   "phrases": [
+    "make the daily site report",
+    "aaj ki site report banao",
+    "आज की साइट रिपोर्ट बनाओ"
+   ],
+   "keywords": [
+    "daily site report"
+   ]
+  },
+  {
+   "id": "workflows/saved/backup-week",
+   "name": "Weekly backup",
+   "phrases": [
+    "run my weekly backup",
+    "weekly backup chala do",
+    "साप्ताहिक बैकअप चला दो"
+   ],
+   "keywords": [
+    "weekly backup"
+   ]
+  }
+ ],
+ "requests": [
+  {
+   "say": "what workflows do you have",
+   "lang": "en",
+   "do": "list"
+  },
+  {
+   "say": "tumhare paas kaun se workflows hain",
+   "lang": "hinglish",
+   "do": "list"
+  },
+  {
+   "say": "सभी वर्कफ़्लो दिखाओ",
+   "lang": "hi",
+   "do": "list"
+  },
+  {
+   "say": "which workflows are off",
+   "lang": "en",
+   "do": "list"
+  },
+  {
+   "say": "kitne workflows on hain",
+   "lang": "hinglish",
+   "do": "list"
+  },
+  {
+   "say": "how many workflows do you have",
+   "lang": "en",
+   "do": "list"
+  },
+  {
+   "say": "turn off the morning briefing workflow",
+   "lang": "en",
+   "do": "disable",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "morning briefing workflow band karo",
+   "lang": "hinglish",
+   "do": "disable",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "मॉर्निंग ब्रीफिंग वर्कफ़्लो बंद करो",
+   "lang": "hi",
+   "do": "disable",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "turn on the month close workflow",
+   "lang": "en",
+   "do": "enable",
+   "item": "month-close"
+  },
+  {
+   "say": "month close wala workflow chalu kar do",
+   "lang": "hinglish",
+   "do": "enable",
+   "item": "month-close"
+  },
+  {
+   "say": "मॉर्निंग ब्रीफिंग वर्कफ़्लो चालू करो",
+   "lang": "hi",
+   "do": "enable",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "workflow site-report on karo",
+   "lang": "hinglish",
+   "do": "enable",
+   "item": "site-report"
+  },
+  {
+   "say": "what does the month close workflow do",
+   "lang": "en",
+   "do": "describe",
+   "item": "month-close"
+  },
+  {
+   "say": "site report workflow kya karta hai",
+   "lang": "hinglish",
+   "do": "describe",
+   "item": "site-report"
+  },
+  {
+   "say": "मॉर्निंग ब्रीफिंग वर्कफ़्लो क्या करता है",
+   "lang": "hi",
+   "do": "describe",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "run the morning briefing workflow",
+   "lang": "en",
+   "do": "run",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "weekly backup workflow chalao",
+   "lang": "hinglish",
+   "do": "run",
+   "item": "backup-week"
+  },
+  {
+   "say": "मॉर्निंग ब्रीफिंग वर्कफ़्लो चलाओ",
+   "lang": "hi",
+   "do": "run",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "why is the morning briefing workflow off",
+   "lang": "en",
+   "do": "why",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "month close workflow band kyun hai",
+   "lang": "hinglish",
+   "do": "why",
+   "item": "month-close"
+  },
+  {
+   "say": "why did the site report workflow fail",
+   "lang": "en",
+   "do": "why",
+   "item": "site-report"
+  },
+  {
+   "say": "site report workflow kyun fail hua",
+   "lang": "hinglish",
+   "do": "why",
+   "item": "site-report"
+  },
+  {
+   "say": "मॉर्निंग ब्रीफिंग वर्कफ़्लो क्यों बंद है",
+   "lang": "hi",
+   "do": "why",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "test the weekly backup workflow",
+   "lang": "en",
+   "do": "test",
+   "item": "backup-week"
+  },
+  {
+   "say": "weekly backup workflow test karo",
+   "lang": "hinglish",
+   "do": "test",
+   "item": "backup-week"
+  },
+  {
+   "say": "test workflow morning-briefing",
+   "lang": "en",
+   "do": "test",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "fix the morning briefing workflow",
+   "lang": "en",
+   "do": "repair",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "month close workflow theek karo",
+   "lang": "hinglish",
+   "do": "repair",
+   "item": "month-close"
+  },
+  {
+   "say": "fix my workflows",
+   "lang": "en",
+   "do": "repair-all"
+  },
+  {
+   "say": "delete the site report workflow",
+   "lang": "en",
+   "do": "remove",
+   "item": "site-report"
+  },
+  {
+   "say": "site report workflow hatao",
+   "lang": "hinglish",
+   "do": "remove",
+   "item": "site-report"
+  },
+  {
+   "say": "मॉर्निंग ब्रीफिंग वर्कफ़्लो हटाओ",
+   "lang": "hi",
+   "do": "remove",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "which workflows did you use today",
+   "lang": "en",
+   "do": "history"
+  },
+  {
+   "say": "aaj kaun se workflows use kiye",
+   "lang": "hinglish",
+   "do": "history"
+  },
+  {
+   "say": "which workflow failed today",
+   "lang": "en",
+   "do": "failed"
+  },
+  {
+   "say": "show the versions of the morning briefing workflow",
+   "lang": "en",
+   "do": "versions",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "roll back the morning briefing workflow",
+   "lang": "en",
+   "do": "rollback",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "month close workflow ko rollback karo",
+   "lang": "hinglish",
+   "do": "rollback",
+   "item": "month-close"
+  },
+  {
+   "say": "export the weekly backup workflow",
+   "lang": "en",
+   "do": "export",
+   "item": "backup-week"
+  },
+  {
+   "say": "weekly backup workflow export karo",
+   "lang": "hinglish",
+   "do": "export",
+   "item": "backup-week"
+  },
+  {
+   "say": "make a copy of the month close workflow",
+   "lang": "en",
+   "do": "duplicate",
+   "item": "month-close"
+  },
+  {
+   "say": "update the site report workflow",
+   "lang": "en",
+   "do": "update",
+   "item": "site-report"
+  },
+  {
+   "say": "update my workflows",
+   "lang": "en",
+   "do": "update-all"
+  },
+  {
+   "say": "pin the morning briefing workflow",
+   "lang": "en",
+   "do": "pin",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "reset the month close workflow",
+   "lang": "en",
+   "do": "reset",
+   "item": "month-close"
+  },
+  {
+   "say": "show the code of the month close workflow",
+   "lang": "en",
+   "do": "show-code",
+   "item": "month-close"
+  },
+  {
+   "say": "change my month close workflow to answer in hindi",
+   "lang": "en",
+   "do": "edit",
+   "item": "month-close"
+  },
+  {
+   "say": "month close workflow me hindi jawab add karo",
+   "lang": "hinglish",
+   "do": "edit",
+   "item": "month-close"
+  },
+  {
+   "say": "create a workflow that lists my downloads every evening",
+   "lang": "en",
+   "do": "create"
+  },
+  {
+   "say": "ek workflow banao jo roz shaam downloads ki list banaye",
+   "lang": "hinglish",
+   "do": "create"
+  },
+  {
+   "say": "एक वर्कफ़्लो बनाओ जो रोज़ शाम डाउनलोड की सूची बनाए",
+   "lang": "hi",
+   "do": "create"
+  },
+  {
+   "say": "create a workflow that reads the weather and my calendar",
+   "lang": "en",
+   "do": "create"
+  },
+  {
+   "say": "ek workflow banao jo mausam aur calendar padhe",
+   "lang": "hinglish",
+   "do": "create"
+  },
+  {
+   "say": "एक वर्कफ़्लो बनाओ जो मौसम और कैलेंडर पढ़े",
+   "lang": "hi",
+   "do": "create"
+  },
+  {
+   "say": "make a new workflow",
+   "lang": "en",
+   "do": "create-ask"
+  },
+  {
+   "say": "naya workflow banao",
+   "lang": "hinglish",
+   "do": "create-ask"
+  },
+  {
+   "say": "नया वर्कफ़्लो बनाओ",
+   "lang": "hi",
+   "do": "create-ask"
+  },
+  {
+   "say": "is my new workflow ready",
+   "lang": "en",
+   "do": "forge-status"
+  },
+  {
+   "say": "install workflows from https://github.com/owner/repo",
+   "lang": "en",
+   "do": "import"
+  },
+  {
+   "say": "open the workflows page",
+   "lang": "en",
+   "do": "open"
+  },
+  {
+   "say": "disable all workflows",
+   "lang": "en",
+   "do": "disable-all"
+  },
+  {
+   "say": "stop the morning briefing workflow",
+   "lang": "en",
+   "do": "stop",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "schedule the morning briefing workflow every day at 8 am",
+   "lang": "en",
+   "do": "schedule",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "weekly backup workflow har somvar chalao",
+   "lang": "hinglish",
+   "do": "schedule",
+   "item": "backup-week"
+  },
+  {
+   "say": "मॉर्निंग ब्रीफिंग वर्कफ़्लो रोज सुबह 8 बजे चलाओ",
+   "lang": "hi",
+   "do": "schedule",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "preview the morning briefing workflow",
+   "lang": "en",
+   "do": "preview",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "give me my morning briefing",
+   "lang": "en",
+   "pick": "morning-briefing"
+  },
+  {
+   "say": "subah ki briefing do",
+   "lang": "hinglish",
+   "pick": "morning-briefing"
+  },
+  {
+   "say": "सुबह की ब्रीफिंग दो",
+   "lang": "hi",
+   "pick": "morning-briefing"
+  },
+  {
+   "say": "close the month in my books",
+   "lang": "en",
+   "pick": "month-close"
+  },
+  {
+   "say": "is mahine ki books close karo",
+   "lang": "hinglish",
+   "pick": "month-close"
+  },
+  {
+   "say": "इस महीने की किताबें बंद करो",
+   "lang": "hi",
+   "pick": "month-close"
+  },
+  {
+   "say": "make the daily site report",
+   "lang": "en",
+   "pick": "site-report"
+  },
+  {
+   "say": "aaj ki site report banao",
+   "lang": "hinglish",
+   "pick": "site-report"
+  },
+  {
+   "say": "आज की साइट रिपोर्ट बनाओ",
+   "lang": "hi",
+   "pick": "site-report"
+  },
+  {
+   "say": "run my weekly backup",
+   "lang": "en",
+   "pick": "backup-week"
+  },
+  {
+   "say": "weekly backup chala do",
+   "lang": "hinglish",
+   "pick": "backup-week"
+  },
+  {
+   "say": "साप्ताहिक बैकअप चला दो",
+   "lang": "hi",
+   "pick": "backup-week"
+  }
+ ],
+ "talk": [
+  "what is the workflow of a hospital",
+  "our office workflow is slow",
+  "how do big companies design a workflow",
+  "a good workflow saves time",
+  "github actions workflow syntax kya hai",
+  "workflow diagram kaise banate hain",
+  "the workflow in our team changed",
+  "is notion good for workflow management",
+  "design workflow vs development workflow",
+  "my video editing workflow is messy",
+  "ऑफिस का वर्कफ़्लो बहुत धीमा है",
+  "वर्कफ़्लो का मतलब क्या है",
+  "कंपनी का वर्कफ़्लो बदल गया",
+  "what is agile workflow",
+  "photographers talk about workflow all day",
+  "hospital me workflow kaise hota hai",
+  "workflow engineer ki salary",
+  "the approval workflow at the bank",
+  "book on workflow design",
+  "workflow is a buzzword",
+  "sap workflow tutorial for college",
+  "who invented the word workflow",
+  "jira workflow for my company",
+  "a workflow without people is nothing",
+  "good afternoon",
+  "mujhe neend aa rahi hai",
+  "what a day",
+  "khana kha liya",
+  "my boss loves the word workflow",
+  "ci workflow ka matlab"
+ ]
+}

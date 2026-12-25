@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import os
 import tempfile
 
 from pathlib import Path
+
+from friday_kit import iter_paths as _iter_paths, sha256_of, truncated
 
 MANIFEST = None
 
@@ -32,29 +32,6 @@ def _resolve(tools, listing: dict, path: str):
             continue
     return None
 
-_SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "dist", ".friday"}
-
-
-def _iter_paths(root: Path, files_only: bool = False, limit: int = 4000):
-    count = 0
-    if root.is_file():
-        yield root
-        return
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [name for name in dirnames if name not in _SKIP_DIRS]
-        base = Path(dirpath)
-        if not files_only:
-            for name in dirnames:
-                yield base / name
-                count += 1
-                if count >= limit:
-                    return
-        for name in filenames:
-            yield base / name
-            count += 1
-            if count >= limit:
-                return
-
 
 async def run(tools, folder: str = ".", apply: bool = False) -> dict:
 
@@ -68,21 +45,27 @@ async def run(tools, folder: str = ".", apply: bool = False) -> dict:
         return {"ok": False, "error": f"folder not found: {folder}"}
 
     rows = []
+    unreadable = []
     for path in _iter_paths(root, files_only=True):
         if path.name == ".friday-checksums.sha256":
             continue
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
         rel = str(path.relative_to(root)).replace("\\", "/")
+        digest = sha256_of(path)
+        if digest is None:
+            unreadable.append(rel)
+            continue
         rows.append({"path": rel, "sha256": digest, "bytes": path.stat().st_size})
     rows.sort(key=lambda item: item["path"])
     report_rel = ".friday-checksums.sha256"
     text = "".join(f"{item['sha256']}  {item['path']}\n" for item in rows)
     if not apply:
-        return {"ok": True, "dryRun": True, "folder": folder, "reportPath": report_rel, "files": rows, "fileCount": len(rows)}
+        return {"ok": True, "dryRun": True, "folder": folder, "reportPath": report_rel, "files": rows, "fileCount": len(rows), "unreadable": unreadable}
+    if truncated():
+        return {"ok": False, "error": "That folder has too many files for one list, so nothing was written. Pick a folder inside it."}
     written = await tools.execute("fs.write", {"path": f"{folder.rstrip('/\\')}/{report_rel}", "content": text})
     if not written.get("ok"):
         return written
-    return {"ok": True, "dryRun": False, "folder": folder, "reportPath": report_rel, "files": rows, "fileCount": len(rows)}
+    return {"ok": True, "dryRun": False, "folder": folder, "reportPath": report_rel, "files": rows, "fileCount": len(rows), "unreadable": unreadable}
 
 
 class _LocalTools:
