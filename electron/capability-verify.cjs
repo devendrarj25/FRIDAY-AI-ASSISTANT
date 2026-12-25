@@ -56,16 +56,37 @@ function missingFromOutput(output) {
 
 const lower = (value) => String(value || "").toLowerCase();
 
+/** The distributions that hold the one `onnxruntime` module: whichever is installed is the row a dependency means. */
+const ONNX_RUNTIME_DISTS = ["onnxruntime", "onnxruntime-gpu", "onnxruntime-directml"];
+
+/**
+ * The CPU ONNX Runtime row resolved by name ("onnxruntime") becomes the row of the GPU or DirectML build that is installed (`installed`: the
+ * venv's pip freeze, name -> version), so a capability that needs onnxruntime never installs the CPU wheel over a GPU or
+ * DirectML build. Of the two onnxruntime-gpu rows the CUDA 12 feed build is meant when its CUDA 12 runtime wheel is
+ * installed (the same reading as the row's own detection). Any other row comes back as it is.
+ */
+function preferInstalledVariant(tool, installed) {
+  if (!tool || !installed || typeof installed.get !== "function") return tool;
+  // Only the plain CPU row is redirected: a dependency that names a GPU or DirectML build means that build.
+  if (lower(tool.pipDist) !== ONNX_RUNTIME_DISTS[0]) return tool;
+  const holder = toolchain.onnxRuntimeHolder ? toolchain.onnxRuntimeHolder(installed) : null;
+  if (!holder?.build || lower(holder.dist) === lower(tool.pipDist)) return tool;
+  const rows = toolchain.TOOLS.filter((row) => lower(row.pipDist) === lower(holder.dist));
+  const cu12 = Boolean(installed.get("nvidia-cuda-runtime-cu12"));
+  return rows.find((row) => (row.pipBundle === "ort-gpu-cu12") === cu12) || rows[0] || tool;
+}
+
 /**
  * Match a dependency name against the real Install Manager catalog.
  * Matching mirrors how the catalog itself describes a component: its row id,
  * its command, its pip distribution / import name, or its npm package.
+ * `installed` (the venv's pip freeze) picks the ONNX Runtime build that is installed (preferInstalledVariant).
  */
-function resolveDependency(name) {
+function resolveDependency(name, { installed } = {}) {
   const wanted = lower(name);
   if (!wanted) return null;
   const direct = toolchain.toolById ? toolchain.toolById(String(name)) : null;
-  if (direct) return direct;
+  if (direct) return preferInstalledVariant(direct, installed);
   for (const tool of toolchain.TOOLS) {
     if (
       lower(tool.id) === wanted ||
@@ -75,7 +96,7 @@ function resolveDependency(name) {
       lower(tool.npm) === wanted ||
       lower(tool.cargo) === wanted
     ) {
-      return tool;
+      return preferInstalledVariant(tool, installed);
     }
   }
   // "python3.12", "node18" and similar version suffixes still mean the runtime.
@@ -384,9 +405,18 @@ async function smokeTest({ root, dir, tree }) {
 
 /* ------------------------------------------------------------ orchestration */
 
+/** The venv's pip freeze for preferInstalledVariant, or null when it cannot be read. */
+async function installedFreeze() {
+  try {
+    return toolchain.loadPipFreeze ? await toolchain.loadPipFreeze(false) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Install one dependency through the Install Manager's own job runner. */
 async function installDependency(root, name, emit) {
-  const tool = resolveDependency(name);
+  const tool = resolveDependency(name, { installed: await installedFreeze() });
   if (!tool) return { ok: false, guide: manualGuide(name, null) };
   if (!isAutomatable(tool)) return { ok: false, tool: tool.id, guide: manualGuide(name, tool) };
 
@@ -429,8 +459,10 @@ async function verifyCapability({ root }, { id, tree, dir }, options = {}) {
   // Declared requirements first — a pack that says it needs ffmpeg should not
   // have to crash before FRIDAY installs ffmpeg.
   if (allowInstall) {
-    for (const dependency of declaredDependencies(dir, tree)) {
-      const tool = resolveDependency(dependency);
+    const declared = declaredDependencies(dir, tree);
+    const freeze = declared.length ? await installedFreeze() : null;
+    for (const dependency of declared) {
+      const tool = resolveDependency(dependency, { installed: freeze });
       if (!tool) {
         emit({ phase: "Manual step", dependency });
         return {
@@ -518,6 +550,7 @@ module.exports = {
   runnableToolActions,
   missingFromOutput,
   resolveDependency,
+  preferInstalledVariant,
   isAutomatable,
   manualGuide,
   smokeTest,

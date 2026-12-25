@@ -740,7 +740,18 @@ describe("hosted lanes and last-resort rungs are rows, with honest words", () =>
       expect(unusableReason(row), row.id).toMatch(/lane|listed only/);
     }
     const ears = lanes.filter((row) => row.lane!.stage === "ear" && row.lane!.connected);
-    expect(ears.map((row) => row.lane!.id).sort()).toEqual(["groq", "openai", "sarvam"]);
+    expect(ears.map((row) => row.lane!.id).sort()).toEqual([
+      "groq",
+      "openai",
+      "openrouter",
+      "sarvam",
+    ]);
+    const speakers = lanes.filter((row) => row.lane!.stage === "speaker" && row.lane!.connected);
+    expect(speakers.map((row) => row.lane!.id).sort()).toEqual([
+      "azure-speech",
+      "gemini",
+      "sarvam",
+    ]);
   });
 
   it("Windows speech and the page's speech are last rungs that never claim to stay on this PC", () => {

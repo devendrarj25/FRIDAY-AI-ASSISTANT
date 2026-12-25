@@ -115,12 +115,12 @@ export function wakeOnlyCapability(wakeReady: boolean): {
     ? {
         canSpotWake: true,
         canTranscribe: false,
-        line: "Wake word only: I can hear my name, but I can't understand what you say until my ears are ready.",
+        line: "Wake word only: I can hear my name, but I can't understand what you say until the speech model is ready.",
       }
     : {
         canSpotWake: false,
         canTranscribe: false,
-        line: "I can tell that someone spoke, but I can't understand it until my ears are ready.",
+        line: "I can tell that someone spoke, but I can't understand it until the speech model is ready.",
       };
 }
 

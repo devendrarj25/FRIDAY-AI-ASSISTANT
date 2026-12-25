@@ -38,7 +38,6 @@ import { earPickForTurn, earPickLine, type EarPickTurn } from "./ear-ladder";
 import { preferences } from "./preferences";
 import { stageMode } from "./voice-engine/voice-mode";
 import { normalizeListenStyle, pttCapturing, pttHeldForMs } from "./push-to-talk";
-import { biasPrompt } from "./speech-parse";
 import { noteStreamDenoise, noteStreamVad, voiceGate } from "./voice-audio";
 import {
   ProvisionalDecoder,
@@ -97,7 +96,8 @@ export interface SttStatus {
   engine: string;
   model?: string | undefined;
   reason?: string | null | undefined;
-  dependency?: "ready" | "missing";
+  /** "ok" from a newer main process, "ready" from an older one; "unknown" until the package check answered. */
+  dependency?: "ready" | "ok" | "missing" | "unknown";
   worker?: "ready" | "stopped" | "crashed";
   inference?: "verified" | "unverified" | "failed";
   loadCount?: number;
@@ -120,6 +120,27 @@ export interface SttStatus {
   /** The crash cause code (voice-worker.cjs exitCause) and the CUDA block (stt.cjs cudaBlocked). */
   exitCause?: string;
   cudaBlocked?: string;
+  /** A lower rung that could listen while faster-whisper gets ready (never the engine while it loads). */
+  fallback?: "windows-speech" | "moonshine";
+  device?: "cuda" | "cpu" | "unknown";
+  computeType?: string;
+  /** The main process's stage of the speech engine; `waiting-slot` time is queue time, not load time. */
+  stage?: "starting" | "waiting-slot" | "loading" | "warming" | "ready" | "resting" | "failed";
+  stageSeconds?: number;
+  /** What the load waits for while `stage` is `waiting-slot` (the holder of the model-load slot). */
+  waitingFor?: string;
+  cudaBlock?: { at: string; cause: string; kind: string } | null;
+  substitute?: { wanted: string; used: string; why: string } | null;
+  planned?: { device: "cuda" | "cpu"; size: string };
+  /** The worker restarts now for a new plan during live Auto (main's "Speech worker restarting ..." note). */
+  restarting?: string;
+}
+
+/** The main process reports a stage in which the engine is on its way and not yet listening (resting excluded). */
+function stageInFlight(stage: SttStatus["stage"]): boolean {
+  return (
+    stage === "starting" || stage === "waiting-slot" || stage === "loading" || stage === "warming"
+  );
 }
 
 /**
@@ -153,9 +174,11 @@ const OFFLINE: SttStatus = {
 };
 
 /**
- * Whisper's `language=` *locks* decoding to one language. Hindi/English
- * regional prefs (hi-IN, en-IN) must stay auto-detect so Hinglish is not
- * forced into one script. Other ISO codes still lock when the owner set them.
+ * Whisper's `language=` *locks* decoding to one language. A declared English (en, en-IN, en-US) locks `en` and a
+ * declared Hindi (hi, hi-IN) locks `hi`: the owner said which language he speaks, and an open decode of a declared
+ * English turn is what turned "Friday" lines into other words. The kernel still opens the lock when its first pass is
+ * below its floor (kernel/stt.py LOCK_FLOORS). Auto, mixed and the Hinglish modes (hi-Latn, hinglish-roman) stay
+ * open: the per-utterance cue and the Hinglish lane decide them. Other ISO codes lock as before.
  */
 export function whisperLanguageArg(pref?: string | null): string {
   const raw = String(pref || "")
@@ -163,7 +186,10 @@ export function whisperLanguageArg(pref?: string | null): string {
     .toLowerCase()
     .replace(/_/g, "-");
   if (!raw || raw === "auto" || raw === "mixed") return "";
-  if (/^(hi|en)(-|$)/.test(raw)) return "";
+  if (/latn|roman|hinglish/.test(raw)) return "";
+  if (/^en(-|$)/.test(raw)) return "en";
+  if (/^hi(-in)?$/.test(raw)) return "hi";
+  if (/^hi-/.test(raw)) return "";
   const iso = raw.slice(0, 2);
   return /^[a-z]{2}$/.test(iso) ? iso : "";
 }
@@ -259,28 +285,37 @@ export function sttHotwords(words: readonly (string | null | undefined)[]): stri
   return kept.join(", ").slice(0, 200);
 }
 
-/** Bias faster-whisper toward mixed speech without rewriting technical terms. */
+/**
+ * Whisper's prompt is read as the text that came before the clip, not as an instruction: instruction sentences ("mixed
+ * Hindi and English", "do not translate") were decoded as if spoken and pulled short or quiet clips toward invented
+ * words. So the prompt is only a short vocabulary list (FRIDAY, the owner's names and words, app and project names)
+ * and the current topic. A declared English turn (Whisper locked to `en`) and a declared Hindi turn (the Hindi ear)
+ * get no prompt at all; the owner's words still reach the decoder through `hotwords`.
+ */
 export function sttInitialPrompt(opts?: {
   preference?: string;
   topic?: string;
   vocab?: readonly string[];
 }): string {
-  const bits = [
-    "Hinglish: mixed Hindi and English in one utterance.",
-    "Preserve filenames, paths, code identifiers, application names, project names, commands, FRIDAY, and technical terms.",
-    "Do not translate or replace those with similar everyday words.",
-  ];
-  const pref = String(opts?.preference || "").trim();
-  if (/^hi/i.test(pref)) bits.push("The speaker often uses Hindi and Indian English.");
-  else if (/^en/i.test(pref)) bits.push("The speaker often uses Indian English mixed with Hindi.");
+  const lock = whisperLanguageArg(opts?.preference);
+  if (lock === "en" || lock === "hi") return "";
+  const seen = new Set<string>();
+  const words: string[] = [];
+  for (const raw of ["FRIDAY", ...(opts?.vocab || [])]) {
+    const word = String(raw ?? "")
+      .replace(/[\s,;]+/g, " ")
+      .trim();
+    if (!word || word.length > 40 || seen.has(word.toLowerCase())) continue;
+    seen.add(word.toLowerCase());
+    words.push(word);
+    if (words.length >= 24) break;
+  }
   const topic = String(opts?.topic || "")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 120);
-  if (topic) bits.push(`Current work: ${topic}.`);
-  const names = biasPrompt(opts?.vocab || []);
-  if (names) bits.push(names);
-  return bits.join(" ");
+  const list = `${words.join(", ")}.`;
+  return (topic ? `${list} ${topic}` : list).slice(0, 360);
 }
 
 let cached: { at: number; value: SttStatus } | null = null;
@@ -314,7 +349,12 @@ export async function sttStatus(
     if (typeof raw?.ready === "boolean") value.ready = raw.ready;
     else value.ready = Boolean(raw?.available);
     if (raw?.model) value.model = raw.model;
-    if (raw?.dependency === "ready" || raw?.dependency === "missing")
+    if (
+      raw?.dependency === "ready" ||
+      raw?.dependency === "ok" ||
+      raw?.dependency === "missing" ||
+      raw?.dependency === "unknown"
+    )
       value.dependency = raw.dependency;
     if (raw?.worker === "ready" || raw?.worker === "stopped" || raw?.worker === "crashed") {
       value.worker = raw.worker;
@@ -334,6 +374,24 @@ export async function sttStatus(
       };
     }
     if (typeof raw?.loadCount === "number") value.loadCount = raw.loadCount;
+    // The named engine facts of the main process (stage, device, compute type, plan, CUDA block, substitute).
+    const STAGES = ["starting", "waiting-slot", "loading", "warming", "ready", "resting", "failed"];
+    if (typeof raw?.stage === "string" && STAGES.includes(raw.stage)) value.stage = raw.stage;
+    if (Number.isFinite(Number(raw?.stageSeconds)) && raw?.stageSeconds !== undefined)
+      value.stageSeconds = Number(raw.stageSeconds);
+    if (typeof raw?.waitingFor === "string" && raw.waitingFor) value.waitingFor = raw.waitingFor;
+    if (raw?.device === "cuda" || raw?.device === "cpu" || raw?.device === "unknown")
+      value.device = raw.device;
+    if (typeof raw?.computeType === "string" && raw.computeType)
+      value.computeType = raw.computeType;
+    if (raw?.fallback === "windows-speech" || raw?.fallback === "moonshine")
+      value.fallback = raw.fallback;
+    if (raw?.cudaBlock === null || (raw?.cudaBlock && typeof raw.cudaBlock === "object"))
+      value.cudaBlock = raw.cudaBlock;
+    if (raw?.substitute === null || (raw?.substitute && typeof raw.substitute === "object"))
+      value.substitute = raw.substitute;
+    if (raw?.planned && typeof raw.planned === "object") value.planned = raw.planned;
+    if (typeof raw?.restarting === "string" && raw.restarting) value.restarting = raw.restarting;
     if (typeof raw?.moonshineReady === "boolean") value.moonshineReady = raw.moonshineReady;
     if (typeof raw?.windowsSpeech === "boolean") value.windowsSpeech = raw.windowsSpeech;
     if (typeof raw?.hinglishEarTrelisReady === "boolean")
@@ -388,20 +446,33 @@ export async function awaitSttWarm(
   const stallMs = options.stallMs ?? STT_STALL_MS;
   let lastMoveAt = now();
   let lastMarker: number | null = null;
+  let lastStage = "";
   let state = first;
-  while (state.loading && !state.ready) {
+  // A load the main process reports by its stage (starting, waiting for the slot, loading, warming) is waited for
+  // like a `loading` object: it is on its way, not failed.
+  while ((state.loading || stageInFlight(state.stage)) && !state.ready) {
     if (options.stillWanted && !options.stillWanted()) return state;
-    options.onTick?.(state.loading);
+    const loading = state.loading ?? {
+      stage: state.stage === "waiting-slot" ? "waiting" : "model",
+      elapsedMs: Math.max(0, Number(state.stageSeconds) || 0) * 1000,
+    };
+    options.onTick?.(loading);
     const marker = options.progress ? options.progress() : null;
     if (marker !== null && marker !== lastMarker) lastMoveAt = now();
     lastMarker = marker;
+    // A new stage is progress. Time queued for the model-load slot is not load time: it never counts toward the stall.
+    const stageKey = `${state.stage ?? ""}:${loading.stage}`;
+    if (stageKey !== lastStage || state.stage === "waiting-slot") lastMoveAt = now();
+    lastStage = stageKey;
     const quiet = now() - lastMoveAt;
     const fetching = marker !== null;
     if (quiet >= (fetching ? stallMs : maxMs)) {
-      const { loading, ...rest } = state;
+      const rest: SttStatus = { ...state };
+      delete rest.loading;
       return {
         ...rest,
         ready: false,
+        ...(rest.stage ? { stage: "failed" as const } : {}),
         reason: fetching
           ? `The speech model download made no progress for ${Math.round(quiet / 1000)} s (${loading.stage || "engine"}). Open Install Manager > Models to check it, or use Fix voice.`
           : `The speech engine is still starting after ${Math.round(quiet / 1000)} s (${loading.stage || "engine"}). Open Install Manager > Models to check it, or use Fix voice.`,
@@ -490,7 +561,8 @@ function pickMime(): string {
 }
 
 export interface DictationOptions {
-  language?: string;
+  /** The owner's recognition language; a function is read again for every turn, so a change applies at once. */
+  language?: string | (() => string);
   deviceId?: string | null;
   /**
    * Require faster-whisper; never use a network transcription provider. A function is asked again for every
@@ -927,6 +999,12 @@ export class DesktopDictation {
 
   constructor(private readonly options: DictationOptions) {}
 
+  /** This turn's recognition language: read per turn when the owner passed a function. */
+  private lang(): string {
+    const value = this.options.language;
+    return String((typeof value === "function" ? value() : value) ?? "");
+  }
+
   get active(): boolean {
     return this.running;
   }
@@ -1329,7 +1407,7 @@ export class DesktopDictation {
     this.streamTail = "";
     this.provisional.openSegment();
     const start = pttSegmentStart(performance.now(), this.pttLeadMs());
-    this.pttSegment = this.pttFollows() && pttCapturing(Date.now(), this.options.language ?? "en");
+    this.pttSegment = this.pttFollows() && pttCapturing(Date.now(), this.lang() || "en");
     this.startedMono = start.startedMono;
     this.startedAt = Date.now() - (performance.now() - start.startedMono);
     this.pcmFrom = start.pcmFrom;
@@ -1582,7 +1660,7 @@ export class DesktopDictation {
       }
       const verdict = pttCloseDecision({
         pttSegment: this.pttSegment,
-        capturing: pttCapturing(Date.now(), this.options.language ?? "en"),
+        capturing: pttCapturing(Date.now(), this.lang() || "en"),
         silenceClose: plan.close,
         tooLong,
       });
@@ -1660,7 +1738,7 @@ export class DesktopDictation {
   private earPickTurn(): EarPickTurn {
     const voice = preferences.getSnapshot().voice;
     return earPickForTurn({
-      speechPref: this.options.language,
+      speechPref: this.lang(),
       picks: voice.earEngines,
       privacyMode: voice.privacyMode === true,
       localMode: stageMode(voice, "ear") === "local",
@@ -1669,12 +1747,13 @@ export class DesktopDictation {
 
   /** Everything about a decode except the audio, read once per request so an early read and the final one agree. */
   private decodeFields() {
-    const language = whisperLanguageArg(this.options.language) || undefined;
+    const speechPref = this.lang();
+    const language = whisperLanguageArg(speechPref) || undefined;
     const promptOpt = this.options.initialPrompt;
     const initialPrompt =
       typeof promptOpt === "function"
         ? promptOpt()
-        : (promptOpt ?? sttInitialPrompt({ preference: this.options.language ?? "" }));
+        : (promptOpt ?? sttInitialPrompt({ preference: speechPref }));
     const sttSize = preferences.getSnapshot().voice.sttSize;
     // On Auto, a size the measured decode speed stepped to (an installed one); null leaves the size to the speech budget.
     const planned = sttSize && sttSize !== "auto" ? null : audioPlan.earSize();
@@ -1682,6 +1761,9 @@ export class DesktopDictation {
     const hotwords = (typeof hotOpt === "function" ? hotOpt() : (hotOpt ?? "")).trim();
     const multilingual = preferences.getSnapshot().voice.sttMultilingual === true;
     const hinglishEar = preferences.getSnapshot().voice.hinglishEar;
+    // The owner's Hinglish script: Roman keeps a mixed turn on the Hinglish lane, never the Devanagari Hindi ear.
+    const script: "roman" | "" =
+      preferences.getSnapshot().voice.hinglishScript === "roman" ? "roman" : "";
     const pick = this.earPickTurn();
     // The listening plan's clean-up for this turn; the final reader cleans a copy only when an engine is named here.
     const denoise = audioPlan.denoise();
@@ -1689,7 +1771,7 @@ export class DesktopDictation {
     const turnSize = pick.size || (sttSize && sttSize !== "auto" ? sttSize : "");
     return {
       language,
-      ...(this.options.language ? { speechPref: this.options.language } : {}),
+      ...(speechPref ? { speechPref } : {}),
       ...(turnSize
         ? { model: turnSize, sttSize: turnSize }
         : planned
@@ -1700,6 +1782,7 @@ export class DesktopDictation {
       ...(hotwords ? { hotwords } : {}),
       ...(multilingual ? { multilingual: true } : {}),
       ...(hinglishEar === "trelis" ? { hinglishEar } : {}),
+      ...(script ? { script: "roman" as const } : {}),
       ...(denoise ? { denoise } : {}),
     };
   }

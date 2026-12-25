@@ -109,8 +109,14 @@ const ON_DEMAND = [
  * extraction in tool-router.ts (about 27 KB), the raise-only risk check and v2 manifests in tool-forge.ts (about 20 KB)
  * and the bulk switch bridge in capability-trees.ts (about 9 KB) sit in modules the brain already read statically. The
  * new chat tool manager (about 40 KB) loads on first use through import() and is pinned out of the first bundle above.
+ *
+ * Raised to 7600 KB (measured 7595) for the voice round of 2026-12-21, the owner's request (a live, correct voice mode
+ * in Local, Cloud, Hybrid and Auto with named speech-to-text and voice labels): the ear-readiness verdicts and the
+ * spoken cap in assistant-mode.ts and voice-heal.ts, the named ear and speaker lines in ear-lines.ts, the hearing rows
+ * in voice-diagnostics-rows.ts and the Auto cloud fill in voice-mode.ts, all in modules the home route already read
+ * statically. The Live conversation glue loads on first use through import() from the shell's voice host.
  */
-const HOME_SOURCE_BUDGET_KB = 7550;
+const HOME_SOURCE_BUDGET_KB = 7600;
 
 describe("the home route's static imports", () => {
   const files = homeGraph();

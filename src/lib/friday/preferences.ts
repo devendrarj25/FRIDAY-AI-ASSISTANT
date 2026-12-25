@@ -150,6 +150,39 @@ export function sanitizeHinglishEar(value: unknown): HinglishEarPick {
     : "off";
 }
 
+/** The script of a Hinglish (mixed) line: Devanagari (default, the documented script policy) or Roman letters. */
+export const HINGLISH_SCRIPT_PICKS = ["devanagari", "roman"] as const;
+export type HinglishScript = (typeof HINGLISH_SCRIPT_PICKS)[number];
+export function sanitizeHinglishScript(value: unknown): HinglishScript {
+  return value === "roman" ? "roman" : "devanagari";
+}
+
+/**
+ * The voice brain's own mode (Settings, Voice). Listening and speaking keep their own keys (`earMode`, `speakerMode`);
+ * this holds the stage that had none. An install saved before it starts Local only when listening and speaking were
+ * both Local, so the Local voice mode keeps the brain on this PC as it said (see brain/cognitive-route.ts).
+ */
+export type VoiceStageModes = { brain: EngineMode };
+export function sanitizeVoiceStageModes(value: unknown): VoiceStageModes {
+  const brain =
+    value && typeof value === "object" ? (value as { brain?: unknown }).brain : undefined;
+  return { brain: sanitizeEngineMode(brain) };
+}
+
+/** The owner's cloud voice per provider (`{ gemini: "Kore" }`): short ids only, at most 16 providers. */
+export function sanitizeCloudVoiceByProvider(value: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!value || typeof value !== "object" || Array.isArray(value)) return out;
+  for (const [provider, voice] of Object.entries(value as Record<string, unknown>).slice(0, 16)) {
+    if (!/^[a-z][a-z0-9-]{0,31}$/.test(provider)) continue;
+    if (typeof voice !== "string") continue;
+    const id = voice.trim();
+    // The same shape the voice lane accepts (voice-engine/voice-mode.ts cloudVoiceFor): a stock voice id.
+    if (/^[A-Za-z0-9_.-]{2,64}$/.test(id)) out[provider] = id;
+  }
+  return out;
+}
+
 export function sanitizeSttSize(value: unknown): SttSizePick {
   return (STT_SIZE_PICKS as readonly unknown[]).includes(value) ? (value as SttSizePick) : "auto";
 }
@@ -574,6 +607,14 @@ export type VoicePreferences = {
   sttMultilingual: boolean;
   /** The optional large Hinglish ear for mixed Hindi-English phrases: off (default) or on (stored word trelis). GPU only, opt-in. */
   hinglishEar: HinglishEarPick;
+  /** The script of a Hinglish line: Devanagari (default) or Roman letters (the ear never reads Roman Hindi as Devanagari). */
+  hinglishScript: HinglishScript;
+  /** The voice brain's mode (Local keeps a spoken turn's brain on this PC; the firewalls still run first). */
+  stageModes: VoiceStageModes;
+  /** The owner's cloud voice per provider; an empty entry uses FRIDAY's fixed default for that provider. */
+  cloudVoiceByProvider: Record<string, string>;
+  /** Live conversation (speech to speech through an allowed cloud lane, Auto only). Off by default. */
+  liveConversation: boolean;
   /** Short name used in status lines. Empty keeps the line unnamed. */
   addressName: string;
   /** When a heard line is a turn. Conversation is the fresh-install default. */
@@ -879,6 +920,10 @@ export const DEFAULT_PREFERENCES: FridayPreferences = {
     sttSize: "auto",
     sttMultilingual: false,
     hinglishEar: "off",
+    hinglishScript: "devanagari",
+    stageModes: { brain: ENGINE_MODE_DEFAULT },
+    cloudVoiceByProvider: {},
+    liveConversation: false,
     addressName: "",
     addressMode: "conversation",
     listenStyle: "always",
@@ -997,6 +1042,21 @@ function merge(
       speakerMode: sanitizeEngineMode(patch.voice?.speakerMode ?? base.voice.speakerMode),
       sttSize: sanitizeSttSize(patch.voice?.sttSize ?? base.voice.sttSize),
       hinglishEar: sanitizeHinglishEar(patch.voice?.hinglishEar ?? base.voice.hinglishEar),
+      hinglishScript: sanitizeHinglishScript(
+        patch.voice?.hinglishScript ?? base.voice.hinglishScript,
+      ),
+      stageModes: sanitizeVoiceStageModes({
+        ...base.voice.stageModes,
+        ...(patch.voice?.stageModes && typeof patch.voice.stageModes === "object"
+          ? patch.voice.stageModes
+          : {}),
+      }),
+      cloudVoiceByProvider: sanitizeCloudVoiceByProvider(
+        patch.voice && "cloudVoiceByProvider" in patch.voice
+          ? patch.voice.cloudVoiceByProvider
+          : base.voice.cloudVoiceByProvider,
+      ),
+      liveConversation: (patch.voice?.liveConversation ?? base.voice.liveConversation) === true,
       streamEngine: sanitizeStreamEngine(patch.voice?.streamEngine ?? base.voice.streamEngine),
       // A missing or partial `ears` object (an older install) fills from the defaults and clamps.
       ears: sanitizeVoiceEars({ ...base.voice.ears, ...earsPatch(patch.voice?.ears) }),
@@ -1093,6 +1153,16 @@ class PreferencesStore {
         });
         this.schedule();
       }
+    }
+    // An install saved before the voice brain had its own mode: Local when listening and speaking were both Local (the
+    // Local voice mode said everything stays on this PC), else Auto. Once.
+    if (stored?.voice && (stored.voice as { stageModes?: unknown }).stageModes === undefined) {
+      const local =
+        this.state.voice.earMode === "local" && this.state.voice.speakerMode === "local";
+      this.state = merge(this.state, {
+        voice: { stageModes: { brain: local ? "local" : ENGINE_MODE_DEFAULT } } as VoicePreferences,
+      });
+      this.schedule();
     }
     // An install that still holds the first shipped voice numbers is moved to the natural preset, once.
     if (stored?.voice) {

@@ -1,4 +1,10 @@
-import type { GovernorStatus, HardwareFacts, SttWorkerCache, VoiceBudget } from "./desktop";
+import type {
+  GovernorStatus,
+  HardwareFacts,
+  SttNamedFacts,
+  SttWorkerCache,
+  VoiceBudget,
+} from "./desktop";
 import type { EchoLiveDiagnostics } from "./voice-engine/echo-live";
 import type { VoiceEarsPrefs } from "./preferences";
 import { figureLine, LatencyMonitor, voiceLatency } from "./voice-engine/latency-monitor";
@@ -153,6 +159,8 @@ export type SpeechWorkerView =
       /** The last crash's cause code and line, and the CUDA block (electron/stt.cjs). */
       crash?: { cause: string; line: string } | null;
       cudaBlocked?: string;
+      /** The ear's named facts from the same read (engine, model, device, stage, card block), for the hearing rows. */
+      facts?: (SttNamedFacts & { engine?: string; model?: string }) | null;
     };
 
 const seconds = (value: number): string => {
@@ -845,4 +853,94 @@ export function fridayVoiceRows(status: FridayVoiceStatus | null, failure = ""):
           value: `${status.voiceId || "friday"} · ${status.sampleRate ? `${Number((status.sampleRate / 1000).toFixed(2))} kHz` : "sample rate not reported"} · recipe ${status.recipeVersion ? `v${status.recipeVersion}` : "not reported"}`,
         };
   return [engine, active];
+}
+
+/** What the one-row-of-truth hearing rows read: the ear's named facts, this PC's plan and the last heard turn. */
+export type HearingTruthInput = {
+  facts: (SttNamedFacts & { engine?: string; model?: string }) | null;
+  budget: VoiceBudget | null;
+  /** The owner's recognition language (auto, en-IN, hi-IN, hi-Latn). */
+  language: string;
+  /** The last final turn: the language Whisper read, how sure, and the route it took (cue-en, hinglish-lane, ...). */
+  last?: { language?: string; probability?: number | null; route?: string } | null;
+};
+
+const deviceName = (device: string | undefined) =>
+  device === "cuda" ? "GPU" : device === "cpu" ? "CPU" : "device not known yet";
+
+/**
+ * The hearing, in one place, so no two rows contradict each other: what listens (engine, model, device, precision,
+ * stage, the language asked and the last one heard), the plan of this PC, what actually runs (and why it differs), the
+ * speech card block with its time, cause and kind, and the timeline of the last load. Pure.
+ */
+export function hearingTruthRows(input: HearingTruthInput): DiagnosticsRow[] {
+  const facts = input.facts;
+  if (!facts) return [{ label: "hearing", value: "shown in the installed FRIDAY app" }];
+  const model = String(facts.model || "").trim();
+  const device = deviceName(facts.device);
+  const last = input.last;
+  const lastPart =
+    last && last.language
+      ? ` (last: ${last.language}${typeof last.probability === "number" && Number.isFinite(last.probability) ? ` ${last.probability.toFixed(2)}` : ""}${last.route ? `, route ${last.route}` : ""})`
+      : "";
+  const rows: DiagnosticsRow[] = [
+    {
+      label: "hearing",
+      value: `${facts.engine || "faster-whisper"}${model ? ` ${model}` : ""} · ${device}${facts.computeType ? ` ${facts.computeType}` : ""} · ${facts.stage || "not started"}${facts.stage === "loading" || facts.stage === "waiting-slot" ? ` ${Math.round(Number(facts.stageSeconds) || 0)} s` : ""} · language ${input.language || "auto"}${lastPart}`,
+      ...(facts.stage === "failed" ? { bad: true } : {}),
+    },
+  ];
+  const plannedSize = facts.planned?.size || input.budget?.sttSize || "";
+  const plannedDevice = facts.planned?.device || input.budget?.sttDevice || "";
+  rows.push({
+    label: "plan",
+    value: plannedSize
+      ? `${input.budget?.profile ? `${input.budget.profile} · ` : ""}${plannedSize} on ${deviceName(plannedDevice)}`
+      : "this PC's speech plan is not read yet",
+  });
+  const blocked = facts.cudaBlock && facts.device !== "cuda" ? facts.cudaBlock : null;
+  const differs =
+    Boolean(blocked) ||
+    Boolean(facts.substitute) ||
+    (plannedDevice && facts.device && facts.device !== "unknown" && facts.device !== plannedDevice);
+  rows.push({
+    label: "actual",
+    value: differs
+      ? [
+          blocked ? `CPU because ${blocked.cause}` : `${device}${model ? ` · ${model}` : ""}`,
+          facts.substitute
+            ? `substitute: ${facts.substitute.wanted} not installed, ${facts.substitute.used} used (${facts.substitute.why})`
+            : "",
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : facts.device && facts.device !== "unknown"
+        ? "as planned"
+        : "not loaded yet",
+    ...(blocked ? { bad: true } : {}),
+  });
+  rows.push({
+    label: "GPU speech",
+    value: facts.cudaBlock
+      ? `blocked since ${String(facts.cudaBlock.at).slice(0, 19).replace("T", " ")} · ${facts.cudaBlock.kind} · ${facts.cudaBlock.cause} (Retry on GPU clears it)`
+      : "not blocked",
+    ...(facts.cudaBlock ? { bad: true } : {}),
+  });
+  const stages = facts.loadStages;
+  if (stages && (stages.openMs !== undefined || stages.warmMs !== undefined)) {
+    const part = (name: string, ms: number | undefined) =>
+      typeof ms === "number" ? `${name} ${ms} ms` : "";
+    rows.push({
+      label: "load timeline",
+      value: [
+        part("queue", stages.queueMs),
+        part("VRAM probe", stages.vramProbeMs),
+        part("open", stages.openMs),
+        part("warm", stages.warmMs),
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    });
+  }
+  return rows;
 }

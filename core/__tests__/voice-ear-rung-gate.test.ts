@@ -17,6 +17,8 @@ type Internals = {
     stt: { ready: boolean; lastError: string | null; loading: unknown };
   };
   wantRunning: boolean;
+  earRestingTries: number;
+  waitForEar: (delayMs?: number) => void;
   recognitionRun: Promise<void> | null;
   dictationStart: Promise<boolean> | null;
   startRecognition: () => void;
@@ -61,17 +63,41 @@ afterEach(() => {
 });
 
 describe("only the engine dictation will use makes the ear ready", () => {
+  const resting = {
+    available: true,
+    ready: false,
+    engine: "faster-whisper",
+    dependency: "ready",
+    worker: "ready",
+    inference: "unverified",
+    windowsSpeech: true,
+    reason: null,
+  };
+
+  it("a resting faster-whisper worker beside a Windows-speech rung is warmed again, not failed", async () => {
+    arrange(resting);
+    const waits: number[] = [];
+    const realWait = mode.waitForEar;
+    mode.waitForEar = () => void waits.push(1);
+    mode.earRestingTries = 0;
+    try {
+      mode.startRecognition();
+      await mode.recognitionRun;
+    } finally {
+      mode.waitForEar = realWait;
+    }
+    // The faster-whisper facts decide, whatever rung the ladder named: a resting worker is warmed again.
+    expect(started).not.toHaveBeenCalled();
+    expect(mode.state.stt.ready).toBe(false);
+    expect(failures).toEqual([]);
+    expect(waits).toHaveLength(1);
+    expect(mode.earRestingTries).toBe(1);
+  });
+
   it("a Windows-speech rung with the faster-whisper worker not ready never starts dictation", async () => {
-    arrange({
-      available: true,
-      ready: false,
-      engine: "faster-whisper",
-      dependency: "ready",
-      worker: "ready",
-      inference: "unverified",
-      windowsSpeech: true,
-      reason: null,
-    });
+    arrange(resting);
+    // The resting retries ran out: now it is a fault with the measured reason.
+    mode.earRestingTries = 3;
     mode.startRecognition();
     await mode.recognitionRun;
     expect(started).not.toHaveBeenCalled();

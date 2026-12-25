@@ -140,6 +140,19 @@ function createResidency({
   function setVoiceMode(mode) {
     voiceMode = String(mode || "chat").toLowerCase();
     voiceLive = voiceMode === "auto";
+    // The renderer has said what it is doing: the boot grace ends, whatever it said.
+    bootVoiceIntent = false;
+  }
+  /**
+   * The owner's stored voice choice at start (main reads it from the settings before the renderer reports): Auto as the
+   * stored mode, or hands-free on. Until the first `voice:state` a boot-warmed ear then keeps the voice-engine class
+   * idle time instead of 0, so the start's "Preparing speech recognition" warm is not swept 15 s later. Loading is not
+   * listening: this opens no microphone, and the grace ends at the renderer's first report.
+   */
+  let bootVoiceIntent = false;
+  function setBootVoiceIntent({ mode, handsFree } = {}) {
+    bootVoiceIntent = String(mode || "").toLowerCase() === "auto" || handsFree === true;
+    return bootVoiceIntent;
   }
   const setMuted = (value) => {
     muted = Boolean(value);
@@ -262,6 +275,15 @@ function createResidency({
       if (!muted) return Infinity;
       if (level === "high") return 0;
       // Muted: the class time, unpinned (the same rule as ttlMsFor, which would read the live session as a pin).
+      const ms = host.idleMsFor(
+        ttlClassOf(spec),
+        { tier: tier(), battery: onBattery(), level, pinned: false },
+        ttl(),
+      );
+      return Number.isFinite(ms) && ms > 0 ? Math.round(ms * idleScale) : ms;
+    }
+    if (engine === "stt" && bootVoiceIntent && level !== "critical") {
+      if (level === "high") return 0;
       const ms = host.idleMsFor(
         ttlClassOf(spec),
         { tier: tier(), battery: onBattery(), level, pinned: false },
@@ -453,6 +475,7 @@ function createResidency({
     setTier,
     setVoiceSession,
     setVoiceMode,
+    setBootVoiceIntent,
     setMuted,
     voiceEnginesWanted,
     voiceEngineIdleMs,

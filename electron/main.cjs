@@ -3246,6 +3246,9 @@ async function waitForKernel(timeoutMs = 20000, { fetchMs = 800 } = {}) {
             // The owner's Tools switches become the kernel's: the planner and model schemas follow them.
             void refreshKernelToolRisk().finally(() => syncKernelToolState());
             serviceHealth.invalidate();
+            // A GPU onnxruntime that setup proved and a later pip road replaced with the CPU wheel is put back once,
+            // in the background (electron/kernel-deps.cjs). Best effort: it never holds the boot.
+            healOnnxRuntimeOnce();
             // A start that gave up before the kernel answered ("kernel is not responding") is made true: the same flow
             // runs once more now. Only that case; a normal start is never run twice.
             if (!startupJob && lastStartup && lastStartup.kernelAlive === false) void runStartup();
@@ -5102,7 +5105,8 @@ async function streamOnceRaw({
                   : {}),
                 // How hard a steerable model should think. The kernel sends a thinking field only
                 // to a model whose record declares a control, and ignores anything else.
-                ...(["low", "medium", "high"].includes(request.reasoningEffort)
+                // "none" (a spoken reply) turns thinking off where the model can, and is the lowest effort where it cannot.
+                ...(["none", "low", "medium", "high"].includes(request.reasoningEffort)
                   ? { reasoningEffort: request.reasoningEffort }
                   : {}),
                 ...(typeof request.runId === "string" && /^[\w.-]{1,64}$/.test(request.runId)
@@ -7663,6 +7667,8 @@ ipcMain.on("voice:state", (_e, state) => {
   // (electron/model-residency.cjs).
   residency.setVoiceMode(state?.mode);
   residency.setMuted(Boolean(state?.paused || state?.muted));
+  // Leaving Auto ends a realtime voice session (Auto is the only microphone session) and forgets its resumption handle.
+  if (state && state.mode !== "auto") closeRealtimeVoice();
   // The live session holds the ear: the worker's own idle unload is off while it lasts (electron/stt.cjs setVoiceHold).
   void stt.setVoiceHold?.(residency.voiceEnginesWanted());
   // The fast model warms ahead of the first spoken turn, after the speech ear: entering Auto asks the ear for its status
@@ -7987,8 +7993,15 @@ function bootWarmNow() {
         require("./voice-weights.cjs").installedSizes(paths.root() || "", fs.existsSync).length > 0,
       // The plan of this PC (size, card) reaches the worker before it starts, as the idle voice-plan task does later.
       plan: () => readVoiceBudget(),
-      warm: () => stt.status(false, { localOnly: true, warm: true }),
+      warm: () => {
+        // The ear warmed at boot is not swept as idle before the window's first voice report (loading only).
+        residency.setBootVoiceIntent?.(storedVoiceIntent());
+        return stt.status(false, { localOnly: true, warm: true });
+      },
       peek: () => stt.status(false, { localOnly: true }),
+      // The chat warm goes after the ear only when voice comes first (Auto, or hands-free); Chat mode warms the chat model.
+      afterEarWarm: (fn) => stt.afterEarWarm(fn),
+      earFirst: () => voiceComesFirst(),
     },
     model: {
       hasIntent: () =>
@@ -8034,6 +8047,29 @@ async function localChatTag() {
   return library.installedChatModel(held, { facts })?.tag || null;
 }
 
+/**
+ * The voice mode the window last stored (`friday.assistant.mode`) and its hands-free switch, read from the state store
+ * before the window reports. Nothing stored reads as not Auto.
+ */
+function storedVoiceIntent() {
+  const read = (name) => {
+    try {
+      return stateStore.readState(stateFile(name));
+    } catch {
+      return null;
+    }
+  };
+  const mode = read("friday.assistant.mode");
+  return {
+    mode: typeof mode === "string" ? mode.toLowerCase() : "",
+    handsFree: read("friday.assistant.handsfree") === true,
+  };
+}
+/** Voice comes first at boot (the stored mode is Auto, or hands-free is on): the chat warm then waits for the ear. */
+function voiceComesFirst() {
+  const intent = storedVoiceIntent();
+  return intent.mode === "auto" || intent.handsFree;
+}
 // Every speech download (first install, a size fetched while another listens, the engine package) reports
 // through one sink, so the Auto window draws one bar from one event shape.
 loadHooks.afterLoad("stt", (engine) =>
@@ -8054,16 +8090,25 @@ loadHooks.afterLoad("stt", (engine) =>
     });
   }),
 );
+/** The speech ear's last status answer (stage, device, plan): the Auto cloud fill reads it without asking again. */
+let lastEarStatus = null;
 ipcMain.handle("voice:stt-status", (_e, request) => {
   const options = request && typeof request === "object" ? request : { force: Boolean(request) };
   const answer = stt.status(Boolean(options.force), {
     localOnly: options.localOnly,
     warm: Boolean(options.warm),
   });
+  Promise.resolve(answer)
+    .then((value) => {
+      if (value && typeof value === "object") lastEarStatus = value;
+    })
+    .catch(() => {});
   // After the status call, so the speech warm it starts is already running and the chat model waits for it.
   if (options.warm) warmFastChatModel();
   return answer;
 });
+// The ear's named facts now (electron/stt.cjs earFactsNow): no probe, no ping, no load. The Auto strip polls it.
+ipcMain.handle("voice:ear-facts", () => stt.earFactsNow());
 ipcMain.handle("voice:stt-install", (_e, request) =>
   stt.install({ upgrade: Boolean(request?.upgrade) }),
 );
@@ -8108,7 +8153,14 @@ async function runVoiceVerify(payload) {
   // The driver's card list is read asynchronously and remembered for a minute: never a blocking nvidia-smi here.
   await weights.refreshNvidiaSmi();
   // A check is read-only: `download` is never taken from the window, only the repair downloads.
-  const { download: _ignored, ...options } = payload || {};
+  const { download: _ignored, loading: _asked, ...options } = payload || {};
+  // While the live ear is loading, the check loads no second copy and spawns no test process beside it: its speech
+  // rows read "skipped: speech model loading (stage, s)" (electron/voice-verify.cjs).
+  let loading = null;
+  if (stt.loadingNow?.()) {
+    const now = await stt.status(false, { localOnly: true }).catch(() => null);
+    loading = { stage: String(now?.stage || "loading"), seconds: Number(now?.stageSeconds) || 0 };
+  }
   return voiceVerify.verifyVoiceRuntime({
     ...options,
     hardwareFacts: () => facts,
@@ -8116,6 +8168,9 @@ async function runVoiceVerify(payload) {
     cudaRuntimeReady,
     // The check tests the engine the app listens with: same device, and through the loaded worker when there is one.
     gpuEnv: stt.speechGpuEnv(),
+    ...(loading ? { loadModel: false, loading } : {}),
+    cudaBlocked: Boolean(stt.cudaBlocked?.()),
+    cudaBlock: stt.cudaBlockInfo?.() || null,
     live: {
       resident: stt.residentEar,
       speakPcm: (request) => neuralVoice.speakPcm(request),
@@ -8190,7 +8245,24 @@ async function readVoiceBudget() {
 }
 // The first speech worker start waits a moment (3 s) for this plan, so it starts on the device the plan chose.
 loadHooks.afterLoad("stt", (engine) => engine.setPlanSource(() => readVoiceBudget()));
+// A GPU speech proof of setup or Doctor that passed after the speech card block was set clears that block, once.
+loadHooks.afterLoad("stt", (engine) => {
+  try {
+    const proof = require("./voice-weights.cjs").readGpuSmoke(
+      paths.root() || getWorkspaceRoot() || "",
+    )?.proof;
+    if (proof) engine.noteGpuProof?.({ ok: proof.ok === true, at: proof.at });
+  } catch {
+    /* no proof record: the block stands until it ends or the owner retries the card */
+  }
+});
 ipcMain.handle("voice:budget", () => readVoiceBudget());
+// Retry on GPU (the Auto strip and Voice diagnostics, shown only while the speech card block is set): the block is
+// cleared and the live ear is warmed again on the card. Loading only: no microphone opens here.
+ipcMain.handle("voice:retry-gpu", async () => {
+  stt.clearCudaBlock();
+  return { ok: true, status: await stt.status(true, { localOnly: true, warm: true }) };
+});
 ipcMain.handle("voice:restore", (_e, id) => {
   if (typeof id !== "string" || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(id)) {
     return { ok: false, revision: "", error: "unknown voice model id" };
@@ -9052,6 +9124,8 @@ ipcMain.handle("prefs:set", async (_e, value) => {
   const file = preferencesFile();
   latestPreferences = value;
   applyOwnerPreferenceEffects(value);
+  // Keep speech on this PC turned on: a realtime voice session closes at once and its resumption handle is dropped.
+  if (value?.voice?.privacyMode === true) closeRealtimeVoice();
   return persistQueue.submit("prefs", value, {
     write: async (body, { shouldCommit }) =>
       safeWrite.writeJsonSafeAsync(file, body, 2, { shouldCommit }),
@@ -11061,6 +11135,8 @@ const loadLeases = require("./load-lease.cjs").createLoadLeases({
   notify: (line) => send("governor:notice", { line }),
 });
 loadHooks.afterLoad("stt", (engine) => engine.setLoadLeases(loadLeases));
+// A plan-restart re-warm of the speech worker never runs while Stop everything is on.
+loadHooks.afterLoad("stt", (engine) => engine.setRewarmGate?.(() => !governor?.status?.().halted));
 // Core's start and the Ollama server's start take their turn in the same one-at-a-time model-load slot. While stop
 // everything is on nothing starts.
 modelsApi.setLoadLane?.(async (run, options) => {
@@ -11093,7 +11169,11 @@ modelPrewarm = require("./model-prewarm.cjs").createPrewarm({
   warm: ({ tag }) => {
     const startedAt = Date.now();
     return loadLeases
-      .runLoad("prefetch", () => modelsApi.ollamaWarm(tag))
+      .runLoad("prefetch", () => modelsApi.ollamaWarm(tag), {
+        // A voice load pre-empts a warm-up: the warm is unloaded (keep_alive 0) so the speech model gets the card.
+        cancel: () => modelsApi.ollamaUnload(tag),
+        label: `${tag} warm`,
+      })
       .then((slot) => {
         if (slot?.ran) coldLoadStats.record(tag, Date.now() - startedAt);
         return { ok: Boolean(slot?.ran) };
@@ -12284,6 +12364,8 @@ ipcMain.on("autonomy:halt-sync", (event, halted) => {
   event.returnValue = autonomyReader.signalHalted(halted);
   // Stop everything ends every background toolkit job (timers, alarms, recordings, downloads, keep-awake) at once.
   if (halted === true) stopToolkitJobs("halted");
+  // Stop everything closes a realtime voice session too, and drops its resumption handle (a fresh talk next time).
+  if (halted === true) closeRealtimeVoice();
   // Stop everything halts every lane of the resource governor; turning it off lets them move again.
   if (governor) {
     if (halted === true) void governor.haltAll("stop-everything").catch(() => {});
@@ -14479,6 +14561,35 @@ function checkUpdateHealth(attempt = 0) {
   }
 }
 
+/**
+ * The boot self-heal of the GPU onnxruntime build (electron/kernel-deps.cjs healOnnxRuntimeIfReplaced): it runs only
+ * when setup proved onnxruntime-gpu on this PC and the venv now holds the CPU wheel with no CUDA or DirectML provider.
+ * Once per app run; never throws.
+ */
+let ortHealAsked = false;
+function healOnnxRuntimeOnce() {
+  if (ortHealAsked) return;
+  ortHealAsked = true;
+  const root = getWorkspaceRoot();
+  if (!root) return;
+  resolvePython(null)
+    .then((python) =>
+      python
+        ? require("./kernel-deps.cjs").healOnnxRuntimeIfReplaced({
+            root,
+            python,
+            log: (line) => log(`[ort-heal] ${line}`),
+          })
+        : { healed: false },
+    )
+    .then((result) => {
+      if (!result?.healed) return;
+      log("[ort-heal] GPU onnxruntime restored");
+      toolchain.loadPipFreeze?.(true)?.catch?.(() => {});
+    })
+    .catch(() => {});
+}
+
 /** Packages a newer version added to kernel/requirements.txt, installed once in the background. */
 async function syncKernelDepsNow() {
   try {
@@ -15500,7 +15611,9 @@ async function rebuildRootIndexes(root, { ms = 0 } = {}) {
 }
 ipcMain.handle("root:registry", () => rebuildRootIndexes(getWorkspaceRoot()));
 
-ipcMain.handle("capabilities:list", () => capabilityIndex.list(capabilityRoots()));
+// Sliced (electron/capabilities.cjs listAsync): a large tree is scanned or validated in short steps, so the window keeps
+// its answers while the list is built, and calls made while one runs share it.
+ipcMain.handle("capabilities:list", () => capabilityIndex.listAsync(capabilityRoots()));
 ipcMain.handle("capabilities:reset-builtin", (_e, id) => {
   const result = capabilityIndex.resetBuiltin(capabilityRoots(), String(id || ""));
   if (result.ok) send("capabilities:changed", { reset: result.id });
@@ -16414,6 +16527,15 @@ function runStartup() {
 
 // ---- Realtime speech engine on this PC (the pipe only; the renderer decides whether a session may start) ----
 const realtimeSessions = require("./realtime-session.cjs").createRealtimeSessions();
+/** Close every realtime voice session and drop the resumption handles (privacy on, Stop everything, leaving Auto). */
+function closeRealtimeVoice() {
+  try {
+    if (realtimeSessions.count() > 0) realtimeSessions.closeAll({ forget: true });
+    else realtimeSessions.forgetResume();
+  } catch {
+    /* no session open */
+  }
+}
 ipcMain.handle("realtime:open", (e, id, url) =>
   realtimeSessions.start(String(id || ""), String(url || ""), {
     onOpen: () => e.sender.send("realtime:opened", { id }),
@@ -16421,23 +16543,57 @@ ipcMain.handle("realtime:open", (e, id, url) =>
     onClose: (reason) => e.sender.send("realtime:closed", { id, reason }),
   }),
 );
-// A cloud session is paid and sends microphone audio off this PC. The renderer gate decides first; these
-// conditions are checked again here, and the key is read here, so the renderer never holds it.
-ipcMain.handle("realtime:open-cloud", (e, id, providerId, model, consent) => {
+// A cloud session sends microphone audio off this PC. The renderer gate decides first; these conditions are checked
+// again here (electron/realtime-session.cjs cloudOpenGate: consent, Keep speech on this PC, the billing firewall per
+// model), and the key is read here, so the renderer never holds it. A Gemini Live model the billing record proves free
+// passes without the paid unlock; an empty model is the newest free-proven Live model the provider lists today.
+ipcMain.handle("realtime:open-cloud", async (e, id, providerId, model, consent) => {
   const provider = String(providerId || "");
   if (consent !== true)
     return { ok: false, error: "you have not said yes to sending audio for this session" };
   if (voicePrivacyOn()) return { ok: false, error: "Keep speech on this PC is on" };
-  const paid = billingPolicy.paidUnlocked(billingState());
-  if (!paid.allowed) return { ok: false, error: paid.reason };
   const key = modelsApi.readKeys(keyStoreRoot())?.[provider] || null;
   if (!key) return { ok: false, error: "no provider key is saved" };
-  return realtimeSessions.startCloud(String(id || ""), provider, String(model || ""), key, {
+  const isFree = (p, m) => require("./model-access.cjs").modelFreeOnEvidence(p, m);
+  let wanted = String(model || "").trim();
+  if (!wanted && provider === "gemini") wanted = (await geminiLiveDefault(key, isFree)) || "";
+  const gate = require("./realtime-session.cjs").cloudOpenGate({
+    consent,
+    privacyOn: voicePrivacyOn(),
+    paid: billingPolicy.paidUnlocked(billingState()),
+    provider,
+    model: wanted,
+    isFree,
+  });
+  if (!gate.ok) return { ok: false, error: gate.error };
+  return realtimeSessions.startCloud(String(id || ""), provider, wanted, key, {
     onOpen: () => e.sender.send("realtime:opened", { id }),
     onEvent: (event) => e.sender.send("realtime:event", { id, event }),
     onClose: (reason) => e.sender.send("realtime:closed", { id, reason }),
   });
 });
+/**
+ * The newest Gemini Live model the provider lists today that the billing record proves free (realtime-session.cjs
+ * pickLiveModel), read with the key in a header, never in the address. Null when the list cannot be read or names none.
+ */
+async function geminiLiveDefault(key, isFree) {
+  try {
+    const res = await fetch(
+      "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200",
+      {
+        headers: { "x-goog-api-key": key },
+        signal: AbortSignal.timeout(4_000),
+      },
+    );
+    if (!res.ok) return null;
+    const json = await res.json();
+    return require("./realtime-session.cjs").pickLiveModel(json?.models || json?.data, (m) =>
+      isFree("gemini", m),
+    );
+  } catch {
+    return null;
+  }
+}
 ipcMain.handle("realtime:send", (_e, id, event) => realtimeSessions.send(String(id || ""), event));
 ipcMain.handle("realtime:close", (_e, id) => realtimeSessions.close(String(id || "")));
 
@@ -16456,6 +16612,10 @@ const voiceCloudApi = voiceCloud.createVoiceCloud({
   paidUnlocked: () => billingPolicy.paidUnlocked(billingState()).allowed === true,
   getSecret: (id) => require("./credentials.cjs").getSecret(keyStoreRoot(), id),
   hasModelKey: (id) => Boolean(modelsApi.readKeys(keyStoreRoot())?.[String(id || "")]),
+  // The Gemini speaker uses the Models key, read here in main only; the billing firewall is asked per model.
+  getModelKey: (id) => modelsApi.readKeys(keyStoreRoot())?.[String(id || "")] || "",
+  modelIsFree: (provider, model) =>
+    require("./model-access.cjs").modelFreeOnEvidence(String(provider || ""), String(model || "")),
   earUsage,
   prefs: () => settingsCache.get(paths.preferencesFile(), null)?.voice || {},
 });
@@ -16470,6 +16630,11 @@ loadHooks.afterLoad("stt", (engine) =>
 // for Settings > Voice is answered below.
 const voiceModeApi = require("./voice-mode.cjs").createVoiceMode({
   prefs: () => settingsCache.get(paths.preferencesFile(), null)?.voice || {},
+  // Auto lets a cloud ear fill in only while this PC's ear is loading, failed or slow: read from its last status.
+  localEar: () =>
+    loadHooks.isLoaded("stt") && lastEarStatus
+      ? require("./voice-mode.cjs").localEarState(lastEarStatus)
+      : null,
   paidUnlocked: () => billingPolicy.paidUnlocked(billingState()).allowed === true,
   costsMoney: (id) => voiceCloud.PAID_PROVIDERS.has(String(id || "")),
   // A lane is Ready only when the gate the speech engine itself asks says yes (the same quota, approval and key checks).
@@ -16890,6 +17055,27 @@ async function answerDesktopToolCall(data) {
   }
   sendSessionKernel("desktop.tool_result", { callId, result });
 }
+
+// The Live conversation (Gemini Live, off by default) is offered the same catalogue the kernel's model sees, and a call
+// it sends goes through the same `desktopToolCall`: only a safe, on, non-sensitive action runs, through the one gate
+// (Stop everything, the run log); anything else answers "needs the owner". Only FRIDAY's own window may ask.
+ipcMain.handle("live:tools", (e) => {
+  if (!fromMainWindow(e)) return { ok: false, tools: [] };
+  try {
+    if (!toolCatalog?.tools?.length) toolCatalog = currentToolCatalog();
+    return { ok: true, tools: toolModelBridge.liveToolDeclarations(toolCatalog.tools) };
+  } catch (error) {
+    return { ok: false, tools: [], error: String(error?.message || error) };
+  }
+});
+ipcMain.handle("live:tool-call", async (e, wire, args) => {
+  if (!fromMainWindow(e)) return { ok: false, error: "Only FRIDAY's own window may run a tool." };
+  try {
+    return await desktopToolCall({ wire: String(wire || ""), args });
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error) };
+  }
+});
 
 ipcMain.handle("toolpacks:invoke", (e, id, input, options) =>
   invokeCatalogTool(id, input, {

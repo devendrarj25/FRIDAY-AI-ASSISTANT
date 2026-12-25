@@ -269,7 +269,18 @@ describe("restoreGpuOnnxRuntime", () => {
       engines,
     });
     expect(pinned).toMatchObject({ ok: true, source: "its pinned wheel" });
-    expect(venv.calls.some((c) => c.includes("--no-index"))).toBe(false);
+    // The pinned wheel is fetched with its hash before anything is removed, then installed offline from that download
+    // (never from the setup folder, which holds no copy).
+    const fetched = venv.calls.findIndex((c) => c.includes("download"));
+    const removed = venv.calls.findIndex((c) => c.includes("uninstall"));
+    const put = venv.calls.findIndex((c) => c.includes("install") && c.includes("--no-index"));
+    expect(fetched).toBeGreaterThan(-1);
+    expect(venv.calls[fetched]).toEqual(expect.arrayContaining(["--require-hashes", "--no-deps"]));
+    expect(fetched).toBeLessThan(removed);
+    expect(removed).toBeLessThan(put);
+    const from = venv.calls[put]![venv.calls[put]!.indexOf("--find-links") + 1]!;
+    expect(from).not.toContain(path.join("ort-gpu", "wheels"));
+    expect(venv.calls[put]).toEqual(expect.arrayContaining(["--require-hashes"]));
     const other = fakeVenv({ "onnxruntime-gpu": "1.31.0", onnxruntime: "1.32.0" });
     const byName = await deps.restoreGpuOnnxRuntime({
       python,

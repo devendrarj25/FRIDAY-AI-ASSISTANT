@@ -172,7 +172,11 @@ def test_the_final_decode_leaves_a_one_language_reading_alone(monkeypatch):
     monkeypatch.setattr(stt, "get_model", lambda *a, **k: object())
     monkeypatch.setattr(stt, "_consume_whisper", fake_consume)
     result = stt._transcribe_prepared("x.wav", [0.01] * 16000, "base", "en", "", None, "en")
-    assert result["text"] == "open the calendar" and calls == [None]
+    # English chosen: one read locked to English, and nothing is read again.
+    assert result["text"] == "open the calendar" and calls == ["en"]
+    calls.clear()
+    result = stt._transcribe_prepared("x.wav", [0.01] * 16000, "base", "hi-en", "", None, "hi-en")
+    assert result["text"] == "open the calendar" and calls == [None]  # Hinglish is never locked, nothing re-read
 
 
 def test_no_samples_or_a_policy_drop_means_no_second_look():

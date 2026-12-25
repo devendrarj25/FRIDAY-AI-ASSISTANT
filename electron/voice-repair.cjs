@@ -89,7 +89,23 @@ async function runEngine(request, deps, signal) {
   const cuda = cudaCauseOf(deps);
   let cudaNote = "";
   let keepCudaBlock = false;
-  if (cuda && typeof deps.cudaLibs === "function" && !signal.aborted) {
+  // A block whose kind is not a CUDA library that failed to load (a native fault, a crash twice with no message) is
+  // not cured by the 1 GB library reinstall: it is cleared and the card is tried again. An old block with no kind, or
+  // a worker that crashed with the cuda-libs cause, still repairs the libraries first.
+  let blockKind = "";
+  let lastCause = "";
+  try {
+    blockKind = String(deps.stt.cudaBlockInfo?.()?.kind || "");
+    lastCause = String(deps.stt.lastExitCause?.() || "");
+  } catch {
+    /* no kind: the libraries are repaired as before */
+  }
+  const cardOnly =
+    Boolean(cuda) && blockKind && blockKind !== "cuda-libs" && lastCause !== "cuda-libs";
+  if (cardOnly && !signal.aborted) {
+    deps.stt.clearCudaBlock?.();
+    cudaNote = `the GPU block (${blockKind}) was cleared; speech tries the card again`;
+  } else if (cuda && typeof deps.cudaLibs === "function" && !signal.aborted) {
     try {
       deps.progress?.({
         stage: "install",
@@ -118,7 +134,17 @@ async function runEngine(request, deps, signal) {
     ...(keepCudaBlock ? { keepCudaBlock: true } : {}),
   });
   if (!result?.ok) return { ok: false, error: plain(result?.error) };
-  return { ok: true, error: "", ...(cudaNote ? { note: cudaNote } : {}) };
+  // Speech that stays on the processor gets the processor's own ear (small, and base for the language cue) when it is
+  // missing, so a blocked card no longer means a card-size model on the CPU.
+  let cpuNote = "";
+  try {
+    const queued = deps.stt.ensureCpuEar?.()?.queued || [];
+    if (queued.length) cpuNote = `downloading the CPU speech model (${queued.join(", ")})`;
+  } catch {
+    /* the CPU ear is a speed-up: the repair stands without it */
+  }
+  const note = [cudaNote, cpuNote].filter(Boolean).join("; ");
+  return { ok: true, error: "", ...(note ? { note } : {}) };
 }
 
 async function runStep(id, request, deps, signal) {
@@ -142,7 +168,7 @@ async function runStep(id, request, deps, signal) {
 /**
  * @param {{ steps?: string[], size?: string, upgrade?: boolean }} request
  * @param {{
- *   stt: { install: Function, repairWeights: Function, cudaBlocked?: Function, lastExitCause?: Function, clearCudaBlock?: Function },
+ *   stt: { install: Function, repairWeights: Function, cudaBlocked?: Function, cudaBlockInfo?: Function, lastExitCause?: Function, clearCudaBlock?: Function, ensureCpuEar?: Function },
  *   neuralVoice: { status: Function, install: Function },
  *   cudaLibs?: () => Promise<{ ok: boolean, error?: string }>,
  *   progress?: (payload: object) => void,

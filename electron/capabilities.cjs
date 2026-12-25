@@ -1148,10 +1148,22 @@ const index = {
 const rootsKey = (appRoot, workspaceRoot) =>
   `${appRoot ? path.resolve(appRoot) : ""}\u0000${workspaceRoot ? path.resolve(workspaceRoot) : ""}`;
 
-const fingerprintOf = (appRoot, workspaceRoot) => {
-  const ctx = { trees: TREES, skip: SKIP_SCAN };
-  return `${idx.fingerprintRoot(appRoot, ctx)}|${idx.fingerprintRoot(workspaceRoot, ctx)}`;
-};
+/**
+ * The stat fingerprint of both roots, one tree at a time: each tree is a step of its own, so `listAsync` (the window's
+ * `capabilities:list`) slices a validation without a watcher as it slices a scan, and the main thread keeps answering.
+ */
+function* fingerprintSteps(appRoot, workspaceRoot) {
+  const parts = [];
+  for (const root of [appRoot, workspaceRoot]) {
+    const trees = [];
+    for (const [tree, config] of Object.entries(TREES)) {
+      trees.push(idx.fingerprintRoot(root, { trees: { [tree]: config }, skip: SKIP_SCAN }));
+      yield;
+    }
+    parts.push(trees.join(","));
+  }
+  return parts.join("|");
+}
 const treeSigOf = (appRoot, workspaceRoot) =>
   `${idx.treeSignature(appRoot, TREES)}|${idx.treeSignature(workspaceRoot, TREES)}`;
 
@@ -1245,7 +1257,8 @@ function flushSnapshot() {
 function* build(key, appRoot, workspaceRoot, watched) {
   // The fingerprint is taken BEFORE the scan: a change made while scanning shows as a mismatch
   // at the next validation instead of being baked in.
-  const fingerprint = !watched || index.cacheDir ? fingerprintOf(appRoot, workspaceRoot) : null;
+  const fingerprint =
+    !watched || index.cacheDir ? yield* fingerprintSteps(appRoot, workspaceRoot) : null;
   const generation = index.generation;
   const roots = [appRoot, workspaceRoot].filter(Boolean);
   const entry = {
@@ -1275,7 +1288,7 @@ function* scansSteps(appRoot, workspaceRoot) {
     } else if (entry.fingerprint) {
       index.stats.validations += 1;
       if (
-        entry.fingerprint === fingerprintOf(appRoot, workspaceRoot) &&
+        entry.fingerprint === (yield* fingerprintSteps(appRoot, workspaceRoot)) &&
         (yield* shadowStampsOk(entry))
       ) {
         index.stats.hits += 1;
@@ -1285,7 +1298,7 @@ function* scansSteps(appRoot, workspaceRoot) {
   }
   if (!entry) {
     // First call for these roots: the persisted snapshot, validated by stat, replaces the scan.
-    const fingerprint = index.cacheDir ? fingerprintOf(appRoot, workspaceRoot) : null;
+    const fingerprint = index.cacheDir ? yield* fingerprintSteps(appRoot, workspaceRoot) : null;
     const loaded = fingerprint
       ? yield* loadSnapshot(key, appRoot, workspaceRoot, fingerprint)
       : null;

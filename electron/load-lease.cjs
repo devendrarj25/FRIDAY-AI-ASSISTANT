@@ -16,6 +16,18 @@
 const QUEUE_WAIT_MS = { voice: 300, chat: 3000, background: 0, prefetch: 0 };
 /** How long a load may wait for the model-load slot before it is given up (ms), by priority. */
 const SLOT_WAIT_MS = { voice: 300, chat: 5000, background: 0, prefetch: 0 };
+/** Holders a voice load may pre-empt: a warm-up ahead of use, never an owner's own chat turn. */
+const PREEMPTIBLE = new Set(["prefetch", "background"]);
+/** How long a voice load waits for a pre-empted holder to give the slot back before it runs anyway (ms). */
+const EVICT_WAIT_MS = 5000;
+/** The words a waiting load shows for a holder that gave no label of its own. */
+const HOLDER_LABELS = {
+  voice: "the speech model",
+  chat: "a chat model",
+  background: "a background model load",
+  prefetch: "a chat model warm-up",
+};
+
 /** The most a voice request waits for the governor to decide, queue included (the voice budget is 800 ms end to end). */
 const VOICE_BOUND_MS = 300;
 /** A lease for a model that stays resident is released when its holder is gone (`alive`), not by a heartbeat. */
@@ -122,6 +134,7 @@ function createLoadLeases({
   log = () => {},
   notify = () => {},
   voiceBoundMs = VOICE_BOUND_MS,
+  evictWaitMs = EVICT_WAIT_MS,
 } = {}) {
   const enabled = Boolean(governor && typeof governor.acquire === "function");
 
@@ -227,15 +240,70 @@ function createLoadLeases({
     return { state: "refused", lease: null, hint: null, shrunk: false, reason, line };
   }
 
+  /** The loads running inside the slot through runLoad: priority, label, the cancel hook and when it ends. */
+  const holders = new Set();
+
+  /** The label of the first running holder (what a waiting load says it waits for), or "". */
+  function holderLabel() {
+    for (const holder of holders) return holder.label;
+    return "";
+  }
+
+  /**
+   * A voice load pre-empts a warm-up that holds the slot (a prefetch or background load): its cancel hook runs (for
+   * Ollama the caller aborts the warm and unloads it), its signal aborts, and the voice load waits at most
+   * EVICT_WAIT_MS for it to give the slot back. An owner's chat turn is never pre-empted.
+   */
+  async function evictForVoice(onQueued) {
+    const victims = [...holders].filter((holder) => PREEMPTIBLE.has(holder.priority));
+    if (!victims.length) return;
+    try {
+      onQueued?.({ holder: victims[0].label, preempting: true });
+    } catch {
+      /* a view */
+    }
+    for (const victim of victims) {
+      log(`load lease: the speech load pre-empts ${victim.label}`);
+      try {
+        victim.controller.abort();
+      } catch {
+        /* already ended */
+      }
+      try {
+        await Promise.resolve(victim.cancel?.());
+      } catch {
+        /* the eviction is best effort: the wait below is bounded */
+      }
+    }
+    let timer = null;
+    await Promise.race([
+      Promise.allSettled(victims.map((victim) => victim.done)),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, evictWaitMs);
+        timer.unref?.();
+      }),
+    ]);
+    clearTimeout(timer);
+  }
+
   /**
    * Run the load itself inside the governor's model-load cap (one at a time, voice first). Resolves
    * `{ ran: true, value }`, or `{ ran: false, reason }` when it waited too long or the queue was full, so the caller
    * can degrade (skip the model, or load anyway when it must never block). A load that has started is never
-   * abandoned and its own errors pass through.
+   * abandoned and its own errors pass through. `onQueued({ holder })` says what a load waits behind; `cancel` and
+   * `label` describe this load as a holder (a voice load pre-empts a prefetch or background holder through `cancel`).
    */
-  async function runLoad(priority, fn, { waitMs, deadlineMs, onTimeout } = {}) {
+  async function runLoad(
+    priority,
+    fn,
+    { waitMs, deadlineMs, onTimeout, onQueued, cancel, label } = {},
+  ) {
     if (!enabled || typeof governor.run !== "function") return { ran: true, value: await fn() };
     const rank = Object.hasOwn(SLOT_WAIT_MS, priority) ? priority : "background";
+    // Voice never queues behind a warm-up: it pre-empts it first, then takes the slot (or runs beside a chat turn).
+    if (rank === "voice" && [...holders].some((holder) => PREEMPTIBLE.has(holder.priority))) {
+      await evictForVoice(onQueued);
+    }
     const limit = Number.isFinite(waitMs) ? Math.max(0, waitMs) : SLOT_WAIT_MS[rank];
     const controller = new AbortController();
     let started = false;
@@ -243,13 +311,48 @@ function createLoadLeases({
       if (!started) controller.abort();
     }, limit);
     timer.unref?.();
+    // Says what the load waits behind once it did not start at once (a load that starts at once says nothing).
+    const queuedTimer =
+      typeof onQueued === "function"
+        ? setTimeout(() => {
+            if (started) return;
+            try {
+              onQueued({ holder: holderLabel() || "another model load" });
+            } catch {
+              /* a view */
+            }
+          }, 50)
+        : null;
+    queuedTimer?.unref?.();
     try {
       const value = await governor.run(
         "modelLoad",
-        async () => {
+        async (ctx) => {
           started = true;
           clearTimeout(timer);
-          return fn();
+          if (queuedTimer) clearTimeout(queuedTimer);
+          const holder = {
+            priority: rank,
+            label: String(label || HOLDER_LABELS[rank] || "a model load").slice(0, 80),
+            cancel: typeof cancel === "function" ? cancel : null,
+            controller: new AbortController(),
+            done: null,
+          };
+          // The governor's own signal (a deadline, Stop everything) ends the holder's too.
+          ctx?.signal?.addEventListener?.("abort", () => holder.controller.abort(), {
+            once: true,
+          });
+          const work = Promise.resolve().then(() => fn({ signal: holder.controller.signal }));
+          holder.done = work.then(
+            () => undefined,
+            () => undefined,
+          );
+          holders.add(holder);
+          try {
+            return await work;
+          } finally {
+            holders.delete(holder);
+          }
         },
         {
           priority: rank,
@@ -273,10 +376,15 @@ function createLoadLeases({
       throw error;
     } finally {
       clearTimeout(timer);
+      if (queuedTimer) clearTimeout(queuedTimer);
     }
   }
 
-  return { enabled, acquire, runLoad, placementOf };
+  /** What holds the model-load slot now (labels and priorities), for the status of a load that waits. */
+  const slotHolders = () =>
+    [...holders].map((holder) => ({ priority: holder.priority, label: holder.label }));
+
+  return { enabled, acquire, runLoad, placementOf, slotHolders };
 }
 
 module.exports = {
@@ -288,4 +396,6 @@ module.exports = {
   SLOT_WAIT_MS,
   VOICE_BOUND_MS,
   RESIDENT_TTL_MS,
+  EVICT_WAIT_MS,
+  PREEMPTIBLE,
 };

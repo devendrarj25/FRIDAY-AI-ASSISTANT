@@ -1,4 +1,5 @@
 import { WINDOWS_SPEECH_ONLINE_LABEL } from "./ear-ladder";
+import { earGettingReady, type EarStatusCodes } from "./voice-heal";
 
 export type SttEngine = "whisper.cpp" | "faster-whisper" | "moonshine" | "cloud" | "command";
 
@@ -92,7 +93,10 @@ export function holdUnstable(partial: string, priorHeld = ""): { stable: string;
 
 export type LiveSttEngine = "faster-whisper" | "moonshine" | "windows-speech" | "none";
 
-export type LiveSttStatus = "ready" | "downloading" | "blocked" | "missing";
+export type LiveSttStatus = "ready" | "downloading" | "loading" | "blocked" | "missing";
+
+/** A rung that could listen while faster-whisper is still getting ready: shown beside it, never in its place. */
+export type LiveSttFallback = "moonshine" | "windows-speech";
 
 /**
  * The live ladder. faster-whisper, then Moonshine when English weights are
@@ -112,12 +116,20 @@ export function planLiveStt(input: {
   moonshineReady: boolean;
   windowsSpeech: boolean;
   privacy?: boolean;
+  /**
+   * faster-whisper is installed and on its way (starting, waiting for the load slot, loading, warming, resting, or the
+   * package check has not answered yet). It stays the engine: a lower rung is only reported as `fallback`.
+   */
+  loading?: boolean;
+  loadingReason?: string;
 }): {
   engine: LiveSttEngine;
   status: LiveSttStatus;
   reason: string;
   /** False for the Windows rung: it may use Microsoft's online service unless proven to run on this device. */
   local: boolean;
+  /** The lower rung that is ready while faster-whisper gets ready (information for the Doctor, never the engine). */
+  fallback?: LiveSttFallback;
 } {
   void input.privacy;
   if (input.whisperReady && input.weightsReady) {
@@ -137,6 +149,24 @@ export function planLiveStt(input: {
       status: "downloading",
       reason: `downloading${mark}`,
       local: true,
+    };
+  }
+  if (input.loading && !input.blocked) {
+    // Windows speech becomes the engine only when faster-whisper is really missing or failed; while it loads or rests
+    // it stays the engine and the lower rung is a named fallback (the owner's run of 2026-12-21 showed windows-speech
+    // as the engine while the faster-whisper model loaded, so Auto read the ear as broken).
+    const fallback: LiveSttFallback | undefined =
+      input.english && input.moonshineReady
+        ? "moonshine"
+        : input.windowsSpeech
+          ? "windows-speech"
+          : undefined;
+    return {
+      engine: "faster-whisper",
+      status: "loading",
+      reason: input.loadingReason || "faster-whisper is getting ready",
+      local: true,
+      ...(fallback ? { fallback } : {}),
     };
   }
   const blocked = input.blocked
@@ -178,6 +208,11 @@ export type LiveSttFacts = {
   engine?: string;
   reason?: string | null | undefined;
   dependency?: string;
+  worker?: string;
+  inference?: string;
+  /** The main process's stage of the speech engine (electron/stt.cjs `stage`), when it reports one. */
+  stage?: string;
+  loading?: unknown;
   moonshineReady?: boolean;
   windowsSpeech?: boolean;
   downloading?: boolean;
@@ -192,6 +227,8 @@ export function liveSttFromStatus(
   privacy = false,
 ): ReturnType<typeof planLiveStt> {
   const reason = state.reason || "";
+  const blockedWords = /blocked:|not allowlisted/i.test(reason);
+  const loading = !blockedWords && earGettingReady(state as EarStatusCodes, reason);
   return planLiveStt({
     whisperReady: state.engine === "faster-whisper" && Boolean(state.available),
     weightsReady: Boolean(state.ready),
@@ -202,6 +239,7 @@ export function liveSttFromStatus(
     moonshineReady: Boolean(state.moonshineReady),
     windowsSpeech: Boolean(state.windowsSpeech),
     privacy,
+    ...(loading ? { loading: true, ...(reason ? { loadingReason: reason } : {}) } : {}),
   });
 }
 

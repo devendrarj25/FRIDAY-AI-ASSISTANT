@@ -84,6 +84,50 @@ describe("realtime client", () => {
     expect(fake.sent).toEqual([]);
   });
 
+  it("a free-proven Gemini Live session may leave the model to main; a paid engine never may", async () => {
+    const fake = fakeBridge();
+    const calls: unknown[][] = [];
+    const bridge = {
+      ...fake.bridge,
+      realtimeOpenCloud: async (...args: unknown[]) => (calls.push(args), { ok: true }),
+    };
+    const gate = {
+      ...local,
+      engine: "cloud-realtime" as const,
+      url: "wss://generativelanguage.googleapis.com/ws",
+      paidAccess: false,
+      freeProven: true,
+      cloudKey: true,
+      privacyMode: false,
+      sessionConsent: true,
+    };
+    const paid = await startRealtime({
+      gate,
+      cloud: { provider: "openai", model: "" },
+      settings: { instructions: "x" },
+      bridge,
+      id: "p1",
+    });
+    expect(paid).toMatchObject({
+      ok: false,
+      reasons: [expect.stringMatching(/name the realtime model/)],
+    });
+    const out = await startRealtime({
+      gate,
+      cloud: { provider: "gemini", model: "" },
+      settings: { instructions: "x", language: "hi-IN", vocabulary: ["FRIDAY"] },
+      bridge,
+      id: "g1",
+    });
+    expect(out.ok).toBe(true);
+    expect(calls).toEqual([["g1", "gemini", "", true]]);
+    // The Gemini shape carries the turn language and the vocabulary for the adapter.
+    expect(fake.sent[0]).toMatchObject({
+      type: "session.update",
+      session: { language: "hi-IN", vocabulary: ["FRIDAY"] },
+    });
+  });
+
   it("opens a cloud session through the main process with the consent flag, and never a key", async () => {
     const fake = fakeBridge();
     const calls: unknown[][] = [];

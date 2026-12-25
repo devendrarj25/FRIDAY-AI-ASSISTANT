@@ -294,7 +294,7 @@ def test_the_ear_mode_rules_never_raise_on_hostile_values():
             assert isinstance(call("", value), bool)
 
 
-def test_the_language_lock_is_never_anything_but_two_letters_and_never_hindi_or_english():
+def test_the_language_lock_is_two_letters_and_a_declared_hindi_or_english_locks_only_its_own_language():
     rng = random.Random(SEED + 14)
     pool = [
         "hi",
@@ -320,8 +320,16 @@ def test_the_language_lock_is_never_anything_but_two_letters_and_never_hindi_or_
         raw = rng.choice(pool) + rng.choice(["", "-IN", "_US", " ", "\n"])
         locked = stt.resolve_language(raw)
         assert locked is None or (len(locked) == 2 and locked.isalpha() and locked == locked.lower()), raw
-        if raw.strip().lower().startswith(("hi", "en")):
-            assert locked is None, raw  # Hinglish and mixed speech are never forced into one language
+        tag = raw.strip().lower().replace("_", "-")
+        if tag.startswith(("hi", "en")):
+            # A declared Hindi or English locks to itself (the owner chose it); Hindi in Roman letters never locks.
+            assert locked in {None, tag[:2]}, raw
+            if tag.startswith("hi-latn"):
+                assert locked is None, raw
+            if tag in {"hi", "en", "hi-in", "en-in"}:
+                assert locked == tag[:2], raw
+    for mixed in ("hi-en", "en-hi", "hinglish", "mixed", "hi-Latn", "hinglish-roman", "auto", ""):
+        assert stt.resolve_language(mixed) is None, mixed  # mixed speech is never forced into one language
 
 
 def test_the_no_speech_policy_is_consistent_for_any_text_and_evidence():

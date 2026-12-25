@@ -117,7 +117,7 @@ export function emptyHealMemory(): HealMemory {
  * A worker that stopped by itself says "stopped" and a model that failed says "could not load"; neither matches here.
  */
 const EAR_IDLE =
-  /not running yet|unloads when idle|(?:loads|starts) (?:again )?when listening starts|\b(?:is|still) loading \(\d+ s\)|warming up/i;
+  /not running yet|unloads when idle|(?:loads|starts) (?:again )?when listening starts|\b(?:is|still) loading \(\d+ s\)|warming up|speech worker restarting|speech check timed out; trying again|waiting for .{1,80} to finish loading/i;
 
 /** True for a speech-worker reason that describes a normal idle or warm-up state (see EAR_IDLE). */
 export function isEarIdleReason(text: string | null | undefined): boolean {
@@ -129,7 +129,8 @@ export function isEarIdleReason(text: string | null | undefined): boolean {
  * "is loading (N s)", "still loading (N s)", or the session's own "warming up". A worker that is not started yet or
  * unloaded while idle is resting, not loading: nothing is getting ready until listening needs it.
  */
-const EAR_LOADING = /\b(?:is|still) loading \(\d+ s\)|warming up/i;
+const EAR_LOADING =
+  /\b(?:is|still) loading \(\d+ s\)|warming up|speech worker restarting|waiting for .{1,80} to finish loading/i;
 
 /** True for a speech-worker reason that says a load is in flight now (see EAR_LOADING). */
 export function isEarLoadingReason(text: string | null | undefined): boolean {
@@ -146,7 +147,100 @@ export type EarStatusCodes = {
   loading?: unknown;
   exitCause?: string;
   cudaBlocked?: string;
+  /** The main process's own stage of the speech engine (electron/stt.cjs status `stage`), when it reports one. */
+  stage?: string | undefined;
+  reason?: string | null | undefined;
+  /** The main process restarts the worker now (electron/stt.cjs `restarting`: a plan change during live Auto). */
+  restarting?: string | undefined;
 };
+
+/**
+ * The stages in which the speech engine is on its way (electron/stt.cjs status `stage`): starting, waiting for the
+ * model-load slot, loading, warming, or resting until listening needs it. None of them is a fault.
+ */
+export const EAR_READYING_STAGES: readonly string[] = [
+  "starting",
+  "waiting-slot",
+  "loading",
+  "warming",
+  "resting",
+];
+
+/** The faster-whisper package is present (old status word "ready", the newer "ok"). */
+function dependencyPresent(dependency: string | undefined): boolean {
+  return dependency === "ready" || dependency === "ok";
+}
+
+/**
+ * The ear is getting ready, not broken: the main process reports a readying stage or a load in flight, the package
+ * check has not answered yet ("unknown"), or the words are an idle or warm-up reason. A crash, a failed load, a
+ * missing package or a ready ear is not. This is the one test the renderer uses so a slow or resting start never
+ * turns red, never spends a repair and never speaks a failure line.
+ */
+export function earGettingReady(
+  codes: EarStatusCodes | null | undefined,
+  reason?: string | null,
+): boolean {
+  const s = codes ?? null;
+  if (s?.ready === true) return false;
+  if (s?.dependency === "missing") return false;
+  if (s?.worker === "crashed" || s?.inference === "failed" || s?.stage === "failed") return false;
+  if (s?.engine && s.engine !== "faster-whisper" && !s.engine.startsWith("cloud")) {
+    // A fallback rung is named as the engine by an older main process: only the words can still say "loading".
+    return isEarIdleReason(reason ?? s.reason);
+  }
+  const words = reason ?? s?.reason;
+  // "resting" is main's stage for every ear that is neither loading nor failed, so it is getting ready only with no
+  // other words or idle words: a resting worker that names a fault (a deadline kill, a missing model) is not.
+  if (s?.stage === "resting") return !String(words ?? "").trim() || isEarIdleReason(words);
+  if (s?.stage && EAR_READYING_STAGES.includes(s.stage)) return true;
+  if (s?.loading) return true;
+  if (s?.restarting) return true;
+  if (s?.dependency === "unknown") return true;
+  return isEarIdleReason(words);
+}
+
+/** A load is really running in the main process now (not a worker resting until listening starts). */
+export function earLoadingNow(
+  codes: EarStatusCodes | null | undefined,
+  reason?: string | null,
+): boolean {
+  const s = codes ?? null;
+  if (!earGettingReady(s, reason)) return false;
+  if (s?.stage && s.stage !== "resting" && EAR_READYING_STAGES.includes(s.stage)) return true;
+  if (s?.loading || s?.restarting) return true;
+  return isEarLoadingReason(reason ?? s?.reason);
+}
+
+/**
+ * What Auto does with an ear that is not ready after a warm:
+ * - `wait`: the main process reports it on its way (a readying stage, a load in flight, a live re-warm, the package
+ *   check not answered yet). Look again soon, with no cap, no repair and no failure line.
+ * - `rest`: only the words say the worker is resting and main reports nothing more. Warm it again, at most
+ *   `maxRestingTries` times in a row.
+ * - `fail`: a real fault (a crash, a failed or stalled load, a missing package) or the resting tries ran out.
+ */
+export function earWaitVerdict(
+  codes: EarStatusCodes | null | undefined,
+  reason: string | null | undefined,
+  restingTries: number,
+  maxRestingTries: number,
+): "wait" | "rest" | "fail" {
+  if (!earGettingReady(codes, reason)) return "fail";
+  const s = codes ?? null;
+  // A resting stage is not a report of work in flight: only a start, a queued or running load, a warm-up, a live
+  // re-warm or the package check not answered yet is. A worker that only rests is warmed again a bounded number of
+  // times, so a missing model can never leave Auto waiting for ever.
+  const reported =
+    (Boolean(s?.stage) &&
+      s?.stage !== "resting" &&
+      EAR_READYING_STAGES.includes(String(s?.stage))) ||
+    Boolean(s?.loading) ||
+    Boolean(s?.restarting) ||
+    s?.dependency === "unknown";
+  if (reported || earLoadingNow(s, reason)) return "wait";
+  return restingTries < maxRestingTries ? "rest" : "fail";
+}
 
 /** The ear repair: start the worker, repair the speech engine, or use a smaller installed size. */
 export type EarRepair = "worker" | "engine" | "smaller-size" | "none";
@@ -155,8 +249,9 @@ export type EarRepair = "worker" | "engine" | "smaller-size" | "none";
 export function isEarIdleStatus(s: EarStatusCodes | null | undefined): boolean {
   if (!s || s.ready === true) return false;
   if (s.loading) return true;
-  if ((s.engine && s.engine !== "faster-whisper") || s.dependency !== "ready") return false;
-  if (s.inference === "failed") return false;
+  if (s.worker === "crashed" || s.inference === "failed" || s.stage === "failed") return false;
+  if (s.stage && EAR_READYING_STAGES.includes(s.stage) && s.dependency !== "missing") return true;
+  if ((s.engine && s.engine !== "faster-whisper") || !dependencyPresent(s.dependency)) return false;
   return s.worker === "stopped" || (s.worker === "ready" && s.inference === "unverified");
 }
 

@@ -746,3 +746,97 @@ describe("voice worker: the child does not inherit secrets", () => {
     expect(env["OPENAI_API_KEY"]).toBeUndefined();
   });
 });
+
+describe("a kill of FRIDAY's own is named, and only a real CUDA load failure reads as cuda-libs", () => {
+  const exitCause = (
+    require_("../../electron/voice-worker.cjs") as {
+      exitCause: (tail: string) => { cause: string; line: string };
+    }
+  ).exitCause;
+
+  it("a deadline kill carries killKind deadline and the cause deadline, never a stderr cause", async () => {
+    const harness = setup();
+    const exits: Array<Record<string, unknown>> = [];
+    harness.worker.onExit((info) => exits.push(info as unknown as Record<string, unknown>));
+    await harness.worker.ensure();
+    harness.control.respond = () => undefined;
+    const child = harness.children[0] as FakeChild;
+    // A harmless notice that names cuDNN must not make the kill a CUDA death.
+    child.stderr.write("onnxruntime: cudnn found, using cublas for this session\n");
+    const pending = harness.worker.request({ op: "load" }, { hardMs: 500 });
+    const check = expect(pending).rejects.toMatchObject({ code: "deadline" });
+    await settle();
+    await vi.advanceTimersByTimeAsync(500);
+    await check;
+    expect(exits).toHaveLength(1);
+    expect(exits[0]).toMatchObject({ intentional: false, killKind: "deadline", cause: "deadline" });
+  });
+
+  it("an intentional stop says killKind stopped", async () => {
+    const harness = setup();
+    const exits: Array<Record<string, unknown>> = [];
+    harness.worker.onExit((info) => exits.push(info as unknown as Record<string, unknown>));
+    await harness.worker.ensure();
+    await harness.worker.stop();
+    expect(exits[0]).toMatchObject({ intentional: true, killKind: "stopped" });
+  });
+
+  it("a load past its deadline that still shows progress is extended in steps, and a silent one is killed", async () => {
+    const harness = setup();
+    await harness.worker.ensure();
+    harness.control.respond = () => undefined;
+    let going = true;
+    const progress = vi.fn(async () => going);
+    const onSlow = vi.fn();
+    const pending = harness.worker.request({ op: "load" }, {
+      hardMs: 1000,
+      onSlow,
+      extend: { stepMs: 500, maxMs: 3000, progress },
+    } as RequestOptions);
+    const check = expect(pending).rejects.toMatchObject({ code: "deadline" });
+    await settle();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(progress).toHaveBeenCalledTimes(1);
+    expect(harness.killTree).not.toHaveBeenCalled();
+    expect(onSlow).toHaveBeenCalledWith(expect.objectContaining({ extended: true }));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(harness.killTree).not.toHaveBeenCalled();
+    going = false;
+    await vi.advanceTimersByTimeAsync(500);
+    await check;
+    expect(harness.killTree).toHaveBeenCalledTimes(1);
+  });
+
+  it("the extension never passes its ceiling, progress or not", async () => {
+    const harness = setup();
+    await harness.worker.ensure();
+    harness.control.respond = () => undefined;
+    const progress = vi.fn(async () => true);
+    const pending = harness.worker.request({ op: "load" }, {
+      hardMs: 1000,
+      extend: { stepMs: 1000, maxMs: 2000, progress },
+    } as RequestOptions);
+    const check = expect(pending).rejects.toMatchObject({ code: "deadline" });
+    await settle();
+    await vi.advanceTimersByTimeAsync(2000);
+    await check;
+    expect(progress).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads cuda-libs only from a load failure line", () => {
+    expect(exitCause("RuntimeError: Could not locate cudnn_ops64_9.dll").cause).toBe("cuda-libs");
+    expect(exitCause("Could not load library cudnn_cnn_infer64_8.dll. Error code 126").cause).toBe(
+      "cuda-libs",
+    );
+    expect(exitCause("RuntimeError: CUDA failed with error unknown error").cause).toBe("cuda-libs");
+    // Out of memory on the card is a memory problem (a smaller size helps), never a broken library.
+    expect(exitCause("RuntimeError: CUDA failed with error out of memory").cause).toBe("memory");
+    expect(exitCause("CUBLAS_STATUS_NOT_INITIALIZED").cause).toBe("cuda-libs");
+    expect(exitCause("CUDA error: no kernel image is available").cause).toBe("cuda-libs");
+    expect(exitCause("cudaErrorInsufficientDriver").cause).toBe("cuda-libs");
+    expect(exitCause("cublas64_12.dll not found").cause).toBe("cuda-libs");
+    // A notice that only names a library is not a failure.
+    expect(exitCause("using cudnn 9.1 and cublas 12.4").cause).toBe("unknown");
+    expect(exitCause("[W] onnxruntime: CUDA provider uses cudnn benchmark").cause).toBe("unknown");
+  });
+});

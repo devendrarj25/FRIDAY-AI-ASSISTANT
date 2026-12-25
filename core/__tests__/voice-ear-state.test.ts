@@ -111,7 +111,7 @@ describe("listeningStatus: one answer for every surface", () => {
     const ear = deriveEarView({ ready: false, download: { stage: "download", percent: 30 } });
     const out = listeningStatus({ ...base, ear });
     expect(out.coming).toBe(true);
-    expect(out.action).toBe("Getting my ears ready");
+    expect(out.action).toBe("Getting the speech model ready");
     expect(out.action).not.toMatch(/microphone/i);
     expect(out.chip?.key).toBe("preparing");
     expect(out.hearing).toBe(false);

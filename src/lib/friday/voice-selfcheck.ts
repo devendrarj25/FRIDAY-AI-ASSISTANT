@@ -9,7 +9,13 @@
  * Pure: no timers, no IPC, no state of its own besides the recent-wording memory in anti-repeat.
  */
 import { chooseFresh, type Chance, type LineRegister } from "./brain/anti-repeat";
-import { isEarIdleReason, type EarStatusCodes, type HealClass } from "./voice-heal";
+import {
+  earGettingReady,
+  isEarIdleReason,
+  isEarLoadingReason,
+  type EarStatusCodes,
+  type HealClass,
+} from "./voice-heal";
 import {
   isOptionalProbe,
   liveDefects,
@@ -43,6 +49,11 @@ export type SelfCheckInput = {
   wakeReady: boolean;
   wakeEngine: string;
   probes: readonly SelfCheckProbe[];
+  /**
+   * The caller knows the ear is getting ready (main reports a readying stage, a load in flight or an idle reason while
+   * live Auto warms it). Then the speech part is not a defect: no Fix control, no repair, no failure line.
+   */
+  sttGettingReady?: boolean;
 };
 
 export type SelfCheckPart = {
@@ -67,6 +78,8 @@ export type SelfCheckResult = {
   defects: VoiceDefect[];
   /** At least one defect has a repair FRIDAY runs herself: the only case a Fix control may show. */
   fixable: boolean;
+  /** The ear is getting ready (see `sttGettingReady`): progress to report, not a fault. */
+  gettingReady?: boolean;
 };
 
 const partOf = (id: SelfCheckPart["id"], defect: VoiceDefect): SelfCheckPart => ({
@@ -82,11 +95,16 @@ const partOf = (id: SelfCheckPart["id"], defect: VoiceDefect): SelfCheckPart => 
 
 export function diagnoseVoice(input: SelfCheckInput): SelfCheckResult {
   const parts: SelfCheckPart[] = [];
+  // A slow or resting start is the ear on its way: it is reported as progress, never as a defect with a Fix control.
+  const gettingReady =
+    input.sttGettingReady === true &&
+    !input.sttReady &&
+    earGettingReady(input.sttCodes ?? null, input.sttError);
   const live = liveDefects({
     micReady: input.micReady,
     micError: input.micError,
-    sttReady: input.sttReady,
-    sttError: input.sttError,
+    sttReady: gettingReady ? true : input.sttReady,
+    sttError: gettingReady ? null : input.sttError,
     sttCodes: input.sttCodes ?? null,
     ttsEngine: input.ttsEngine,
     ttsError: input.ttsError,
@@ -114,9 +132,11 @@ export function diagnoseVoice(input: SelfCheckInput): SelfCheckResult {
       : {
           id: "speech",
           label: "speech recognition",
-          ok: true,
-          optional: false,
-          detail: `ready${input.sttModel ? ` (${input.sttModel})` : ""}`,
+          ok: !gettingReady,
+          optional: gettingReady,
+          detail: gettingReady
+            ? `getting ready${input.sttError ? ` (${plainDetail(input.sttError)})` : ""}`
+            : `ready${input.sttModel ? ` (${input.sttModel})` : ""}`,
           fault: "none",
           fixable: false,
           step: "none",
@@ -162,6 +182,7 @@ export function diagnoseVoice(input: SelfCheckInput): SelfCheckResult {
     faults,
     defects,
     fixable: defects.some((defect) => defect.fixable),
+    ...(gettingReady ? { gettingReady: true } : {}),
   };
 }
 
@@ -193,18 +214,67 @@ function joinNames(names: string[], register: LineRegister): string {
 }
 
 /**
- * A raw detail made safe to say: no paths, no URLs, no long tails, and no closing full stop of its own (every caller
- * ends the sentence once, so a detail that already ended in "." no longer reads "..").
+ * Whether a voice check may load the speech model itself. Never while a load is in flight, a start is pending or the
+ * ear is getting ready (the live load is the one load; a second beside it is what slowed the owner's run of
+ * 2026-12-21), and never for an ear that is ready (a ready engine is looked at, not loaded again). With a stage from
+ * the main process, only through a resident worker (`ready`).
  */
-function plainDetail(text: string): string {
-  return String(text || "")
+export function diagnoseLoadsModel(facts: {
+  ready: boolean;
+  loading: boolean;
+  pending: boolean;
+  gettingReady: boolean;
+  stage?: string | undefined;
+}): boolean {
+  if (facts.ready || facts.pending || facts.loading || facts.gettingReady) return false;
+  if (facts.stage) return facts.stage === "ready";
+  return true;
+}
+
+/** The longest detail said in one line. */
+const DETAIL_MAX = 90;
+
+/**
+ * A raw detail made safe to say: no paths, no URLs, no long tails, and no closing full stop of its own (every caller
+ * ends the sentence once, so a detail that already ended in "." no longer reads ".."). A long detail is cut at the last
+ * whole word and ends in "…", never in half a word ("a few minut").
+ */
+export function plainDetail(text: string): string {
+  const clean = String(text || "")
     .replace(/[A-Za-z]:\\[^\s"']+|\/(?:[\w.-]+\/){2,}[\w.-]*/g, "")
     .replace(/https?:\/\/\S+/g, "")
     .replace(/\s+/g, " ")
+    .trim();
+  if (clean.length <= DETAIL_MAX) return clean.replace(/[\s.!?;,:\u0964]+$/, "");
+  const head = clean.slice(0, DETAIL_MAX + 1);
+  const space = head.lastIndexOf(" ");
+  const cut = (space > DETAIL_MAX / 2 ? head.slice(0, space) : clean.slice(0, DETAIL_MAX))
     .trim()
-    .slice(0, 90)
-    .trim()
-    .replace(/[\s.!?;,:\u0964]+$/, "");
+    .replace(/[\s.!?;,:\u0964([-]+$/, "");
+  return `${cut}…`;
+}
+
+/** A detail as compared for repeats: the seconds and other counts of a live load do not make it a new sentence. */
+function sameFact(a: string, b: string): boolean {
+  const norm = (text: string) =>
+    String(text || "")
+      .toLowerCase()
+      .replace(/…$/, "")
+      .replace(/\(\d+ s\)/g, "")
+      .replace(/\d+/g, "#")
+      .replace(/[\s.!?;,:\u0964]+/g, " ")
+      .trim();
+  const x = norm(a);
+  const y = norm(b);
+  if (!x || !y) return false;
+  if (x.includes(y) || y.includes(x)) return true;
+  // Two loading reasons (the same slow load read twice) are one fact.
+  return isEarLoadingReason(a) && isEarLoadingReason(b);
+}
+
+/** One sentence end after a detail: a detail cut with "…" is not given a second stop. */
+function ended(text: string): string {
+  return text.replace(/…\./g, "…");
 }
 
 export type LineFacts = {
@@ -239,9 +309,8 @@ function factsLine(result: SelfCheckResult, register: LineRegister, facts: LineF
   }
   // A measurement that only repeats the detail already said is left out: one fact, one sentence.
   const measured = facts.measured ? plainDetail(facts.measured) : "";
-  if (measured && !(said && (said.includes(measured) || measured.includes(said))))
-    out.push(`${measured}.`);
-  return out.join(" ");
+  if (measured && !(said && sameFact(said, measured))) out.push(`${measured}.`);
+  return ended(out.join(" "));
 }
 
 /**
@@ -321,7 +390,7 @@ export function repairOutcomeLine(
   const left = report.after[0];
   if (report.fixed) {
     const did = ran.length ? ran.join(", ") : "";
-    const fact = measured ? ` ${plainDetail(measured)}.` : "";
+    const fact = measured ? ended(` ${plainDetail(measured)}.`) : "";
     if (register === "hi") return `ठीक हो गया${did ? `: ${did}` : ""}।${fact}`;
     if (register === "hinglish") return `Theek ho gaya${did ? `: ${did}` : ""}.${fact}`;
     return `Fixed${did ? `: ${did}` : ""}.${fact}`;
@@ -331,13 +400,55 @@ export function repairOutcomeLine(
     : left
       ? `${left.label}${left.detail ? ` (${plainDetail(left.detail)})` : ""}`
       : "the voice check";
-  // The measured reason joins the line unless the blocked step already said it.
+  // The measured reason joins the line unless the blocked step already said it (the seconds of a live load do not
+  // make it a second fact: "loading (205 s)" and "loading (223 s)" are said once).
   const fact =
-    measured && !what.includes(plainDetail(measured)) ? ` ${plainDetail(measured)}.` : "";
-  if (register === "hi") return `${what} अब भी अटका है।${fact} बाक़ी हिस्से जाँच में ठीक हैं।`;
+    measured && !sameFact(what, plainDetail(measured)) ? ` ${plainDetail(measured)}.` : "";
+  if (register === "hi") return ended(`${what} अब भी अटका है।${fact} बाक़ी हिस्से जाँच में ठीक हैं।`);
   if (register === "hinglish")
-    return `${what} abhi bhi atka hai.${fact} Baaki parts check me theek hain.`;
-  return `Still blocked: ${what}.${fact}${ran.length ? ` Done and checked: ${ran.join(", ")}.` : ""}`;
+    return ended(`${what} abhi bhi atka hai.${fact} Baaki parts check me theek hain.`);
+  return ended(
+    `Still blocked: ${what}.${fact}${ran.length ? ` Done and checked: ${ran.join(", ")}.` : ""}`,
+  );
+}
+
+/**
+ * The line for an ear that is still getting ready after a check or a repair: progress with the named engine, model,
+ * device, stage and seconds, never "Still blocked" and never a failure. Facts that are unknown are left out.
+ */
+export function loadingProgressLine(
+  register: LineRegister,
+  facts: {
+    model?: string | null;
+    device?: string | null;
+    stage?: string | null;
+    seconds?: number | null;
+    waitingFor?: string | null;
+  },
+): string {
+  const device =
+    facts.device === "cuda" ? "GPU" : facts.device === "cpu" ? "CPU" : facts.device || "";
+  const stage =
+    facts.stage === "waiting-slot"
+      ? facts.waitingFor
+        ? `waiting for ${facts.waitingFor}`
+        : "waiting for the load slot"
+      : facts.stage || "";
+  const secs =
+    typeof facts.seconds === "number" && Number.isFinite(facts.seconds) && facts.seconds > 0
+      ? `${Math.round(facts.seconds)} s`
+      : "";
+  const bits = [
+    facts.model ? `faster-whisper ${facts.model}` : "faster-whisper",
+    device,
+    stage,
+    secs,
+  ]
+    .filter(Boolean)
+    .join(", ");
+  if (register === "hi") return `स्पीच मॉडल अभी लोड हो रहा है: ${bits}।`;
+  if (register === "hinglish") return `Speech model abhi load ho raha hai: ${bits}.`;
+  return `Speech model still loading: ${bits}.`;
 }
 
 /**

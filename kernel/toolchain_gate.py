@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
+import sys
+import tempfile
+from collections.abc import Callable
 from pathlib import Path, PurePath
 
 from env_guard import which
@@ -65,6 +69,161 @@ def isolated_env(present: dict[str, str], preference: str = "bundled-first") -> 
     return {"PATH": ";".join(dirs), "FRIDAY_TOOLCHAIN": "1"}
 
 
+# ---------------------------------------------------------------- the GPU build of ONNX Runtime stays
+#
+# onnxruntime-gpu and onnxruntime-directml hold the same `onnxruntime` module as the plain CPU wheel, but pip treats
+# them as different packages: faster-whisper, supertonic and others declare plain `onnxruntime`, so a pip install that
+# resolves dependencies itself puts the CPU wheel over the GPU build's files. The same rule as the app's guard
+# (electron/kernel-deps.cjs guardPipInstallArgs): with a GPU build installed, the install is resolved once without
+# installing (`--dry-run --report`), the plain wheel is taken out, and the rest is installed as exact `name==version`
+# lines with `--no-deps`. It runs inside the target interpreter (this file run as a script, `--ort-safe-pip`), so the
+# planner never blocks on pip and the venv it reads is the one pip installs into.
+
+GPU_ONNX_RUNTIMES = ("onnxruntime-gpu", "onnxruntime-directml")
+ORT_SAFE_FLAG = "--ort-safe-pip"
+GATE_FILE = Path(__file__).resolve()
+
+# pip options that say where wheels come from or how pip behaves; they stay on the exact `--no-deps` install.
+KEPT_FLAGS = {
+    "--disable-pip-version-check",
+    "--prefer-binary",
+    "--no-cache-dir",
+    "--no-index",
+    "--user",
+    "--quiet",
+    "-q",
+    "--force-reinstall",
+}
+KEPT_WITH_VALUE = {
+    "--index-url",
+    "-i",
+    "--extra-index-url",
+    "--find-links",
+    "-f",
+    "--trusted-host",
+    "--only-binary",
+    "--timeout",
+    "--retries",
+}
+DROPPED_WITH_VALUE = {"-r", "--requirement", "-c", "--constraint", "--upgrade-strategy"}
+
+
+def canonical(name: str) -> str:
+    """pip's name rule: case-insensitive, and `-`, `_` and `.` are the same character."""
+    return re.sub(r"[-_.]+", "-", str(name or "").strip().lower())
+
+
+def installed_gpu_onnx(versions: Callable[[str], str | None] | None = None) -> list[tuple[str, str]]:
+    """The GPU or DirectML builds of ONNX Runtime this interpreter holds, as (name, version)."""
+
+    def installed(dist: str) -> str | None:
+        from importlib import metadata
+
+        try:
+            return metadata.version(dist)
+        except metadata.PackageNotFoundError:
+            return None
+
+    read = versions or installed
+    found = []
+    for name in GPU_ONNX_RUNTIMES:
+        version = read(name)
+        if version:
+            found.append((name, str(version)))
+    return found
+
+
+def strip_plain_onnxruntime(items: list) -> list:
+    """A resolution report's `install` list without the plain `onnxruntime` wheel."""
+    return [item for item in items if canonical((item.get("metadata") or {}).get("name", "")) != "onnxruntime"]
+
+
+def exact_specs(items: list) -> list[str] | None:
+    """The install lines of a resolution: a direct URL as it is, everything else `name==version`; None when one has
+    no exact version (pip would then resolve the set itself)."""
+    specs: list[str] = []
+    for item in items:
+        meta = item.get("metadata") or {}
+        info = item.get("download_info") or {}
+        name, version, url = str(meta.get("name") or ""), str(meta.get("version") or ""), str(info.get("url") or "")
+        if item.get("is_direct") and url and not info.get("vcs_info"):
+            specs.append(url)
+        elif name and version:
+            specs.append(f"{name}=={version}")
+        else:
+            return None
+    return specs
+
+
+def kept_pip_options(args: list[str]) -> list[str]:
+    """The options of a `pip install` argument list that the exact install keeps."""
+    kept: list[str] = []
+    i = 0
+    while i < len(args):
+        arg = str(args[i])
+        flag = arg.split("=", 1)[0]
+        if arg in KEPT_FLAGS:
+            kept.append(arg)
+        elif flag in KEPT_WITH_VALUE:
+            if "=" in arg:
+                kept.append(arg)
+            elif i + 1 < len(args):
+                kept.extend([arg, str(args[i + 1])])
+                i += 1
+        elif flag in DROPPED_WITH_VALUE and "=" not in arg:
+            i += 1
+        i += 1
+    return kept
+
+
+def ort_safe_pip_argv(python: str, pip_args: list[str]) -> list[str]:
+    """`python -m pip install <pip_args>` run through the ONNX Runtime guard inside that interpreter."""
+    return [str(python), str(GATE_FILE), ORT_SAFE_FLAG, *[str(a) for a in pip_args]]
+
+
+def ort_safe_pip_install(
+    pip_args: list[str],
+    run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+    python: str = sys.executable,
+    gpu: list[tuple[str, str]] | None = None,
+    say: Callable[[str], None] = print,
+) -> int:
+    """Install `pip_args` with this interpreter's pip, keeping the CPU onnxruntime wheel off a GPU build. The exit code.
+
+    No GPU build, or an install that already pins (`--no-deps`, `--require-hashes`): pip runs as asked. Otherwise the
+    set is resolved first; a resolution that fails, or a package with no exact version, refuses (exit 2) rather than let
+    pip resolve the CPU wheel in."""
+    args = [str(a) for a in pip_args]
+    base = [python, "-m", "pip", "install"]
+    held = installed_gpu_onnx() if gpu is None else gpu
+    if not held or any(a in ("--no-deps", "--require-hashes") for a in args):
+        return run([*base, *args]).returncode
+    name, version = held[0]
+    with tempfile.TemporaryDirectory(prefix="friday-pip-report-") as tmp:
+        report_file = Path(tmp) / "report.json"
+        dry = run([*base, "--dry-run", "--quiet", "--report", str(report_file), *args])
+        try:
+            report = json.loads(report_file.read_text(encoding="utf-8")) if dry.returncode == 0 else None
+        except (OSError, ValueError):
+            report = None
+    items = report.get("install") if isinstance(report, dict) else None
+    if not isinstance(items, list):
+        say(f"not installed: pip could not resolve the set ahead, and {name} {version} must not be replaced")
+        return 2
+    kept = strip_plain_onnxruntime(items)
+    if len(kept) == len(items):
+        return run([*base, *args]).returncode
+    if not kept:
+        say(f"nothing to install: {name} {version} already provides onnxruntime")
+        return 0
+    specs = exact_specs(kept)
+    if specs is None:
+        say(f"not installed: a package has no exact version, and {name} {version} must not be replaced")
+        return 2
+    say(f"the CPU onnxruntime wheel is left out ({name} {version} is installed)")
+    return run([*base, *kept_pip_options(args), "--no-deps", *specs]).returncode
+
+
 def plan_pip(action: str, args: dict, workspace: Path) -> dict:
     package = str(args.get("package") or "").strip().lower()
     if action in {"install", "uninstall"} and not package:
@@ -88,7 +247,11 @@ def plan_pip(action: str, args: dict, workspace: Path) -> dict:
     if package:
         argv.append(package)
     if action == "install":
-        argv.extend(["--dry-run"] if not args.get("confirm") else [])
+        if args.get("confirm"):
+            # The real install keeps a GPU build of ONNX Runtime (the guard runs inside that interpreter).
+            argv = ort_safe_pip_argv(exe, [package] if package else [])
+        else:
+            argv.append("--dry-run")
     try:
         if args.get("path"):
             contained(workspace, str(args["path"]))
@@ -285,3 +448,9 @@ def redact_receipt(text: str) -> str:
     import re
 
     return re.sub(r"(?i)(password|token|api[_-]?key)\s*[:=]\s*\S+", r"\1: [blank]", text)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == ORT_SAFE_FLAG:
+        sys.exit(ort_safe_pip_install(sys.argv[2:]))
+    sys.exit(2)

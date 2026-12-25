@@ -445,6 +445,28 @@ describe("model access classification", () => {
     expect(pro.billingMode).toBe("UNKNOWN");
   });
 
+  it("the Gemini Live and speech-generation rows of the 2026-12-20 pricing page are Free Tier, per model", () => {
+    for (const modelId of [
+      "gemini-live-1",
+      "gemini-4-live",
+      "gemini-transcribe-live-1",
+      "gemini-2.5-flash-native-audio-preview-12-2025",
+      "gemini-3.1-flash-live-preview",
+      "gemini-3.1-flash-tts-preview",
+      "gemini-3.8-flash-tts",
+      "gemini-3.8-flash-lite-tts",
+    ]) {
+      const record = access.classifyModel({ providerId: "gemini", modelId });
+      expect(record.billingMode, modelId).toBe("FREE_QUOTA");
+      expect(access.modelFreeOnEvidence("gemini", modelId), modelId).toBe(true);
+    }
+    // Per model, never per provider: a Gemini model with no proof, another provider and an empty id stay not free.
+    expect(access.modelFreeOnEvidence("gemini", "gemini-3.0-pro")).toBe(false);
+    expect(access.modelFreeOnEvidence("gemini", "gemini-3.1-flash-image")).toBe(false);
+    expect(access.modelFreeOnEvidence("openai", "gpt-realtime")).toBe(false);
+    expect(access.modelFreeOnEvidence("gemini", "")).toBe(false);
+  });
+
   it("Gemini image-generation models are never Free Tier, even under a Flash prefix", () => {
     for (const modelId of [
       "gemini-3.1-flash-image",

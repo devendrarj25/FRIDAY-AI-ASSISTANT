@@ -333,7 +333,7 @@ export function unavailableActionLine(input: {
 }): string {
   if (input.paused) return "Microphone paused";
   if (!input.micAvailable) return "Microphone unavailable";
-  return input.earPreparing ? "Getting my ears ready" : "Speech recognition not ready";
+  return input.earPreparing ? "Getting the speech model ready" : "Speech recognition not ready";
 }
 
 /** Pipeline card. A live microphone with a dead recogniser is not "microphone unavailable". */

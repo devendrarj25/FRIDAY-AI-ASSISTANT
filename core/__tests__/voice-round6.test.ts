@@ -15,6 +15,7 @@ import {
 import { resetSocialLines, socialLine } from "../../src/lib/friday/conversation-style";
 import { describeDownload, formatEta } from "../../src/lib/friday/voice-download";
 import {
+  diagnoseLoadsModel,
   diagnoseVoice,
   problemLine,
   type SelfCheckInput,
@@ -218,8 +219,20 @@ describe("Fix voice checks her own voice and mends what is broken", () => {
     expect(mode).toContain("void this.selfCheckVoice(true);");
     expect(mode).toContain("void this.selfCheckVoice(false);");
     expect(mode).toMatch(
-      /await this\.verifyVoiceRuntime\(\{\s*heal: false,\s*(?:\/\/[^\n]*\n\s*)?loadModel:\s*!this\.state\.stt\.ready &&\s*!this\.recognitionPending &&\s*!this\.state\.stt\.loading,?\s*\}\)/,
+      /const mayLoad = diagnoseLoadsModel\(\{\s*ready: this\.state\.stt\.ready,\s*loading: Boolean\(this\.state\.stt\.loading\),\s*pending: this\.recognitionPending,\s*gettingReady: this\.earGettingReadyNow\(\),\s*stage: this\.lastSttFacts\?\.stage,\s*\}\);\s*const verified = await this\.verifyVoiceRuntime\(\{\s*heal: false,\s*loadModel: !this\.state\.stt\.ready && mayLoad,\s*\}\)/,
     );
+    // The check never loads beside a live load, a pending start or an ear getting ready; with a stage it loads only
+    // through a resident worker.
+    const base = { ready: false, loading: false, pending: false, gettingReady: false };
+    expect(diagnoseLoadsModel(base)).toBe(true);
+    expect(diagnoseLoadsModel({ ...base, ready: true })).toBe(false);
+    expect(diagnoseLoadsModel({ ...base, loading: true })).toBe(false);
+    expect(diagnoseLoadsModel({ ...base, pending: true })).toBe(false);
+    expect(diagnoseLoadsModel({ ...base, gettingReady: true })).toBe(false);
+    expect(diagnoseLoadsModel({ ...base, stage: "loading" })).toBe(false);
+    expect(diagnoseLoadsModel({ ...base, stage: "failed" })).toBe(false);
+    expect(diagnoseLoadsModel({ ...base, stage: "ready" })).toBe(true);
+    expect(diagnoseLoadsModel({ ...base, ready: true, stage: "ready" })).toBe(false);
     // the automatic check waits for a load in flight and the check never writes the live ear verdict
     expect(mode).toContain("this.autoCheckWaiting = true");
     expect(mode).not.toMatch(/ready: Boolean\(result\?\.ok\)/);

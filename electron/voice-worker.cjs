@@ -54,12 +54,15 @@ class VoiceWorkerError extends Error {
  *   unknown         anything else, or no stderr at all (`line` is "")
  */
 const EXIT_CAUSES = [
+  // First: a card or a PC out of memory is a memory problem (a smaller size helps), never a broken CUDA library.
+  ["memory", /MemoryError|out of memory|bad_alloc|Cannot allocate memory/i],
   [
     "cuda-libs",
-    /cudnn|cublas|cudart|libcuda|nvcuda|cuda (?:driver|runtime)|CUDA failed|CUDA error/i,
+    // Only a line that says a CUDA library FAILED to load counts: a warning line that merely names cuDNN or cuBLAS
+    // (an onnxruntime or CTranslate2 notice) is not a CUDA death, so it never blocks the card.
+    /(?:could not (?:load|locate|find)|cannot (?:load|open)|unable to (?:load|find)|failed to load|error loading)\b[^\n]*(?:cudnn|cublas|cudart|libcuda|nvcuda|nvrtc|cuda)|(?:cudnn|cublas|cudart|libcuda|nvcuda)[^\n]*(?:not found|failed|did not load|could not|cannot be (?:loaded|found)|is not (?:found|installed)|missing)|CUBLAS_STATUS_|CUDNN_STATUS_|CUDA error: |CUDA failed|cudaErrorInsufficientDriver|cudaErrorNoDevice|CUDA driver version is insufficient/i,
   ],
   ["missing-module", /ModuleNotFoundError|No module named|ImportError|DLL load failed/i],
-  ["memory", /MemoryError|out of memory|bad_alloc|Cannot allocate memory/i],
   ["python", /Fatal Python error|SyntaxError|IndentationError/i],
 ];
 const NOISE_LINE =
@@ -299,12 +302,19 @@ function createVoiceWorker(options) {
     target.stdoutDecoder.end();
     const crash = !target.intentional;
     // A crash says what ended it (the last meaningful stderr line and its kind), so the owner and the repair can act.
-    const why = crash ? exitCause(target.stderrTail) : { cause: "", line: "" };
+    // A child this module killed for a missed deadline or a stall says so: its cause is the kill kind, not the stderr.
+    const killKind = crash && target.killKind ? target.killKind : "";
+    const why = !crash
+      ? { cause: "", line: "" }
+      : killKind
+        ? { cause: killKind, line: exitCause(target.stderrTail).line }
+        : exitCause(target.stderrTail);
     lastExit = {
       code: code ?? null,
       signal: signal ?? null,
       stderrTail: target.stderrTail,
       ...(crash ? { cause: why.cause, causeLine: why.line } : {}),
+      ...(killKind ? { killKind } : {}),
     };
     if (crash) noteCrash();
     if (session === target) {
@@ -321,11 +331,18 @@ function createVoiceWorker(options) {
           signal: signal ?? null,
           stderrTail: target.stderrTail,
           ...(crash ? { cause: why.cause, causeLine: why.line } : {}),
+          ...(killKind ? { killKind } : {}),
         },
       ),
     );
     if (target.stopWaiters) for (const done of target.stopWaiters) done();
-    const info = { role, generation: target.generation, intentional: !crash, ...lastExit };
+    const info = {
+      role,
+      generation: target.generation,
+      intentional: !crash,
+      ...lastExit,
+      ...(crash ? {} : { killKind: "stopped", stopReason: String(target.reason || "") }),
+    };
     for (const listener of exitListeners) {
       try {
         listener(info);
@@ -366,6 +383,7 @@ function createVoiceWorker(options) {
   }
 
   function onStdout(target, chunk) {
+    target.lastOutputAt = now();
     let rest = typeof chunk === "string" ? chunk : target.stdoutDecoder.write(chunk);
     for (;;) {
       const nl = rest.indexOf("\n");
@@ -397,6 +415,7 @@ function createVoiceWorker(options) {
   function onStderr(target, chunk) {
     const text = typeof chunk === "string" ? chunk : target.stderrDecoder.write(chunk);
     if (!text) return;
+    target.lastOutputAt = now();
     target.stderrTail =
       text.length >= STDERR_RING_BYTES
         ? text.slice(-STDERR_RING_BYTES)
@@ -442,6 +461,8 @@ function createVoiceWorker(options) {
         intentional: false,
         exited: false,
         reason: "",
+        killKind: "",
+        lastOutputAt: now(),
       };
       session = target;
       child.stdout?.on("data", (chunk) => onStdout(target, chunk));
@@ -554,11 +575,16 @@ function createVoiceWorker(options) {
     if (typeof wait.softTimer.unref === "function") wait.softTimer.unref();
   }
 
-  /** Hard stop: the whole tree dies and every pending request fails with the typed error. */
+  /**
+   * Hard stop: the whole tree dies and every pending request fails with the typed error. The kill kind (the error's
+   * code: `deadline` or `stalled`) rides the exit info, so a listener never reads FRIDAY's own deadline as a crash of
+   * the engine (a CUDA death, for one).
+   */
   function kill(target, error) {
     if (target.exited) return;
     rejectAll(target, error);
     target.intentional = false;
+    target.killKind = String(error?.code || "killed");
     killTree(target.child);
     // Do not wait for the exit event to stop trusting this child.
     if (session === target) {
@@ -591,19 +617,66 @@ function createVoiceWorker(options) {
       };
       target.pending.set(key, wait);
       const hardMs = positiveInt(requestOptions.hardMs, 0);
-      if (hardMs) {
-        wait.hardTimer = setTimeout(() => {
+      // `extend`: a long first load may run past its deadline while it shows progress. At the deadline the caller's
+      // `progress` check is asked; yes adds `stepMs`, up to `maxMs` in all. No (or no check) kills as before, so a load
+      // that is truly stuck still ends.
+      const extend = requestOptions.extend || null;
+      const extendStep = positiveInt(extend?.stepMs, 0);
+      const extendMax = positiveInt(extend?.maxMs, 0);
+      const fireDeadline = () => {
+        kill(
+          target,
+          new VoiceWorkerError("deadline", `Voice worker missed its deadline on ${wait.op}.`, {
+            op: wait.op,
+          }),
+        );
+      };
+      const armHard = (ms) => {
+        wait.hardTimer = setTimeout(async () => {
           wait.hardTimer = null;
           if (!target.pending.has(key)) return;
-          kill(
-            target,
-            new VoiceWorkerError("deadline", `Voice worker missed its deadline on ${wait.op}.`, {
-              op: wait.op,
-            }),
-          );
-        }, hardMs);
+          const elapsed = now() - wait.startedAt;
+          if (
+            extendStep > 0 &&
+            elapsed + extendStep <= Math.max(extendMax, hardMs) &&
+            typeof extend.progress === "function"
+          ) {
+            let going = false;
+            try {
+              going =
+                (await extend.progress({
+                  op: wait.op,
+                  elapsedMs: elapsed,
+                  sinceOutputMs: Math.max(0, now() - (target.lastOutputAt || 0)),
+                  pid: target.child?.pid ?? null,
+                })) === true;
+            } catch {
+              going = false;
+            }
+            if (!target.pending.has(key) || target.exited) return;
+            if (going) {
+              wait.extended = (wait.extended || 0) + 1;
+              if (typeof wait.onSlow === "function") {
+                try {
+                  wait.onSlow({
+                    op: wait.op,
+                    elapsedMs: elapsed,
+                    misses: wait.misses,
+                    extended: true,
+                  });
+                } catch {
+                  /* a slow-callback must not break the lifecycle */
+                }
+              }
+              armHard(extendStep);
+              return;
+            }
+          }
+          fireDeadline();
+        }, ms);
         if (typeof wait.hardTimer.unref === "function") wait.hardTimer.unref();
-      }
+      };
+      if (hardMs) armHard(hardMs);
       armSoft(target, wait);
       try {
         target.child.stdin.write(`${JSON.stringify({ ...payload, id: requestSeq })}\n`);

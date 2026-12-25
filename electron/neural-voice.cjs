@@ -574,6 +574,7 @@ function speakerHealth() {
  * every later line with a timeout. The next speak starts a fresh one.
  */
 function shutdown() {
+  edgeStreamer.stop();
   const held = speaker;
   speaker = null;
   warmedOnce = false;
@@ -1314,6 +1315,207 @@ let edgeStarted = false;
 /** The online voice's rate: 0.5 to 2.0 times the voice's own pace, as the percent edge-tts takes. */
 const edgeRate = (rate) => pct(Math.min(2, Math.max(0.5, Number(rate) || 1)));
 
+/**
+ * One long-lived edge-tts process for the online voice, so a clause no longer pays a cold Python start and a whole MP3
+ * before it can play. stdin takes one JSON line per clause ({ id, text, voice, rate, volume, pitch }); stdout answers
+ * JSON lines: { id, chunk } (base64 MP3 bytes, in order, as edge-tts streams them), then { id, done } or
+ * { id, error }. The caller hears each chunk as it arrives (`onChunk`) and gets the whole clip at the end for the
+ * cache. The process is started on the first online clause, stopped after two idle minutes, and a crash only fails
+ * the clauses in flight (the one-shot run stays the fallback). Same gates as before: they run before it is asked.
+ */
+const EDGE_STREAMER_SOURCE = [
+  "import sys, json, asyncio, base64",
+  "import edge_tts",
+  "def out(row):",
+  "    sys.stdout.write(json.dumps(row) + '\\n')",
+  "    sys.stdout.flush()",
+  "async def one(req):",
+  "    rid = req.get('id')",
+  "    try:",
+  "        com = edge_tts.Communicate(req['text'], req['voice'], rate=req.get('rate', '+0%'), volume=req.get('volume', '+0%'), pitch=req.get('pitch', '+0Hz'))",
+  "        async for part in com.stream():",
+  "            if part.get('type') == 'audio' and part.get('data'):",
+  "                out({'id': rid, 'chunk': base64.b64encode(part['data']).decode('ascii')})",
+  "        out({'id': rid, 'done': True})",
+  "    except Exception as error:",
+  "        out({'id': rid, 'error': str(error)[:300]})",
+  "out({'ready': True})",
+  "for line in sys.stdin:",
+  "    line = line.strip()",
+  "    if not line:",
+  "        continue",
+  "    try:",
+  "        req = json.loads(line)",
+  "    except Exception:",
+  "        continue",
+  "    asyncio.run(one(req))",
+].join("\n");
+const EDGE_STREAMER_IDLE_MS = 120_000;
+
+/**
+ * @param {{ spawnImpl?: typeof spawn, python?: () => Promise<[string, string[]] | null>, idleMs?: number }} [deps]
+ */
+function createEdgeStreamer({
+  spawnImpl = spawn,
+  python: pythonOf = python,
+  idleMs = EDGE_STREAMER_IDLE_MS,
+} = {}) {
+  let child = null;
+  let starting = null;
+  let seq = 0;
+  let idleTimer = null;
+  /** @type {Map<string, { chunks: Buffer[], onChunk?: (b64: string) => void, resolve: (v: any) => void, timer: any }>} */
+  const pending = new Map();
+
+  const failAll = (why) => {
+    for (const [id, row] of pending) {
+      clearTimeout(row.timer);
+      pending.delete(id);
+      row.resolve({ ok: false, error: why });
+    }
+  };
+  const armIdle = () => {
+    clearTimeout(idleTimer);
+    if (pending.size) return;
+    idleTimer = setTimeout(() => stop(), idleMs);
+    if (idleTimer && typeof idleTimer.unref === "function") idleTimer.unref();
+  };
+  const onLine = (line) => {
+    let row;
+    try {
+      row = JSON.parse(line);
+    } catch {
+      return;
+    }
+    const entry = row && pending.get(String(row.id));
+    if (!entry) return;
+    if (typeof row.chunk === "string") {
+      const bytes = Buffer.from(row.chunk, "base64");
+      entry.chunks.push(bytes);
+      try {
+        entry.onChunk?.(row.chunk);
+      } catch {
+        /* a listener that throws never stops the clause */
+      }
+      return;
+    }
+    clearTimeout(entry.timer);
+    pending.delete(String(row.id));
+    entry.resolve(
+      row.done === true
+        ? { ok: true, audio: Buffer.concat(entry.chunks) }
+        : { ok: false, error: scrubPaths(String(row.error || "edge-tts gave no audio")) },
+    );
+    armIdle();
+  };
+
+  async function ensure() {
+    if (child) return child;
+    if (starting) return starting;
+    starting = (async () => {
+      const py = await pythonOf();
+      if (!py) throw new Error("Python 3.12+ was not found.");
+      const proc = spawnImpl(py[0], [...py[1], "-u", "-c", EDGE_STREAMER_SOURCE], {
+        windowsHide: true,
+        stdio: ["pipe", "pipe", "pipe"],
+        env: childEnv(process.env, { FRIDAY_ROOT: paths.root() || process.env.FRIDAY_ROOT || "" }),
+      });
+      // Each process has its own line buffer, so a stopped one's late output never mixes into the next one's.
+      let buffer = "";
+      // A write to a process that has just died raises EPIPE on its stdin; with no listener that would throw in main.
+      proc.stdin?.on?.("error", () => {
+        /* the exit handler fails the clauses in flight */
+      });
+      proc.stdout?.setEncoding?.("utf8");
+      proc.stdout?.on("data", (data) => {
+        buffer += String(data);
+        let at = buffer.indexOf("\n");
+        while (at >= 0) {
+          const line = buffer.slice(0, at).trim();
+          buffer = buffer.slice(at + 1);
+          if (line) onLine(line);
+          at = buffer.indexOf("\n");
+        }
+        if (buffer.length > 16 * 1024 * 1024) buffer = "";
+      });
+      proc.stderr?.on("data", () => {
+        /* drained, never shown: it can name folders */
+      });
+      // Only the current process fails the clauses in flight: a stopped one (already failed by stop) that exits
+      // later must not fail the clauses its replacement is speaking.
+      proc.on("exit", () => {
+        buffer = "";
+        if (child !== proc) return;
+        child = null;
+        failAll("the online voice process ended");
+      });
+      proc.on("error", () => {
+        if (child !== proc) return;
+        child = null;
+        failAll("the online voice process could not start");
+      });
+      child = proc;
+      return proc;
+    })().finally(() => {
+      starting = null;
+    });
+    return starting;
+  }
+
+  /**
+   * One clause. Resolves `{ ok, audio }` (the whole MP3) or `{ ok: false, error }`; never throws.
+   * @param {{ text: string, voice: string, rate: string, volume: string, pitch: string }} request
+   * @param {{ onChunk?: (b64: string) => void, timeoutMs?: number }} [options]
+   */
+  async function speak(request, { onChunk, timeoutMs = EDGE_RUN_MS } = {}) {
+    let proc;
+    try {
+      proc = await ensure();
+    } catch (error) {
+      return { ok: false, error: scrubPaths(String(error?.message || error)) };
+    }
+    clearTimeout(idleTimer);
+    const id = `e${(seq += 1)}`;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        resolve({ ok: false, error: "the online voice did not answer in time" });
+        // A stuck streamer is restarted on the next clause.
+        stop();
+      }, timeoutMs);
+      if (timer && typeof timer.unref === "function") timer.unref();
+      pending.set(id, { chunks: [], onChunk, resolve, timer });
+      try {
+        proc.stdin.write(`${JSON.stringify({ id, ...request })}\n`);
+      } catch {
+        clearTimeout(timer);
+        pending.delete(id);
+        resolve({ ok: false, error: "the online voice process could not be asked" });
+      }
+    });
+  }
+
+  function stop() {
+    clearTimeout(idleTimer);
+    const proc = child;
+    child = null;
+    failAll("the online voice process was stopped");
+    if (proc) {
+      try {
+        proc.stdin?.end?.();
+        proc.kill?.();
+      } catch {
+        /* already gone */
+      }
+    }
+  }
+
+  return { speak, stop, running: () => child !== null, pending: () => pending.size };
+}
+
+/** The shared online voice streamer of this main process. */
+const edgeStreamer = createEdgeStreamer();
+
 async function speakCloud(
   { text, voice, rate = 1, volume = 1, pitch = 1, gainDb = 0, identityVersion = 0 } = {},
   {
@@ -1322,6 +1524,9 @@ async function speakCloud(
     statusOf = status,
     python: pythonOf = python,
     cacheDir: dirOf = cacheDir,
+    // The long-lived streamer is used only with the real runner; a caller that supplies its own runner keeps it.
+    streamer = runner === run ? edgeStreamer : null,
+    onChunk = null,
   } = {},
 ) {
   const spoken = String(text || "").trim();
@@ -1376,6 +1581,33 @@ async function speakCloud(
     if (!py)
       return { ok: false, reason: "Python 3.12+ was not found.", engine: "edge-tts", cloud: true };
     const offsetHz = pitchOffsetHz(pitch);
+    const pitchArg = `${offsetHz >= 0 ? "+" : ""}${offsetHz}Hz`;
+    // The streamer first: chunks play as they arrive; a failed stream falls to the one-shot run below.
+    if (streamer) {
+      const streamed = await streamer.speak(
+        { text: spoken, voice: voiceId, rate: edgeRate(rate), volume: pct(level), pitch: pitchArg },
+        {
+          timeoutMs: edgeStarted ? EDGE_RUN_MS : EDGE_FIRST_RUN_MS,
+          ...(typeof onChunk === "function" ? { onChunk } : {}),
+        },
+      );
+      if (streamed.ok && streamed.audio?.length) {
+        await fs.promises.writeFile(file, streamed.audio);
+        edgeStarted = true;
+        edgeHealth.success("edge");
+        trimTtsCache(file);
+        return {
+          ok: true,
+          engine: "edge-tts",
+          cloud: true,
+          voice: voiceId,
+          mime: "audio/mpeg",
+          streamed: true,
+          audioBase64: streamed.audio.toString("base64"),
+          path: file,
+        };
+      }
+    }
     const args = [
       ...py[1],
       "-m",
@@ -1615,6 +1847,9 @@ module.exports = {
   speak,
   speakCloud,
   edgeHealth,
+  createEdgeStreamer,
+  edgeStreamer,
+  EDGE_STREAMER_SOURCE,
   speakSystem,
   edgeRefusal,
   readVoicePrefs,

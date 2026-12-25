@@ -32,7 +32,7 @@ import {
   routeRefs,
   type RoutingTask,
 } from "./model-catalog";
-import { capReasoningEffort, VOICE_MAX_TOKENS } from "./brain/cognitive-route";
+import { capReasoningEffort, VOICE_MAX_TOKENS, voiceBrainRouteMode } from "./brain/cognitive-route";
 import { checkAnswer, feedbackFor, type CheckFailure } from "./brain/answer-checks";
 import { checkWithTools, claimedFiles, toolChecksFor } from "./brain/tool-checks";
 import { sandboxToolPort } from "./sandbox-agent";
@@ -2941,6 +2941,13 @@ class BrainStore {
       return;
     }
     const surface = resolveSurface(options.routingSurface);
+    // Voice mode Local keeps the spoken turn's brain on this PC too (it only narrows: Cloud, Hybrid and Auto leave the
+    // owner's route alone, and the privacy and billing firewalls still decide after it).
+    const voiceRoute = voiceBrainRouteMode(preferences.getSnapshot().voice, surface);
+    if (voiceRoute && options.routeMode !== voiceRoute) {
+      options = { ...options, routeMode: voiceRoute };
+      this.noteTurn(run, "router.select", "voice mode Local: local engines only");
+    }
     // The Core Brain pass sends nothing yet, so nothing else would notice if it hung.
     this.armWatchdog(watchdogMs(surface, "turn-start"));
     this.noteTurn(run, "thinking.cognition", "preparing the turn");
@@ -3038,7 +3045,7 @@ class BrainStore {
       const route = this.routeModel(
         task,
         surface,
-        turnSensitive ? "private" : this.privateTurn(text),
+        turnSensitive || voiceRoute ? "private" : this.privateTurn(text),
       );
       if (route.outcome === NO_LIVE_MODEL) {
         this.failDesktopRun(

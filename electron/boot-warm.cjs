@@ -52,6 +52,8 @@ const MODEL_SKIP_TEXT = {
  *     plan?: () => Promise<unknown>,
  *     warm: () => Promise<Record<string, unknown>>,
  *     peek: () => Promise<Record<string, unknown>>,
+ *     afterEarWarm?: (fn: () => unknown) => Promise<unknown>,
+ *     earFirst?: () => boolean,
  *   },
  *   model: { hasIntent: () => boolean, warm: () => Promise<{ status: string, reason?: string }> },
  *   inventory?: {
@@ -118,8 +120,29 @@ function createBootWarm(deps) {
     }
   }
 
+  /**
+   * The boot speech warm in flight (set the moment warmSpeech is called): the chat warm goes after it when the ear comes
+   * first, so the two never load side by side (on a 6 GB card a chat model and the speech model loading together page
+   * through system memory and crawl toward the load deadline).
+   */
+  let earRun = null;
+
+  /** Whether the chat warm waits for the ear: `speech.earFirst()` when main gives it, else whenever a boot ear warm runs. */
+  function earFirst() {
+    try {
+      return typeof speech.earFirst === "function" ? speech.earFirst() !== false : true;
+    } catch {
+      return true;
+    }
+  }
+
   /** The speech ear: the worker and its model, loaded on this PC, no microphone. */
-  async function warmSpeech() {
+  function warmSpeech() {
+    earRun = warmSpeechRun();
+    return earRun;
+  }
+
+  async function warmSpeechRun() {
     await gate(90_000);
     return stage(VOICE_LABEL, "voice-warm-start", "voice-warm-done", async () => {
       if (halted()) return ["skipped", "Stop everything is on"];
@@ -174,6 +197,16 @@ function createBootWarm(deps) {
       const budget = Number(policy().warmBudgetMs?.model) || 0;
       if (budget <= 0) return ["skipped", MODEL_SKIP_TEXT.tier];
       if (!model.hasIntent()) return ["skipped", "no chat model has been used yet"];
+      // The ear first: the boot speech stage, then the ear's own warm to its end (it may carry on in the background past
+      // its stage budget). The chat model's budget starts after that wait.
+      if (earRun && earFirst()) {
+        detail(MODEL_LABEL, "waiting for the speech model to finish loading");
+        await earRun.catch(() => undefined);
+        if (typeof speech.afterEarWarm === "function") {
+          await Promise.resolve(speech.afterEarWarm(() => undefined)).catch(() => undefined);
+        }
+        if (halted()) return ["skipped", "Stop everything is on"];
+      }
       let timer = null;
       const late = new Promise((resolve) => {
         timer = setTimeout(() => resolve({ status: "late" }), budget);

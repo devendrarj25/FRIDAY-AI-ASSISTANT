@@ -2411,6 +2411,9 @@ const PIP_BUNDLE_DEFS = Object.freeze({
     id: "ONNX Runtime",
     parts: [{ dist: "onnxruntime", pythonSpecific: true }],
     conflicts: ["onnxruntime-directml", "onnxruntime-gpu"],
+    // The CPU wheel never replaces a GPU or DirectML build: those provide the same `onnxruntime` module, so with one
+    // installed this bundle installs nothing (installPinnedWheels), unless the caller asks to switch (`replaceVariant`).
+    keepsVariants: true,
     withDeps: true,
     verifyImport: "import onnxruntime",
   },
@@ -2754,6 +2757,23 @@ async function installPinnedWheels(root, bundle, plan, python, deps = {}) {
   };
 
   const frozen = (await deps.freeze?.()) || new Map();
+  // A GPU or DirectML build already provides the module the CPU bundle would install: nothing is removed or installed
+  // unless the caller asked to switch builds (`deps.replaceVariant`).
+  const provider = bundle.keepsVariants
+    ? bundle.conflicts.find((name) => frozen.has(name)) || ""
+    : "";
+  if (provider && deps.replaceVariant !== true) {
+    say(
+      `${provider} ${frozen.get(provider)} provides onnxruntime; the CPU build is not installed over it`,
+    );
+    return {
+      ok: true,
+      reused: true,
+      skipped: `the ${provider === "onnxruntime-directml" ? "DirectML" : "GPU"} build provides onnxruntime`,
+      versions: { [provider]: frozen.get(provider) },
+      removed: [],
+    };
+  }
   const previous = [...frozen.entries()].filter(
     ([name]) => wanted.has(name) || bundle.conflicts.includes(name),
   );

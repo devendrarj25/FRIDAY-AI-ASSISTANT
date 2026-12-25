@@ -317,6 +317,7 @@ export const FLOW_REGISTRY = {
     "voice.audioPins",
     "voice.audioTuning",
     "voice.cloudVoice",
+    "voice.cloudVoiceByProvider",
     "voice.confirmLevel",
     "voice.duckOthers",
     "voice.eagerTurn",
@@ -335,6 +336,7 @@ export const FLOW_REGISTRY = {
     "voice.hindiVoice",
     "voice.hinglish",
     "voice.hinglishEar",
+    "voice.hinglishScript",
     "voice.idleAutoEndSec",
     "voice.inputDeviceId",
     "voice.instantAck",
@@ -342,6 +344,7 @@ export const FLOW_REGISTRY = {
     "voice.itn",
     "voice.keepUtteranceWavs",
     "voice.listenStyle",
+    "voice.liveConversation",
     "voice.liveWake",
     "voice.liveWords",
     "voice.localVoiceStyle",
@@ -370,6 +373,7 @@ export const FLOW_REGISTRY = {
     "voice.speakingEngine",
     "voice.speechLang",
     "voice.speechPrep",
+    "voice.stageModes",
     "voice.streamEngine",
     "voice.sttMultilingual",
     "voice.sttSize",
@@ -1500,6 +1504,14 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "live:tool-call",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "live:tools",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "llm-engine:bench",
       file: "electron/main.cjs",
     },
@@ -2604,6 +2616,10 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "voice:ear-facts",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "voice:echo-shadow",
       file: "electron/main.cjs",
     },
@@ -2677,6 +2693,10 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "voice:restore",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "voice:retry-gpu",
       file: "electron/main.cjs",
     },
     {
@@ -9459,16 +9479,16 @@ export const FLOW_REGISTRY = {
       total: 31,
     },
     options: {
-      mapped: 196,
-      total: 196,
+      mapped: 200,
+      total: 200,
     },
     capabilities: {
       mapped: 1002,
       total: 1002,
     },
     ipc: {
-      mapped: 607,
-      total: 607,
+      mapped: 611,
+      total: 611,
     },
     kernel: {
       mapped: 14,

@@ -44,7 +44,7 @@ export const RENAMES: Record<string, string> = {
   // one, and the literal now reads as a fallback when none is set.
   "Mute FRIDAY": "Mute: stops her voice and the microphone",
   "Unmute FRIDAY": "Unmute: brings her voice and the microphone back",
-  "say “FRIDAY …”": "say your wake word …",
+  "say “FRIDAY …”": "Hands-free off",
   // Settings → Voice: the row on the tray pause is "Pause listening"; "Mute voice and microphone" is its own row on the mute store.
   "Mute microphone": "Pause listening",
   "Speaker match threshold":
@@ -82,6 +82,13 @@ export const RENAMES: Record<string, string> = {
   // a chip instead of "(n)" in its label, like the Models page.
   "Verify Config": "Verify All",
   "Update all ()": "Update all",
+  // The Auto strip's hands-free button says its own state; how to talk now moved into its tooltip, and the Voice
+  // diagnostics "route" row is the speaking route (it was read as the hearing language). The owner asked for named
+  // voice labels (upgrade/tools-section, voice round 9).
+  "hands-free · just talk": "Hands-free on",
+  "awake · go ahead": "Hands-free off",
+  "Hands-free: speak without repeating the wake word": "Hands-free on",
+  route: "speaking route",
 };
 
 describe("UI control parity", () => {

@@ -277,6 +277,31 @@ function pipArgs(packages, cacheDir) {
   return args;
 }
 
+/**
+ * pipArgs through the guard every pip road of the app shares (electron/kernel-deps.cjs guardPipInstallArgs): with a GPU
+ * or DirectML build of ONNX Runtime in the venv the CPU wheel is kept out. Resolves `{ args, before }`, or
+ * `{ args: null, reason }` when the guard refused (the venv could not be read): the caller runs nothing then. `guard`
+ * replaces the guard (tests). Never throws.
+ */
+async function guardedPipArgs({ exe, prefix = [], packages, cacheDir, root = "", guard } = {}) {
+  const asked = pipArgs(packages || [], cacheDir);
+  const lead = asked.slice(0, 3);
+  try {
+    const check = guard || require("./kernel-deps.cjs").guardPipInstallArgs;
+    const out = await check({
+      python: { exe, prefix, executable: exe },
+      args: asked.slice(3),
+      root,
+      what: (packages || []).join(", ") || "pip",
+    });
+    if (out?.refuse) return { args: null, reason: out.reason || "the venv could not be read" };
+    if (out?.nothing) return { args: [], before: out.before, nothing: true };
+    return { args: [...lead, ...(out?.args || asked.slice(3))], before: out?.before };
+  } catch {
+    return { args: asked };
+  }
+}
+
 function classifyBootstrapError(text) {
   const value = String(text || "");
   if (/antivirus|smartscreen|virus/i.test(value)) {
@@ -474,7 +499,15 @@ async function materialise(input) {
   await input.run(base, ["-m", "venv", windowsLongPath(envDir, platform)]);
   if (!exists(exe)) return null;
   const cache = input.wheelCache || "";
-  await input.run(exe, pipArgs(["pip"], cache));
+  const upgrade = await guardedPipArgs({
+    exe,
+    packages: ["pip"],
+    cacheDir: cache,
+    root: input.root || "",
+    ...(input.guard ? { guard: input.guard } : {}),
+  });
+  if (upgrade.args?.length) await input.run(exe, upgrade.args);
+  else if (!upgrade.args) onLine(`pip was not upgraded: ${upgrade.reason}`);
   return { exe, prefix: [], via: "standalone" };
 }
 
@@ -493,6 +526,7 @@ module.exports = {
   venvExe,
   venvDirName,
   pipArgs,
+  guardedPipArgs,
   classifyBootstrapError,
   installChain,
   materialise,

@@ -164,7 +164,7 @@ describe("Auto mode warm-up is wired to the discovery", () => {
     );
     expect(built).toContain("governor.allowsPrefetch()");
     expect(built).toMatch(
-      /loadLeases\s*\.runLoad\("prefetch", \(\) => modelsApi\.ollamaWarm\(tag\)\)/,
+      /loadLeases\s*\.runLoad\("prefetch", \(\) => modelsApi\.ollamaWarm\(tag\), \{[\s\S]{0,200}cancel: \(\) => modelsApi\.ollamaUnload\(tag\),/,
     );
   });
 });

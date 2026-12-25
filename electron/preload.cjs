@@ -85,6 +85,8 @@ contextBridge.exposeInMainWorld("friday", {
   realtimeOpen: (id, url) => ipcRenderer.invoke("realtime:open", id, url),
   realtimeOpenCloud: (id, providerId, model, consent) =>
     ipcRenderer.invoke("realtime:open-cloud", id, providerId, model, consent === true),
+  liveTools: () => ipcRenderer.invoke("live:tools"),
+  liveToolCall: (wire, args) => ipcRenderer.invoke("live:tool-call", String(wire || ""), args),
   voiceCloudSpeak: (provider, request) =>
     ipcRenderer.invoke("voice-cloud:speak", provider, request),
   voiceCloudTranscribe: (provider, request) =>
@@ -308,6 +310,10 @@ contextBridge.exposeInMainWorld("friday", {
   scoreWakeFrames: (payload) => ipcRenderer.invoke("voice:wake-frames", payload),
   verifyVoiceRuntime: (payload) => ipcRenderer.invoke("voice:verify", payload || {}),
   repairVoice: (request) => ipcRenderer.invoke("voice:repair", request || {}),
+  // Retry on GPU: clears the speech card block and warms the ear on the card again (no microphone).
+  retrySpeechGpu: () => ipcRenderer.invoke("voice:retry-gpu"),
+  // The ear's named facts now (model, device, stage, card block): no probe and no load.
+  earFacts: () => ipcRenderer.invoke("voice:ear-facts"),
   cancelVoiceRepair: () => ipcRenderer.invoke("voice:repair-cancel"),
   voiceBudget: () => ipcRenderer.invoke("voice:budget"),
   voiceModeStatus: () => ipcRenderer.invoke("voice:mode-status"),

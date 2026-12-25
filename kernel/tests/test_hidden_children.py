@@ -16,6 +16,10 @@ ALLOWED = {
     ("devices_android.py", "mirror"): "scrcpy is a GUI window the owner asked for, so it stays visible",
     ("devices_bluetooth.py", "send_file"): "fsquirt is a GUI wizard the owner asked for, so it stays visible",
     ("sandbox_runner.py", "run"): "Windows Sandbox is a GUI the owner asked for, so it stays visible",
+    (
+        "toolchain_gate.py",
+        "ort_safe_pip_install",
+    ): "stdlib-only gate run in the venv python as a hidden child of the runner; pip inherits its no-console",
     ("tools.py", "_run"): "protected policy file, never edited here; covered by win_console.install()",
 }
 

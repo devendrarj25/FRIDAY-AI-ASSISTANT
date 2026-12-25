@@ -14,15 +14,19 @@
  * conditions that allow it (paid access, a saved key, privacy mode off, this session's consent) are re-checked in
  * `main.cjs` before this file is called.
  */
-const { createGeminiAdapter } = require("./realtime-adapters.cjs");
+const { createGeminiAdapter, renewalAfterMs } = require("./realtime-adapters.cjs");
+
+/** A Gemini resumption handle is kept this long after a connection closes, so a renewal resumes the same talk. */
+const RESUME_KEEP_MS = 10 * 60_000;
 
 const LOOPBACK = /^wss?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i;
 const MAX_MESSAGE = 4 * 1024 * 1024;
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 
 /**
- * The only cloud realtime endpoints. The address is built here from a provider id and a model id. No model is
- * defaulted: a realtime model costs money, so the owner names it.
+ * The only cloud realtime endpoints. The address is built here from a provider id and a model id. No paid model is
+ * defaulted: a realtime model that costs money is named by the owner. For Gemini, main may pass the newest
+ * free-proven Live model from `pickLiveModel` (the provider's list and electron/model-access.cjs, read at run time).
  */
 const CLOUD_REALTIME = {
   openai: {
@@ -47,16 +51,66 @@ CLOUD_REALTIME.xai = {
   headers: (key) => ({ Authorization: `Bearer ${key}` }),
 };
 
+const GEMINI_LIVE_ADDRESS =
+  "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
+
 CLOUD_REALTIME.gemini = {
   label: "Google Gemini Live",
   host: "generativelanguage.googleapis.com",
-  // The key travels in the query string here (Google's SDK does the same). It is never logged and is scrubbed
-  // from every error text.
-  url: (_model, key) =>
-    `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(key)}`,
-  headers: () => ({}),
-  adapter: (model) => createGeminiAdapter({ model }),
+  // The key travels in the `x-goog-api-key` header (the WebSocket built into Node and Electron accepts a `headers`
+  // option), so it is in no address. When a socket that sent the header closes before it ever opened, the session is
+  // tried once more with the key in the query string, as Google's own SDK sends it. Either way it is never logged
+  // and is scrubbed from every error text.
+  url: () => GEMINI_LIVE_ADDRESS,
+  headers: (key) => ({ "x-goog-api-key": key }),
+  queryUrl: (_model, key) => `${GEMINI_LIVE_ADDRESS}?key=${encodeURIComponent(key)}`,
+  adapter: (model, resumeHandle = "") => createGeminiAdapter({ model, resumeHandle }),
 };
+
+/** Live models this pipe can open (a plain Live session, not the duplex, translate or transcribe-only ones). */
+const GEMINI_LIVE_MODEL = /^gemini-[a-z0-9.-]*(live|native-audio)[a-z0-9.-]*$/;
+const NOT_A_TALK = /(duplex|translate|transcribe)/;
+
+/**
+ * The default Gemini Live model: the newest one the provider's own list names that the billing firewall calls free
+ * (`isFree`, electron/model-access.cjs per model), a released one before a preview, the highest version first. Read at
+ * run time, never pinned; null when the list names none (the owner then names one).
+ * @param {Array<{ name?: unknown, id?: unknown, supportedGenerationMethods?: unknown }>} rows
+ * @param {(model: string) => boolean} isFree
+ */
+function pickLiveModel(rows, isFree = () => false) {
+  const ids = (Array.isArray(rows) ? rows : [])
+    .filter((row) => {
+      const methods = row?.supportedGenerationMethods;
+      return !Array.isArray(methods) || methods.includes("bidiGenerateContent");
+    })
+    .map((row) =>
+      String(row?.name || row?.id || "")
+        .replace(/^models\//, "")
+        .toLowerCase(),
+    )
+    .filter((id) => GEMINI_LIVE_MODEL.test(id) && !NOT_A_TALK.test(id))
+    .filter((id) => {
+      try {
+        return isFree(id) === true;
+      } catch {
+        return false;
+      }
+    });
+  if (!ids.length) return null;
+  // "gemini-live-1" and "gemini-4-live" carry the version in a different place than "gemini-3.8-live".
+  const version = (id) =>
+    Number(/^gemini-live-(\d+(?:\.\d+)?)/.exec(id)?.[1]) * 10 ||
+    Number(/^gemini-(\d+(?:\.\d+)?)/.exec(id)?.[1]) ||
+    0;
+  ids.sort(
+    (a, b) =>
+      Number(/preview/.test(a)) - Number(/preview/.test(b)) ||
+      version(b) - version(a) ||
+      a.localeCompare(b),
+  );
+  return ids[0];
+}
 
 const scrub = (text, key) => {
   const raw = String(text ?? "");
@@ -68,6 +122,28 @@ function createRealtimeSessions({ WebSocketImpl = globalThis.WebSocket } = {}) {
   const open = new Map();
   /** @type {Map<string, any>} */
   const adapters = new Map();
+  /** The last Gemini resumption handle per provider, kept briefly after a close (never a key, never logged). */
+  const resume = new Map();
+  /** Which provider each open session talks to, so its handle is kept when it closes. */
+  const providerOf = new Map();
+  /** Sessions FRIDAY closed itself: their close is never mistaken for a refused header and retried. */
+  const closedByOwner = new Set();
+  const now = () => Date.now();
+  const keepHandle = (id) => {
+    const adapter = adapters.get(id);
+    const provider = providerOf.get(id);
+    const handle = adapter?.resumeHandle?.();
+    if (provider && handle) resume.set(provider, { handle, at: now() });
+  };
+  const freshHandle = (provider) => {
+    const row = resume.get(provider);
+    if (!row) return "";
+    if (now() - row.at > RESUME_KEEP_MS) {
+      resume.delete(provider);
+      return "";
+    }
+    return row.handle;
+  };
 
   /** Binary frames carry JSON for some providers (Gemini). Text and binary are read the same way, in order. */
   async function frameText(data) {
@@ -104,11 +180,17 @@ function createRealtimeSessions({ WebSocketImpl = globalThis.WebSocket } = {}) {
         .catch(() => undefined);
     });
     socket.addEventListener("close", () => {
+      // A socket that was replaced (the header try that fell back to the query) says nothing more.
+      if (open.has(id) && open.get(id) !== socket) return;
+      if (open.get(id) === socket) keepHandle(id);
       open.delete(id);
       adapters.delete(id);
+      providerOf.delete(id);
       handlers.onClose?.("closed");
     });
-    socket.addEventListener("error", () => handlers.onClose?.("error"));
+    socket.addEventListener("error", () => {
+      if (open.get(id) === socket) handlers.onClose?.("error");
+    });
   }
 
   function start(id, url, handlers) {
@@ -142,6 +224,9 @@ function createRealtimeSessions({ WebSocketImpl = globalThis.WebSocket } = {}) {
     if (!apiKey || typeof apiKey !== "string")
       return { ok: false, error: "no provider key is saved" };
     if (open.size >= 1) return { ok: false, error: "a realtime session is already open" };
+    closedByOwner.delete(id);
+    const adapterFor = () =>
+      provider.adapter ? provider.adapter(model, freshHandle(providerId)) : null;
     let socket;
     try {
       socket = new WebSocketImpl(provider.url(model, apiKey), {
@@ -153,8 +238,54 @@ function createRealtimeSessions({ WebSocketImpl = globalThis.WebSocket } = {}) {
         error: `could not open the connection (${scrub(error?.message || error, apiKey)})`,
       };
     }
-    attach(id, socket, handlers, provider.adapter ? provider.adapter(model) : null);
-    return { ok: true, provider: providerId, host: provider.host };
+    if (!provider.queryUrl) {
+      attach(id, socket, handlers, adapterFor());
+      providerOf.set(id, providerId);
+      return {
+        ok: true,
+        provider: providerId,
+        host: provider.host,
+        renewAfterMs: renewalAfterMs(providerId, model),
+      };
+    }
+    // Header first; a socket that closes before it ever opened is tried once more with the key in the query.
+    let opened = false;
+    let retried = false;
+    const firstHandlers = {
+      ...handlers,
+      onOpen: () => {
+        opened = true;
+        handlers.onOpen?.();
+      },
+      onClose: (reason) => {
+        // Only a socket that never opened, was not closed by FRIDAY and was not tried twice falls back once.
+        if (opened || retried || closedByOwner.has(id)) return handlers.onClose?.(reason);
+        retried = true;
+        const first = socket;
+        let again;
+        try {
+          again = new WebSocketImpl(provider.queryUrl(model, apiKey), { headers: {} });
+        } catch (error) {
+          return handlers.onClose?.(`error: ${scrub(error?.message || error, apiKey)}`);
+        }
+        socket = again;
+        attach(id, again, handlers, adapterFor());
+        providerOf.set(id, providerId);
+        try {
+          first.close();
+        } catch {
+          /* already closed */
+        }
+      },
+    };
+    attach(id, socket, firstHandlers, adapterFor());
+    providerOf.set(id, providerId);
+    return {
+      ok: true,
+      provider: providerId,
+      host: provider.host,
+      renewAfterMs: renewalAfterMs(providerId, model),
+    };
   }
 
   function send(id, event) {
@@ -170,11 +301,23 @@ function createRealtimeSessions({ WebSocketImpl = globalThis.WebSocket } = {}) {
     return { ok: true };
   }
 
-  function close(id) {
+  /**
+   * Close one session. `forget: true` (privacy mode turned on, Stop everything, leaving Auto) also drops the kept
+   * resumption handle, so the next session starts a fresh talk.
+   */
+  function close(id, { forget = false } = {}) {
     const socket = open.get(id);
+    const provider = providerOf.get(id);
+    if (forget) {
+      if (provider) resume.delete(provider);
+      else resume.clear();
+    }
     if (!socket) return { ok: true };
+    closedByOwner.add(id);
+    if (!forget) keepHandle(id);
     open.delete(id);
     adapters.delete(id);
+    providerOf.delete(id);
     try {
       socket.close();
     } catch {
@@ -183,7 +326,57 @@ function createRealtimeSessions({ WebSocketImpl = globalThis.WebSocket } = {}) {
     return { ok: true };
   }
 
-  return { start, startCloud, send, close, count: () => open.size, LOOPBACK };
+  /** Close every session (privacy mode turned on, Stop everything, leaving Auto): `forget` drops the resumption handles. */
+  function closeAll({ forget = false } = {}) {
+    for (const id of [...open.keys()]) close(id, { forget });
+    if (forget) resume.clear();
+    return { ok: true };
+  }
+
+  return {
+    start,
+    startCloud,
+    send,
+    close,
+    closeAll,
+    count: () => open.size,
+    forgetResume: () => resume.clear(),
+    LOOPBACK,
+  };
 }
 
-module.exports = { createRealtimeSessions, LOOPBACK, CLOUD_REALTIME };
+/**
+ * The main process's own gate for a cloud realtime session, checked again here whatever the renderer said: the owner's
+ * yes for this session, Keep speech on this PC off, a model named, and the billing firewall per model. A model the
+ * billing record proves free (`isFree(provider, model)`, electron/model-access.cjs modelFreeOnEvidence) passes without
+ * the paid unlock; an unknown or paid model needs it. A renderer's own `freeProven` is never trusted.
+ * @returns {{ ok: true, free: boolean } | { ok: false, error: string }}
+ */
+function cloudOpenGate({ consent, privacyOn, paid, provider, model, isFree = () => false } = {}) {
+  if (consent !== true)
+    return { ok: false, error: "you have not said yes to sending audio for this session" };
+  if (privacyOn === true) return { ok: false, error: "Keep speech on this PC is on" };
+  const named = String(model || "").trim();
+  if (!named)
+    return { ok: false, error: "no free realtime model is listed; name the model to use" };
+  let free = false;
+  try {
+    free = isFree(String(provider || ""), named) === true;
+  } catch {
+    free = false;
+  }
+  if (free) return { ok: true, free: true };
+  if (!paid || paid.allowed !== true)
+    return { ok: false, error: String(paid?.reason || "paid models are switched off") };
+  return { ok: true, free: false };
+}
+
+module.exports = {
+  createRealtimeSessions,
+  cloudOpenGate,
+  LOOPBACK,
+  CLOUD_REALTIME,
+  pickLiveModel,
+  renewalAfterMs,
+  RESUME_KEEP_MS,
+};

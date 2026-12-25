@@ -642,6 +642,28 @@ export const VOICE_ENGINE_TABLE: VoiceEngine[] = [
     evidence: ["electron/stt.cjs CLOUD_STT", "electron/voice-cloud.cjs MODEL_KEY_EARS"],
   }),
   row({
+    id: "openrouter-transcribe",
+    needsScript: "any",
+    label: "OpenRouter speech to text (cloud ear, your own key)",
+    role: "stt",
+    languages: L("yes", "yes", "unverified"),
+    code: "proprietary service",
+    weights: "hosted by the provider",
+    runtime: "cloud",
+    torchFree: true,
+    status: "cloud-lane",
+    lane: { id: "openrouter", stage: "ear", connected: true },
+    lat: "cloud",
+    wrapper: "electron/stt.cjs",
+    blockedBy:
+      "a cloud lane, never a local engine: electron/stt.cjs (CLOUD_STT) uploads a clip to OpenRouter's OpenAI-compatible /api/v1/audio/transcriptions only behind the same gates as the other online ears; OpenRouter bills every audio model per use, so it needs paid access; the model is read from its own transcription model list at run time",
+    evidence: [
+      "electron/stt-cloud-ear.cjs CLOUD_EAR_LANES",
+      "electron/voice-cloud.cjs MODEL_KEY_EARS",
+      "openrouter.ai/docs/features/multimodal/audio, read 2026-12-20 (unverified on a live account)",
+    ],
+  }),
+  row({
     id: "azure-speech-stt",
     needsScript: "any",
     label: "Azure Speech to text (cloud ear, not connected yet)",
@@ -1158,6 +1180,29 @@ export const VOICE_ENGINE_TABLE: VoiceEngine[] = [
     evidence: [
       "electron/voice-mode.cjs CLOUD_LANES",
       "src/lib/friday/voice-engine/voice-provider-router.ts PROVIDERS",
+    ],
+  }),
+  row({
+    id: "gemini-tts",
+    needsScript: "any",
+    label: "Gemini speech generation (cloud speaker, your Models key)",
+    role: "tts",
+    ladderId: "gemini",
+    languages: L("yes", "yes", "unverified"),
+    code: "proprietary service",
+    weights: "hosted by the provider",
+    runtime: "cloud",
+    torchFree: true,
+    status: "cloud-lane",
+    lane: { id: "gemini", stage: "speaker", connected: true },
+    lat: "cloud",
+    wrapper: "electron/voice-cloud.cjs",
+    blockedBy:
+      "a cloud lane, never a local engine: electron/voice-cloud.cjs speaks through Gemini only when Cloud voice is on, the provider is allowed, a Gemini key is saved in Models, privacy mode is off and the reply is not SENSITIVE; the billing firewall is asked per model (a speech model free on the official pricing page passes, any other needs paid access); FRIDAY's default voice there is Kore",
+    evidence: [
+      "electron/voice-mode.cjs CLOUD_LANES",
+      "electron/voice-cloud.cjs MODEL_KEY_SPEAKERS",
+      "ai.google.dev/gemini-api/docs/speech-generation and the pricing page, read 2026-12-20 (never run on a live account)",
     ],
   }),
   row({

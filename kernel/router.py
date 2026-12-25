@@ -2701,6 +2701,9 @@ class ModelRouter:
                 call["no_tools"] = True
             elif _takes_keyword(handler, "tool_names"):
                 call["tool_names"] = frozenset(_tool_name(t) for t in kept)
+        # A spoken turn's answer room is its reply cap exactly, so thinking never widens a voice reply past it.
+        if surface == "voice" and max_tokens and _takes_keyword(handler, "answer_cap"):
+            call["answer_cap"] = int(max_tokens)
         async for chunk in handler(model, fitted, reasoning_effort, **call):
             yield chunk
 
@@ -2733,8 +2736,9 @@ class ModelRouter:
         no_tools: bool = False,
         wire_progress: dict | None = None,
         tool_names: frozenset[str] | None = None,
+        answer_cap: int | None = None,
     ) -> AsyncIterator[str]:
-        """Anthropic Messages API — its own wire format, streamed."""
+        """Anthropic Messages API — its own wire format, streamed. ``answer_cap`` is a spoken turn's reply cap."""
         import json as _json
 
         system = "\n".join(m["content"] for m in messages if m["role"] == "system")
@@ -2778,7 +2782,7 @@ class ModelRouter:
             thinking = reasoning_control.spec_for(model.options, reasoning_effort)
             keeper = reasoning_control.ThinkingKeeper()
             if thinking.active:
-                reasoning_control.anthropic_fields(thinking, body)
+                reasoning_control.anthropic_fields(thinking, body, cap=answer_cap)
             blocks: dict[int, dict] = {}
             usage_in = usage_out = 0
             answered = False

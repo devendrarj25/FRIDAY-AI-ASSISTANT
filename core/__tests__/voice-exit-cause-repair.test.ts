@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest";
 import {
   classifyVoiceFault,
   earStatusFault,
+  earWaitVerdict,
   healFault,
   isEarIdleStatus,
 } from "../../src/lib/friday/voice-heal";
@@ -293,9 +294,17 @@ describe("the Intent card and the tray carry no raw worker text", () => {
     // row), instead of leaving "not running yet" with Fix voice on screen (the owner's run of 2026-12-20).
     const am = read("src/lib/friday/assistant-mode.ts");
     expect(am).toMatch(/const EAR_RESTING_RETRIES = 3;/);
+    // The resting retries are capped only when main reports nothing more (voice-heal earWaitVerdict): a load main
+    // reports is waited for without a cap, and neither path reports a failure.
     expect(am).toMatch(
-      /isEarIdleReason\(restingReason\) &&\s*!isEarLoadingReason\(restingReason\) &&\s*this\.earRestingTries < EAR_RESTING_RETRIES[\s\S]{0,600}?this\.earRestingTries \+= 1;[\s\S]{0,300}?this\.waitForEar\(\);/,
+      /const verdict = earWaitVerdict\(\s*state,\s*restingReason,\s*this\.earRestingTries,\s*EAR_RESTING_RETRIES,?\s*\);\s*if \(verdict !== "fail"\) \{[\s\S]{0,600}?if \(verdict === "rest"\) this\.earRestingTries \+= 1;[\s\S]{0,400}?this\.waitForEar\(\);/,
     );
+    expect(
+      earWaitVerdict({ worker: "stopped", dependency: "ready" }, "not running yet", 2, 3),
+    ).toBe("rest");
+    expect(
+      earWaitVerdict({ worker: "stopped", dependency: "ready" }, "not running yet", 3, 3),
+    ).toBe("fail");
     expect(am).toMatch(/this\.earRestingTries = 0;\s*this\.stopWakeOnly\(\);/);
     const crash = listeningStatus({
       ...input,

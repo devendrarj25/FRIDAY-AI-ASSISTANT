@@ -256,7 +256,69 @@ async function desktopToolCall(request, deps) {
   return { ok: true, untrusted: true, output: fenceForModel(id, result.value ?? null) };
 }
 
+/** Schema keys a Gemini Live function declaration accepts (its OpenAPI subset); everything else is dropped. */
+const LIVE_SCHEMA_KEYS = new Set([
+  "type",
+  "description",
+  "properties",
+  "required",
+  "enum",
+  "items",
+  "format",
+  "nullable",
+  "minimum",
+  "maximum",
+  "minItems",
+  "maxItems",
+]);
+const LIVE_TOOLS_MAX = 64;
+
+/** One JSON schema reduced to the Live subset: a type list becomes its first non-null type, depth stays bounded. */
+function liveSchema(schema, depth = 0) {
+  if (!schema || typeof schema !== "object" || Array.isArray(schema) || depth > 6)
+    return { type: "object" };
+  const out = {};
+  for (const [key, value] of Object.entries(schema)) {
+    if (!LIVE_SCHEMA_KEYS.has(key)) continue;
+    if (key === "type") {
+      const types = (Array.isArray(value) ? value : [value]).map(String);
+      const type = types.find((t) => t !== "null") || "string";
+      out.type = type;
+      if (types.includes("null")) out.nullable = true;
+    } else if (key === "properties" && value && typeof value === "object") {
+      out.properties = {};
+      for (const [name, sub] of Object.entries(value))
+        out.properties[name] = liveSchema(sub, depth + 1);
+    } else if (key === "items") {
+      out.items = liveSchema(value, depth + 1);
+    } else if (key === "required" || key === "enum") {
+      if (Array.isArray(value)) out[key] = value.map(String);
+    } else {
+      out[key] = value;
+    }
+  }
+  if (!out.type) out.type = out.properties ? "object" : "string";
+  return out;
+}
+
+/**
+ * The catalogue as Live function declarations: the same safe, on, non-sensitive actions the kernel's model sees, at
+ * most 64, named by their wire name so a call comes back to `desktopToolCall` unchanged.
+ */
+function liveToolDeclarations(tools) {
+  return (Array.isArray(tools) ? tools : [])
+    .filter((tool) => tool && typeof tool.wire === "string" && tool.risk === "safe")
+    .slice(0, LIVE_TOOLS_MAX)
+    .map((tool) => ({
+      name: tool.wire,
+      description: String(tool.description || tool.summary || tool.wire).slice(0, 400),
+      parameters: liveSchema(tool.parameters),
+    }));
+}
+
 module.exports = {
+  liveToolDeclarations,
+  liveSchema,
   WIRE_PREFIX,
   PC_CONTROL_ACTIONS,
   MODEL_EXCLUDED_ACTIONS,

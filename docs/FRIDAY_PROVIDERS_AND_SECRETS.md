@@ -141,6 +141,23 @@ Every cloud voice lane in `src/lib/friday/voice-engine/voice-provider-router.ts`
 
 Linux unit tests only (`core/__tests__/voice-lane-descriptor.test.ts`); no live provider account was used. A security review of this change is pending. A cloud voice is still used only after an explicit pick, never for a SENSITIVE line or in privacy mode.
 
+### Cloud voice lanes, their gates and the default voices (2026-12-21)
+
+Every cloud voice leg passes the same gates in the main process, in this order: privacy mode; the local SENSITIVE classification; the stage's mode (Listening, Speaking, Brain for voice); `cloudVoice.enabled` and the provider allow-list; the billing firewall per model through `electron/model-access.cjs` (`modelFreeOnEvidence`: free only with official evidence or its cached copy; unknown or paid needs the paid unlock and the spend budget); a key read from `safeStorage` in main only; lane health, cooldown and online. A refused gate drops the turn to this PC and never errors it. Linux unit tests only; no live provider account was used.
+
+| Lane | Stage | Default model or voice | Gate notes |
+| --- | --- | --- | --- |
+| Gemini speech generation (`electron/voice-cloud.cjs`) | speaker | newest free-proven TTS model listed at run time (the list read with the key in a header, kept 24 h, a failed read keeps the default for 10 min); voice Kore | SENSITIVE text refused before any key or list is read; billing per model; the Models key read in main (`getModelKey`) |
+| Gemini Live (`electron/realtime-session.cjs`) | live (speech to speech) | newest free-proven Live model listed at run time; voice Kore | `cloudOpenGate`: consent (the Live conversation switch), privacy off, a model, and free-proven or the paid unlock; the renderer's `freeProven` is never trusted; key in the `x-goog-api-key` header |
+| OpenRouter speech to text (`electron/stt-cloud-ear.cjs`) | ear | `openai/whisper-1`, or the newest listed transcription model | paid-gated (billed per use) |
+| Groq speech to text | ear | `whisper-large-v3-turbo`, or the newest listed | paid-gated; free terms unverified |
+| OpenAI speech to text and realtime | ear, live | `gpt-4o-transcribe`; realtime voice marin | paid-gated |
+| Sarvam, Azure Speech, edge-tts, ElevenLabs | ear or speaker | priya; hi-IN-SwaraNeural and en-IN-NeerjaNeural; the first premade multilingual female voice | as before; ElevenLabs stays paid or trial-gated |
+
+The owner's own pick per provider is `voice.cloudVoiceByProvider` (Settings, Voice, Cloud voice); Hindi and English share one stock voice per provider, and no real person's or character's voice is copied. New Gemini free prefixes (Live and TTS) are in `GEMINI_FREE_TIER`, re-read daily from the pricing page.
+
+Research record (2026-12-20; pages read by the round's design that day, not re-fetched since): ADAPT Gemini speech generation as a free-proven cloud speaker (https://ai.google.dev/gemini-api/docs/speech-generation; free tier per https://ai.google.dev/gemini-api/docs/pricing); ADAPT Gemini Live in Auto only, off by default, no tools (https://ai.google.dev/gemini-api/docs/live); ADAPT OpenRouter audio transcriptions as a paid-gated ear (https://openrouter.ai/docs); ADOPT Groq's turbo model as its default ear (https://console.groq.com/docs/speech-to-text); REJECT any lane that would trust the renderer's free claim. Unverified: Gemini voice names beyond Kore and the Hindi language code form, the OpenRouter default id, the Live model ranking, and every live call.
+
 ## 6. One routing contract
 
 Chat, Voice, Auto, Manual, Multi, Companion, background tasks, agents and tool calls share one routing contract (`src/lib/friday/model-routing-contract.ts`, mirrored in `electron/model-router.cjs`):

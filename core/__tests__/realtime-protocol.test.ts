@@ -156,6 +156,18 @@ describe("realtime gate", () => {
     url: "ws://127.0.0.1:8123/v1/realtime",
   };
 
+  it("a model free on official evidence needs no paid unlock; consent, privacy off, Auto and a key still do", () => {
+    const free = { ...cloud, paidAccess: false, freeProven: true };
+    expect(realtimeGate(free)).toEqual({ allowed: true, reasons: [] });
+    expect(realtimeGate({ ...cloud, paidAccess: false }).reasons).toContain("paid access is off");
+    expect(realtimeGate({ ...free, sessionConsent: false }).allowed).toBe(false);
+    expect(realtimeGate({ ...free, privacyMode: true }).allowed).toBe(false);
+    expect(realtimeGate({ ...free, cloudKey: false }).allowed).toBe(false);
+    expect(realtimeGate({ ...free, surface: "manual" }).allowed).toBe(false);
+    expect(realtimeGate({ ...free, halted: true }).allowed).toBe(false);
+    expect(realtimeGate({ ...free, paused: true }).allowed).toBe(false);
+  });
+
   it("lets a fully allowed cloud session and a loopback local one start", () => {
     expect(realtimeGate(cloud)).toEqual({ allowed: true, reasons: [] });
     expect(
