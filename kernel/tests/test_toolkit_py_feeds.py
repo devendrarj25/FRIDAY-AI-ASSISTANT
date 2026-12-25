@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from isolated_python import isolated_argv  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 FIXTURES = REPO / "core" / "__tests__" / "fixtures" / "toolkits"
@@ -131,7 +132,7 @@ def test_translit_between_devanagari_itrans_hk_and_iast() -> None:
     assert translit.transliterate("भारत", "devanagari", "iast")["text"] == "bhārata"
     assert translit.transliterate("bhArata", "hk", "devanagari")["text"] == "भारत"
     proc = subprocess.run(
-        [sys.executable, "-I", str(TRANSLIT_PY)],
+        isolated_argv(TRANSLIT_PY, "indic_transliteration"),
         input=json.dumps({"text": "namaste", "from": "itrans", "to": "devanagari"}),
         capture_output=True,
         text=True,

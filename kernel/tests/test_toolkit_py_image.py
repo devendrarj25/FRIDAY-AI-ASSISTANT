@@ -9,10 +9,10 @@ from __future__ import annotations
 import importlib.util
 import json
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
+from isolated_python import isolated_argv  # noqa: E402
 
 Image = pytest.importorskip("PIL.Image")
 
@@ -211,7 +211,7 @@ def test_ocr_reads_text_or_names_the_install_row(tmp_path: Path) -> None:
 
 def test_runs_as_a_script_with_json_in_and_out(photo: Path) -> None:
     proc = subprocess.run(
-        [sys.executable, "-I", str(SCRIPT)],
+        isolated_argv(SCRIPT, "PIL"),
         input=json.dumps({"op": "info", "path": str(photo)}),
         capture_output=True,
         text=True,
@@ -222,7 +222,7 @@ def test_runs_as_a_script_with_json_in_and_out(photo: Path) -> None:
     answer = json.loads(proc.stdout.strip().splitlines()[-1])
     assert answer["ok"] is True and answer["width"] == 640
     bad = subprocess.run(
-        [sys.executable, "-I", str(SCRIPT)],
+        isolated_argv(SCRIPT, "PIL"),
         input="{not json",
         capture_output=True,
         text=True,
