@@ -46,6 +46,7 @@
         "what is inside the zip {archive}",
         "list the files in the archive {archive}",
         "{archive} zip me kya hai",
+        "{archive} me kya kya hai",
         "{archive} ज़िप में क्या है"
       ]
     },

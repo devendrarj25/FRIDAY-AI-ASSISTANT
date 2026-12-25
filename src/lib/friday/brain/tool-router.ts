@@ -1607,6 +1607,7 @@ function rankAll(prompt: string, tools: ToolPackManifest[]): ActionPick[] {
   // text diff, not the repository diff) outranks one that ignores it.
   // A request that names a file prefers an action that takes a path ("read package.json" reads the file).
   const pathy = pieces(prompt).paths.length > 0;
+  const asked = orderShape(commandPart(prompt).command).question;
   const takesPath = (pick: ActionPick) =>
     Object.keys(pick.action?.params?.properties ?? {}).some(
       (name) => (PATH_PARAM.test(name) || name === "paths") && !/^(?:from|to)$/i.test(name),
@@ -1633,8 +1634,9 @@ function rankAll(prompt: string, tools: ToolPackManifest[]): ActionPick[] {
     ([...request.kinds].some((kind) => meaningWords(pick.tool.name).includes(kind)) ? 0.02 : 0) +
     // "302001 kis jagah ka pincode hai": a code read by its shape says what it is.
     (pick.coded ? 0.03 : 0) -
-    // A change nobody says closely enough to be ordered does not stand before an action that just answers.
-    (changesThings(pick) && (pick.close ?? 0) < 0.6 ? 0.06 : 0);
+    // A change that is asked about ("photos.zip me kya hai") or not said closely enough to be ordered does not stand
+    // before an action that just answers.
+    (changesThings(pick) && ((pick.close ?? 0) < 0.6 || asked) ? 0.06 : 0);
   // On a tie, the action whose mode the request says in its own words wins, then the one with less left to ask, then
   // the one said first.
   return [...best.values()].sort(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import json
 import sys
 import time
@@ -19,7 +20,7 @@ import privacy  # noqa: E402
 import quarantine  # noqa: E402
 from authority import Authority  # noqa: E402
 
-from tools import ToolRegistry  # noqa: E402
+ToolRegistry = importlib.import_module("tools").ToolRegistry
 
 
 class Store:

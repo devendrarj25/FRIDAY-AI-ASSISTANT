@@ -237,7 +237,7 @@ if (!job.network) {
 }
 let asked = 0;
 const secrets = {
-  async fetch(id, url, options = {}) {
+  fetch: async (id, url, options = {}) => {
     if (!job.broker) return job.noBroker;
     const n = (asked += 1);
     const body = options.body;
@@ -346,7 +346,7 @@ def plain(value):
 
 class Secrets:
     asked = 0
-    def fetch(self, id, url, **options):
+    def ask(self, id, url, **options):
         if not job["broker"]:
             return job["noBroker"]
         Secrets.asked += 1
@@ -366,6 +366,7 @@ class Secrets:
                     return json.load(f)
             time.sleep(0.04)
         return {"ok": False, "timedOut": True, "error": "FRIDAY did not answer the request in time."}
+    fetch = ask
 
 def call(fn, value, ctx):
     ctx = dict(ctx)

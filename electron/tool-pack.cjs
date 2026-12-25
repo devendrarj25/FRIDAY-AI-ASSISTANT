@@ -509,7 +509,7 @@ function loadsScript(data) {
   }
 }
 
-/** Does the code load a file of the pack that has no extension (`require("./helper")` beside a file `helper`)? */
+/** Does the code load a file of the pack that has no extension (a relative require of `helper` beside a file `helper`)? */
 function loadsBareFile(text, file, bare) {
   if (!bare.size) return false;
   for (const match of loadedBy(text)) {

@@ -352,12 +352,12 @@ describe("folder rules", () => {
     const input = path.join(workspace, "docs", "report.pdf");
     fs.mkdirSync(path.dirname(input), { recursive: true });
     fs.writeFileSync(input, "pdf");
-    const first = mod.outputPath(ctx, input, { suffix: "small", ext: "pdf" });
-    expect(first).toMatchObject({
+    const beside = mod.outputPath(ctx, input, { suffix: "small", ext: "pdf" });
+    expect(beside).toMatchObject({
       ok: true,
       path: path.join(workspace, "docs", "report-small.pdf"),
     });
-    fs.writeFileSync(first.path!, "done");
+    fs.writeFileSync(String(beside.path), "done");
     const again = mod.outputPath(ctx, input, { suffix: "small", ext: "pdf" });
     expect(again).toMatchObject({ ok: false, exists: true });
     expect(again.error).toMatch(/already exists/);

@@ -1734,8 +1734,7 @@
    "pick": "tools/filesystem/archives#create",
    "args": {
     "source": "D:\\movies"
-   },
-   "missing": true
+   }
   },
   {
    "say": "extract page 2 to 4 from book.pdf",

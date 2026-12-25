@@ -753,7 +753,9 @@ export function orderShape(command: string): { order: boolean; question: boolean
   if (TOLD.test(text) && !ASKS.test(text)) return { order: false, question: false };
   const polite = POLITE_LEAD.test(text);
   const question =
-    !polite && (QUESTION_LEAD.test(text) || /(?:^|\s)(?:kya|क्या)\s*[?？]?$/iu.test(text));
+    !polite &&
+    (QUESTION_LEAD.test(text) ||
+      /(?:^|\s)(?:kya|क्या)(?:\s+(?:hai|hain|he|है|हैं))?\s*[?？]?$/iu.test(text));
   return { order: true, question };
 }
 

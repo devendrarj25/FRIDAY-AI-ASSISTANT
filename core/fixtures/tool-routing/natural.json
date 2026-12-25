@@ -93,8 +93,7 @@
    "pick": "tools/filesystem/archives#create",
    "args": {
     "source": "data"
-   },
-   "missing": true
+   }
   },
   {
    "say": "data folder ka zip banao",
@@ -102,8 +101,7 @@
    "pick": "tools/filesystem/archives#create",
    "args": {
     "source": "data"
-   },
-   "missing": true
+   }
   },
   {
    "say": "find duplicate files in the data folder",
@@ -1088,8 +1086,7 @@
    "pick": "tools/filesystem/archives#create",
    "args": {
     "source": "report"
-   },
-   "missing": true
+   }
   },
   {
    "say": "copy the file a.txt into the old-files folder",

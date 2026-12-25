@@ -487,7 +487,7 @@ function ToolsPage() {
       className="mb-3 flex flex-wrap items-center gap-2 rounded-ctl border border-destructive/40 bg-destructive/5 px-3 py-1.5 text-xs text-destructive"
     >
       The tool list could not be read again. The rows below are the last ones read.
-      <Button size="sm" variant="outline" disabled={refreshing} onClick={() => void onRefresh()}>
+      <Button size="sm" variant="outline" disabled={refreshing} onClick={() => onRefresh()}>
         Retry
       </Button>
     </p>
