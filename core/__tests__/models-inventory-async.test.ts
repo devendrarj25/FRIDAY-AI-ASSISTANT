@@ -170,6 +170,43 @@ describe("the persisted catalogue", () => {
     expect(store.readEnvelope(file)).toMatchObject({ ok: false, error: "checksum" });
   });
 
+  it("a same-size edit inside one timestamp tick is still caught (the file time is restored to the old one)", async () => {
+    const dir = tmp();
+    await write(dir, "groq", ["a"]);
+    const file = path.join(dir, "groq.json");
+    // A whole-second file time, so it can be put back exactly (a Date carries no sub-millisecond part).
+    const tick = Math.floor(Date.now() / 1000);
+    fs.utimesSync(file, tick, tick);
+    expect((await store.readEnvelopeAsync(file)).ok).toBe(true);
+    const before = fs.statSync(file);
+    fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace('"a"', '"z"'));
+    // A coarse volume keeps the old time for an edit in the same tick: put that exact time back.
+    fs.utimesSync(file, tick, tick);
+    const after = fs.statSync(file);
+    expect([after.mtimeMs, after.size]).toEqual([before.mtimeMs, before.size]);
+    expect(await store.readEnvelopeAsync(file)).toMatchObject({ ok: false, error: "checksum" });
+    expect(store.readEnvelope(file)).toMatchObject({ ok: false, error: "checksum" });
+  });
+
+  it("a racy entry settles once it is confirmed after the window, and then answers without a read", async () => {
+    const dir = tmp();
+    await write(dir, "groq", ["a"]);
+    const file = path.join(dir, "groq.json");
+    const mtime = fs.statSync(file).mtimeMs;
+    const readFile = vi.spyOn(fs.promises, "readFile");
+    // Inside the window: the text is compared, so the file is read (but never hashed again).
+    expect((await store.readEnvelopeAsync(file)).ok).toBe(true);
+    expect(readFile).toHaveBeenCalledTimes(1);
+    const now = vi.spyOn(Date, "now").mockReturnValue(mtime + 10_000);
+    expect((await store.readEnvelopeAsync(file)).ok).toBe(true);
+    expect(readFile).toHaveBeenCalledTimes(2);
+    // Settled: time and size answer alone.
+    expect((await store.readEnvelopeAsync(file)).ok).toBe(true);
+    expect(readFile).toHaveBeenCalledTimes(2);
+    now.mockRestore();
+    readFile.mockRestore();
+  });
+
   it("an unchanged catalogue is not rewritten until its stamp is a quarter of the freshness window old", async () => {
     const dir = tmp();
     await write(dir, "groq", ["a", "b"], 1000);
