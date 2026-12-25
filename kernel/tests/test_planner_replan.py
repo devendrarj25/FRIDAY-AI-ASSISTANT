@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from db import Storage  # noqa: E402
 from planner import MAX_REPLAN_STEPS, Planner, lesson_ok, order_replan  # noqa: E402
-from tests.test_planner_resume import FakeAuthority, FakeMemory, drain  # noqa: E402
+from test_planner_resume import FakeAuthority, FakeMemory, drain  # noqa: E402
 
 FIRST = json.dumps({"steps": [{"title": "open", "tool": "open", "args": {"p": "a"}}]})
 REPLAN = json.dumps(

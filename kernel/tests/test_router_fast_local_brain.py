@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from db import Storage  # noqa: E402
 from planner import Planner  # noqa: E402
 from router import ModelRouter  # noqa: E402
-from tests.test_planner_resume import FakeAuthority, FakeMemory, drain  # noqa: E402
+from test_planner_resume import FakeAuthority, FakeMemory, drain  # noqa: E402
 
 
 class FakeStorage:
