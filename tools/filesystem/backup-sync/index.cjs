@@ -112,6 +112,16 @@ async function ledger(root, entry) {
   );
 }
 
+const stopped = (rt) => typeof rt.stopped === "function" && rt.stopped();
+/** The answer after Stop everything: what was done, and that the rest was not. */
+const halted = (done) => ({
+  ok: false,
+  halted: true,
+  ...done,
+  error:
+    "Stop everything ended this before it was finished. What was already done stays done; run it again for the rest.",
+});
+
 const short = (list, n = 200) => ({ count: list.length, items: list.slice(0, n) });
 
 /* ------------------------------------------------------------------ actions */
@@ -225,6 +235,7 @@ async function backup(rt, c, p) {
           : { error: done.timedOut ? "The backup ran out of time." : done.meaning.text }),
       };
     }
+    if (stopped(rt)) return halted({ engine: "robocopy" });
   }
   const [src, dst] = await Promise.all([
     tree.list(both.source, { exclude: p.exclude }),
@@ -236,7 +247,9 @@ async function backup(rt, c, p) {
     both.dest,
     [...d.added, ...d.newer, ...d.changed],
     src.files,
+    () => stopped(rt),
   );
+  if (stopped(rt)) return halted({ engine: "node", copied: res.copied, bytes: res.bytes });
   const ok = res.failed.length === 0;
   await ledger(c.root, {
     kind: "backup",
@@ -366,6 +379,7 @@ async function mirror(rt, c, p) {
         ...(done.meaning.ok ? {} : { error: done.meaning.text }),
       };
     }
+    if (stopped(rt)) return halted({ engine: "robocopy" });
   }
   const [src, dst] = await Promise.all([
     tree.list(both.source, { exclude: p.exclude }),
@@ -382,15 +396,19 @@ async function mirror(rt, c, p) {
     both.dest,
     [...d.added, ...d.newer, ...d.older, ...d.changed],
     src.files,
+    () => stopped(rt),
   );
   let removed = 0;
   for (const rel of d.extra) {
+    if (stopped(rt)) break;
     await fs.promises.rm(path.join(both.dest, rel), { force: true });
     removed += 1;
   }
   for (const rel of d.extraDirs.sort((x, y) => y.length - x.length)) {
+    if (stopped(rt)) break;
     await fs.promises.rm(path.join(both.dest, rel), { recursive: true, force: true });
   }
+  if (stopped(rt)) return halted({ engine: "node", copied: res.copied, removed });
   const ok = res.failed.length === 0;
   await ledger(c.root, {
     kind: "mirror",

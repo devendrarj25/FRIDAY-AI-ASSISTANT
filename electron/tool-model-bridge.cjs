@@ -356,11 +356,30 @@ const askedPrompt = (prompt, args) =>
   prompt.replace(/\{(\w+)\}/g, (_match, key) => {
     const value = args[key];
     if (value === undefined || value === null || typeof value === "object") return "…";
-    return String(value).replace(/\s+/g, " ").trim().slice(0, 120) || "…";
+    // A name that turns text around (U+202E) would show another file than the one meant.
+    const shown = String(value).replace(
+      /[\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g,
+      "",
+    );
+    return shown.replace(/\s+/g, " ").trim().slice(0, 120) || "…";
   });
 
 const WITHHELD_SENSITIVE =
   "The result holds private details, so it stays on this PC and a cloud model does not get it.";
+
+/** Do these arguments hold a secret, as written or as an address writes it (%20, %3A)? */
+function carriesSecret(args) {
+  const { classify } = require("./privacy-firewall.cjs");
+  const text = JSON.stringify(args);
+  const shown = text.replace(/\+/g, " ").replace(/(?:%[0-9a-f]{2})+/gi, (part) => {
+    try {
+      return decodeURIComponent(part);
+    } catch {
+      return part;
+    }
+  });
+  return [text, shown].some((form) => classify(form).level === "sensitive");
+}
 
 /** A write action asked for by a model: nothing runs, the owner gets the call to approve. */
 function proposalFor(catalog, wire, args) {
@@ -436,6 +455,13 @@ async function modelToolCall(request, deps) {
   if (call.sensitive === true || call.private === true) {
     return { ok: false, needsOwner: true, error: `${id} is shown to the owner only.` };
   }
+  // What a page or a file told the model to look up must not carry the owner's secrets out in an address or a search.
+  if (catalog.tools?.find((row) => row.wire === wire)?.network && carriesSecret(args))
+    return {
+      ok: false,
+      error:
+        "The request holds private details (a password, a card or an identity number), so it is not sent.",
+    };
   let result;
   try {
     result = await deps.invoke(id, args, { via: "model" });
@@ -449,12 +475,13 @@ async function modelToolCall(request, deps) {
   }
   // What came out of the owner's books is for him and a local turn (the chat's own route); which model asks here is
   // not known, so it learns only that the tool ran.
-  if (result.ledger === true && result.ok) {
+  // A failure says names and amounts too ("Ramesh owes 5,000, not 6,000"), so its words are held back as well.
+  if (result.ledger === true) {
     return {
-      ok: true,
+      ok: result.ok === true,
       withheld: true,
-      output:
-        "It ran. The owner's money records stay on this PC; tell him to ask for them in chat.",
+      [result.ok ? "output" : "error"]:
+        `${result.ok ? "It ran." : "It did not work."} The owner's money records stay on this PC; tell him to ask for them in chat.`,
     };
   }
   if (!result.ok) {

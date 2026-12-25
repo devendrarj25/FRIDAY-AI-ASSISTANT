@@ -72,6 +72,17 @@ const REVERT = /\b(revert that|undo that|use the previous version)\b/i;
 const THAT_FILE = /\b(that file|that change|wo file|wo change|woh file|woh feature)\b/i;
 const ANAPHORA =
   /\b(it|this|that|these|those|them|the same|same as before|same one|same thing|that one|the other one|usko|uska|uski|usme|isme|usmein|ismein|unko|uske|iske|iska|iski|wo|wahi|ye|woh|isko|usi|isi|previous one|last task|previous project|wahi bug|same issue)\b/i;
+/** "uppercase this: hello", "count the words in this "a b c"": what is meant stands right behind the word. */
+const POINTS_AHEAD =
+  /\b(?:this|these|that|those|ye|yeh|iska|iske|iski|isko|isme|isse|is)\b(?=[^:\n"“]{0,40}(?::\s*\S|["“]))/gi;
+/** "this week", "that day", "is it raining", "what time is it": no earlier thing is meant. */
+const NO_REFERENT =
+  /\b(?:this|that|these|those)\s+(?:week|weekend|month|year|quarter|morning|afternoon|evening|night|time|date|day)s?\b|\bwhat\s+(?:time|day|date|year|month)\s+is\s+it\b|\bhow\s+(?:hot|cold|warm|late|humid|far|long)\s+is\s+it\b|\b(?:is|was|will|does|did)\s+it\s+(?:be\s+|going\s+to\s+|gonna\s+)?(?:rain|snow|storm|hot|cold|warm|sunny|cloudy|windy|humid|dark|late|true)\w*|\bit(?:'s|\s+is)\s+(?:raining|snowing|hot|cold|late|sunny|dark)\b/gi;
+
+/** The line without the pointing words that name nothing said before, for the "which one do you mean" tests. */
+export const referringWords = (text: string): string =>
+  text.replace(NO_REFERENT, " ").replace(POINTS_AHEAD, " ");
+
 const EXECUTE_CURRENT = /^(bas kar do|just do (it|that)|go ahead|do that|kar do)\b/i;
 
 const WORD_INDEX: Record<string, number> = {
@@ -393,7 +404,10 @@ export function resolveSessionReferences(text: string, history: SessionTurn[] = 
     }
   }
 
-  if (ANAPHORA.test(original) || /^(implement|fix|do|use)\s+(it|that|this)\b/i.test(original)) {
+  if (
+    ANAPHORA.test(referringWords(original)) ||
+    /^(implement|fix|do|use)\s+(it|that|this)\b/i.test(original)
+  ) {
     const candidates: { label: string; score: number; kind: ReferenceKind }[] = [];
     if (decision) {
       candidates.push({ label: decision.selected, score: 0.9, kind: "decision" });

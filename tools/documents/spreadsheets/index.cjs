@@ -105,7 +105,13 @@ async function load(rt, c, p) {
       abs,
       kind: "csv",
       delimiter: parsed.delimiter,
-      sheets: [{ name: path.basename(abs, path.extname(abs)), rows: parsed.rows }],
+      sheets: [
+        {
+          name: path.basename(abs, path.extname(abs)),
+          rows: parsed.rows,
+          truncated: parsed.truncated,
+        },
+      ],
     };
   }
   if (XLSX.test(abs)) return { abs, kind: "xlsx", sheets: xlsx.readWorkbook(fs.readFileSync(abs)) };
@@ -133,6 +139,18 @@ function pick(book, sheet) {
     (/^\d+$/.test(want) ? book.sheets[Number(want) - 1] : null) ||
     null
   );
+}
+
+/** `{ note }` when a sheet is longer than FRIDAY reads, so a total of a part is never taken for the whole. */
+function cutNote(...sheets) {
+  const cut = sheets.filter((sheet) => sheet.truncated);
+  if (!cut.length) return {};
+  const parts = cut.map(
+    (sheet) => `the first ${sheet.rows.length.toLocaleString("en-IN")} rows of “${sheet.name}”`,
+  );
+  return {
+    note: `Only ${parts.join(" and ")} were read; the rows below them are not in this answer.`,
+  };
 }
 
 /** Load and pick the sheet: { book, sheet, header, data } or an answer to return. */
@@ -193,7 +211,9 @@ async function sheets(rt, c, p) {
       rows: s.rows.length,
       columns: s.rows.reduce((m, r) => Math.max(m, r.length), 0),
       header: (s.rows[0] || []).slice(0, 50),
+      ...(s.truncated ? { truncated: true } : {}),
     })),
+    ...cutNote(...book.sheets),
   };
 }
 
@@ -222,6 +242,7 @@ async function read(rt, c, p) {
       range: String(p.range).toUpperCase(),
       rows: cells,
       count: cells.length,
+      ...cutNote(got.sheet),
     };
   }
   return {
@@ -231,7 +252,8 @@ async function read(rt, c, p) {
     rows: got.data.slice(0, limit),
     count: Math.min(limit, got.data.length),
     totalRows: got.data.length,
-    truncated: got.data.length > limit,
+    truncated: got.data.length > limit || Boolean(got.sheet.truncated),
+    ...cutNote(got.sheet),
   };
 }
 
@@ -245,6 +267,7 @@ async function stats(rt, c, p) {
     sheet: got.sheet.name,
     column: got.header[col.index],
     ...table.stats(got.data.map((r) => r[col.index])),
+    ...cutNote(got.sheet),
   };
 }
 
@@ -262,7 +285,8 @@ async function filter(rt, c, p) {
     columns: got.header,
     matched: hits.length,
     rows: hits.slice(0, limit),
-    truncated: hits.length > limit,
+    truncated: hits.length > limit || Boolean(got.sheet.truncated),
+    ...cutNote(got.sheet),
   };
 }
 
@@ -283,6 +307,7 @@ async function pivotAction(rt, c, p) {
     agg,
     groups: out.length,
     table: out.slice(0, 1000),
+    ...cutNote(got.sheet),
   };
 }
 
@@ -303,7 +328,7 @@ async function dedupePreview(rt, c, p) {
     duplicateGroups: res.groups.length,
     extraRows: res.extraRows,
     groups: res.groups.slice(0, 100),
-    note: "Preview only: nothing was removed.",
+    note: ["Preview only: nothing was removed.", cutNote(got.sheet).note].filter(Boolean).join(" "),
   };
 }
 
@@ -319,7 +344,13 @@ async function toCsv(rt, c, p) {
   if (out.error) return fail(out.error);
   if (p.probe) return { ok: true, probe: true, would: "to_csv", out: shown(c, out.abs) };
   await save(out.abs, `\uFEFF${csv.stringify(got.sheet.rows)}\r\n`);
-  return { ok: true, file: shown(c, out.abs), rows: got.sheet.rows.length, sheet: got.sheet.name };
+  return {
+    ok: true,
+    file: shown(c, out.abs),
+    rows: got.sheet.rows.length,
+    sheet: got.sheet.name,
+    ...cutNote(got.sheet),
+  };
 }
 
 async function fromCsv(rt, c, p) {
@@ -375,6 +406,12 @@ async function appendRows(rt, c, p) {
   if (book.error) return fail(book.error);
   const sheet = pick(book, p.sheet);
   if (!sheet) return fail(`No sheet "${p.sheet}".`);
+  // The workbook is written again from what was read, so a sheet read in part would lose the rest.
+  const long = book.sheets.find((s) => s.truncated);
+  if (long)
+    return fail(
+      `The sheet “${long.name}” has more than ${long.rows.length.toLocaleString("en-IN")} rows, so FRIDAY cannot read it whole and adding rows would lose the rest. Nothing was changed; add them in Excel.`,
+    );
   const backupDir = path.join(c.root, "backup", "toolkits", "spreadsheets", stamp());
   fs.mkdirSync(backupDir, { recursive: true });
   const backup = path.join(backupDir, path.basename(at.abs));

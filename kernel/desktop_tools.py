@@ -612,6 +612,8 @@ def check_args(params: object, args: object) -> list[str]:
 # ----------------------------------------------------------------------------------------------------- the proposal
 
 PROPOSAL_ARGS_CHARS = 8000
+#: Characters nobody sees, some of which turn the text after them around: the owner would read another file's name.
+_HIDDEN = re.compile(r"[\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
 
 
 def _asked(prompt: str, args: dict) -> str:
@@ -619,7 +621,7 @@ def _asked(prompt: str, args: dict) -> str:
 
     def value(match: re.Match[str]) -> str:
         raw = args.get(match.group(1))
-        text = "" if raw is None or isinstance(raw, (dict, list)) else " ".join(str(raw).split())
+        text = "" if raw is None or isinstance(raw, (dict, list)) else " ".join(_HIDDEN.sub("", str(raw)).split())
         return text[:120] or "…"
 
     return re.sub(r"\{(\w+)\}", value, prompt)

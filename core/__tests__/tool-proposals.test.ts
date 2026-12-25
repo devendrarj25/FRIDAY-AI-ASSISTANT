@@ -375,7 +375,8 @@ describe("where an answer leads", () => {
     expect(calls).toEqual([]);
     expect(out.chips).toContainEqual({
       label: "Turn on Stamps",
-      prompt: "turn on the Stamps tool",
+      // The one action he wanted, not every switch of the toolkit.
+      prompt: "turn on the Stamps tool export action",
     });
     expect(out.links).toEqual([
       {

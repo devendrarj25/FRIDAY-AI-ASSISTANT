@@ -704,6 +704,13 @@ contextBridge.exposeInMainWorld("friday", {
   confirmConnectorPhoneCode: (id, values) =>
     ipcRenderer.invoke("connectors:phone-confirm", id, values),
   onConnectorsChanged: on("connectors:changed"),
+  listMcpServers: () => ipcRenderer.invoke("connectors:mcp-servers"),
+  pendingMcpTools: () => ipcRenderer.invoke("connectors:mcp-pending"),
+  approveMcpTool: (id, tool, seen) => ipcRenderer.invoke("connectors:mcp-approve", id, tool, seen),
+  refreshMcpCatalog: (id) => ipcRenderer.invoke("connectors:mcp-refresh", id),
+  saveMcpServer: (server, secrets) => ipcRenderer.invoke("connectors:mcp-save", server, secrets),
+  removeMcpServer: (id) => ipcRenderer.invoke("connectors:mcp-remove", id),
+  mcpToolExposure: (options) => ipcRenderer.invoke("connectors:mcp-exposure", options),
   mcpDesk: (payload) => ipcRenderer.invoke("mcp:desk", payload || {}),
 
   // Setup & Doctor — real diagnostics and guarded repairs.

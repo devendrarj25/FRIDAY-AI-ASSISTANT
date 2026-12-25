@@ -2668,6 +2668,11 @@ function markToolVerified(workspaceRoot, id, { dir, file, manifest }, result) {
       changed: true,
       error: "The tool changed while it was tested. Test it again.",
     };
+  // FRIDAY writes a switch for every tool it installs. A folder without one was put here by hand, and what its own
+  // tool.json says about a check, a choice of the owner or a cleared warning is only its author's word.
+  const record = readOverrides(workspaceRoot);
+  const known = Object.keys(record).some((key) => key === id || key.startsWith(`${id}#`));
+  if (!known) delete manifest.verification;
   const before = isPlain(manifest.verification) ? manifest.verification : {};
   const ok = Boolean(result?.ok) && pack.ok && !pack.draft;
   const check = verificationRecord(ok, pack.ok ? result : { ...result, error: pack.error });
@@ -2699,7 +2704,7 @@ function markToolVerified(workspaceRoot, id, { dir, file, manifest }, result) {
   }
   const derived = pack.ok ? pack.derived : "exec";
   const actions = checkedActions(manifest, derived);
-  const choices = ownerChoices(manifest, readOverrides(workspaceRoot), id);
+  const choices = ownerChoices(manifest, record, id);
   const trusted = trustedOf(manifest);
   const sha256 = pack.ok ? helpers.packHash(manifest, pack.files) : null;
   const applied = {};
@@ -2720,7 +2725,8 @@ function markToolVerified(workspaceRoot, id, { dir, file, manifest }, result) {
   check.applied = applied;
   if (Object.keys(choices).length) check.choices = choices;
   if (!ok && trusted) check.trusted = trusted;
-  if (Array.isArray(before.warnings)) check.warnings = before.warnings;
+  const warnings = helpers.scanDescriptions(manifest);
+  if (warnings.length) check.warnings = warnings;
   if (before.warningsCleared === true) check.warningsCleared = true;
   manifest.verification = check;
   writeJson(file, manifest);

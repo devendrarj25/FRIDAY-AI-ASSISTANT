@@ -60,12 +60,12 @@ function asOnDisk(item) {
     const effectiveRisk = action.kernelTool
       ? action.effectiveRisk
       : capabilities.maxRisk(action.effectiveRisk || action.risk, state.derived);
-    // A tier raised to exec is off until the owner turns it on, as any exec action is, and so is every action of a
-    // folder that was put here by hand or unpacked here: it is on after its test or by his own switch, never by itself (his own copy of a shipped toolkit is as it was).
+    // An added tool is on by a switch only: the one its check wrote or the owner's own. A folder put here by hand or
+    // unpacked here has none, whatever its tool.json says about a check, so it stays off until its test (the owner's
+    // copy of a shipped toolkit is as it was). A tier raised to exec is off until the owner turns it on.
     const byDefault =
       action.source === "default" &&
-      ((state.untested && !item.fork) ||
-        (effectiveRisk === "exec" && action.effectiveRisk !== "exec"));
+      (!item.fork || (effectiveRisk === "exec" && action.effectiveRisk !== "exec"));
     return {
       ...action,
       ...(action.kernelTool ? {} : { risk: effectiveRisk }),
@@ -1142,7 +1142,7 @@ async function invokeShipped(item, input, ctx) {
   const fn =
     mod && (typeof mod.run === "function" ? mod.run : typeof mod === "function" ? mod : null);
   if (!fn) return { ok: false, error: "This tool does not export run()." };
-  const value = await fn(input || {}, ctx || {});
+  const value = await toolkitRuntime.runAction(() => fn(input || {}, ctx || {}));
   if (value && typeof value === "object" && value.ok === false) {
     // An honest "not on this machine" answer is lifted to the top, where the chat, the model bridge and the Tools
     // page read it (the Install chip, the offline note).
@@ -1151,6 +1151,7 @@ async function invokeShipped(item, input, ctx) {
       environment.needsInstall = value.needsInstall;
     if (value.unsupported) environment.unsupported = true;
     if (value.offline) environment.offline = true;
+    if (value.halted) environment.halted = true;
     return { ok: false, error: failureText(value, "tool failed"), value, ...environment };
   }
   return { ok: true, value };

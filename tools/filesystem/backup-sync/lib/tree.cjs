@@ -64,11 +64,13 @@ async function copyOne(from, to) {
 }
 
 /** Copy the named relative files from source to dest: { copied, bytes, failed }. */
-async function copyFiles(source, dest, rels, srcFiles) {
+/** Copies the listed files; `stopped()` (Stop everything) ends it between two files. */
+async function copyFiles(source, dest, rels, srcFiles, stopped = () => false) {
   let copied = 0;
   let bytes = 0;
   const failed = [];
   for (const rel of rels) {
+    if (stopped()) break;
     try {
       await copyOne(path.join(source, rel), path.join(dest, rel));
       copied += 1;

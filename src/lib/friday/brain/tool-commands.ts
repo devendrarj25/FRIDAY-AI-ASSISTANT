@@ -34,6 +34,8 @@ export type ToolCommand =
   | { kind: "run"; target: string; rest: string }
   | { kind: "create"; goal: string; force?: boolean }
   | { kind: "create-ask" }
+  /** How the owner adds a tool of his own: said, nothing is opened. */
+  | { kind: "create-help" }
   | { kind: "remove"; target: string }
   | { kind: "can-do"; ask: string; explicit: boolean }
   | { kind: "health" }
@@ -231,6 +233,10 @@ const re = (source: string) => new RegExp(source);
 
 /** "can you …", "kya tum … kar sakti ho", "क्या तुम … कर सकती हो": a question about what FRIDAY can do. */
 const CAN_DO_EXPLICIT = [
+  // "what tool can convert pdf to word", "which tool is best for screen recording", "pdf ke liye kaunsa tool hai"
+  /^(?:what|which)\s+tools?\s+(?:can|could|will)\s+(?!you\b|i\b|we\b|they\b|it\b)(.{3,200})$/i,
+  /^(?:what|which)\s+tools?\s+(?:is|are)\s+(?:used|good|best|right|there|meant|made)\s+(?:for|to)\s+(.{3,200})$/i,
+  /^(.{2,200}?)\s+(?:karne\s+)?ke\s+liye\s+(?:kaun\s*s[aei]|kons[aei]|kaunse|kya)\s+tools?(?:\s+(?:hai|hain|use\s+kar\w*|chahiye|sahi\s+hai))*$/i,
   /^(?:do you have|have you got|is there)\s+(?:a|any)\s+(?:tool|toolkit)s?\s+(?:for|to|that|which|jo)\s+(.{3,200})$/i,
   /^(?:what|which)\s+tools?\s+(?:do\s+you\s+have|have\s+you\s+got|can\s+i\s+use)\s+(?:for|to)\s+(.{3,200})$/i,
   /^(?:koi|kya koi)\s+tool\s+hai\s+(?:jo|for|ke liye)?\s*(.{3,200}?)(?:\s+kar\s*(?:sake|sakta|sakti))?$/i,
@@ -239,6 +245,9 @@ const CAN_DO_EXPLICIT = [
   /^kya\s+(?:tum|aap|friday)\s+(.{3,200}?)\s+kar\s+(?:sakti|sakte|sakta)\s+ho$/i,
   /^kya\s+(?:tum|aap)\s+(.{3,200}?)\s+(?:kar\s+)?(?:sakti|sakte)\s+ho$/i,
 ];
+/** "how do I add my own tool", "apna tool kaise banau". */
+const CREATE_HELP =
+  /^how\s+(?:do|can|could|should|to)\s+(?:i\s+|we\s+)?(?:add|make|create|build|write|import|upload|install)\s+(?:(?:my|our|a|an|own|new|custom|another|tools?\s+of\s+my)\s+)+(?:tools?|toolkits?|own)(?:\s+here)?$|^(?:(?:apna|apne|naya|naye|khud\s+ka|mera)\s+)+tools?\s+(?:kaise|kese)\s+(?:bana|add|daal|dal|upload|import|jod)\w*(?:\s+\w+){0,2}$/i;
 const CAN_DO_POLITE = /^(?:can|could|will|would)\s+you\s+(.{3,200})$/i;
 const HEALTH_ASK =
   /^(?:(?:are|is)\s+(?:all\s+)?(?:my|your|the|all)?\s*(?:tools?|toolkits?)\s+(?:ok|okay|fine|working|healthy|ready|alright|all right)|(?:check|test)\s+(?:all\s+)?(?:my|your|the|all)?\s*(?:tools?|toolkits?)(?:\s+health)?|(?:tools?|toolkits?)\s+(?:ka\s+|ki\s+)?(?:health|status|haal|halat)(?:\s+(?:check|batao|dikhao|kya hai|kaisa hai))?|(?:my|your|sab|saare|sare|mere)?\s*tools?\s+(?:theek|thik|sahi)\s+(?:hain|hai|chal rahe hain)|(?:kya\s+)?(?:sab|saare|sare|mere|tumhare)\s+tools?\s+(?:theek|thik|sahi|kaam kar rahe)\s*(?:hain|hai)?(?:\s+kya)?|(?:sab|saare|sare|sabhi|mere|apne)?\s*tools?\s+(?:ko\s+)?(?:check|test)\s+kar\s*(?:o|do|dena|na)?)$/i;
@@ -336,6 +345,7 @@ export function parseToolCommand(prompt: string): ToolCommand | null {
   if (missing) return missing;
   const dep = INSTALL_DEP.exec(roman);
   if (dep) return { kind: "install-dep", name: (dep[1] ?? dep[2] ?? "").toLowerCase() };
+  if (CREATE_HELP.test(roman)) return { kind: "create-help" };
   for (const pattern of CAN_DO_EXPLICIT) {
     const m = pattern.exec(roman);
     if (!m?.[1]) continue;
@@ -640,8 +650,20 @@ function parseReading(lower: string, asked: boolean): ToolCommand | null {
       : null);
   if (m && named(m[1]!)) return { kind: "why", target: named(m[1]!) };
 
-  // describe
+  // describe: what it does, what it may do, whether it is safe
   m =
+    /^what\s+(?:all\s+)?(?:can|does|will)\s+(?:the\s+|your\s+|my\s+)?(.{2,60}?)\s+(?:tool|toolkit)\s+(?:do|handle|support)(?:\s+for\s+me)?$/.exec(
+      lower,
+    ) ??
+    /^(?:what|which)\s+(?:permissions?|actions?|access|rights)\s+(?:does|do|has|did)\s+(?:the\s+|your\s+|my\s+)?(.{2,60}?)\s+(?:tool|toolkit)(?:\s+(?:have|need|use|get))?$/.exec(
+      lower,
+    ) ??
+    /^is\s+(?:the\s+|your\s+|my\s+)?(.{2,60}?)\s+(?:tool|toolkit)\s+(?:safe|dangerous|risky)(?:\s+to\s+use)?$/.exec(
+      lower,
+    ) ??
+    /^(?:kya\s+)?(.{2,60}?)\s+(?:tool|toolkit)\s+(?:se\s+)?(?:safe\s+hai|(?:kya\s+)?kya\s+(?:kar\s*(?:sakt[aei]|t[aei])\s+hai|kar\s+sakte\s+hain|ho(?:ta|\s+sakta)\s+hai|kaam\s+kart[aei]\s+hai))$/.exec(
+      lower,
+    ) ??
     /^(?:what does|what is|tell me about|explain|describe|details of|info on|how (?:do|can) i use|how to use)\s+(?:the\s+|your\s+|my\s+)?(.{2,60}?)\s+(?:tool|toolkit)(?:\s+do)?$/.exec(
       lower,
     ) ??
@@ -654,6 +676,19 @@ function parseReading(lower: string, asked: boolean): ToolCommand | null {
 }
 
 function parseList(lower: string): ToolCommand | null {
+  if (
+    /^(?:which|what)\s+tools?\s+(?:did|have|do|are)\s+(?:i|we|you)\s+(?:have\s+)?pin(?:ned)?$|\btools?\s+pin\s+(?:kiye|kiya|kar\s+rakhe|hai|hain)\b/.test(
+      lower,
+    )
+  )
+    return { kind: "list", filter: "pinned" };
+  // "what tools did I add", "maine kaun se tools banaye", "my own tools dikhao"
+  if (
+    /^(?:which|what|list|show)\s+(?:me\s+)?(?:the\s+|all\s+)?tools?\s+(?:that\s+)?(?:did|have|had)?\s*i\s+(?:have\s+|'ve\s+)?(?:add|added|make|made|create|created|import|imported|upload|uploaded|write|written|install)$|^(?:list|show|which are|what are)\s+(?:me\s+)?my\s+(?:own|custom|added)\s+tools$|\btools?\s+(?:maine|mene)\s+(?:banaye|add|daale|dale|upload|import)\b|\b(?:maine|mene)\b.*\btools?\s+(?:banaye|add|daale|dale|upload|import)\b/.test(
+      lower,
+    )
+  )
+    return { kind: "list", filter: "installed" };
   let m = lower.match(
     /^(?:list|show|display|give me|show me|tell me)\s+(?:me\s+)?(?:all\s+|my\s+|your\s+|the\s+|installed\s+|available\s+)*(?:([\w-]+)\s+)?(?:tools|toolkits)((?:\s+(?:that|which|jo)\s+(?:are|is|hain|need|needs)|\s+you\s+(?:have|can use)|\s+needing)?(?:\s+(?:on|off|enabled|disabled|active|installed|available|asking|ask first|list|hain|setup|set up|broken|missing|not working|pinned))*)$/,
   );

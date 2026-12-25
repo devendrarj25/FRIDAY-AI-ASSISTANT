@@ -46,6 +46,15 @@ const NUMBERS = Object.assign(Object.create(null), {
   barah: 12,
   baarah: 12,
   twelve: 12,
+  pandrah: 15,
+  fifteen: 15,
+  bees: 20,
+  twenty: 20,
+  pachees: 25,
+  pachis: 25,
+  tees: 30,
+  thirty: 30,
+  paintalis: 45,
   dedh: 1.5,
   dhai: 2.5,
   adhai: 2.5,
@@ -165,6 +174,9 @@ const DEVANAGARI = [
   ["आधे", "aadhe"],
   ["आधा", "aadha"],
   ["मिनट", "minute"],
+  ["सेकंड", "second"],
+  ["सेकेंड", "second"],
+  ["सेकण्ड", "second"],
   ["घंटे", "ghante"],
   ["घण्टे", "ghante"],
   ["घंटा", "ghanta"],
@@ -173,6 +185,7 @@ const DEVANAGARI = [
   ["हफ़्ते", "hafte"],
   ["हफ्ता", "hafta"],
   ["महीने", "mahine"],
+  ["महीना", "mahine"],
   ["साल", "saal"],
   ["बाद", "baad"],
   ["में", "mein"],
@@ -222,6 +235,12 @@ const DEVANAGARI = [
   ["दस", "das"],
   ["ग्यारह", "gyarah"],
   ["बारह", "barah"],
+  ["पंद्रह", "pandrah"],
+  ["पन्द्रह", "pandrah"],
+  ["बीस", "bees"],
+  ["पच्चीस", "pachees"],
+  ["तीस", "tees"],
+  ["पैंतालीस", "paintalis"],
 ];
 const HINDI = new Map(DEVANAGARI.map(([hindi, word]) => [hindi.normalize("NFC"), word]));
 
@@ -306,6 +325,23 @@ function calendarDate(raw, today) {
   return null;
 }
 
+const MONTHS_ON = [
+  /\b(?:in|after|within)\s+(\d+|[a-z]+)\s+(?:months?|mahin[ae])\b/,
+  /\b(\d+|[a-z]+)\s+(?:months?|mahin[ae])\s+(?:ke baad|baad|mein|main|me|later|from now)\b/,
+];
+/** "in 2 months", "2 mahine baad": the same day of that month, or its last day when it is shorter. `{ day }` or null. */
+function monthsOn(raw, today) {
+  const words = MONTHS_ON.map((re) => re.exec(raw)).find(Boolean);
+  const count = words ? numberOf(words[1]) : null;
+  if (!count || !Number.isInteger(count)) return null;
+  // Beyond a hundred years it is a slip of the tongue.
+  if (count > 1200) return { bad: words[0] };
+  const last = new Date(today.getFullYear(), today.getMonth() + count + 1, 0).getDate();
+  return {
+    day: new Date(today.getFullYear(), today.getMonth() + count, Math.min(today.getDate(), last)),
+  };
+}
+
 /** The day the words name: `{ day }`, `{ bad }`, or null. */
 function dayOf(raw, now) {
   const today = midnight(now);
@@ -316,6 +352,8 @@ function dayOf(raw, now) {
   };
   const dated = calendarDate(raw, today);
   if (dated) return dated;
+  const months = monthsOn(raw, today);
+  if (months) return months;
   if (/\bparso\b|\bday after tomorrow\b/.test(raw)) return plus(2);
   if (/\bkal\b|\btomorrow\b/.test(raw)) return plus(1);
   if (/\b(today|tonight|aaj)\b/.test(raw)) return plus(0);
@@ -363,7 +401,7 @@ function clockOf(raw) {
   } else if (
     baje &&
     numberOf(baje[1]) >= 1 &&
-    numberOf(baje[1]) < 24 &&
+    numberOf(baje[1]) < (/^\d/.test(baje[1]) ? 24 : 13) &&
     Number(baje[2] || 0) < 60
   ) {
     const value = numberOf(baje[1]);
@@ -420,25 +458,36 @@ function hourOn(clock, now, today) {
   return clock.hour >= 7 ? clock.hour : clock.hour + 12;
 }
 
-const UNIT_MS = { min: 60_000, hour: 3_600_000, day: DAY_MS, week: 7 * DAY_MS };
+const UNIT_MS = { sec: 1000, min: 60_000, hour: 3_600_000, day: DAY_MS, week: 7 * DAY_MS };
 const unitOf = (word) =>
-  /^m/.test(word) ? "min" : /^(h(ou)?r|gh)/.test(word) ? "hour" : /^d/.test(word) ? "day" : "week";
+  /^s/.test(word)
+    ? "sec"
+    : /^m/.test(word)
+      ? "min"
+      : /^(h(ou)?r|gh)/.test(word)
+        ? "hour"
+        : /^d/.test(word)
+          ? "day"
+          : "week";
 
 /** "in 2 hours", "after 10 minutes", "2 ghante baad": `{ ms, unit }`, or null. */
 function relativeOf(raw) {
   const count = "(\\d+(?:\\.\\d+)?|half an|[a-z]+)";
   const m =
     new RegExp(
-      `\\b(?:in|after|within)\\s+${count}\\s*(min|mins|minutes?|hours?|hrs?|days?|weeks?|ghante|ghanta|din|hafte)\\b`,
+      `\\b(?:in|after|within)\\s+${count}\\s*(secs?|seconds?|min|mins|minutes?|hours?|hrs?|days?|weeks?|ghante|ghanta|din|hafte)\\b`,
     ).exec(raw) ||
     new RegExp(
-      `\\b${count}\\s*(min|mins|minutes?|hours?|hrs?|ghante|ghanta|din|days?|hafte|hafta|weeks?)\\s+(?:baad|mein|me|later)\\b`,
+      `\\b${count}\\s*(secs?|seconds?|min|mins|minutes?|hours?|hrs?|ghante|ghanta|din|days?|hafte|hafta|weeks?)\\s+(?:ke baad|baad|mein|main|me|later|from now)\\b`,
     ).exec(raw);
   const n = m ? numberOf(m[1]) : null;
   if (!n) return null;
   const unit = unitOf(m[2]);
   return { ms: Math.round((n * UNIT_MS[unit]) / 1000) * 1000, unit, count: n };
 }
+
+/** "every month on the last day": the 31st, which is the last day of a shorter month too. */
+const LAST_DAY = /\blast day\b|\b(?:aa?khri|aa?khiri) (?:din|tarikh)\b/;
 
 /** "every day at 9 pm", "har somvar subah 8 baje", "monthly on the 5th": the rule, `{ unclear }`, or null. */
 function parseRecurrence(text) {
@@ -485,9 +534,10 @@ function parseRecurrence(text) {
       /\bon\s+(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)?\b/.exec(raw) ||
       /\b(\d{1,2})(?:st|nd|rd|th)\b/.exec(raw) ||
       /\b(\d{1,2})\s*tarikh\b/.exec(raw);
+    const last = LAST_DAY.test(raw);
     return {
       every: "month",
-      dayOfMonth: Math.min(28, Math.max(1, Number(date ? date[1] : 1))),
+      dayOfMonth: last ? 31 : Math.min(31, Math.max(1, Number(date ? date[1] : 1))),
       ...at,
     };
   }
@@ -505,6 +555,10 @@ function parseRecurrence(text) {
     : null;
 }
 
+/** The date a monthly rule falls on in the month of a day: the 31st is the last day of a shorter month. */
+const dateInMonth = (rule, at) =>
+  Math.min(rule.dayOfMonth || 1, new Date(at.getFullYear(), at.getMonth() + 1, 0).getDate());
+
 /** The first moment of a rule after `after`, or null when none comes within eight years. */
 function nextOccurrence(rule, after) {
   if (rule.every === "hour") {
@@ -518,7 +572,7 @@ function nextOccurrence(rule, after) {
     const at = new Date(day.getTime());
     at.setDate(at.getDate() + ahead);
     if (rule.every === "week" && !(rule.weekdays || [1]).includes(at.getDay())) continue;
-    if (rule.every === "month" && at.getDate() !== (rule.dayOfMonth || 1)) continue;
+    if (rule.every === "month" && at.getDate() !== dateInMonth(rule, at)) continue;
     if (rule.every === "year" && (at.getMonth() !== rule.month || at.getDate() !== rule.dayOfMonth))
       continue;
     at.setHours(rule.hour, rule.minute, 0, 0);
@@ -561,7 +615,7 @@ function readWhen(text, now, { defaultHour = 9 } = {}) {
     // Beyond a hundred years it is a slip of the tongue, and far beyond it no date at all.
     if (relative.ms > 36525 * DAY_MS) return { ...none, unclear: source.slice(0, 80) };
     // "in 2 days at 5 pm" names a day; "in 2 hours" names the moment itself.
-    if (!clock || relative.unit === "min" || relative.unit === "hour")
+    if (!clock || (relative.unit !== "day" && relative.unit !== "week"))
       return { ...none, at: now + relative.ms };
     const day = midnight(now);
     day.setDate(day.getDate() + Math.round(relative.ms / DAY_MS));

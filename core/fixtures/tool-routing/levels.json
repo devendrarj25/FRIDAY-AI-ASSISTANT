@@ -1,0 +1,351 @@
+{
+ "about": "Louder and dimmer, the days between two dates, and the owner's own folders by name.",
+ "requests": [
+  {
+   "say": "volume thoda kam karo",
+   "lang": "hinglish",
+   "pick": "tools/system/windows-settings#set_volume",
+   "args": {
+    "change": "down"
+   }
+  },
+  {
+   "say": "awaaz badhao thoda",
+   "lang": "hinglish",
+   "pick": "tools/system/windows-settings#set_volume",
+   "args": {
+    "change": "up"
+   }
+  },
+  {
+   "say": "turn the volume up",
+   "lang": "en",
+   "pick": "tools/system/windows-settings#set_volume",
+   "args": {
+    "change": "up"
+   }
+  },
+  {
+   "say": "lower the volume",
+   "lang": "en",
+   "pick": "tools/system/windows-settings#set_volume",
+   "args": {
+    "change": "down"
+   }
+  },
+  {
+   "say": "volume tez karo",
+   "lang": "hinglish",
+   "pick": "tools/system/windows-settings#set_volume",
+   "args": {
+    "change": "up"
+   }
+  },
+  {
+   "say": "turn down the volume by 20",
+   "lang": "en",
+   "pick": "tools/system/windows-settings#set_volume",
+   "args": {
+    "change": "down",
+    "by": 20
+   }
+  },
+  {
+   "say": "volume 15 percent kam karo",
+   "lang": "hinglish",
+   "pick": "tools/system/windows-settings#set_volume",
+   "args": {
+    "change": "down",
+    "by": 15
+   }
+  },
+  {
+   "say": "volume 30 tak kam karo",
+   "lang": "hinglish",
+   "pick": "tools/system/windows-settings#set_volume",
+   "args": {
+    "level": 30
+   }
+  },
+  {
+   "say": "increase the volume to 60",
+   "lang": "en",
+   "pick": "tools/system/windows-settings#set_volume",
+   "args": {
+    "level": 60
+   }
+  },
+  {
+   "say": "आवाज़ थोड़ी कम करो",
+   "lang": "hi",
+   "pick": "tools/system/windows-settings#set_volume",
+   "args": {
+    "change": "down"
+   }
+  },
+  {
+   "say": "आवाज़ 20 कम करो",
+   "lang": "hi",
+   "pick": "tools/system/windows-settings#set_volume",
+   "args": {
+    "change": "down",
+    "by": 20
+   }
+  },
+  {
+   "say": "make the screen brighter",
+   "lang": "en",
+   "pick": "tools/system/windows-settings#set_brightness",
+   "args": {
+    "change": "up"
+   }
+  },
+  {
+   "say": "make the screen darker",
+   "lang": "en",
+   "pick": "tools/system/windows-settings#set_brightness",
+   "args": {
+    "change": "down"
+   }
+  },
+  {
+   "say": "ब्राइटनेस कम करो",
+   "lang": "hi",
+   "pick": "tools/system/windows-settings#set_brightness",
+   "args": {
+    "change": "down"
+   }
+  },
+  {
+   "say": "ब्राइटनेस बढ़ाओ",
+   "lang": "hi",
+   "pick": "tools/system/windows-settings#set_brightness",
+   "args": {
+    "change": "up"
+   }
+  },
+  {
+   "say": "brightness 15 percent kam karo",
+   "lang": "hinglish",
+   "pick": "tools/system/windows-settings#set_brightness",
+   "args": {
+    "change": "down",
+    "by": 15
+   }
+  },
+  {
+   "say": "increase brightness by 15",
+   "lang": "en",
+   "pick": "tools/system/windows-settings#set_brightness",
+   "args": {
+    "change": "up",
+    "by": 15
+   }
+  },
+  {
+   "say": "days between 5 January 2027 and 20 March 2027",
+   "lang": "en",
+   "pick": "tools/math/calc-time#between",
+   "args": {
+    "from": "5 January 2027",
+    "to": "20 March 2027"
+   }
+  },
+  {
+   "say": "how many weeks between 5 january and 20 march",
+   "lang": "en",
+   "pick": "tools/math/calc-time#between",
+   "args": {
+    "from": "5 january",
+    "to": "20 march"
+   }
+  },
+  {
+   "say": "how many days from today to 31 march",
+   "lang": "en",
+   "pick": "tools/math/calc-time#between",
+   "args": {
+    "from": "today",
+    "to": "31 march"
+   }
+  },
+  {
+   "say": "how many days until 5 March",
+   "lang": "en",
+   "pick": "tools/math/calc-time#between",
+   "args": {
+    "to": "5 March"
+   }
+  },
+  {
+   "say": "how many days since 5 January 2020",
+   "lang": "en",
+   "pick": "tools/math/calc-time#between",
+   "args": {
+    "from": "5 January 2020"
+   }
+  },
+  {
+   "say": "what is the difference between 5 jan 2027 and 20 march 2027",
+   "lang": "en",
+   "pick": "tools/math/calc-time#between",
+   "args": {
+    "from": "5 jan 2027",
+    "to": "20 march 2027"
+   }
+  },
+  {
+   "say": "5/1/2027 se 20/3/2027 tak kitne din",
+   "lang": "hinglish",
+   "pick": "tools/math/calc-time#between",
+   "args": {
+    "from": "5/1/2027",
+    "to": "20/3/2027"
+   }
+  },
+  {
+   "say": "aaj aur 31 march ke beech kitne din hain",
+   "lang": "hinglish",
+   "pick": "tools/math/calc-time#between",
+   "args": {
+    "from": "aaj",
+    "to": "31 march"
+   }
+  },
+  {
+   "say": "5 march tak kitne din bache hain",
+   "lang": "hinglish",
+   "pick": "tools/math/calc-time#between",
+   "args": {
+    "to": "5 march"
+   }
+  },
+  {
+   "say": "1 जनवरी 2027 से 15 अगस्त 2027 तक कितने दिन हैं",
+   "lang": "hi",
+   "pick": "tools/math/calc-time#between",
+   "args": {
+    "from": "1 जनवरी 2027",
+    "to": "15 अगस्त 2027"
+   }
+  },
+  {
+   "say": "5 जनवरी और 20 मार्च के बीच कितने दिन हैं",
+   "lang": "hi",
+   "pick": "tools/math/calc-time#between",
+   "args": {
+    "from": "5 जनवरी",
+    "to": "20 मार्च"
+   }
+  },
+  {
+   "say": "add 45 days to 5 January 2027",
+   "lang": "en",
+   "pick": "tools/math/calc-time#date",
+   "args": {
+    "op": "add_days",
+    "days": 45,
+    "text": "5 January 2027"
+   }
+  },
+  {
+   "say": "how many working days between 5 January 2027 and 20 March 2027",
+   "lang": "en",
+   "pick": "tools/time/holidays#workdays_between",
+   "args": {
+    "from": "5 January 2027"
+   }
+  },
+  {
+   "say": "organise my downloads folder",
+   "lang": "en",
+   "pick": "tools/filesystem/files#organize",
+   "args": {
+    "folder": "downloads"
+   }
+  },
+  {
+   "say": "organise my documents folder",
+   "lang": "en",
+   "pick": "tools/filesystem/files#organize",
+   "args": {
+    "folder": "documents"
+   }
+  },
+  {
+   "say": "mere downloads folder ko organise karo",
+   "lang": "hinglish",
+   "pick": "tools/filesystem/files#organize",
+   "args": {
+    "folder": "downloads"
+   }
+  },
+  {
+   "say": "डाउनलोड्स फोल्डर को व्यवस्थित करो",
+   "lang": "hi",
+   "pick": "tools/filesystem/files#organize",
+   "args": {
+    "folder": "downloads"
+   }
+  },
+  {
+   "say": "rename all photos in downloads",
+   "lang": "en",
+   "pick": "tools/filesystem/bulk-rename#from_exif",
+   "args": {
+    "folder": "downloads"
+   }
+  },
+  {
+   "say": "downloads ki photos ka naam badlo",
+   "lang": "hinglish",
+   "pick": "tools/filesystem/bulk-rename#from_exif",
+   "args": {
+    "folder": "downloads"
+   }
+  },
+  {
+   "say": "डाउनलोड्स की फोटो का नाम बदलो",
+   "lang": "hi",
+   "pick": "tools/filesystem/bulk-rename#from_exif",
+   "args": {
+    "folder": "downloads"
+   }
+  },
+  {
+   "say": "clean up the file names in downloads",
+   "lang": "en",
+   "pick": "tools/filesystem/bulk-rename#clean_names",
+   "args": {
+    "folder": "downloads"
+   }
+  },
+  {
+   "say": "what is taking space in downloads",
+   "lang": "en",
+   "pick": "tools/filesystem/disk-analyzer#folder_sizes",
+   "args": {
+    "path": "downloads"
+   }
+  },
+  {
+   "say": "downloads me sabse badi files dikhao",
+   "lang": "hinglish",
+   "pick": "tools/filesystem/disk-analyzer#largest_files",
+   "args": {
+    "path": "downloads"
+   }
+  }
+ ],
+ "talk": [
+  "days until diwali",
+  "diwali tak kitne din hain",
+  "how many days until my birthday",
+  "how many days between rahul and priya",
+  "volume kaise badhate hain",
+  "do not turn the volume up",
+  "why is the volume so low",
+  "organise my life",
+  "1 march se 5 march tak chutti chahiye"
+ ]
+}

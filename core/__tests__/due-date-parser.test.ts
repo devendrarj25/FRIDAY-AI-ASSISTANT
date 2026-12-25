@@ -47,6 +47,20 @@ describe("one due-date reading", () => {
     expect(dueFromText(text, NOW)).toBe(want);
   });
 
+  it("reads minutes by name, seconds, and months that end early", () => {
+    for (const [text, minutes] of [
+      ["pandrah minute baad", 15],
+      ["बीस मिनट बाद", 20],
+      ["pachees minute baad", 25],
+      ["in thirty minutes", 30],
+      ["पैंतालीस मिनट बाद", 45],
+      ["in 30 sec", 0.5],
+    ] as const)
+      expect(dueFromText(text, NOW), text).toBe(NOW + minutes * 60_000);
+    expect(dueFromText("in 2 months", NOW)).toBe(at(2027, 2, 12, 9));
+    expect(dueFromText("2 mahine baad", at(2026, 12, 31, 10))).toBe(at(2027, 2, 28, 9));
+  });
+
   it("a bare clock reading means the next time it comes round", () => {
     expect(dueFromText("5pm", NOW)).toBe(at(2026, 12, 12, 17));
     expect(dueFromText("9am", NOW)).toBe(at(2026, 12, 13, 9));
@@ -124,6 +138,30 @@ describe("main-process twin agrees with the renderer reading", () => {
     "29 Feb",
     "31 tarikh",
     "buy milk 2",
+    // Minutes by name, seconds, and whole months, in both scripts.
+    ...["pandrah", "bees", "pachees", "tees", "paintalis"].map((n) => `${n} minute baad`),
+    ...["पंद्रह", "बीस", "पच्चीस", "तीस", "पैंतालीस"].map((n) => `${n} मिनट बाद`),
+    ...["fifteen", "twenty", "thirty", "ten"].map((n) => `in ${n} minutes`),
+    "bees minute mein",
+    "bees minute ke baad",
+    "after 10 minutes",
+    "in half an hour",
+    "dedh minute baad",
+    "in 30 sec",
+    "in 45 seconds",
+    "30 second baad",
+    "तीस सेकंड बाद",
+    "in 2 months",
+    "in two months",
+    "in a month",
+    "2 mahine baad",
+    "दो महीने बाद",
+    "in 2 months at 5 pm",
+    "in 9999 months",
+    "5 जनवरी को",
+    "bees baje",
+    "the bees are here",
+    "2 months of rent",
   ];
   it.each(phrases)("%s", (text) => {
     expect(reminder.dueFromText(text, NOW, 9)).toBe(dueFromText(text, NOW));
@@ -213,6 +251,11 @@ describe("the reminder reader never invents a date", () => {
       "har mahine 3 tarikh",
       "weekly",
       "hourly",
+      "every month on the 31st",
+      "every month on 31st at 6pm",
+      "har mahine 31 tarikh",
+      "every month on the last day",
+      "har mahine ke aakhri din",
     ])
       expect(when.parseRecurrence(text), text).toEqual(parseRecurrence(text));
   });
@@ -231,6 +274,25 @@ describe("recurrence", () => {
     ["hourly", { every: "hour", hour: 9, minute: 0 }],
   ])("%s", (text, want) => {
     expect(parseRecurrence(text)).toEqual(want);
+  });
+
+  it("fires on the 31st, or on the last day of a shorter month", () => {
+    const twin = when as unknown as { nextOccurrence: typeof nextOccurrence };
+    const rule = parseRecurrence("every month on the 31st")!;
+    expect(rule).toMatchObject({ every: "month", dayOfMonth: 31 });
+    for (const next of [nextOccurrence, twin.nextOccurrence]) {
+      let now = NOW;
+      const days: string[] = [];
+      for (let i = 0; i < 5; i += 1) {
+        now = next(rule, now)!;
+        const d = new Date(now);
+        days.push(`${d.getMonth() + 1}/${d.getDate()}`);
+      }
+      expect(days).toEqual(["12/31", "1/31", "2/28", "3/31", "4/30"]);
+      expect(next(rule, at(2028, 2, 1))).toBe(at(2028, 2, 29, 9));
+      expect(next({ ...rule, dayOfMonth: 30 }, at(2027, 2, 1))).toBe(at(2027, 2, 28, 9));
+    }
+    expect(lastOccurrence(rule, at(2027, 3, 15))).toBe(at(2027, 2, 28, 9));
   });
 
   it("on demand and unknown words are not schedules", () => {

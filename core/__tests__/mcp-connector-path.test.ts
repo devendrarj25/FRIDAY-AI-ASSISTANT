@@ -75,7 +75,7 @@ describe("the MCP connector runs on the session manager", () => {
     const state = JSON.parse(
       fs.readFileSync(path.join(root, "config", "mcp-servers.json"), "utf8"),
     );
-    state.pins.mcp.echo.hash = "0".repeat(64);
+    state.pins.mcp.mcp__echo.hash = "0".repeat(64);
     fs.writeFileSync(path.join(root, "config", "mcp-servers.json"), JSON.stringify(state));
     expect((await connectors.verifyConnector(root, "mcp")).ok).toBe(true);
     const blocked = await connectors.callConnector(root, "mcp", "mcp:echo", {
@@ -83,7 +83,8 @@ describe("the MCP connector runs on the session manager", () => {
     });
     expect(blocked.ok).toBe(false);
     expect(blocked.error).toMatch(/changed/i);
-    expect(connectors.approveMcpTool(root, "mcp", "echo").ok).toBe(true);
+    const [waiting] = connectors.pendingMcpTools(root).tools;
+    expect(connectors.approveMcpTool(root, "mcp", waiting.tool, waiting.seen).ok).toBe(true);
     expect(
       (await connectors.callConnector(root, "mcp", "mcp:echo", { arguments: { text: "x" } })).ok,
     ).toBe(true);

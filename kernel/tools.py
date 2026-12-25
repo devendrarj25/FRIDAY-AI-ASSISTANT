@@ -9,6 +9,7 @@ import shutil
 import sys
 import threading
 import time
+from collections.abc import Awaitable
 from pathlib import Path
 
 import arg_policy
@@ -670,6 +671,34 @@ class ToolRegistry:
         self.workspace.mkdir(parents=True, exist_ok=True)
         #: The FRIDAY folder. Read tools may look inside it (never at its security folder).
         self.root = Path(root) if root else None
+        #: Calls above the safe tier that have not answered yet, for Stop everything.
+        self._under_way: set[asyncio.Future] = set()
+
+    def stop_running(self) -> int:
+        """Stop everything: ends every write and exec call under way (its program with it) and says how many."""
+        going = [task for task in self._under_way if not task.done()]
+        for task in going:
+            task.cancel()
+        return len(going)
+
+    async def _stoppable(self, work: Awaitable[dict]) -> dict:
+        """Waits for one call. ``stop_running`` ends it with an answer; a caller that goes away ends it as before."""
+        task = asyncio.ensure_future(work)
+        self._under_way.add(task)
+        try:
+            await asyncio.wait({task})
+        except asyncio.CancelledError:
+            task.cancel()
+            raise
+        finally:
+            self._under_way.discard(task)
+        if task.cancelled():
+            return {
+                "ok": False,
+                "halted": True,
+                "error": "Stop everything ended this. What was already done stays done; a file job may still finish.",
+            }
+        return task.result()
 
     def describe(self) -> list[dict]:
         enabled = self.storage.enabled_tools()
@@ -801,19 +830,24 @@ class ToolRegistry:
         """The folder marked read-only that holds ``target``, if any."""
         return next((r for r in self.read_only_roots() if target == r or r in target.parents), None)
 
+    def _credential(self, target: Path) -> bool:
+        """A credential file, or anything in FRIDAY's security folder: no tool reads, copies or writes it."""
+        friday = self.root.resolve() if self.root else None
+        inside_security = friday is not None and (friday / "security") in (target, *target.parents)
+        return file_tools.is_sensitive(target) or inside_security
+
     def _resolve_target(self, rel: str) -> Path:
-        if not Path(str(rel)).is_absolute():
-            return self._resolve_workspace(rel)
+        # Before the disk is asked: only looking at a folder on another computer already signs in there.
         problem = file_tools.windows_path_problem(str(rel), self.write_roots()) if file_tools.WINDOWS else None
         if problem:
             raise PermissionError(problem)
-        target = Path(str(rel)).resolve()
-        root = next((r for r in self.write_roots() if target == r or r in target.parents), None)
-        if root is None:
-            raise PermissionError("that path is outside the workspace and the folders the owner listed for writing")
-        friday = self.root.resolve() if self.root else None
-        inside_security = friday is not None and (friday / "security") in (target, *target.parents)
-        if file_tools.is_sensitive(target) or inside_security:
+        if Path(str(rel)).is_absolute():
+            target = Path(str(rel)).resolve()
+            if not any(target == r or r in target.parents for r in self.write_roots()):
+                raise PermissionError("that path is outside the workspace and the folders the owner listed for writing")
+        else:
+            target = self._resolve_workspace(rel)
+        if self._credential(target):
             raise PermissionError("that file holds credentials, so FRIDAY does not write it")
         return target
 
@@ -859,9 +893,7 @@ class ToolRegistry:
         root = next((r for r in roots if target == r or r in target.parents), None)
         if root is None:
             raise PermissionError("that path is outside the folders FRIDAY may read")
-        friday = self.root.resolve() if self.root else None
-        inside_security = friday is not None and (friday / "security") in (target, *target.parents)
-        if file_tools.is_sensitive(target) or inside_security:
+        if self._credential(target):
             raise PermissionError("that file holds credentials, so FRIDAY does not read it")
         return target, root
 
@@ -907,7 +939,8 @@ class ToolRegistry:
         except AttributeError:
             return {"ok": False, "error": f"unknown tool {name}"}
         try:
-            return _with_reason(await handler(args))
+            answer = handler(args)
+            return _with_reason(await (answer if self.risk(name) == "safe" else self._stoppable(answer)))
         except KeyError as exc:
             key = exc.args[0] if exc.args else ""
             missing = isinstance(key, str) and key.isidentifier() and key not in args
@@ -1102,10 +1135,7 @@ class ToolRegistry:
             target = self._resolve_workspace(raw)
         else:
             target = Path(raw).resolve()
-        friday = self.root.resolve() if self.root else None
-        if file_tools.is_sensitive(target) or (
-            friday is not None and (friday / "security") in (target, *target.parents)
-        ):
+        if self._credential(target):
             raise PermissionError("that file holds credentials, so FRIDAY does not send or replace it")
         return target
 
@@ -1288,12 +1318,14 @@ class ToolRegistry:
         text = str(raw or "").strip()
         if not text:
             raise ValueError("from is required")
-        if not Path(text).is_absolute():
-            return self._resolve_workspace(text)
         try:
-            return self._resolve_target(text)
+            target = self._resolve_target(text)
         except PermissionError:
-            return self._resolve_read(text)[0]
+            target = self._resolve_read(text)[0]
+        friday = self.root.resolve() if self.root else None
+        if friday is not None and (friday / "security").is_relative_to(target):
+            raise PermissionError("that folder holds FRIDAY's own keys; name the folders inside it you want")
+        return target
 
     def _not_a_root(self, target: Path) -> Path:
         """A folder the owner listed as a whole is never deleted or moved, only what is inside it."""

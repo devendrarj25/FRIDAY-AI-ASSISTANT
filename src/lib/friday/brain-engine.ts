@@ -387,6 +387,7 @@ import {
   considerDesktopTask,
   registerTaskRunners,
 } from "./self/task-runners";
+import { desktopAsk } from "./self/computer-use";
 import { handleDoctorCommand } from "./doctor-engine";
 import {
   handleInstallerCommand,
@@ -437,9 +438,12 @@ import { collectLiveUpdateRows, honestLastRun, type LiveUpdateRow } from "./brai
 import { listCapabilities, setCapabilityEnabled } from "./capability-trees";
 
 import {
+  AFFIRM,
   actionMode,
   approvalReason,
   brainActionNeedsApproval,
+  isConsequential,
+  isDestructive,
   type ActionRisk,
 } from "./brain/action-risk";
 
@@ -879,7 +883,7 @@ export function describeToolResult(
   if (result["ok"] === false) {
     return options.voice
       ? `I couldn't ${label} — ${spokenFailure(result["error"])}.`
-      : `I couldn't ${label} — ${String(result["error"] ?? "the tool reported a failure")}.`;
+      : `I couldn't ${label} — ${String(result["error"] ?? "the tool reported a failure").replace(/[.\s]+$/, "")}.`;
   }
   const list = (result["windows"] ?? result["devices"] ?? result["entries"]) as unknown;
   if (Array.isArray(list)) {
@@ -1228,6 +1232,31 @@ export function planRepair(input: {
   return { repair: false, alternatives, sameEngine: false };
 }
 
+/** What a new tool should do, said as the answer to that question; null when he asks something else or drops it. */
+function toolGoalOf(text: string): string | null {
+  const said = text
+    .trim()
+    .replace(/^(?:one\s+|a\s+tool\s+)?(?:that|which|to|jo|it\s+should)\s+/i, "");
+  if (said.split(/\s+/).length < 2 || /\?\s*$/.test(text)) return null;
+  if (
+    /^(?:no|nahi|nahin|cancel|leave|forget|never\s?mind|rehne|chhodo|what|how|why|who|when|where)\b/i.test(
+      said,
+    )
+  )
+    return null;
+  return `create a tool that ${said}`;
+}
+/** "Can you …", "kya tum … kar sakti ho", "क्या तुम … कर सकती हो". */
+const ABILITY_ASK =
+  /^\s*(?:friday[,\s]+)?(?:can|could)\s+you\b|^\s*kya\s+(?:tum|aap)\b.*\bsak(?:ti|te|ta)\s+ho\b|^\s*क्या\s+(?:तुम|आप)\s.*सक(?:ती|ते|ता)\s+हो/iu;
+/** Any one of a kind ("download a video", "edit photos"), not one the owner named. */
+const ANY_THING = /^\w+\s+(?:(?:\w+\s+)?(?:an?|any|some)\s+[a-z]+(?:\s+files?)?|[a-z]+s)$/i;
+/** "Why did it fail", "kyun nahi chala", "क्यों नहीं हुआ": about what was just tried. */
+const WHY_FAILED =
+  /^(?:(?:but\s+)?why\s+(?:did(?:n't| not)?|has(?:n't)?)\s+(?:it|that|this)\s+(?:fail(?:ed)?|work(?:ed)?|happen(?:ed)?|run)|why\s+not|what\s+went\s+wrong|what\s+(?:is|was)\s+the\s+(?:error|problem)|(?:ye|yeh|wo|woh)?\s*(?:kyun?|kyon)\s+(?:nahi\s+(?:hua|chala|ho\s+raha)|fail\s+(?:hua|ho\s+gaya))|kya\s+(?:gadbad|dikkat|galti)\s+(?:hui|thi|hai)|(?:ये\s+|यह\s+)?क्यों\s+(?:नहीं\s+(?:हुआ|चला)|फेल\s+हुआ))[\s?.!।]*$/iu;
+/** How long a yes still belongs to the line FRIDAY asked about. */
+const CONFIRM_WAIT_MS = 120_000;
+
 class BrainStore {
   private listeners = new Set<() => void>();
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -1292,6 +1321,13 @@ class BrainStore {
   private chatHandlers: Partial<{
     [K in DraftEvent["kind"]]: (event: Extract<DraftEvent, { kind: K }>["event"]) => void;
   }> = {};
+
+  /** The typed line FRIDAY just asked about ("I confirm it first"): the owner's next yes carries it out. */
+  private toConfirm: { line: string; at: number } | null = null;
+  /** The run whose tool did not work, and what it said, for a "why did it fail" right after it. */
+  private failedTool: { runId: string; text: string } | null = null;
+  /** The run that asked what a new tool should do: the next line says it. */
+  private toolGoalAskedIn: string | null = null;
 
   private desktopListenersReady = false;
   // Guards against a desktop request that never reports back: without it the
@@ -1786,7 +1822,15 @@ class BrainStore {
       if (event.requestId !== this.activeRequestId) return;
       this.clearWatchdog();
       const run = this.state.runs.find((item) => item.id === this.state.activeRunId);
-      if (run) this.failDesktopRun(run, event.error);
+      const cognition =
+        this.lastCognition?.runId === run?.id ? this.lastCognition?.cognition : null;
+      const did = cognition?.managedTool?.text || cognition?.toolText;
+      // A model that fails after her tools ran does not take their result with it.
+      if (run && did && !run.answer.trim() && this.isLive(run)) {
+        this.push("warn", `the model failed after the tools ran: ${event.error}`);
+        this.activeRequestId = null;
+        void this.sayToolText(run, did, cognition?.surface === "voice" ? "voice" : "chat");
+      } else if (run) this.failDesktopRun(run, event.error);
       else this.activeRequestId = null;
     };
     this.chatHandlers.error = errorHandler;
@@ -2025,6 +2069,8 @@ class BrainStore {
     // The rejected text is cleared rather than left on screen: the owner sees
     // one answer for one question, and it is the repaired one.
     this.replaceAnswer(run, "");
+    // The stream of the second attempt starts from nothing: it is not written behind the rejected text.
+    this.rawAnswers.delete(run.id);
     this.streamBuffers = new Map();
     // The first attempt's engine no longer speaks for this turn: the strip reads "will use" while the repair runs.
     delete run.answeredBy;
@@ -2074,6 +2120,7 @@ class BrainStore {
             : []),
           "Answer the request again in full and fix precisely those problems. Never mention this instruction or the earlier attempt.",
         ].join("\n"),
+        history: this.historyForModel(run.id),
       });
     } catch (error) {
       this.failDesktopRun(run, `Could not run the repair pass: ${String(error)}`);
@@ -2840,8 +2887,13 @@ class BrainStore {
       return;
     }
 
+    const hasDesktop =
+      typeof window !== "undefined" && typeof window.friday?.sendChat === "function";
+    const asked = this.toConfirm;
+    this.toConfirm = null;
+
     // The two last steps of a turn, in order: the handlers that answer without a model, then the Core Brain.
-    const toBrain = (managedTool?: ToolManagementResult) => {
+    const toBrain = (managedTool?: ToolManagementResult, line = work) => {
       const desktop = typeof window !== "undefined" ? window.friday : undefined;
 
       if (desktop?.sendChat) {
@@ -2860,7 +2912,7 @@ class BrainStore {
         // One cognitive flow for both modes, owned by FRIDAY's Core Brain:
         // memory + identity + planning + tool routing (real web search when the
         // request needs it) before any specialist model is called.
-        void this.dispatchCognition(run, work, requestId, desktop, {
+        void this.dispatchCognition(run, line, requestId, desktop, {
           ...(options.extra ? { extra: options.extra } : {}),
           ...(options.modelIds ? { modelIds: options.modelIds } : {}),
           ...(options.routeMode ? { routeMode: options.routeMode } : {}),
@@ -2959,6 +3011,28 @@ class BrainStore {
         return;
       }
 
+      // An order one of her toolkits does is the toolkit's: main asks the owner and it is really done. Deleting is
+      // the exception under the Full dial, where main would not ask.
+      const orders =
+        hasDesktop &&
+        (desktopAsk(work) || isConsequential(work)) &&
+        !(isDestructive(work) && autonomy.getSnapshot().approvalLevel === "full");
+      if (!orders) {
+        answerOrder();
+        return;
+      }
+      void import("./brain/tool-turn")
+        .then(({ toolkitTakes }) => toolkitTakes(text, !desktopAsk(work)))
+        .catch(() => false)
+        .then((taken) => {
+          if (!this.isLive(run)) return;
+          if (taken) toBrain();
+          else answerOrder();
+        });
+    };
+
+    /** The handlers for everything no toolkit was told to do. */
+    const answerOrder = () => {
       const desktopIntake = considerDesktopTask(work);
       if (desktopIntake) {
         bindActiveGraph(desktopIntake.id);
@@ -3000,10 +3074,15 @@ class BrainStore {
       noteObserve({ decision });
       if (decision.askUser && !baseline.handled) {
         stampUnderstanding(`ask — ${decision.reason}`);
+        // A typed line that only waits for a yes keeps waiting for it, so the yes is not lost on the next turn.
+        const waits = decision.route === "confirm" && surface === "chat" && hasDesktop;
+        if (waits) this.toConfirm = { line: text, at: Date.now() };
         void this.answerFromBaseline(run, {
           handled: true,
           kind: "unsure",
-          text: decision.reason,
+          text: waits
+            ? `${decision.reason} Say yes and I go on with “${text.slice(0, 120)}”.`
+            : decision.reason,
           confidence: understood.catalogScore,
         });
         return;
@@ -3032,8 +3111,26 @@ class BrainStore {
       toBrain();
       return;
     }
-    if (TOOL_NAME_WORDS.test(work)) {
-      void this.manageToolTurn(run, [text, work], surface, {
+    if (asked && Date.now() - asked.at < CONFIRM_WAIT_MS && AFFIRM.test(text)) {
+      stampUnderstanding("the owner said yes to the line before");
+      toBrain(undefined, asked.line);
+      return;
+    }
+    // "Why did it fail" right after a tool that did not work is about that tool, not the terminal's last command.
+    const failed = this.failedTool;
+    if (failed && WHY_FAILED.test(text) && failed.runId === this.state.runs[1]?.id) {
+      stampUnderstanding("why the last tool failed — no model");
+      void this.sayToolText(run, failed.text, surface);
+      return;
+    }
+    // "Create a tool" - "What should it do?" - "turn celsius into fahrenheit": the answer is the order.
+    const goal =
+      this.toolGoalAskedIn === this.state.runs[1]?.id && !TOOL_NAME_WORDS.test(text)
+        ? toolGoalOf(text)
+        : null;
+    this.toolGoalAskedIn = null;
+    if (goal || TOOL_NAME_WORDS.test(work) || ABILITY_ASK.test(text)) {
+      void this.manageToolTurn(run, [goal ?? text, goal ?? work], surface, {
         otherwise: answerOrThink,
         phrase: (managed) => {
           stampUnderstanding("tool run — the model phrases its output");
@@ -3068,7 +3165,9 @@ class BrainStore {
       const manager = await import("./brain/tool-manager");
       const work = lines.find((line) => manager.parseToolCommand(line)) ?? lines[0];
       const command = manager.parseToolCommand(work);
-      const polite = command?.kind === "can-do" && !command.explicit;
+      // "Can you merge a.pdf and b.pdf" is a request; "can you download a video" asks what she is able to do.
+      const polite =
+        command?.kind === "can-do" && !command.explicit && !ANY_THING.test(command.ask);
       if (command && !polite && !manager.installerOwns(work, command)) {
         managed = await manager.manageToolsFromPrompt(work, {
           voice: surface === "voice",
@@ -3087,6 +3186,9 @@ class BrainStore {
         return;
       }
       this.noteTurn(run, "agents.tools", `tool command: ${managed.kind}`);
+      if (managed.kind === "create-ask") this.toolGoalAskedIn = run.id;
+      if (managed.kind === "run" && !managed.ok)
+        this.failedTool = { runId: run.id, text: managed.text };
       this.noteTurnExtras(run.id, {
         ...(managed.privateOutput
           ? {
@@ -3291,6 +3393,8 @@ class BrainStore {
     }
     if (this.activeRequestId !== requestId) return; // superseded by a newer run
     this.noteTurnExtras(run.id, cognition);
+    if (cognition.toolText && cognition.tools.some((tool) => tool.tool === "tool" && !tool.ok))
+      this.failedTool = { runId: run.id, text: cognition.toolText };
     // Only a chat on this screen shows an offered change as a button: the voice, the phone and a composed turn do not.
     const offers = {
       ...(surface === "chat" && !this.phoneCognizeSession && options.promptOrigin !== "content"
@@ -3391,6 +3495,12 @@ class BrainStore {
       );
       if (route.outcome === NO_LIVE_MODEL && managed) {
         void sayManaged();
+        return;
+      }
+      if (route.outcome === NO_LIVE_MODEL && cognition.toolText) {
+        // The tools did their part on this PC; only the wording is plainer without a model.
+        if (modelStage) modelStage.detail = "tool result, no model reachable";
+        void this.sayToolText(run, cognition.toolText, surface);
         return;
       }
       if (route.outcome === NO_LIVE_MODEL) {
@@ -3513,6 +3623,16 @@ class BrainStore {
       return;
     }
     this.emit(false);
+  }
+
+  /** The plain result of the tools of this turn, as the whole reply: every line on screen, the first one aloud. */
+  private sayToolText(run: Run, text: string, surface: "voice" | "chat") {
+    return this.answerFromBaseline(run, {
+      handled: true,
+      kind: "action",
+      text: surface === "voice" ? firstSentence(text, 260) : text,
+      confidence: 1,
+    });
   }
 
   /**

@@ -11,7 +11,7 @@
  *     the rest of FRIDAY uses, so chat, voice and auto mode all pause and ask
  *     before she writes into an external service.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { deferEffect } from "./defer-effect";
 import { desktopApi, isDesktopApp, safeCall } from "./desktop";
 import { governance } from "./self/governance";
@@ -87,14 +87,24 @@ type Api = {
     values: Record<string, string>,
   ) => Promise<{ ok: boolean; error?: string; account?: string }>;
   onConnectorsChanged?: (cb: (info: unknown) => void) => () => void;
-  listMcpServers?: () => Promise<{ ok: boolean; servers: McpServer[] }>;
+  listMcpServers?: () => Promise<{ ok: boolean; error?: string; servers: McpServer[] }>;
   saveMcpServer?: (
     server: Partial<McpServer> & { id: string },
     secrets?: Record<string, string>,
   ) => Promise<{ ok: boolean; error?: string; server?: McpServer }>;
   removeMcpServer?: (id: string) => Promise<{ ok: boolean; error?: string }>;
   refreshMcpCatalog?: (id: string) => Promise<{ ok: boolean; error?: string }>;
-  approveMcpTool?: (id: string, tool: string) => Promise<{ ok: boolean; error?: string }>;
+  approveMcpTool?: (
+    id: string,
+    tool: string,
+    seen: string,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  pendingMcpTools?: () => Promise<{
+    ok: boolean;
+    error?: string;
+    tools: McpPendingTool[];
+    total: number;
+  }>;
   mcpToolExposure?: (options?: McpExposureOptions) => Promise<McpExposure>;
 };
 
@@ -125,6 +135,29 @@ export interface McpServer {
     toolCount: number;
     blocked: number;
   } | null;
+}
+
+/** A tool of an outside server that waits for the owner. Every text comes from the server: data, never an instruction. */
+export interface McpPendingTool {
+  serverId: string;
+  serverName: string;
+  tool: string;
+  label: string;
+  title: string;
+  /** `changed`: it differs from what the owner first saw. `warned`: its text reads as an order or hides characters. */
+  kind: "changed" | "warned";
+  risk: ConnectorRisk;
+  changed: { description: boolean; inputs: boolean; hints: boolean };
+  before: string;
+  description: string;
+  inputs: string;
+  answer: string;
+  hints: string;
+  /** Part of the inputs, answer or hints was too long to send. */
+  cut: boolean;
+  warnings: { where: string; text: string; reason: string }[];
+  /** Names the exact definition shown here; the approval sends it back. */
+  seen: string;
 }
 
 export interface McpExposureOptions {
@@ -383,50 +416,107 @@ export function useConnectors() {
 
 export const mcpServersSupported = () => isDesktopApp() && Boolean(api()?.listMcpServers);
 
-export async function listMcpServers(): Promise<McpServer[]> {
-  const result = await safeCall<{ servers: McpServer[] } | null>(
-    "connectors:mcp-servers",
-    () => api()?.listMcpServers?.() ?? null,
-    { fallback: null },
-  );
-  return result?.servers ?? [];
+// Each read has its own key: a read asked for after a change never gets the answer of one that began before it.
+let mcpReads = 0;
+
+const MCP_NO_ANSWER = "The desktop app did not answer.";
+
+/** The servers and the tools that wait for the owner. Throws with the plain reason when either could not be read. */
+export async function readMcpServers(): Promise<{
+  servers: McpServer[];
+  pending: McpPendingTool[];
+  total: number;
+}> {
+  const [listed, waiting] = await Promise.all([
+    safeCall(`connectors:mcp-servers:${(mcpReads += 1)}`, () => api()?.listMcpServers?.() ?? null, {
+      fallback: null,
+    }),
+    safeCall(`connectors:mcp-pending:${mcpReads}`, () => api()?.pendingMcpTools?.() ?? null, {
+      fallback: null,
+    }),
+  ]);
+  if (!listed?.ok) throw new Error(listed?.error || MCP_NO_ANSWER);
+  if (!waiting?.ok) throw new Error(waiting?.error || MCP_NO_ANSWER);
+  return { servers: listed.servers, pending: waiting.tools, total: waiting.total };
+}
+type McpAnswer = { ok: boolean; error?: string };
+
+async function mcpChange(
+  key: string,
+  run: () => Promise<McpAnswer> | null | undefined,
+  timeoutMs?: number,
+): Promise<McpAnswer> {
+  const result = await safeCall<McpAnswer | null>(key, () => run() ?? null, {
+    fallback: null,
+    ...(timeoutMs ? { timeoutMs } : {}),
+  });
+  return result ?? { ok: false, error: MCP_NO_ANSWER };
 }
 
-export async function saveMcpServer(
+/** Add a server, or change the named fields of a saved one. */
+export const saveMcpServer = (
   server: Partial<McpServer> & { id: string },
   secrets?: Record<string, string>,
-) {
-  return safeCall<{ ok: boolean; error?: string; server?: McpServer } | null>(
-    `connectors:mcp-save:${server.id}`,
-    () => api()?.saveMcpServer?.(server, secrets) ?? null,
-    { fallback: null },
-  );
-}
+) => mcpChange(`connectors:mcp-save:${server.id}`, () => api()?.saveMcpServer?.(server, secrets));
 
-export async function removeMcpServer(id: string) {
-  return safeCall<{ ok: boolean; error?: string } | null>(
-    `connectors:mcp-remove:${id}`,
-    () => api()?.removeMcpServer?.(id) ?? null,
-    { fallback: null },
-  );
-}
+export const removeMcpServer = (id: string) =>
+  mcpChange(`connectors:mcp-remove:${id}`, () => api()?.removeMcpServer?.(id));
 
 /** Read a server's tool list again (starts it if it is stopped; it stops again by itself when idle). */
-export async function refreshMcpCatalog(id: string) {
-  return safeCall<{ ok: boolean; error?: string } | null>(
-    `connectors:mcp-refresh:${id}`,
-    () => api()?.refreshMcpCatalog?.(id) ?? null,
-    { fallback: null, timeoutMs: 60_000 },
+export const refreshMcpCatalog = (id: string) =>
+  mcpChange(`connectors:mcp-refresh:${id}`, () => api()?.refreshMcpCatalog?.(id), 150_000);
+
+/**
+ * The owner approves exactly the definition of a waiting tool that he was shown. Only the button on the Connectors page
+ * calls this: no brain, tool or workflow code may.
+ */
+export const approveMcpTool = (row: Pick<McpPendingTool, "serverId" | "tool" | "seen">) =>
+  mcpChange(`connectors:mcp-approve:${row.serverId}:${row.tool}:${row.seen}`, () =>
+    api()?.approveMcpTool?.(row.serverId, row.tool, row.seen),
   );
+
+/** What changed or what FRIDAY noticed about a waiting tool, in one line. */
+export function mcpPendingReason(row: McpPendingTool): string {
+  if (row.kind === "warned") return "New text that reads as an order, or that hides something.";
+  const parts = [
+    row.changed.description && "description",
+    row.changed.inputs && "inputs",
+    row.changed.hints && "title, risk hints or answer shape",
+  ].filter(Boolean);
+  return `Changed since you first saw it: ${parts.join(", ") || "its definition"}.`;
 }
 
-/** The owner approves the changed description of a tool, so it can be called again. */
-export async function approveMcpTool(id: string, tool: string) {
-  return safeCall<{ ok: boolean; error?: string } | null>(
-    `connectors:mcp-approve:${id}`,
-    () => api()?.approveMcpTool?.(id, tool) ?? null,
-    { fallback: null },
-  );
+/** The servers and waiting tools, read again whenever the main process says something changed. */
+export function useMcpServers() {
+  const supported = mcpServersSupported();
+  const [data, setData] = useState<Awaited<ReturnType<typeof readMcpServers>> | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const latest = useRef(0);
+
+  const refresh = useCallback(async () => {
+    if (!mcpServersSupported()) return;
+    const turn = (latest.current += 1);
+    try {
+      const next = await readMcpServers();
+      if (turn !== latest.current) return;
+      setData(next);
+      setError(null);
+    } catch (problem) {
+      if (turn === latest.current)
+        setError(problem instanceof Error ? problem.message : String(problem));
+    }
+  }, []);
+
+  useEffect(() => {
+    const stop = deferEffect(() => void refresh());
+    const off = api()?.onConnectorsChanged?.(() => void refresh());
+    return () => {
+      stop();
+      off?.();
+    };
+  }, [refresh]);
+
+  return { supported, data, error, refresh };
 }
 
 export async function mcpToolExposure(options?: McpExposureOptions) {

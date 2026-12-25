@@ -75,6 +75,7 @@ import { looksLikeLockedWiringSwitch, looksLikeWiringQuestion } from "../wiring-
 import { socialLine, type SocialContext, type SocialKind } from "../conversation-style";
 import { backgroundNotice } from "../voice-session";
 import { handleOwnerWork } from "../owner-work";
+import { personalDesk } from "../personal-desk";
 import { describeUserProfile } from "./user-profile";
 import { describeFridayBehaviour } from "./identity";
 import { PROJECT_IDENTITY } from "./project-identity";
@@ -539,6 +540,81 @@ const FIX_ASK = /\b(fix|solve|resolve|troubleshoot|what does this (error|mean))\
 const OPEN_ENDED =
   /\b(write|essay|poem|story|explain|summari[sz]e|translate|refactor|design|brainstorm|compare|analy[sz]e|generate|draft|why does|how does|teach me)\b/i;
 
+/**
+ * "Kya tum pdf merge kar sakti ho", "can you download a video": about work a toolkit does with a file, which the table
+ * of formats FRIDAY reads and makes knows nothing of.
+ */
+const OTHER_WORK =
+  /\b(?:merge|join|split|compress|shrink|rotate|crop|resize|trim|download|record|encrypt|lock|unlock|protect|watermark|rename|sort|jod|jodo|kaat|kato|chhota|sign|extract|clean|cut)\b/i;
+
+/* ------------------------------------------------------- the owner's own list */
+
+const LIST_NAMES = "(?:to-?do(?:s|\\s+list)?|tasks?(?:\\s+list)?)";
+/** "add buy milk to my tasks", "buy milk task list me daalo", "दूध लाना टास्क लिस्ट में डालो": the thing to write down. */
+const TASK_ORDERS = [
+  new RegExp(
+    `^(?:please\\s+)?(?:add|put|write)\\s+(.+?)\\s+(?:to|in|on|into)\\s+(?:my\\s+|the\\s+)?${LIST_NAMES}[.!]?$`,
+    "i",
+  ),
+  new RegExp(
+    `^(.+?)\\s+(?:ko\\s+)?(?:meri\\s+|mere\\s+|apni\\s+)?${LIST_NAMES}\\s+(?:me|mein|main|par|pe)\\s+(?:daa?l(?:o|\\s+do)?|add\\s*kar(?:o|\\s*do)?|likh(?:o|\\s+do)|jod(?:o|\\s+do)|rakh(?:o|\\s+do))[.!]?$`,
+    "i",
+  ),
+  /^(.+?)\s+(?:को\s+)?(?:मेरी\s+)?(?:टास्क|टू-?डू|काम(?:ों)?)(?:\s+की)?(?:\s*(?:लिस्ट|सूची))?\s+में\s+(?:डाल(?:ो|\s+दो)|जोड़(?:ो|\s+दो)|लिख(?:ो|\s+दो)|ऐड\s+कर(?:ो|\s+दो))[।.!]?$/u,
+];
+
+/** "Save a note: the wifi code is on the fridge", "note down the plumber comes on friday". */
+const NOTE_ORDER =
+  /^(?:please\s+)?(?:(?:save|make|take|add|write)\s+(?:a\s+)?(?:quick\s+)?note\s*(?:that\b|:|-)|note\s+(?:this\s+)?down\b[:,]?)\s*(\S.{2,})$/is;
+
+/** An order to add to the list in the one form the desk reads; any other line as it is. */
+function taskOrder(text: string): string {
+  for (const pattern of TASK_ORDERS) {
+    const thing = pattern.exec(text)?.[1]?.trim();
+    if (thing && !/^(?:it|this|that|these|ise|isko|usko|ye|yeh|इसे|इसको|यह)$/iu.test(thing))
+      return `add task ${thing}`;
+  }
+  const note = NOTE_ORDER.exec(text)?.[1]?.trim();
+  if (note && !/^(?:it|this|that)[.!]?$/i.test(note)) return `note that: ${note}`;
+  return text;
+}
+
+/** "Delete my tasks", "move my tasks to Office": the planner's work, not a question for the list. */
+const OWN_LIST_CHANGE =
+  /^(?:please\s+)?(?:delete|remove|clear|move|export|change|sort|plan|break|reopen|edit)\b.*\btasks?\b/i;
+/** A birthday is in the contacts. "Whose birthday is this week" names no payee of the books. */
+const BIRTHDAY = /\b(?:birthdays?|bdays?|janam\s?din|anniversary)\b|जन्मदिन|जन्म\s*दिन/iu;
+
+/** "What are my reminders", "mere reminders dikhao", "मेरे रिमाइंडर": the ones set in chat and by a toolkit are one list. */
+const REMINDER_LIST =
+  /^(?:please\s+)?(?:(?:show|list|read|tell|what(?:'s| are| is)?|which|any)\b.{0,24}\b(?:my|have|set)\b.{0,12}\breminders?|(?:mere|meri|mera|koi|kaun\s*(?:se)?|kitne)\s+(?:saare\s+|sab\s+)?reminders?\b.{0,24}|reminders?\s+(?:dikhao|batao|list)|(?:मेरे|मेरी|कोई|कितने)\s+(?:सारे\s+)?(?:रिमाइंडर|रिमाइंडर्स).{0,24})[?.!।]*$/iu;
+
+async function reminderList(): Promise<string> {
+  await personalDesk.ready();
+  await personalDesk.importToolReminders();
+  const open = personalDesk
+    .list()
+    .filter((task) => task.dueAt !== null)
+    .sort((a, b) => a.dueAt! - b.dueAt!);
+  if (!open.length) return 'No reminder is set. Say "remind me to …" with a time.';
+  return open
+    .slice(0, 20)
+    .map((task) => `• ${task.title} (${localTimes(new Date(task.dueAt!).toISOString())})`)
+    .join("\n");
+}
+
+/** A moment as the owner reads it on his clock, in place of a machine's timestamp. */
+const localTimes = (text: string): string =>
+  text.replace(/\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z\b/g, (stamp) =>
+    new Date(stamp).toLocaleString(undefined, {
+      weekday: "short",
+      day: "numeric",
+      month: "short",
+      hour: "numeric",
+      minute: "2-digit",
+    }),
+  );
+
 /* --------------------------------------------------------------- responder */
 
 export type BaselineContext = {
@@ -690,8 +766,18 @@ export function baselineRespond(prompt: string, session?: BaselineContext): Base
 
   // 2. owner-work (desk / books / tender) before generic date/math so a CSV
   // header of "Date,Amount" is not stolen as "what is the date".
-  const work = handleOwnerWork(text);
+  if (REMINDER_LIST.test(text))
+    return {
+      handled: true,
+      kind: "knowledge",
+      text: "",
+      confidence: 0.92,
+      resolve: reminderList,
+    };
+  const work =
+    OWN_LIST_CHANGE.test(text) || BIRTHDAY.test(text) ? null : handleOwnerWork(taskOrder(text));
   if (work) {
+    work.text = localTimes(work.text);
     if (work.action) {
       return {
         handled: true,
@@ -925,7 +1011,7 @@ export function baselineRespond(prompt: string, session?: BaselineContext): Base
   // 6b. "can you read or make X" — answered from the format registry, not from memory
   {
     const formats =
-      ABOUT_ONE_FILE.test(text) || /^\s*where\b/i.test(text)
+      ABOUT_ONE_FILE.test(text) || OTHER_WORK.test(text) || /^\s*where\b/i.test(text)
         ? null
         : answerFormatQuestion(text, prefersHinglish(text));
     if (formats) return reply("capabilities", formats, 0.9);

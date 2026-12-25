@@ -522,7 +522,8 @@ function create(deps = {}) {
             (b.match(/[,;\t|]/g) || []).length > (a.match(/[,;\t|]/g) || []).length ? b : a,
           "",
         );
-      return { ok: true, name, grid: csv.parse(source, { delimiter: csv.sniff(widest) }).rows };
+      const parsed = csv.parse(source, { delimiter: csv.sniff(widest) });
+      return { ok: true, name, grid: parsed.rows, truncated: parsed.truncated };
     }
     if (/\.(?:xlsx|xlsm)$/i.test(file)) {
       if (bytes.length > 4 && bytes.readUInt32BE(0) === 0xd0cf11e0)
@@ -538,7 +539,7 @@ function create(deps = {}) {
         : sheets.find((s) => !readStatement(s.rows, input).error) || sheets[0];
       if (!sheet)
         return fail(`No sheet “${input.sheet}”. Sheets: ${sheets.map((s) => s.name).join(", ")}.`);
-      return { ok: true, name, sheet: sheet.name, grid: sheet.rows };
+      return { ok: true, name, sheet: sheet.name, grid: sheet.rows, truncated: sheet.truncated };
     }
     return fail(
       "A statement is read from .csv, .tsv or .xlsx. Save an .xls or a PDF statement as one of these first (most banks offer CSV or Excel).",
@@ -559,6 +560,9 @@ function create(deps = {}) {
       name: at.name,
       ...(at.sheet ? { sheet: at.sheet } : {}),
       ...got,
+      cut: at.truncated
+        ? `Only the first ${at.grid.length.toLocaleString("en-IN")} rows of the file were read; the rows below them are not counted.`
+        : "",
       spent: sum("expense"),
       received: sum("income"),
       from: days[0],
@@ -591,6 +595,7 @@ function create(deps = {}) {
       skipped: got.skipped.slice(0, 50),
       skippedCount: got.skipped.length,
       balance: got.balance,
+      ...(got.cut ? { truncated: true, note: got.cut } : {}),
       answer: [
         `${got.name}: ${plural(got.rows.length, "row")} from ${got.from} to ${got.to}, spent ${show(got.spent)}, received ${show(got.received)}.`,
         `Columns: ${Object.entries(got.mapping)
@@ -598,6 +603,7 @@ function create(deps = {}) {
           .join(", ")}; dates are read ${got.dateOrder === "dmy" ? "day first" : "month first"}.`,
         balanceWords(got.balance),
         ...(got.skipped.length ? [`${got.skipped.length} lines are no transactions.`] : []),
+        ...(got.cut ? [got.cut] : []),
         ...got.rows
           .slice(0, 5)
           .map(
@@ -664,6 +670,7 @@ function create(deps = {}) {
       from: got.from,
       to: got.to,
       skippedLines: got.skipped.length,
+      ...(got.cut ? { truncated: true, note: got.cut } : {}),
       answer: [
         `Imported ${plural(total.added, "row")} from ${got.name} (${got.from} to ${got.to}).`,
         ...(total.duplicates
@@ -671,6 +678,7 @@ function create(deps = {}) {
           : []),
         ...(total.refused ? [`${total.refused} could not be saved.`] : []),
         balanceWords(got.balance),
+        ...(got.cut ? [got.cut] : []),
       ].join(" "),
     };
   }

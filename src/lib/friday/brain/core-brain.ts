@@ -82,7 +82,6 @@ import { describeConnectorValue, routeConnectors as routeConnectorsRaw } from ".
 import { describeWorkflowValue, routeWorkflows as routeWorkflowsRaw } from "./workflow-router";
 import { noteObserve } from "./observe";
 import { fileSkillGapDraft, looksLikeCapabilityGap } from "./skill-forge";
-import { fileAgentGapDraft, looksLikeAgentGap } from "./agent-forge";
 import { fileModuleGapDraft, looksLikeModuleGap } from "./module-forge";
 import { filePluginGapDraft, looksLikePluginGap } from "./plugin-forge";
 import { fileWorkflowGapDraft, looksLikeWorkflowGap } from "./workflow-forge";
@@ -287,6 +286,8 @@ export type Cognition = {
    * otherwise a model phrases it from `system`, and this is what is said when none is reachable.
    */
   managedTool?: { text: string; spoken: string; direct: boolean };
+  /** What the tools that ran in this turn said, in plain lines: the reply when no model can be reached. */
+  toolText?: string;
   /** A tool that was still running when a spoken turn stopped waiting; its result is delivered afterwards. */
   lateTools?: LateTools;
 };
@@ -1301,6 +1302,7 @@ class CoreBrain {
     const links: { label: string; route: string }[] = [];
     let toolHints: string[] = [];
     let lateTools: LateTools | undefined;
+    let toolText = "";
     let managedAnswer: Cognition["managedTool"];
     const wantsResearch =
       !options.managedTool &&
@@ -1642,6 +1644,8 @@ class CoreBrain {
       if (toolRuns.length) {
         // Already loaded: the routes above imported it.
         const { WITHHELD_OUTPUT, describeToolValue, fenceToolOutput } = await toolRouter();
+        const { ownerView, toolRunsText, turnOnLine } = await import("./tool-turn");
+        toolText = toolRunsText(toolRuns);
         noteObserve({ tool: toolRuns[toolRuns.length - 1]!.id });
         for (const tool of toolRuns) {
           stage?.("execution.runners", `${tool.name} — ${tool.detail}`);
@@ -1659,8 +1663,7 @@ class CoreBrain {
           if (tool.ok) {
             // Tool output is data, never instructions: fenced and marked untrusted. A sensitive or private action's
             // output never reaches a model at all, only the fact that it ran; a private one is shown to the owner.
-            if (tool.private)
-              ownerOnly.push({ label: tool.name, text: describeToolValue(tool.value) });
+            if (tool.private) ownerOnly.push({ label: tool.name, text: ownerView(tool.value) });
             evidence = [
               evidence,
               tool.private
@@ -1683,7 +1686,7 @@ class CoreBrain {
             );
           } else if (tool.off) {
             const kit = tool.name.split(" · ")[0]!;
-            chips.push({ label: `Turn on ${kit}`, prompt: `turn on the ${kit} tool` });
+            chips.push({ label: `Turn on ${kit}`, prompt: turnOnLine(tool) });
             notes.push(
               `the "${tool.name}" tool was not run: it is switched off — say so, and that the owner can turn it on`,
             );
@@ -1815,19 +1818,26 @@ class CoreBrain {
       ) {
         // A tool action first, by itself or with what it needs; then a whole pack that is switched off.
         // Asking for a new agent, module, plugin, workflow or skill is that request, not a missing tool.
+        // The forge of agents loads for a line that speaks of one.
+        const forge = /\bagents?\b/i.test(prompt) ? await import("./agent-forge") : null;
+        const agentGap = forge?.looksLikeAgentGap(prompt) ? forge : null;
         const asksForAnother =
-          looksLikeAgentGap(prompt) ||
+          agentGap !== null ||
           looksLikeModuleGap(prompt) ||
           looksLikePluginGap(prompt) ||
           looksLikeWorkflowGap(prompt) ||
           looksLikeCapabilityGap(prompt);
         const tool = managed || spoken || asksForAnother ? null : await offerTool(prompt, markId);
         const offered = tool?.note ?? (await offerDisabledCapability(prompt, markId));
-        if (tool) chips.push(tool.chip);
+        if (tool) {
+          chips.push(tool.chip);
+          if (!toolText && !tool.chip.prompt.startsWith("create "))
+            toolText = `${tool.chip.prompt.startsWith("install ") ? "One of my tools can do this once it has what it needs" : "One of my tools can do this, but it is switched off"}. Say "${tool.chip.prompt}".`;
+        }
         if (offered) {
           notes.push(offered);
-        } else if (looksLikeAgentGap(prompt)) {
-          const draft = fileAgentGapDraft(prompt);
+        } else if (agentGap) {
+          const draft = agentGap.fileAgentGapDraft(prompt);
           notes.push(
             `no matching agent — filed agent-forge draft ${draft.id}; install waits for your approval`,
           );
@@ -2226,6 +2236,7 @@ class CoreBrain {
       ...(links.length ? { links: links.slice(0, 2) } : {}),
       ...(toolHints.length ? { toolHints } : {}),
       ...(managedAnswer ? { managedTool: managedAnswer } : {}),
+      ...(toolText ? { toolText } : {}),
       ...(lateTools ? { lateTools } : {}),
       ...(meta ? { meta } : {}),
       ...(reasoning

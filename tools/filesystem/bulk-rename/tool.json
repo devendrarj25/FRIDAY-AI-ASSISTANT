@@ -74,7 +74,7 @@
         "properties": {
           "folder": {
             "type": "string",
-            "description": "The folder whose files are renamed, relative to the FRIDAY folder or a folder you allowed.",
+            "description": "The folder whose files are renamed, relative to the FRIDAY folder or a folder you allowed. Downloads, Documents, Desktop, Pictures, Videos and Music work by name.",
             "maxLength": 4096
           },
           "rule": {
@@ -243,7 +243,7 @@
         "properties": {
           "folder": {
             "type": "string",
-            "description": "The folder whose files are renamed, relative to the FRIDAY folder or a folder you allowed.",
+            "description": "The folder whose files are renamed, relative to the FRIDAY folder or a folder you allowed. Downloads, Documents, Desktop, Pictures, Videos and Music work by name.",
             "maxLength": 4096
           },
           "find": {
@@ -327,7 +327,7 @@
         "properties": {
           "folder": {
             "type": "string",
-            "description": "The folder whose files are renamed, relative to the FRIDAY folder or a folder you allowed.",
+            "description": "The folder whose files are renamed, relative to the FRIDAY folder or a folder you allowed. Downloads, Documents, Desktop, Pictures, Videos and Music work by name.",
             "maxLength": 4096
           },
           "text": {
@@ -429,7 +429,7 @@
         "properties": {
           "folder": {
             "type": "string",
-            "description": "The folder whose files are renamed, relative to the FRIDAY folder or a folder you allowed.",
+            "description": "The folder whose files are renamed, relative to the FRIDAY folder or a folder you allowed. Downloads, Documents, Desktop, Pictures, Videos and Music work by name.",
             "maxLength": 4096
           },
           "source": {
@@ -490,6 +490,8 @@
       "keywords": ["exif", "camera name", "photo date", "rename photos"],
       "phrases": [
         "rename the photos in {folder} by date and camera",
+        "rename all photos in {folder}",
+        "{folder} ki photos ka naam badlo",
         "name the pictures in {folder} from their exif",
         "{folder} ki photos ka naam camera aur date se rakho",
         "{folder} की फोटो के नाम कैमरा और तारीख से रखो"
@@ -503,7 +505,7 @@
         "properties": {
           "folder": {
             "type": "string",
-            "description": "The folder whose files are renamed, relative to the FRIDAY folder or a folder you allowed.",
+            "description": "The folder whose files are renamed, relative to the FRIDAY folder or a folder you allowed. Downloads, Documents, Desktop, Pictures, Videos and Music work by name.",
             "maxLength": 4096
           },
           "pattern": {
@@ -562,7 +564,7 @@
         "properties": {
           "folder": {
             "type": "string",
-            "description": "The folder whose files are renamed, relative to the FRIDAY folder or a folder you allowed.",
+            "description": "The folder whose files are renamed, relative to the FRIDAY folder or a folder you allowed. Downloads, Documents, Desktop, Pictures, Videos and Music work by name.",
             "maxLength": 4096
           },
           "style": {
@@ -632,7 +634,7 @@
         "properties": {
           "folder": {
             "type": "string",
-            "description": "The folder whose files are renamed, relative to the FRIDAY folder or a folder you allowed.",
+            "description": "The folder whose files are renamed, relative to the FRIDAY folder or a folder you allowed. Downloads, Documents, Desktop, Pictures, Videos and Music work by name.",
             "maxLength": 4096
           },
           "separator": {
@@ -691,7 +693,7 @@
         "properties": {
           "folder": {
             "type": "string",
-            "description": "The folder whose files are renamed, relative to the FRIDAY folder or a folder you allowed.",
+            "description": "The folder whose files are renamed, relative to the FRIDAY folder or a folder you allowed. Downloads, Documents, Desktop, Pictures, Videos and Music work by name.",
             "maxLength": 4096
           },
           "to": {
@@ -756,7 +758,7 @@
         "properties": {
           "folder": {
             "type": "string",
-            "description": "The folder whose files are renamed, relative to the FRIDAY folder or a folder you allowed.",
+            "description": "The folder whose files are renamed, relative to the FRIDAY folder or a folder you allowed. Downloads, Documents, Desktop, Pictures, Videos and Music work by name.",
             "maxLength": 4096
           },
           "list": {

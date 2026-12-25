@@ -14,6 +14,7 @@ import { Loader2, Plug, RefreshCw, Search, Trash2, Zap } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/friday/AppShell";
 import { FilterTabs, HudPanel, StatTile, StatusPill } from "@/components/friday/ui";
+import { McpServersPanel } from "@/components/friday/McpServersPanel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -618,6 +619,7 @@ function ConnectorsPage() {
         </div>
 
         <McpServerPanel />
+        <McpServersPanel />
 
         {!supported && (
           <HudPanel title="Desktop only">

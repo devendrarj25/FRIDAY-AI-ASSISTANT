@@ -513,7 +513,7 @@ describe("desktop.tool_call: the kernel's model runs one catalogue action", () =
       'message.type === "desktop.tool_call") void answerDesktopToolCall(message.data || {})',
     );
     expect(MAIN).toContain('sendSessionKernel("desktop.tool_result", { callId, result })');
-    const call = MAIN.slice(MAIN.indexOf("async function desktopToolCall(request)"));
+    const call = MAIN.slice(MAIN.indexOf("async function desktopToolCall(request"));
     expect(call.slice(0, call.indexOf("\n}\n"))).toContain(
       'invokeCatalogTool(id, args, { via: options?.via || "model" })',
     );

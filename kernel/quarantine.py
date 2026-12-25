@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -35,24 +36,41 @@ ORDERS, REMOVED = _load()
 RULES_LOADED = bool(ORDERS)
 
 
-def _pieces(text: str) -> list[str]:
-    return [p for p in re.split(r"(?<=[.!?])\s+|\n+", text) if p.strip()]
+#: How many of the first rules also read across one line break. They name orders no ordinary list or log spells over two
+#: lines ("ignore all / previous instructions"); the others ("format … / files …") would cut plain data.
+WRAPPED = 2
+
+
+def _plain(text: str) -> str:
+    """The words as a reader sees them: no invisible characters, look-alike widths folded, spaces made even."""
+    shown = "".join(ch for ch in unicodedata.normalize("NFKC", text) if unicodedata.category(ch) != "Cf")
+    return " ".join(shown.split())
+
+
+def _pieces(text: str) -> list[tuple[str, bool]]:
+    """Sentences and lines, each with whether only one line break stands between it and the next."""
+    parts = re.split(r"((?<=[.!?])\s+|\n+)", text)
+    found = [(parts[at], "".join(parts[at + 1 : at + 2])) for at in range(0, len(parts), 2)]
+    return [(piece, gap == "\n" and piece.rstrip()[-1] not in ".!?") for piece, gap in found if piece.strip()]
 
 
 def clean_text(text: str) -> tuple[str, int]:
     """(text with order-like sentences replaced by one marker, how many were cut)."""
     if len(text) < MIN_LENGTH:
         return text, 0
-    kept: list[str] = []
-    cut = 0
-    for piece in _pieces(text):
-        if any(rule.search(piece) for rule in ORDERS):
-            cut += 1
-            if cut == 1:
-                kept.append(REMOVED)
-            continue
-        kept.append(piece)
-    return (" ".join(kept) if cut else text), cut
+    pieces = [(piece, _plain(piece), wraps) for piece, wraps in _pieces(text)]
+    orders = [any(rule.search(plain) for rule in ORDERS) for _, plain, _ in pieces]
+    for at, (_, plain, wraps) in enumerate(pieces[:-1]):
+        if wraps and not (orders[at] or orders[at + 1]):
+            both = f"{plain} {pieces[at + 1][1]}"
+            if any(rule.search(both) for rule in ORDERS[:WRAPPED]):
+                orders[at] = orders[at + 1] = True
+    cut = sum(orders)
+    if not cut:
+        return text, 0
+    first = orders.index(True)
+    kept = [REMOVED if at == first else row[0] for at, row in enumerate(pieces) if at == first or not orders[at]]
+    return " ".join(kept), cut
 
 
 def clean_value(value: Any) -> tuple[Any, int]:

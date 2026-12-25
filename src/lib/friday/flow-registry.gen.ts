@@ -940,6 +940,34 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "connectors:mcp-approve",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "connectors:mcp-exposure",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "connectors:mcp-pending",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "connectors:mcp-refresh",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "connectors:mcp-remove",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "connectors:mcp-save",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "connectors:mcp-servers",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "connectors:oauth-start",
       file: "electron/main.cjs",
     },
@@ -9761,8 +9789,8 @@ export const FLOW_REGISTRY = {
       total: 1033,
     },
     ipc: {
-      mapped: 630,
-      total: 630,
+      mapped: 637,
+      total: 637,
     },
     kernel: {
       mapped: 14,

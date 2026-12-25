@@ -16563,6 +16563,58 @@ ipcMain.handle("connectors:phone-confirm", async (_e, id, values) => {
   return result;
 });
 
+// The outside MCP servers FRIDAY uses. Only FRIDAY's own window may ask (toolLifeHandler); no model tool, MCP client or
+// kernel call reaches these, and an approval names the exact definition the owner was shown.
+const mcpServersChanged = (id) => send("connectors:changed", { id: String(id || ""), mcp: true });
+ipcMain.handle(
+  "connectors:mcp-servers",
+  toolLifeHandler(() => {
+    // A list the server changed by itself reaches the open page as well.
+    connectors.onMcpCatalog(mcpServersChanged);
+    return connectors.listMcpServers(getWorkspaceRoot());
+  }),
+);
+ipcMain.handle(
+  "connectors:mcp-pending",
+  toolLifeHandler(() => connectors.pendingMcpTools(getWorkspaceRoot())),
+);
+ipcMain.handle(
+  "connectors:mcp-approve",
+  toolLifeHandler((id, tool, seen) => {
+    const result = connectors.approveMcpTool(getWorkspaceRoot(), id, tool, seen);
+    mcpServersChanged(id);
+    return result;
+  }),
+);
+ipcMain.handle(
+  "connectors:mcp-refresh",
+  toolLifeHandler(async (id) => {
+    const { ok, error } = await connectors.refreshMcpCatalog(getWorkspaceRoot(), id);
+    mcpServersChanged(id);
+    return ok ? { ok } : { ok: false, error: String(error || "The server did not answer.") };
+  }),
+);
+ipcMain.handle(
+  "connectors:mcp-save",
+  toolLifeHandler(async (server, secrets) => {
+    const result = await connectors.saveMcpServer(getWorkspaceRoot(), server, secrets || {});
+    if (result.ok) mcpServersChanged(result.server.id);
+    return result;
+  }),
+);
+ipcMain.handle(
+  "connectors:mcp-remove",
+  toolLifeHandler(async (id) => {
+    const result = await connectors.removeMcpServer(getWorkspaceRoot(), id);
+    if (result.ok) mcpServersChanged(id);
+    return result;
+  }),
+);
+ipcMain.handle(
+  "connectors:mcp-exposure",
+  toolLifeHandler((options) => connectors.mcpToolExposure(getWorkspaceRoot(), options || {})),
+);
+
 /**
  * What the MCP desk server is built from: the desktop's own owners, passed in, never a second copy. Every dep is read-only
  * or goes through the same gate as an in-app call (authorizeToolCall). The server stays off until the owner turns it on,

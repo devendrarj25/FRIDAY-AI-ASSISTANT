@@ -3,8 +3,8 @@
   "name": "Calculator & Time",
   "version": "2.0.0",
   "category": "math",
-  "summary": "Sum, average, round, clamp and percent; random numbers and UUIDs; the time now; parse, format and shift dates.",
-  "description": "Small, exact maths and date work done locally: list sums and averages, rounding, clamping, percentages, random integers, UUIDs, the current time in unix, local or time-zone form, ISO date parsing and formatting, adding days, weekday names and readable durations.",
+  "summary": "Sum, average, round, clamp and percent; random numbers and UUIDs; the time now; parse, format and shift dates; days between two dates.",
+  "description": "Small, exact maths and date work done locally: list sums and averages, rounding, clamping, percentages, random integers, UUIDs, the current time in unix, local or time-zone form, ISO date parsing and formatting, adding days, the days, weeks and months between two dates, weekday names and readable durations.",
   "entry": "index.cjs",
   "enabled": true,
   "permissions": [],
@@ -37,6 +37,8 @@
     "kind",
     "locale",
     "days",
+    "from",
+    "to",
     "ms"
   ],
   "approvalPrompt": "FRIDAY wants to use the Calculator & Time toolkit. Allow this?",
@@ -237,6 +239,54 @@
         "{text} me {days} din jodo",
         "{text} को कौन सा दिन है",
         "what day was {text}"
+      ]
+    },
+    "between": {
+      "summary": "Count the days between two dates, also in weeks and in years, months and days",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": [
+        "days between",
+        "date difference",
+        "weeks between",
+        "months between",
+        "days until",
+        "days since"
+      ],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "The first date: 2027-01-05, 5/1/2027 (day first), 5 January or aaj. Leave out for today.",
+            "maxLength": 100
+          },
+          "to": {
+            "type": "string",
+            "description": "The second date, in the same forms. Leave out for today; one of the two is needed.",
+            "maxLength": 100
+          }
+        }
+      },
+      "example": {
+        "from": "2027-01-05",
+        "to": "2027-03-20"
+      },
+      "approvalPrompt": null,
+      "phrases": [
+        "days between {from} and {to}",
+        "how many weeks between {from} and {to}",
+        "difference between {from} and {to}",
+        "how many days until {to}",
+        "how many days since {from}",
+        "{from} se {to} tak kitne din hain",
+        "{from} aur {to} ke beech kitne din hain",
+        "{from} से {to} तक कितने दिन हैं"
       ]
     },
     "duration": {

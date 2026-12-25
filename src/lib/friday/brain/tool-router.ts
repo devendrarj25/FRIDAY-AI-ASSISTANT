@@ -547,14 +547,21 @@ type Request = {
   orders: boolean;
 };
 
+/** "volume 10 percent kam karo" is "volume 10 kam karo": a level is always out of a hundred. */
+const plainLevel = (text: string): string =>
+  /volume|brightness|awaa?z|आवाज|ब्राइटनेस/iu.test(text)
+    ? text.replace(/(?<=(?<![\p{L}\p{N}.])\d{1,3})\s*(?:%|percent|प्रतिशत)(?=\s|$)/giu, "")
+    : text;
+
 const requestOf = (prompt: string, book: PhraseBook<string>): Request => {
   const { command } = commandPart(prompt);
-  const said = meaningWords(writeNumbers(command));
+  const numbered = plainLevel(writeNumbers(command));
+  const said = meaningWords(numbered);
   const shape = orderShape(command);
   return {
     text: routable(command).toLowerCase(),
     said,
-    raw: foldScript(barePercent(writeNumbers(command))),
+    raw: foldScript(barePercent(numbered)),
     kinds: new Set(pieces(command).paths.map(kindOfPath).filter(Boolean)),
     book,
     talk: !shape.order,
@@ -633,6 +640,8 @@ function scoreEntryAt(request: Request, entry: ActionEntry): Scored {
   }
   const phrased = phraseHit(request, action);
   const { alike, covered } = request.book.likeness(request.said, actionKey(tool, action.name));
+  if ((phrased?.score ?? 0) < 0.95 && asksDaysBetween(request, action))
+    return { score: 0.95, close: 0.95, pos: 0 };
   // The action has example phrases: single words of it said in some other sentence are weak evidence, and a story,
   // a "how do I" or an "if" is no request at all unless a phrase itself says it that way.
   const gap = 0.65 * (1 - covered) + (request.talk ? 0.25 : 0);
@@ -671,6 +680,22 @@ function scoreEntryAt(request: Request, entry: ActionEntry): Scored {
     ...(phrased && phrased.score >= best ? { by: phrased.by! } : {}),
   };
 }
+
+const HOW_MANY_DAYS =
+  /(?<![\p{L}\p{M}])(?:how many|kitn[ei]|कितने)\s+(?:days?|weeks?|months?|din|haft[ae]|mahin[ae]|दिन|हफ़?्ते|महीने)(?![\p{L}\p{M}])/iu;
+const FROM_DAY_TO_DAY =
+  /(?<![\p{L}\p{M}])(?:between|from|until|till|since|left|se|tak|beech|bich|से|तक|बीच)(?![\p{L}\p{M}])/iu;
+/** "31 march tak kitne din bache hain", "how many days from X to Y": a count from day to day, in whatever order. */
+const asksDaysBetween = (request: Request, action: ToolActionInfo): boolean => {
+  const { from, to } = action.params?.properties ?? {};
+  if (!from || !to || !namesDate(from) || !namesDate(to)) return false;
+  return (
+    HOW_MANY_DAYS.test(request.raw) &&
+    FROM_DAY_TO_DAY.test(request.raw) &&
+    datesIn(request.raw).length > 0 &&
+    !/\b(?:working|business|holidays?|chhu?tt\S*|weather|rain|barish)\b|छुट्ट/iu.test(request.raw)
+  );
+};
 
 /** The phrase is this very order in another spelling or script ("गाना बंद करो" is "gaana band karo"). */
 function sameOrder(request: Request, phrase: string): boolean {
@@ -976,6 +1001,7 @@ function slotValue(
   if (quoted) return value;
   // "from" and "to" next to an amount are currencies, next to a value units.
   const side = /^(?:from|to)$/.test(name);
+  if (side && namesDate(schema)) return dateWords(value);
   if (side && "amount" in properties) return currencyOf(value);
   if (side && "value" in properties) return UNIT_NAME.test(value) ? value : undefined;
   if (name === "pages") return pageRange(value);
@@ -1093,6 +1119,21 @@ const CODE_SHAPES: [RegExp, RegExp][] = [
  */
 const takesFolderName = (schema: ToolParamSchema) => /\bDownloads\b/.test(aboutOf(schema));
 const HOME_FOLDER = "downloads?|documents|desktop|pictures|videos|music";
+const HOME_FOLDER_HINDI: [RegExp, string][] = (
+  [
+    ["डाउनलोड(?:्स|स)?", "downloads"],
+    ["(?:डॉ|डा)क्यू?मेंट(?:्स|स)?", "documents"],
+    ["डे(?:स्क|क्स)टॉप", "desktop"],
+    ["पिक्चर(?:्स|स)?", "pictures"],
+    ["म्यूज़?िक", "music"],
+  ] as const
+).map(([spelled, name]) => [
+  new RegExp(`(?<![\\p{L}\\p{M}])${spelled.normalize("NFC")}(?![\\p{L}\\p{M}])`, "giu"),
+  name,
+]);
+/** The folder names in Hindi letters as Windows writes them. */
+const homeFolders = (text: string): string =>
+  HOME_FOLDER_HINDI.reduce((out, [re, name]) => out.replace(re, name), text.normalize("NFC"));
 const wholeFolder = (value: string): string | undefined =>
   folderNamed(
     value.replace(/^(?:the|my|mere|meri|mera)\s+|\s+(?:folder|directory)$/giu, ""),
@@ -1100,7 +1141,9 @@ const wholeFolder = (value: string): string | undefined =>
     "$",
   );
 function folderNamed(text: string, before: string, after: string): string | undefined {
-  const name = new RegExp(`${before}(${HOME_FOLDER})${after}`, "iu").exec(text)?.[1]?.toLowerCase();
+  const name = new RegExp(`${before}(${HOME_FOLDER})${after}`, "iu")
+    .exec(homeFolders(text))?.[1]
+    ?.toLowerCase();
   return name === "download" ? "downloads" : name;
 }
 
@@ -1526,6 +1569,7 @@ export function scoredActions(prompt: string, tools: ToolPackManifest[]): Action
       routableEntry(pick) &&
       !(vague && asksForQuery(pick, prompt)) &&
       !asksForFile(pick, prompt, vague) &&
+      !namesNoDate(pick, prompt) &&
       !onlyMentions(pick),
   );
   const change = ranked.find(changesThings);
@@ -1610,8 +1654,24 @@ function missingTarget(action: ToolActionInfo, args: Record<string, unknown>): s
     ["name", "pid"],
   ] as const)
     if (name in properties && id in properties && !(name in args) && !(id in args)) return [name];
+  return needsOne(properties, args);
+}
+
+/** "Volume karo" gives neither a level nor a direction, "diwali tak kitne din" no date: what is still to be said. */
+function needsOne(
+  properties: Record<string, ToolParamSchema>,
+  args: Record<string, unknown>,
+): string[] {
+  const without = (...names: string[]) =>
+    names.every((name) => name in properties && !(name in args));
+  if (without("level", "change")) return ["level"];
+  if (without("from", "to") && namesDate(properties["from"]!)) return ["from"];
   return [];
 }
+
+/** Asked how long until a day the request does not name as a date ("days until diwali"): that is no sum to do here. */
+const namesNoDate = (pick: ActionPick, prompt: string) =>
+  needsOne(pick.action?.params?.properties ?? {}, argsFor(pick, prompt).args)[0] === "from";
 
 export function chooseTools(
   prompt: string,
@@ -2403,7 +2463,11 @@ export function extractArgs(
         // "in downloads", "downloads folder", "desktop ki files": the folder by its everyday name.
         const known =
           folderNamed(said, "\\b(?:in|from|of|inside|on) (?:the |my )?", "\\b") ??
-          folderNamed(said, "\\b", "(?= (?:folder|directory|me|mein|ka|ki|ke|se)\\b)");
+          folderNamed(
+            said,
+            "\\b",
+            "(?= (?:(?:folder|directory|me|mein|ka|ki|ke|se)\\b|(?:फ़?ोल्डर|में|का|की|के|से)(?!\\p{L})))",
+          );
         if (known) out[name] = known;
       }
     } else if (PLACE_PARAM.test(name)) {
@@ -2443,6 +2507,11 @@ export function extractArgs(
     if (code || named) out[name] = (code || named)!;
   }
   numberArgs(p.rest, properties, required, quantities, out);
+  // "Add 45 days to 5 January": the number of days says what to do with the date.
+  if (out["days"] !== undefined && properties["op"]?.enum?.includes("add_days"))
+    out["op"] ??= "add_days";
+  dateArgs(said, properties, out);
+  levelOrChange(p.rest, properties, quantities, out);
   lentOrBorrowed(p.rest, properties, out);
   // Booleans: the param's own words in the request ("dry run", "overwrite"), unless they are refused.
   for (const name of names) {
@@ -2593,6 +2662,94 @@ function lentOrBorrowed(
   } else if (english) {
     out["direction"] = /^(?:borrowed|took)$/i.test(english[2]!) ? "lent" : "borrowed";
     out["person"] = english[1];
+  }
+}
+
+const MORE =
+  "up|louder|brighter|higher|increase|raise|boost|badh\\S*|badha\\S*|tez|tej|zyada|jyada|बढ़\\S*|बढ\\S*|तेज़|तेज|ज़्यादा|ज्यादा";
+const LESS =
+  "down|quieter|softer|dim|dimmer|darker|lower|decrease|reduce|less|kam|ghat\\S*|dheem\\S*|dhim\\S*|कम|घट\\S*|धीम\\S*";
+const MOVES = new RegExp(`(?<![\\p{L}\\p{M}])(?:(${MORE})|(${LESS}))(?![\\p{L}\\p{M}])`, "giu");
+const NUMBER = "(\\d{1,3})\\s*(?:%|percent|प्रतिशत)?";
+/** "to 60", "60 tak", "60 pe": where it ends, not how far it goes. */
+const UP_TO = new RegExp(
+  `\\b(?:to|at)\\s+${NUMBER}|${NUMBER}\\s+(?:tak|pe|par|तक|पर)(?!\\S)`,
+  "iu",
+);
+
+/**
+ * A setting that takes a level or a change: "volume 40 karo" is a level, "volume thoda kam karo" a change without a
+ * size, "volume 20 badhao" a change by 20 and "volume 20 tak kam karo" the level 20. Of two directions the last one
+ * said is the order ("awaaz kam hai, badhao").
+ */
+function levelOrChange(
+  rest: string,
+  properties: Record<string, ToolParamSchema>,
+  quantities: Quantity[],
+  out: Record<string, unknown>,
+): void {
+  if (!["level", "change", "by"].every((name) => name in properties)) return;
+  const text = `${foldScript(rest)} ${rest}`;
+  const move = [...foldScript(rest).matchAll(MOVES)].at(-1) ?? [...text.matchAll(MOVES)].at(-1);
+  const amount =
+    out["level"] ??
+    out["by"] ??
+    quantities.find((q) => (!q.unit || q.unit === "percent") && Number.isInteger(q.value))?.value;
+  const target = UP_TO.exec(text);
+  for (const name of ["level", "change", "by"]) delete out[name];
+  if (target) out["level"] = Number(target[1] ?? target[2]);
+  else if (move) {
+    out["change"] = move[1] ? "up" : "down";
+    if (amount !== undefined) out["by"] = amount;
+  } else if (amount !== undefined) out["level"] = amount;
+}
+
+/** Does a "from" or "to" take a date ("The first date: …")? */
+const namesDate = (schema: ToolParamSchema) => /^The (?:first|second) date\b/.test(aboutOf(schema));
+/** The words of one date as said ("5 January", "aaj", "5/1"), or undefined when they name no day. */
+function dateWords(value: string): string | undefined {
+  const text = value.trim().replace(/^(?:the|date)\s+|\s+(?:date|ko|को)$/giu, "");
+  const [date, more] = datesIn(text);
+  return date === text && more === undefined ? text : undefined;
+}
+const MONTH_WORD =
+  "(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*|जनवरी|फ़?रवरी|मार्च|अप्रैल|मई|जून|जुलाई|अगस्त|सित[\\p{L}\\p{M}]+|अक्[\\p{L}\\p{M}]+|नव[\\p{L}\\p{M}]+|दिस[\\p{L}\\p{M}]+";
+const DATE_IN = new RegExp(
+  "(?<![\\p{L}\\p{M}\\p{N}/.-])(?:" +
+    [
+      "\\d{4}-\\d{1,2}-\\d{1,2}",
+      "\\d{1,2}[/.-]\\d{1,2}[/.-]\\d{4}",
+      "\\d{1,2}/\\d{1,2}",
+      `\\d{1,2}(?:st|nd|rd|th)?(?: of)? (?:${MONTH_WORD})(?:,? \\d{4})?`,
+      `(?:${MONTH_WORD}) \\d{1,2}(?:st|nd|rd|th)?(?!\\d)(?:,? \\d{4})?`,
+      "day after tomorrow|today|tomorrow|aaj|kal|parso|आज|कल|परसों",
+    ].join("|") +
+    ")(?![\\p{L}\\p{M}\\p{N}/])",
+  "giu",
+);
+/** The dates a request names, in the order and the words they were said in. */
+const datesIn = (text: string): string[] =>
+  [...text.normalize("NFC").matchAll(DATE_IN)]
+    .map((match) => match[0])
+    .filter((date) => /^\d{1,2}\/\d{1,2}$/.test(date) || momentOf(date)?.day);
+
+/** The two dates of "how long between them"; a single one is where it ends, or where it began ("days since …"). */
+function dateArgs(
+  said: string,
+  properties: Record<string, ToolParamSchema>,
+  out: Record<string, unknown>,
+): void {
+  const { from, to } = properties;
+  if (!from || !to || !namesDate(from) || !namesDate(to)) return;
+  const dates = datesIn(said);
+  if (dates.length > 2) return;
+  const since =
+    /\b(?:since|passed|elapsed|beet\S*|guzr\S*|ho gay\S*|(?:hue|huye)(?: hain)?)\b|बीत|गुज़र|हो गए|हुए/iu;
+  if (dates.length === 2) [out["from"], out["to"]] = dates;
+  else if (dates[0]) {
+    delete out["from"];
+    delete out["to"];
+    out[since.test(said) ? "from" : "to"] = dates[0];
   }
 }
 

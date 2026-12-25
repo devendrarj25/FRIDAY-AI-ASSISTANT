@@ -1,6 +1,7 @@
 // FRIDAY · tools/math/calc-time · Calculator & Time
 //
-// Sum, average, round, clamp and percent; random numbers and UUIDs; the time now; parse, format and shift dates.
+// Sum, average, round, clamp and percent; random numbers and UUIDs; the time now; parse, format and shift dates; the
+// time between two dates.
 // One toolkit, many actions: tool.json declares each action (risk, default, params); run() dispatches on
 // `action`. The moved single-purpose tools live in ./lib; their old ids stay as aliases in tool.json.
 
@@ -40,6 +41,7 @@ const ACTIONS = {
     add_days: "add-days",
     weekday: "weekday-name",
   }),
+  between: pass("days-between"),
   duration: pass("duration-ms"),
 };
 

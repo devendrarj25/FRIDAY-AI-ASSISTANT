@@ -36,6 +36,15 @@ const ONES: Record<string, number> = {
   das: 10,
   gyarah: 11,
   barah: 12,
+  pandrah: 15,
+  fifteen: 15,
+  bees: 20,
+  twenty: 20,
+  pachees: 25,
+  pachis: 25,
+  tees: 30,
+  thirty: 30,
+  paintalis: 45,
 };
 
 const WEEKDAYS = ["somvar", "mangalvar", "budhvar", "guruvar", "shukravar", "shanivar", "ravivar"];
@@ -76,7 +85,9 @@ const SPELLED: [RegExp, string][] = (
     ["को", "ko"],
     ["घंटे|घंटा|घण्टे|घंटों", "ghante"],
     ["मिनट", "minute"],
+    ["सेकंड|सेकेंड|सेकण्ड", "second"],
     ["दिन", "din"],
+    ["महीने|महीना", "mahine"],
     ["हफ्ते|हफ़्ते|हफ्ता", "hafte"],
     ["तारीख|तारीख़", "tarikh"],
     ["हर", "har"],
@@ -100,6 +111,23 @@ const SPELLED: [RegExp, string][] = (
     ["दस", "das"],
     ["ग्यारह", "gyarah"],
     ["बारह", "barah"],
+    ["पंद्रह|पन्द्रह", "pandrah"],
+    ["बीस", "bees"],
+    ["पच्चीस", "pachees"],
+    ["तीस", "tees"],
+    ["पैंतालीस", "paintalis"],
+    ["जनवरी", "january"],
+    ["फरवरी|फ़रवरी", "february"],
+    ["मार्च", "march"],
+    ["अप्रैल", "april"],
+    ["मई", "may"],
+    ["जून", "june"],
+    ["जुलाई", "july"],
+    ["अगस्त", "august"],
+    ["सितंबर|सितम्बर", "september"],
+    ["अक्टूबर|अक्तूबर", "october"],
+    ["नवंबर|नवम्बर", "november"],
+    ["दिसंबर|दिसम्बर", "december"],
     ["somwar|सोमवार", "somvar"],
     ["mangalwar|मंगलवार", "mangalvar"],
     ["budhwar|बुधवार", "budhvar"],
@@ -114,8 +142,9 @@ const SPELLED: [RegExp, string][] = (
 ]);
 
 const AFTER =
-  /(?<![\w.])(\d+(?:\.\d+)?|half an|[a-z]+)\s*(min(?:ute)?s?|ghant[ae]|hours?|hrs?|din|days?|haft[ae]|weeks?)\s+(?:ke baad|baad|me|mein|main|later|from now)\b/g;
-const FROM_NOW = /\bin\s+(\d+|an?|one|two|three)\s+(days?|weeks?)\b/g;
+  /(?<![\w.])(\d+(?:\.\d+)?|half an|[a-z]+)\s*(sec(?:ond)?s?|min(?:ute)?s?|ghant[ae]|hours?|hrs?|din|days?|haft[ae]|weeks?)\s+(?:ke baad|baad|me|mein|main|later|from now)\b/g;
+const FROM_NOW =
+  /\b(?:in|after|within)\s+(\d+(?:\.\d+)?|half an|[a-z]+)\s*(sec(?:ond)?s?|min(?:ute)?s?|ghant[ae]|hours?|hrs?|din|days?|haft[ae]|weeks?)\b/g;
 
 /**
  * The time words of a text in the shapes `parseWhen` reads: one script, one spelling, "2 ghante baad" as "in 120
@@ -138,7 +167,9 @@ function plainWhen(text: string): string {
             ? 1.25
             : parseNumberToken(count);
     if (n === null || !Number.isFinite(n)) return all;
-    if (/^m/.test(unit)) return `in ${Math.round(n)} minutes`;
+    if (/^s/.test(unit)) return `in ${Math.round(n)} seconds`;
+    if (/^m/.test(unit))
+      return Number.isInteger(n) ? `in ${n} minutes` : `in ${Math.round(n * 60)} seconds`;
     if (/^(?:g|h(?!aft))/.test(unit)) return `in ${Math.round(n * 60)} minutes`;
     return `dayplus ${Math.round(n * (/^(?:w|haft)/.test(unit) ? 7 : 1))}`;
   };
@@ -295,14 +326,18 @@ export function parseWhen(text: string): WhenPhrase | null {
       }
     }
   }
-  const relative = raw.match(/\bin\s+(\d+|an?|half an)\s*(min|mins|minutes?|hours?|hrs?)\b/);
+  const relative = raw.match(
+    /\bin\s+(\d+|an?|half an)\s*(secs?|seconds?|min|mins|minutes?|hours?|hrs?)\b/,
+  );
   if (relative?.[2] && dayOffset === null && hour === null) {
     const count = /^\d+$/.test(relative[1] ?? "")
       ? Number(relative[1])
       : relative[1] === "half an"
         ? 0.5
         : 1;
-    inMinutes = Math.round(count * (relative[2].startsWith("h") ? 60 : 1));
+    inMinutes = relative[2].startsWith("s")
+      ? count / 60
+      : Math.round(count * (relative[2].startsWith("h") ? 60 : 1));
     label = label || `in ${relative[1]} ${relative[2]}`;
   }
   // Night runs past midnight: twelve, one, two and three at night are the hours after it.
@@ -343,6 +378,22 @@ const MONTH_DAY = new RegExp(
   `\\b(${MONTH})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b(?!\\s*(?::|am\\b|pm\\b|baje\\b))(?:,?\\s*(\\d{4})\\b)?`,
 );
 
+/** "in 2 months", "2 mahine baad": the same day of that month, or its last day when it is shorter. */
+const MONTHS_ON = [
+  /\b(?:in|after|within)\s+(\d+|[a-z]+)\s+(?:months?|mahin[ae])\b/,
+  /\b(\d+|[a-z]+)\s+(?:months?|mahin[ae])\s+(?:ke baad|baad|mein|main|me|later|from now)\b/,
+];
+function monthsOn(raw: string, today: Date): number | "bad" | null {
+  const words = MONTHS_ON.map((re) => re.exec(raw)).find(Boolean)?.[1];
+  const count = words ? parseNumberToken(words.replace(/^an?$/, "one")) : null;
+  if (!count || !Number.isInteger(count)) return null;
+  // Beyond a hundred years it is a slip of the tongue.
+  if (count > 1200) return "bad";
+  const last = new Date(today.getFullYear(), today.getMonth() + count + 1, 0).getDate();
+  const date = Math.min(today.getDate(), last);
+  return new Date(today.getFullYear(), today.getMonth() + count, date).getTime();
+}
+
 /** "on the 3rd" is a day of the month; "on the 3rd floor" is not. */
 const ON_THE_NTH =
   /\bon\s+the\s+(\d{1,2})(?:st|nd|rd|th)\b(?!\s+(?:floor|page|line|row|day|time|try|attempt|place|team|level|step|one)\b)/;
@@ -380,7 +431,7 @@ export function calendarDayIn(text: string, now: number): number | "bad" | null 
     );
   }
   const tarikh = /\b(\d{1,2})\s*tarikh\b/.exec(raw) ?? ON_THE_NTH.exec(raw);
-  if (!tarikh?.[1]) return null;
+  if (!tarikh?.[1]) return monthsOn(raw, today);
   return first(
     Array.from({ length: 12 }, (_, i) =>
       real(today.getFullYear(), today.getMonth() + i, Number(tarikh[1])),
@@ -537,6 +588,9 @@ export type Recurrence = {
   minute: number;
 };
 
+/** "every month on the last day": the 31st, which is the last day of a shorter month too. */
+const LAST_DAY = /\blast day\b|\b(?:aa?khri|aa?khiri) (?:din|tarikh)\b/;
+
 /** "daily 9am", "every monday", "har somvar subah 8 baje", "monthly on the 5th", "weekdays at 7pm". Otherwise null. */
 export function parseRecurrence(text: string): Recurrence | null {
   const raw = plainWhen(text).trim();
@@ -566,8 +620,9 @@ export function parseRecurrence(text: string): Recurrence | null {
     const date =
       raw.match(/\bon\s+the\s+(\d{1,2})(?:st|nd|rd|th)?\b/) ??
       raw.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(?:every|each|the)\s+month\b/) ??
-      raw.match(/\b(\d{1,2})\s*tarikh\b/);
-    const dayOfMonth = Math.min(28, Math.max(1, Number(date?.[1] ?? 1)));
+      raw.match(/\b(\d{1,2})\s*tarikh\b/) ??
+      raw.match(/\b(\d{1,2})(?:st|nd|rd|th)\b/);
+    const dayOfMonth = LAST_DAY.test(raw) ? 31 : Math.min(31, Math.max(1, Number(date?.[1] ?? 1)));
     return { every: "month", dayOfMonth, ...at };
   }
   if (/\b(weekly|every\s+week|har\s+hafta|har\s+hafte)\b/.test(raw)) {
@@ -581,7 +636,11 @@ export function parseRecurrence(text: string): Recurrence | null {
 
 function matchesDay(rule: Recurrence, day: Date): boolean {
   if (rule.every === "week") return (rule.weekdays ?? [1]).includes(day.getDay());
-  if (rule.every === "month") return day.getDate() === (rule.dayOfMonth ?? 1);
+  if (rule.every === "month") {
+    // The 31st is the last day of a shorter month.
+    const last = new Date(day.getFullYear(), day.getMonth() + 1, 0).getDate();
+    return day.getDate() === Math.min(rule.dayOfMonth ?? 1, last);
+  }
   return true;
 }
 

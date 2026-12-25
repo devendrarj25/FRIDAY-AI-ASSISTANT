@@ -147,7 +147,7 @@ describe("Live function calls", () => {
       /ipcMain\.handle\("live:tools", \(e\) => \{\s*if \(!fromMainWindow\(e\)\)/,
     );
     expect(main).toMatch(
-      /ipcMain\.handle\("live:tool-call", async \(e, wire, args\) => \{\s*if \(!fromMainWindow\(e\)\)[\s\S]{0,200}desktopToolCall\(\{ wire: String\(wire \|\| ""\), args \}\)/,
+      /ipcMain\.handle\("live:tool-call", async \(e, wire, args\) => \{\s*if \(!fromMainWindow\(e\)\)[\s\S]{0,200}desktopToolCall\(\{ wire: String\(wire \|\| ""\), args \}, \{ cloud: true \}\)/,
     );
     const preload = read("electron/preload.cjs");
     expect(preload).toContain('liveTools: () => ipcRenderer.invoke("live:tools"),');

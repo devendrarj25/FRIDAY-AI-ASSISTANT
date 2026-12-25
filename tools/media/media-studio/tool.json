@@ -293,7 +293,11 @@
               "type": "string",
               "description": "FFmpeg argument."
             },
-            "description": "Extra FFmpeg arguments."
+            "description": "Extra FFmpeg options for format, quality, size, length and filters, such as -crf 23. No other files."
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace the output file when it exists."
           }
         }
       },

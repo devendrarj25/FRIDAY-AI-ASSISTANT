@@ -75,10 +75,13 @@ import {
   fenceToolOutput,
   extractArgs,
   MIN_SCORE,
+  proposeAction,
   scoreEntry,
   validateArgs,
   type ActionEntry,
 } from "./tool-router";
+
+import { ownerView } from "./tool-turn";
 
 export { parseToolCommand, type ToolCommand, type ToolListFilter } from "./tool-commands";
 
@@ -592,7 +595,7 @@ async function enableActions(
     ...actions.map((a) => ({
       id: a.key,
       enabled: true,
-      ...(options.explicit ? { explicit: true } : {}),
+      ...(options.explicit || a.default === "off" ? { explicit: true } : {}),
     })),
   ];
   const risky = actions.filter((a) => a.risk !== "safe");
@@ -678,6 +681,15 @@ export async function manageTools(
     return result(
       true,
       'What should the new tool do? Say it in one line, for example "create a tool that renames photos by date".',
+    );
+  if (command.kind === "create-help")
+    return result(
+      true,
+      'Say it in one line, for example "create a tool that renames photos by date": I write it, test it in the sandbox and ask you before it is installed. If you already have one, open Tools, Add & create, and import its file, zip, folder or GitHub link. Either way it stays off until its test passed, and it asks before it changes anything.',
+      {
+        chips: [{ label: "Create a tool", prompt: "create a tool" }],
+        links: [{ label: "Open Add & create", route: "/tools?section=create" }],
+      },
     );
   if (command.kind === "forge-status") return forgeStatus(host, result);
   if (command.kind === "import")
@@ -1039,7 +1051,9 @@ export async function manageTools(
     const argsText = rest.replace(/^\s*(?:on|with|for|:)\s*/i, "");
     const json = /^\s*\{[\s\S]*\}\s*$/.test(argsText) ? asRecord(safeJson(argsText)) : null;
     const extracted =
-      json ?? extractArgs(argsText, chosen.params, { drop: [tool.name, chosen.name] });
+      json ??
+      wholeText(argsText, chosen.params) ??
+      extractArgs(argsText, chosen.params, { drop: [tool.name, chosen.name] });
     const check = validateArgs(chosen.params, extracted);
     if (!check.ok)
       return result(
@@ -1081,7 +1095,7 @@ export async function manageTools(
     if (chosen.private || (out as { private?: boolean }).private === true)
       // The output is for the owner's eyes: shown in the chat bubble, never in the text a model reads or the voice says.
       return result(true, `${status} Its output is private: it is shown to you only.`, {
-        privateOutput: output.slice(0, 4000),
+        privateOutput: ownerView(out.value),
         privateLabel: label,
       });
     return result(
@@ -1246,6 +1260,11 @@ export function canDo(
       return `${label} can, but it's off. Say "${switchPrompt(tool.name, action.name)}".`;
     return `Yes, ${label}${action.risk !== "safe" ? " (asks first)" : ""}: ${action.summary.replace(/[.\s]+$/, "")}.`;
   });
+  // "Can you merge a.pdf and b.pdf" is an order with everything in it: the router carries it out and main asks him.
+  if (!explicit) {
+    const order = proposeAction(ask, sources);
+    if (order && !order.off && !order.missing.length) return null;
+  }
   const top = hits[0]!;
   const topNeeds = actionNeeds(top.tool, top.action, health);
   // "can you convert 5 km to miles" with a ready, safe action that is on: the router just does it.
@@ -1366,6 +1385,29 @@ async function installDependency(
       `The Install Manager has no package called ${label}. ${describeTools(tools).split("\n")[0]}`,
     );
   return result(true, out);
+}
+
+/**
+ * "run the text tool slug Hello World": an action that takes one text gets every word behind its name as it was typed.
+ * Null when it takes anything else, or when the words name a parameter themselves ("text: Hello, words 5").
+ */
+function wholeText(text: string, params: ToolActionInfo["params"]): Record<string, unknown> | null {
+  const names = Object.keys(params?.properties ?? {});
+  const [only, more] = params?.required ?? [];
+  const schema = only ? params?.properties?.[only] : undefined;
+  if (
+    !only ||
+    more ||
+    schema?.type !== "string" ||
+    schema.enum ||
+    !/^(?:text|value|html|content)$/.test(only)
+  )
+    return null;
+  if (names.some((name) => new RegExp(`\\b${name}\\s*[:=]`, "i").test(text))) return null;
+  const said = text.trim().replace(/^(["'“])([\s\S]*)["'”]$/, "$2");
+  // Anything that names a file, or a number the other parameters may want, is read by the router's own reader.
+  if (!said || /[\\/]|\.\w{1,5}\b|\d/.test(said)) return null;
+  return { [only]: said };
 }
 
 function safeJson(text: string): unknown {
@@ -1816,6 +1858,22 @@ async function testTool(
   result: Answer,
 ): Promise<ToolManagementResult> {
   if (!host.verify) return result(false, "Testing a tool needs the FRIDAY desktop app.");
+  if (tool.shipped) {
+    // The sandbox test is for tools that were added. One that ships is ready when what it needs is on this PC.
+    const problem = toolProblems([tool], await readCondition(host, true))[0];
+    return problem
+      ? result(false, `It is part of FRIDAY and not ready yet: ${problem.text}.`, {
+          chips: (problem.programs ?? [])
+            .slice(0, 3)
+            .map((name) => ({ label: `Install ${name}`, prompt: `install ${name}` })),
+          ...linkTo(tool),
+        })
+      : result(
+          true,
+          `${tool.name} is part of FRIDAY and ready on this PC. Its Test box on the Tools page runs one action with your own values.`,
+          linkTo(tool),
+        );
+  }
   const out = await host.verify(tool).catch((error: unknown) => ({
     ok: false,
     error: String((error as Error)?.message ?? error),
@@ -2262,7 +2320,7 @@ export async function toolOffer(
       return {
         note: `the "${label}" tool is installed but switched off and could do this — offer it in one short line and do not turn it on yourself; only the owner enables it`,
         chip: {
-          label: `Turn on ${spokenName(action.name)}`,
+          label: `Turn on ${label}`,
           prompt: switchPrompt(tool.name, action.name),
         },
       };
@@ -2362,13 +2420,12 @@ async function toggleTools(
     return done(`Turning on ${tool.name} · ${action.name}`, out);
   }
 
-  // A whole toolkit (or category): every action that defaults on or ask; those that default off stay off.
-  const wanted = tools.flatMap((t) =>
-    t.actions.filter((a) => !a.enabled && !a.sensitive && a.default !== "off"),
-  );
-  const stayOff = tools.flatMap((t) =>
-    t.actions.filter((a) => !a.enabled && (a.sensitive || a.default === "off")),
-  );
+  // A whole toolkit (or category): every action that defaults on or ask; those that default off stay off. A tool the
+  // owner added is written with every action off and its safe ones on after the test: named by itself, those come back.
+  const comesOn = (t: ManagedTool, a: ManagedAction) =>
+    !a.sensitive && (a.default !== "off" || (!bulk && !t.shipped && a.risk === "safe"));
+  const wanted = tools.flatMap((t) => t.actions.filter((a) => !a.enabled && comesOn(t, a)));
+  const stayOff = tools.flatMap((t) => t.actions.filter((a) => !a.enabled && !comesOn(t, a)));
   const note = stayOff.length
     ? ` ${stayOff.length} action(s) that default off stay off (${stayOff
         .slice(0, 8)

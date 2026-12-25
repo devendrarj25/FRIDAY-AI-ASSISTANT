@@ -9,40 +9,26 @@
  */
 "use strict";
 
-const fs = require("node:fs");
 const path = require("node:path");
 const contract = require("./friday-contract.cjs");
-
-/** The real path, or that of the nearest existing parent with the rest added. */
-function realPath(target) {
-  const rest = [];
-  let current = target;
-  for (;;) {
-    try {
-      return path.join(fs.realpathSync(current), ...rest);
-    } catch {
-      const parent = path.dirname(current);
-      if (parent === current) return target;
-      rest.unshift(path.basename(current));
-      current = parent;
-    }
-  }
-}
 
 /** `{ ok, path, relative }` inside `root`, or `{ ok: false, error }`. `keys` lets a file with keys through. */
 function locate(root, rel, { keys = false } = {}) {
   const found = contract.resolveInside(root, rel);
   if (!found.ok) return found;
-  const real = realPath(found.path);
-  const inside = path.relative(realPath(path.resolve(root)), real);
+  const { isSensitivePath, realPlace } = require("./toolkit-runtime.cjs");
+  const real = realPlace(found.path);
+  const inside = path.relative(realPlace(path.resolve(root)), real);
   if (inside === ".." || inside.startsWith(`..${path.sep}`) || path.isAbsolute(inside))
     return { ok: false, error: "That path is a link to a place outside the FRIDAY folder." };
-  const { isSensitivePath } = require("./toolkit-runtime.cjs");
-  if (!keys && (isSensitivePath(found.relative) || isSensitivePath(inside)))
+  // FRIDAY's own security folder is no toolkit's to open, whatever the call says.
+  const own = [found.relative, inside].some((place) => /^security(?:[\\/]|$)/i.test(place));
+  if (own || (!keys && (isSensitivePath(found.relative) || isSensitivePath(inside))))
     return {
       ok: false,
       refused: true,
-      error: "That file holds keys or passwords, so FRIDAY does not open it. Open it yourself.",
+      error:
+        "That file holds keys or passwords, or FRIDAY's own records, so a tool does not open it. Open it yourself.",
     };
   return found;
 }

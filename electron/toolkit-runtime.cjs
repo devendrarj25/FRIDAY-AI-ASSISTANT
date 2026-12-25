@@ -27,6 +27,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const dns = require("node:dns");
 const net = require("node:net");
+const { AsyncLocalStorage } = require("node:async_hooks");
 const { spawn } = require("node:child_process");
 const { StringDecoder } = require("node:string_decoder");
 
@@ -66,6 +67,14 @@ const SENSITIVE_NAMES = [
   "id_rsa*",
   "id_ed25519*",
   "id_ecdsa*",
+  "id_dsa*",
+  "*.ppk",
+  ".netrc",
+  "_netrc",
+  ".npmrc",
+  ".pypirc",
+  ".pgpass",
+  ".git-credentials",
   "credentials",
   "credentials.*",
   "secrets.*",
@@ -74,6 +83,10 @@ const SENSITIVE_NAMES = [
   "profile.enc",
   "*.private.json",
   "*.private.json.*",
+  // FRIDAY's own stores: the chats (the private ones too), the money books, the autonomy dial. They have their own pages.
+  "friday.*.v*.json*",
+  "friday.sqlite3*",
+  "memory.sqlite3*",
 ];
 const globToRegExp = (glob) =>
   new RegExp(`^${glob.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`, "i");
@@ -90,6 +103,39 @@ function isSensitivePath(file) {
     return true;
   const name = parts[parts.length - 1] || "";
   return SENSITIVE_PATTERNS.some((pattern) => pattern.test(name) || pattern.test(opened(name)));
+}
+
+/**
+ * The real path of a file, or of its nearest existing parent with the rest appended (so a link cannot escape). A link
+ * whose target does not exist yet is followed too: writing to it would make the file where it points.
+ */
+function realPlace(target, realPath = fs.realpathSync) {
+  let current = target;
+  let rest = [];
+  let links = 0;
+  for (;;) {
+    try {
+      return path.join(realPath(current), ...rest);
+    } catch {
+      let next = null;
+      try {
+        next = fs.readlinkSync(current);
+      } catch {
+        /* not a link: the parent is asked */
+      }
+      if (next !== null) {
+        links += 1;
+        // A circle of links leads nowhere; no folder holds this place, so no guard lets it through.
+        if (links > 40) return path.parse(target).root;
+        current = path.resolve(realPlace(path.dirname(current), realPath), next);
+        continue;
+      }
+      const parent = path.dirname(current);
+      if (parent === current) return target;
+      rest = [path.basename(current), ...rest];
+      current = parent;
+    }
+  }
 }
 
 /* ------------------------------------------------------------- addresses */
@@ -268,6 +314,43 @@ function killTree(child, platform) {
   }
 }
 
+/* ------------------------------------------------------- stop everything */
+
+const STOPPED = "Stop everything ended this. What was already done stays done.";
+const actionNow = new AsyncLocalStorage();
+/** The toolkit actions that have not answered yet, each with the programs it runs. */
+const openActions = new Set();
+let wiredToStop = false;
+
+/**
+ * Runs one toolkit action so that Stop everything reaches it: its programs end, it starts no new one and gets no new
+ * place to write, and `stopped()` tells its own loops. Work it left running as a toolkit job is stopped as that job.
+ */
+async function runAction(work) {
+  if (!wiredToStop) {
+    wiredToStop = true;
+    require("./toolkit-jobs.cjs").onStopAll(stopActions);
+  }
+  const action = { stopped: actionNow.getStore()?.stopped === true, programs: new Set() };
+  openActions.add(action);
+  try {
+    return await actionNow.run(action, work);
+  } finally {
+    openActions.delete(action);
+  }
+}
+
+function stopActions() {
+  for (const action of openActions) {
+    action.stopped = true;
+    for (const end of action.programs) end();
+  }
+}
+
+/** True once Stop everything was pressed while this action runs. */
+const stopped = () => actionNow.getStore()?.stopped === true;
+const stoppedAnswer = () => ({ ok: false, halted: true, error: STOPPED });
+
 const isPlain = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
 /**
@@ -398,6 +481,9 @@ function createRuntime(deps = {}) {
     const timeoutMs = Math.max(100, Number(opts.timeoutMs) || DEFAULT_RUN_TIMEOUT_MS);
     const maxBytes = Math.max(1024, Number(opts.maxBytes) || DEFAULT_RUN_MAX_BYTES);
     const started = now();
+    if (stopped())
+      return Promise.resolve({ code: null, stdout: "", stderr: "", ...stoppedAnswer() });
+    const action = actionNow.getStore();
     return new Promise((resolve) => {
       let child;
       try {
@@ -433,8 +519,19 @@ function createRuntime(deps = {}) {
         settled = true;
         clearTimeout(timer);
         if (grace) clearTimeout(grace);
+        action?.programs.delete(end);
         resolve({ ms: now() - started, ...result });
       };
+      const end = () => {
+        killTree(child, platform);
+        finish({
+          code: null,
+          stdout: Buffer.concat(out).toString("utf8"),
+          stderr: errText,
+          ...stoppedAnswer(),
+        });
+      };
+      action?.programs.add(end);
       const timer = setTimeout(() => {
         timedOut = true;
         killTree(child, platform);
@@ -685,21 +782,7 @@ function createRuntime(deps = {}) {
   const realPath = (target) =>
     platform === "win32" ? fs.realpathSync.native(target) : fs.realpathSync(target);
 
-  /** The real path of a file, or of its nearest existing parent with the rest appended (so a link cannot escape). */
-  function realish(target) {
-    let current = target;
-    const rest = [];
-    for (;;) {
-      try {
-        return path.join(realPath(current), ...rest.reverse());
-      } catch {
-        const parent = path.dirname(current);
-        if (parent === current) return target;
-        rest.push(path.basename(current));
-        current = parent;
-      }
-    }
-  }
+  const realish = (target) => realPlace(target, realPath);
 
   const realRoot = (root) => {
     try {
@@ -748,6 +831,7 @@ function createRuntime(deps = {}) {
   }
 
   function resolveIn(ctx, raw, mode) {
+    if (mode === "write" && stopped()) return stoppedAnswer();
     const f = folders(ctx);
     const text = String(raw == null ? "" : raw).trim();
     if (!text) return { ok: false, error: "Give a file or folder." };
@@ -1332,6 +1416,7 @@ function createRuntime(deps = {}) {
     missingPythonModules,
     clearCaches,
     onCleared,
+    stopped,
     platform,
   };
 }
@@ -1340,9 +1425,11 @@ const runtime = createRuntime();
 
 module.exports = {
   ...runtime,
+  runAction,
   createRuntime,
   addressClass,
   isSensitivePath,
+  realPlace,
   FRIDAY_PORTS,
   USER_AGENT,
   WHICH_TTL_MS,

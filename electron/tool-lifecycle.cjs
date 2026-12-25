@@ -79,7 +79,7 @@ function loadPack(dir) {
   if (!read.ok) return read;
   const names = new Set(read.files.map((file) => file.path));
   const entry =
-    [manifest.entry, "index.cjs", "index.js", "tool.cjs", "main.py"]
+    [manifest.entry, "index.cjs", "index.js", "index.mjs", "tool.cjs", "main.py"]
       .filter(Boolean)
       .map((name) => String(name).replace(/\\/g, "/").replace(/^\.\//, ""))
       .find((name) => names.has(name) && /\.(?:[cm]?js|pyw?)$/i.test(name)) || "";
@@ -202,10 +202,10 @@ const publicSource = (source) => cleanSource(source);
 
 const BROKER_WAIT_MS = 65_000;
 
-const NODE_RUNNER = `import { createRequire } from "node:module";
+const NODE_RUNNER = `import { createRequire, syncBuiltinESMExports } from "node:module";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import dgram from "node:dgram";
 import dns from "node:dns";
 import net from "node:net";
@@ -221,7 +221,7 @@ for (const file of job.files) {
   writeFileSync(target, Buffer.from(file.data, "base64"));
 }
 if (!job.files.some((file) => file.path === "package.json"))
-  writeFileSync(join(home, "package.json"), JSON.stringify({ type: "commonjs" }));
+  writeFileSync(join(home, "package.json"), JSON.stringify({ type: job.type }));
 if (!job.network) {
   const refuse = () => { throw Object.assign(new Error(job.noNetwork), { code: "EACCES" }); };
   const shut = (holder, name) => { try { Object.defineProperty(holder, name, { value: refuse, writable: false, configurable: false }); } catch { /* not there */ } };
@@ -231,6 +231,8 @@ if (!job.network) {
   for (const holder of [dns, dns.promises, dns.Resolver.prototype, dns.promises.Resolver.prototype])
     for (const name of Object.getOwnPropertyNames(holder)) if (/^(?:lookup|resolve|reverse)/.test(name)) shut(holder, name);
   globalThis.fetch = async () => refuse();
+  // An ES module takes these by name, from a copy made before they were shut.
+  syncBuiltinESMExports();
 }
 let asked = 0;
 const secrets = {
@@ -254,14 +256,17 @@ const environmentOf = (value) => value && typeof value === "object" && value.ok 
   ? value.needsInstall ? "needsInstall" : value.unsupported ? "unsupported" : value.offline ? "offline" : ""
   : "";
 try {
-  const mod = createRequire(join(home, job.entry))(join(home, job.entry));
-  const run = mod && (typeof mod.run === "function" ? mod.run : typeof mod === "function" ? mod : null);
+  const file = join(home, job.entry);
+  const isModule = !job.entry.endsWith(".cjs");
+  const mod = isModule ? await import(pathToFileURL(file).href) : createRequire(file)(file);
+  const kept = isModule ? mod.default : null;
+  const run = [mod?.run, kept?.run, kept, mod].find((one) => typeof one === "function") ?? null;
   const environment = {};
   let value = null;
   if (job.mode === "load") {
-    if (!mod || (typeof mod !== "object" && typeof mod !== "function")) throw new Error("entry file exported nothing");
+    if (!mod || (typeof mod !== "object" && typeof mod !== "function") || (isModule && !Object.keys(mod).length)) throw new Error("entry file exported nothing");
   } else if (job.mode === "self-test") {
-    const named = mod && typeof mod[job.selfTest.export] === "function" ? mod[job.selfTest.export] : run;
+    const named = mod && typeof mod[job.selfTest.export] === "function" ? mod[job.selfTest.export] : typeof kept?.[job.selfTest.export] === "function" ? kept[job.selfTest.export] : run;
     if (!named) throw new Error("pack declares a self-test but exports no runnable function");
     value = (await named(job.selfTest.input, contextOf(job.calls[0].ctx))) ?? null;
   } else {
@@ -499,6 +504,20 @@ function stopRuns(kill) {
 }
 
 /**
+ * How Node reads the plain .js files of a tool that has no package.json of its own: CommonJS, or ES modules beside an ES
+ * module entry. A mix of both is left to Node, which then looks into each file.
+ */
+function scriptKind(pack) {
+  if (/\.cjs$/i.test(pack.entry)) return "commonjs";
+  const kinds = new Set(
+    pack.files
+      .filter((file) => /\.js$/i.test(file.path))
+      .map((file) => (toolPack.isModuleCode(file.data.toString("utf8")) ? "module" : "commonjs")),
+  );
+  return kinds.size > 1 ? undefined : ([...kinds][0] ?? "commonjs");
+}
+
+/**
  * Runs a loaded pack in the sandbox: `mode` "run" (one call), "actions" (every example, an {ok:false} fails), "self-test"
  * or "load". The bytes that run are the bytes in `pack.files`, so what was hashed is what runs. `broker(request)` answers a
  * tool that declared a key; without one its request says that keys are not used here.
@@ -524,6 +543,7 @@ async function runPack({
     input: {
       files: pack.files.map((file) => ({ path: file.path, data: file.data.toString("base64") })),
       entry: pack.entry,
+      type: scriptKind(pack),
       mode,
       calls,
       selfTest,

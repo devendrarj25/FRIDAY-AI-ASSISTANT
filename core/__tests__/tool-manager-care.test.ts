@@ -341,16 +341,55 @@ describe("why is it off, is it working", () => {
 describe("test, fix, install", () => {
   it("tests one tool and says how it went", async () => {
     const calls: Call[] = [];
-    expect((await ask("test the weather tool", host({}, calls))).text).toBe(
-      "Weather passed its sandbox test.",
+    expect((await ask("test the csv cleaner tool", host({}, calls))).text).toBe(
+      "CSV Cleaner passed its sandbox test.",
     );
-    expect(calls).toEqual([["verify", [WEATHER]]]);
+    expect(calls).toEqual([["verify", [CSV]]]);
     const bad = await ask(
-      "weather tool test karo",
+      "csv cleaner tool test karo",
       host({ verify: async () => ({ ok: false, error: "no answer from run()" }) }),
     );
     expect(bad.ok).toBe(false);
     expect(bad.text).toMatch(/did not pass its sandbox test: no answer from run\(\)\./);
+  });
+
+  it("a tool that ships has no sandbox test: she says whether this PC has what it needs", async () => {
+    const calls: Call[] = [];
+    const ready = await ask("test the weather tool", host({}, calls));
+    expect(ready.ok).toBe(true);
+    expect(ready.text).toMatch(/^Weather is part of FRIDAY and ready on this PC\./);
+    expect(names(calls)).not.toContain("verify");
+    const not = await ask(
+      "test the pdf studio tool",
+      host({ health: async () => ({ [PDF]: needsQpdf }) }),
+    );
+    expect(not.ok).toBe(false);
+    expect(not.text).toBe("It is part of FRIDAY and not ready yet: PDF Studio needs qpdf.");
+    expect(not.chips).toEqual([{ label: "Install qpdf", prompt: "install qpdf" }]);
+  });
+
+  it("an added tool he switched off comes back by its name, a shipped one keeps what is off", async () => {
+    const off = [
+      info("run", { enabled: false, default: "off" }),
+      info("wipe", { enabled: false, default: "off", risk: "write", effectiveRisk: "write" }),
+    ];
+    const list = async () =>
+      packs()
+        .map((p) => (p.id === CSV || p.id === WEATHER ? { ...p, actions: off } : p))
+        .map(managedFrom);
+    const sent: unknown[] = [];
+    const setEnabled: ToolManagerHost["setEnabled"] = async (changes) => {
+      sent.push(...changes);
+      return { ok: true, applied: changes.map((c) => c.id), refused: [] };
+    };
+    const own = await ask("turn on the csv cleaner tool", host({ list, setEnabled }));
+    expect(own.text).toMatch(/^Turning on CSV Cleaner: done.*wipe/);
+    expect(sent).toContainEqual({ id: `${CSV}#run`, enabled: true, explicit: true });
+    expect(JSON.stringify(sent)).not.toContain("wipe");
+    sent.length = 0;
+    const shipped = await ask("turn on the weather tool", host({ list, setEnabled }));
+    expect(shipped.text).toMatch(/nothing more to switch on/);
+    expect(sent).toEqual([]);
   });
 
   it("fixing installs what is missing first, through the Install Manager", async () => {

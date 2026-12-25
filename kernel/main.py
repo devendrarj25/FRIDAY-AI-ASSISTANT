@@ -1318,6 +1318,9 @@ async def dispatch(method: str, params: dict, send) -> dict:
         # No caller-supplied approval flag: a non-safe tool runs only with a
         # signed, single-use authorization from the desktop permission gate.
         return await tools.execute(params["name"], params.get("args", {}), authorization=params.get("authorization"))
+    if method == "tool.stop_running":
+        # Stop everything, from the desktop: a command or a file job under way does not go on to its end.
+        return {"stopped": tools.stop_running()}
     if method == "session.active":
         # The desktop tells the kernel which conversation is open, so a phone
         # turn lands in the same one; with no id it just reports the current.

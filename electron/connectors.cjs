@@ -4356,7 +4356,7 @@ function seedMcpCatalog(root, spec, id, verified) {
   try {
     mcpSessionsFor(root).seedCatalog(id, {
       serverName: verified.account,
-      tools: verified.mcpTools,
+      tools: mcpClient.namespaceTools(id, verified.mcpTools),
     });
   } catch {
     /* the catalog is a cache; the connection stands without it */
@@ -4762,6 +4762,12 @@ async function verifyConnector(root, id, fetchImpl = fetchCompat) {
 
 const mcpManagers = new Map();
 let mcpHost = null;
+let mcpCatalogListener = null;
+
+/** `cb(serverId)` runs when a server's tool list was read again, also when the server itself said that it changed. */
+function onMcpCatalog(cb) {
+  mcpCatalogListener = typeof cb === "function" ? cb : null;
+}
 
 /** The `mcp` connector as one server row: a view of its own stored fields, nothing is copied. */
 function legacyMcpServer(root) {
@@ -4786,17 +4792,43 @@ function legacyMcpServer(root) {
   return { ...made.server, bearer: text(fields.bearer) };
 }
 
+/**
+ * The connector's catalog and pins once used the plain tool name while a refresh used `mcp__<name>`, so a refresh saw every
+ * tool as new and a changed one kept no pin. Both use `mcp__<name>` now; what the owner first saw wins over what a refresh
+ * pinned by itself.
+ */
+function alignConnectorPins(root) {
+  if (!root) return;
+  const pins = mcpServers.readPins(root, "mcp");
+  const plain = Object.keys(pins).filter((name) => !name.startsWith("mcp__"));
+  if (!plain.length) return;
+  const next = { ...pins };
+  for (const name of plain) {
+    if (!next[`mcp__${name}`]?.approvedAt) next[`mcp__${name}`] = pins[name];
+    delete next[name];
+  }
+  const catalog = mcpServers.readCatalog(root, "mcp");
+  if (catalog)
+    catalog.tools = catalog.tools.map((tool) => ({
+      ...tool,
+      name: `mcp__${tool.rawName || tool.name}`,
+    }));
+  mcpServers.writeCatalog(root, "mcp", catalog, next);
+}
+
 /** The session manager of one workspace: one per root, started on first use, never at boot. */
 function mcpSessionsFor(root) {
   const key = String(root || "");
   let sessions = mcpManagers.get(key);
   if (!sessions) {
+    alignConnectorPins(root);
     sessions = createMcpSessions({
       root: () => root,
       legacy: legacyMcpServer,
       credentials,
     });
     if (mcpHost) sessions.attachHost(mcpHost);
+    sessions.onCatalog((id) => mcpCatalogListener?.(id));
     mcpManagers.set(key, sessions);
   }
   return sessions;
@@ -4849,18 +4881,25 @@ function listMcpServers(root) {
   };
 }
 
+/** Add a server, or change the named fields of a saved one (the fields that are not named stay as they are). */
 async function saveMcpServer(root, input, secrets = {}) {
-  if (input?.id === "mcp") return { ok: false, error: "That id belongs to the MCP connector." };
-  const saved = await mcpServers.save(root, input, {
-    secrets,
-    credentials,
-    refuseRemote: mcpClient.refuseRemote,
-  });
+  const id = text(input?.id).trim().toLowerCase();
+  if (id === "mcp") return { ok: false, error: "That id belongs to the MCP connector." };
+  const before = mcpServers.list(root).find((row) => row.id === id);
+  const saved = await mcpServers.save(
+    root,
+    { ...(before || {}), ...(input || {}) },
+    { secrets, credentials, refuseRemote: mcpClient.refuseRemote },
+  );
   if (!saved.ok) return saved;
+  // A server that was turned off ends now, not when it has been idle.
+  if (saved.server.enabled === false) await mcpSessionsFor(root).stopServer(id, "turned-off");
   return { ok: true, server: publicServer(root, saved.server) };
 }
 
 async function removeMcpServer(root, id) {
+  if (String(id || "") === "mcp")
+    return { ok: false, error: "Disconnect the MCP server connector to remove this one." };
   await mcpSessionsFor(root).stopServer(String(id || ""), "removed");
   return mcpServers.remove(root, id, { credentials });
 }
@@ -4869,12 +4908,142 @@ function mcpCatalog(root, id) {
   return { ok: true, catalog: mcpSessionsFor(root).catalogOf(String(id || "")) };
 }
 
-function refreshMcpCatalog(root, id) {
-  return mcpSessionsFor(root).refreshCatalog(String(id || ""));
+/** The MCP connector offers the tools it stored; after a refresh or an approval those are the catalog's own. */
+function keepConnectorTools(root, tools) {
+  const stored = readState(root).mcp;
+  if (!stored?.connected) return;
+  persist(root, "mcp", {
+    mcpTools: tools.map((tool) => ({
+      name: tool.rawName,
+      title: tool.title,
+      description: tool.description,
+      inputSchema: tool.inputSchema,
+      annotations: tool.annotations,
+      outputSchema: tool.outputSchema,
+    })),
+  });
 }
 
-function approveMcpTool(root, id, tool) {
-  return mcpSessionsFor(root).approveTool(String(id || ""), String(tool || ""));
+async function refreshMcpCatalog(root, id) {
+  const serverId = String(id || "");
+  const out = await mcpSessionsFor(root).refreshCatalog(serverId);
+  if (out.ok && serverId === "mcp") keepConnectorTools(root, out.catalog.tools);
+  return out;
+}
+
+/* A tool waits for the owner when its definition changed since he saw it, or when its text reads as an order. */
+const waitsForOwner = (tool) =>
+  Boolean(tool?.blocked) || (Array.isArray(tool?.warnings) && tool.warnings.length > 0);
+
+/** The one definition the owner was shown: an approval names it, so a later change is never approved unseen. */
+const definitionOf = (tool) =>
+  mcpIndex.sha([tool.descHash, tool.schemaHash, tool.metaHash].map(String));
+
+const PENDING_MAX = 50;
+const PENDING_SCHEMA_MAX = 20_000;
+const UNSEEN =
+  /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b\u200e\u200f\u2028-\u202e\u2060-\u2069\ufeff]|[\u{e0000}-\u{e007f}]/gu;
+
+/** A server's text as the owner has to see it: a character that would not show is written out. */
+const shownText = (value) =>
+  text(value).replace(
+    UNSEEN,
+    (char) => `[U+${char.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}]`,
+  );
+
+function shownJson(value) {
+  if (!value || typeof value !== "object") return { text: "", cut: false };
+  let full;
+  try {
+    full = shownText(JSON.stringify(value, null, 2));
+  } catch {
+    return { text: "", cut: true };
+  }
+  return { text: full.slice(0, PENDING_SCHEMA_MAX), cut: full.length > PENDING_SCHEMA_MAX };
+}
+
+/** The tools that wait for the owner, each with what changed or what FRIDAY noticed. Starts nothing. */
+function pendingMcpTools(root) {
+  const tools = [];
+  let total = 0;
+  for (const server of mcpServers.list(root, { legacy: legacyMcpServer })) {
+    const catalog = mcpSessionsFor(root).catalogOf(server.id);
+    const waiting = (catalog?.tools || []).filter(waitsForOwner);
+    total += waiting.length;
+    const pins = waiting.length ? mcpServers.readPins(root, server.id) : {};
+    for (const tool of waiting.slice(0, Math.max(0, PENDING_MAX - tools.length))) {
+      const pin = pins[tool.name] || {};
+      const inputs = shownJson(tool.inputSchema);
+      const answer = shownJson(tool.outputSchema);
+      const hints = shownJson(tool.annotations);
+      tools.push({
+        serverId: server.id,
+        serverName: shownText(server.name),
+        tool: tool.name,
+        label: shownText(tool.rawName),
+        title: shownText(tool.title),
+        kind: tool.blocked ? "changed" : "warned",
+        risk: tool.risk,
+        changed: {
+          description: Boolean(tool.blocked) && pin.hash !== tool.descHash,
+          inputs: Boolean(tool.blocked) && pin.schemaHash !== tool.schemaHash,
+          hints:
+            Boolean(tool.blocked) && pin.metaHash !== undefined && pin.metaHash !== tool.metaHash,
+        },
+        before: shownText(pin.description),
+        description: shownText(tool.description),
+        inputs: inputs.text,
+        answer: answer.text,
+        hints: hints.text,
+        cut: inputs.cut || answer.cut || hints.cut,
+        warnings: (tool.warnings || []).map((row) => ({
+          where: shownText(row.where),
+          text: shownText(row.text),
+          reason: shownText(row.reason),
+        })),
+        seen: definitionOf(tool),
+      });
+    }
+  }
+  return { ok: true, tools, total };
+}
+
+/**
+ * The owner approves one waiting tool. `seen` is the definition he was shown (from `pendingMcpTools`): when the server
+ * changed the tool again since, nothing is approved. Success is said only after the saved list was read back.
+ */
+function approveMcpTool(root, id, tool, seen) {
+  const serverId = String(id || "");
+  const name = String(tool || "");
+  if (!mcpServers.get(root, serverId, { legacy: legacyMcpServer }))
+    return { ok: false, error: "That MCP server is not in the list." };
+  const sessions = mcpSessionsFor(root);
+  const find = () => sessions.catalogOf(serverId)?.tools.find((row) => row.name === name);
+  const row = find();
+  if (!row) return { ok: false, error: "That tool is no longer in this server's list." };
+  if (!waitsForOwner(row)) return { ok: false, error: "That tool is not waiting for approval." };
+  if (definitionOf(row) !== seen)
+    return {
+      ok: false,
+      error: "The server changed this tool again. Read the new text, then approve it.",
+    };
+  const out = sessions.approveTool(serverId, name);
+  if (!out.ok) return out;
+  const after = find();
+  if (!after || waitsForOwner(after))
+    return { ok: false, error: "The approval could not be saved, so the tool still waits." };
+  if (serverId === "mcp") {
+    const stored = readState(root).mcp?.mcpTools;
+    const allowed = new Set(
+      (Array.isArray(stored) ? stored : []).map((t) => (typeof t === "string" ? t : t?.name)),
+    );
+    allowed.add(after.rawName);
+    keepConnectorTools(
+      root,
+      sessions.catalogOf(serverId).tools.filter((t) => allowed.has(t.rawName)),
+    );
+  }
+  return { ok: true, serverId, tool: name };
 }
 
 /** What the model sees of the owner's servers for this request: summaries plus the best few schemas. */
@@ -4912,7 +5081,10 @@ async function callMcpAction(root, id, actionId, params) {
   if (!sessions.catalogOf(id)) {
     sessions.seedCatalog(id, {
       serverName: saved.account,
-      tools: known.map((t) => (typeof t === "string" ? { name: t } : t)),
+      tools: mcpClient.namespaceTools(
+        id,
+        known.map((t) => (typeof t === "string" ? { name: t } : t)),
+      ),
     });
   }
   const started = Date.now();
@@ -5006,6 +5178,8 @@ module.exports = {
   mcpCatalog,
   refreshMcpCatalog,
   approveMcpTool,
+  pendingMcpTools,
+  onMcpCatalog,
   mcpToolExposure,
   callMcpTool,
   mcpSessionsFor,

@@ -627,7 +627,7 @@
         "properties": {
           "folder": {
             "type": "string",
-            "description": "Folder to tidy.",
+            "description": "Folder to tidy, inside the FRIDAY folder or a folder you allowed. Downloads, Documents, Desktop, Pictures, Videos and Music work by name.",
             "maxLength": 4096
           },
           "dryRun": {
@@ -643,8 +643,10 @@
       "approvalPrompt": "FRIDAY wants to MOVE files inside “{folder}” into folders by type. Allow this?",
       "phrases": [
         "organize the folder {folder}",
-        "organise my downloads folder",
+        "organise the folder {folder}",
+        "organise my {folder} folder",
         "{folder} folder ko organize karo",
+        "{folder} folder ko organise karo",
         "sort the files in {folder} by type",
         "{folder} फोल्डर को व्यवस्थित करो"
       ]

@@ -26,7 +26,7 @@ import time
 import zipfile
 import zlib
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime, timedelta
 from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -62,6 +62,14 @@ SENSITIVE_NAMES = (
     "id_rsa*",
     "id_ed25519*",
     "id_ecdsa*",
+    "id_dsa*",
+    "*.ppk",
+    ".netrc",
+    "_netrc",
+    ".npmrc",
+    ".pypirc",
+    ".pgpass",
+    ".git-credentials",
     "credentials",
     "credentials.*",
     "secrets.*",
@@ -71,6 +79,10 @@ SENSITIVE_NAMES = (
     # The owner's contacts, snippets and UPI name kept by the desk toolkits.
     "*.private.json",
     "*.private.json.*",
+    # FRIDAY's own stores: the chats (private ones too), the money books, the autonomy dial. They have their own pages.
+    "friday.*.v*.json*",
+    "friday.sqlite3*",
+    "memory.sqlite3*",
 )
 
 
@@ -519,6 +531,20 @@ def _text_kind(head: bytes, suffix: str) -> tuple[str, str] | None:
 # ------------------------------------------------------------------ list / info / find
 
 
+def is_link(item: Path) -> bool:
+    """A symbolic link or a Windows junction: what is behind it may lie outside the folder that was allowed."""
+    return item.is_symlink() or item.is_junction()
+
+
+def tree(folder: Path) -> Iterator[Path]:
+    """Everything below a folder, without following a link or a junction (``rglob`` walks into junctions)."""
+    for at, folders, files in os.walk(folder, followlinks=False):
+        base = Path(at)
+        folders[:] = [name for name in folders if not is_link(base / name)]
+        yield from (base / name for name in folders)
+        yield from (item for item in (base / name for name in files) if not is_link(item))
+
+
 def info(path: Path) -> dict:
     if not path.exists():
         return {"ok": False, "error": f"{path.name} does not exist"}
@@ -537,9 +563,9 @@ def info(path: Path) -> dict:
 
 def _tree_bytes(path: Path) -> int:
     total = 0
-    for item in path.rglob("*"):
+    for item in tree(path):
         try:
-            if item.is_file() and not item.is_symlink():
+            if item.is_file():
                 total += item.stat().st_size
         except OSError:  # noqa: S112 - a file that vanished or is locked away does not hide the size of the rest
             continue
@@ -565,7 +591,7 @@ def list_dir(path: Path, root: Path, depth: int = 1) -> dict:
             unread.append(folder.relative_to(root).as_posix())  # one closed folder does not hide the others
             return
         for item in items:
-            if item.name in HIDDEN or item.is_symlink():
+            if item.name in HIDDEN or is_link(item):
                 continue
             if len(rows) >= LIST_LIMIT:
                 cut = True
@@ -592,11 +618,11 @@ def find(path: Path, root: Path, pattern: str = "*", contains: str = "") -> dict
     wanted = pattern.replace("\\", "/").lower()
     hits: list[dict] = []
     cut = False
-    for item in path.rglob("*"):
+    for item in tree(path):
         try:
             # Only the part below the folder searched is looked at: a hidden name above it says nothing.
             inside = item.relative_to(path)
-            if not item.is_file() or item.is_symlink() or HIDDEN & set(inside.parts):
+            if not item.is_file() or HIDDEN & set(inside.parts):
                 continue
             # A pattern with a folder in it (src/*.py) is matched against the path, any other against the name.
             if not fnmatch.fnmatchcase((inside.as_posix() if "/" in wanted else item.name).lower(), wanted):
@@ -662,11 +688,32 @@ def copy(source: Path, target: Path, overwrite: bool = False) -> dict:
     if reason:
         return {"ok": False, "error": reason}
     target.parent.mkdir(parents=True, exist_ok=True)
-    if source.is_dir():
-        shutil.copytree(source, target, dirs_exist_ok=overwrite, symlinks=False)
-    else:
+    if not source.is_dir():
         shutil.copy2(source, target)
-    return {"ok": True}
+        return {"ok": True}
+    skipped: list[str] = []
+
+    def left_out(folder: str, names: list[str]) -> list[str]:
+        """A link may lead outside what the owner allowed, and a credential file never travels."""
+        inside = Path(folder).relative_to(source)
+        out = [
+            name
+            for name in names
+            if is_link(Path(folder, name)) or is_link(target / inside / name) or is_sensitive(Path(name))
+        ]
+        skipped.extend((inside / name).as_posix() for name in out)
+        return out
+
+    shutil.copytree(source, target, dirs_exist_ok=overwrite, ignore=left_out)
+    return {"ok": True, **_left_out(skipped)}
+
+
+def _left_out(skipped: list[str]) -> dict:
+    """What a bulk copy or an archive did not take, said so, or nothing."""
+    if not skipped:
+        return {}
+    note = "links and files that hold keys or passwords were left out"
+    return {"skipped": skipped[:50], "skippedCount": len(skipped), "note": note}
 
 
 def move(source: Path, target: Path, overwrite: bool = False) -> dict:
@@ -929,13 +976,18 @@ def create_archive(sources: list[Path], target: Path, root: Path, overwrite: boo
     if target.exists() and not overwrite:
         return {"ok": False, "error": f"{target.name} already exists"}
     entries: list[tuple[Path, str]] = []
+    skipped: list[str] = []
     for source in sources:
         if not source.exists():
             return {"ok": False, "error": f"{source.name} does not exist"}
         if source.is_dir():
-            for item in sorted(source.rglob("*")):
+            for item in sorted(tree(source)):
                 inside = item.relative_to(source)
-                if item.is_symlink() or HIDDEN & set(inside.parts) or item == target:
+                if HIDDEN & set(inside.parts) or item == target:
+                    continue
+                if any(is_sensitive(Path(*inside.parts[: at + 1])) for at in range(len(inside.parts))):
+                    if item.is_file():
+                        skipped.append((Path(source.name) / inside).as_posix())
                     continue
                 # An empty folder is kept as a folder; any other one comes with the files in it.
                 if item.is_file() or (item.is_dir() and not any(item.iterdir())):
@@ -976,6 +1028,7 @@ def create_archive(sources: list[Path], target: Path, root: Path, overwrite: boo
         "files": len(files),
         "bytes": total,
         "archive": target.relative_to(root).as_posix() if root in target.parents else str(target),
+        **_left_out(skipped),
     }
 
 

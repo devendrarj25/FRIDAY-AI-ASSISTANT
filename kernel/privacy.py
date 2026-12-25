@@ -297,16 +297,44 @@ def _safe_text(value: Any) -> str:
         return ""
 
 
+# A secret named by a key whose value is a quoted text ("password":"x", dbPassword = 'x'): the marks between the two
+# hide it from the markers. The same as NAMED_VALUE in electron/privacy-firewall.cjs.
+_NAMED_VALUE = re.compile(
+    r"""(password|passwd|passcode|secret|api[_-]?key|access[_-]?token|private[_-]?key)["']?\s*[:=]\s*["'](?![<$%{(\[])(?=[^"'\s]{4,})""",
+    re.I,
+)
+_JSON_ESCAPE = re.compile(r"""\\(?:u([0-9a-fA-F]{4})|(.))""", re.S)
+_JSON_LETTERS = {"n": "\n", "r": "\r", "t": "\t", "b": " ", "f": "\f"}
+
+
+def _readings(text: str) -> list[str]:
+    """The text itself, then what it says where it is JSON: a tool's answer is read as JSON, in which a line break is
+    the two characters ``\\n``, so ``note\\npassword: x`` would hide the start of the word. Up to three layers."""
+
+    def plain(match: re.Match[str]) -> str:
+        code, letter = match.groups()
+        return chr(int(code, 16)) if code else _JSON_LETTERS.get(letter, letter)
+
+    out = [text]
+    for _ in range(3):
+        if not re.search(r"""\\(?:[nrtbf"]|u[0-9a-fA-F]{4})""", out[-1]):
+            break
+        out.append(_JSON_ESCAPE.sub(plain, out[-1]))
+    named = _NAMED_VALUE.sub(lambda match: f" {match.group(1).replace('_', ' ')}: ", out[-1])
+    return out if named == out[-1] else [*out, named]
+
+
 def classify(content: Any) -> dict[str, Any]:
     text = content if isinstance(content, str) else _safe_text(content)
     if not str(text).strip():
         return {"level": "public", "reasons": [], "sample": 0}
     reasons: list[str] = []
     rank = LEVELS.index("public")
-    folded = normalise_text(text)
+    plain = _readings(text)
+    every = list(dict.fromkeys(form for reading in plain for form in (reading, normalise_text(reading))))
     for signal in SIGNALS:
         tester = signal.get("test")
-        forms = (text, folded) if signal.get("folded") and folded != text else (text,)
+        forms = every if signal.get("folded") else plain
         hit = any(tester(form) if callable(tester) else bool(signal["re"].search(form)) for form in forms)
         if not hit:
             continue

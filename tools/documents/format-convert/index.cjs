@@ -273,26 +273,32 @@ async function dataFile(rt, c, p) {
   return { ok: true, file: shown(c, out.abs), from, to: p.to, bytes: Buffer.byteLength(res.text) };
 }
 
+/** The most rows of one sheet a Markdown table takes. */
+const TABLE_ROWS = 5000;
+
 const mdCell = (value) =>
   String(value == null ? "" : value)
     .replace(/\|/g, "\\|")
     .replace(/\r?\n/g, " ");
 
-/** A Markdown table per sheet of a .xlsx/.xlsm/.csv/.tsv file, or null for any other file (or one that fails). */
+/**
+ * A Markdown table per sheet of a .xlsx/.xlsm/.csv/.tsv file as `{ markdown, cut }`, or null for any other file (or
+ * one that fails). `cut` names the sheets that are longer than a table takes.
+ */
 function tableMarkdown(abs, ext) {
   try {
     let sheets;
     if (ext === "xlsx" || ext === "xlsm") {
       sheets = require(path.join(ELECTRON, "xlsx-book.cjs")).readWorkbook(fs.readFileSync(abs), {
-        maxRows: 5000,
+        maxRows: TABLE_ROWS,
       });
     } else if (ext === "csv" || ext === "tsv") {
       const text = plainText(abs);
-      const { rows } = require(path.join(ELECTRON, "csv-table.cjs")).parse(text, {
+      const { rows, truncated } = require(path.join(ELECTRON, "csv-table.cjs")).parse(text, {
         delimiter: ext === "tsv" ? "\t" : null,
-        maxRows: 5000,
+        maxRows: TABLE_ROWS,
       });
-      sheets = [{ name: path.basename(abs), rows }];
+      sheets = [{ name: path.basename(abs), rows, truncated }];
     } else return null;
     const parts = [];
     for (const sheet of sheets) {
@@ -314,7 +320,12 @@ function tableMarkdown(abs, ext) {
           .join("\n"),
       );
     }
-    return parts.length ? `${parts.join("\n\n")}\n` : null;
+    return parts.length
+      ? {
+          markdown: `${parts.join("\n\n")}\n`,
+          cut: sheets.filter((sheet) => sheet.truncated).map((sheet) => sheet.name),
+        }
+      : null;
   } catch {
     return null;
   }
@@ -330,10 +341,15 @@ async function toMarkdown(rt, c, p) {
     return {
       ok: true,
       engine: "tables",
-      markdown: table.slice(0, 500000),
-      chars: table.length,
-      truncated: table.length > 500000,
+      markdown: table.markdown.slice(0, 500000),
+      chars: table.markdown.length,
+      truncated: table.markdown.length > 500000 || table.cut.length > 0,
       file: shown(c, src.abs),
+      ...(table.cut.length
+        ? {
+            note: `Only the first ${TABLE_ROWS.toLocaleString("en-IN")} rows of ${table.cut.map((name) => `“${name}”`).join(" and ")} are in the Markdown; the rows below them were left out.`,
+          }
+        : {}),
     };
   if (["md", "markdown", "txt"].includes(ext)) {
     // Already text: only the encoding Windows wrote it in is undone.

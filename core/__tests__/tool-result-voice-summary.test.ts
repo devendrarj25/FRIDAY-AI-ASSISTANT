@@ -170,7 +170,7 @@ describe("a private toolkit output is never spoken", () => {
       "utf8",
     );
     expect(brain).toMatch(
-      /if \(tool\.private\)\s*ownerOnly\.push\(\{ label: tool\.name, text: describeToolValue\(tool\.value\) \}\);/,
+      /if \(tool\.private\)\s*ownerOnly\.push\(\{ label: tool\.name, text: ownerView\(tool\.value\) \}\);/,
     );
     expect(brain).toMatch(
       /tool\.private\s*\?\s*`Your "\$\{tool\.name\}" tool \$\{WITHHELD_OUTPUT\}: it is private/,

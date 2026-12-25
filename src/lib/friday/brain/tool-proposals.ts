@@ -106,8 +106,19 @@ export async function runOffer(
   }
 }
 
+/** How one row of a list is called: its text, title or name, or itself. */
+function rowName(item: unknown): string {
+  if (typeof item === "string" || typeof item === "number") return oneLine(item, 80);
+  if (!item || typeof item !== "object") return "";
+  const row = item as Record<string, unknown>;
+  const name = ["text", "title", "name", "label", "path", "file"]
+    .map((key) => row[key])
+    .find((value) => typeof value === "string" && value.trim());
+  return oneLine(name, 80);
+}
+
 /** What a run answered, as one plain line: its own sentence, or its first fields. */
-function resultLine(value: unknown): string {
+export function resultLine(value: unknown): string {
   if (value === null || value === undefined) return "Done.";
   if (typeof value === "object" && !Array.isArray(value)) {
     const row = value as Record<string, unknown>;
@@ -115,12 +126,22 @@ function resultLine(value: unknown): string {
       .map((name) => row[name])
       .find((item) => typeof item === "string" && item.trim());
     if (said) return oneLine(said, 400);
+    const listed = Object.entries(row).find(([, item]) => Array.isArray(item) && item.length > 0);
+    const names = ((listed?.[1] as unknown[]) ?? []).map(rowName).filter(Boolean);
+    if (listed && names.length)
+      return `${names.length} ${listed[0].replace(/_/g, " ")}: ${oneLine(names.slice(0, 8).join("; "), 400)}${
+        names.length > 8 ? ` and ${names.length - 8} more` : ""
+      }.`;
     const fields = Object.entries(row)
       .filter(
-        ([name, item]) => name !== "ok" && ["string", "number", "boolean"].includes(typeof item),
+        // The same moment for a program ("iso") is not for reading.
+        ([name, item]) =>
+          !/^(?:ok|id|iso)$/.test(name) && ["string", "number", "boolean"].includes(typeof item),
       )
       .slice(0, 6)
       .map(([name, item]) => `${name.replace(/_/g, " ")} ${oneLine(item, 80)}`);
+    // An empty list says so; "count 0" is a machine's way to say nothing.
+    if (row["count"] === 0) return "Nothing found.";
     if (fields.length) return `Done: ${fields.join(", ")}.`;
     return "Done. The run is in Tools, Activity.";
   }

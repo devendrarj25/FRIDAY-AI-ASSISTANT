@@ -15,6 +15,7 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const { builtinModules } = require("module");
+const vm = require("vm");
 const skillPack = require("./skill-pack.cjs");
 const packShape = require("./pack-shape.cjs");
 
@@ -113,6 +114,29 @@ function declaredTree(pack) {
   return aliases[raw] || null;
 }
 
+const MODULE_SYNTAX =
+  /(?:^|[;}\r\n])\s*(?:import\s*(?:["'{*]|[\w$]+\s*(?:,|from\b))|export\s*(?:[{*]|(?:default|async|function|class|const|let|var)\b))/;
+
+/** Does this text parse as a CommonJS file? Nothing of it runs. */
+function readsAsCommonJs(code) {
+  try {
+    new vm.Script(`(function () {${String(code).replace(/^\uFEFF?#!.*/, "")}\n})`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Is this code an ES module (its own import or export lines), which no CommonJS file can hold? */
+function isModuleCode(code) {
+  const text = compact(withoutBlockComments(String(code || "")));
+  return MODULE_SYNTAX.test(text) && !readsAsCommonJs(code);
+}
+
+/** The name a tool's entry has once installed: Python, an ES module, or CommonJS. */
+const entryNameOf = (language, code) =>
+  language === "python" ? "main.py" : isModuleCode(code) ? "index.mjs" : "index.cjs";
+
 function hasRun(code) {
   const src = String(code || "");
   return (
@@ -156,10 +180,19 @@ function toCjs(code) {
   return src.trim();
 }
 
+/** Does an ES module hand out something a run can start: run itself, a default, or all of another file? */
+const exportsRun = (code) =>
+  hasRun(code) || /\bexport\s*(?:default\b|\*|\{[^}]*\b(?:run|default)\b)/.test(code);
+
 function wrapRun(code) {
   const original = String(code || "").trim();
-  if (!hasRun(original)) return { code: STUB_RUN, healed: true, reason: "missing run()" };
+  const isModule = isModuleCode(original);
+  if (!(isModule ? exportsRun(original) : hasRun(original)))
+    return { code: STUB_RUN, healed: true, reason: "missing run()" };
   let src = toCjs(original);
+  // A module that loads other files, or is one in more than its `export`, stays the module it is (index.mjs).
+  if (isModule && (!hasRun(src) || !readsAsCommonJs(src)))
+    return { code: String(code), healed: false, reason: null };
   const converted = src !== original;
   if (!/module\.exports|exports\.run/.test(src)) {
     src = `${src}\nmodule.exports = { run };\n`;
@@ -235,6 +268,9 @@ const WRITE_PATTERNS = [
   /\b(?:symlink|truncate)(?:Sync)?\s*\(/,
   /\bfs(?:\.promises)?\s*(?:\?\.\s*)?\[/,
   /\b(?:require|import)\s*\(\s*["'`](?:node:)?sqlite["'`]/,
+  /\bfrom\s*["'](?:node:)?sqlite["']/,
+  // fs handed on to the other files of a tool, whole or in part: they could change files with it under any name.
+  /\bexport\s*(?:\*\s*(?:as\s+\S+\s*)?|\{[^{}]*\}\s*)from\s*["'](?:node:)?fs(?:\/promises)?["']/,
 ];
 // The same doors reached another way: a renamed `process` or `module`, the Function constructor, a member name glued
 // together or written in escapes, or a module that runs or loads code. None of it belongs in a safe tool.
@@ -249,7 +285,10 @@ const HIDDEN_EXEC_PATTERNS = [
   /(?<!\bfs)\[\s*(["'`])[^"'`\n]{0,80}\1\s*\+\s*["'`]/,
   /\\u(?:\{0{0,4}|00)(?:4[1-9a-f]|5[0-9a]|6[1-9a-f]|7[0-9a])/i,
   /\b(?:require|import)\s*\(\s*["'`](?:node:)?(?:child_process|cluster|dgram|inspector|module|net|process|repl|sys|test|tls|trace_events|v8|vm|wasi|worker_threads)(?:\/\w+)?["'`]/,
-  /\bfrom\s*["'](?:node:)?(?:module|process|repl|v8|wasi|trace_events|inspector\/promises)["']/,
+  /\bfrom\s*["'](?:node:)?(?:module|process|repl|sys|test|v8|wasi|trace_events|inspector\/promises)(?:\/\w+)?["']/,
+  // An import line whose file is written in escapes, or stands behind a comment.
+  /\b(?:from|import)\s*(?:"[^"\n]*\\|'[^'\n]*\\)/,
+  /\b(?:from|import)\s*\/[*/]/,
 ];
 const NETWORK_PATTERNS = [
   /(?<![.\w$])fetch\s*(?:\?\.\s*)?\(/,
@@ -272,9 +311,7 @@ function deriveRisk(code, permissions) {
   const src = compact(code);
   const perms = Array.isArray(permissions) ? permissions.map(String) : [];
   if (perms.some((p) => EXEC_PERMISSIONS.test(p))) return "exec";
-  // Also read with its block comments joined out, so `process/**/["…"]` reads as what it is.
-  const joined = withoutBlockComments(src);
-  const texts = joined === src ? [src] : [src, joined];
+  const texts = readings(src);
   if (texts.some((text) => EXEC_PATTERNS.some((re) => re.test(text)))) return "exec";
   if (texts.map(withoutNotes).some((text) => HIDDEN_EXEC_PATTERNS.some((re) => re.test(text))))
     return "exec";
@@ -284,6 +321,15 @@ function deriveRisk(code, permissions) {
   )
     return "write";
   return "safe";
+}
+
+/**
+ * The ways a file is read: as it is, with its block comments joined out (so `process/**\/["…"]` reads as what it is), and
+ * without its comment lines too.
+ */
+function readings(text) {
+  const joined = withoutBlockComments(text);
+  return [...new Set([text, joined, withoutNotes(joined)])];
 }
 
 /** Long runs of blank space cut short, so no pattern can be made to crawl over them. */
@@ -317,7 +363,12 @@ function withoutNotes(text) {
 const FS_READS =
   /^(?:access|exists|fstat|glob|lstat|opendir|read(?!line)\w*?|realpath|stat|statfs|close)(?:Sync)?$|^(?:createReadStream|constants|watch)$/;
 const FS_LOAD = /\b(?:require|import)\s*\(\s*["'`](?:node:)?fs(?:\/promises)?["'`]\s*\)/g;
-const FS_FROM = /\bimport\b([^;"'`]{1,400}?)\bfrom\s*["'](?:node:)?fs(?:\/promises)?["']/g;
+/** What stands before a value that the other files of a tool can take: `exports.x =`, `export const x =`. */
+const HANDED_ON =
+  /(?:\bexports(?:\s*\.\s*[\w$]+)?|\bexport\s+(?:const|let|var)\s[^;=]{0,200})\s*=\s*\(?\s*(?:await\s+)?$/;
+const FS_NAMED = /\bfrom\s*["'](?:node:)?fs(?:\/promises)?["']/g;
+const FS_FROM =
+  /\bimport\b((?:(?!\bimport\b)[^;"'`]){1,400}?)\bfrom\s*["'](?:node:)?fs(?:\/promises)?["']/g;
 
 /**
  * Does code that loads `fs` use it for anything but reading? Every name it is bound to may only be followed by a reading
@@ -353,6 +404,7 @@ function writesThroughFs(text) {
     if (readsNext(after)) continue;
     const bound = /([A-Za-z_$][\w$]*)\s*=\s*\(?\s*(?:await\s+)?$/.exec(before);
     const taken = /\{([^{}]*)\}\s*=\s*\(?\s*(?:await\s+)?$/.exec(before);
+    if (HANDED_ON.test(before)) return true;
     if (!/^\s*\)?\s*(?:\.\s*promises\b\s*)?(?:[;,\r\n]|$)/.test(after)) return true;
     if (taken) {
       if (!takes(taken[1])) return true;
@@ -360,11 +412,15 @@ function writesThroughFs(text) {
       names.add(bound[1]);
     } else return true;
   }
-  for (const match of text.matchAll(FS_FROM)) {
+  const said = [...text.matchAll(FS_FROM)];
+  // An import of fs this reading cannot follow counts as writing.
+  if (said.length < (text.match(FS_NAMED) || []).length) return true;
+  for (const match of said) {
     const taken = /\{([^{}]*)\}/.exec(match[1]);
     if (taken && !takes(taken[1])) return true;
     const whole = /^\s*(?:\*\s*as\s+)?([A-Za-z_$][\w$]*)/.exec(match[1]);
     if (whole) names.add(whole[1]);
+    else if (!taken) return true;
   }
   if (names.size > 20) return true;
   for (const name of names) {
@@ -379,7 +435,9 @@ function writesThroughFs(text) {
             text.slice(Math.max(0, use.index - 1000), use.index),
           )
         : null;
-      if (!given || (given[2] !== undefined && !takes(given[2]))) return true;
+      const start = text.slice(Math.max(0, use.index - 1000), use.index);
+      if (!given || HANDED_ON.test(start) || (given[2] !== undefined && !takes(given[2])))
+        return true;
       if (given[1]) names.add(given[1]);
       if (names.size > 20) return true;
     }
@@ -410,7 +468,7 @@ const SCRIPT_FILE = /\.(?:c|m)?js$/i;
 const PYTHON_FILE = /\.pyw?$/i;
 const BUILTIN = new Set(builtinModules.map((name) => name.replace(/^node:/, "")));
 const LOADED =
-  /(?:\b(?:require|import)\s*\(\s*|\bfrom\s*|\bimport\s+)(["'`])((?:(?!\1)[^\\\n]){1,300})\1/g;
+  /(?:\b(?:require|import)\s*\(\s*|\bfrom\s*|\bimport\s*)(["'`])((?:(?!\1)[^\\\n])+)\1/g;
 
 /**
  * Why a file of a pack reaches outside its own folder, or "". A relative path that leaves the pack, an absolute path,
@@ -418,25 +476,28 @@ const LOADED =
  * extension the loader would still run as JavaScript counts too.
  */
 function reachesOutside(text, file) {
-  for (const match of String(text || "").matchAll(LOADED)) {
+  for (const match of loadedBy(text)) {
     const wanted = match[2].trim();
+    const reason = `${file} loads ${wanted.slice(0, 200)}`;
     if (/^(?:node:)/.test(wanted) || BUILTIN.has(wanted)) continue;
-    if (/^\.{1,2}(?:[\\/]|$)/.test(wanted)) {
-      const target = path.posix.normalize(
-        path.posix.join(
-          path.posix.dirname(String(file).replace(/\\/g, "/")),
-          wanted.replace(/\\/g, "/"),
-        ),
-      );
-      if (target === ".." || target.startsWith("../")) return `${file} loads ${wanted}`;
-      const ext = path.posix.extname(target).toLowerCase();
-      if (ext && ![".js", ".cjs", ".mjs", ".json"].includes(ext)) return `${file} loads ${wanted}`;
-      continue;
-    }
-    return `${file} loads ${wanted}`;
+    if (!/^\.{1,2}(?:[\\/]|$)/.test(wanted)) return reason;
+    // An import reads its path as an address: what stands behind ? or #, or as %20, is not the file's name.
+    if (/[?#%]/.test(wanted)) return reason;
+    const target = path.posix.normalize(
+      path.posix.join(
+        path.posix.dirname(String(file).replace(/\\/g, "/")),
+        wanted.replace(/\\/g, "/"),
+      ),
+    );
+    if (target === ".." || target.startsWith("../")) return reason;
+    const ext = path.posix.extname(target).toLowerCase();
+    if (ext && ![".js", ".cjs", ".mjs", ".json"].includes(ext)) return reason;
   }
   return "";
 }
+
+/** Every plain require() or import of a text, in each way it can be read. */
+const loadedBy = (text) => readings(String(text || "")).flatMap((way) => [...way.matchAll(LOADED)]);
 
 /** Does a package.json of the pack start a script file? Node would run any other file it names as JavaScript, unread. */
 function loadsScript(data) {
@@ -451,7 +512,7 @@ function loadsScript(data) {
 /** Does the code load a file of the pack that has no extension (`require("./helper")` beside a file `helper`)? */
 function loadsBareFile(text, file, bare) {
   if (!bare.size) return false;
-  for (const match of text.matchAll(LOADED)) {
+  for (const match of loadedBy(text)) {
     const wanted = match[2].trim().replace(/\\/g, "/");
     if (!/^\.{1,2}\//.test(wanted)) continue;
     const target = path.posix.join(path.posix.dirname(file), wanted);
@@ -587,8 +648,8 @@ function languageOf(pack) {
  */
 function packFileSet(pack) {
   const language = languageOf(pack);
-  const entry = language === "python" ? "main.py" : "index.cjs";
   const code = String(pack?.code || "");
+  const entry = entryNameOf(language, code);
   const files = [{ path: entry, data: Buffer.from(code, "utf8") }];
   const seen = new Set([entry, "tool.json"]);
   const skipped = [];
@@ -1098,7 +1159,7 @@ function healToolPack(pack) {
     version: String(pack.version || "1.0.0"),
     description,
     category,
-    entry: language === "python" ? "main.py" : "index.cjs",
+    entry: entryNameOf(language, wrapped.code),
     inputs: Array.isArray(pack.inputs) ? pack.inputs.map(String) : [],
     permissions,
     ...(settings.settings ? { settings: settings.settings } : {}),
@@ -1241,7 +1302,15 @@ function readJson(file) {
 
 /** The entry file of a tool folder: the one its manifest names at the root, then the usual names. */
 function siblingEntry(dir, declared) {
-  const names = ["index.cjs", "index.js", "tool.cjs", "tool.js", "main.py"];
+  const names = [
+    "index.cjs",
+    "index.js",
+    "index.mjs",
+    "tool.cjs",
+    "tool.js",
+    "tool.mjs",
+    "main.py",
+  ];
   const own = packRelative(declared);
   if (own && !own.includes("/") && (SCRIPT_FILE.test(own) || PYTHON_FILE.test(own)))
     names.unshift(own);
@@ -1250,7 +1319,7 @@ function siblingEntry(dir, declared) {
     if (fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false })?.isFile())
       return { name, code: readText(path.join(dir, name), MAX_FILE_BYTES) };
   }
-  // The entry lies in a folder of the tool: a short index.cjs in front of it loads it from where it is.
+  // The entry lies in a folder of the tool: a short entry in front of it loads it from where it is.
   if (
     own?.includes("/") &&
     SCRIPT_FILE.test(own) &&
@@ -1262,7 +1331,13 @@ function siblingEntry(dir, declared) {
         .lstatSync(path.join(dir, ...parts.slice(0, n + 1)), { throwIfNoEntry: false })
         ?.isSymbolicLink(),
     );
-    if (!link && fs.existsSync(path.join(dir, ...parts)))
+    const file = path.join(dir, ...parts);
+    if (!link && fs.existsSync(file) && isModuleCode(readText(file, MAX_FILE_BYTES)))
+      return {
+        name: "",
+        code: `import * as entry from ${JSON.stringify(`./${own}`)};\nconst main = entry.default;\nexport * from ${JSON.stringify(`./${own}`)};\nexport const run = entry["run"] ?? main?.run ?? main;\n`,
+      };
+    if (!link && fs.existsSync(file))
       return {
         name: "",
         code: `const entry = require(${JSON.stringify(`./${own}`)});\nconst run = typeof entry === "function" ? entry : entry.run;\nmodule.exports = { ...entry, run };\n`,
@@ -1602,4 +1677,5 @@ module.exports = {
   prepareToolsOnly,
   collectToolPacksFromDir,
   STUB_RUN,
+  isModuleCode,
 };
