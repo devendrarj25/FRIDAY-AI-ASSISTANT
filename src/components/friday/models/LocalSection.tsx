@@ -3,10 +3,12 @@ import { InstallerFitPanel } from "@/components/friday/InstallerFitPanel";
 import { Benchmarks } from "./blocks/Benchmarks";
 import { CatalogPanel } from "./blocks/CatalogPanel";
 import { GetStarted } from "./blocks/GetStarted";
+import { CorePanel } from "./local/CorePanel";
 import { InstalledModels } from "./local/InstalledModels";
 import { LiveRuntime } from "./blocks/LiveRuntime";
 import { ProviderGroup } from "./blocks/ProviderGroup";
 import { SystemSupport } from "./blocks/SystemSupport";
+import { LlmEnginePanel } from "@/components/friday/LlmEnginePanel";
 import { ComfyPanel } from "./ComfyPanel";
 import { ImportPanel } from "./ImportPanel";
 import { LocalRunners } from "./LocalRunners";
@@ -44,9 +46,15 @@ export function LocalSection() {
         ),
         runtime: <LiveRuntime />,
         get: <CatalogPanel scope="local" />,
-        fit: <InstallerFitPanel scope="models" />,
+        fit: <InstallerFitPanel scope="modelEngines" />,
         system: <SystemSupport />,
-        engines: <LocalRunners comfy={false} />,
+        engines: (
+          <div className="space-y-3">
+            <LocalRunners />
+            <CorePanel />
+            <LlmEnginePanel />
+          </div>
+        ),
         servers: <ProviderGroup group="local" />,
         import: <AddYourOwnModel />,
         comfy: <ComfyPanel />,

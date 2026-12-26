@@ -103,7 +103,7 @@ describe("route smoke: the registry and the pins agree", () => {
 
 describe("route smoke: the main window and its lazy Auto mode", () => {
   const source = readFileSync(
-    path.resolve(__dirname, "..", "..", "src", "routes", "index.tsx"),
+    path.resolve(__dirname, "..", "..", "src", "components", "friday", "MainWindow.tsx"),
     "utf8",
   );
 
@@ -114,7 +114,8 @@ describe("route smoke: the main window and its lazy Auto mode", () => {
   });
 
   it("keeps the shared waiting view while the chunk is not there", () => {
-    expect(source).toContain("<Suspense fallback={<RoutePending />}>");
+    // In the place of the caption box; the graphic over it is on screen already.
+    expect(source).toMatch(/fallback=\{\s*<DockBox>\s*<RoutePending \/>\s*<\/DockBox>\s*\}/);
   });
 
   it("drops a failed load silently and builds a fresh lazy component for the retry", () => {

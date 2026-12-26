@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import {
   BadgeCheck,
   CircleHelp,
@@ -35,11 +35,14 @@ export function KeyCard({
   onTest,
   onDisconnect,
   onReplace,
+  children,
 }: {
   card: CloudCard;
   onTest: () => void;
   onDisconnect: () => void;
   onReplace: () => void;
+  /** What else the provider list says and offers about it (its page, its models, free-tier marks). */
+  children?: ReactNode;
 }) {
   const [confirm, setConfirm] = useState(false);
   const checking = card.state === "checking";
@@ -96,7 +99,7 @@ export function KeyCard({
         <p className="text-meta-sm text-muted-foreground">Last check: {card.latencyMs} ms.</p>
       ) : null}
 
-      <div className="mt-auto flex flex-wrap items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
         <Button
           size="sm"
           variant="outline"
@@ -107,17 +110,15 @@ export function KeyCard({
           <FlaskConical className="size-4" />
           Test
         </Button>
-        {failed ? (
-          <Button
-            size="sm"
-            variant="outline"
-            aria-label={`Replace the key for ${card.name}`}
-            onClick={onReplace}
-          >
-            <KeyRound className="size-4" />
-            Replace key
-          </Button>
-        ) : null}
+        <Button
+          size="sm"
+          variant={failed ? "outline" : "ghost"}
+          aria-label={`Replace the key for ${card.name}`}
+          onClick={onReplace}
+        >
+          <KeyRound className="size-4" />
+          Replace key
+        </Button>
         <Button
           size="sm"
           variant="ghost"
@@ -140,6 +141,8 @@ export function KeyCard({
           </a>
         ) : null}
       </div>
+
+      {children}
 
       <AlertDialog open={confirm} onOpenChange={setConfirm}>
         <AlertDialogContent>

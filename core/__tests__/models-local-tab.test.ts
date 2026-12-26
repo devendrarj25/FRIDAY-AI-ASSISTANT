@@ -143,7 +143,7 @@ describe("Local tab source pins", () => {
     expect(flow).toContain("Click Stop again to allow it");
     expect(flow).toContain("Click Install again to allow it");
     expect(flow).toContain(".stopModelEngine(runner.id)");
-    expect(flow).toContain("startModelEngine(runner.id)");
+    expect(flow).toContain("startModelEngine(runner.id, ");
   });
 
   it("confirms Delete before it removes a model (the row owns the dialog)", () => {
@@ -154,7 +154,7 @@ describe("Local tab source pins", () => {
 
   it("mounts the installer fit panel once and keeps every launcher label", () => {
     const source = modelsSource();
-    expect(source.match(/<InstallerFitPanel scope="models" \/>/g)).toHaveLength(1);
+    expect(source.match(/<InstallerFitPanel scope="modelEngines" \/>/g)).toHaveLength(1);
     const runners = read(`${MODELS}/LocalRunners.tsx`);
     for (const label of [
       "Confirm install",

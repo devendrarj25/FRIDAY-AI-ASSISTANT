@@ -14,20 +14,31 @@ const local: GateInput = {
   halted: false,
 };
 
-function fakeBridge() {
+/** An engine that begins the session when it gets the settings, as every real one does (`answers: false`: never). */
+function fakeBridge(answers = true) {
   const sent: { type: string; [k: string]: unknown }[] = [];
+  let openId = "";
   let push: (payload: { id: string; event: { type: string } }) => void = () => undefined;
-  let close: (payload: { id: string; reason: string }) => void = () => undefined;
+  let close: (payload: {
+    id: string;
+    reason: string;
+    code?: number;
+    detail?: string;
+  }) => void = () => undefined;
   let closedId = "";
   return {
     sent,
     emit: (event: { type: string; [k: string]: unknown }) => push({ id: "t1", event }),
-    drop: (reason: string) => close({ id: "t1", reason }),
+    drop: (reason: string, more: { code?: number; detail?: string } = {}) =>
+      close({ id: "t1", reason, ...more }),
     closedId: () => closedId,
     bridge: {
       realtimeOpen: async () => ({ ok: true }),
-      realtimeSend: async (_id: string, event: unknown) => {
+      realtimeSend: async (id: string, event: unknown) => {
+        openId = id;
         sent.push(event as { type: string });
+        if (answers && (event as { type: string }).type === "session.update")
+          queueMicrotask(() => push({ id: openId, event: { type: "session.created" } }));
         return { ok: true };
       },
       realtimeClose: async (id: string) => {
@@ -222,6 +233,111 @@ describe("realtime client", () => {
     expect(fake.closedId()).toBe("t1");
     await out.handle.sendAudio("DDD=");
     expect(fake.sent.some((e) => e["audio"] === "DDD=")).toBe(false);
+  });
+
+  it("is not started until the engine says so: no answer in time is a failed start, and it is hung up", async () => {
+    const fake = fakeBridge(false);
+    const out = await startRealtime({
+      gate: local,
+      settings: { instructions: "x" },
+      bridge: fake.bridge,
+      id: "t1",
+      startLimitMs: 20,
+    });
+    expect(out).toMatchObject({ ok: false, failure: { why: "timeout" } });
+    expect(fake.closedId()).toBe("t1");
+  });
+
+  it("an engine that closes before it began gives its own code and words, once", async () => {
+    const fake = fakeBridge(false);
+    const stops: string[] = [];
+    const starting = startRealtime({
+      gate: local,
+      settings: { instructions: "x" },
+      onStop: (r) => stops.push(r),
+      bridge: fake.bridge,
+      id: "t1",
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    fake.drop("closed", { code: 1007, detail: "API key not valid" });
+    expect(await starting).toEqual({
+      ok: false,
+      reasons: ["API key not valid"],
+      failure: { code: 1007, text: "API key not valid" },
+    });
+    expect(stops).toEqual([]);
+  });
+
+  it("settings that could not be sent are a failed start, not a session that hears nothing", async () => {
+    const fake = fakeBridge();
+    const out = await startRealtime({
+      gate: local,
+      settings: { instructions: "x" },
+      bridge: { ...fake.bridge, realtimeSend: async () => ({ ok: false, error: "not open" }) },
+      id: "t1",
+    });
+    expect(out).toMatchObject({ ok: false, reasons: [expect.stringMatching(/settings/)] });
+  });
+
+  it("a stop while it waits for the engine ends the start at once", async () => {
+    const fake = fakeBridge(false);
+    const stop = new AbortController();
+    const starting = startRealtime({
+      gate: local,
+      settings: { instructions: "x" },
+      bridge: fake.bridge,
+      id: "t1",
+      signal: stop.signal,
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    stop.abort();
+    expect(await starting).toMatchObject({ ok: false });
+    expect(fake.closedId()).toBe("t1");
+  });
+
+  it("speech over sound that is still in the speaker is a barge-in although the engine is done", async () => {
+    const fake = fakeBridge();
+    let flushed = 0;
+    const played: string[] = [];
+    const out = await startRealtime({
+      gate: local,
+      settings: { instructions: "x" },
+      onAudio: (c) => played.push(c),
+      onBargeIn: () => ((flushed += 1), 700),
+      isAudible: () => true,
+      bridge: fake.bridge,
+      id: "t1",
+    });
+    expect(out.ok).toBe(true);
+    fake.emit({ type: "response.created" });
+    fake.emit({ type: "response.audio.delta", delta: "A" });
+    fake.emit({ type: "response.done" });
+    fake.emit({ type: "input_audio_buffer.speech_started" });
+    expect(flushed).toBe(1);
+    // A late piece of the answer he cut is not played; the next answer is.
+    fake.emit({ type: "response.audio.delta", delta: "B" });
+    fake.emit({ type: "response.created" });
+    fake.emit({ type: "response.audio.delta", delta: "C" });
+    expect(played).toEqual(["A", "C"]);
+  });
+
+  it("an engine that refuses the listener's model gets the settings once more without it", async () => {
+    const fake = fakeBridge();
+    const out = await startRealtime({
+      gate: local,
+      settings: { instructions: "x" },
+      bridge: fake.bridge,
+      id: "t1",
+    });
+    expect(out.ok).toBe(true);
+    const refusal = {
+      type: "error",
+      error: { message: "Invalid value", param: "session.input_audio_transcription.model" },
+    };
+    fake.emit(refusal);
+    expect(fake.sent.map((e) => e.type)).toEqual(["session.update", "session.update"]);
+    expect(fake.sent[1]!["session"]).not.toHaveProperty("input_audio_transcription");
+    if (out.ok) expect(out.handle.session().state).toBe("listening");
   });
 
   it("says the desktop app is needed when there is no bridge", async () => {

@@ -85,6 +85,8 @@ import {
   type CapabilityKindTree,
 } from "./capability-words";
 import { sectionNamed } from "./section-managers";
+import { HOW_ARE_YOU } from "./baseline-responder";
+import { pcModelPlan } from "../pc-model-plan";
 import { identity } from "./identity";
 import { ruleMoment } from "./rule-moment";
 import { turnDone, turnMark, withDeadline } from "./turn-timing";
@@ -534,9 +536,11 @@ export function capChatEvidence(evidence: string): string {
 }
 
 /** At most three short notes that shape the spoken answer; the rest stay on `Cognition.notes`. */
+/** The standing note about the goal: the voice rules say it already. */
+const SAID_BY_VOICE_RULES = /^Answer the actual goal/;
 function spokenNotes(notes: string[]): string {
   return notes
-    .filter((note) => ANSWER_SHAPING_NOTE.test(note))
+    .filter((note) => ANSWER_SHAPING_NOTE.test(note) && !SAID_BY_VOICE_RULES.test(note))
     .slice(0, SPOKEN_NOTE_LIMIT)
     .map((note) => `Note: ${capSpoken(note, SPOKEN_NOTE_CHARS)}`)
     .join("\n");
@@ -2059,7 +2063,11 @@ class CoreBrain {
     // capabilities, features, UI, or current working status, hand the model
     // the live registries instead of letting it guess.
     let selfPrivate = false;
-    if (SELF_HINTS.test(prompt) || looksLikeSelfStatusQuestion(prompt) || selfTopic(prompt)) {
+    // "Tum kaisi ho" asks how she is, not for a report on herself.
+    if (
+      !HOW_ARE_YOU.test(prompt.trim()) &&
+      (SELF_HINTS.test(prompt) || looksLikeSelfStatusQuestion(prompt) || selfTopic(prompt))
+    ) {
       const topic = selfTopic(prompt);
       const direct = topic ? answerSelf(topic, prompt) : null;
       // Her own parts, folders, last actions and documents are read from the self-model. They name paths and tasks of
@@ -2215,7 +2223,9 @@ class CoreBrain {
       notes.push(`cognitive control: ${control.publicNote}`);
       notes.push(`runtime: ${control.runtime.state} (${control.runtime.outcome})`);
       if (control.mind.line) notes.push(`mind: ${control.mind.line}`);
-      if (control.context.included.length) {
+      // The packet repeats the goal, the evidence and the recalled lines that stand in the prompt already; a spoken turn
+      // reads every line before its first word, so it goes without.
+      if (!spoken && control.context.included.length) {
         const packet = control.context.included
           .map((item) => `- [${item.role}] ${item.text} (${item.reason})`)
           .join("\n");
@@ -2226,11 +2236,12 @@ class CoreBrain {
     }
 
     const extraParts = spoken
-      ? // Spoken: the caller's stable lines, the identity directive, then only the evidence and the few notes
-        // that change the answer. The full trace stays in `Cognition.notes` for the owner, not in the prompt.
+      ? // Spoken: the identity directive, the caller's lines (the fixed voice block first), then only the evidence and the
+        // few notes that change the answer. The full trace stays in `Cognition.notes` for the owner, not in the prompt.
         ([
+          // a slow PC's brief prompt says it in five words of its own (brain/identity.ts)
+          pcModelPlan.slowVoice() ? "" : IDENTITY_DIRECTIVE,
           options.extra,
-          IDENTITY_DIRECTIVE,
           capSpoken(evidence, SPOKEN_EVIDENCE_CHARS),
           spokenNotes(notes),
         ].filter(Boolean) as string[])

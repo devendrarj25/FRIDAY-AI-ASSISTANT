@@ -1,14 +1,19 @@
 import { useState } from "react";
 import { toast } from "sonner";
-import { FolderOpen, Plus, RefreshCw, Trash2, Upload } from "lucide-react";
-import { HudPanel, StatusPill } from "@/components/friday/ui";
+import { FolderOpen, Plus, Upload } from "lucide-react";
+import { HudPanel } from "@/components/friday/ui";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { askConfirm } from "@/lib/friday/ask-owner";
-import { desktopApi } from "@/lib/friday/desktop";
-import { formatGb, models as engine } from "@/lib/friday/models-engine";
+import { desktopApi, type ModelImportItem } from "@/lib/friday/desktop";
 import type { useModels } from "@/lib/friday/use-models";
+import { ImportCard } from "./local/ImportCard";
+import { ImportedRow } from "./local/ImportedRow";
+import { useOpenVoiceSettings } from "./voice/use-open-voice-settings";
 
+/**
+ * Local > Add your own: choose or drop files, see what they are and which program runs them, then add them. The kinds
+ * and runners come from config/model-runners.json through the main process.
+ */
 export function ImportPanel({ state }: { state: ReturnType<typeof useModels> }) {
   const [name, setName] = useState("");
   const [path, setPath] = useState("");
@@ -16,17 +21,31 @@ export function ImportPanel({ state }: { state: ReturnType<typeof useModels> }) 
   const [over, setOver] = useState(false);
   const desktop = state.bridge === "desktop" && Boolean(desktopApi()?.importModel);
 
-  const addAll = (paths: string[], displayName?: string) => {
+  const openVoice = useOpenVoiceSettings();
+  const [found, setFound] = useState<ModelImportItem[]>([]);
+  const [looking, setLooking] = useState(false);
+  const [refused, setRefused] = useState("");
+
+  /** Looks at what was picked and shows it; nothing is copied before he adds it. */
+  const look = async (paths: string[]) => {
     const clean = paths.map((p) => p.trim()).filter(Boolean);
-    if (!clean.length) return;
-    clean.forEach(
-      (file) =>
-        void engine.importModel({
-          path: file,
-          ...(clean.length === 1 && displayName ? { name: displayName } : {}),
-        }),
-    );
-    toast(`${clean.length} model${clean.length > 1 ? "s" : ""} importing…`);
+    const inspect = desktopApi()?.inspectModelImport;
+    if (!clean.length || !inspect) return;
+    setLooking(true);
+    setRefused("");
+    try {
+      const seen = await inspect(clean);
+      if (!seen.items?.length) setRefused(seen.error || "Nothing could be read there");
+      const fresh = new Set((seen.items ?? []).map((item) => item.path));
+      setFound((now) => [
+        ...(seen.items ?? []),
+        ...now.filter((item) => !fresh.has(item.path) && !clean.includes(item.path)),
+      ]);
+    } catch (error) {
+      setRefused(error instanceof Error ? error.message : String(error));
+    } finally {
+      setLooking(false);
+    }
   };
 
   const pick = async (mode: "file" | "folder") => {
@@ -38,8 +57,7 @@ export function ImportPanel({ state }: { state: ReturnType<typeof useModels> }) 
     setPicking(true);
     try {
       const picked = await api.pickModelFiles(mode);
-      if (picked?.ok) addAll(picked.paths, name.trim());
-      if (picked?.ok) setName("");
+      if (picked?.ok) await look(picked.paths);
     } finally {
       setPicking(false);
     }
@@ -56,30 +74,8 @@ export function ImportPanel({ state }: { state: ReturnType<typeof useModels> }) 
       toast.error("Could not read the dropped file — use Choose model files instead.");
       return;
     }
-    addAll(paths, name.trim());
-    setName("");
+    void look(paths);
   };
-
-  const remove = async (m: (typeof state.imported)[number]) => {
-    const yes = await askConfirm({
-      title: `Take ${m.name} off your models?`,
-      lines: ["FRIDAY stops listing it. The file stays where it is on this PC."],
-      confirmLabel: "Remove",
-      destructive: true,
-    });
-    if (!yes) return;
-    engine.removeImport(m.id);
-    toast(`${m.name} is off your models`);
-  };
-
-  const tone = (m: (typeof state.imported)[number]) =>
-    m.state === "ready"
-      ? "accent"
-      : m.state === "importing"
-        ? "primary"
-        : m.state === "failed" || m.state === "not-responding"
-          ? "destructive"
-          : "muted";
 
   return (
     <HudPanel title="Add your own model" hint="GGUF · Safetensors · ONNX · PyTorch">
@@ -97,8 +93,8 @@ export function ImportPanel({ state }: { state: ReturnType<typeof useModels> }) 
         >
           <p className="text-sm">Drop model files here, or choose them</p>
           <p className="mt-1 text-note text-muted-foreground">
-            A GGUF is stored in your FRIDAY folder, registered with the local engine and tested; it
-            then shows up in the model list ready to use.
+            FRIDAY looks at the file first and says what it is, whether it fits this PC and which
+            program runs it. After it is added and has answered a test it is ready to use.
           </p>
           <div className="mt-3 flex flex-wrap justify-center gap-2">
             <Button size="sm" disabled={picking || !desktop} onClick={() => pick("file")}>
@@ -138,9 +134,8 @@ export function ImportPanel({ state }: { state: ReturnType<typeof useModels> }) 
               onChange={(e) => setPath(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && path.trim()) {
-                  addAll([path], name.trim());
+                  void look([path]);
                   setPath("");
-                  setName("");
                 }
               }}
               placeholder="C:\Models\my-model.gguf"
@@ -159,9 +154,8 @@ export function ImportPanel({ state }: { state: ReturnType<typeof useModels> }) 
                     : "Paste a file or folder path first"
               }
               onClick={() => {
-                addAll([path], name.trim());
+                void look([path]);
                 setPath("");
-                setName("");
               }}
             >
               <Plus className="size-4" />
@@ -170,61 +164,49 @@ export function ImportPanel({ state }: { state: ReturnType<typeof useModels> }) 
           </div>
         </div>
 
+        {looking ? (
+          <p role="status" className="text-meta text-muted-foreground">
+            Looking at the file…
+          </p>
+        ) : null}
+        {refused ? (
+          <p role="alert" className="text-meta text-destructive">
+            {refused}
+          </p>
+        ) : null}
+        {found.length ? (
+          <section aria-label="What you picked" className="space-y-2">
+            <p className="label-xs text-primary/80">What it is</p>
+            <ul className="space-y-2">
+              {found.map((item) => (
+                <ImportCard
+                  key={item.path}
+                  item={item}
+                  name={found.length === 1 ? name.trim() : ""}
+                  system={state.system}
+                  onDone={() => {
+                    setFound((now) => now.filter((one) => one !== item));
+                    if (found.length === 1) setName("");
+                  }}
+                  onLook={(folder) => {
+                    setFound((now) => now.filter((one) => one !== item));
+                    void look([folder]);
+                  }}
+                  onVoice={openVoice}
+                />
+              ))}
+            </ul>
+          </section>
+        ) : null}
+
         <div className="border-t border-border pt-3">
           <p className="label-xs mb-2 text-muted-foreground">Imported ({state.imported.length})</p>
           {state.imported.length === 0 ? (
             <p className="text-note text-muted-foreground">Nothing imported yet.</p>
           ) : (
             <ul className="space-y-2">
-              {state.imported.map((m) => (
-                <li key={m.id} className="rounded-surface border border-border/60 p-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <p className="truncate text-sm">{m.name}</p>
-                        <StatusPill label={m.state ?? "stored"} tone={tone(m)} />
-                      </div>
-                      <p className="truncate text-meta-sm text-muted-foreground">
-                        {m.format} · {m.sizeGb ? formatGb(m.sizeGb) : "size unknown"} · {m.path}
-                      </p>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1">
-                      {m.state && m.state !== "ready" && m.state !== "importing" ? (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          aria-label={`Try ${m.name} again`}
-                          title="Try again"
-                          onClick={() => engine.importModel({ path: m.path, name: m.name })}
-                        >
-                          <RefreshCw className="size-3.5" />
-                        </Button>
-                      ) : null}
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        aria-label="Remove imported model"
-                        title="Remove imported model"
-                        onClick={() => remove(m)}
-                      >
-                        <Trash2 className="size-3.5 text-destructive" />
-                      </Button>
-                    </div>
-                  </div>
-                  {m.state === "importing" ? (
-                    <div className="mt-1.5">
-                      <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-                        <div
-                          className="h-full rounded-full bg-primary"
-                          style={{ width: `${m.progress ?? 0}%` }}
-                        />
-                      </div>
-                      <p className="mt-1 truncate text-meta-sm text-muted-foreground">{m.status}</p>
-                    </div>
-                  ) : m.note ? (
-                    <p className="mt-1 text-note text-muted-foreground">{m.note}</p>
-                  ) : null}
-                </li>
+              {state.imported.map((row) => (
+                <ImportedRow key={row.id} row={row} own={state.ownSpecs} />
               ))}
             </ul>
           )}

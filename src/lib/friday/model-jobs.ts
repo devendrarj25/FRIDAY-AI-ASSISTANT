@@ -37,9 +37,10 @@ export type ModelJobGroup = "chat" | "voice" | "memory-media";
  *  turns   chat and voice turns (the brain prefers it before the router applies both firewalls)
  *  voice   voice mode alone (the speech worker or the speaking voice)
  *  memory  the memory search reorder (the kernel `memory.rerank` call)
+ *  pictures  what draws when he asks for a picture (ComfyUI on this PC; without one the router picks a cloud model)
  *  none    saved only: nothing reads it yet, and the page says so
  */
-export type ModelJobEffect = "turns" | "voice" | "memory" | "none";
+export type ModelJobEffect = "turns" | "voice" | "memory" | "pictures" | "none";
 
 export type ModelJob = {
   /** The stored key. Same value as `key`. */
@@ -195,9 +196,10 @@ export const MODEL_JOBS: readonly ModelJob[] = [
     group: "memory-media",
     label: "Image generation",
     accepts: ["Image"],
-    hint: "Diffusion pipelines. Saved as your preference; FRIDAY draws through ComfyUI and does not read this yet.",
-    effect: "none",
-    reader: null,
+    hint: "Who draws when you ask for a picture: ComfyUI on this PC, or a connected cloud provider the router picks.",
+    effect: "pictures",
+    reader:
+      "src/lib/friday/image-command.ts runImageRequest (a ComfyUI checkpoint; Automatic is the router's)",
     routerTask: null,
   }),
   job({
@@ -249,6 +251,8 @@ export function jobEffectLabel(entry: Pick<ModelJob, "effect">): {
       return { label: "voice mode", tone: "primary" };
     case "memory":
       return { label: "memory search", tone: "primary" };
+    case "pictures":
+      return { label: "pictures", tone: "primary" };
     default:
       return { label: "not used yet", tone: "muted" };
   }

@@ -56,13 +56,12 @@ describe("Auto Mode layout", () => {
       expect(html, label).toMatch(new RegExp(`<svg[^>]*>.*?</svg>${label}`));
     }
     expect(html).toMatch(/role="group" aria-label="Autonomy"/);
-    expect(source("src/components/friday/AutoMode.tsx")).toContain(
-      "<NeuralCircuit large onSelectNode={selectCircuitNode} />",
-    );
+    // The graphic is the window's own, the same one Chat shows (MainWindow.tsx).
+    expect(source("src/components/friday/AutoMode.tsx")).not.toContain("<NeuralCircuit");
   });
 
   it("is not selectable chrome, while captions and panels stay selectable", () => {
-    expect(html).toContain('<div class="flex h-full min-h-0 select-none flex-col gap-2">');
+    expect(html).toContain('<div class="flex min-h-0 flex-1 select-none flex-col">');
     expect(html).toContain("select-text");
   });
 
@@ -87,19 +86,27 @@ describe("Auto Mode levels: Compact, Expanded, Transcript", () => {
     forced.level = null;
   });
 
-  it("renders the large graphic at Compact and Expanded and none at Transcript", () => {
-    for (const level of [1, 2] as const) {
-      const html = renderAt(level);
-      expect(html, `level ${level}`).toContain("neural-circuit relative isolate");
-      expect(html).toContain("Live captions");
+  it("has the strip over the captions at Compact and Expanded, and a box to write in from Expanded on", () => {
+    expect(renderAt(1)).toContain("Live captions");
+    expect(renderAt(1)).not.toContain('aria-label="Message FRIDAY"');
+    // Compact has a way to the box.
+    expect(renderAt(1)).toContain('title="Type to her instead of speaking"');
+    expect(renderAt(2)).toContain("Live captions");
+    for (const level of [2, 3] as const) {
+      expect(renderAt(level)).toContain('aria-label="Message FRIDAY"');
+      expect(renderAt(level)).toContain('aria-label="Attach files"');
+      expect(renderAt(level)).not.toContain('title="Type to her instead of speaking"');
     }
-    const transcript = renderAt(3);
-    expect(transcript).not.toContain("neural-circuit");
-    expect(transcript).not.toContain('<svg viewBox="0 0 100 100"');
-    expect(ui.match(/<NeuralCircuit large onSelectNode=\{selectCircuitNode\} \/>/g)).toHaveLength(
-      1,
-    );
-    expect(ui).toContain("{full ? (");
+  });
+
+  it("has Mute, New chat, Chat history, the devices and the speed on the bar at every level", () => {
+    for (const level of [1, 2, 3] as const) {
+      const html = renderAt(level);
+      for (const label of ["Mute voice", "New chat", "Chat history", "Devices", "Hands-free"])
+        expect(html, `${label} at ${level}`).toContain(`aria-label="${label}"`);
+      for (const label of ["Voice mode", "Recognition language", "Speaking speed"])
+        expect(html, `${label} at ${level}`).toContain(`aria-label="${label}"`);
+    }
   });
 
   it("keeps the mic chip and Stop everything visible at every level", () => {
@@ -136,7 +143,7 @@ describe("Auto Mode levels: Compact, Expanded, Transcript", () => {
       expect(html).toMatch(/role="group" aria-label="Listen"/);
       expect(html).toMatch(/role="group" aria-label="Safety"/);
       expect(html).toMatch(/role="group" aria-label="Tools"/);
-      expect(html).toContain('<div class="flex h-full min-h-0 select-none flex-col gap-2">');
+      expect(html).toContain('<div class="flex min-h-0 flex-1 select-none flex-col">');
       expect(html).toContain("select-text");
     }
     const transcript = renderAt(3);
@@ -154,11 +161,10 @@ describe("Auto Mode levels: Compact, Expanded, Transcript", () => {
       const label = { 1: "Compact", 2: "Expanded", 3: "Transcript" }[level];
       expect(html).toContain(`aria-checked="true" aria-label="${label} (Alt+${level})"`);
     }
-    expect(renderAt(1)).toContain("h-[5.6rem]");
-    expect(renderAt(2)).toContain("h-[42vh]");
-    expect(renderAt(3)).toContain("voice-glass min-h-0 flex-1");
-    expect(ui).toContain("duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)]");
-    expect(ui).toContain('streaming && "transition-none"');
+    // The box fills the place the window gives it (chat-level.ts mainLayout) and never animates its own height.
+    for (const level of [1, 2, 3] as const)
+      expect(renderAt(level)).toContain("hud-panel flex min-h-0 flex-1 flex-col overflow-hidden");
+    expect(renderAt(3)).toContain("voice-glass");
   });
 
   it("renders closed panels as nothing at every level", () => {
@@ -171,8 +177,9 @@ describe("Auto Mode levels: Compact, Expanded, Transcript", () => {
   });
 
   it("derives the level from the saved choice without touching voice logic", () => {
-    expect(ui).toContain("const expanded = useAssistantSlice((state) => state.expanded);");
-    expect(ui).toContain("voiceDisplayLevel(saved, expanded)");
+    const frame = source("src/components/friday/main-frame.tsx");
+    expect(frame).toContain("state.expanded || state.pending !== null");
+    expect(frame).toContain("voiceDisplayLevel(saved, lift || open)");
     expect(ui).toContain("if (next !== 3) assistantMode.setExpanded(next === 2);");
     // Alt+1/2/3 stays inside the window, never in a field, never global.
     expect(ui).toContain("if (isTypingTarget(event.target)) return;");
@@ -204,8 +211,10 @@ describe("Auto Mode levels: Compact, Expanded, Transcript", () => {
       ".friday-voice .voice-level-switch button,\n.friday-voice .voice-btn {\n  cursor: pointer;\n}",
     );
     expect(css).toContain(".friday-voice .voice-captions,\n.friday-voice aside {\n  cursor: text;");
-    expect(css).toContain(".friday-voice .neural-circuit {\n  cursor: default;");
-    expect(css).toContain("@container voice-bar (max-width: 48rem)");
+    expect(css).toContain(".hud-viewport .neural-circuit {\n  cursor: default;");
+    expect(css).toContain("@container voice-bar (max-width: 60rem)");
+    // The bar measures its controls again when it crosses that width.
+    expect(source("src/components/friday/VoiceControlBar.tsx")).toContain("BAR_LABELS_REM = 60;");
     expect(css).toContain("content: attr(data-label);");
     // Only the Blur setting switches the voice blur off. Neon glow never does.
     expect(css).not.toContain("html.no-glow .voice-glass");

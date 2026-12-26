@@ -377,6 +377,11 @@ def _hinted(hints: Iterable[object], allowed: dict[str, dict[str, Any]]) -> list
     return list({e["wire"]: e for e in found if e}.values())
 
 
+def hinted_names(hints: Iterable[object]) -> set[str]:
+    """The wire names behind the desktop router's picks for this turn."""
+    return {str(h) for h in hints} | {e["wire"] for e in _hinted(hints, {**_PROPOSABLE, **_CATALOG})}
+
+
 def shortlist(
     intent: str, limit: int = 8, *, hints: Iterable[object] = (), proposals: bool = False
 ) -> list[dict[str, Any]]:

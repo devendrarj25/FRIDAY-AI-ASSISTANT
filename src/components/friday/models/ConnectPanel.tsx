@@ -31,6 +31,8 @@ import { SELECT_CLASS } from "./chat/chat-bits";
 import { useModelsJump } from "./use-models-jump";
 
 const cloud = providers.filter((p) => p.kind === "cloud");
+const connectable = cloud.filter((p) => !connectFormFor(p).unsupported);
+const withoutConnector = cloud.filter((p) => connectFormFor(p).unsupported);
 
 /** `live` marks the line of a Test: while the check runs it says so, and after it the card's own result replaces it. */
 type Outcome = { tone: "ok" | "error" | "info"; text: string; live?: boolean };
@@ -53,7 +55,7 @@ export function ConnectPanel({ state }: { state: ReturnType<typeof useModels> })
   const registry = useModelRegistry();
   const billingSnap = useBilling();
   const [provider, setProvider] = useState<ProviderId>(
-    () => cloud.find((p) => p.id === intent.provider)?.id ?? cloud[0]!.id,
+    () => cloud.find((p) => p.id === intent.provider)?.id ?? connectable[0]!.id,
   );
   const [key, setKey] = useState("");
   const [endpoint, setEndpoint] = useState("");
@@ -187,13 +189,19 @@ export function ConnectPanel({ state }: { state: ReturnType<typeof useModels> })
             }}
             className={`${SELECT_CLASS} h-9 w-full font-mono`}
           >
-            {cloud.map((p) => (
+            {connectable.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
-                {connectFormFor(p).unsupported ? " (no connector yet)" : ""}
                 {state.providerState[p.id]?.apiKey ? " - connected" : ""}
               </option>
             ))}
+            <optgroup label="No connector yet">
+              {withoutConnector.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} (no connector yet)
+                </option>
+              ))}
+            </optgroup>
           </select>
         </div>
         <div>
@@ -331,9 +339,9 @@ export function ConnectPanel({ state }: { state: ReturnType<typeof useModels> })
             size="sm"
             variant="link"
             className="h-auto p-0 text-meta"
-            onClick={() => jump({ section: "cloud", open: "keys" })}
+            onClick={() => jump({ section: "cloud", open: "providers" })}
           >
-            See them under Cloud keys.
+            See them under All cloud providers.
           </Button>
         </p>
       </div>

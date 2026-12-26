@@ -3,7 +3,6 @@ import { toast } from "sonner";
 import { ShieldCheck, Trash2 } from "lucide-react";
 import { VoiceNotesList } from "@/components/friday/VoiceNotesPanel";
 import { VoiceEnrollment } from "@/components/friday/settings/VoiceEnrollment";
-import { EditField } from "@/components/friday/settings/fields";
 import {
   deleteVoiceDataFailure,
   deleteVoiceDataOutcome,
@@ -15,18 +14,20 @@ import { askConfirm } from "@/lib/friday/ask-owner";
 import { desktopApi } from "@/lib/friday/desktop";
 import { preferences } from "@/lib/friday/preferences";
 import { usePreferences } from "@/lib/friday/use-preferences";
+import { refreshVoiceProfile } from "@/lib/friday/voice-profile";
 
 export function VoicePrivacyTab() {
   const prefs = usePreferences();
 
-  /** Asks, deletes the voiceprint and the audio caches, and tells the truth; a failure offers Retry. */
+  /** Asks, deletes everything FRIDAY holds of his voice, and says what really went; a failure offers Retry. */
   const deleteVoiceData = async (confirmed = false): Promise<void> => {
     if (
       !confirmed &&
       !(await askConfirm({
         title: "Delete your voice data?",
         lines: [
-          "Your voiceprint and every saved voice sample on this PC are deleted. FRIDAY no longer knows your voice.",
+          "Your recordings, your voiceprint, voices made from your own voice, kept clips, the hearing log and spoken-reply caches on this PC are deleted.",
+          "FRIDAY no longer knows your voice, and Only answer my voice has nothing to compare with until you record again.",
         ],
         confirmLabel: "Delete",
         destructive: true,
@@ -41,6 +42,7 @@ export function VoicePrivacyTab() {
     } catch (error) {
       outcome = deleteVoiceDataFailure(error);
     }
+    await refreshVoiceProfile();
     if (outcome.kind === "failed") {
       toast.error(outcome.message, {
         action: { label: "Retry", onClick: () => void deleteVoiceData(true) },
@@ -112,14 +114,7 @@ export function VoicePrivacyTab() {
         </div>
       </HudPanel>
       <HudPanel title="Your voice" hint="so she can tell it is you">
-        <div className="space-y-3">
-          <VoiceEnrollment />
-          <EditField
-            label="Speaker match bar (0.30 to 0.99; 0.75 is what your saved voice was measured at)"
-            value={prefs.fields["speakerThreshold"] ?? "0.75"}
-            onChange={(value) => preferences.setField("speakerThreshold", value)}
-          />
-        </div>
+        <VoiceEnrollment />
       </HudPanel>
       <HudPanel title="Voice notes">
         <div className="space-y-3">

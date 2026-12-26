@@ -143,6 +143,31 @@ export function normaliseManualFallback(value: unknown): ManualFallback {
     : DEFAULT_MANUAL_FALLBACK;
 }
 
+/**
+ * Who speaks and who writes on this PC (electron/main.cjs `models:pc-plan`): the planned model of each role, the
+ * installed one that does the work now, and a better one this install could still fetch (`offer`; nothing downloads by
+ * itself). Speeds are estimates of the setup plan.
+ */
+export type PcModelPlan =
+  | { ok: false; reason: string }
+  | {
+      ok: true;
+      voice: {
+        planned: string;
+        inUse: string | null;
+        device: "gpu" | "hybrid" | "cpu" | null;
+        tokPerS: number | null;
+        firstWordMs: number | null;
+        estimated: true;
+        offer: { tag: string; sizeGb: number | null } | null;
+      } | null;
+      chat: {
+        planned: string;
+        inUse: string | null;
+        offer: { tag: string; sizeGb: number | null } | null;
+      };
+    };
+
 export interface RoutingRequirements {
   streaming?: boolean;
   structuredOutput?: boolean;

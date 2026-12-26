@@ -11,7 +11,7 @@
  *                         clears it at once.
  *  2. createPressureMonitor  Free memory, FRIDAY's own memory and CPU, battery and the OS speed limit, read
  *                         every few seconds. It reports one level (ok, high, critical) with a margin so it does
- *                         not flip back and forth, and a "lite" flag the interface uses to stop decoration.
+ *                         not flip back and forth, and a "lite" flag the interface uses to drop glass blur.
  *  3. adaptPlan           The worker plan from hardware.cjs is made once at start; this scales its threads and
  *                         memory budget to what is free right now, so a restart under pressure starts lighter.
  */

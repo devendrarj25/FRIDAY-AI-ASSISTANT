@@ -184,16 +184,18 @@ export type ModeRow = {
 };
 
 const CHAIN_LABEL: Record<string, string> = {
+  "friday-live-voice": "FRIDAY voice (live)",
   "supertonic-3": "FRIDAY voice (Supertonic)",
   kokoro: "Kokoro voice",
   "windows-sapi": "System voice (Windows)",
 };
 
 /** The word of a ttsEngine pick for the chain link it names. */
-const PICK_LINK: Record<string, string> = {
-  supertonic: "supertonic-3",
-  kokoro: "kokoro",
-  sapi: "windows-sapi",
+const PICK_LINK: Record<string, readonly string[]> = {
+  // FRIDAY's own voice on this PC: the live one, and the one that takes over for it.
+  supertonic: ["friday-live-voice", "supertonic-3"],
+  kokoro: ["kokoro"],
+  sapi: ["windows-sapi"],
 };
 
 /**
@@ -232,11 +234,13 @@ export function modeRows(
   }
   const tts = status.local?.tts;
   if (tts?.chain?.length) {
-    const wanted = PICK_LINK[pick.ttsEngine] || "";
-    const firstReady = tts.chain.find((link) => link.state === "ready")?.id || "";
+    const wanted = PICK_LINK[pick.ttsEngine];
+    const firstReady =
+      tts.chain.find((link) => link.state === "ready" && (!wanted || wanted.includes(link.id)))
+        ?.id || "";
     for (const link of tts.chain) {
       const ready = link.state === "ready";
-      const using = ready && (wanted ? wanted === link.id : firstReady === link.id);
+      const using = ready && firstReady === link.id;
       rows.push({
         id: link.id,
         label: CHAIN_LABEL[link.id] || link.id,

@@ -25,7 +25,7 @@ export type BrainLike = {
   getSnapshot: () => { activeRunId: string | null; runs: Run[] };
 };
 
-export type BrainAnswer = { answer: string; verified: boolean };
+export type BrainAnswer = { answer: string; verified: boolean; runId?: string };
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -37,6 +37,8 @@ export async function askBrain(
     idleWaitMs?: number;
     /** "content" when FRIDAY composed the prompt from a transcript, a page or a file: the turn starts no change. */
     origin?: "content";
+    /** Told once when the turn stops at an approval: the caller may answer now, the turn waits for the owner. */
+    onApproval?: () => void;
   },
 ): Promise<BrainAnswer> {
   const { brain } = options;
@@ -53,6 +55,7 @@ export async function askBrain(
     );
   return new Promise<BrainAnswer>((resolve, reject) => {
     let done = false;
+    let asked = false;
     const finish = (fn: () => void) => {
       if (done) return;
       done = true;
@@ -65,6 +68,10 @@ export async function askBrain(
       const run = sent.runId
         ? snapshot.runs.find((row) => row.id === sent.runId)
         : snapshot.runs.find((row) => !before.has(row.id) && row.prompt.trim() === prompt.trim());
+      if (run?.state === "awaiting-approval" && !asked) {
+        asked = true;
+        options.onApproval?.();
+      }
       if (
         !run ||
         snapshot.activeRunId === run.id ||
@@ -75,7 +82,7 @@ export async function askBrain(
       finish(() =>
         run.state === "failed" && !run.answer.trim()
           ? reject(new Error("the turn failed without an answer"))
-          : resolve({ answer: run.answer, verified: run.state === "done" }),
+          : resolve({ answer: run.answer, verified: run.state === "done", runId: run.id }),
       );
     };
     const off = brain.subscribe(look);

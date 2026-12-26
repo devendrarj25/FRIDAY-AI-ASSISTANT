@@ -307,10 +307,9 @@ describe("live words on the conductor (timed passes, caption only)", () => {
     expect(body).toContain("speaking: () => voiceGate.heardSpeechWithin(1200)");
   });
 
-  it("stays off by default and only runs in Auto when the owner turned it on", () => {
-    expect(DEFAULT_PREFERENCES.voice.liveWords).toBe(false);
+  it("only runs in Auto, while the owner wants it and it costs the turn no speed", () => {
     expect(modeSource).toMatch(
-      /preferences\.getSnapshot\(\)\.voice\.liveWords === true &&\s*this\.state\.mode === "auto" &&\s*!this\.state\.paused &&\s*!this\.state\.speaking/,
+      /this\.liveWordsUseful\(\) &&\s*this\.state\.mode === "auto" &&\s*!this\.state\.paused &&\s*!this\.state\.speaking/,
     );
   });
 });
@@ -354,7 +353,7 @@ describe("review fixes: a reply that never reported its end cannot lock the owne
     );
     expect(fail).toHaveLength(2);
     expect(modeSource).toMatch(
-      /this\.resumeAfterSpeech\(\);\s*\} else \{[^}]*voiceGate\.wake\.speakEnd\(performance\.now\(\)\);\s*\}/,
+      /this\.resumeAfterSpeech\(GUARD_TAIL_MS\);\s*\} else \{[^}]*voiceGate\.wake\.speakEnd\(performance\.now\(\)\);\s*\}/,
     );
   });
 

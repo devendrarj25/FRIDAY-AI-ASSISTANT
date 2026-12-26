@@ -33,7 +33,7 @@ const ENGINE_WORDS: Record<EnginePrefer, string> = {
 /**
  * The two chat engines on this PC: FRIDAY Runtime LLM (her own llama.cpp build) and the official llama.cpp, with the
  * choice (stored as `brain.engine.prefer`) and the benchmark, which only the owner starts and never runs during a
- * voice turn. It lives in Brain settings only. The state is read on the shared poller while the panel is open, and
+ * voice turn. It lives on Models > Local > Engines only. The state is read on the shared poller while the panel is open, and
  * again after every change.
  */
 export function LlmEnginePanel() {

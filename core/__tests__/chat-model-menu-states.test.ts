@@ -103,7 +103,7 @@ describe("chat model menu states", () => {
 
   it("source: the hunk uses the shared loading state and Button and keeps the old text", () => {
     const src = readFileSync(
-      path.resolve(import.meta.dirname, "../../src/components/friday/ChatDock.tsx"),
+      path.resolve(import.meta.dirname, "../../src/components/friday/ChatMenus.tsx"),
       "utf8",
     ).replace(/\r\n/g, "\n");
     expect(src).toContain("No models detected yet — install Ollama or add an API key.");

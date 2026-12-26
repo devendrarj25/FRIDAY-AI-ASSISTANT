@@ -79,7 +79,9 @@ describe("a full-height page", () => {
 describe("the live node cards", () => {
   it("a long summary wraps to a second line and keeps the full text in the tooltip", () => {
     const circuit = read("src/components/friday/NeuralCircuit.tsx");
-    expect(circuit).toContain('"line-clamp-2 break-words font-mono leading-tight"');
-    expect(circuit).toContain("title={active ? node.action : node.status}");
+    expect(circuit).toMatch(/full: \{[^}]*said: "line-clamp-2 break-words"/);
+    expect(circuit).toMatch(/compact: \{[^}]*said: "line-clamp-2 break-words"/);
+    expect(circuit).toContain("const long = (active ? node.action : undefined) ?? node.status;");
+    expect(circuit).toContain("title={long}");
   });
 });

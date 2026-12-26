@@ -233,16 +233,18 @@ describe("a turn draft with onlyLocal never reaches a cloud model", () => {
 });
 
 describe("heard-turn tags choose the reply language and script", () => {
-  it("a Hindi and English mix is answered in the same mix, each word in its own script", () => {
+  it("a Hindi and English mix is answered in Hinglish, each word in its own script for the voice", () => {
     const result = brain.send("mujhe ek reminder set करो", {
+      routingSurface: "voice",
       turn: { lang: "hi-en", mix: 0.3, confidence: 0.9 },
     });
     expect(result.accepted).toBe(true);
     expect(startRunCalls).toHaveLength(1);
     const extra = startRunCalls[0]!.options.extra ?? "";
-    expect(extra).toContain("same natural Hindi and English mix");
-    expect(extra).toContain("Devanagari");
-    expect(extra).toContain("never transliterate");
+    expect(extra).toContain("Hinglish, Hindi words in Devanagari, English words in Latin letters");
+    // The voice block never changes, so it leads and the line of this turn comes after it.
+    expect(extra.indexOf("Voice mode")).toBe(0);
+    expect(extra.indexOf("Reply language for this turn")).toBeGreaterThan(0);
   });
 
   it("keeps the extra the caller attached and adds the language line after it", () => {
@@ -252,12 +254,13 @@ describe("heard-turn tags choose the reply language and script", () => {
     });
     const extra = startRunCalls[0]!.options.extra ?? "";
     expect(extra.startsWith("CAPABILITY: notes")).toBe(true);
-    expect(extra).toContain("Hindi, written in Devanagari");
+    // Hinglish first: a Hindi line on the screen is answered in the letters he types.
+    expect(extra).toContain("Hinglish, only in Latin letters");
   });
 
   it("an English line is answered in English; no tags add nothing", () => {
     brain.send("what is the time in tokyo", { turn: { lang: "en", mix: 0, confidence: 0.9 } });
-    expect(startRunCalls[0]!.options.extra).toContain("English, written in Latin script");
+    expect(startRunCalls[0]!.options.extra).toBe("Reply language for this turn: English.");
     startRunCalls.length = 0;
     brain.send("what is the time in tokyo");
     expect(startRunCalls[0]!.options.extra).toBeUndefined();
@@ -276,14 +279,15 @@ describe("heard-turn tags choose the reply language and script", () => {
     expect(replyLanguageLine(null, false)).toBe("");
   });
 
-  it("a Roman Hinglish line is answered in Roman Hinglish, not in English", () => {
+  it("a Roman Hinglish line is answered in Hinglish, not in English: Roman on the screen, two scripts for the voice", () => {
     const hints = cleanTurnHints({ lang: "hi-en", mix: 0, romanised: true });
-    const line = replyLanguageLine(hints, false);
-    expect(line).toContain("Roman letters");
-    expect(line).toContain("Roman Hinglish");
+    const line = replyLanguageLine(hints, false, "chat");
+    expect(line).toContain("Hinglish, only in Latin letters");
     expect(line).not.toContain("main language");
-    expect(line).not.toContain("Write Hindi words in Devanagari");
-    expect(line).toContain("code in English");
+    expect(line).not.toContain("words in Devanagari");
+    const spoken = replyLanguageLine(hints, false, "voice");
+    expect(spoken).toContain("Hindi words in Devanagari, English words in Latin letters");
+    expect(spoken).not.toContain("main language");
   });
 
   it("a pinned reply language still wins over a Roman Hinglish line", () => {
@@ -291,14 +295,14 @@ describe("heard-turn tags choose the reply language and script", () => {
     expect(replyLanguageLine(hints, true)).toBe("");
   });
 
-  it("a real Devanagari and Latin mix keeps the mixed-script line even when flagged romanised", () => {
+  it("a real Devanagari and Latin mix is Hinglish even when flagged romanised", () => {
     for (const romanised of [true, false]) {
       const line = replyLanguageLine(
         cleanTurnHints({ lang: "hi-en", mix: MIX_REPLY_SHARE, romanised }),
         false,
       );
-      expect(line).toContain("Write Hindi words in Devanagari");
-      expect(line).not.toContain("Roman Hinglish");
+      expect(line).toContain("Hinglish, Hindi words in Devanagari");
+      expect(line).not.toContain("main language");
     }
   });
 
@@ -308,12 +312,11 @@ describe("heard-turn tags choose the reply language and script", () => {
       false,
     );
     expect(line).toContain("main language");
-    expect(line).not.toContain("Roman Hinglish");
   });
 
   it("the romanised flag only speaks for a Hindi-English line", () => {
     expect(replyLanguageLine(cleanTurnHints({ lang: "en", mix: 0, romanised: true }), false)).toBe(
-      "Reply language for this turn: English, written in Latin script.",
+      "Reply language for this turn: English.",
     );
     expect(
       replyLanguageLine(cleanTurnHints({ lang: "hi", mix: 0, romanised: true }), false),
@@ -321,11 +324,14 @@ describe("heard-turn tags choose the reply language and script", () => {
     expect(replyLanguageLine(cleanTurnHints({ lang: "", romanised: true }), false)).toBe("");
   });
 
-  it("a voice turn flagged romanised reaches the model with the Roman Hinglish line", () => {
+  it("a voice turn flagged romanised reaches the model with the Hinglish line", () => {
     brain.send("aaj mausam kaisa hai batao", {
+      routingSurface: "voice",
       turn: { lang: "hi-en", mix: 0, confidence: 0.9, romanised: true },
     });
-    expect(String(startRunCalls[0]!.options.extra ?? "")).toContain("Roman Hinglish");
+    expect(String(startRunCalls[0]!.options.extra ?? "")).toContain(
+      "Hinglish, Hindi words in Devanagari",
+    );
   });
 });
 
@@ -499,9 +505,17 @@ describe("source pins: the tags hold no authority", () => {
     const importers = walk(root)
       .filter((file) => /from\s+["'][^"']*brain\/turn-hints["']/.test(readFileSync(file, "utf8")))
       .map((file) => file.slice(root.length + 1).replaceAll("\\", "/"));
-    // The conductor reads one pure helper (the reply-language line it puts in a side question's facts); the
-    // hint rules themselves, the cleaning and the clarification, stay in the Brain engine alone.
-    expect(importers).toEqual(["lib/friday/assistant-mode.ts", "lib/friday/brain-engine.ts"]);
+    // The conductor and the typed-chat guide read the pure reply-language line; the hint rules themselves, the cleaning
+    // and the clarification, stay in the Brain engine alone.
+    expect(importers).toEqual([
+      "lib/friday/assistant-mode.ts",
+      "lib/friday/brain-engine.ts",
+      "lib/friday/chat-turn.ts",
+    ]);
+    const typed = readFileSync(join(root, "lib/friday/chat-turn.ts"), "utf8");
+    expect(typed).toMatch(
+      /import \{ asksForDevanagari, replyLanguageLine \} from "\.\/brain\/turn-hints";/,
+    );
     const conductor = readFileSync(join(root, "lib/friday/assistant-mode.ts"), "utf8");
     expect(conductor.match(/from\s+["'][^"']*brain\/turn-hints["']/g)).toHaveLength(1);
     expect(conductor).toMatch(/import \{ replyLanguageLine \} from "\.\/brain\/turn-hints";/);
@@ -732,7 +746,8 @@ describe("lane and turnId are accepted and carried; a refusal is typed (L11)", (
 
 describe("a draft and a quick-lane answer keep the reply language and the voice block (F3)", () => {
   const HI_TURN = { lang: "hi" as const, mix: 0, confidence: 0.9 };
-  const HI_LINE = "Reply language for this turn: Hindi, written in Devanagari.";
+  const HI_LINE =
+    "Reply language for this turn: Hinglish, Hindi words in Devanagari, English words in Latin letters.";
   const EN_TURN = { lang: "en" as const, mix: 0, confidence: 0.9 };
   const systemOf = (index = sentChats.length - 1) => String(sentChats[index]?.["system"] ?? "");
   afterEach(() => brain.setAutoMode(false));
@@ -753,7 +768,7 @@ describe("a draft and a quick-lane answer keep the reply language and the voice 
 
   it("the turn option works through onlyLocal and through send(draft: true) alike", () => {
     expect(brain.startDraft(QUESTION, { onlyLocal: true, turn: EN_TURN }).started).toBe(true);
-    expect(systemOf()).toContain("English, written in Latin script");
+    expect(systemOf()).toContain("Reply language for this turn: English.");
     brain.discardDraft(String(sentChats[0]?.["requestId"]));
     expect(brain.send(QUESTION, { draft: true, turn: HI_TURN }).accepted).toBe(true);
     expect(systemOf()).toContain(HI_LINE);
@@ -827,7 +842,9 @@ describe("a draft and a quick-lane answer keep the reply language and the voice 
     inner.state.activeRunId = "run-busy";
     brain.send(QUESTION, { routingSurface: "chat", turn: HI_TURN });
     const system = systemOf();
-    expect(system).toContain(HI_LINE);
+    expect(system).toContain(
+      "Reply language for this turn: Hinglish, only in Latin letters (no Devanagari).",
+    );
     expect(system).not.toContain("Voice mode (this reply is spoken)");
   });
 

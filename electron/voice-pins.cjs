@@ -347,6 +347,24 @@ const PINS = {
       "onnx/vocoder.onnx": { sizeHint: 54150036 },
     },
   },
+  // FRIDAY Voice Live (kernel/tts_pocket.py): the multilingual Pocket TTS of Thanushttk, a fine-tune of Kyutai's Pocket TTS
+  // (the Mimi codec included), as the int8 ONNX export of btxev3; only its Hindi and English folder is fetched. CC-BY-4.0:
+  // the makers are named in docs/FRIDAY_VOICE_ENGINE.md. It is downloaded on the owner's PC and never packed. Kyutai's terms
+  // go with it: no voice is copied without the person's consent, which is why making a voice asks for it.
+  "btxev3/pocket-tts-onnx": {
+    license: "CC-BY-4.0",
+    licenseRecord: licence("CC-BY-4.0"),
+    files: {
+      "indic-thanushttk/bos_before_voice.npy": { sizeHint: 4224 },
+      "indic-thanushttk/bundle.json": { sizeHint: 13121 },
+      "indic-thanushttk/flow_lm_flow_int8.onnx": { sizeHint: 9963816 },
+      "indic-thanushttk/flow_lm_main_int8.onnx": { sizeHint: 75833759 },
+      "indic-thanushttk/mimi_decoder_int8.onnx": { sizeHint: 22693416 },
+      "indic-thanushttk/mimi_encoder_int8.onnx": { sizeHint: 20351309 },
+      "indic-thanushttk/text_conditioner_int8.onnx": { sizeHint: 16388372 },
+      "indic-thanushttk/tokenizer.model": { sizeHint: 310300 },
+    },
+  },
   "Supertone/supertonic-3": {
     license: "OpenRAIL-M",
     licenseRecord: licence("OpenRAIL-M"),
@@ -395,15 +413,14 @@ const PINS = {
       "gtcrn_simple.onnx": { sizeHint: 535638 },
     },
   },
-  // Optional speaker-verification candidate (CC-BY-4.0): WeSpeaker ResNet34-LM, int8,
-  // 80-bin Kaldi filterbank in, one 256-number voice embedding out. Only the int8 graph and its two small configs are pinned.
-  "onnx-community/wespeaker-voxceleb-resnet34-LM": {
+  // The speaker model of the owner check (CC-BY-4.0): WeSpeaker ECAPA-TDNN512-LM from its own publisher, 80-bin Kaldi
+  // filterbank in, one 192-number voice embedding out. It replaces the int8 ResNet34, which took 678 ms of processor time
+  // for two seconds of speech where this one takes 22 ms (measured 2026-12-26, one thread) and lets fewer strangers pass.
+  "Wespeaker/wespeaker-ecapa-tdnn512-LM": {
     license: "CC-BY-4.0",
     licenseRecord: licence("CC-BY-4.0"),
     files: {
-      "config.json": { sizeHint: 38 },
-      "onnx/model_int8.onnx": { sizeHint: 6685123 },
-      "preprocessor_config.json": { sizeHint: 371 },
+      "voxceleb_ECAPA512_LM.onnx": { sizeHint: 24861931 },
     },
   },
   // A Hindi Whisper large-v3 fine-tune (ARTPARK-IISc Vaani, Apache-2.0) converted to CTranslate2 by a community account.
@@ -740,6 +757,19 @@ const FACTS = {
     basis: "measured",
     peakRssMb: 196,
   },
+  // Resident memory 451 MB while it speaks and 830 MB for the moment a new voice is made (Linux x86-64, 4 cores,
+  // 2026-12-26), 2.3 to 4.3 times faster than speech there with other work beside it; Windows is unmeasured.
+  "btxev3/pocket-tts-onnx": {
+    minRamGb: 0.5,
+    recommendedRamGb: 0.8,
+    minVramGb: 0,
+    cpuOk: true,
+    gpuOk: false,
+    quantization: "int8 (ONNX)",
+    fallbackPriority: "primary",
+    basis: "measured",
+    peakRssMb: 830,
+  },
   "Supertone/supertonic-3": {
     minRamGb: 0.5,
     recommendedRamGb: 0.8,
@@ -776,13 +806,13 @@ const FACTS = {
     basis: "measured",
     peakRssMb: 64,
   },
-  "onnx-community/wespeaker-voxceleb-resnet34-LM": {
+  "Wespeaker/wespeaker-ecapa-tdnn512-LM": {
     minRamGb: 0.2,
     recommendedRamGb: 0.3,
     minVramGb: 0,
     cpuOk: true,
     gpuOk: false,
-    quantization: "int8 (ONNX)",
+    quantization: "fp32 (ONNX)",
     fallbackPriority: "experimental",
     basis: "measured",
     peakRssMb: 110,
@@ -926,11 +956,17 @@ const FILE_FACTS = {
  * zeros of `run` (or the declared shape) returns the declared output shape. Signatures were read from the pinned files
  * with onnxruntime 1.29 on 2026-11-23; a dimension written as a string ("B", "T") is dynamic. `ct2-folder`: the
  * CTranslate2 folder is whole and carries `needs`; a `companion` file that is absent (one this pin cannot hold) is
- * reported "blocked" with its reason, not as a failure. `wrapper` is the repository file that runs the engine in the live
+ * reported "blocked" with its reason, not as a failure. `speaks`: FRIDAY Voice Live opens and says one word. `wrapper` is the repository file that runs the engine in the live
  * path, or null when none does yet: while it is null the engine is downloadable and verifiable but never "usable"
  * (`voice-engine-registry.ts` reads it). A pin that is not listed here has no self-test and is never "usable".
  */
 const SELF_TESTS = {
+  "btxev3/pocket-tts-onnx": {
+    kind: "speaks",
+    wrapper: "kernel/tts_pocket.py",
+    folder: "indic-thanushttk",
+    minSeconds: 0.3,
+  },
   "Ceva-IP/DPDFNet": {
     kind: "onnx-signature",
     wrapper: null,
@@ -961,12 +997,12 @@ const SELF_TESTS = {
       { name: "inter_cache_out", shape: [2, 1, 33, 16] },
     ],
   },
-  "onnx-community/wespeaker-voxceleb-resnet34-LM": {
+  "Wespeaker/wespeaker-ecapa-tdnn512-LM": {
     kind: "onnx-signature",
     wrapper: null,
-    file: "onnx/model_int8.onnx",
-    inputs: [{ name: "input_features", shape: ["B", "T", 80], type: "float32", run: [1, 200, 80] }],
-    outputs: [{ name: "last_hidden_state", shape: ["B", 256] }],
+    file: "voxceleb_ECAPA512_LM.onnx",
+    inputs: [{ name: "feats", shape: ["B", "T", 80], type: "float32", run: [1, 200, 80] }],
+    outputs: [{ name: "embs", shape: ["B", 192] }],
   },
   "bjollans/whisper-large-v3-vaani-hindi-ct2": {
     kind: "ct2-folder",

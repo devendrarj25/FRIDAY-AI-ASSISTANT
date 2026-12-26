@@ -139,10 +139,10 @@ def test_no_clause_keeps_a_roman_hindi_word_the_lexicon_knows():
         assert not latin & {"kal", "delhi", "saadhe", "paune", "dhai", "rupaye", "ghar", "kaam"}, clause.text
 
 
-def test_the_chain_is_supertonic_then_kokoro_then_sapi_with_one_light_hindi_slot():
+def test_the_chain_is_the_live_voice_then_supertonic_then_kokoro_then_sapi_with_one_light_hindi_slot():
     import tts_chain
 
-    assert tts_chain.CHAIN == ("supertonic-3", "kokoro", "windows-sapi")
+    assert tts_chain.CHAIN == ("friday-live-voice", "supertonic-3", "kokoro", "windows-sapi")
     # The light Hindi voice already fills the small-voice slot: no second one (Piper or Parler) sits in the kernel.
     assert not list((ROOT / "kernel").glob("tts_piper*.py"))
     assert not list((ROOT / "kernel").glob("tts_parler*.py"))

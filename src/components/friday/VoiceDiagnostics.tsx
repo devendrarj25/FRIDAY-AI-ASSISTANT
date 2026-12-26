@@ -32,6 +32,7 @@ import {
   earlyStartRows,
   echoReferenceRows,
   hearingTruthRows,
+  liveConversationRow,
   resourceRows,
   speechWorkerRows,
   thisPcRows,
@@ -232,6 +233,7 @@ export function VoiceDiagnostics({ voice }: { voice: AssistantModeState }) {
       bad: Boolean(voice.stt.lastError) && healFault(voice.stt.lastError || "") !== "none",
     },
     { label: "last transcript", value: voice.stt.lastTranscript || "—" },
+    liveConversationRow(voice.live),
     { label: "heard by (last turn)", value: assistantMode.heardByLine() },
     { label: "answered by (last turn)", value: assistantMode.answeredByLine() },
     {

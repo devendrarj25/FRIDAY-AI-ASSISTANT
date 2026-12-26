@@ -400,7 +400,7 @@ describe("wiring (source-pinned; the speaker cannot run here)", () => {
     // the phone line, the stream, a rewrite, a failure line, the quick answer, the parallel answer and the local one
     expect(brain).toContain("stripDeliveryTags(event.text)");
     expect(brain).toContain("stripDeliveryTagsLive(raw)");
-    expect(brain).toMatch(/const text = stripDeliveryTags\(written\)/);
+    expect(brain).toMatch(/const text = this\.onScreen\(run, stripDeliveryTags\(written\)\)/);
     expect(brain).toMatch(/const spoken = stripDeliveryTags\(reply\)/);
     expect(brain).toMatch(/const answer = stripDeliveryTags\(result\.answer/);
     expect(brain).toMatch(/text = stripDeliveryTags\(text\);\s*this\.state\.messages = \[/);
@@ -414,7 +414,7 @@ describe("wiring (source-pinned; the speaker cannot run here)", () => {
   it("the voice-mode block describes the tags for a spoken turn only", () => {
     // one helper builds the block, and only for a spoken surface
     expect(brain).toMatch(
-      /options\.voice \? voiceModeBlock\(\{ deliveryTags: options\.deliveryTags \}\) : ""/,
+      /options\.voice\s*\? voiceModeBlock\(\{\s*deliveryTags: options\.deliveryTags,\s*\.\.\.ownerManner\(\)[\s\S]{0,120}?\}\)\s*: ""/,
     );
     // the full turn asks for the tags only on the voice surface; the quick lane never (its reply is stripped)
     expect(brain).toMatch(
@@ -437,7 +437,7 @@ describe("wiring (source-pinned; the speaker cannot run here)", () => {
     // TEST_REWRITE_OK: a reply piece is handed to the speech queue one sentence at a time; each sentence passes the
     // spoken cap of a voice turn first (three sentences or about 400 characters, then one tail line).
     expect(mode).toMatch(
-      /for \(const sentence of sentencesOfPiece\(piece\)\) \{[\s\S]{0,700}const step = spokenCapStep\(this\.spokenCap, sentence\);[\s\S]{0,500}this\.speak\(sentence, \{ reply: true,/,
+      /for \(const sentence of sentencesOfPiece\(piece\)\) \{[\s\S]{0,700}const step = spokenCapStep\(this\.spokenCap, sentence, spokenLength\(\)\);[\s\S]{0,500}this\.speak\(sentence, \{ reply: true,/,
     );
     // only the streamed reply is marked as one
     expect(mode.match(/reply: true/g)?.length).toBe(1);

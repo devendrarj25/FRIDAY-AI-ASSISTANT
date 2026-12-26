@@ -6,7 +6,7 @@
  * reports "no desktop bridge", so callers keep their existing static preview
  * data and the page renders exactly as before.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { desktopApi, isDesktopApp, safeCall } from "./desktop";
 import { deferEffect } from "./defer-effect";
 import { withTriggerSwitches } from "./workflow-trigger-switches";
@@ -787,38 +787,77 @@ export function settleCapabilityList(
   return next ? { index: next, error: null } : { index: previous, error: LIST_ERROR_TEXT };
 }
 
+/** The list as it was last read. `index` is null until a read worked. */
+export type CapabilityListState = { index: CapabilityIndex | null; error: string | null };
+const NO_LIST: CapabilityListState = { index: null, error: null };
+
+/**
+ * The one list of the page: every reader shares it, so a screen that opens (or comes back) starts with the list that
+ * is known instead of "0 of 0", and ten readers that arrive together cost one read. Read again when a reader arrives
+ * and when the main process says that something changed.
+ */
+export const capabilityList = (() => {
+  let state = NO_LIST;
+  const listeners = new Set<() => void>();
+  let off: (() => void) | undefined;
+  let asked = false;
+  // The newest read wins: a slow one that was overtaken changes nothing.
+  let turn = 0;
+  const refresh = async (): Promise<CapabilityRefreshResult> => {
+    if (!isDesktopApp()) return { ok: false, error: RESET_DESKTOP_TEXT };
+    const mine = (turn += 1);
+    const settled = settleCapabilityList(state.index, await listCapabilities());
+    if (mine === turn) {
+      state = settled;
+      for (const listener of [...listeners]) listener();
+    }
+    return settled.error ? { ok: false, error: settled.error } : { ok: true };
+  };
+  return {
+    getSnapshot: (): CapabilityListState => state,
+    /** Reads the list again and says whether it worked; a failed read keeps the list that was shown. */
+    refresh: refresh as CapabilityRefresh,
+    subscribe(listener: () => void): () => void {
+      listeners.add(listener);
+      if (isDesktopApp()) {
+        if (listeners.size === 1) off = api()?.onCapabilitiesChanged?.(() => void refresh());
+        if (!asked) {
+          asked = true;
+          deferEffect(() => {
+            if (listeners.size === 0) {
+              asked = false;
+              return undefined;
+            }
+            return refresh().finally(() => (asked = false));
+          });
+        }
+      }
+      return () => {
+        if (!listeners.delete(listener) || listeners.size > 0) return;
+        off?.();
+        off = undefined;
+      };
+    },
+    /** Tests start from no list. */
+    reset(): void {
+      turn += 1;
+      state = NO_LIST;
+    },
+  };
+})();
+
 /**
  * Live capability list for one tree. `supported` is false in the browser
  * preview so pages can keep rendering their existing sample rows unchanged.
  */
 export function useCapabilities(tree?: CapabilityTree) {
-  const [index, setIndex] = useState<CapabilityIndex | null>(null);
-  const [loading, setLoading] = useState(isDesktopApp());
-  const [error, setError] = useState<string | null>(null);
-  const indexRef = useRef<CapabilityIndex | null>(null);
-
-  /** Reads the list again and says whether it worked; a failed read keeps the list that was shown. */
-  const readList = useCallback(async (): Promise<CapabilityRefreshResult> => {
-    if (!isDesktopApp()) return { ok: false, error: RESET_DESKTOP_TEXT };
-    const next = await listCapabilities();
-    const settled = settleCapabilityList(indexRef.current, next);
-    indexRef.current = settled.index;
-    setIndex(settled.index);
-    setError(settled.error);
-    setLoading(false);
-    return settled.error ? { ok: false, error: settled.error } : { ok: true };
-  }, []);
-  const refresh = readList as CapabilityRefresh;
-
-  useEffect(() => {
-    if (!isDesktopApp()) return;
-    const stop = deferEffect(() => void refresh());
-    const off = api()?.onCapabilitiesChanged?.(() => void refresh());
-    return () => {
-      stop();
-      off?.();
-    };
-  }, [refresh]);
+  const { index, error } = useSyncExternalStore(
+    capabilityList.subscribe,
+    capabilityList.getSnapshot,
+    () => NO_LIST,
+  );
+  const loading = isDesktopApp() && index === null && error === null;
+  const refresh = capabilityList.refresh;
 
   const items = useMemo(
     () => (index?.items ?? []).filter((item) => !tree || item.tree === tree),

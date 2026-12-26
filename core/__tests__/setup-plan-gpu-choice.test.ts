@@ -214,7 +214,7 @@ describe("A5-5: a WMI driver text and a silent nvidia-smi", () => {
     expect(tierOf(f).gpuSkipReason).toBe(plan.skipReasons["belowFloor"]);
   });
 
-  it("the owner PC (15.8 GB, RTX 2060 6 GB, driver 610.88) is unchanged: fast 2b, best 4b", () => {
+  it("the owner PC (15.8 GB, RTX 2060 6 GB, driver 610.88) speaks with the 4b and writes with the 9b", () => {
     const f = facts({
       ram: 15.8,
       cudaVer: "13.0",
@@ -222,7 +222,8 @@ describe("A5-5: a WMI driver text and a silent nvidia-smi", () => {
     });
     const c = tierOf(f);
     expect(c.tier).toBe("gpu-6");
-    expect(c.fastModel.tag).toBe("qwen3.5:2b");
+    expect(c.fastModel.tag).toBe("qwen3.5:4b");
+    expect(c.voiceBrain.tag).toBe("qwen3.5:4b");
     // the 9b split over the card and RAM (the 6 GB card alone carries the 4b)
     expect(c.bestModel.tag).toBe("qwen3.5:9b");
     expect(c.device).toBe("hybrid");

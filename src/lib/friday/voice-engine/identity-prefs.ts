@@ -23,9 +23,12 @@ export type SpeakingEngineId = (typeof SPEAKING_ENGINE_IDS)[number];
 /** The manual engine pick: automatic (the ladder) or one engine. */
 export type SpeakingPick = "auto" | SpeakingEngineId;
 
-/** The one mood control: it picks the recipe and the matching pace, pitch and delivery on every engine. */
-export const VOICE_MOODS = ["natural", "warm", "bright", "calm"] as const;
+/** The one mood list. A mood picks the voice clip or recipe, the pace and pitch, and how she words the answer. */
+export const VOICE_MOODS = ["playful", "cheerful", "gentle", "calm", "natural"] as const;
 export type VoiceMood = (typeof VOICE_MOODS)[number];
+
+/** The names two moods had before; a stored one keeps its sound. */
+const FORMER_MOODS: Record<string, VoiceMood> = { warm: "gentle", bright: "cheerful" };
 
 export const LOUDNESS_TRIM_MAX_DB = 6;
 
@@ -35,7 +38,11 @@ export type EngineVoiceMap = Partial<
 >;
 
 export const cleanMood = (value: unknown): VoiceMood | "" =>
-  (VOICE_MOODS as readonly unknown[]).includes(value) ? (value as VoiceMood) : "";
+  (VOICE_MOODS as readonly unknown[]).includes(value)
+    ? (value as VoiceMood)
+    : typeof value === "string" && Object.hasOwn(FORMER_MOODS, value)
+      ? FORMER_MOODS[value]!
+      : "";
 
 /** A voice id as stored: a short plain token, no control characters, no markup. */
 export function cleanVoiceId(value: unknown): string {

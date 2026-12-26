@@ -29,15 +29,15 @@ describe("the interface lightens itself on battery or low memory", () => {
     expect(liteActive(snap({ lite: true, level: "high" }), false)).toBe(false);
   });
 
-  it("stops decoration but keeps the live-status dots", () => {
+  it("drops the glass blur and the ambient drift, and never touches the HUD, which a loaded model must not freeze", () => {
     const css = read("src/styles.css");
-    const block = css.slice(css.indexOf("html.friday-lite .orb-breathe"));
-    expect(block).toContain("animation-play-state: paused");
-    expect(block).toMatch(/html\.friday-lite \.circuit-flow \{\s*display: none !important;/);
+    expect(css).toMatch(/html\.friday-lite body::before \{\s*animation: none;/);
+    expect(css).not.toMatch(
+      /html\.friday-lite \.(?:orb-|circuit-|wire|node-glow|pulse-dot|neural-circuit)/,
+    );
     expect(css).toMatch(
       /html\.friday-lite \.friday-titlestrip,[\s\S]{0,300}backdrop-filter: none;/,
     );
-    expect(block.slice(0, 900)).not.toContain("pulse-dot");
   });
 
   it("has a setting, on by default, in Performance", () => {

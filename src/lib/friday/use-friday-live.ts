@@ -1,29 +1,35 @@
 /**
  * Derives FRIDAY's REAL live state for the main window.
  *
- * Everything here is a pure projection of the brain store, the models store,
- * the task ledger, the registries and the voice engine. There is no simulated
- * activity: a component is only "working" when something real is happening in
- * the store that owns it.
+ * Everything here is a pure projection of the brain store, the models store, the task ledger, the capability list, the
+ * voice engine and the three numbers of the main process (hud-facts.ts). There is no simulated activity: a card is only
+ * "working" while something real is happening in the store that owns it, and a value nobody has read yet is a dash.
+ *
+ * One store of the page derives it (`liveStore`). What starts or ends (a run, a trace step, an approval, a voice phase)
+ * is published at once; what only counts (progress, the length of an answer, totals) at most every PUBLISH_MS. Each
+ * reader takes its own part, so a card that did not change draws nothing.
  */
 
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { createContext, useContext, useRef, useSyncExternalStore } from "react";
 import { assistantMode } from "./assistant-mode";
 import type { StageId } from "./brain-catalog";
-import { agentSpecs } from "./brain-catalog";
-import { brain, type BrainState } from "./brain-engine";
-import { useCapabilities } from "./capability-trees";
-import { shallowEqual, useAssistantSlice } from "./use-assistant-mode";
-import { useBrain } from "./use-brain";
-import { useModels } from "./use-models";
+import { brain, type BrainState, type Run } from "./brain-engine";
+import { capabilityList, type CapabilityIndex } from "./capability-trees";
+import { toolTitle } from "./chat-turn";
+import { hudFactsStore, NO_FACTS, type HudFacts } from "./hud-facts";
+import { modelById } from "./model-catalog";
+import { models, type ModelsState } from "./models-engine";
+import { preferences } from "./preferences";
+import { shallowEqual } from "./use-assistant-mode";
 import { memoryRows } from "./memory-list";
+import { memory } from "./self/memory-engine";
 import { ledger, type LedgerState } from "./self/task-ledger";
-import { useLedger, useMemory } from "./self/use-self";
-import { largeReadoutLinesAt } from "./chat-level";
 import { setWorkInFlight } from "./perf-governor";
+import { namedSpeakerLine } from "./ear-lines";
 import { earIntentLine } from "./voice-health";
 import { voicePhaseFromState, type VoicePhase, type VoiceState } from "./voice-state";
 import { describeActivity } from "./brain/live-activity";
+import type { TurnTraceStep } from "./brain/turn-trace";
 
 export type ComponentId =
   | "brain"
@@ -51,19 +57,16 @@ export type LiveComponent = {
   label: string;
   tone: string;
   side: "left" | "right";
-  /** Percentage position inside the graphic area (box centre). */
-  x: number;
-  y: number;
   active: boolean;
   /** Real per-node lifecycle state. */
   state: NodeState;
-  /** Short real status shown in idle state. */
+  /** What it says at rest, in full: the wide cards and the tooltip. */
   status: string;
+  /** What it says now in at most SHORT_CHARS characters (a name may be longer and ends in an ellipsis): the small cards. */
+  short: string;
   /** Per-component real readouts (only facts present in the stores). */
   details: LiveDetail[];
-  /** Human age of the node's last real activity, e.g. "4s ago". */
-  age?: string | undefined;
-  /** Monotonic-enough stamp for the age label. The label ticks without a render. */
+  /** When it last really did something, for the age label. The label ticks without a render. */
   activeAt?: number | undefined;
   /** Extra lines shown only while the component is actually working. */
   action?: string | undefined;
@@ -107,41 +110,68 @@ export function shareComponents(
   return changed ? shared : (previous as LiveComponent[]);
 }
 
-/** The cards of the last derivation, so the next one can keep the unchanged ones. */
-let lastComponents: LiveComponent[] | null = null;
-function keepUnchangedCards(next: LiveComponent[]): LiveComponent[] {
-  lastComponents = shareComponents(lastComponents, next);
-  return lastComponents;
-}
-
 export type FridayLive = {
   busy: boolean;
   awaitingApproval: boolean;
-  /** Real current action, e.g. "Executing tools". */
+  /** Real current action, e.g. "Reading report.pdf". */
   action: string;
   /** Real emotional state derived from what FRIDAY is actually doing. */
   emotion: string;
+  /** " · step 4" while a run records its steps, else nothing. */
+  step: string;
   stageLabel: string;
-  stageIndex: number;
-  stageCount: number;
   progress: number;
   voice: VoicePhase;
   components: LiveComponent[];
-  /** Small real session numbers for the Auto Mode HUD strip. */
-  session: { runs: number; tokens: number; avgMs: number; errors: number; tasks: number };
+  /** The small real numbers of the status row. */
+  session: {
+    runs: number;
+    /** Tokens of every model today; null while the ledger was not read. */
+    tokens: number | null;
+    /** The median of the last finished turns, 0 before the first one. */
+    avgMs: number;
+    errors: number;
+    tasks: number;
+  };
 };
 
-/** Which components a pipeline stage genuinely uses. */
-const STAGE_COMPONENTS: Record<StageId, ComponentId[]> = {
-  intent: ["brain", "intent", "planner"],
-  agents: ["brain", "planner", "agent", "skill"],
-  models: ["brain", "planner", "model"],
-  memory: ["brain", "memory"],
-  execute: ["brain", "agent", "skill", "tool", "plugin", "module", "task"],
-  collect: ["brain", "task", "result"],
-  reason: ["brain", "verification", "result"],
-  respond: ["brain", "model", "result"],
-  persist: ["brain", "memory", "workflow"],
+/** The longest value a small card shows without cutting it. */
+export const SHORT_CHARS = 16;
+/** A value that was never read: never a zero. */
+export const DASH = "—";
+
+/**
+ * Which cards a kind of real work uses, by the node of the trace step that runs (turn-trace.ts). The longest match
+ * wins. A step that is only FRIDAY's own thinking lights the Brain alone, which is on for the whole run.
+ */
+const NODE_CARDS: readonly (readonly [prefix: string, cards: readonly ComponentId[]])[] = [
+  ["thinking.intent", ["intent"]],
+  ["thinking.understand", ["intent"]],
+  ["thinking.planner", ["planner"]],
+  ["thinking.prepare", ["planner"]],
+  ["thinking.context", ["memory"]],
+  ["memory.", ["memory"]],
+  ["orchestrator.pipeline", ["planner"]],
+  ["orchestrator.collaboration", ["model"]],
+  ["orchestrator.report", ["result"]],
+  ["router.select", ["model"]],
+  ["agents.registry", ["agent"]],
+  ["agents.skills", ["skill"]],
+  ["agents.tools", ["tool"]],
+  ["execution.", ["tool"]],
+  ["verify.", ["verification"]],
+];
+/** The preview's timer pipeline records no trace: its stages stand for the same cards. */
+const STAGE_CARDS: Record<StageId, readonly ComponentId[]> = {
+  intent: ["intent"],
+  agents: ["agent"],
+  models: ["model"],
+  memory: ["memory"],
+  execute: ["tool"],
+  collect: ["result"],
+  reason: ["verification"],
+  respond: ["model", "result"],
+  persist: ["memory"],
 };
 
 const ACTION_BY_STAGE: Record<StageId, string> = {
@@ -168,58 +198,25 @@ const EMOTION_BY_STAGE: Record<StageId, string> = {
   persist: "Content",
 };
 
-/** Layout: compact boxes hugging both sides of the logo, deliberately staggered. */
-const LAYOUT: Record<ComponentId, { side: "left" | "right"; x: number; y: number; tone: string }> =
-  {
-    brain: { side: "left", x: 17, y: 8, tone: "var(--color-primary)" },
-    intent: { side: "left", x: 10, y: 21, tone: "oklch(0.74 0.15 195)" },
-    planner: { side: "left", x: 16, y: 34, tone: "oklch(0.72 0.16 230)" },
-    agent: { side: "left", x: 9, y: 47, tone: "oklch(0.75 0.15 165)" },
-    skill: { side: "left", x: 16, y: 60, tone: "oklch(0.78 0.15 140)" },
-    tool: { side: "left", x: 10, y: 73, tone: "var(--color-warning)" },
-    plugin: { side: "left", x: 19, y: 86, tone: "oklch(0.72 0.17 60)" },
-    module: { side: "right", x: 81, y: 86, tone: "oklch(0.7 0.18 300)" },
-    model: { side: "right", x: 90, y: 73, tone: "var(--color-accent)" },
-    memory: { side: "right", x: 84, y: 60, tone: "var(--color-magenta)" },
-    workflow: { side: "right", x: 91, y: 47, tone: "oklch(0.72 0.17 330)" },
-    task: { side: "right", x: 84, y: 34, tone: "oklch(0.76 0.14 90)" },
-    result: { side: "right", x: 90, y: 21, tone: "oklch(0.78 0.16 120)" },
-    verification: { side: "right", x: 83, y: 8, tone: "oklch(0.74 0.15 210)" },
-  };
-
-const LABELS: Record<ComponentId, string> = {
-  brain: "Brain",
-  intent: "Intent",
-  planner: "Planner",
-  agent: "Agent",
-  skill: "Skill",
-  tool: "Tool",
-  plugin: "Plugin",
-  module: "Module",
-  model: "Model",
-  memory: "Memory",
-  workflow: "Workflow",
-  task: "Task",
-  result: "Result",
-  verification: "Verification",
-};
-
-const ORDER: ComponentId[] = [
-  "brain",
-  "intent",
-  "planner",
-  "agent",
-  "skill",
-  "tool",
-  "plugin",
-  "module",
-  "model",
-  "memory",
-  "workflow",
-  "task",
-  "result",
-  "verification",
+/** The cards in their order: seven down the left side, seven down the right. hud-layout.ts places them. */
+const CARDS: readonly { id: ComponentId; label: string; side: "left" | "right"; tone: string }[] = [
+  { id: "brain", label: "Brain", side: "left", tone: "var(--color-primary)" },
+  { id: "intent", label: "Intent", side: "left", tone: "oklch(0.74 0.15 195)" },
+  { id: "planner", label: "Planner", side: "left", tone: "oklch(0.72 0.16 230)" },
+  { id: "agent", label: "Agent", side: "left", tone: "oklch(0.75 0.15 165)" },
+  { id: "skill", label: "Skill", side: "left", tone: "oklch(0.78 0.15 140)" },
+  { id: "tool", label: "Tool", side: "left", tone: "var(--color-warning)" },
+  { id: "plugin", label: "Plugin", side: "left", tone: "oklch(0.72 0.17 60)" },
+  { id: "verification", label: "Verification", side: "right", tone: "oklch(0.74 0.15 210)" },
+  { id: "result", label: "Result", side: "right", tone: "oklch(0.78 0.16 120)" },
+  { id: "task", label: "Task", side: "right", tone: "oklch(0.76 0.14 90)" },
+  { id: "workflow", label: "Workflow", side: "right", tone: "oklch(0.72 0.17 330)" },
+  { id: "memory", label: "Memory", side: "right", tone: "var(--color-magenta)" },
+  { id: "model", label: "Model", side: "right", tone: "var(--color-accent)" },
+  { id: "module", label: "Module", side: "right", tone: "oklch(0.7 0.18 300)" },
 ];
+/** The ids of the cards, top to bottom, left side first. */
+export const CARD_IDS: readonly ComponentId[] = CARDS.map((card) => card.id);
 
 /** Real stage durations mirror the engine so progress is truthful. */
 const stageDuration = (id: StageId) =>
@@ -254,27 +251,52 @@ export const ageOf = (at: number | undefined, now: number): string | undefined =
   return `${Math.round(s / 3600)}h ago`;
 };
 
+/** One field of the cue key: the separator can never come in with a wake word or a reason. */
+const cueText = (value: unknown, max: number): string =>
+  String(value ?? "")
+    .split("\u001f")
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, max);
+
 /**
  * The live graphic watches this key. A voice log, a caption, and a partial
  * line do not change it, so the stage does not render while someone is talking.
  */
-export function voiceCueKey(state: {
-  mode: string;
-  voiceState: string;
-  paused: boolean;
-  interim?: string;
-  mic?: { available?: boolean };
-  stt?: { lastError?: string | null };
-  download?: { stage?: string } | null;
-}): string {
+export function voiceCueKey(
+  state: {
+    mode: string;
+    voiceState: string;
+    paused: boolean;
+    interim?: string;
+    mic?: { available?: boolean };
+    stt?: { lastError?: string | null };
+    download?: { stage?: string } | null;
+    handsFree?: boolean;
+    awake?: boolean;
+    tts?: { engine?: string | null; voice?: string | null };
+  },
+  wakeWord = "",
+): string {
   const mic = state.mic?.available === false ? "0" : "1";
   // Only the fact that the speech model is being fetched: the percent never changes this key.
   const stage = state.download?.stage;
   const ear = stage === "download" || stage === "check" || stage === "install" ? "1" : "0";
-  const reason = String(state.stt?.lastError || "")
-    .replace(/\s+/g, " ")
-    .slice(0, 80);
-  return `${state.mode}\u001f${state.voiceState}\u001f${state.paused ? "1" : "0"}\u001f${mic}\u001f${reason}\u001f${ear}`;
+  // How she is woken now: talking is enough, she is already awake, or the wake word is needed.
+  const wake = state.handsFree ? "free" : state.awake ? "awake" : "word";
+  return [
+    state.mode,
+    state.voiceState,
+    state.paused ? "1" : "0",
+    mic,
+    cueText(state.stt?.lastError, 80),
+    ear,
+    wake,
+    cueText(wakeWord, 40),
+    cueText(state.tts?.engine, 40),
+    cueText(state.tts?.voice, 60),
+  ].join("\u001f");
 }
 
 /** Identity of the drawing. An age label is not part of it. */
@@ -299,32 +321,53 @@ export function liveGraphicKey(input: {
   return `${input.voice}|${input.action}|${input.emotion}|${nodes}`;
 }
 
-function readVoiceCue(key: string): {
+type VoiceCue = {
   mode: string;
   voiceState: string;
   paused: boolean;
-  interim: string;
   micAvailable: boolean;
   sttReason: string;
   earPreparing: boolean;
-} {
-  const [mode = "manual", voiceState = "OFF", paused = "0", mic = "1", reason = "", ear = "0"] =
-    key.split("\u001f");
+  wake: WakeNeed;
+  wakeWord: string;
+  engine: string;
+  engineVoice: string;
+};
+type WakeNeed = "free" | "awake" | "word";
+
+function readVoiceCue(key: string): VoiceCue {
+  const [
+    mode = "manual",
+    voiceState = "OFF",
+    paused = "0",
+    mic = "1",
+    reason = "",
+    ear = "0",
+    wake = "word",
+    wakeWord = "",
+    engine = "",
+    engineVoice = "",
+  ] = key.split("\u001f");
   return {
     mode,
     voiceState,
     paused: paused === "1",
-    interim: "",
     micAvailable: mic !== "0",
     sttReason: reason,
     earPreparing: ear === "1",
+    wake: wake === "free" || wake === "awake" ? wake : "word",
+    wakeWord: wakeWord || "friday",
+    engine,
+    engineVoice,
   };
 }
 
-/**
- * How many readout lines fit. A one-pixel resize keeps the previous count so
- * the boxes do not grow and shrink on a measurement jitter.
- */
+/** What the owner does to be heard: the real wake word, or that none is needed. */
+export function wakeLine(cue: { wake: WakeNeed; wakeWord: string }): string {
+  if (cue.wake === "free") return "just talk";
+  return cue.wake === "awake" ? "go ahead" : `say “${cue.wakeWord}”`;
+}
+
 /** The centre card's ACTION line while Auto cannot listen: the same facts as the Intent line, in the same order. */
 export function unavailableActionLine(input: {
   paused: boolean;
@@ -343,6 +386,7 @@ export function intentStatusLine(input: {
   micAvailable: boolean;
   earPreparing?: boolean;
   sttReason?: string;
+  wake?: string;
 }): string {
   if (input.voice === "unavailable") {
     if (input.paused) return "microphone paused";
@@ -351,31 +395,12 @@ export function intentStatusLine(input: {
     if (input.micAvailable) return earIntentLine(input.sttReason);
     return "microphone unavailable";
   }
-  if (input.voice === "listening" || input.voice === "hearing") return "wake word armed";
+  if (input.voice === "listening" || input.voice === "hearing") return input.wake ?? "listening";
   return "awaiting input";
 }
 
-/**
- * How many readout lines the large Auto cards show on a stage this tall (chat-level.ts largeReadoutLinesAt, from the
- * measured card heights), held across a few pixels of jitter so a panel settling by a pixel does not flip it.
- */
-export function circuitReadoutLines(
-  heightPx: number,
-  large: boolean,
-  previous = 3,
-  rem = 16,
-): number {
-  if (!large) return 3;
-  const next = largeReadoutLinesAt(heightPx, rem);
-  if (previous < 0 || previous > 3 || next === previous) return next;
-  const held = largeReadoutLinesAt(next > previous ? heightPx - 8 : heightPx + 8, rem);
-  return held === previous ? previous : next;
-}
-
-type VoiceCue = ReturnType<typeof readVoiceCue>;
-
 /** The run the pipeline is on now, if any. */
-function activeRunOf(brainState: BrainState) {
+function activeRunOf(brainState: BrainState): Run | null {
   return brainState.runs.find((r) => r.id === brainState.activeRunId) ?? null;
 }
 
@@ -387,10 +412,41 @@ function livePhase(cue: VoiceCue, run: unknown): VoicePhase {
     : reported;
 }
 
-/** The nodes the running stage, or an approval that waits, genuinely uses. */
-function pipelineIds(awaitingApproval: boolean, stage: { id: StageId } | null): ComponentId[] {
+/** The trace step a run is in now. */
+function runningStep(run: Pick<Run, "trace"> | null): TurnTraceStep | null {
+  const trace = run?.trace ?? [];
+  for (let i = trace.length - 1; i >= 0; i -= 1) {
+    const step = trace[i] as TurnTraceStep;
+    if (step.state === "running") return step;
+  }
+  return null;
+}
+
+/** The cards one trace step uses. A tool of a plugin or a module lights its own card, by the id it ran under. */
+function cardsOfStep(step: Pick<TurnTraceStep, "nodeId" | "detail">): readonly ComponentId[] {
+  if (step.nodeId.startsWith("execution.") || step.nodeId === "agents.tools") {
+    const tree = /\b(plugins|modules|skills)\//.exec(step.detail)?.[1];
+    if (tree) return [tree.slice(0, -1) as ComponentId];
+  }
+  return NODE_CARDS.find(([prefix]) => step.nodeId.startsWith(prefix))?.[1] ?? [];
+}
+
+/**
+ * The cards a run genuinely uses at this moment, from its real trace. A step that runs lights its own card; between two
+ * steps, with words arriving, FRIDAY is writing. The Brain is on for the whole run. A run that records no trace (the
+ * browser preview's simulator) is read from its running stage.
+ */
+export function activeNodesOf(
+  run: Pick<Run, "trace" | "stages" | "answer"> | null,
+  awaitingApproval = false,
+): ComponentId[] {
   if (awaitingApproval) return ["brain", "tool"];
-  return stage ? STAGE_COMPONENTS[stage.id] : [];
+  if (!run) return [];
+  const step = runningStep(run);
+  if (step) return ["brain", ...cardsOfStep(step)];
+  if (run.trace?.length) return run.answer ? ["brain", "model", "result"] : ["brain"];
+  const stage = run.stages.find((s) => s.state === "running");
+  return stage ? ["brain", ...STAGE_CARDS[stage.id]] : ["brain"];
 }
 
 /** The nodes a voice phase lights up. */
@@ -402,33 +458,58 @@ function voiceIds(voice: VoicePhase): ComponentId[] {
   return [];
 }
 
+const isRunning = (task: LedgerState["tasks"][number]): boolean => task.status === "running";
 const isLiveTask = (task: LedgerState["tasks"][number]): boolean =>
-  task.status === "running" || task.status === "queued" || task.status === "awaiting-approval";
+  isRunning(task) || task.status === "queued" || task.status === "awaiting-approval";
+const isWorkflow = (task: LedgerState["tasks"][number]): boolean =>
+  /workflow|automation/i.test(task.kind);
 
-/** The small real session numbers: the run that ended last, the error log and the task ledger. */
+/** The ledger's running work: background tasks and workflows, independent of the chat. */
+function ledgerIds(ledgerState: LedgerState): ComponentId[] {
+  const running = ledgerState.tasks.filter(isRunning);
+  return [
+    ...(running.some((task) => !isWorkflow(task)) ? (["task"] as const) : []),
+    ...(running.some(isWorkflow) ? (["workflow"] as const) : []),
+  ];
+}
+
+/** The middle of the last finished turns: one slow or stopped turn does not move it. */
+export function medianMs(values: readonly number[] | undefined): number {
+  const sorted = (values ?? []).filter((v) => v > 0).sort((a, b) => a - b);
+  if (!sorted.length) return 0;
+  const mid = sorted.length >> 1;
+  return sorted.length % 2
+    ? (sorted[mid] as number)
+    : Math.round(((sorted[mid - 1] as number) + (sorted[mid] as number)) / 2);
+}
+
+const lastRunOf = (brainState: BrainState): Run | null =>
+  brainState.runs.reduce<Run | null>(
+    (newest, r) => (newest && newest.startedAt >= r.startedAt ? newest : r),
+    null,
+  );
+
+/** The small real session numbers: finished turns, the usage ledger, the error log and the task ledger. */
 function sessionTotals(
   brainState: BrainState,
   ledgerState: LedgerState,
-  run: ReturnType<typeof activeRunOf>,
+  facts: HudFacts,
 ): FridayLive["session"] {
-  const lastRun = run ?? [...brainState.runs].sort((a, b) => b.startedAt - a.startedAt)[0] ?? null;
+  // The preview's own runs carry their count; a run of the desktop does not, and a missing number is not zero.
+  const ofRun = lastRunOf(brainState)?.agents.reduce((sum, a) => sum + a.tokens, 0) || null;
   return {
     runs: brainState.stats.requests,
-    tokens: lastRun?.agents.reduce((sum, a) => sum + a.tokens, 0) ?? 0,
-    avgMs: brainState.stats.avgMs,
-    errors: brainState.log.filter((l) => l.level === "error").length,
+    tokens: facts.tokensToday ?? ofRun,
+    avgMs: medianMs(brainState.stats.recentMs) || brainState.stats.avgMs,
+    errors: brainState.log.reduce((n, l) => (l.level === "error" ? n + 1 : n), 0),
     tasks: ledgerState.tasks.filter(isLiveTask).length,
   };
 }
 
-/**
- * What the Auto Mode HUD strip needs from the live state and nothing else: whether any node is working, the
- * label of the run in flight and the session numbers. It reads the brain, the task ledger and the voice cue,
- * not the models, the capability index or the module registry that the full graphic also reads.
- */
+/** What the status row needs: whether anything works, the label of the run in flight and the session numbers. */
 export type FridayHud = {
   working: boolean;
-  /** The running stage, or the intent while the run has no running stage. Null with no run. */
+  /** What the run in flight does now. Null with no run. */
   runLabel: string | null;
   session: FridayLive["session"];
 };
@@ -437,417 +518,687 @@ export function deriveHud(
   brainState: BrainState,
   ledgerState: LedgerState,
   cueKey: string,
+  facts: HudFacts = NO_FACTS,
 ): FridayHud {
-  const cue = readVoiceCue(cueKey);
   const run = activeRunOf(brainState);
-  const stage = run?.stages.find((s) => s.state === "running") ?? null;
-  const voice = livePhase(cue, run);
+  const voice = livePhase(readVoiceCue(cueKey), run);
   const working =
-    pipelineIds(Boolean(brainState.approval), stage).length > 0 || voiceIds(voice).length > 0;
+    activeNodesOf(run, Boolean(brainState.approval)).length > 0 ||
+    voiceIds(voice).length > 0 ||
+    ledgerIds(ledgerState).length > 0;
+  const stage = run?.stages.find((s) => s.state === "running");
+  const runLabel = !run
+    ? null
+    : run.trace?.length
+      ? runAction(run).action
+      : (stage?.label ?? run.intentLabel);
+  return { working, runLabel, session: sessionTotals(brainState, ledgerState, facts) };
+}
+
+/** What a run does now, in words, and the mood that fits it. */
+function runAction(run: Run): { action: string; emotion: string } {
+  const step = runningStep(run);
+  const loading = run.stages.find((s) => s.id === "execute")?.detail ?? "";
+  if (step?.nodeId === "router.select" && /^loading /i.test(loading))
+    return { action: loading, emotion: "Focused" };
+  const live = describeActivity(step, { streaming: !step && Boolean(run.answer) });
+  if (live) return { action: live.verb, emotion: live.emotion };
+  if (run.trace?.length) return { action: "Waiting for the model", emotion: "Focused" };
+  const stage = run.stages.find((s) => s.state === "running");
+  if (!stage) return { action: "Starting up the pipeline", emotion: "Alert" };
+  return { action: ACTION_BY_STAGE[stage.id], emotion: EMOTION_BY_STAGE[stage.id] };
+}
+
+const clockOf = (at: number): string => {
+  const date = new Date(at);
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+};
+/** "850 ms", "1.8 s", "2 min": short enough for a small card. */
+export const spanOf = (ms: number): string =>
+  ms < 1000
+    ? `${Math.round(ms)} ms`
+    : ms < 99_500
+      ? `${(ms / 1000).toFixed(ms < 9950 ? 1 : 0)} s`
+      : `${Math.round(ms / 60_000)} min`;
+const countOf = (n: number): string =>
+  n < 10_000 ? String(n) : n < 1_000_000 ? `${Math.round(n / 1000)}k` : `${(n / 1e6).toFixed(1)}M`;
+
+type TreeCount = { on: number; all: number; names: ReadonlyMap<string, string> };
+export type CapabilityCounts = Record<
+  "agents" | "skills" | "plugins" | "modules" | "tools",
+  TreeCount
+>;
+/** On and all of each kind, with the names; null while the list was never read. */
+export function capabilityCounts(index: CapabilityIndex | null): CapabilityCounts | null {
+  if (!index) return null;
+  const count = (tree: string): TreeCount => {
+    const items = index.items.filter((item) => item.tree === tree);
+    return {
+      on: items.filter((item) => item.enabled).length,
+      all: items.length,
+      names: new Map(items.map((item) => [item.id, item.name])),
+    };
+  };
   return {
-    working,
-    runLabel: run ? (stage?.label ?? run.intentLabel) : null,
-    session: sessionTotals(brainState, ledgerState, run),
+    agents: count("agents"),
+    skills: count("skills"),
+    plugins: count("plugins"),
+    modules: count("modules"),
+    tools: count("tools"),
   };
 }
 
-let hudHeld: { brain: BrainState; ledger: LedgerState; cue: string; hud: FridayHud } | null = null;
-
-/** One shared read: the same inputs give the same object, and an unchanged part keeps its identity. */
-function hudSnapshot(): FridayHud {
-  const brainState = brain.getSnapshot();
-  const ledgerState = ledger.getSnapshot();
-  const cue = voiceCueKey(assistantMode.getSnapshot());
-  const held = hudHeld;
-  if (held && held.brain === brainState && held.ledger === ledgerState && held.cue === cue) {
-    return held.hud;
-  }
-  const next = deriveHud(brainState, ledgerState, cue);
-  const session =
-    held && shallowEqual(held.hud.session, next.session) ? held.hud.session : next.session;
-  const hud =
-    held &&
-    held.hud.working === next.working &&
-    held.hud.runLabel === next.runLabel &&
-    held.hud.session === session
-      ? held.hud
-      : { ...next, session };
-  hudHeld = { brain: brainState, ledger: ledgerState, cue, hud };
-  return hud;
+export type MemoryCounts = { records: number; pinned: number; tiers: string };
+export function memoryCounts(
+  durable: Parameters<typeof memoryRows>[0],
+  quick: BrainState["memory"],
+): MemoryCounts {
+  const rows = memoryRows(durable, quick);
+  const byLayer = new Map<string, number>();
+  for (const row of quick) byLayer.set(row.layer, (byLayer.get(row.layer) ?? 0) + 1);
+  return {
+    records: rows.length,
+    pinned: rows.filter((row) => row.pinned).length,
+    tiers: [...byLayer]
+      .slice(0, 2)
+      .map(([k, v]) => `${k}:${v}`)
+      .join(" "),
+  };
 }
 
-function subscribeHud(notify: () => void): () => void {
-  const stops = [
-    brain.subscribe(notify),
-    ledger.subscribe(notify),
-    assistantMode.subscribe(notify),
-  ];
-  return () => stops.forEach((stop) => stop());
+/** The local model that answered or was loaded last, and where its weights sit. */
+function residentModel(modelsState: Pick<ModelsState, "runtimes">): string | null {
+  const running = Object.values(modelsState.runtimes)
+    .filter((rt) => rt.state === "Running")
+    .sort((a, b) => Math.max(b.lastUsed, b.loadedAt) - Math.max(a.lastUsed, a.loadedAt))[0];
+  if (!running) return null;
+  const name = modelById.get(running.modelId)?.name ?? running.modelId;
+  const where =
+    running.vramGb > 0 ? (running.ramGb > running.vramGb * 0.1 ? "GPU + CPU" : "GPU") : "CPU";
+  return `${name} · ${where}`;
 }
+
+export type HudInputs = {
+  brain: BrainState;
+  models: Pick<ModelsState, "runtimes" | "installed">;
+  ledger: LedgerState;
+  /** voiceCueKey of the voice state. */
+  cue: string;
+  memory: MemoryCounts;
+  capabilities: CapabilityCounts | null;
+  facts: HudFacts;
+};
+
+type CardText = {
+  status: string;
+  short: string;
+  /** What it says while it works; `now` is the short form. */
+  action?: string | undefined;
+  now?: string | undefined;
+  details: (LiveDetail | null)[];
+  at?: number | undefined;
+};
 
 /**
- * Selector-based read of the HUD numbers. The component re-renders only when what its selector returns
- * changes by Object.is, so a caption, an interim line or a log row never reaches it, and a store change that
- * leaves the selected part alone does not either. Pass a module-level selector that returns a string, a
- * boolean or one of the HUD's own objects.
+ * Every value of the HUD, from plain inputs: the cards and the status row read this one answer. Each card says what its
+ * name asks: at rest the state of the thing, at work the name of what really runs. A value nobody read is a dash.
  */
-export function useFridayHud<T>(select: (hud: FridayHud) => T): T {
-  return useSyncExternalStore(
-    subscribeHud,
-    () => select(hudSnapshot()),
-    () => select(hudSnapshot()),
+export function hudFacts(input: HudInputs): FridayLive {
+  const { brain: brainState, ledger: ledgerState, memory: memories, facts } = input;
+  const caps = input.capabilities;
+  const cue = readVoiceCue(input.cue);
+  const run = activeRunOf(brainState);
+  const voice = livePhase(cue, run);
+  const awaitingApproval = Boolean(brainState.approval);
+  const stage = run?.stages.find((s) => s.state === "running") ?? null;
+  const stageProgress = stage ? streamingStageProgress(stage) : 0;
+  const lastRun = run ?? lastRunOf(brainState);
+  const session = sessionTotals(brainState, ledgerState, facts);
+  const step = runningStep(run);
+  const steps = run?.trace?.length ?? 0;
+
+  const pipeline = new Set<ComponentId>(activeNodesOf(run, awaitingApproval));
+  const spoken = new Set<ComponentId>(voiceIds(voice));
+  const working = new Set<ComponentId>(ledgerIds(ledgerState));
+  const finished = new Set<ComponentId>(
+    (lastRun?.trace ?? []).filter((s) => s.state === "done").flatMap((s) => cardsOfStep(s)),
   );
-}
+  if (lastRun && lastRun.state === "done") finished.add("brain").add("result");
 
-export function useFridayLive(): FridayLive {
-  const brainState = useBrain();
-  const modelsState = useModels();
-  const ledgerState = useLedger();
-  const cueKey = useAssistantSlice((state) => voiceCueKey(state));
-  const voiceState = readVoiceCue(cueKey);
-  const caps = useCapabilities();
-  const durable = useMemory().items;
+  const { action, emotion } = lineOf();
+  function lineOf(): { action: string; emotion: string } {
+    if (awaitingApproval) return { action: "Waiting for your approval", emotion: "Cautious" };
+    if (voice === "hearing") return { action: "Hearing you", emotion: "Attentive" };
+    if (run && (step || stage || steps)) return runAction(run);
+    if (voice === "speaking") return { action: "Speaking", emotion: "Smiling" };
+    if (run) return runAction(run);
+    if (voice === "unavailable")
+      return { action: unavailableActionLine(cue), emotion: "Concerned" };
+    let last: BrainState["messages"][number] | null = null;
+    for (let i = brainState.messages.length - 1; i >= 0 && !last; i -= 1)
+      if (brainState.messages[i]?.role === "friday") last = brainState.messages[i] ?? null;
+    if (voice === "listening")
+      return {
+        action: `Listening · ${wakeLine(cue)}`,
+        emotion: last?.runId ? "Smiling" : "Relaxed",
+      };
+    return last?.runId
+      ? { action: "Idle · answer delivered", emotion: "Smiling" }
+      : { action: "Idle", emotion: "Relaxed" };
+  }
 
-  const run = useMemo(
-    () => brainState.runs.find((r) => r.id === brainState.activeRunId) ?? null,
-    [brainState.runs, brainState.activeRunId],
+  const line = (k: string, v: string | number | null | undefined): LiveDetail | null =>
+    v === null || v === undefined || v === "" ? null : { k, v: String(v) };
+
+  /** "4 of 6 on" of one kind, and what of it ran last. */
+  const kindCard = (tree: keyof CapabilityCounts, now: string): CardText => {
+    const count = caps?.[tree];
+    const used = facts.lastUsed[tree];
+    const status = count ? `${count.on} of ${count.all} on` : DASH;
+    const usedName = used
+      ? (count?.names.get(used.id) ?? used.id.split("/").slice(-1)[0] ?? used.id)
+      : null;
+    return {
+      status,
+      short: status,
+      action: now,
+      now,
+      details: [line("on", count && `${count.on} of ${count.all}`), line("last", usedName)],
+      at: used?.at,
+    };
+  };
+
+  const resident = residentModel(input.models);
+  const installed = Object.values(input.models.installed).filter(Boolean).length;
+  const by = lastRun?.answeredBy;
+  const answered =
+    by?.modelName ||
+    by?.display ||
+    by?.modelId ||
+    (lastRun?.answer ? lastRun.agents[0]?.modelLabel : "");
+  const planned = run?.agents.find((a) => a.state === "running")?.modelLabel ?? "";
+  const speaker = (namedSpeakerLine({ engine: cue.engine, voice: cue.engineVoice }) ?? "").replace(
+    /^Voice: /,
+    "",
   );
+  const loading = run?.stages
+    .find((s) => s.id === "execute")
+    ?.detail?.match(/^loading (.+?)(?:, |$)/i);
+  const modelNow =
+    voice === "speaking" && !step
+      ? speaker || "speaking"
+      : loading && !run?.answer
+        ? `loading ${loading[1]}`
+        : run?.answer && !step
+          ? `writing · ${planned || answered || "model"}`
+          : `waiting · ${planned || "choosing"}`;
 
-  const voice = livePhase(voiceState, run);
-  // A long task while a run is in flight is the work, not the look failing (perf-governor.ts reactToFreeze).
-  const working = brainState.activeRunId !== null;
-  // Cleared on unmount too: the graph is the only reader of this hook, and a run still marked in flight after the home
-  // screen closed would keep the governor from ever reacting to a freeze.
-  useEffect(() => {
-    setWorkInFlight(working);
-    return () => setWorkInFlight(false);
-  }, [working]);
+  const live = ledgerState.tasks.filter((task) => isLiveTask(task) && !isWorkflow(task));
+  const runningTasks = live.filter(isRunning);
+  const topTask = runningTasks[0] ?? null;
+  const queued = live.length - runningTasks.length;
+  const flow = ledgerState.tasks.find((task) => isRunning(task) && isWorkflow(task)) ?? null;
+  const auto = facts.automations;
+  const median = session.avgMs;
+  const check = brainState.runs.find((r) => r.check)?.check ?? null;
+  const checked = lastRun && !lastRun.check && lastRun.state === "done" ? "not checked" : null;
+  const checkWord = !lastRun
+    ? "no check"
+    : (checked ??
+      (check
+        ? { passed: "passed", repaired: "repaired", failed: "not passed" }[check.state]
+        : "no check"));
+  const agentNow =
+    run?.agents.find((a) => a.state === "running")?.name ?? step?.detail ?? "asking an agent";
+  const toolNow = brainState.approval
+    ? `approval: ${brainState.approval.tool}`
+    : step?.nodeId.startsWith("execution.") && run?.tool
+      ? toolTitle(run.tool)
+      : (step?.detail.replace(/^(?:running|connector)\s+/i, "") ?? "choosing a tool");
+  const calls =
+    facts.callsToday === null
+      ? brainState.stats.toolCalls
+        ? `${countOf(brainState.stats.toolCalls)} calls`
+        : DASH
+      : `${countOf(facts.callsToday)} calls today`;
+  const lastTool = facts.lastUsed["tools"];
+  const approvals = (brainState.approval ? 1 : 0) + ledgerState.approvals.length;
 
-  return useMemo(() => {
-    const heard = readVoiceCue(cueKey);
-    const awaitingApproval = Boolean(brainState.approval);
-    const busy = Boolean(run) && !awaitingApproval;
+  const intentIdle = intentStatusLine({
+    voice,
+    paused: cue.paused,
+    micAvailable: cue.micAvailable,
+    earPreparing: cue.earPreparing,
+    sttReason: cue.sttReason || "not verified",
+    wake: wakeLine(cue),
+  });
+  const intentShort =
+    voice !== "unavailable"
+      ? intentIdle
+      : cue.paused
+        ? "mic paused"
+        : !cue.micAvailable
+          ? "no microphone"
+          : cue.earPreparing
+            ? "getting ready"
+            : "not ready";
+  const intentNow =
+    voice === "hearing"
+      ? "hearing you"
+      : run
+        ? `${run.intentLabel} · ${Math.round(run.confidence * 100)}%`
+        : voice === "listening"
+          ? wakeLine(cue)
+          : "reading it";
 
-    const stage = run?.stages.find((s) => s.state === "running") ?? null;
-    const stageIndex = stage && run ? run.stages.findIndex((s) => s.id === stage.id) : -1;
-    const stageCount = run?.stages.length ?? 0;
-    const stageProgress = stage ? streamingStageProgress(stage) : 0;
-
-    const activeIds = new Set<ComponentId>(pipelineIds(awaitingApproval, stage));
-
-    /* ---------------------------------------------------- real store facts */
-    const enabledAgents = Object.values(brainState.agentsEnabled).filter(Boolean).length;
-    const installedModels = Object.values(modelsState.installed).filter(Boolean).length;
-    const routedTasks = Object.values(modelsState.routing).filter(Boolean).length;
-    // The rows the Memory page lists.
-    const memories = memoryRows(durable, brainState.memory);
-    const pinnedMemories = memories.filter((m) => m.pinned).length;
-
-    const lastRun =
-      run ?? [...brainState.runs].sort((a, b) => b.startedAt - a.startedAt)[0] ?? null;
-
-    const runningAgents = run?.agents.filter((a) => a.state === "running") ?? [];
-    const doneAgents = lastRun?.agents.filter((a) => a.state === "done").length ?? 0;
-    const session = sessionTotals(brainState, ledgerState, run);
-    const runTokens = session.tokens;
-    const nextStage = run?.stages.find((s) => s.state === "pending") ?? null;
-    const activeAgent = runningAgents[0] ?? null;
-    const activeModel = activeAgent?.modelLabel ?? run?.agents[0]?.modelLabel ?? "";
-    const recallLayers = [...new Set((lastRun?.recalled ?? []).map((r) => r.layer))].join("/");
-    const memoryByLayer = brainState.memory.reduce<Record<string, number>>((acc, m) => {
-      acc[m.layer] = (acc[m.layer] ?? 0) + 1;
-      return acc;
-    }, {});
-    const memoryTiers = Object.entries(memoryByLayer)
-      .map(([k, v]) => `${k}:${v}`)
-      .slice(0, 2)
-      .join(" ");
-    const enabledJobs = brainState.schedule.filter((j) => j.enabled);
-    const errorLogs = session.errors;
-
-    // Registries — the same live capability index the sidebar pages render.
-    const skillItems = caps.items.filter((item) => item.tree === "skills");
-    const pluginItems = caps.items.filter((item) => item.tree === "plugins");
-    const activeSkills = skillItems.filter((s) => s.enabled).length;
-    const activePlugins = pluginItems.filter((p) => p.enabled).length;
-    const moduleItems = caps.items.filter((item) => item.tree === "modules");
-    const enabledModules = moduleItems.filter((m) => m.enabled).length;
-    // The agents of the Agents page; the Brain node counts the specialists that answer inside one turn.
-    const agentItems = caps.items.filter((item) => item.tree === "agents");
-    const agentsOn = `${agentItems.filter((a) => a.enabled).length}/${agentItems.length}`;
-    const intentKey = (lastRun?.intentLabel ?? "").toLowerCase();
-    const intentToken = intentKey.split(" ")[0] ?? "";
-    const matchedSkill =
-      skillItems.find(
-        (s) =>
-          intentToken &&
-          (s.name.toLowerCase().includes(intentToken) ||
-            s.category.toLowerCase().includes(intentToken) ||
-            s.segment.toLowerCase().includes(intentToken)),
-      ) ?? null;
-
-    // Task ledger — real background work, independent of the chat pipeline.
-    const liveTasks = ledgerState.tasks.filter(isLiveTask);
-    const topTask = liveTasks[0] ?? ledgerState.tasks[0] ?? null;
-
-    /* ------------------------------------------------------ voice activity */
-    // Auto Mode is real work too: hearing, thinking and speaking light up the
-    // nodes that are genuinely involved.
-    const voiceActive = new Set<ComponentId>(voiceIds(voice));
-
-    const idleStatus: Record<ComponentId, string> = {
-      brain: `${enabledAgents}/${agentSpecs.length} agents ready`,
-      intent: intentStatusLine({
-        voice,
-        paused: heard.paused,
-        micAvailable: heard.micAvailable,
-        earPreparing: heard.earPreparing,
-        sttReason: heard.sttReason || "not verified",
-      }),
-      planner: `${brainState.stats.requests} runs planned`,
-      agent: `${agentsOn} enabled`,
-      skill: `${activeSkills}/${skillItems.length} enabled`,
-      tool: `${brainState.stats.toolCalls} calls`,
-      plugin: `${activePlugins}/${pluginItems.length} enabled`,
-      module: `${enabledModules}/${moduleItems.length} enabled`,
-      model: `${installedModels} installed · ${routedTasks} routed`,
-      memory: `${memories.length} records`,
-      workflow: `${enabledJobs.length} scheduled`,
-      task: liveTasks.length ? `${liveTasks.length} running` : "no active task",
-      result: brainState.stats.avgMs ? `avg ${brainState.stats.avgMs}ms` : "no results yet",
-      verification: `${brainState.stats.lessons} lessons`,
-    };
-
-    const activeAction: Partial<Record<ComponentId, string>> = {
-      brain:
-        voice === "hearing"
-          ? "receiving speech"
-          : stage
-            ? ACTION_BY_STAGE[stage.id]
-            : "orchestrating",
-      intent:
-        voice === "hearing"
-          ? "hearing you"
-          : voice === "listening"
-            ? "listening for “FRIDAY”"
-            : run
-              ? `${run.intentLabel} · ${Math.round(run.confidence * 100)}%`
-              : "classifying",
-      planner: stage ? `step ${stageIndex + 1}/${stageCount}` : "planning",
-      agent: activeAgent ? `${activeAgent.name} · ${activeAgent.state}` : "dispatching agents",
-      skill: matchedSkill ? matchedSkill.name : "matching skills",
-      tool: brainState.approval ? `approval: ${brainState.approval.tool}` : "running tools",
-      plugin: `${activePlugins} plugins enabled`,
-      module: `${enabledModules} modules enabled`,
-      model: voice === "speaking" ? "speaking reply" : activeModel || "routing",
-      memory: run?.recalled.length ? `${run.recalled.length} recalled` : "searching memory",
-      workflow: "recording run",
-      task: topTask ? topTask.title.slice(0, 30) : run ? run.prompt.slice(0, 30) : "",
-      result: voice === "speaking" ? "voicing answer" : `${doneAgents} agents merged`,
-      verification: "cross-checking answer",
-    };
-
-    /* ------------------------------------------------ per-component detail */
-    const finishedIds = new Set<ComponentId>();
-    if (lastRun) {
-      for (const s of lastRun.stages) {
-        if (s.state === "done") STAGE_COMPONENTS[s.id].forEach((c) => finishedIds.add(c));
-      }
-    }
-
-    const line = (k: string, v: string | number | null | undefined): LiveDetail | null =>
-      v === null || v === undefined || v === "" ? null : { k, v: String(v) };
-
-    const agentMark = (state: string) =>
-      state === "done" ? "✓" : state === "running" ? "…" : state === "failed" ? "✕" : "·";
-
-    const detailMap: Record<ComponentId, (LiveDetail | null)[]> = {
-      brain: [
-        line("run", lastRun ? (lastRun.id.split("-").slice(-1)[0] ?? null) : "none"),
-        line("stage", stage ? `${stage.label} ${stageIndex + 1}/${stageCount}` : "waiting"),
-        line("errors", errorLogs),
+  const text: Record<ComponentId, CardText> = {
+    brain: {
+      status: resident ?? "ready",
+      short: "ready",
+      action,
+      now: action,
+      details: [
+        line("model", resident ?? "none loaded"),
+        line("now", run ? `${action}${steps ? ` · step ${steps}` : ""}` : "waiting"),
+        line("errors", session.errors),
       ],
-      intent: [
+    },
+    intent: {
+      status: intentIdle,
+      short: intentShort,
+      action: intentNow,
+      now: intentNow,
+      details: [
         line("intent", lastRun?.intentLabel),
         line("confidence", lastRun ? `${Math.round(lastRun.confidence * 100)}%` : null),
         line("matched", lastRun?.matched.slice(0, 3).join(", ")),
       ],
-      planner: [
-        line("step", stageCount ? `${stageIndex + 1}/${stageCount}` : null),
-        line("next", nextStage?.label ?? (run ? "final stage" : "idle")),
-        line("planned", `${brainState.stats.requests} runs`),
+    },
+    planner: {
+      status: `${countOf(session.runs)} turns`,
+      short: `${countOf(session.runs)} turns`,
+      action: step?.label ?? "planning",
+      now: step?.label ?? "planning",
+      details: [
+        line("step", steps || null),
+        line("last", lastRun?.trace?.slice(-1)[0]?.label ?? null),
+        line("turns", countOf(session.runs)),
       ],
-      agent: [
-        ...(lastRun?.agents
-          .slice(0, 2)
-          .map((a) => line(`${agentMark(a.state)} ${a.name.replace(" Agent", "")}`, a.state)) ??
-          []),
-        line("enabled", agentsOn),
-      ],
-      skill: [
-        line("registered", skillItems.length),
-        line("enabled", activeSkills),
-        line("matched", matchedSkill ? `${matchedSkill.name} · ${matchedSkill.category}` : null),
-      ],
-      tool: [
-        line("calls", brainState.stats.toolCalls),
-        line("approvals", brainState.stats.approvals),
+    },
+    agent: kindCard("agents", agentNow),
+    skill: kindCard("skills", step?.detail.replace(/^running\s+/i, "") || "choosing a skill"),
+    tool: {
+      status: calls,
+      short: calls,
+      action: toolNow,
+      now: brainState.approval ? "needs your yes" : toolNow,
+      details: [
+        line("today", facts.callsToday === null ? DASH : countOf(facts.callsToday)),
         line(
-          "pending",
-          brainState.approval
-            ? `${brainState.approval.tool} (${brainState.approval.risk})`
-            : ledgerState.approvals.length
-              ? `${ledgerState.approvals.length} waiting`
-              : null,
+          "last",
+          lastTool
+            ? (caps?.tools.names.get(lastTool.id) ?? lastTool.id.split("/").slice(-1)[0])
+            : null,
+        ),
+        line("waiting", approvals ? `${approvals} for your yes` : null),
+      ],
+      at: lastTool?.at,
+    },
+    plugin: kindCard("plugins", step?.detail ?? "running a plugin"),
+    module: kindCard("modules", step?.detail ?? "running a module"),
+    model: {
+      status: answered || (installed ? `${installed} installed` : DASH),
+      short: answered || (installed ? `${installed} installed` : DASH),
+      action: modelNow,
+      now: modelNow,
+      details: [
+        line("answered", answered || null),
+        line("installed", installed),
+        line("tokens", session.tokens === null ? DASH : `${countOf(session.tokens)} today`),
+      ],
+    },
+    memory: {
+      status: `${countOf(memories.records)} records`,
+      short: `${countOf(memories.records)} records`,
+      action: run?.recalled.length ? `${run.recalled.length} recalled` : "searching memory",
+      now: run?.recalled.length ? `${run.recalled.length} recalled` : "searching",
+      details: [
+        line("records", `${countOf(memories.records)} · ${memories.pinned} pinned`),
+        line("tiers", memories.tiers),
+        line("recalled", lastRun?.recalled.length || null),
+      ],
+    },
+    workflow: {
+      status: auto
+        ? `${auto.on} on${auto.next ? ` · ${auto.next.name} ${clockOf(auto.next.at)}` : ""}`
+        : DASH,
+      short: auto ? `${auto.on} on` : DASH,
+      action: flow?.title ?? "running",
+      now: flow?.title ?? "running",
+      details: [
+        line("on", auto?.on),
+        line("next", auto?.next ? `${clockOf(auto.next.at)} ${auto.next.name}` : null),
+        line("last", auto?.last ? `${auto.last.name} ${auto.last.ok ? "✓" : "✕"}` : null),
+      ],
+      at: auto?.last?.at,
+    },
+    task: {
+      status: queued ? `none running · ${queued} queued` : "none",
+      short: queued ? `${queued} queued` : "none",
+      action: topTask
+        ? `${topTask.title.slice(0, 40)} · ${Math.round(topTask.progress)}%`
+        : undefined,
+      now:
+        runningTasks.length > 1
+          ? `${runningTasks.length} running`
+          : topTask
+            ? `${Math.round(topTask.progress)}% ${topTask.title}`
+            : undefined,
+      details: [
+        line("running", runningTasks.length),
+        line("queued", queued),
+        line("title", topTask?.title.slice(0, 40)),
+      ],
+    },
+    result: {
+      status: median ? `median ${spanOf(median)}` : "no results yet",
+      short: median ? `median ${spanOf(median)}` : "no results yet",
+      action:
+        voice === "speaking" && !run
+          ? "speaking the answer"
+          : `writing · ${countOf(run?.answer.length ?? 0)} characters`,
+      now: voice === "speaking" && !run ? "speaking" : `${countOf(run?.answer.length ?? 0)} chars`,
+      details: [
+        line("answer", lastRun?.answer ? `${countOf(lastRun.answer.length)} characters` : null),
+        line("took", lastRun?.ms ? spanOf(lastRun.ms) : null),
+        line("median", median ? spanOf(median) : null),
+      ],
+    },
+    verification: {
+      status: checkWord,
+      short: checkWord,
+      action: step?.detail || "checking the answer",
+      now: "checking",
+      details: [
+        line("last", check && checkWord),
+        line(
+          "said",
+          lastRun?.trace?.filter((s) => s.nodeId.startsWith("verify.")).slice(-1)[0]?.detail,
         ),
       ],
-      plugin: [
-        line("enabled", `${activePlugins}/${pluginItems.length}`),
-        line("bundled", pluginItems.filter((p) => p.origin === "app").length || null),
-      ],
-      module: [
-        line("enabled", `${enabledModules}/${moduleItems.length}`),
-        line("active", moduleItems.find((m) => m.enabled)?.name),
-        line("bridge", modelsState.bridge),
-      ],
-      model: [
-        line("routed", activeModel || `${routedTasks} tasks`),
-        line("installed", installedModels),
-        line("tokens", runTokens || null),
-      ],
-      memory: [
-        line("records", `${memories.length} · ${pinnedMemories} pinned`),
-        line("tiers", memoryTiers),
-        line(
-          "recalled",
-          lastRun?.recalled.length ? `${lastRun.recalled.length} ${recallLayers}` : null,
-        ),
-      ],
-      workflow: [
-        line("scheduled", enabledJobs.length),
-        line("next", enabledJobs[0]?.when),
-        line("last", enabledJobs[0]?.lastRun),
-      ],
-      task: [
-        line("id", topTask ? (topTask.id.split("-").slice(-1)[0] ?? null) : "idle"),
-        line("title", topTask?.title.slice(0, 24) ?? lastRun?.prompt.slice(0, 24)),
-        line(
-          "status",
-          topTask
-            ? `${topTask.status} ${Math.round(topTask.progress)}%`
-            : `${liveTasks.length} live`,
-        ),
-      ],
-      result: [
-        line("merged", `${doneAgents}/${lastRun?.agents.length ?? 0} agents`),
-        line("answer", lastRun?.answer ? `${lastRun.answer.length} chars` : "pending"),
-        line("avg", brainState.stats.avgMs ? `${brainState.stats.avgMs}ms` : null),
-      ],
-      verification: [
-        line("outcome", lastRun?.state ?? "idle"),
-        line("lessons", brainState.stats.lessons),
-        line("requests", brainState.stats.requests),
-      ],
-    };
+      at: check?.at,
+    },
+  };
 
-    const derived: LiveComponent[] = ORDER.map((id) => {
-      const layout = LAYOUT[id];
-      const pipelineActive = activeIds.has(id);
-      const voiceOn = voiceActive.has(id);
-      const active = pipelineActive || voiceOn;
-      const blocked =
-        (awaitingApproval && (id === "tool" || id === "brain")) ||
-        (id === "tool" && ledgerState.approvals.length > 0);
-      const nodeState: NodeState = blocked
-        ? "blocked"
-        : pipelineActive
-          ? "working"
-          : voiceOn
-            ? voice === "speaking"
-              ? "speaking"
-              : "listening"
-            : finishedIds.has(id)
-              ? "done"
-              : "idle";
-      const activeAt = lastActiveAt.get(id);
-      return {
-        id,
-        label: LABELS[id],
-        tone: layout.tone,
-        side: layout.side,
-        x: layout.x,
-        y: layout.y,
-        active,
-        state: nodeState,
-        status: idleStatus[id],
-        details: detailMap[id].filter((d): d is LiveDetail => d !== null).slice(0, 3),
-        activeAt,
-        age: active ? "now" : undefined,
-        ...(active
-          ? {
-              action: activeAction[id],
-              progress: pipelineActive ? stageProgress : undefined,
-            }
-          : {}),
-      };
-    });
-
-    const components = keepUnchangedCards(derived);
-
-    // Emotion reflects what is genuinely happening, including a short warm
-    // window right after a completed answer.
-    const lastFriday = [...brainState.messages].reverse().find((m) => m.role === "friday");
-    const justAnswered = Boolean(lastFriday && lastFriday.runId && !run);
-
-    let action = "Idle";
-    let emotion = "Relaxed";
-    if (awaitingApproval) {
-      action = "Waiting for your approval";
-      emotion = "Cautious";
-    } else if (voice === "hearing") {
-      action = "Hearing you";
-      emotion = "Attentive";
-    } else if (stage) {
-      action = ACTION_BY_STAGE[stage.id];
-      emotion = EMOTION_BY_STAGE[stage.id];
-      // The real work names itself: the newest running trace step says "Searching
-      // the web" or "Reading report.pdf", which beats one fixed line per stage.
-      const running = [...(run?.trace ?? [])].reverse().find((step) => step.state === "running");
-      const live = describeActivity(running, {
-        streaming: stage.id === "respond" && Boolean(run?.answer),
-      });
-      if (live) {
-        action = `${live.verb} · ${stageIndex + 1}/${stageCount}`;
-        emotion = live.emotion;
-      }
-    } else if (voice === "speaking") {
-      action = "Speaking";
-      emotion = "Smiling";
-    } else if (run) {
-      action = "Starting up the pipeline";
-      emotion = "Alert";
-    } else if (voice === "unavailable") {
-      action = unavailableActionLine(heard);
-      emotion = "Concerned";
-    } else if (justAnswered) {
-      action = "Idle · answer delivered";
-      emotion = "Smiling";
-    } else if (voice === "listening") {
-      action = "Listening for “FRIDAY”";
-    }
-
+  const components: LiveComponent[] = CARDS.map((card) => {
+    const { id } = card;
+    const card_ = text[id];
+    const pipelineOn = pipeline.has(id);
+    const voiceOn = spoken.has(id);
+    const active = pipelineOn || voiceOn || working.has(id);
+    const blocked =
+      (awaitingApproval && (id === "tool" || id === "brain")) ||
+      (id === "tool" && ledgerState.approvals.length > 0);
+    const state: NodeState = blocked
+      ? "blocked"
+      : pipelineOn || working.has(id)
+        ? "working"
+        : voiceOn
+          ? voice === "speaking"
+            ? "speaking"
+            : "listening"
+          : finished.has(id)
+            ? "done"
+            : "idle";
     return {
-      busy,
-      awaitingApproval,
-      action,
-      emotion,
-      stageLabel: stage?.label ?? "",
-      stageIndex,
-      stageCount,
-      progress: stageProgress,
-      voice,
-      components,
-      session,
+      ...card,
+      active,
+      state,
+      status: card_.status,
+      short: (active ? card_.now : undefined) ?? card_.short,
+      details: card_.details.filter((d): d is LiveDetail => d !== null).slice(0, 3),
+      activeAt: card_.at ?? lastActiveAt.get(id),
+      ...(active
+        ? {
+            action: card_.action,
+            progress:
+              id === "task" && topTask
+                ? topTask.progress
+                : pipelineOn && run
+                  ? stageProgress
+                  : undefined,
+          }
+        : {}),
     };
-  }, [brainState, modelsState, ledgerState, cueKey, caps.items, durable, voice, run]);
+  });
+
+  return {
+    busy: Boolean(run) && !awaitingApproval,
+    awaitingApproval,
+    action,
+    emotion,
+    step: run && steps && !awaitingApproval ? ` · step ${steps}` : "",
+    stageLabel: stage?.label ?? "",
+    progress: stageProgress,
+    voice,
+    components,
+    session,
+  };
+}
+
+/* ------------------------------------------------------------- the store */
+
+/** Counts, progress and lengths reach the screen at most this often; a start or an end at once. */
+export const PUBLISH_MS = 250;
+
+export type LiveWire = Pick<LiveComponent, "id" | "active" | "tone">;
+type LiveView = {
+  live: FridayLive;
+  hud: FridayHud;
+  /** Whether a card is active and in which colour: what the wires draw. */
+  wires: readonly LiveWire[];
+  caption: { action: string; emotion: string; step: string };
+};
+
+/** One answer for the same inputs, so an emit that changed something else derives nothing again. */
+function held<A extends readonly unknown[], T>(make: (...args: A) => T): (...args: A) => T {
+  let last: { args: A; value: T } | null = null;
+  return (...args: A) => {
+    if (last && last.args.every((arg, i) => Object.is(arg, args[i]))) return last.value;
+    last = { args, value: make(...args) };
+    return last.value;
+  };
+}
+const heldMemory = held(memoryCounts);
+const heldCapabilities = held(capabilityCounts);
+const keepEqual = <T>(previous: T | undefined, next: T): T =>
+  previous !== undefined && shallowEqual(previous, next) ? previous : next;
+
+const liveStore = (() => {
+  const listeners = new Set<() => void>();
+  let view: LiveView | null = null;
+  let key = "";
+  let publishedAt = 0;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let stops: Array<() => void> = [];
+  let inputs: readonly unknown[] = [];
+
+  const read = () =>
+    [
+      brain.getSnapshot(),
+      models.getSnapshot(),
+      ledger.getSnapshot(),
+      voiceCueKey(assistantMode.getSnapshot(), preferences.getSnapshot().voice.wakeWord),
+      memory.getSnapshot(),
+      capabilityList.getSnapshot(),
+      hudFactsStore.getSnapshot(),
+    ] as const;
+  type Inputs = ReturnType<typeof read>;
+
+  /** What starts or ends: any change of it is shown at once. */
+  const fastKey = ([brainState, , ledgerState, cue]: Inputs): string => {
+    const run = activeRunOf(brainState);
+    const stage = run?.stages.find((s) => s.state === "running");
+    return [
+      brainState.activeRunId,
+      runningStep(run)?.id,
+      stage?.id,
+      run?.answer ? "text" : "",
+      brainState.approval ? `${brainState.approval.runId}:${brainState.approval.tool}` : "",
+      ledgerIds(ledgerState).join(),
+      cue,
+    ].join("|");
+  };
+
+  const derive = (now: Inputs): LiveView => {
+    const [brainState, modelsState, ledgerState, cue, memoryState, capabilities, facts] = now;
+    const next = hudFacts({
+      brain: brainState,
+      models: modelsState,
+      ledger: ledgerState,
+      cue,
+      memory: heldMemory(memoryState.items, brainState.memory),
+      capabilities: heldCapabilities(capabilities.index),
+      facts,
+    });
+    const before = view;
+    const session = keepEqual(before?.live.session, next.session);
+    const live: FridayLive = keepEqual(before?.live, {
+      ...next,
+      session,
+      components: shareComponents(before?.live.components ?? null, next.components),
+    });
+    const hud = keepEqual(before?.hud, {
+      ...deriveHud(brainState, ledgerState, cue, facts),
+      session,
+    });
+    const wires = live.components.map((c, i): LiveWire =>
+      keepEqual(before?.wires[i], { id: c.id, active: c.active, tone: c.tone }),
+    );
+    return keepEqual(before ?? undefined, {
+      live,
+      hud,
+      wires:
+        before &&
+        before.wires.length === wires.length &&
+        wires.every((w, i) => w === before.wires[i])
+          ? before.wires
+          : wires,
+      caption: keepEqual(before?.caption, {
+        action: live.action,
+        emotion: live.emotion,
+        step: live.step,
+      }),
+    });
+  };
+
+  const publish = (now: Inputs) => {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    publishedAt = Date.now();
+    key = fastKey(now);
+    inputs = now;
+    const next = derive(now);
+    if (next === view) return;
+    view = next;
+    for (const listener of [...listeners]) listener();
+  };
+
+  const onChange = () => {
+    const now = read();
+    // A long task while a run is in flight is the work, not the look failing (perf-governor.ts).
+    setWorkInFlight(now[0].activeRunId !== null);
+    if (fastKey(now) !== key) {
+      publish(now);
+      return;
+    }
+    if (timer !== null || now.every((value, i) => Object.is(value, inputs[i]))) return;
+    const wait = PUBLISH_MS - (Date.now() - publishedAt);
+    if (wait <= 0) publish(now);
+    else timer = setTimeout(() => publish(read()), wait);
+  };
+
+  return {
+    subscribe(listener: () => void): () => void {
+      listeners.add(listener);
+      if (listeners.size === 1) {
+        stops = [
+          brain.subscribe(onChange),
+          models.subscribe(onChange),
+          ledger.subscribe(onChange),
+          assistantMode.subscribe(onChange),
+          preferences.subscribe(onChange),
+          memory.subscribe(onChange),
+          capabilityList.subscribe(onChange),
+          hudFactsStore.subscribe(onChange),
+        ];
+        onChange();
+      }
+      return () => {
+        if (!listeners.delete(listener) || listeners.size > 0) return;
+        for (const stop of stops) stop();
+        stops = [];
+        if (timer !== null) clearTimeout(timer);
+        timer = null;
+        // The last reader left: a run still marked in flight would keep the governor from ever reacting to a freeze.
+        setWorkInFlight(false);
+      };
+    },
+    getSnapshot(): LiveView {
+      // With a reader the store publishes; without one a first look derives from what the stores hold now.
+      if (view && listeners.size > 0) return view;
+      const now = read();
+      if (!view || !now.every((value, i) => Object.is(value, inputs[i]))) {
+        inputs = now;
+        key = fastKey(now);
+        view = derive(now);
+      }
+      return view;
+    },
+  };
+})();
+
+/** Keeps the store (and the run flag it sets) going while the HUD is parked and none of its parts reads. */
+export const holdLiveStore = (): (() => void) => liveStore.subscribe(() => undefined);
+
+/** True under a HUD that is parked (the full chat covers it): its readers hold what they show and draw nothing. */
+export const HudParked = createContext(false);
+const noSubscription = () => () => undefined;
+
+/** One part of the live view. The reader draws again only when its part changed. */
+function useLivePart<T>(select: (view: LiveView) => T): T {
+  const parked = useContext(HudParked);
+  const kept = useRef<{ value: T } | null>(null);
+  const read = (): T => {
+    if (parked && kept.current) return kept.current.value;
+    const value = select(liveStore.getSnapshot());
+    kept.current = { value };
+    return value;
+  };
+  return useSyncExternalStore(parked ? noSubscription : liveStore.subscribe, read, read);
+}
+
+const selectLive = (view: LiveView) => view.live;
+const selectWires = (view: LiveView) => view.wires;
+const selectCaption = (view: LiveView) => view.caption;
+const selectWorking = (view: LiveView) => view.hud.working;
+
+/** The whole live state (the desktop companion reads it all). A screen takes its own part below. */
+export const useFridayLive = (): FridayLive => useLivePart(selectLive);
+/** One card. Its object stays the same until one of its own fields changes. */
+export const useLiveCard = (id: ComponentId): LiveComponent =>
+  useLivePart((view) => view.live.components.find((c) => c.id === id) as LiveComponent);
+/** Which wires carry the bright current. */
+export const useLiveWires = (): readonly LiveWire[] => useLivePart(selectWires);
+/** ACTION, EMOTION and the step, for the line under the mark or on the status row. */
+export const useLiveCaption = (): LiveView["caption"] => useLivePart(selectCaption);
+/** Whether anything works now (the WORKING / IDLE badge). */
+export const useAnyActive = (): boolean => useLivePart(selectWorking);
+
+/**
+ * The status row's numbers. The component re-renders only when what its selector returns changes by Object.is. Pass a
+ * module-level selector that returns a string, a boolean or one of the HUD's own objects.
+ */
+export function useFridayHud<T>(select: (hud: FridayHud) => T): T {
+  return useLivePart((view) => select(view.hud));
 }

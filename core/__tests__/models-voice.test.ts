@@ -642,7 +642,8 @@ describe("helpers and wake read-outs", () => {
       wake: { engine: "transcript", ready: false, model: null, reason: "no model installed" },
       enrolled: null,
       recogniseMyVoice: true,
-      otherVoice: "",
+      check: "",
+      model: null,
     });
     expect(view.wake.line).toMatch(/friday/);
     expect(view.speaker.line).toMatch(/not read yet/);
@@ -651,8 +652,18 @@ describe("helpers and wake read-outs", () => {
       wake: { engine: "openwakeword", ready: true, model: "friday", reason: null },
       enrolled: true,
       recogniseMyVoice: true,
-      otherVoice: "",
+      check: "neural",
+      model: true,
     });
-    expect(enrolled.speaker.line).toMatch(/never approves an action/);
+    expect(enrolled.speaker.line).toMatch(/FRIDAY Speaker \(neural\).*never approves an action/);
+    const basic = wakeSpeakerView({
+      wakeWord: "friday",
+      wake: { engine: "openwakeword", ready: true, model: "friday", reason: null },
+      enrolled: true,
+      recogniseMyVoice: true,
+      check: "basic",
+      model: false,
+    });
+    expect(basic.speaker.line).toMatch(/basic check, the speaker model is missing.*never approves/);
   });
 });

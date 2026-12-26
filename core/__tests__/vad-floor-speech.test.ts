@@ -95,6 +95,54 @@ describe("the noise floor does not climb into speech", () => {
   });
 });
 
+describe("the detector counts time, not reads", () => {
+  /** Speech of `voiceMs` read every `gapMs`; each read has heard `heardMs` of sound. */
+  const voiceNeeded = (gapMs: number, heardMs: number, speakingGuard = false) => {
+    let state = { noiseFloor: 0.002, voiceFrames: 0 };
+    for (let ms = gapMs; ms <= 2000; ms += gapMs) {
+      const out = advanceVad({
+        ...state,
+        level: 0.2,
+        speakingGuard,
+        ducked: false,
+        dtMs: gapMs,
+        heardMs,
+      });
+      if (out.speech) return ms;
+      state = { noiseFloor: out.noiseFloor, voiceFrames: out.voiceFrames };
+    }
+    return Infinity;
+  };
+
+  it("a 60 Hz and a 240 Hz display and the 20 ms audio frames all need about 50 ms of voice", () => {
+    expect(voiceNeeded(1000 / 60, 21.3)).toBeCloseTo(50, 0);
+    expect(voiceNeeded(12.5, 21.3)).toBe(50);
+    expect(voiceNeeded(20, 20)).toBe(60);
+    // While she speaks about 130 ms.
+    expect(voiceNeeded(1000 / 60, 21.3, true)).toBeCloseTo(133, 0);
+    expect(voiceNeeded(20, 20, true)).toBe(140);
+  });
+
+  it("the end of a long sentence is noticed as fast as the end of a short one", () => {
+    const quietAfter = (voiceMs: number) => {
+      let state = { noiseFloor: 0.002, voiceFrames: 0 };
+      for (let ms = 0; ms < voiceMs + 5000; ms += 20) {
+        const level = ms < voiceMs ? 0.1 : 0.002;
+        const out = advanceVad({ ...state, level, speakingGuard: false, ducked: false, dtMs: 20 });
+        if (ms >= voiceMs && !out.speech) return ms - voiceMs;
+        state = { noiseFloor: out.noiseFloor, voiceFrames: out.voiceFrames };
+      }
+      return Infinity;
+    };
+    expect(quietAfter(10_000)).toBe(quietAfter(500));
+    expect(quietAfter(10_000)).toBeLessThanOrEqual(120);
+  });
+
+  it("a page that skips frames is credited with the sound it read, not with the time between", () => {
+    expect(voiceNeeded(250, 21.3)).toBe(750); // three reads, as ever: one loud moment is no speech
+  });
+});
+
 describe("a quiet microphone hears a soft voice (owner's Realtek array: floor 0.002, soft speech 0.005)", () => {
   it("a soft voice a little over a quiet room starts speech, and the quiet room alone never does", () => {
     // 1.5 s of a 0.002 room, then soft speech at 0.005: under the old 0.006 bar it was cut.

@@ -65,9 +65,9 @@ const hooks = {};
  * key, same endpoint override, no new credential store.
  */
 const CLOUD_STT = [
-  { id: "openai", model: "gpt-4o-transcribe" },
+  { id: "openai", model: "gpt-transcribe" },
   { id: "groq", model: "whisper-large-v3-turbo" },
-  { id: "openrouter", model: "openai/whisper-1" },
+  { id: "openrouter", model: "openai/gpt-transcribe" },
 ];
 // The ids above are the conservative defaults, used until the provider's own model list has been read (a day-old
 // read stands): `modelFor` then returns the newest transcription model it lists, and a "model not found" answer
@@ -155,8 +155,8 @@ const laneStateKey = () =>
 const cloudEarLanes = () => laneHealth.view();
 
 /**
- * The Sarvam speech-to-text lane of electron/voice-cloud.cjs, wired by main (its own gate and key store). It is the
- * one cloud ear the cloud-voice gate knows; the OpenAI-compatible lanes above stay closed until that gate names them.
+ * The speech-to-text lanes of electron/voice-cloud.cjs (Gemini with the Models key, Sarvam with its own), wired by main
+ * (its own gate and key store). The OpenAI-compatible lanes above stay closed until that gate names them.
  */
 let sarvamLane = null;
 function setSarvamLane(api) {
@@ -175,6 +175,9 @@ function cloudEngines() {
     } catch {
       keys = {};
     }
+    // Gemini first: it is the one ear here with a free allowance on the provider's own price page.
+    if (keys.gemini && sarvamLane)
+      found.push({ id: "gemini", model: "gemini-transcribe-1", lane: true });
     for (const entry of CLOUD_STT) {
       const key = keys[entry.id] || process.env[modelsApi.CLOUD?.[entry.id]?.env || ""] || null;
       if (!key) continue;
@@ -215,14 +218,29 @@ const sarvamLanguage = (language) => {
   return "unknown";
 };
 
-async function sarvamTranscribe(engine, file, language) {
+/** The type of a recorded clip for a provider that wants it named; the recorder writes WAV unless it says otherwise. */
+const clipMime = (file) =>
+  ({ ".webm": "audio/webm", ".ogg": "audio/ogg", ".mp3": "audio/mp3", ".m4a": "audio/mp4" })[
+    path.extname(file).toLowerCase()
+  ] || "audio/wav";
+
+async function laneTranscribe(engine, file, language) {
   const started = Date.now();
   const bytes = await fs.promises.readFile(file);
-  const out = await sarvamLane.transcribe("sarvam", {
-    audioBase64: bytes.toString("base64"),
-    language: sarvamLanguage(language),
-    hinglish: true,
-  });
+  const out = await sarvamLane.transcribe(
+    engine.id,
+    engine.id === "gemini"
+      ? {
+          audioBase64: bytes.toString("base64"),
+          mime: clipMime(file),
+          audioMinutes: earSafety.clipMinutes(bytes, path.extname(file)),
+        }
+      : {
+          audioBase64: bytes.toString("base64"),
+          language: sarvamLanguage(language),
+          hinglish: true,
+        },
+  );
   if (!out?.ok) {
     return {
       ok: false,
@@ -235,16 +253,15 @@ async function sarvamTranscribe(engine, file, language) {
     ok: true,
     text: String(out.text || "").trim(),
     language: out.language || "",
-    model: engine.model,
+    model: out.model || engine.model,
     elapsedMs: Date.now() - started,
-    engine: "cloud:sarvam",
+    engine: `cloud:${engine.id}`,
   };
 }
 
 async function cloudTranscribe(engine, file, language) {
   if (hooks.cloudTranscribe) return hooks.cloudTranscribe(engine, file, language);
-  if (engine.lane === true && engine.id === "sarvam" && sarvamLane)
-    return sarvamTranscribe(engine, file, language);
+  if (engine.lane === true && sarvamLane) return laneTranscribe(engine, file, language);
   const form = new FormData();
   const bytes = await fs.promises.readFile(file);
   form.append("file", new Blob([bytes]), path.basename(file));
@@ -777,6 +794,8 @@ function plannedDevice() {
 
 /** The device the running worker was started with (plannedDevice at its spawn); null while none was spawned. */
 let spawnedDevice = null;
+/** The speech threads the running worker was started with (it reads them once, at its start). */
+let spawnedCores = "";
 
 /** Two plans are the same when they say the same device, size, card and CPU size. */
 function samePlan(a, b) {
@@ -826,6 +845,22 @@ function restartForPlan() {
       if (comeBack && rewarmAllowedNow()) rewarmNow();
       else restartNote = "";
     });
+}
+
+/**
+ * The share of the cores the speech stack gets has changed (the chat model moved between the card and the processor).
+ * An idle worker outside a voice session stops, and the next one starts with the new figure; one that listens or works
+ * is never touched: `setVoiceHold(false)` asks again.
+ */
+function noteVoiceCores() {
+  const session = worker;
+  if (!session?.alive || voiceHold || spawnedCores === (process.env.FRIDAY_VOICE_CORES || ""))
+    return false;
+  if (session.pending.size > 0 || streamEar.active() || turnGate.busy()) return false;
+  void getVoiceWorker()
+    .stop()
+    .catch(() => undefined);
+  return true;
 }
 
 /**
@@ -1078,6 +1113,7 @@ async function setVoiceHold(on) {
   if (next === voiceHold) return idleUnloadField();
   voiceHold = next;
   idleDirty = true;
+  if (!next && noteVoiceCores()) return idleUnloadField();
   const session = worker;
   if (session?.alive && session.pending.size === 0 && !streamEar.active()) {
     try {
@@ -1449,6 +1485,7 @@ function getVoiceWorker() {
     },
     env: () => {
       spawnedDevice = plannedDevice();
+      spawnedCores = process.env.FRIDAY_VOICE_CORES || "";
       return {
         ...paths.rootEnv(),
         FRIDAY_STT_TIER: "auto",
@@ -2323,6 +2360,10 @@ const STREAM_CLOSE_MS = 20_000;
  * (the renderer falls back to the ordinary decode); it never kills the worker and never counts toward the breaker.
  */
 const STREAM_WARM_MS = 120_000;
+/** The least time a decode gets on a worker that already holds the model (a helper ear may still open beside it). */
+const WARM_DECODE_MS = 60_000;
+/** A background load that failed (a missing file, no memory) is tried again after this long, not at every utterance. */
+const STREAM_WARM_RETRY_MS = 30_000;
 
 /** At most four execution-provider names (letters and digits); anything else is dropped. Warm and open send the same list. */
 function cleanStreamProviders(value) {
@@ -2411,7 +2452,15 @@ const autoRefusal = (reason) =>
 const STREAM_AUTO_FILE = "stream-ear-auto.json";
 const STREAM_AUTO_VERSION = 1;
 
-/** What this PC is, for the "auto" rule: RAM, processor count and model, and whether the speech kernel verified CUDA. */
+/** A first "slow" reading may be the start of the PC, not the PC: it is measured again after this long. */
+const STREAM_SLOW_FIRST_RETRY_MS = 30 * 60_000;
+/** A PC that measured slow twice is asked again once a day. A pass is kept. */
+const STREAM_SLOW_RETRY_MS = 24 * 3_600_000;
+/** The speed check runs up to this many times and keeps the best: another program's burst is not this PC's speed. */
+const STREAM_BENCH_RUNS = 3;
+
+/** What this PC is, for the "auto" rule: RAM, processor count and model, the threads the speech stack was given, whether
+ * the speech kernel verified CUDA, and the FRIDAY version (a new one may be faster). */
 function streamAutoFacts() {
   const cpus = os.cpus() || [];
   return {
@@ -2419,7 +2468,21 @@ function streamAutoFacts() {
     cores: cpus.length,
     cpu: String(cpus[0]?.model || "").slice(0, 80),
     gpu: Boolean(lastLocalLayers.cudaRuntimeReady),
+    voiceCores: Number(process.env.FRIDAY_VOICE_CORES) || 0,
+    app: streamAppVersion(),
   };
+}
+
+let streamAppVersionMemo = null;
+function streamAppVersion() {
+  if (streamAppVersionMemo === null) {
+    try {
+      streamAppVersionMemo = require("./friday-version.cjs").displayVersion();
+    } catch {
+      streamAppVersionMemo = "";
+    }
+  }
+  return streamAppVersionMemo;
 }
 
 /** The facts that decide whether a stored bench still describes this PC: any change re-runs it. */
@@ -2429,6 +2492,8 @@ function streamAutoFingerprint(facts) {
     Math.floor(Number(facts?.cores) || 0),
     String(facts?.cpu || ""),
     facts?.gpu ? "gpu" : "cpu",
+    Math.floor(Number(facts?.voiceCores) || 0),
+    String(facts?.app || ""),
   ].join("|");
 }
 
@@ -2455,13 +2520,15 @@ function writeStreamAutoFile(record) {
  * The "auto" verdict of the streaming ear (rule and numbers: electron/voice-weights.cjs STREAM_AUTO). `decide(bench)`
  * answers `{ on, reason }`: the hardware check first (no worker call), then the stored bench when its fingerprint is
  * this PC's, else `bench()` once (the kernel's stream-warm with `bench`, which also loads the model) and the measured
- * p95 is stored. A bench that measured nothing is not stored, so the next turn tries again. `view()` is the status and
- * Doctor line. Every dependency is injectable, so tests use fake facts, a fake store and a fake bench.
+ * p95 is stored with its date. A bench that measured nothing is not stored, so the next turn tries again. A slow verdict
+ * runs out (`STREAM_SLOW_FIRST_RETRY_MS`, then once a day) and is measured again; a pass is kept. `view()` is the
+ * status and Doctor line. Every dependency is injectable, so tests use fake facts, a fake store and a fake bench.
  */
 function createStreamAuto({
   facts = streamAutoFacts,
   readStore = readStreamAutoFile,
   writeStore = writeStreamAutoFile,
+  now = Date.now,
 } = {}) {
   // Looked up on use: the weights table is not loaded with this module.
   const weights = {
@@ -2471,24 +2538,37 @@ function createStreamAuto({
     streamAutoHardware: (f) => require("./voice-weights.cjs").streamAutoHardware(f),
     streamAutoBenchPassed: (ms) => require("./voice-weights.cjs").streamAutoBenchPassed(ms),
   };
-  let last = { on: null, reason: "not-checked", p95Ms: null };
+  let last = { on: null, reason: "not-checked", p95Ms: null, until: 0 };
 
   const note = (verdict) => {
     last = verdict;
     return verdict;
   };
 
-  function stored(fingerprint) {
-    let record = null;
+  /** When a stored slow verdict runs out (0: at once, it carries no date). */
+  const slowUntil = (record) => {
+    const at = Number(record?.at) || 0;
+    if (!(at > 0) || at > now()) return 0;
+    return at + (Number(record.slow) > 1 ? STREAM_SLOW_RETRY_MS : STREAM_SLOW_FIRST_RETRY_MS);
+  };
+
+  function readRecord() {
     try {
-      record = readStore();
+      return readStore();
     } catch {
-      record = null;
+      return null;
     }
+  }
+
+  /** The stored record of this PC while it still counts, or null when the check must run (again). */
+  function stored(fingerprint) {
+    const record = readRecord();
     if (!record || record.v !== STREAM_AUTO_VERSION || record.fingerprint !== fingerprint)
       return null;
     const p95 = record.p95Ms;
-    return typeof p95 === "number" && Number.isFinite(p95) && p95 >= 0 ? p95 : null;
+    if (typeof p95 !== "number" || !Number.isFinite(p95) || p95 < 0) return null;
+    if (!weights.streamAutoBenchPassed(p95) && slowUntil(record) <= now()) return null;
+    return record;
   }
 
   /** The stored p95 for this PC, or null when the bench must (re)run. */
@@ -2517,16 +2597,23 @@ function createStreamAuto({
     const fingerprint = streamAutoFingerprint(current);
     const kept = stored(fingerprint);
     if (kept !== null) {
+      const on = weights.streamAutoBenchPassed(kept.p95Ms);
       return note({
-        on: weights.streamAutoBenchPassed(kept),
-        reason: weights.streamAutoBenchPassed(kept) ? "ok" : "slow",
-        p95Ms: kept,
+        on,
+        reason: on ? "ok" : "slow",
+        p95Ms: kept.p95Ms,
+        until: on ? 0 : slowUntil(kept),
       });
     }
     let reply = null;
     try {
       const rule = weights.rule;
-      reply = await bench({ chunks: rule.benchChunks, chunkMs: rule.chunkMs });
+      reply = await bench({
+        chunks: rule.benchChunks,
+        chunkMs: rule.chunkMs,
+        runs: STREAM_BENCH_RUNS,
+        limitMs: rule.p95LimitMs,
+      });
     } catch {
       reply = null;
     }
@@ -2539,29 +2626,48 @@ function createStreamAuto({
     const providers = Array.isArray(reply.bench.providers)
       ? reply.bench.providers.filter((p) => typeof p === "string").slice(0, 4)
       : [];
+    const passed = weights.streamAutoBenchPassed(p95);
+    const before = readRecord();
+    const slowBefore =
+      before?.v === STREAM_AUTO_VERSION && before.fingerprint === fingerprint
+        ? Number(before.slow) || 0
+        : 0;
+    const record = {
+      v: STREAM_AUTO_VERSION,
+      fingerprint,
+      p95Ms: Math.round(p95 * 10) / 10,
+      providers,
+      at: now(),
+      ...(passed ? {} : { slow: slowBefore + 1 }),
+    };
     try {
-      writeStore({
-        v: STREAM_AUTO_VERSION,
-        fingerprint,
-        p95Ms: Math.round(p95 * 10) / 10,
-        providers,
-      });
+      writeStore(record);
     } catch {
       /* not stored: the next start benches again */
     }
-    const passed = weights.streamAutoBenchPassed(p95);
-    return { ...note({ on: passed, reason: passed ? "ok" : "slow", p95Ms: p95 }), reply };
+    const until = passed ? 0 : slowUntil(record);
+    return { ...note({ on: passed, reason: passed ? "ok" : "slow", p95Ms: p95, until }), reply };
   }
 
   /** The status and Doctor line: `{ state, reason, p95Ms, limitMs, detail }`. */
   function view() {
     const rule = weights.rule;
+    if (last.reason === "slow" && last.until <= now()) {
+      return {
+        state: "unknown",
+        reason: "recheck",
+        p95Ms: last.p95Ms,
+        limitMs: rule.p95LimitMs,
+        detail:
+          "the live streaming ear was too slow last time and is measured again on its next use",
+      };
+    }
     const state = last.on === null ? "unknown" : last.on ? "on" : "off";
     let detail = "the live streaming ear decides on its first use (a quick speed check)";
     if (last.on === true) {
       detail = `the live streaming ear is on: a 320 ms chunk took ${last.p95Ms} ms (limit ${rule.p95LimitMs} ms)`;
     } else if (last.reason === "slow") {
-      detail = `the live streaming ear stays off: a 320 ms chunk took ${last.p95Ms} ms, over the ${rule.p95LimitMs} ms limit; choose an engine in Settings to use it anyway`;
+      detail = `the live streaming ear stays off: a 320 ms chunk took ${last.p95Ms} ms, over the ${rule.p95LimitMs} ms limit (it is measured again later); choose an engine in Settings to use it anyway`;
     } else if (last.on === false && last.reason !== "few-cores") {
       detail = `the live streaming ear could not be measured yet (${last.reason}); the ordinary listening path runs`;
     } else if (last.on === false) {
@@ -2588,7 +2694,10 @@ function createStreamAuto({
  * Every refusal is `{ ok: false, fallback: true, reason }` and never a throw, and a reply that carries `fallback`
  * means the stream is over (the gate is already free): the renderer then uses the ordinary transcribe call.
  * `getWorker` may return nothing: a worker that is not up is a "worker" fallback, never a cold start paid for a guess.
- * `guard` wraps the model load (the governor's one-at-a-time load slot, as loadWorker does).
+ * `guard` wraps the model load (the governor's one-at-a-time load slot, as loadWorker does); an open on a model that is
+ * known to be loaded loads nothing and never waits for that slot.
+ * With `warmFirst` an open never waits for a load either: a model that is not known to be warm answers "warming" at once
+ * and loads in the background, and this utterance is read the ordinary way.
  */
 function createStreamEar({
   gate,
@@ -2602,8 +2711,12 @@ function createStreamEar({
   idleMs = STREAM_IDLE_MS,
   setTimer = setTimeout,
   clearTimer = clearTimeout,
+  now = Date.now,
 }) {
   let current = null; // { id, session, release, timer }
+  let ready = null; // the worker session whose streaming model a good warm loaded, until the worker or the model goes
+  let coldReason = ""; // why the last background load failed, told instead of "warming" until it is tried again
+  let coldUntil = 0;
   let seq = 0;
   let warming = null; // the one warm-up in flight: a second asker joins it
 
@@ -2673,6 +2786,8 @@ function createStreamEar({
         if (reply === null) reply = await ask();
         if (reply === MISS) return refused("warming");
         if (!reply?.ok) return refused(String(reply?.reason || "engine-failed").slice(0, 64));
+        ready = session;
+        coldReason = "";
         const { op: _op, id: _id, ...rest } = reply;
         return { ...rest, ok: true };
       } catch {
@@ -2685,6 +2800,16 @@ function createStreamEar({
       warming = null;
     });
     return warming;
+  }
+
+  /** Load the model beside the turn: nobody waits for it. A load that failed is not tried again for each utterance. */
+  function warmSoon(payload) {
+    if (warming || now() < coldUntil) return refused(coldReason || "warming");
+    void warm(payload).then((reply) => {
+      coldReason = reply.ok || reply.reason === "warming" ? "" : String(reply.reason);
+      coldUntil = coldReason ? now() + STREAM_WARM_RETRY_MS : 0;
+    });
+    return refused("warming");
   }
 
   function end(stream) {
@@ -2731,6 +2856,7 @@ function createStreamEar({
 
   /** The worker is gone: nothing to tell it. Only that session's stream is dropped when one is named. */
   function drop(session) {
+    if (!session || ready === session) ready = null;
     const stream = current;
     if (!stream || (session && stream.session !== session)) return false;
     return end(stream);
@@ -2749,18 +2875,23 @@ function createStreamEar({
     const { engine } = checked;
     const providers = cleanStreamProviders(payload.providers);
     const gated = engine === "auto" && auto;
-    if (gated && !warmFirst && auto.known()) {
+    if (gated && auto.known()) {
       // A verdict this PC already has: no bench, no worker call.
       const verdict = await auto.decide(async () => null);
       if (!verdict.on) return refused(autoRefusal(verdict.reason));
     }
-    // A cold model load is minutes on a slow PC and would outlast the open's 25 s limit, which kills the worker: the
-    // warm-up takes the load first (its own limit, no gate held), and the open only reuses the loaded model. An "auto"
-    // ear with no verdict yet warms first too: the warm runs its bench.
-    if (warmFirst || (gated && !auto.known())) {
-      const warmed = await warm({ ...payload, streamEngine: engine });
-      if (!warmed.ok) return warmed;
+    let session = null;
+    try {
+      session = await getWorker();
+    } catch {
+      session = null;
     }
+    if (!session?.alive) return refused("worker");
+    // A cold model load is minutes on a slow PC and would outlast the open's 25 s limit, which kills the worker: it runs
+    // beside the turn (its own limit, no gate held) and the open only ever reuses the loaded model. An "auto" ear with
+    // no verdict yet warms first too: the warm runs its bench.
+    if ((warmFirst && ready !== session) || (gated && !auto.known()))
+      return warmSoon({ ...payload, streamEngine: engine });
     const rawId =
       typeof payload.streamId === "string" ? payload.streamId.replace(/[^\w.:-]/g, "") : "";
     const id = rawId.slice(0, STREAM_ID_CHARS) || `stream-${++seq}`;
@@ -2768,18 +2899,7 @@ function createStreamEar({
     if (current?.id === id) abort();
     const release = gate.tryEnter();
     if (!release) return refused("busy");
-    const stream = { id, session: null, release, timer: null };
-    let session = null;
-    try {
-      session = await getWorker();
-    } catch {
-      session = null;
-    }
-    if (!session?.alive) {
-      release();
-      return refused("worker");
-    }
-    stream.session = session;
+    const stream = { id, session, release, timer: null };
     current = stream;
     const hotwords = cleanStreamHotwords(payload.hotwords);
     const ears = cleanStreamEars(payload.ears);
@@ -2793,8 +2913,10 @@ function createStreamEar({
       /* no voiceprint: the speaker stays unknown */
     }
     let reply;
+    const loaded = ready === session;
+    const asked = loaded ? (run) => run() : guard;
     try {
-      reply = await guard(() =>
+      reply = await asked(() =>
         request(
           session,
           {
@@ -2806,6 +2928,8 @@ function createStreamEar({
             ...(Object.keys(ears).length ? { ears } : {}),
             ...(typeof payload.endpoint === "boolean" ? { endpoint: payload.endpoint } : {}),
             ...(providers.length ? { providers } : {}),
+            // The kernel refuses ("cold") instead of loading when it has dropped the model since (its idle unload).
+            ...(loaded ? { loadedOnly: true } : {}),
           },
           { hardMs: STREAM_OPEN_MS },
         ),
@@ -2821,6 +2945,10 @@ function createStreamEar({
     }
     if (!reply?.ok) {
       end(stream);
+      if (reply?.reason === "cold") {
+        ready = null;
+        return warmSoon({ ...payload, streamEngine: engine });
+      }
       return refused(String(reply?.reason || "engine-failed").slice(0, 64));
     }
     arm(stream);
@@ -2890,6 +3018,8 @@ function createStreamEar({
     const finalize = payload.finalize !== false;
     clearTimer(stream.timer);
     stream.timer = null;
+    // Audio nobody wants the words of: the turn gate is free at once, so the ordinary decode never waits for this.
+    if (!finalize) end(stream);
     let reply;
     try {
       reply = await request(
@@ -4103,6 +4233,8 @@ async function transcribeNow(req = {}, onPartial) {
     try {
       const session = await ensureWorker(model, undefined, { load: !ladderEngine && !liveWith });
       const askedAt = Date.now();
+      const warm = session.loaded && session.modelName === model;
+      const turnBudget = warm ? Math.min(loadBudget, WARM_DECODE_MS) : loadBudget;
       const localCall = workerRequest(
         session,
         {
@@ -4117,7 +4249,9 @@ async function transcribeNow(req = {}, onPartial) {
           keep_wav: Boolean(req.keepWav || req.keep_wav),
           ...decodeExtras(req),
         },
-        transcribeDeadlineMs(loadBudget, file, bytes.length),
+        // A worker that already holds this model loads nothing: a decode that goes quiet is noticed in seconds, not after
+        // the minutes a cold load may take, and the turn is read again by a fresh worker.
+        transcribeDeadlineMs(turnBudget, file, bytes.length),
         onPartial,
       );
       // Hybrid, with the local ear known slow: the cloud reads the same clip in a race and the first confident answer
@@ -4547,6 +4681,7 @@ module.exports = {
   liveReplyFields,
   liveModel,
   createTurnGate,
+  noteVoiceCores,
   createStreamEar,
   createStreamAuto,
   streamAutoFingerprint,

@@ -23,7 +23,7 @@ describe("speak-pcm wiring", () => {
     const main = read("electron/main.cjs");
     expect(main.match(new RegExp(`ipcMain\\.handle\\("${CHANNEL}"`, "g"))).toHaveLength(1);
     expect(main).toMatch(
-      /ipcMain\.handle\("voice:neural-speak-pcm",\s*\(_e, payload\) =>\s*neuralVoice\.speakPcm\(payload \|\| \{\}\)/,
+      /ipcMain\.handle\("voice:neural-speak-pcm",[\s\S]{0,80}neuralVoice\.speakPcm\(payload \|\| \{\}\)/,
     );
     const preload = read("electron/preload.cjs");
     expect(preload).toMatch(
@@ -31,6 +31,15 @@ describe("speak-pcm wiring", () => {
     );
     expect(budget.CHANNEL_CLASS[CHANNEL]).toBe("stream");
     expect(budget.budgetFor(CHANNEL).class).toBe("stream");
+    // The streamed one beside it: its frames go to the page that asked, and only to it.
+    expect(main).toMatch(
+      /ipcMain\.handle\("voice:neural-speak-stream", async \(event, payload\)[\s\S]{0,900}page\.send\("voice:pcm-frame", frame\)/,
+    );
+    expect(preload).toMatch(
+      /speakNeuralStream: \(payload\) => ipcRenderer\.invoke\("voice:neural-speak-stream", payload\)/,
+    );
+    expect(preload).toMatch(/onNeuralPcmFrame: on\("voice:pcm-frame"\)/);
+    expect(budget.CHANNEL_CLASS["voice:neural-speak-stream"]).toBe("stream");
     // The existing speak channel keeps its class and its handler.
     expect(budget.CHANNEL_CLASS["voice:neural-speak"]).toBe("quick");
     expect(main).toMatch(

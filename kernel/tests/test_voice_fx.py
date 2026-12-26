@@ -435,3 +435,54 @@ def test_trim_silence_floor_is_a_level_in_dbfs():
     quiet = _sine(300.0, sr, 0.3, 0.002)  # about -54 dBFS
     assert voice_fx.trim_silence(quiet, sr, floor_db=-60.0).size > 0
     assert voice_fx.trim_silence(quiet, sr, floor_db=-40.0).size == 0
+
+
+# ---- StreamStretch: speed and pitch of a voice that is still being made ---------------------------------------------
+
+
+def _voice_like(seconds: float = 2.0, rate: int = 24000) -> np.ndarray:
+    t = np.arange(int(seconds * rate)) / rate
+    tone = sum(np.sin(2 * np.pi * 220 * k * t) / k for k in range(1, 6))
+    return (0.2 * tone * (0.6 + 0.4 * np.sin(2 * np.pi * 3 * t))).astype(np.float32)
+
+
+def _pitch(x: np.ndarray, rate: int = 24000) -> float:
+    mid = x[len(x) // 2 : len(x) // 2 + 4096].astype(np.float64)
+    corr = np.correlate(mid, mid, "full")[4095:]
+    low, high = rate // 400, rate // 120
+    return rate / (low + int(np.argmax(corr[low:high])))
+
+
+def _streamed(x: np.ndarray, size: int, speed: float, pitch: float) -> np.ndarray:
+    stretch = voice_fx.StreamStretch(24000, speed, pitch)
+    out = [stretch.push(x[k : k + size]) for k in range(0, len(x), size)]
+    return np.concatenate([*out, stretch.flush()])
+
+
+@pytest.mark.parametrize("speed", [0.7, 0.85, 1.2, 2.0])
+def test_a_streamed_speed_changes_the_length_and_keeps_the_pitch(speed):
+    x = _voice_like()
+    out = _streamed(x, 1920, speed, 0.0)
+    assert abs(len(out) - len(x) / speed) < 24000 * 0.04
+    assert _pitch(out) == pytest.approx(220, rel=0.02)
+
+
+@pytest.mark.parametrize("pitch", [-2.0, 1.0, 2.0])
+def test_a_streamed_pitch_changes_the_pitch_and_keeps_the_length(pitch):
+    x = _voice_like()
+    out = _streamed(x, 1920, 1.0, pitch)
+    assert abs(len(out) - len(x)) < 24000 * 0.04
+    assert _pitch(out) == pytest.approx(220 * 2 ** (pitch / 12), rel=0.02)
+
+
+def test_the_streamed_stretch_does_not_depend_on_how_the_samples_were_cut():
+    x = _voice_like()
+    assert np.allclose(_streamed(x, 1920, 1.2, 1.0), _streamed(x, 700, 1.2, 1.0), atol=1e-5)
+
+
+def test_the_first_frame_already_gives_sound_and_speed_one_changes_nothing():
+    x = _voice_like(0.5)
+    assert len(voice_fx.StreamStretch(24000, 1.2, 0).push(x[:1920])) > 0
+    plain = voice_fx.StreamStretch(24000)
+    assert plain.identity and np.array_equal(plain.push(x), x) and len(plain.flush()) == 0
+    assert np.isfinite(voice_fx.StreamStretch(24000, 1.5, 1).push([np.nan, np.inf] * 960)).all()

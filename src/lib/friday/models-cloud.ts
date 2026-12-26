@@ -169,29 +169,9 @@ export function buildProviderCard(
   };
 }
 
-/**
- * The cards of the Cloud keys block: every provider that has a key stored or is being checked, in the registry's
- * order. A provider with no key has no card here (it is one line, "+ N more providers", and the Connect block).
- */
-export function connectedCards(
-  cloud: readonly Provider[],
-  states: Readonly<Record<string, ProviderState | undefined>>,
-  models: readonly RegistryModel[],
-): CloudCard[] {
-  return cloud
-    .map((provider) => buildProviderCard(provider, states[provider.id], models))
-    .filter((card) => card.state !== "not-connected");
-}
-
 /** "a" or "an" in front of a word, by its first letter ("an OpenAI key", "a Groq key", "an API key"). */
 export const withArticle = (word: string): string =>
   `${/^[aeiou]/i.test(word.trim()) ? "an" : "a"} ${word}`;
-
-/** "+ 23 more providers" for the link under the cards, or an empty string when every provider has a card. */
-export function moreProvidersLine(totalProviders: number, shownCards: number): string {
-  const rest = Math.max(0, totalProviders - shownCards);
-  return rest > 0 ? `+ ${rest} more ${rest === 1 ? "provider" : "providers"}` : "";
-}
 
 /* ----------------------------------------------------------- the free board */
 

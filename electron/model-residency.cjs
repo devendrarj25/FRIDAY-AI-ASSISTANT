@@ -130,6 +130,12 @@ function createResidency({
   const setVoiceSession = (live) => {
     voiceLive = Boolean(live);
   };
+  // The chat model that speaks on this PC now (its Ollama tag). It may be the light model of the plan, the best one, or
+  // what an older install holds; while it is known, it alone is held for a live session and not every light model.
+  let voiceBrain = "";
+  const setVoiceBrain = (tag) => {
+    voiceBrain = normalizeTag(tag);
+  };
   const voiceSessionLive = () => voiceLive;
 
   // The conversation mode (AGENTS.md: Auto is the only microphone and speech session; Chat and Manual never open the
@@ -224,12 +230,21 @@ function createResidency({
   }
   const ownerPinned = (id) => ownerPins.has(normalizeTag(id));
 
-  /** True while the spec must not be unloaded: the owner's keep-loaded, or the voice stack of a live voice session. */
+  /** True while the spec must not be unloaded: the owner's keep-loaded, or the voice stack of a live voice session (the
+   *  ear, the voice and the one chat model that speaks). */
   function isPinned(spec) {
     if (!spec) return false;
     if (spec.pinned === true) return true;
     if (ownerPins.has(normalizeTag(spec.id))) return true;
-    return voiceLive && VOICE_PINNED_ROLES.has(String(spec.role || ""));
+    if (!voiceLive) return false;
+    const role = String(spec.role || "");
+    if (
+      voiceBrain &&
+      spec.kind !== "voice-engine" &&
+      CHAT_ROLES.has(role === "voice" ? "fast" : role)
+    )
+      return normalizeTag(spec.id) === voiceBrain;
+    return VOICE_PINNED_ROLES.has(role);
   }
 
   // ------------------------------------------------------------------ idle times
@@ -474,6 +489,7 @@ function createResidency({
     tier,
     setTier,
     setVoiceSession,
+    setVoiceBrain,
     setVoiceMode,
     setBootVoiceIntent,
     setMuted,

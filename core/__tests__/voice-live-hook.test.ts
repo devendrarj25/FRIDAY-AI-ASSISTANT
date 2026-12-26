@@ -274,7 +274,7 @@ describe("a privacy-mode change closes it", () => {
   it("the voice settings watcher closes an open session when privacy mode differs from its start", () => {
     const am = readFileSync(resolve(process.cwd(), "src/lib/friday/assistant-mode.ts"), "utf8");
     expect(am).toMatch(
-      /this\.liveRunning\(\) &&\s*\(preferences\.getSnapshot\(\)\.voice\.privacyMode === true\) !== this\.livePrivacy\s*\)\s*void this\.closeLiveConversation\("privacy"\);\s*this\.syncLiveConversation\(\);/,
+      /this\.liveRunning\(\) &&\s*\(preferences\.getSnapshot\(\)\.voice\.privacyMode === true\) !== this\.livePrivacy\s*\)\s*void this\.closeLiveConversation\("privacy"\);[\s\S]{0,240}this\.syncLiveConversation\(\);/,
     );
     // Opening with privacy on is refused by the facts themselves.
     expect(

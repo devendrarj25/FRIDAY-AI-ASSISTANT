@@ -365,12 +365,9 @@ describe("responsive, motion and performance contracts", () => {
       'html.no-blur [class*="backdrop-blur"] { backdrop-filter: none !important; }',
     );
     // The Auto stage and the Manual graphic panel are translucent, never blurred.
-    expect(read("src/components/friday/AutoMode.tsx")).toContain(
-      '"hud-panel relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg"',
-    );
-    expect(read("src/routes/index.tsx")).toContain(
-      '"hud-panel relative min-h-0 flex-1 overflow-hidden rounded-lg rounded-b-none border-b-0"',
-    );
+    const win = read("src/components/friday/MainWindow.tsx");
+    expect(win).toContain('"hud-panel absolute inset-x-0 top-0 rounded-lg"');
+    expect(win).toContain('mode === "manual" && "rounded-b-none border-b-0"');
     expect(css).not.toMatch(/\.hud-panel[^{]*\{[^}]*backdrop-filter/);
   });
 

@@ -286,7 +286,7 @@ describe("voice-mode block wiring", () => {
   it("is added to a spoken turn only, and describes the tags", () => {
     // one helper builds the block, and only for a spoken surface
     expect(brain).toMatch(
-      /options\.voice \? voiceModeBlock\(\{ deliveryTags: options\.deliveryTags \}\) : ""/,
+      /options\.voice\s*\? voiceModeBlock\(\{\s*deliveryTags: options\.deliveryTags,\s*\.\.\.ownerManner\(\)[\s\S]{0,120}?\}\)\s*: ""/,
     );
     // the full turn asks for the tags only on the voice surface; the quick lane never (its reply is stripped)
     expect(brain).toMatch(

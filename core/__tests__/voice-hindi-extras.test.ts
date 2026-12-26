@@ -206,7 +206,7 @@ describe("the light Hindi voice is pinned and credited", () => {
 });
 
 describe("both have a Models row, a disk check, a Doctor pin row and a repair", () => {
-  it("keeps the three ears as they were and adds these twelve beside them (two Hindi extras, six optional pins, four acquired-ear pins)", () => {
+  it("keeps the three ears as they were and adds these thirteen beside them (two Hindi extras, the live voice, six optional pins, four acquired-ear pins)", () => {
     expect(weights.EAR_MODELS.map((ear) => ear.catalogId)).toEqual([
       "hindi-ear",
       "hinglish-ear",
@@ -214,6 +214,7 @@ describe("both have a Models row, a disk check, a Doctor pin row and a repair", 
     ]);
     expect(weights.EXTRA_MODELS.map((row) => [row.catalogId, row.rowId])).toEqual([
       ["hindi-punct", "hindi-punct-pin"],
+      ["friday-live-voice", "friday-live-voice-pin"],
       ["hindi-light-tts", "hindi-light-tts-pin"],
       ["denoise-dpdfnet", "denoise-dpdfnet-pin"],
       ["denoise-gtcrn", "denoise-gtcrn-pin"],

@@ -58,6 +58,12 @@ describe("the stored local voice style", () => {
       "friday",
       "friday-bright",
       "friday-calm",
+      "sister-a",
+      "sister-c",
+      "sister-d",
+      "sister-e",
+      "sister-f",
+      "sister-g",
       "F1",
       "F2",
       "F3",
@@ -135,7 +141,8 @@ describe("the Electron style whitelist", () => {
     expect(neuralVoice.normaliseLocalStyle("Friday-Calm")).toBe("friday-calm");
     expect(neuralVoice.normaliseLocalStyle("f3")).toBe("F3");
     expect(neuralVoice.normaliseLocalStyle("m2")).toBe("M2");
-    expect(neuralVoice.LOCAL_STYLES).toHaveLength(10);
+    expect(neuralVoice.normaliseLocalStyle("Sister-G")).toBe("sister-g");
+    expect(neuralVoice.LOCAL_STYLES).toHaveLength(16);
   });
 
   it("drops injection-like, path-like and oversized input to the default", () => {
@@ -328,11 +335,17 @@ describe("the Doctor rows for FRIDAY Voice", () => {
 });
 
 describe("the Settings voice picker", () => {
-  it("offers FRIDAY first, then bright and calm, then the presets", () => {
+  it("offers FRIDAY first, then bright and calm, then the other live voices, then the presets", () => {
     expect(LOCAL_VOICE_CHOICES.map((c) => c.id)).toEqual([
       "",
       "friday-bright",
       "friday-calm",
+      "sister-a",
+      "sister-c",
+      "sister-d",
+      "sister-e",
+      "sister-f",
+      "sister-g",
       "F1",
       "F2",
       "F3",

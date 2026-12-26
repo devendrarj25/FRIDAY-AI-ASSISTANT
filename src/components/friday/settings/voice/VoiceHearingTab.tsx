@@ -12,6 +12,7 @@ import {
   sanitizeStreamEngine,
 } from "@/lib/friday/preferences";
 import { usePreferences } from "@/lib/friday/use-preferences";
+import { cleanCaptionScript } from "@/lib/friday/voice-engine/roman-caption";
 import { SpeechModelCheck } from "./SpeechModelCheck";
 import { StreamEarStatus } from "./StreamEarStatus";
 import { RECOGNITION_LANGS } from "./recognition-langs";
@@ -74,6 +75,26 @@ export function VoiceHearingTab() {
             </select>
             <span className="mt-1 block text-meta-sm text-muted-foreground">
               How a mixed Hindi-English line is written when heard. Clear English stays English.
+            </span>
+          </label>
+          <label className="block">
+            <span className="label-xs text-muted-foreground">Caption letters</span>
+            <select
+              value={cleanCaptionScript(prefs.voice.captionScript)}
+              onChange={(e) =>
+                preferences.setVoice({ captionScript: cleanCaptionScript(e.target.value) })
+              }
+              className="hud-tile mt-1 w-full rounded-ctl border border-primary/25 bg-transparent px-2.5 py-1.5 font-mono text-xs text-foreground"
+            >
+              <option value="roman" className="bg-background">
+                Roman, as you type (default)
+              </option>
+              <option value="devanagari" className="bg-background">
+                Devanagari
+              </option>
+            </select>
+            <span className="mt-1 block text-meta-sm text-muted-foreground">
+              How her spoken Hindi is written on the screen. Her voice does not change.
             </span>
           </label>
           <VoiceRecognitionPack />

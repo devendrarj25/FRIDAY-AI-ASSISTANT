@@ -87,14 +87,28 @@ describe("manual pool", () => {
     expect(ids(picked)).toEqual(["gemini:gemini-2.0-flash"]);
   });
 
-  it("does not let a manual pick bypass required capabilities", () => {
-    const picked = router.selectEligible(POOL, {
-      mode: "manual",
-      task: "code",
-      preferred: ["ollama:llama3.1"],
-      limit: 5,
-    });
-    expect(ids(picked)).toEqual([]);
+  it("does not let a manual pick bypass what a task cannot do without", () => {
+    for (const task of ["vision", "embeddings", "audio"]) {
+      const picked = router.selectEligible(POOL, {
+        mode: "manual",
+        task,
+        preferred: ["ollama:llama3.1"],
+        limit: 5,
+      });
+      expect(ids(picked), task).toEqual([]);
+    }
+  });
+
+  it("a manual pick that chats also answers the hard turns: a missing strength is no closed door", () => {
+    for (const task of ["code", "reasoning", "research"]) {
+      const ask = { mode: "manual", task, preferred: ["ollama:llama3.1"], limit: 5 };
+      expect(ids(router.selectEligible(POOL, ask)), task).toEqual(["ollama:llama3.1"]);
+      // Strict evidence is the caller's own demand for proof and stays hard.
+      expect(
+        ids(router.selectEligible(POOL, { ...ask, requirements: { strictEvidence: true } })),
+        task,
+      ).toEqual([]);
+    }
   });
 });
 

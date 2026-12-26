@@ -2,7 +2,7 @@
  * FRIDAY · Settings, Voice: what the page says about a few actions (pure).
  *
  * `VoiceSettings.tsx` only draws these answers. `deleteVoiceDataOutcome` reads the answer of the desktop's
- * "Delete voice data" (`electron/voice-privacy.cjs` clearVoiceData: ok, removed, bytes, failed, enrolled) and
+ * "Delete voice data" (`electron/voice-privacy.cjs` deleteVoiceData: ok, removed, bytes, failed, enrolled, left) and
  * says what really happened; nothing here touches a file, a store or the clock.
  */
 
@@ -34,7 +34,10 @@ export function deleteVoiceDataOutcome(result: unknown): DeleteVoiceDataOutcome 
   if (!result || typeof result !== "object") {
     return failedOutcome("Voice data could not be deleted: no answer from the desktop");
   }
-  const answer = result as { ok?: unknown; removed?: unknown; failed?: unknown };
+  const answer = result as { ok?: unknown; removed?: unknown; failed?: unknown; left?: unknown };
+  const left = Array.isArray(answer.left) ? answer.left.map(String) : [];
+  if (left.length)
+    return failedOutcome(`Not everything could be deleted. Still there: ${left.join(", ")}`);
   if (answer.ok !== true) return failedOutcome("Voice data could not be deleted");
   const failed = count(answer.failed) ?? 0;
   const removed = count(answer.removed);
@@ -169,7 +172,7 @@ export function fixEverythingState(input: {
 export const RESET_VOICE_RESETS = [
   "wake word, language and reply language",
   "every engine back on Auto",
-  "the voice of each engine, mood and loudness trim",
+  "the voice of each engine, mood, spoken answer length and loudness trim",
   "timing: follow-up window, spoken-yes window, push-to-talk tail, idle end",
   "other-audio lowering",
 ] as const;
@@ -179,7 +182,7 @@ export const RESET_VOICE_KEEPS = [
   "your voice library and imported voices",
   "pronunciations and vocabulary",
   "Keep speech on this PC and cloud voice permissions",
-  "your saved voiceprint choices",
+  "your saved voice and who she answers",
 ] as const;
 
 /** The confirm text: names what is reset and what is kept, so the owner decides with the facts. */
@@ -212,6 +215,7 @@ export function resetVoicePatch(defaults: ResetDefaults): Record<string, unknown
     sttSize: "auto",
     engineVoices: {},
     voiceMood: "",
+    replyLength: "short",
     loudnessTrimDb: 0,
     earEngines: {},
     idleAutoEndSec: 0,
@@ -260,6 +264,10 @@ export const VOICE_KEY_WRITERS: Record<string, KeyWriter> = {
     label: "Noise suppression on the microphone",
   },
   ttsEngine: { files: [`${SETTINGS}VoiceAudioPickers.tsx`], label: "Voice engine" },
+  defaultsRev: {
+    internal:
+      "counts the shipped defaults this install took over; every switch it sets has its own row",
+  },
   engineMode: {
     internal: "the fallback of the ear and speaker modes, which have their own pickers",
   },
@@ -308,6 +316,12 @@ export const VOICE_KEY_WRITERS: Record<string, KeyWriter> = {
   liveWake: { files: PAGE, label: "Listen for the wake word live (needs a wake model)" },
   recogniseMyVoice: { files: [`${SETTINGS}VoiceEnrollment.tsx`], label: "Recognise my voice" },
   ownerVoiceOnly: { files: [`${SETTINGS}VoiceEnrollment.tsx`], label: "Only answer my voice" },
+  strangerReply: { files: [`${SETTINGS}VoiceEnrollment.tsx`], label: "When somebody else talks" },
+  learnOwnerVoice: {
+    files: [`${SETTINGS}VoiceEnrollment.tsx`],
+    label: "Learn my voice from our talks",
+  },
+  replyLength: { files: IDENTITY, label: "Spoken answers" },
   personalWake: {
     files: [`${SETTINGS}VoiceEnrollment.tsx`],
     label: "Wake on my own recordings of the wake word",
@@ -343,6 +357,7 @@ export const VOICE_KEY_WRITERS: Record<string, KeyWriter> = {
   sttMultilingual: { files: PAGE, label: "Check the language on every phrase (experimental)" },
   hinglishEar: { files: [`${SETTINGS}VoiceEarsSettings.tsx`], label: "Use the large Hinglish ear" },
   hinglishScript: { files: PAGE, label: "Hinglish script" },
+  captionScript: { files: PAGE, label: "Caption letters" },
   stageModes: { files: [`${SETTINGS}VoiceModePicker.tsx`], label: "Brain for voice mode" },
   cloudVoiceByProvider: {
     files: [`${SETTINGS}VoiceModePicker.tsx`],

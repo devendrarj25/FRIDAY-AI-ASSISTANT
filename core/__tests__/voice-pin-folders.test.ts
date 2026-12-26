@@ -54,6 +54,7 @@ describe("setup folder equals the folder the kernel opens", () => {
     "hindi-ear": "hindi_ear.py",
     "hindi-punct": "hindi_punct.py",
     "hindi-light-tts": "tts_hindi_light.py",
+    "friday-live-voice": "tts_pocket.py",
     "hinglish-ear": "whisper_ears.py",
     "hindi-fallback-ear": "whisper_ears.py",
     "hinglish-ear-trelis": "whisper_ears.py",

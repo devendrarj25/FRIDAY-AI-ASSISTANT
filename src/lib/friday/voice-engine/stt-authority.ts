@@ -1,12 +1,12 @@
 /**
  * FRIDAY · who may turn a spoken utterance into a Brain turn.
  *
- * Two recognisers can hear the same utterance: the local one (always on, the default owner of the turn) and the
- * Sarvam live stream (a cloud service, off by default). The stream's partial words only ever draw a caption. This
+ * Two recognisers can hear the same utterance: the local one (always on, the default owner of the turn) and one cloud
+ * stream (Sarvam's or Gemini's, off by default). The stream's partial words only ever draw a caption. This
  * file is the one place that decides, for each finished utterance, whether it becomes a turn, so that:
  *
- *  - in `captions` mode (the default) Sarvam text can never start a turn, exactly as before;
- *  - in `sarvam` mode a Sarvam final is the authoritative input, but only while the cloud gates pass at the moment
+ *  - in `captions` mode (the default) the stream's text can never start a turn, exactly as before;
+ *  - in `sarvam` or `gemini` mode that stream's final is the authoritative input, but only while the cloud gates pass at the moment
  *    the final arrives (cloud voice on, provider allowed, privacy mode off, a key, quota left); any gate that fails
  *    hands the utterance back to the local recogniser;
  *  - exactly one final creates a turn per utterance: the local final is held briefly for the cloud one and dropped
@@ -17,14 +17,15 @@
  * or a network. The renderer owns the single `submit` that reaches the Brain.
  */
 
-export type SttAuthority = "captions" | "sarvam";
-export type UtteranceSource = "local" | "sarvam";
+/** The cloud stream whose finished sentence is the turn, or `captions` when none is. */
+export type SttAuthority = "captions" | "sarvam" | "gemini";
+export type UtteranceSource = "local" | "sarvam" | "gemini";
 
 export type Utterance = {
   text: string;
   source: UtteranceSource;
   language?: string;
-  /** The Sarvam turn id, when the text came from the stream. */
+  /** The stream's turn id, when the text came from the stream. */
   turnId?: string;
 };
 
@@ -46,7 +47,7 @@ export type ArbiterDecision =
 
 export type ArbiterDeps = {
   authority: () => SttAuthority;
-  /** True while the Sarvam stream is open and able to deliver a final. */
+  /** True while the cloud stream is open and able to deliver a final. */
   cloudHealthy: () => boolean;
   /** The mandatory cloud gates, asked again for every final. */
   gate: () => { ok: boolean; reason?: string };
@@ -76,16 +77,16 @@ export function createUtteranceArbiter(deps: ArbiterDeps) {
 
   let held: { utterance: Utterance; timer: unknown } | null = null;
   /** After one engine submitted, the other engine's copy of the same utterance is expected once. */
-  let expect: { from: UtteranceSource; until: number } | null = null;
+  let expect: { from: "local" | "cloud"; until: number } | null = null;
   let lastCloud = { key: "", at: 0 };
-  const counts = { submitted: 0, local: 0, sarvam: 0, dropped: 0, heldTimedOut: 0 };
+  const counts = { submitted: 0, local: 0, sarvam: 0, gemini: 0, dropped: 0, heldTimedOut: 0 };
 
   const submit = (utterance: Utterance): ArbiterDecision => {
     counts.submitted += 1;
     counts[utterance.source] += 1;
     // The other engine is expected to report this same utterance once, soon.
     expect = {
-      from: utterance.source === "local" ? "sarvam" : "local",
+      from: utterance.source === "local" ? "cloud" : "local",
       until: now() + pairWindowMs,
     };
     deps.submit(utterance);
@@ -101,7 +102,7 @@ export function createUtteranceArbiter(deps: ArbiterDeps) {
   };
 
   /** The counterpart of an utterance that was already submitted: consumed once, inside the window. */
-  const isCounterpart = (source: UtteranceSource): boolean => {
+  const isCounterpart = (source: "local" | "cloud"): boolean => {
     if (!expect) return false;
     if (now() > expect.until) {
       expect = null;
@@ -133,9 +134,9 @@ export function createUtteranceArbiter(deps: ArbiterDeps) {
         ...(language ? { language } : {}),
       };
       if (isCounterpart("local"))
-        return dropped("counterpart-of-submitted", "sarvam answered first");
+        return dropped("counterpart-of-submitted", "the cloud ear answered first");
       const wait =
-        deps.authority() === "sarvam" && deps.cloudHealthy() && deps.gate().ok && held === null;
+        deps.authority() !== "captions" && deps.cloudHealthy() && deps.gate().ok && held === null;
       if (!wait) {
         if (held) {
           // A second local final while one is still held: the held one goes first, in order.
@@ -160,11 +161,12 @@ export function createUtteranceArbiter(deps: ArbiterDeps) {
       return dropped("partial");
     },
 
-    /** A finished utterance from the Sarvam stream. */
+    /** A finished utterance from the cloud stream. */
     cloudFinal(text: string, language?: string, turnId?: string): ArbiterDecision {
       const heard = text.trim();
       if (!heard) return dropped("empty");
-      if (deps.authority() !== "sarvam") return dropped("captions-only");
+      const authority = deps.authority();
+      if (authority === "captions") return dropped("captions-only");
       const gate = deps.gate();
       if (!gate.ok) {
         // Cloud permissions and privacy stay mandatory: a failed gate never lets cloud text through, and a held
@@ -180,11 +182,11 @@ export function createUtteranceArbiter(deps: ArbiterDeps) {
       if (key && key === lastCloud.key && now() - lastCloud.at < pairWindowMs)
         return dropped("duplicate", "the same cloud final twice");
       lastCloud = { key, at: now() };
-      if (isCounterpart("sarvam"))
+      if (isCounterpart("cloud"))
         return dropped("counterpart-of-submitted", "local was used first");
       const utterance: Utterance = {
         text: heard,
-        source: "sarvam",
+        source: authority,
         ...(language ? { language } : {}),
         ...(turnId ? { turnId } : {}),
       };

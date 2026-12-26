@@ -4,14 +4,18 @@
  * Two jobs, both small and both off the hot path:
  *
  *  1. While the window is not the one the owner is using (a game, another app, the browser tab inside FRIDAY),
- *     the decorative loops hold still (`html.friday-unfocused`). Chromium's occlusion detection is switched off for
- *     the voice timers (electron/main.cjs), so a covered window would otherwise keep drawing its animated glass at
- *     full rate beside a game. Voice, timers and background work are not touched: only CSS animation is paused.
+ *     the decorative loops hold still (`html.friday-unfocused`), and the HUD, which he may still be looking at, is
+ *     drawn 30 times a second instead of at the panel's rate (`data-hud-rate`). Chromium's occlusion detection is
+ *     switched off for the voice timers (electron/main.cjs), so a covered window would otherwise keep drawing its
+ *     animated glass at full rate beside a game. Voice, timers and background work are not touched.
  *
  *  2. While the window IS in use, a short frame sample every few seconds measures how smooth it really is. If the
  *     page keeps missing frames or blocking the thread, the decoration steps down a tier (`friday-perf-balanced`,
  *     then `friday-perf-lean`) and comes back after it has been smooth for a while. A PC that copes never leaves the
- *     full look; the owner's own settings are never changed, only held back for the moment.
+ *     full look; the owner's own settings are never changed, only held back for the moment. What a tier sheds is what a
+ *     slow graphics side pays for (the glass blur, the ambient drift, canvas pixels). The HUD's loops are never shed:
+ *     the compositor draws them without the page, so they cost a busy page nothing. Slow frames that a busy page
+ *     explains (a long task lies over them), and any window during a run, change no tier.
  *
  * The frame numbers (median, p95, dropped share) and the GPU-aware starting tier live in frame-budget.ts; a window
  * drawn in software starts lean and never climbs back, a real card starts full. The title strip shows the reason.
@@ -34,7 +38,10 @@ import {
   STALL_MS,
   fpsReading,
   frameStats,
+  gapsWithoutTasks,
   getHardwareProfile,
+  hudRate,
+  isOnBattery,
   judgeFrames,
   profileDisplayHz,
   profileFrameCapHz,
@@ -44,13 +51,17 @@ import {
   setLiveTier,
   startPlanFromGpu,
   subscribeHardwareProfile,
+  subscribePower,
   type FrameStats,
   type GpuReport,
   type HardwareHint,
+  type HudRate,
+  type LongTask,
   type PerfTier,
   type StartPlan,
   type Verdict,
 } from "./frame-budget";
+import { easeStairs, sweepStairs } from "./hud-motion";
 
 export type { PerfTier, Verdict };
 export { MIN_FRAMES, SLOW_FRAME_MS, STALL_MS };
@@ -117,6 +128,38 @@ export function judgeSample(sample: Sample): Verdict {
   const huge = sample.longTaskMs.some((ms) => ms >= 400);
   if (frames === "idle") return huge && sample.steady ? "bad" : "idle";
   return frames === "bad" || blocking >= 3 || huge ? "bad" : "good";
+}
+
+/**
+ * A bad window whose slow frames a busy page explains says nothing about how the window is drawn: with those frames out,
+ * the rest must be slow too. Only blocking tasks, with every frame on time, says nothing either.
+ */
+export function judgeDrawing(
+  sample: Sample,
+  ends: readonly number[],
+  tasks: readonly LongTask[],
+): Verdict {
+  const verdict = judgeSample(sample);
+  if (verdict !== "bad" || !tasks.length || ends.length !== sample.frameMs.length) return verdict;
+  const frameMs = gapsWithoutTasks(sample.frameMs, ends, tasks);
+  const busy = tasks.reduce((sum, task) => sum + task.ms, 0);
+  const rest = judgeSample({
+    ...sample,
+    frameMs,
+    longTaskMs: [],
+    ...(sample.windowMs ? { windowMs: Math.max(0, sample.windowMs - busy) } : {}),
+  });
+  return rest === "bad" ? "bad" : "idle";
+}
+
+/** The eased loops of the HUD at a stepped rate: the treads of half a period (styles.css, the periods beside them). */
+export function hudEasing(rate: Exclude<HudRate, 0>): Record<string, string> {
+  return {
+    "--hud-ease-breathe": easeStairs(Math.round((64 / 15 / 2) * rate)),
+    "--hud-ease-glow": easeStairs(Math.round(1.4 * rate)),
+    "--hud-ease-dot": easeStairs(rate),
+    "--hud-ease-sweep": sweepStairs(Math.round(3.4 * rate)),
+  };
 }
 
 /** A freeze: one long task of SEVERE_TASK_MS or a kept stall of STALL_MS. The governor steps down at once. */
@@ -191,8 +234,8 @@ export function createGovernor(start: PerfTier = "full", floor: PerfTier = "full
 
 /**
  * Whether FRIDAY is doing a run right now (use-friday-live.ts sets it from the brain's active run). A long task during a
- * run is the work itself (a streaming commit, a model list re-sync), not the look failing: it does not step the tier
- * down at once. The sampled windows still judge the page as before.
+ * run is the work itself (a streaming commit, a model list re-sync), not the look failing: neither it nor the slow
+ * frames of a window measured meanwhile step the tier down.
  */
 let workInFlight = false;
 export function setWorkInFlight(on: boolean): void {
@@ -226,12 +269,18 @@ type Env = {
   root: {
     classList: { add(c: string): void; remove(c: string): void };
     dataset: Record<string, string | undefined>;
+    style?: {
+      setProperty(name: string, value: string): void;
+      removeProperty(name: string): unknown;
+    };
   };
   focused: () => boolean;
   visible: () => boolean;
   onFocusChange: (fn: () => void) => () => void;
-  onLongTask: (fn: (ms: number) => void) => () => void;
-  sampleFrames: (ms: number) => Promise<number[]>;
+  /** `start` is the task's beginning on the frame clock's time, when it is known. */
+  onLongTask: (fn: (ms: number, start?: number) => void) => () => void;
+  /** `ends` takes the time each gap ended at. */
+  sampleFrames: (ms: number, ends: number[]) => Promise<number[]>;
   /** What `gpu:status` says about the card; absent in the browser preview and in tests that do not need it. */
   probeGpu?: () => Promise<GpuReport>;
   /** Cores, memory and the data-saver flag of this PC; absent in tests that do not need it. */
@@ -275,7 +324,7 @@ function pageEnv(): Env | null {
     onLongTask: (fn) => {
       try {
         const observer = new PerformanceObserver((list) => {
-          for (const entry of list.getEntries()) fn(entry.duration);
+          for (const entry of list.getEntries()) fn(entry.duration, entry.startTime);
         });
         observer.observe({ entryTypes: ["longtask"] });
         return () => observer.disconnect();
@@ -283,7 +332,7 @@ function pageEnv(): Env | null {
         return () => undefined;
       }
     },
-    sampleFrames: (ms) => sampleFrameGaps(ms),
+    sampleFrames: (ms, ends) => sampleFrameGaps(ms, { ends }),
     working: isWorkInFlight,
     now: () => performance.now(),
     whenBootDone,
@@ -355,7 +404,7 @@ export const EARLY_WINDOW_MS = 60_000;
 /**
  * The first seconds after the window opens are the heaviest (scripts evaluate, stores hydrate, the shell renders
  * for the first time) and the governor has measured nothing yet. The page therefore opens in the balanced tier
- * (no ambient drift, halo, sweep or spin loops) and returns to the full look once it has settled, unless the
+ * (no ambient drift; the HUD moves from the first frame) and returns to the full look once it has settled, unless the
  * governor has already moved it.
  */
 export const SETTLE_MS = 6000;
@@ -368,6 +417,8 @@ export function installPerfGovernor(env?: Env | null, settleMs?: number): () => 
   let stopped = false;
   let handle: unknown = null;
   let longTasks: number[] = [];
+  let placedTasks: LongTask[] = [];
+  let rate: HudRate = 0;
   let applied: PerfTier = "full";
   let settling = false;
   let lastStats: FrameStats | null = null;
@@ -405,6 +456,24 @@ export function installPerfGovernor(env?: Env | null, settleMs?: number): () => 
       ? `slow frames measured, p95 ${Math.round(lastStats.p95Ms)} ms`
       : "slow frames measured";
   };
+  // The one place that says how often the HUD is drawn.
+  const syncRate = () => {
+    const next = hudRate({
+      software: Boolean(plan.software),
+      focused: e.focused() && e.visible(),
+      onBattery: isOnBattery(),
+      tier: settling ? governor.tier() : applied,
+    });
+    if (next === rate) return;
+    rate = next;
+    if (next === 0) {
+      delete e.root.dataset["hudRate"];
+      return;
+    }
+    for (const [name, value] of Object.entries(hudEasing(next)))
+      e.root.style?.setProperty(name, value);
+    e.root.dataset["hudRate"] = String(next);
+  };
   const applyTier = (tier: PerfTier) => {
     if (tier !== applied) {
       for (const name of Object.values(TIER_CLASS)) e.root.classList.remove(name);
@@ -415,9 +484,10 @@ export function installPerfGovernor(env?: Env | null, settleMs?: number): () => 
     // The opening seconds draw balanced on purpose; the readers pace by the tier the governor holds, not by that.
     setLiveTier(settling ? governor.tier() : applied);
     publishStatus(applied, reasonNow());
+    syncRate();
   };
 
-  // 1. Not the window in use: the decorative loops hold still.
+  // 1. Not the window in use: the decorative loops hold still and the HUD is stepped.
   const syncFocus = () => {
     disturbed = true;
     if (e.focused() && e.visible()) {
@@ -427,12 +497,14 @@ export function installPerfGovernor(env?: Env | null, settleMs?: number): () => 
       e.root.classList.add(UNFOCUSED_CLASS);
       setFrameCeiling(UNFOCUSED_CEILING_HZ);
     }
+    syncRate();
   };
+  const offPower = subscribePower(syncRate);
   syncFocus();
   let settleHandle: unknown = null;
   if (settle > 0) {
     settling = true;
-    // The loops hold still for the first seconds, but the glass keeps its blur: it must not jump when they come back.
+    // The ambient light holds still for the first seconds, but the glass keeps its blur: it must not jump after them.
     e.root.dataset["fridaySettling"] = "on";
     applyTier("balanced");
     settleHandle = e.setTimer(() => {
@@ -459,7 +531,9 @@ export function installPerfGovernor(env?: Env | null, settleMs?: number): () => 
     applyTier(governor.push("bad", true));
     return true;
   };
-  const offLong = e.onLongTask((ms) => {
+  const offLong = e.onLongTask((ms, start) => {
+    if (start !== undefined) placedTasks.push({ start, ms });
+    if (placedTasks.length > 200) placedTasks = placedTasks.slice(-100);
     if (reactToFreeze(ms)) return;
     longTasks.push(ms);
     if (longTasks.length > 200) longTasks = longTasks.slice(-100);
@@ -479,6 +553,7 @@ export function installPerfGovernor(env?: Env | null, settleMs?: number): () => 
       governor.force(plan.tier);
     if (!settling) applyTier(governor.tier());
     else publishStatus(applied, reasonNow());
+    syncRate();
   };
   const index = (t: PerfTier) => ORDER.indexOf(t);
   const offProfile = subscribeHardwareProfile(() => {
@@ -507,10 +582,12 @@ export function installPerfGovernor(env?: Env | null, settleMs?: number): () => 
     if (stopped) return;
     if (booted && e.focused() && e.visible()) {
       longTasks = [];
+      placedTasks = [];
       disturbed = false;
       routeChanged = false;
       reactedThisWindow = false;
-      const frameMs = await e.sampleFrames(SAMPLE_MS);
+      const ends: number[] = [];
+      const frameMs = await e.sampleFrames(SAMPLE_MS, ends);
       if (stopped) return;
       const steady = !disturbed && e.focused() && e.visible();
       const sample: Sample = {
@@ -522,7 +599,7 @@ export function installPerfGovernor(env?: Env | null, settleMs?: number): () => 
       };
       lastStats = frameStats(frameMs, { steady });
       // A window that held a screen change measured the mounting, not the page: it counts as neither good nor bad.
-      let verdict = routeChanged ? "idle" : judgeSample(sample);
+      let verdict = routeChanged ? "idle" : judgeDrawing(sample, ends, placedTasks);
       if (verdict === "good" && lastStats.frames >= MIN_FRAMES && lastStats.medianMs > 0)
         refMedianMs = refMedianMs ? Math.min(refMedianMs, lastStats.medianMs) : lastStats.medianMs;
       // The FPS chip shows this same window (one sampler for the page): the frames really drawn, judged against this
@@ -537,6 +614,8 @@ export function installPerfGovernor(env?: Env | null, settleMs?: number): () => 
             profileDisplayHz(getHardwareProfile()),
           ),
         );
+      // A run in flight: the page is busy with its work, and the look must not change under it.
+      if (verdict === "bad" && !reactedThisWindow && e.working?.()) verdict = "idle";
       // Slow frames while a model loads are the card being shared for a moment, not this page failing: the tier holds.
       if (verdict === "bad" && !reactedThisWindow && e.heavyWork) {
         const loading = await e.heavyWork().catch(() => false);
@@ -569,6 +648,7 @@ export function installPerfGovernor(env?: Env | null, settleMs?: number): () => 
     offFocus();
     offLong();
     offProfile();
+    offPower();
     offBoot?.();
     offRoute?.();
     setFrameCeiling(0);
@@ -577,5 +657,7 @@ export function installPerfGovernor(env?: Env | null, settleMs?: number): () => 
     delete e.root.dataset["fridayFrames"];
     e.root.classList.remove(UNFOCUSED_CLASS);
     applyTier("full");
+    rate = 0;
+    delete e.root.dataset["hudRate"];
   };
 }

@@ -18,12 +18,12 @@ const ui = source("src/components/friday/AutoMode.tsx");
 
 describe("capture never latches itself deaf", () => {
   it("only marks speech as captured when a segment really started", () => {
-    expect(dictation).toContain("this.speaking = this.beginSegment()");
+    expect(dictation).toContain("this.speaking = this.beginSegment(snapshot.heardAt)");
     expect(dictation).not.toMatch(/this\.speaking = true;\s*\n\s*this\.options\.onSpeechStart/);
   });
 
   it("beginSegment reports failure instead of pretending", () => {
-    expect(dictation).toContain("private beginSegment(): boolean");
+    expect(dictation).toContain("private beginSegment(heardAt?: number): boolean");
     expect(dictation).toContain("still transcribing the previous utterance");
   });
 

@@ -89,7 +89,7 @@ const REGISTRY = [
   {
     id: "text-to-speech",
     match:
-      /(^|[-_/])tts($|[-_])|text-to-speech|elevenlabs|eleven[-_]|kokoro|orpheus|bark|parler|xtts|piper|playht|speech-0|chatterbox|dia-|f5-tts|supertonic|audio-gen/,
+      /(^|[-_/])tts($|[-_])|text-to-speech|elevenlabs|eleven[-_]|kokoro|orpheus|bark|parler|xtts|piper|playht|speech-0|chatterbox|dia-|f5-tts|friday-live-voice|pocket-tts|supertonic|audio-gen/,
     caps: { ...NON_CHAT, audio: true, textToSpeech: true },
   },
   // ------------------------------------------- Never chat, whoever makes them
@@ -191,7 +191,7 @@ const REGISTRY = [
   {
     id: "audio",
     match:
-      /whisper|piper|xtts|bark|parler|orpheus|kokoro|silero|supertonic|moonshine|indicconformer|hindi-ear|hinglish-ear|hindi-fallback-ear|hindi-punct|hindi-light-tts|dpdfnet|gtcrn|wespeaker|vaani|nemotron[^/]*asr|stream-ear|parakeet-ear|shruti-ear|smart-turn|rnnoise/,
+      /whisper|piper|xtts|bark|parler|orpheus|kokoro|silero|friday-live-voice|pocket-tts|supertonic|moonshine|indicconformer|hindi-ear|hinglish-ear|hindi-fallback-ear|hindi-punct|hindi-light-tts|dpdfnet|gtcrn|wespeaker|vaani|nemotron[^/]*asr|stream-ear|parakeet-ear|shruti-ear|smart-turn|rnnoise/,
     caps: { chat: false, tools: false, audio: true },
   },
 ];
@@ -222,7 +222,8 @@ function declaredCapabilities(model) {
     .map((item) => String(item || "").toLowerCase());
   if (declaredNames.some((item) => /tool|function/.test(item))) out.tools = true;
   if (declaredNames.some((item) => /vision|image/.test(item))) out.vision = true;
-  if (declaredNames.some((item) => /reason/.test(item))) out.reasoning = true;
+  // Ollama's word for it is "thinking".
+  if (declaredNames.some((item) => /reason|think/.test(item))) out.reasoning = true;
   if (declaredNames.some((item) => /embed/.test(item))) out.embeddings = true;
   if (declaredNames.some((item) => /audio|speech/.test(item))) out.audio = true;
   if (declaredNames.some((item) => /stream/.test(item))) out.streaming = true;
@@ -241,7 +242,11 @@ function declaredCapabilities(model) {
     for (const part of to.split("+")) outputs.push(part.trim());
   }
   if (inputs.includes("image")) out.vision = true;
-  if (inputs.includes("audio")) out.audio = true;
+  if (inputs.includes("audio")) {
+    out.audio = true;
+    // Text in and text out beside the sound: a chat model that also listens, not a transcriber.
+    if (inputs.includes("text") && outputs.includes("text")) out.chat = true;
+  }
   if (outputs.includes("image")) out.imageGeneration = true;
   if (outputs.includes("video")) out.video = true;
   if (outputs.includes("audio") || outputs.includes("speech")) out.textToSpeech = true;
@@ -321,6 +326,8 @@ function declaredCapabilities(model) {
     const names = raw.map((item) => String(item || "").toLowerCase());
     out.tools = names.some((item) => /tool|function/.test(item));
     out.vision = names.some((item) => /vision|image/.test(item));
+    // Ollama's "completion": the model answers in text. One that also hears audio (gemma4 e2b, e4b) still chats.
+    if (names.some((item) => item === "completion" || item === "chat")) out.chat = true;
   }
   // LM Studio GET /api/v1/models uses these two booleans.
   if (raw && typeof raw === "object" && !Array.isArray(raw)) {
@@ -412,6 +419,17 @@ function resolveReasoning(model) {
   if (/^(o[134])(-|$)|^gpt-5|gpt-oss/.test(name)) {
     return { control: "effort", keepAcrossToolTurns: false, source: "curated-unverified" };
   }
+  // Any other model of an Ollama that says it can think (Gemma 4 for one): Ollama thinks by default when the request
+  // does not say otherwise, which is seconds of silence before a spoken word, so the switch is always sent.
+  const named = Array.isArray(model?.meta?.capabilities)
+    ? model.meta.capabilities
+    : Array.isArray(model?.capabilities)
+      ? model.capabilities
+      : [];
+  const provider = String(model?.meta?.providerId || model?.providerId || model?.provider || "");
+  if (provider === "ollama" && named.some((item) => /think/i.test(String(item || "")))) {
+    return { control: "enable_thinking", keepAcrossToolTurns: false, source: "declared" };
+  }
   return none;
 }
 
@@ -430,7 +448,7 @@ function inferredCapabilities(name) {
     coding: /cod(er|e)|starcoder|devstral/.test(name),
     reasoning: /(^|[-_])r1($|[-_])|reason|think|qwq/.test(name),
     audio:
-      /whisper|tts|piper|xtts|bark|orpheus|kokoro|silero|supertonic|moonshine|indicconformer|hindi-ear|hinglish-ear|hindi-fallback-ear|hindi-punct|hindi-light-tts|dpdfnet|gtcrn|wespeaker|vaani|nemotron[^/]*asr|stream-ear|parakeet-ear|shruti-ear|smart-turn|rnnoise/.test(
+      /whisper|tts|piper|xtts|bark|orpheus|kokoro|silero|friday-live-voice|pocket-tts|supertonic|moonshine|indicconformer|hindi-ear|hinglish-ear|hindi-fallback-ear|hindi-punct|hindi-light-tts|dpdfnet|gtcrn|wespeaker|vaani|nemotron[^/]*asr|stream-ear|parakeet-ear|shruti-ear|smart-turn|rnnoise/.test(
         name,
       ),
     research: /research|search|sonar|perplex|compound/.test(name),
@@ -509,7 +527,10 @@ function resolveCapabilities(model) {
   // An embedding or audio model cannot chat or call tools, whatever else said.
   // The same holds for a model that only makes images or video.
   const makesMedia = (caps.imageGeneration || caps.video) && !caps.vision;
-  if (caps.embeddings || caps.audio || makesMedia) {
+  // The one exception: a model whose own engine says it answers in text and that is no speech tool. It takes sound in.
+  const hearsAndChats =
+    declared.chat === true && !caps.speechToText && !caps.textToSpeech && !inferred.audio;
+  if (caps.embeddings || (caps.audio && !hearsAndChats) || makesMedia) {
     caps.chat = false;
     caps.tools = false;
   }

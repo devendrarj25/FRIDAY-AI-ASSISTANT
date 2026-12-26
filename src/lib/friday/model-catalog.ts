@@ -118,6 +118,9 @@ export type ModelSpec = {
    * Cloud entries need it because the catalog id is a short human handle.
    */
   apiId?: string;
+  /** A model on this PC that the catalogue does not list: the tag its engine serves it by, and how it came here. */
+  engineTag?: string;
+  origin?: "imported" | "found";
 };
 
 /* ---------------------------------------------------------------- providers */
@@ -809,7 +812,7 @@ export const modelCatalog: ModelSpec[] = [
     128,
     20,
     "GLM License",
-    HF("THUDM/glm-4-9b-chat"),
+    HF("zai-org/glm-4-9b-chat-hf"),
     "4.0",
     ["stream", "tools"],
     { format: "Safetensors", quant: "FP16" },
@@ -1276,7 +1279,7 @@ export const modelCatalog: ModelSpec[] = [
     0,
     6,
     "CreativeML OpenRAIL-M",
-    HF("runwayml/stable-diffusion-v1-5"),
+    HF("stable-diffusion-v1-5/stable-diffusion-v1-5"),
     "1.5",
     [],
     { format: "Safetensors", quant: "FP16" },
@@ -1302,14 +1305,14 @@ export const modelCatalog: ModelSpec[] = [
     "transformers",
     "Image",
     "12B",
-    23.8,
+    17.2,
     0,
-    24,
+    16,
     "Apache-2.0",
     HF("black-forest-labs/FLUX.1-schnell"),
     "1.0",
     [],
-    { format: "Safetensors", quant: "FP16" },
+    { format: "Safetensors", quant: "FP8" },
   ),
   M(
     "kandinsky3",
@@ -1571,6 +1574,21 @@ export const modelCatalog: ModelSpec[] = [
     { format: "ONNX", quant: "FP32", ramGb: 1 },
   ),
   M(
+    "friday-live-voice",
+    "FRIDAY Voice Live",
+    "onnx",
+    "Text to Speech",
+    "100M",
+    0.15,
+    0,
+    0,
+    "CC-BY-4.0",
+    HF("btxev3/pocket-tts-onnx"),
+    "4",
+    ["audio"],
+    { format: "ONNX", quant: "INT8", ramGb: 1 },
+  ),
+  M(
     "supertonic-3",
     "FRIDAY Voice",
     "onnx",
@@ -1707,18 +1725,18 @@ export const modelCatalog: ModelSpec[] = [
   ),
   M(
     "speaker-wespeaker",
-    "FRIDAY Speaker (candidate)",
+    "FRIDAY Speaker",
     "onnx",
     "Speech to Text",
-    "ResNet34",
-    0.007,
+    "ECAPA512",
+    0.025,
     0,
     0,
     "CC-BY-4.0",
-    HF("onnx-community/wespeaker-voxceleb-resnet34-LM"),
-    "int8",
+    HF("Wespeaker/wespeaker-ecapa-tdnn512-LM"),
+    "LM",
     ["audio"],
-    { format: "ONNX", quant: "INT8", ramGb: 1 },
+    { format: "ONNX", quant: "FP32", ramGb: 1 },
   ),
   M(
     "hindi-vaani-ear",
@@ -3102,9 +3120,14 @@ const TURN_MEMBER: VoicePackMember = {
   role: "Knows when you have finished a sentence",
   bytes: 8679182,
 };
+const LIVE_VOICE_MEMBER: VoicePackMember = {
+  id: "friday-live-voice",
+  role: "FRIDAY Voice Live, her own voice, heard while it is being made",
+  bytes: 145558317,
+};
 const NEURAL_VOICE_MEMBER: VoicePackMember = {
   id: "supertonic-3",
-  role: "FRIDAY Voice, the fast neural voice that speaks back",
+  role: "FRIDAY Voice, takes over when the live voice cannot speak",
   bytes: 401276918,
 };
 const HINDI_EAR_MEMBER: VoicePackMember = {
@@ -3126,7 +3149,7 @@ export const voicePacks: VoicePack[] = [
     description:
       "Everything to hear and answer in English on this PC: the FRIDAY Ear English ear, the listen gate and turn helpers, and the fast FRIDAY Voice. One action downloads what is missing.",
     recognitionLang: "en-IN",
-    members: [VAD_MEMBER, TURN_MEMBER, ENGLISH_EAR_MEMBER, NEURAL_VOICE_MEMBER],
+    members: [VAD_MEMBER, TURN_MEMBER, ENGLISH_EAR_MEMBER, LIVE_VOICE_MEMBER, NEURAL_VOICE_MEMBER],
   },
   {
     kind: "voice-pack",
@@ -3143,6 +3166,7 @@ export const voicePacks: VoicePack[] = [
         role: "FRIDAY Voice Lite",
         bytes: 91024663,
       },
+      LIVE_VOICE_MEMBER,
       NEURAL_VOICE_MEMBER,
       {
         id: "hindi-fallback-ear",
@@ -3169,6 +3193,7 @@ export const voicePacks: VoicePack[] = [
       VAD_MEMBER,
       TURN_MEMBER,
       ENGLISH_EAR_MEMBER,
+      LIVE_VOICE_MEMBER,
       NEURAL_VOICE_MEMBER,
     ],
   },
@@ -3347,10 +3372,10 @@ export const voiceModelFacts: Record<string, VoiceModelFacts> = {
     minRamGb: 0.2,
     recommendedRamGb: 0.3,
     minVramGb: 0,
-    diskBytes: 6685532,
+    diskBytes: 24861931,
     cpuOk: true,
     gpuOk: false,
-    quantization: "int8 (ONNX)",
+    quantization: "fp32 (ONNX)",
     fallbackPriority: "experimental",
     basis: "measured",
   },
@@ -3455,6 +3480,17 @@ export const voiceModelFacts: Record<string, VoiceModelFacts> = {
       "int8 on CPU, int8 or float16 on GPU (CTranslate2, converted from the BF16 source)",
     fallbackPriority: "experimental",
     basis: "estimated",
+  },
+  "friday-live-voice": {
+    minRamGb: 0.5,
+    recommendedRamGb: 0.8,
+    minVramGb: 0,
+    diskBytes: 145558317,
+    cpuOk: true,
+    gpuOk: false,
+    quantization: "int8 (ONNX)",
+    fallbackPriority: "primary",
+    basis: "measured",
   },
   "supertonic-3": {
     minRamGb: 0.5,
@@ -3761,6 +3797,7 @@ export const supportedFormats: { format: ModelFormat; note: string }[] = [
  * catalog id itself.
  */
 export function registryTag(model: ModelSpec): string | null {
+  if (model.engineTag) return model.provider === "ollama" ? model.engineTag : null;
   if (model.provider === "ollama") {
     const slug = /ollama\.com\/library\/([^/?#]+)/i.exec(model.url)?.[1];
     if (!slug) return null;
@@ -3825,6 +3862,80 @@ export const UNSUPPORTED_CLOUD: ReadonlySet<string> = new Set([
   "custom",
 ]);
 
+/* --------------------------------------------- models the catalogue does not know */
+
+/** The id of a model on this PC that the catalogue does not list: its engine and the tag that engine serves it by. */
+const OWN_PREFIX = "own:";
+
+export const ownModelId = (provider: ProviderId, tag: string): string =>
+  `${OWN_PREFIX}${provider}:${tag}`;
+
+export const isOwnModelId = (id: string): boolean => id.startsWith(OWN_PREFIX);
+
+const EMBED_NAME = /embed|(?:^|[-_/])(?:bge|e5|gte|minilm)(?:[-_.]|$)/i;
+
+/**
+ * A row for a model an engine on this PC reports and the catalogue does not know (added by the owner, or found online),
+ * so it can be loaded, tested, given a job and deleted like every other one. What is not known stays empty.
+ */
+export function ownModelSpec(input: {
+  provider: ProviderId;
+  tag: string;
+  name?: string | undefined;
+  sizeGb?: number | undefined;
+  /** The kind the import read from the file (config/model-runners.json `kinds`). */
+  kind?: string | undefined;
+  origin?: "imported" | "found" | undefined;
+}): ModelSpec {
+  const { provider, tag } = input;
+  const words = tag.replace(/:latest$/, "");
+  const sizeGb = Math.max(0, input.sizeGb ?? 0);
+  const embedding = input.kind === "embedding" || (!input.kind && EMBED_NAME.test(words)) || false;
+  const rerank = input.kind === "rerank" || /rerank/i.test(words);
+  const vision = input.kind === "vision";
+  return {
+    id: ownModelId(provider, tag),
+    name: input.name?.trim() || words,
+    provider,
+    category: rerank
+      ? "Reranking"
+      : embedding
+        ? "Embedding"
+        : input.kind === "ear"
+          ? "Speech to Text"
+          : vision
+            ? "Vision"
+            : "Chat",
+    kind: "local",
+    params: /(\d+(?:\.\d+)?)\s*b\b/i.exec(words)?.[0]?.toUpperCase() ?? "",
+    quant:
+      /(?:^|[-_:.])(q\d(?:_[a-z0-9]+)*|bf16|f16)(?=[-_:.]|$)/i.exec(words)?.[1]?.toUpperCase() ??
+      "",
+    format: provider === "transformers" || provider === "vllm" ? "Safetensors" : "GGUF",
+    sizeGb,
+    ctxK: 0,
+    vramGb: Math.round(sizeGb * 12) / 10,
+    ramGb: Math.round(sizeGb * 12) / 10,
+    license: "",
+    source: input.origin === "imported" ? "Your own" : "On this PC",
+    url: "",
+    version: "own",
+    caps: vision ? ["stream", "vision"] : ["stream"],
+    engineTag: tag,
+    origin: input.origin ?? "found",
+  };
+}
+
+/** The catalogue row of an id, or the row of an own model rebuilt from its id. */
+export function specById(id: string): ModelSpec | undefined {
+  const known = modelById.get(id);
+  if (known || !isOwnModelId(id)) return known;
+  const rest = id.slice(OWN_PREFIX.length);
+  const cut = rest.indexOf(":");
+  if (cut < 1 || cut === rest.length - 1) return undefined;
+  return ownModelSpec({ provider: rest.slice(0, cut) as ProviderId, tag: rest.slice(cut + 1) });
+}
+
 /** The parts of a live router row needed to tell which catalog entry it is. */
 export type RegistryRowRef = {
   id: string;
@@ -3843,6 +3954,13 @@ export function registryRowMatches(spec: ModelSpec, row: RegistryRowRef): boolea
   if (row.id === spec.id || row.modelName === spec.id) return true;
   const names = [row.modelName, row.providerModelId].filter((n): n is string => Boolean(n));
   if (spec.kind === "local") {
+    if (spec.engineTag) {
+      const own = spec.engineTag;
+      return (
+        (!row.providerId || row.providerId === spec.provider) &&
+        names.some((name) => tagMatches(name, own))
+      );
+    }
     const tag = registryTag(spec);
     return tag !== null && names.some((name) => tagMatches(name, tag));
   }
@@ -3863,7 +3981,7 @@ const API_IDS: Record<string, string> = {
   "gpt-5": "gpt-5",
   "o-vision": "gpt-4o",
   "text-embedding-3-large": "text-embedding-3-large",
-  "whisper-api": "whisper-1",
+  "whisper-api": "gpt-transcribe",
   // Anthropic
   "claude-sonnet-4": "claude-sonnet-4-20250514",
   "claude-opus-4": "claude-opus-4-20250514",

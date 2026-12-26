@@ -22,7 +22,10 @@ const models = require_(path.join(root, "electron/models.cjs")) as {
     tag: string;
     numCtx: number;
     voice: { tag: string; ctx: number } | null;
+    voiceBrain: { tag: string; tokPerS: number };
   } | null>;
+  chatPlanNow: (root?: string) => unknown;
+  setEarVramGb: (gb: unknown) => boolean;
   resetChatPlan: () => void;
 };
 const plan = require_(path.join(root, "electron/setup-plan.cjs"));
@@ -110,6 +113,27 @@ describe("the window comes from the plan of the current hardware facts", () => {
       expect(models.ollamaNumCtx({ env: {}, model: expected.tag, chat })).toBe(expected.numCtx);
       expect(expected.numCtx).toBeGreaterThan(8192 - 1);
     }
+  });
+
+  it("records who speaks and who writes, and counts with the ear's measured size once it is known", async () => {
+    const chat = await models.refreshChatPlan({ facts: nvidia(8), root: dir });
+    const recorded = JSON.parse(readFileSync(path.join(dir, "runtime", "chat-ctx.json"), "utf8"));
+    expect(recorded.voiceBrain).toEqual(chat!.voiceBrain);
+    expect(recorded.voiceBrain.order[0].tag).toBe(recorded.voiceBrain.tag);
+    expect(recorded.chatOrder[0]).toBe(recorded.tag);
+    expect(models.chatPlanNow(dir)).toEqual(chat);
+    // Every stand-in keeps the window planned for it, so the warm-up and the turn ask Ollama for one and the same.
+    for (const o of recorded.voiceBrain.order.slice(1))
+      expect(models.ollamaNumCtx({ env: {}, model: o.tag, chat })).toBe(Math.min(o.numCtx, 8192));
+
+    expect(models.setEarVramGb(1.1)).toBe(true);
+    expect(models.setEarVramGb(1.14)).toBe(false);
+    for (const bad of [0, -1, 40, "x", null, undefined])
+      expect(models.setEarVramGb(bad)).toBe(false);
+    const again = await models.refreshChatPlan({ facts: nvidia(8), root: dir });
+    const quality = (tag: string) => plan.qualityOf(tag, plan.loadTiers({}));
+    expect(quality(again!.voiceBrain.tag)).toBeGreaterThanOrEqual(quality(chat!.voiceBrain.tag));
+    expect(again!.voiceBrain.tokPerS).toBeGreaterThan(0);
   });
 
   it("each of the two chat models gets its own window, and the plan has no voice twin", async () => {

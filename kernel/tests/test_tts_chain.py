@@ -210,12 +210,14 @@ def test_without_the_runtime_nothing_is_spoken(tmp_path):
 # -- the chain ------------------------------------------------------------------------------------------------------
 
 
-def test_the_chain_order_is_supertonic_then_kokoro_then_sapi():
-    assert tts_chain.CHAIN == ("supertonic-3", "kokoro", "windows-sapi")
+def test_the_chain_order_is_the_live_voice_then_supertonic_then_kokoro_then_sapi():
+    assert tts_chain.CHAIN == ("friday-live-voice", "supertonic-3", "kokoro", "windows-sapi")
     ids = [link["id"] for link in tts_chain.plan(True)]
     assert ids == list(tts_chain.CHAIN)
-    assert [link["state"] for link in tts_chain.plan(False)][0] == "missing-data"
-    assert tts_chain.plan(False)[1]["state"] == "missing-data" and tts_chain.plan(False)[2]["state"] == "ready"
+    states = [link["state"] for link in tts_chain.plan(False)]
+    assert states == ["missing-data", "missing-data", "missing-data", "ready"]
+    assert [link["state"] for link in tts_chain.plan(True, "ready")][:2] == ["ready", "ready"]
+    assert tts_chain.plan(True, "too-slow")[0] == {"id": "friday-live-voice", "role": "first", "state": "too-slow"}
 
 
 @pytest.mark.parametrize("state", ["missing-data", "missing-runtime", "incompatible-model", "missing-lexicon"])
@@ -265,7 +267,7 @@ def test_a_slow_kokoro_is_skipped_for_the_rest_of_the_session(tmp_path, sherpa, 
         assert tts_chain.speak("hello there", 1.0, "en")[0] is not None
     made, info = tts_chain.speak("hello there", 1.0, "en")
     assert made is None and info["fallback"] == "kokoro-too-slow"
-    assert tts_chain.plan(True)[1]["state"] == "too-slow"
+    assert tts_chain.plan(True)[2]["state"] == "too-slow"
 
 
 # -- voice_runtime: the reply names the engine and never fakes audio ------------------------------------------------
@@ -295,6 +297,7 @@ def test_with_no_voice_at_all_the_reply_says_why_and_the_desktop_speaks_with_sap
         "ok": False,
         "reason": voice_runtime.LOCAL_TTS_REASON,
         "tried": [
+            {"engine": "friday-live", "why": "live-missing-data"},
             {"engine": "supertonic-3", "why": "supertonic-missing-data"},
             {"engine": "kokoro", "why": "kokoro-missing-data"},
         ],
@@ -419,7 +422,7 @@ def test_a_model_that_kills_the_runtime_is_incompatible_and_this_process_lives_o
     assert tts_kokoro._engine["tts"] is None and FakeSherpa.calls == []
     made, info = tts_chain.speak("hello there", 1.0, "en")
     assert made is None and info["fallback"] == "kokoro-incompatible-model"
-    assert tts_chain.plan(True)[1]["state"] == "incompatible-model"
+    assert tts_chain.plan(True)[2]["state"] == "incompatible-model"
 
 
 def test_a_model_the_runtime_opens_and_speaks_with_is_ready_then_runs_in_process(tmp_path, real_probe):
@@ -472,7 +475,7 @@ def test_supertonic_text_without_the_lekhani_data_still_spells_the_checked_words
     assert spoken == "आज तीन बजे meeting है"
     assert "aaj" not in spoken and "hai" not in spoken and "meeting" in spoken
     # a Roman word the hand-checked table does not know stays as written: nothing is guessed
-    assert tts_chain.supertonic_text("kharidna", "") == "kharidna"
+    assert tts_chain.supertonic_text("suljhana", "") == "suljhana"
     assert tts_chain.supertonic_text("Open the calendar", "en") == "Open the calendar"
 
 
@@ -495,6 +498,7 @@ def test_when_every_local_voice_fails_the_reply_names_what_was_tried(tmp_path, m
     body = _ask()
     assert body["ok"] is False and body["reason"] == voice_runtime.LOCAL_TTS_REASON
     assert body["tried"] == [
+        {"engine": "friday-live", "why": "live-missing-data"},
         {"engine": "supertonic-3", "why": "supertonic-failed"},
         {"engine": "kokoro", "why": "kokoro-missing-data"},
     ]

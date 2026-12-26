@@ -7,7 +7,7 @@
  * chips and Task routing write the same assignment; the fallback policy exists only in Manual; and loading, error with
  * Retry and offline are told as they are.
  */
-import { createElement, type ReactNode } from "react";
+import { act, createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { click, mount, settle, type Mounted } from "./helpers/dom-mount";
 
@@ -246,32 +246,30 @@ describe("Answering chat now", () => {
     expect(vi.mocked(toast.success).mock.calls.at(-1)?.[0]).toContain("Privacy and billing rules");
   });
 
-  it("writes the quick job chips as the same assignment Task routing writes", async () => {
-    const jobId = "coding";
-    const spec = MODEL_JOBS.find((j) => j.id === jobId)!;
+  it("says which jobs have a model of their own, and leaves setting them to Task routing", async () => {
+    const before = engine.state.routing;
+    const spec = MODEL_JOBS.find((j) => j.id === "coding")!;
     const target = modelCatalog.find((m) => spec.accepts.includes(m.category))!;
-    page.statuses = new Map([[target.id, "Ready"]]);
-    const assign = vi.spyOn(engine, "assign");
-    const root = await show(createElement(AnsweringChatNow));
-    const select = byLabel(root, "Quick model for Coding")!;
-    expect(select).not.toBeNull();
-    await change(select, target.id);
-    expect(assign).toHaveBeenCalledWith("coding", target.id);
-    await change(select, "");
-    expect(assign).toHaveBeenLastCalledWith("coding", null);
-    // The Brain job is the row above, never a chip; every other chat job has one.
-    expect(byLabel(root, "Quick model for Brain (default)")).toBeNull();
-    for (const label of ["Research", "Reasoning", "Vision", "Fast"]) {
-      expect(
-        [...root.querySelectorAll("select")].some((s) =>
-          s.getAttribute("aria-label")?.startsWith(`Quick model for ${label}`),
-        ),
-        label,
-      ).toBe(true);
+    try {
+      const none = Object.fromEntries(MODEL_JOBS.map((j) => [j.id, null]));
+      const publish = () => (engine as unknown as { emit: (keep: boolean) => void }).emit(false);
+      engine.state.routing = none as typeof before;
+      publish();
+      let root = await show(createElement(AnsweringChatNow));
+      expect(q(root, "[data-chat-jobs]")?.textContent).toContain("Every job is automatic.");
+      await view?.unmount();
+      engine.state.routing = { ...none, coding: target.id } as typeof before;
+      publish();
+      root = await show(createElement(AnsweringChatNow));
+      const line = q(root, "[data-chat-jobs]")!;
+      expect(line.textContent).toContain(`Coding - ${target.name}, others automatic.`);
+      // One value has one editor: no job select here.
+      expect(line.querySelector("select")).toBeNull();
+      await click(buttonText(root, "Edit all jobs"));
+      expect(page.jump).toHaveBeenCalledWith({ section: "chat", open: "jobs" });
+    } finally {
+      engine.state.routing = before;
     }
-    await click(buttonText(root, "Edit all jobs"));
-    expect(page.jump).toHaveBeenCalledWith({ section: "chat", open: "jobs" });
-    assign.mockRestore();
   });
 
   it("reveals the fallback order from the preview without asking a model", async () => {
@@ -416,7 +414,7 @@ describe("Chat models you can use", () => {
     expect(q(root, "[data-multi-bar]")).toBeNull();
   });
 
-  it("Multi shows checkboxes, a live count and a strategy the picks can really run", async () => {
+  it("Multi shows checkboxes, a live count and the strategy, which is set in one place", async () => {
     patch({ routeMode: "multi" });
     const root = await show(createElement(ChatModelsList));
     expect(pinRadios(root)).toHaveLength(0);
@@ -427,12 +425,14 @@ describe("Chat models you can use", () => {
     await click(boxes[0]);
     await settle(2);
     expect(q(root, "[data-multi-bar]")?.textContent).toContain("1 selected");
-    const select = byLabel(root, "Strategy for the picked models") as HTMLSelectElement;
-    const optionOf = (value: string) => [...select.options].find((o) => o.value === value)!;
-    // One pick cannot run a strategy that needs two models: it is listed apart and disabled with its number.
-    const needsTwo = [...select.options].filter((o) => o.disabled && /needs 2 models/.test(o.text));
-    expect(needsTwo.length).toBeGreaterThan(0);
-    expect(select.querySelector('optgroup[label="Needs more models"]')).not.toBeNull();
+    const bar = () => q(root, "[data-multi-bar]")!;
+    // One stored strategy with one editor: the bar reads it and leads there.
+    expect(bar().querySelector("select")).toBeNull();
+    await act(async () => patch({ strategy: "parallel" }));
+    expect(bar().textContent).toContain("Strategy: Parallel");
+    expect(bar().textContent).toContain("It needs 2 models, so one answers now.");
+    await click(buttonText(root, "Change it in Several at once"));
+    expect(page.jump).toHaveBeenCalledWith({ section: "chat", open: "modes" });
 
     await click(includes(root)[1]);
     await click(includes(root)[2]);
@@ -440,14 +440,7 @@ describe("Chat models you can use", () => {
     expect(q(root, "[data-multi-bar]")?.textContent).toContain("3 selected");
     expect(modelRegistry.getSnapshot().selected).toHaveLength(3);
     expect(modelRegistry.getSnapshot().routeMode).toBe("multi");
-    // Three picks run every strategy that needs up to three models.
-    expect(
-      [...select.options].filter((o) => /needs/.test(o.text) && o.disabled).length,
-    ).toBeLessThan(needsTwo.length);
-    expect(optionOf("parallel").disabled).toBe(false);
-
-    await change(select, "parallel");
-    expect(modelRegistry.getSnapshot().strategy).toBe("parallel");
+    expect(bar().textContent).not.toContain("so one answers now");
 
     await click(buttonText(root, "Clear"));
     expect(modelRegistry.getSnapshot().selected).toEqual([]);
@@ -519,7 +512,7 @@ describe("the Manage blocks", () => {
     }
     expect(root.querySelectorAll("[data-job]").length).toBe(expected.length);
     await click([...root.querySelectorAll("button")].find((b) => /Voice tab/.test(b.textContent!)));
-    expect(page.jump).toHaveBeenCalledWith({ section: "voice", open: "voice-jobs" });
+    expect(page.jump).toHaveBeenCalledWith({ section: "voice", open: "ears" });
   });
 
   it("Task routing writes an assignment and keeps it when the model is gone", async () => {
@@ -548,6 +541,39 @@ describe("the Manage blocks", () => {
     expect(root.querySelector('[aria-label="Cost policy"]')).toBeNull();
     await click(buttonText(root, "Change it in Limits"));
     expect(page.jump).toHaveBeenCalledWith(expect.objectContaining({ section: "limits" }));
+  });
+
+  it("Routing & Modes offers in Multi only the shapes the picked models can run", async () => {
+    patch({ routeMode: "multi", selected: ["ollama:llama3"], strategy: "auto" });
+    const root = await show(createElement(RoutingModes));
+    const open = () =>
+      [...(byLabel(root, "Multi strategy") as HTMLSelectElement).options].filter(
+        (o) => !o.disabled,
+      );
+    const one = open().length;
+    expect(open().some((o) => /needs 2 models/.test(o.text))).toBe(false);
+    await act(async () => patch({ selected: ["ollama:llama3", "gemini:flash", "gemini:pro"] }));
+    expect(open().length).toBeGreaterThan(one);
+  });
+
+  it("the Image job takes a ComfyUI model on this PC and leaves the cloud pick to the router", async () => {
+    const holder = window as unknown as { friday?: unknown };
+    const before = holder.friday;
+    holder.friday = {
+      ...(before as object),
+      comfyuiStatus: async () => ({ online: true, checkpoints: ["sdxl.safetensors"] }),
+    };
+    const assign = vi.spyOn(engine, "assign").mockImplementation(() => undefined);
+    try {
+      const root = await show(createElement(TaskRouting));
+      const select = byLabel(root, "Model for Image generation") as HTMLSelectElement;
+      expect([...select.options].map((o) => o.value)).toEqual(["", "comfyui:sdxl.safetensors"]);
+      await change(select, "comfyui:sdxl.safetensors");
+      expect(assign).toHaveBeenCalledWith("image", "comfyui:sdxl.safetensors");
+    } finally {
+      assign.mockRestore();
+      holder.friday = before;
+    }
   });
 
   it("Multi-model mode shows the picks read-only and links to where they are chosen", async () => {

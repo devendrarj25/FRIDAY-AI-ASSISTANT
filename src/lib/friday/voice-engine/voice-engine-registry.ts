@@ -335,7 +335,9 @@ export function ttsLadderOrder(): string[] {
   const out: string[] = [];
   for (const id of VOICE_CHAINS.tts?.hi ?? []) {
     const engine = voiceEngineById.get(id);
-    if (engine && isUsable(engine) && engine.ladderId) out.push(engine.ladderId);
+    // FRIDAY Voice Live and FRIDAY Voice are one rung: the kernel moves between them by itself.
+    if (engine && isUsable(engine) && engine.ladderId && !out.includes(engine.ladderId))
+      out.push(engine.ladderId);
   }
   return out;
 }

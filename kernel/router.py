@@ -63,17 +63,35 @@ def _keep_alive_class(model) -> str:
     return "fast" if model is not None and is_voice_fast_model(model) else "best"
 
 
+#: What the desktop asked for on this turn (``clean_keep_alive``), or None. A ContextVar, so one turn's pin never
+#: reaches another one that runs beside it.
+KEEP_ALIVE: contextvars.ContextVar[str | int | None] = contextvars.ContextVar("friday_keep_alive", default=None)
+
+
+def clean_keep_alive(raw: object) -> str | int | None:
+    """The desktop's keep_alive for one turn: -1 (stay loaded) or a duration; anything else is dropped. A 0 is dropped
+    too: a chat turn never throws its own model out."""
+    value = _keep_alive_value(raw)
+    if isinstance(value, int) and (value == 0 or value < -1):
+        return None
+    return value
+
+
 def ollama_keep_alive(model=None) -> str | int:
     """How long Ollama keeps a model loaded after a turn; 0 unloads at once, -1 keeps it.
 
-    One table with the desktop (``ollamaKeepAliveFor`` in electron/models.cjs): FRIDAY_OLLAMA_KEEP_ALIVE wins; a model
-    the owner pinned (``options.pinned``) stays (-1); then ``ollamaSettings.keepAliveByClass[class]`` in
-    config/chat-tiers.json (class ``fast`` for the voice model, ``best`` for the rest); then
-    ``ollamaSettings.keep_alive`` there; then 20 minutes when that plan cannot be read.
+    One table with the desktop (``ollamaKeepAliveFor`` in electron/models.cjs): FRIDAY_OLLAMA_KEEP_ALIVE wins; then what
+    the desktop sent with this turn (``KEEP_ALIVE``: -1 while a voice session is live or the owner keeps the model
+    loaded, else the time of its class); a model the owner pinned (``options.pinned``) stays (-1); then
+    ``ollamaSettings.keepAliveByClass[class]`` in config/chat-tiers.json (class ``fast`` for the voice model, ``best``
+    for the rest); then ``ollamaSettings.keep_alive`` there; then 20 minutes when that plan cannot be read.
     """
     env = _keep_alive_value(os.environ.get("FRIDAY_OLLAMA_KEEP_ALIVE", ""))
     if env is not None:
         return env
+    asked = KEEP_ALIVE.get()
+    if asked is not None:
+        return asked
     options = getattr(model, "options", None)
     if isinstance(options, dict) and options.get("pinned") is True:
         return -1
@@ -223,6 +241,36 @@ def planned_chat_tag() -> str:
     return str(_PLANNED_TAG_CACHE["tag"] or "")
 
 
+_VOICE_ORDER_CACHE: dict = {"key": None, "tags": ()}
+
+
+def planned_voice_order() -> tuple[str, ...]:
+    """Who speaks on this PC, best first (runtime/chat-ctx.json ``voiceBrain.order``), or (). Re-read only when the
+    record changes. The rule stands in electron/setup-plan.cjs ``voiceBrainFor``; the desktop router walks one list."""
+    if paths.known_root() is None:
+        return ()
+    path = paths.place("runtime", "chat-ctx.json")
+    try:
+        stat = path.stat()
+        key = (str(path), stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        return ()
+    if _VOICE_ORDER_CACHE["key"] != key:
+        rows = _list_at(_dict_at(_read_json_object(path) or {}, "voiceBrain"), "order")
+        tags = tuple(r["tag"].strip() for r in rows if isinstance(r, dict) and isinstance(r.get("tag"), str))
+        _VOICE_ORDER_CACHE.update(key=key, tags=tuple(t for t in tags if t))
+    return _VOICE_ORDER_CACHE["tags"]
+
+
+def planned_voice_rank(model) -> int:
+    """How early this PC's plan names a local model as its voice brain: higher is better, 0 when it does not."""
+    order = planned_voice_order()
+    for at, tag in enumerate(order):
+        if is_planned_chat_model(model, tag):
+            return len(order) - at
+    return 0
+
+
 def is_planned_chat_model(model, tag: str | None = None) -> bool:
     """True for the local model setup planned as this PC's chat model. A hint only: it ranks a ready, installed
     local model first among equals; it never adds, unblocks or overrides the owner's own pick."""
@@ -282,6 +330,10 @@ def planned_num_ctx(model: str | None, chat: dict | None = None, tiers: dict | N
     fast = _dict_at(record, "fast")
     if _same_ctx_tag(fast.get("tag"), model) and _whole(fast.get("numCtx")):
         return max(_MIN_NUM_CTX, int(min(fast["numCtx"], _FAST_MAX_NUM_CTX, native(model))))
+    # A model that stands in for the planned voice brain has a window planned beside the ear (setup-plan voiceBrainFor).
+    for row in _list_at(_dict_at(record, "voiceBrain"), "order"):
+        if isinstance(row, dict) and _same_ctx_tag(row.get("tag"), model) and _whole(row.get("numCtx")):
+            return max(_MIN_NUM_CTX, int(min(row["numCtx"], _FAST_MAX_NUM_CTX, native(model))))
     voice = _dict_at(record, "voice")
     twins = [voice.get("tag"), *_voice_tags_of(cfg)]
     if any(_same_ctx_tag(tag, model) for tag in twins):
@@ -1254,12 +1306,18 @@ def _protected_chars(text: str) -> int:
     return end
 
 
-def _tool_shortlist(tools: list[dict], prompt: str, limit: int) -> list[dict]:
+def _tool_shortlist(tools: list[dict], prompt: str, limit: int, *, matching: bool = False) -> list[dict]:
     """The ``limit`` tools that match the prompt best (``desktop_tools.rank_schemas``), in their own order. The model's
-    tool search is left out: a turn short of room or time keeps the tools themselves."""
+    tool search is left out: a turn short of room or time keeps the tools themselves. ``matching`` (a spoken turn) keeps
+    only tools that match at all, or that the desktop's own router named for this turn: small talk then carries none,
+    which is a third less to read before the first word and no odd tool call by a small model."""
     tools = [t for t in tools if _tool_name(t) != desktop_tools.FIND_TOOL]
     scores = desktop_tools.rank_schemas(tools, prompt)
-    ranked = sorted(range(len(tools)), key=lambda i: (-scores[i], i))[: max(0, limit)]
+    keep = range(len(tools))
+    if matching:
+        named = desktop_tools.hinted_names(TOOL_HINTS.get())
+        keep = [i for i in keep if scores[i] > 0 or _tool_name(tools[i]) in named]
+    ranked = sorted(keep, key=lambda i: (-scores[i], i))[: max(0, limit)]
     return [tools[i] for i in sorted(ranked)]
 
 
@@ -1348,7 +1406,7 @@ def fit_messages(
     tools (a shortlist of four, then none), the tail of the desktop's system text (the turn's evidence and notes; the
     identity and the owner's rules stay), then FRIDAY's persona to its short identity core. The owner's own message
     is never trimmed. ``compact`` is the retry after an engine refused the request: half the window, no tools and only
-    the last turn. A spoken turn carries a shortlist of tools; a window of 4096 or less carries none.
+    the last turn. A spoken turn carries at most four tools and only ones that match it; a window of 4096 or less none.
     """
     msgs = [dict(m) for m in messages if isinstance(m, dict)]
     kept_tools = list(tools or [])
@@ -1379,7 +1437,7 @@ def fit_messages(
     if kept_tools and (compact or window <= NO_TOOLS_WINDOW):
         kept_tools = []
     elif kept_tools and spoken:
-        kept_tools = _tool_shortlist(kept_tools, owner, FIT_TOOL_SHORTLIST)
+        kept_tools = _tool_shortlist(kept_tools, owner, FIT_TOOL_SHORTLIST, matching=True)
     if compact:
         msgs = [m for i, m in enumerate(msgs) if kind(i) not in ("turn", "gist")]
     trimmed_text = False
@@ -1440,6 +1498,17 @@ def fit_messages(
         "estimate": int(messages_tokens(msgs) + tools_tokens(kept_tools)),
     }
     return msgs, kept_tools, info
+
+
+def one_system_message(messages: list[dict]) -> list[dict]:
+    """The same conversation with its system texts joined into one leading message, in their order. Small local models
+    are trained on one (Qwen3.5's own template refuses a second), and a fixed head is what an engine can keep read
+    between two turns. The caller's list is never changed."""
+    parts = [_content_text(m.get("content")).strip() for m in messages if m.get("role") == "system"]
+    if len(parts) < 2 and (not messages or not parts or messages[0].get("role") == "system"):
+        return list(messages)
+    rest = [m for m in messages if m.get("role") != "system"]
+    return [{"role": "system", "content": "\n\n".join(p for p in parts if p)}, *rest]
 
 
 def is_network_error(text: str) -> bool:
@@ -2019,17 +2088,22 @@ class ModelRouter:
     def pick_voice_fast(
         self, meta: dict | None = None, *, surface: str | None = None, lane: str | None = None
     ) -> Model | None:
-        """A quick spoken side line goes to the small fast model when one is installed and ready.
+        """A spoken turn goes to this PC's voice brain, or without a plan a quick side line to the small fast model.
 
-        Only the voice surface in the quick lane, and only for a turn escalate() keeps on Core: a hard turn, a long
-        context or a heavy job never takes it. Local only, so both firewalls hold; it still goes through
-        ``_stream_one``. None means nothing changes: the usual pick follows.
+        Only the voice surface (without a planned voice brain only the quick lane), and only for a turn escalate()
+        keeps on Core: a hard turn, a long context or a heavy job never takes it. Local only, so both firewalls hold;
+        it still goes through ``_stream_one``. None means nothing changes: the usual pick follows.
         """
-        if surface != "voice" or lane != "quick":
+        if surface != "voice":
+            return None
+        planned = [m for m in self._models.values() if self._routable(m) and planned_voice_rank(m) > 0]
+        if not planned and lane != "quick":
             return None
         # The intent counts even when no bigger model is open right now: a hard turn is not a quick line.
         if escalate({**(meta if isinstance(meta, dict) else {}), "local_heavy": True}) != "core":
             return None
+        if planned:
+            return max(planned, key=planned_voice_rank)
         pool = [m for m in self._models.values() if self._routable(m) and is_voice_fast_model(m)]
         if not pool:
             return None
@@ -2128,7 +2202,7 @@ class ModelRouter:
             # a model with a long answer must not lose its voice rank for talking long.
             first_words = float(options.get("ttft_ms") or 0)
             voice_score = (1.0 / first_words) if first_words > 0 else latency_score
-            return (base[0], base[1], voice_score, reliability, base[4], base[5])
+            return (base[0], base[1], planned_voice_rank(model), voice_score, reliability, base[4], base[5])
         # The chat model setup planned for this PC (and installed) comes first among the local ones it ties with.
         planned = 1 if is_planned_chat_model(model) else 0
         if surface == "chat":
@@ -2384,7 +2458,13 @@ class ModelRouter:
             # Escalation first (Core, or up to a heavy local or cloud model); best_available is the fallthrough.
             # Both then go through _stream_one, which runs the privacy and billing guards on whatever is picked.
             turn_meta = self._turn_meta(
-                escalation, prompt, history, context, privacy_mode, system=system, tool_tokens=self._tools_tokens()
+                escalation,
+                prompt,
+                history,
+                context,
+                privacy_mode,
+                system=system,
+                tool_tokens=self._tools_tokens(surface),
             )
             best = (
                 self.pick_voice_fast(turn_meta, surface=surface, lane=lane)
@@ -2453,6 +2533,8 @@ class ModelRouter:
         spoken_with_prompt = surface == "voice" and bool(system)
         if guest:
             context = None
+        elif spoken_with_prompt and str(system).lstrip()[:40] == persona.strip()[:40]:
+            pass  # the lean voice prompt already opens with the same identity, in fewer words
         elif not (system and persona.strip()[:200] in system):
             messages.append(
                 {"role": "system", "content": voice_identity_core(persona) if spoken_with_prompt else persona}
@@ -2990,9 +3072,10 @@ class ModelRouter:
             return schemas
         return [t for t in schemas if isinstance(t, dict) and _tool_name(t) in names]
 
-    def _tools_tokens(self) -> float:
+    def _tools_tokens(self, surface: str | None = None) -> float:
         """The size of the tool definitions a turn would carry, in estimated tokens (0 without tools). The desktop's
-        client tools count at their per-turn cap (the largest shortlist a turn can carry)."""
+        client tools count at their per-turn cap (the largest shortlist a turn can carry); a spoken turn carries at most
+        ``FIT_TOOL_SHORTLIST`` of all of them, so only those count."""
         registry = self.tools
         if registry is None or NO_TOOLS.get():
             return 0.0
@@ -3000,6 +3083,9 @@ class ModelRouter:
             desktop = sorted(desktop_tools.all_schemas(PROPOSALS.get()), key=lambda t: tools_tokens([t]), reverse=True)[
                 :DESKTOP_TOOL_LIMIT
             ]
+            if surface == "voice":
+                every = [*registry.model_schemas(), *desktop]
+                return sum(sorted((tools_tokens([t]) for t in every), reverse=True)[:FIT_TOOL_SHORTLIST])
             finder = [desktop_tools.find_schema()] if desktop else []
             return tools_tokens([*registry.model_schemas(), *desktop, *finder])
         except Exception:  # noqa: BLE001 — a tool problem never breaks chat
@@ -3371,7 +3457,7 @@ class ModelRouter:
         turn = ToolTurn(tools, model)
         # Each model gets its own copy: `messages` is shared by every model in
         # a multi-model turn, so tool results must never leak between them.
-        convo = list(messages)
+        convo = one_system_message(messages)
         tool_budget_t0: float | None = None
         first_estimate = messages_tokens(convo) + tools_tokens(tools)
         for _round in range(MODEL_TOOL_ROUNDS + 1):

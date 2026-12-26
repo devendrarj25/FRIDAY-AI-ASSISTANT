@@ -76,8 +76,9 @@ describe("the live caller", () => {
 
   it("startDesktopDictation no longer hard-codes localOnly and asks the mode per utterance", () => {
     expect(start).not.toMatch(/\blocalOnly: true,\n\s+silenceMs/);
+    // While the streaming cloud ear has this very sentence, the clip is read here only when this PC's ear can.
     expect(start).toMatch(
-      /localOnly: \(ctx\) =>\s+earLocalOnly\(preferences\.getSnapshot\(\)\.voice/,
+      /localOnly: \(ctx\) =>\s+\(this\.earStreamsThis\(\) && this\.state\.stt\.engine === "faster-whisper"\) \|\|\s+earLocalOnly\(preferences\.getSnapshot\(\)\.voice/,
     );
     expect(start).toMatch(/handsFree: this\.state\.handsFree/);
     expect(start).toMatch(/conversationOpen: this\.conversationOpenForEar\(\)/);

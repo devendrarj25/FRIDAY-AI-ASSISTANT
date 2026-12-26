@@ -191,8 +191,7 @@ afterEach(() => {
 
 describe("the setting is off: nothing changes", () => {
   it("arms no timer, plays nothing, spends no narrator line and stamps no acknowledgement", async () => {
-    preferences.update({ voice: { ...DEFAULT_PREFERENCES.voice } });
-    expect(DEFAULT_PREFERENCES.voice.instantAck).toBe(false);
+    preferences.update({ voice: { ...DEFAULT_PREFERENCES.voice, instantAck: false } });
     turn();
     expect(armed()).toBe(false);
     await vi.advanceTimersByTimeAsync(5000);

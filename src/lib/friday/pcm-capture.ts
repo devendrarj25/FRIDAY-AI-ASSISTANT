@@ -197,6 +197,51 @@ export function emptyHistogram(): Record<string, number> {
   return { "<=500": 0, "<=2000": 0, "<=8000": 0, "<=20000": 0, over: 0 };
 }
 
+/** The audio clock may trail the page's clock by this much (a queued message) before a lasting gap is looked for. */
+const STAMP_LAG_MS = 40;
+/** A lag that never went away for this long is a gap in the audio (the context paused), not a busy page. */
+const STAMP_SETTLE_MS = 1000;
+
+/**
+ * When a frame was really heard. The page may be busy while the audio thread goes on: the frames then wait and arrive
+ * together, and stamping them with their arrival would squeeze a word into one moment. So a frame is stamped with
+ * the length of the audio before it, anchored to the page's clock; a frame can never be from the future, and after a
+ * real gap (the context paused) the clock catches up.
+ */
+export class CaptureStamper {
+  private anchor = Number.NaN;
+  private heardMs = 0;
+  private last = 0;
+  private lagSince = 0;
+  private lagMin = 0;
+
+  stamp(frameMs: number, arrived: number): number {
+    this.heardMs += Math.max(0, frameMs);
+    if (!(this.anchor + this.heardMs <= arrived)) this.anchor = arrived - this.heardMs;
+    const lag = arrived - (this.anchor + this.heardMs);
+    if (lag <= STAMP_LAG_MS) this.lagSince = 0;
+    else if (!this.lagSince) {
+      this.lagSince = arrived;
+      this.lagMin = lag;
+    } else {
+      this.lagMin = Math.min(this.lagMin, lag);
+      if (arrived - this.lagSince >= STAMP_SETTLE_MS) {
+        this.anchor += this.lagMin;
+        this.lagSince = 0;
+      }
+    }
+    this.last = Math.max(this.last, this.anchor + this.heardMs);
+    return this.last;
+  }
+
+  /** A new graph: the next frame anchors again. Stamps still only go up, so the ring stays in order. */
+  restart(): void {
+    this.anchor = Number.NaN;
+    this.heardMs = 0;
+    this.lagSince = 0;
+  }
+}
+
 /** Rolling 16 kHz mono audio. The ring holds the pre-roll and a whole utterance. */
 export class PcmRing {
   private readonly data: Float32Array;
@@ -269,11 +314,11 @@ export class PcmRing {
     return Math.sqrt(sum / n);
   }
 
-  /** Samples from `fromMono` to now, including audio already in the ring. */
-  takeSince(fromMono: number): Float32Array {
+  /** Samples from `fromMono` to now, including audio already in the ring; the first `after` of them are left out. */
+  takeSince(fromMono: number, after = 0): Float32Array {
     if (!this.filled) return new Float32Array(0);
     const start = (this.write - this.filled + this.data.length) % this.data.length;
-    const skip = this.firstSince(fromMono);
+    const skip = Math.min(this.filled, this.firstSince(fromMono) + Math.max(0, Math.floor(after)));
     const out = new Float32Array(this.filled - skip);
     for (let n = 0; n < out.length; n += 1) {
       out[n] = this.data[(start + skip + n) % this.data.length] ?? 0;
@@ -283,6 +328,7 @@ export class PcmRing {
 }
 
 let ring = new PcmRing();
+let stamper = new CaptureStamper();
 let lastFrameMono = 0;
 let lastFrameWall = 0;
 let workletOn = false;
@@ -355,6 +401,7 @@ export function resetCaptureRing(): void {
   sampleClock = 0;
   tapsDropped = 0;
   ring = new PcmRing();
+  stamper = new CaptureStamper();
   lastFrameMono = 0;
   lastFrameWall = 0;
   workletOn = false;
@@ -390,11 +437,18 @@ export function captureTapCount(): number {
   return taps.size;
 }
 
+/** The moment a frame of the capture worklet was heard, from the audio's own length (see `CaptureStamper`). */
+export function captureStamp(samples: number, rate: number, arrivedMono: number): number {
+  return stamper.stamp((samples / Math.max(1, rate)) * 1000, arrivedMono);
+}
+
+/** `atMono` is when the frame was heard; `arrivedMono` when it reached the page (the watchdogs read that one). */
 export function noteCaptureFrame(
   samples: ArrayLike<number>,
   atMono: number,
   fromRate: number,
   wall = 0,
+  arrivedMono = atMono,
 ): void {
   if (!samples || samples.length === 0) return;
   let fed = false;
@@ -428,7 +482,7 @@ export function noteCaptureFrame(
     }
   }
   if (!fed) ring.push(samples, atMono, fromRate);
-  lastFrameMono = atMono;
+  lastFrameMono = arrivedMono;
   if (wall) lastFrameWall = wall;
   const meta: CaptureFrameMeta = { sequence: (frameSequence += 1), sampleStart: sampleClock };
   sampleClock += samples.length;
@@ -453,7 +507,10 @@ export function markWorklet(on: boolean): void {
       /* nothing to forget */
     }
   }
-  if (!on) resetFrontEnd();
+  if (!on) {
+    stamper.restart();
+    resetFrontEnd();
+  }
 }
 
 export function workletCapturing(): boolean {
@@ -468,8 +525,13 @@ export function captureClock(): { lastFrameMono: number; lastFrameWall: number; 
   };
 }
 
-export function preRollFrom(speechAtMono: number, preRollMs = PRE_ROLL_MS): Float32Array {
-  return ring.takeSince(speechAtMono - preRollMs);
+/** The capture since the speech mark, pre-roll included; `after` leaves out that many samples already taken. */
+export function preRollFrom(
+  speechAtMono: number,
+  preRollMs = PRE_ROLL_MS,
+  after = 0,
+): Float32Array {
+  return ring.takeSince(speechAtMono - preRollMs, after);
 }
 
 /** Captured sample count since the speech mark, for the watchdog (no copy). */

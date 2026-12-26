@@ -11,7 +11,11 @@ import { assistantMode } from "../../src/lib/friday/assistant-mode";
 import { DEFAULT_VOICE_EARS, preferences } from "../../src/lib/friday/preferences";
 import { earsStatsNow } from "../../src/lib/friday/voice-audio";
 import { bargeInRow, earsRows } from "../../src/lib/friday/voice-diagnostics-rows";
-import { TurnTracker, type StreamTurn } from "../../src/lib/friday/voice-engine/stream-session";
+import {
+  noteStreamRunning,
+  TurnTracker,
+  type StreamTurn,
+} from "../../src/lib/friday/voice-engine/stream-session";
 import {
   echoCleanSourceLive,
   echoReferenceRunning,
@@ -120,15 +124,13 @@ describe("the barge-in row says when the ladder has no echo-clean signal", () =>
 
   it("the live stats carry the source only while the ladder is on", () => {
     expect(earsStatsNow()?.bargeSource).toBeUndefined();
-    // The ear switched off by the owner (auto is the shipped default now): no streaming source.
-    preferences.setVoice({ streamEngine: "off" });
+    // The ear is wanted (auto is the shipped default) but does not run: no streaming source.
+    preferences.setVoice({ streamEngine: "auto" });
     preferences.setVoice({ interruptGate: { enabled: true, ladder: true } as never });
     expect(earsStatsNow()?.bargeSource).toEqual({ streaming: false, echoReference: false });
-    preferences.setVoice({ streamEngine: "auto" });
+    noteStreamRunning(true);
     expect(earsStatsNow()?.bargeSource?.streaming).toBe(true);
-    preferences.setVoice({ streamEngine: "nemotron" });
-    expect(earsStatsNow()?.bargeSource?.streaming).toBe(true);
-    preferences.setVoice({ streamEngine: "off" });
+    noteStreamRunning(false);
     expect(earsStatsNow()?.bargeSource?.streaming).toBe(false);
   });
 

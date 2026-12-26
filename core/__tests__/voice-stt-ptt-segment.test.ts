@@ -62,7 +62,10 @@ describe("when a push-to-talk segment closes", () => {
 describe("voice-stt wiring of the hold", () => {
   const source = readFileSync("src/lib/friday/voice-stt.ts", "utf8").replace(/\r\n/g, "\n");
   it("opens the clock from the key-down and closes through the one decision", () => {
-    expect(source).toMatch(/pttSegmentStart\(performance\.now\(\), this\.pttLeadMs\(\)\)/);
+    // Never later than now; on a busy page the speech was heard earlier than the page learns of it.
+    expect(source).toMatch(
+      /pttSegmentStart\(\s*Math\.min\(performance\.now\(\), heardAt \?\? Number\.POSITIVE_INFINITY\),\s*this\.pttLeadMs\(\),\s*\)/,
+    );
     expect(source).toContain("pttCloseDecision({");
     expect(source).toMatch(/pttCapturing\(Date\.now\(\)/);
     expect(source).toMatch(/pttHeldForMs\(Date\.now\(\)\)/);

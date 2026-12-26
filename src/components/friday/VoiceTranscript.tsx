@@ -292,7 +292,7 @@ export function InterimLine({ text, layout }: { text: string; layout: CaptionLay
 /**
  * The conversation inside the caption scroller. Compact shows the last two
  * captions; Expanded and Transcript show all of them. Transcript centres the
- * column and also carries the confirmation card inline.
+ * column. A command that waits for yes or no stands inline at every level.
  */
 export function VoiceTranscript({
   captions,
@@ -347,7 +347,7 @@ export function VoiceTranscript({
       {/* Live speech streams inside this same box */}
       {interim ? <InterimLine text={interim} layout={layout} /> : null}
       {display ? <DisplayPanel display={display} /> : null}
-      {layout === "bubble" && pending ? (
+      {pending ? (
         <ConfirmationCard pending={pending} {...(confirmTtlMs ? { ttlMs: confirmTtlMs } : {})} />
       ) : null}
     </>

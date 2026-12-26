@@ -185,6 +185,6 @@ describe("stream fallback: refusals and throws answer null", () => {
     expect(sttSource).toMatch(
       /const adopted = provisional && !cloudHears \? await provisional\.take\(\) : null;/,
     );
-    expect(sttSource).toMatch(/const result = \(adopted \?\?\s*\(await api\.transcribe\(\{/);
+    expect(sttSource).toMatch(/const result =\s*adopted \?\?\s*\(await this\.decode\(\{/);
   });
 });

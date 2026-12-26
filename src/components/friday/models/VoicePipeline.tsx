@@ -5,10 +5,9 @@ import { LoadingState } from "@/components/friday/ui";
 import { ErrorState } from "@/components/friday/PageStates";
 import { useAssistantSlice } from "@/lib/friday/use-assistant-mode";
 import { usePreferences } from "@/lib/friday/use-preferences";
-import { useBilling } from "@/lib/friday/use-billing";
+import { useVoiceProfile } from "@/lib/friday/use-voice-profile";
 import { currentVoiceHealth } from "@/lib/friday/voice-health";
-import { modeContextFrom, resolveSelection } from "@/lib/friday/model-modes";
-import { taskPreference } from "@/lib/friday/brain/task-routing";
+import { voicePartsOf } from "@/lib/friday/voice-engine/voice-setup";
 import {
   MIC_RULE_LINE,
   earCard,
@@ -21,9 +20,11 @@ import { ModelChipPill } from "./ModelChipPill";
 import { useModelsJump } from "./use-models-jump";
 import { useModelsPage } from "./use-models-page";
 import { ChangeEarPopover, ChangeVoicePopover } from "./voice/ChangePopover";
+import { useChatSelection } from "./chat/use-chat-selection";
 import { StageModeControl } from "./voice/StageModeControl";
+import { VoiceBrainChoice } from "./voice/VoiceBrainChoice";
+import { VoiceRunsOn } from "./voice/VoiceRunsOn";
 import { useVoiceFacts } from "./voice/use-voice-facts";
-import { useVoiceprint } from "./voice/use-voiceprint";
 import { useVoicePreview } from "./voice/use-voice-preview";
 
 function Card({
@@ -83,38 +84,33 @@ const Arrow = () => (
 /**
  * Voice > Voice pipeline: Ear, Brain (spoken turns), Voice, with what each is, where its audio or text goes, what comes
  * next if it fails, and the one setting of each stage (Listening mode, Speaking mode: the same stored setting as
- * Settings > Voice). The Brain card only reads: a spoken turn leads with the Fast job, which is edited in Chat > Task
- * routing. The microphone and speech run only in the title bar's Auto mode; this page never opens the microphone.
+ * Settings > Voice). The Brain card holds the model choice of spoken turns: the same as chat, or one of its own. Above
+ * them one press sets all three parts. The microphone and speech run only in the title bar's Auto mode; this page never
+ * opens the microphone.
  */
 export function VoicePipeline() {
   const { facts, phase, error, refresh } = useVoiceFacts();
   const prefs = usePreferences();
-  const { state, registry } = useModelsPage();
+  const { registry } = useModelsPage();
   const jump = useModelsJump();
-  const { billing } = useBilling();
   const wake = useAssistantSlice((s) => s.wakeEngine);
-  const print = useVoiceprint();
+  const profile = useVoiceProfile();
   const preview = useVoicePreview();
-  const paidOpen = billing.paidAccess && !billing.killSwitch;
 
   const ear = earCard(facts);
   const voice = voiceCard(facts);
-  const lead = taskPreference({
-    prompt: "",
-    surface: "voice",
-    routing: state.routing,
-    rows: registry.models,
-  });
-  const brain =
-    registry.at > 0
-      ? resolveSelection(modeContextFrom(registry, { surface: "voice", paidOpen, lead }))
-      : null;
+  const selection = useChatSelection("voice");
+  const brain = selection.resolution;
+  // The voice mode can put the brain in one place; it stands above the model choice.
+  const placed = voicePartsOf(prefs.voice).brain;
+  const ownBrain = !registry.voiceRoute.follow;
   const view = wakeSpeakerView({
     wakeWord: prefs.voice.wakeWord,
     wake,
-    enrolled: print.enrolled,
+    enrolled: profile ? profile.profile.built : null,
     recogniseMyVoice: prefs.voice.recogniseMyVoice,
-    otherVoice: "",
+    check: profile?.profile.check ?? "",
+    model: profile?.speakerModel ?? null,
   });
   const health = currentVoiceHealth();
   const heard = health?.turnLine?.trim() || "No turn heard yet in this session";
@@ -142,6 +138,8 @@ export function VoicePipeline() {
           </p>
         ) : null}
 
+        <VoiceRunsOn keys={facts.keys} onChanged={refresh} />
+
         <div className="@container">
           <div className="grid gap-3 @3xl:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto_minmax(0,1fr)]">
             <Card
@@ -159,9 +157,16 @@ export function VoicePipeline() {
               card={{
                 name: brain?.headline ?? "Not read yet",
                 chips: [],
-                tags: ["Fast job leads"],
-                dataLine:
-                  "Spoken turns use the Fast job first, then the Brain job. The router keeps both firewalls.",
+                tags: ownBrain ? ["Own choice"] : ["Same as Chat", "Fast job leads"],
+                dataLine: `${
+                  placed === "auto"
+                    ? ""
+                    : `Voice mode asks for ${placed === "local" ? "this PC" : placed === "cloud" ? "the cloud" : "this PC first"}. `
+                }${
+                  ownBrain
+                    ? "Spoken turns use the models chosen here."
+                    : "Spoken turns use the Fast job first, then the Brain job."
+                } The router keeps both firewalls.`,
                 leaves: false,
               }}
               actions={
@@ -175,7 +180,9 @@ export function VoicePipeline() {
                   Edit in Chat jobs
                 </Button>
               }
-            />
+            >
+              <VoiceBrainChoice selection={selection} onChanged={refresh} />
+            </Card>
             <Arrow />
             <Card
               step="voice"

@@ -507,7 +507,8 @@ export function speechTierPlan(
   };
   const tts: SpeechTierPlan["tts"] = {
     chain: [
-      { id: "supertonic-3", role: "first", label: "Roman Hinglish default" },
+      { id: "friday-live-voice", role: "first", label: "Hinglish and English, live" },
+      { id: "supertonic-3", role: "second", label: "Roman Hinglish" },
       { id: "windows-sapi", role: "last resort" },
     ],
     fastVoice: "hindi-light-tts",
@@ -520,7 +521,7 @@ export function speechTierPlan(
         "roman Hindi words to Devanagari",
         "numbers and dates read out",
       ],
-      note: "kernel/voice_text_frontend.py converts Roman Hinglish text before Supertonic speaks it",
+      note: "kernel/voice_text_frontend.py converts Roman Hinglish text before a voice speaks it",
     },
   };
   const onDemand: SpeechTierPlan["onDemand"] = [
@@ -569,7 +570,7 @@ function tierOptionalIds(plan: SpeechTierPlan): string[] {
 export function residentNeedGb(size: string): number {
   return round1(
     minRam(STT_SIZE_MODEL[size] ?? "") +
-      minRam("supertonic-3") +
+      minRam("friday-live-voice") +
       minRam("silero-vad") +
       minRam("smart-turn"),
   );
@@ -759,6 +760,7 @@ export function budgetFor(
     "silero-vad",
     "smart-turn",
     ear,
+    "friday-live-voice",
     "supertonic-3",
     "hindi-ear",
     ...(size !== "tiny" && profile !== "lite" ? ["hindi-punct"] : []),
@@ -806,7 +808,7 @@ export function budgetFor(
   const onDemandEar = ear === smallId ? "hinglish-ear" : smallId;
   const residents: VoiceBudget["residents"] = [
     { role: "live-ear", id: ear, gb: minRam(ear) },
-    { role: "voice", id: "supertonic-3", gb: minRam("supertonic-3") },
+    { role: "voice", id: "friday-live-voice", gb: minRam("friday-live-voice") },
     {
       role: "helpers",
       id: "silero-vad+smart-turn",

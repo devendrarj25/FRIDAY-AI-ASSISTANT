@@ -6,6 +6,8 @@ import { ErrorState } from "@/components/friday/PageStates";
 import { EditField, TuneRow } from "@/components/friday/settings/fields";
 import { HudPanel, StatusPill } from "@/components/friday/ui";
 import { Button } from "@/components/ui/button";
+import { askConfirm } from "@/lib/friday/ask-owner";
+import { OWN_VOICE_ACCEPT } from "@/lib/friday/own-voices";
 import { preferences } from "@/lib/friday/preferences";
 import { usePreferences } from "@/lib/friday/use-preferences";
 import {
@@ -62,9 +64,18 @@ export function VoiceLibraryPanel() {
   const onImport = async (files: FileList | null) => {
     const file = files?.[0];
     if (!file) return;
+    const agreed = await askConfirm({
+      title: "Make a voice from this recording?",
+      lines: [
+        "It must be your own voice, or you must have the person's permission.",
+        "The voice is made and kept on this PC.",
+      ],
+      confirmLabel: "Yes, I may use it",
+    });
+    if (!agreed) return;
     setImporting(true);
     try {
-      const model = await importVoiceFile(file);
+      const model = await importVoiceFile(file, "permission");
       toast.success(`Imported voice "${model.label}"`);
     } catch (error) {
       toast.error(`Voice import failed — ${String((error as Error).message ?? error)}`);
@@ -161,7 +172,7 @@ export function VoiceLibraryPanel() {
           <input
             type="file"
             className="hidden"
-            accept=".onnx,.json,.bin,.pth,.pt,.wav,.mp3,.zip,.gguf,.ckpt,.safetensors"
+            accept={OWN_VOICE_ACCEPT}
             onChange={(e) => {
               void onImport(e.target.files);
               e.currentTarget.value = "";
@@ -179,7 +190,7 @@ export function VoiceLibraryPanel() {
       <div className="mt-4 space-y-3">
         {models.length === 0 ? (
           <p className="font-mono text-xs text-muted-foreground">
-            No voices saved yet — add an installed voice or import a local voice model file.
+            No voices saved yet — add an installed voice or import a recording of a voice.
           </p>
         ) : null}
         {models.map((model) => (
@@ -195,7 +206,9 @@ export function VoiceLibraryPanel() {
                 <p className="truncate font-mono text-xs text-foreground">{model.label}</p>
                 <p className="truncate text-meta text-muted-foreground">
                   {model.kind === "file"
-                    ? (model.filePath ?? "imported file")
+                    ? model.style
+                      ? "made from a recording"
+                      : "old voice file, import it again to use it"
                     : model.kind === "neural"
                       ? "neural"
                       : "system voice"}{" "}
@@ -226,6 +239,8 @@ export function VoiceLibraryPanel() {
                         rate: model.rate,
                         pitch: model.pitch,
                         volume: model.volume,
+                        kind: model.kind,
+                        ...(model.style ? { previewStyle: model.style } : {}),
                       })
                     ) {
                       toast.error("Speech synthesis is unavailable on this machine");

@@ -56,7 +56,7 @@
       "q8CacheAboveCtx": 16384
     },
     "voiceCtx": 4096,
-    "pairNote": "Two chat models per PC, both chosen by TOTAL RAM and TOTAL video memory: `fast` (light and quick: qwen3.5:0.8b under 6 GB of video memory or on an 8 GB PC, else qwen3.5:2b) and `best` (the strongest model of the tier that fits entirely in the device, never a partial offload). Both are judged with the same weights x 1.2 rule. When only the light model fits a PC, that PC gets one model. Research 2026-12-04: Qwen3.5 and Qwen3.6 model cards (Apache-2.0), Ollama library tags, Hugging Face API; speeds are estimates, Hindi and Hinglish quality is unverified (own eval gate).",
+    "pairNote": "Two chat models per PC, both chosen by TOTAL RAM and TOTAL video memory: `fast` (the model that speaks, chosen by rules.voiceBrain; where the best model speaks itself, the light model of the tier stands beside it as the spare one) and `best` (the strongest model of the tier that fits entirely in the device, never a partial offload). Both are judged with the same weights x 1.2 rule. When only the light model fits a PC, that PC gets one model. Research 2026-12-04: Qwen3.5 and Qwen3.6 model cards (Apache-2.0), Ollama library tags, Hugging Face API; speeds are estimates, Hindi and Hinglish quality is unverified (own eval gate).",
     "speedGate": {
       "minTokPerS": 4,
       "devices": ["gpu", "hybrid", "cpu"],
@@ -124,6 +124,18 @@
       },
       "note": "qualityOf ranks a model by its parameter count times its family factor; a mixture of experts counts as total^(1-w) x active^w (w = moeActiveWeight, so the 35B-A3B ranks about with the 27B dense model). Models are ordered by that quality first; between two placements of the same quality a whole-card placement beats a split, which beats RAM, and only then a Q8_0 build (quantFactor, 3 percent) beats the same model in 4 bits. A ranking heuristic, not a benchmark; it only orders models, the memory and speed gates decide what may be placed."
     },
+    "voiceBrain": {
+      "ctx": 8192,
+      "displayGb": 0.7,
+      "displayShare": 0.06,
+      "earVramGb": 2.2,
+      "minTokPerS": { "gpu": 20, "hybrid": 15, "cpu": 10 },
+      "oneModelRatio": 0.6,
+      "promptTokens": 900,
+      "prefillFactor": { "gpu": 30, "hybrid": 15, "cpu": 5 },
+      "slowFirstWordMs": 3000,
+      "note": "The brain of spoken turns (electron/setup-plan.cjs voiceBrainFor) is chosen by a rule from the rows of this table, never by a tag list: it must live on the card BESIDE the live ear and the display. Room = the card's total memory less displayGb (or displayShare of the card, the larger) and earVramGb (the turbo ear; its measured use replaces it, and a Vulkan card keeps none because the ear then runs on the processor); need = weights, cache at ctx, buffer and vision projector. The best-quality model that is whole on the card, or a dense one split between the card and RAM, at minTokPerS wins (a mixture of experts is never split for speech: its prompt is read in RAM); else one in RAM; else the lightest fast row. When the best model of the PC passes, or is the same model in another quantisation at oneModelRatio of the speed asked for, that one model serves chat and voice. firstWordMs is an ESTIMATE: promptTokens read at prefillFactor times the writing speed (llama.cpp reads a split model's prompt mostly on the card); Auto starts a spoken turn on a verified free cloud model when it is above slowFirstWordMs and nothing was measured yet. All of it is to be confirmed by measured turns on the owner's PC."
+    },
     "placement": {
       "hybridMinGpuShare": 0.15,
       "note": "A model that does not fit the card whole may still be placed as a hybrid: a dense model with its layers split between the card and RAM (llama.cpp -ngl auto with --fit-target), a mixture of experts with attention and cache on the card and every expert tensor in RAM (--n-cpu-moe all): the card holds moeSharedShare of the weights, the rest is RAM, and a token reads the shared part from the card and the active experts from RAM. The planner takes the best-ranked placement whose estimated speed reaches the floor; a model that fits the card whole is always preferred over the same model split. A split or RAM-only placement only counts for a model of a higher quality than anything that fits the card whole: a larger quantisation of the same model is never worth leaving the card for. A split keeps hybridSpareGb (half a gigabyte) of the card free so the window can grow: a split that fills the card to the last megabyte would leave a 4k window.",
@@ -145,13 +157,13 @@
       "background": 0
     },
     "residency": {
-      "note": "How much of this PC the local models may hold at once. `keepAliveByClass` is the ceiling Ollama keeps a model after its last use (the desktop in electron/models.cjs and the kernel in kernel/router.py read this one table; -1 = stay, 0 = unload at once); FRIDAY's own idle sweep (electron/resource-governor.cjs, the class idle times of config/capability-ttl.json scaled by PC tier) unloads sooner on a smaller PC, and the owner's pin or a live voice session keeps the fast model. `prewarm` lists the triggers (electron/model-prewarm.cjs) a PC tier may run to load the one model the owner is about to need; a T0 PC runs none. `maxChatModels` is how many chat models may be resident at once by PC tier (the embedder and the speech worker are not counted); OLLAMA_MAX_LOADED_MODELS is that number plus one for the embedder. `marginGb` is the memory kept free when a second model is loaded beside another one: a model that fits alone is never refused for it. Proposals to tune on the owner's PC, unverified there.",
+      "note": "How much of this PC the local models may hold at once. `keepAliveByClass` is the ceiling Ollama keeps a model after its last use (the desktop in electron/models.cjs and the kernel in kernel/router.py read this one table; -1 = stay, 0 = unload at once); FRIDAY's own idle sweep (electron/resource-governor.cjs, the class idle times of config/capability-ttl.json scaled by PC tier) unloads sooner on a smaller PC, and the owner's pin or a live voice session keeps the fast model. `prewarm` lists the triggers (electron/model-prewarm.cjs) a PC tier may run to load the one model the owner is about to need; a T0 PC runs only the one of Auto mode, and `after-swap` loads the right model behind an answer the loaded one gave. `maxChatModels` is how many chat models may be resident at once by PC tier (the embedder and the speech worker are not counted); OLLAMA_MAX_LOADED_MODELS is that number plus one for the embedder. `marginGb` is the memory kept free when a second model is loaded beside another one: a model that fits alone is never refused for it. Proposals to tune on the owner's PC, unverified there.",
       "maxChatModels": { "T0": 1, "T1": 2, "T2": 2, "T3": 3 },
       "prewarm": {
-        "T0": [],
-        "T1": ["voice-mode"],
-        "T2": ["voice-mode", "chat-focus", "model-switch"],
-        "T3": ["voice-mode", "chat-focus", "model-switch", "workflow-due"]
+        "T0": ["voice-mode"],
+        "T1": ["voice-mode", "chat-focus", "after-swap"],
+        "T2": ["voice-mode", "chat-focus", "model-switch", "after-swap"],
+        "T3": ["voice-mode", "chat-focus", "model-switch", "workflow-due", "after-swap"]
       },
       "marginGb": {
         "T0": { "ram": 1.5, "vram": 0.5 },
@@ -1857,7 +1869,7 @@
   ],
   "voice": {
     "tags": ["qwen3.5:0.8b", "qwen3.5:2b"],
-    "note": "The tags of the small fast models the quick spoken lane may use while the main model answers real work: the two `fast` picks of the tiers. There is no separate voice twin download any more; kernel/router.py and electron/model-router.cjs read this list."
+    "note": "The small models that count as fast on a PC without a recorded plan (kernel/router.py and electron/model-router.cjs read this list then): the light picks of the tiers. With a plan, runtime/chat-ctx.json `voiceBrain` names who speaks (rules.voiceBrain). There is no separate voice twin download."
   },
   "skipReasons": {
     "noGpu": "no GPU available",
@@ -1875,5 +1887,5 @@
     "lowDisk": "not enough disk space: needs {need} GB, {free} GB free",
     "windowsHome": "skipped: Windows Home has no Windows Sandbox"
   },
-  "pairNote": "Two chat models per PC: `fast` (light and quick: qwen3.5:0.8b under 6 GB of video memory, else qwen3.5:2b, always one that fits the card or RAM whole) and `best` (the strongest model of the PC: whole on the card, split between the card and RAM, or in RAM, by rank, memory and estimated speed). When only the light model fits a PC, that PC gets one model. Research 2026-12-04 and 2026-12-06: Qwen3.5 and Qwen3.6 model cards (Apache-2.0), Ollama library tags (gemma4:12b-it-q8_0 13 GB and qwen3.8:27b-q4_K_M 18 GB and qwen3.8:27b-q8_0 30 GB read from the tags pages 2026-12-06), Hugging Face API, llama.cpp server README (-ngl auto, --fit-target, --n-cpu-moe read 2026-12-06); speeds are estimates, Hindi and Hinglish quality is unverified (own eval gate)."
+  "pairNote": "Two chat models per PC: `fast` (the model that speaks, by rules.voiceBrain; a tier's own `fast` row is the light model that stands beside a best model that speaks itself, and the last stand-in) and `best` (the strongest model of the PC: whole on the card, split between the card and RAM, or in RAM, by rank, memory and estimated speed). When only the light model fits a PC, that PC gets one model. Research 2026-12-04 and 2026-12-06: Qwen3.5 and Qwen3.6 model cards (Apache-2.0), Ollama library tags (gemma4:12b-it-q8_0 13 GB and qwen3.8:27b-q4_K_M 18 GB and qwen3.8:27b-q8_0 30 GB read from the tags pages 2026-12-06), Hugging Face API, llama.cpp server README (-ngl auto, --fit-target, --n-cpu-moe read 2026-12-06); speeds are estimates, Hindi and Hinglish quality is unverified (own eval gate)."
 }

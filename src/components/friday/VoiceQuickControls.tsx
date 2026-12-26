@@ -1,13 +1,25 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Hand, History, Languages, RefreshCw, Volume2, VolumeX } from "lucide-react";
-import { HudButton } from "@/components/friday/VoiceControlBar";
+import {
+  Cpu,
+  Gauge,
+  Hand,
+  Headphones,
+  History,
+  Languages,
+  Mic,
+  RefreshCw,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
+import { BarItem, HudButton } from "@/components/friday/VoiceControlBar";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { assistantMode, type AssistantModeState } from "@/lib/friday/assistant-mode";
 import { preferences } from "@/lib/friday/preferences";
 import { usePreferences } from "@/lib/friday/use-preferences";
 import { useAssistantSlice } from "@/lib/friday/use-assistant-mode";
 import { PTT_KEY_CHOICES, sanitizePttKey } from "@/lib/friday/push-to-talk-key";
 import { listAudioDevices, type AudioDeviceInfo } from "@/lib/friday/voice-audio";
-import { applySpeakerChoice } from "@/lib/friday/voice-library";
+import { applySpeakerChoice, setVoiceDelivery } from "@/lib/friday/voice-library";
 import { deviceOptions } from "@/lib/friday/voice-engine/audio-devices";
 import { sanitizeEngineMode } from "@/lib/friday/voice-engine/voice-mode";
 import {
@@ -26,6 +38,7 @@ import { cn } from "@/lib/utils";
  * tokens, and each writes the stored key its Settings > Voice row writes (so the two always agree). They change nothing
  * about permissions: the voice mode only narrows what the privacy and billing gates already allow, a device pick
  * reopens the same pipeline Settings reopens, and Replay uses the normal speech path (Auto only, never under Mute).
+ * Each one is a BarItem: what does not fit the one row of the bar stands in its More panel.
  */
 
 const QUICK_SELECT =
@@ -142,63 +155,112 @@ function DeviceSelect({
   );
 }
 
-/** Listen group: the microphone, the recognition language and (push-to-talk only) the hold key. */
-export function ListenQuickControls() {
+/** The microphone and the speaker in use. It reads the devices only while it is open. */
+export function DevicePickers() {
   const prefs = usePreferences();
   const { read, retry } = useDeviceRead();
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center gap-2">
+        <Mic className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+        {read.phase === "ready" ? (
+          <DeviceSelect
+            kind="microphone"
+            label="Microphone"
+            saved={prefs.voice.inputDeviceId}
+            list={read.inputs}
+            onPick={(id) => {
+              preferences.setVoice({ inputDeviceId: id });
+              void assistantMode.applyInputChoice();
+            }}
+          />
+        ) : (
+          <DeviceNote kind="microphone" read={read} retry={retry} />
+        )}
+      </div>
+      <div className="flex items-center gap-2">
+        <Volume2 className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+        {read.phase === "ready" ? (
+          <DeviceSelect
+            kind="speaker"
+            label="Speaker"
+            saved={prefs.voice.outputDeviceId}
+            list={read.outputs}
+            onPick={(id) => {
+              preferences.setVoice({ outputDeviceId: id });
+              void applySpeakerChoice().catch(() => undefined);
+            }}
+          />
+        ) : (
+          <DeviceNote kind="speaker" read={read} retry={retry} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function DevicesButton() {
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <HudButton icon={Headphones} label="Devices" title="Microphone and speaker" flips />
+      </PopoverTrigger>
+      <PopoverContent align="start" className="voice-glass-menu w-72 p-3">
+        <DevicePickers />
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** Listen group: the recognition language, the devices and (push-to-talk only) the hold key. */
+export function ListenQuickControls() {
+  const prefs = usePreferences();
   const pttOn = prefs.voice.listenStyle === "push-to-talk";
   const languages = languageRows(prefs.voice.recognitionLang);
   return (
     <>
-      {read.phase === "ready" ? (
-        <DeviceSelect
-          kind="microphone"
-          label="Microphone"
-          saved={prefs.voice.inputDeviceId}
-          list={read.inputs}
-          onPick={(id) => {
-            preferences.setVoice({ inputDeviceId: id });
-            void assistantMode.applyInputChoice();
-          }}
-        />
-      ) : (
-        <DeviceNote kind="microphone" read={read} retry={retry} />
-      )}
-      <label className="inline-flex items-center gap-1">
-        <Languages className="size-3 text-muted-foreground" aria-hidden="true" />
-        <select
-          aria-label="Recognition language"
-          title="Recognition language: what she listens for. Auto hears Hindi, English or mixed."
-          value={prefs.voice.recognitionLang}
-          onChange={(event) => preferences.setVoice({ recognitionLang: event.target.value })}
-          className={QUICK_SELECT}
-        >
-          {languages.map((row) => (
-            <option key={row.value} value={row.value} className="bg-background">
-              {row.label}
-            </option>
-          ))}
-        </select>
-      </label>
-      {pttOn ? (
+      <BarItem id="language" rank={11}>
         <label className="inline-flex items-center gap-1">
-          <Hand className="size-3 text-muted-foreground" aria-hidden="true" />
+          <Languages className="size-3 text-muted-foreground" aria-hidden="true" />
           <select
-            aria-label="Push-to-talk key"
-            title="The key you hold to talk in this window. Auto mode only; Chat and Manual never read it."
-            value={sanitizePttKey(prefs.voice.pttKey)}
-            onChange={(event) =>
-              preferences.setVoice({ pttKey: sanitizePttKey(event.target.value) })
-            }
+            aria-label="Recognition language"
+            title="Recognition language: what she listens for. Auto hears Hindi, English or mixed."
+            value={prefs.voice.recognitionLang}
+            onChange={(event) => preferences.setVoice({ recognitionLang: event.target.value })}
             className={QUICK_SELECT}
           >
-            {PTT_KEY_CHOICES.map((choice) => (
-              <option key={choice.id} value={choice.id} className="bg-background">
-                {choice.label}
+            {languages.map((row) => (
+              <option key={row.value} value={row.value} className="bg-background">
+                {row.label}
               </option>
             ))}
           </select>
         </label>
+      </BarItem>
+      <BarItem id="devices" rank={12}>
+        <DevicesButton />
+      </BarItem>
+      {pttOn ? (
+        <BarItem id="ptt-key" rank={16}>
+          <label className="inline-flex items-center gap-1">
+            <Hand className="size-3 text-muted-foreground" aria-hidden="true" />
+            <select
+              aria-label="Push-to-talk key"
+              title="The key you hold to talk in this window. Auto mode only; Chat and Manual never read it."
+              value={sanitizePttKey(prefs.voice.pttKey)}
+              onChange={(event) =>
+                preferences.setVoice({ pttKey: sanitizePttKey(event.target.value) })
+              }
+              className={QUICK_SELECT}
+            >
+              {PTT_KEY_CHOICES.map((choice) => (
+                <option key={choice.id} value={choice.id} className="bg-background">
+                  {choice.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </BarItem>
       ) : null}
     </>
   );
@@ -206,7 +268,10 @@ export function ListenQuickControls() {
 
 const selectHasReply = (state: AssistantModeState) => Boolean(lastReplyText(state.captions));
 
-/** Speak group: Replay, speak replies on or off, the voice mode and the speaker. */
+/** The speeds of the bar; Settings, Voice has the slider for everything between. */
+const SPEEDS = [0.8, 1, 1.2, 1.5] as const;
+
+/** Speak group: Replay, speak replies on or off, the voice mode and how fast she speaks. */
 export function SpeakQuickControls({
   voice,
 }: {
@@ -217,7 +282,6 @@ export function SpeakQuickControls({
   };
 }) {
   const prefs = usePreferences();
-  const { read, retry } = useDeviceRead();
   const [note, setNote] = useState("");
   // The "nothing was replayed" line fades after a few seconds; no timer runs while there is no line.
   useEffect(() => {
@@ -227,6 +291,8 @@ export function SpeakQuickControls({
   }, [note]);
   const speakOn = prefs.voice.speakReplies !== false;
   const mode = quickVoiceMode(prefs.voice);
+  const rate = prefs.voice.rate;
+  const speeds = SPEEDS.some((speed) => speed === rate) ? SPEEDS : [rate, ...SPEEDS];
   const stopped = voice.stopped === true;
   const liveHasReply = useAssistantSlice(selectHasReply);
   const hasReply = voice.captions ? Boolean(lastReplyText(voice.captions)) : liveHasReply;
@@ -238,69 +304,82 @@ export function SpeakQuickControls({
   });
   return (
     <>
-      <HudButton
-        icon={History}
-        label="Replay"
-        stableLabel="Replay last reply"
-        title={blocked || "Replay last reply: say her last answer again"}
-        disabled={Boolean(blocked)}
-        onClick={() => {
-          setNote(assistantMode.replayLastReply() ? "" : "Nothing was replayed.");
-        }}
-      />
-      <HudButton
-        icon={speakOn ? Volume2 : VolumeX}
-        label={speakOn ? "Speak replies" : "Replies silent"}
-        stableLabel="Speak replies"
-        active={speakOn}
-        title={
-          speakOn
-            ? "Speak replies is on: she says her answers in Auto mode. Click to keep them on screen only."
-            : "Speak replies is off: answers stay on screen. Click to hear them again."
-        }
-        onClick={() => preferences.setVoice({ speakReplies: !speakOn })}
-      />
-      <select
-        aria-label="Voice mode"
-        title={quickVoiceModeTitle(mode.value)}
-        value={mode.value}
-        onChange={(event) => {
-          const picked = event.target.value;
-          if (picked === "mixed") return;
-          preferences.setVoice(quickVoiceModePatch(sanitizeEngineMode(picked)));
-        }}
-        className={cn(QUICK_SELECT, mode.value === "local" && "text-accent")}
-      >
-        {mode.value === "mixed" ? (
-          <option value="mixed" disabled className="bg-background">
-            Mixed
-          </option>
-        ) : null}
-        {QUICK_MODE_OPTIONS.map((row) => (
-          <option key={row.value} value={row.value} className="bg-background">
-            {row.label}
-          </option>
-        ))}
-      </select>
-      {read.phase === "ready" ? (
-        <DeviceSelect
-          kind="speaker"
-          label="Speaker"
-          saved={prefs.voice.outputDeviceId}
-          list={read.outputs}
-          onPick={(id) => {
-            preferences.setVoice({ outputDeviceId: id });
-            void applySpeakerChoice().catch(() => undefined);
+      <BarItem id="replay" rank={3}>
+        <HudButton
+          icon={History}
+          label="Replay"
+          stableLabel="Replay last reply"
+          title={blocked || "Replay last reply: say her last answer again"}
+          disabled={Boolean(blocked)}
+          onClick={() => {
+            setNote(assistantMode.replayLastReply() ? "" : "Nothing was replayed.");
           }}
         />
-      ) : (
-        <DeviceNote kind="speaker" read={read} retry={retry} />
-      )}
-      {note ? (
-        <span role="status" className="text-meta-sm text-muted-foreground">
-          {note}
-        </span>
-      ) : null}
+        {note ? (
+          <span role="status" className="text-meta-sm text-muted-foreground">
+            {note}
+          </span>
+        ) : null}
+      </BarItem>
+      <BarItem id="voice-mode" rank={4}>
+        <label className="inline-flex items-center gap-1">
+          <Cpu className="size-3 text-muted-foreground" aria-hidden="true" />
+          <select
+            aria-label="Voice mode"
+            title={quickVoiceModeTitle(mode.value)}
+            value={mode.value}
+            onChange={(event) => {
+              const picked = event.target.value;
+              if (picked === "mixed") return;
+              preferences.setVoice(quickVoiceModePatch(sanitizeEngineMode(picked)));
+            }}
+            className={cn(QUICK_SELECT, mode.value === "local" && "text-accent")}
+          >
+            {mode.value === "mixed" ? (
+              <option value="mixed" disabled className="bg-background">
+                Mixed
+              </option>
+            ) : null}
+            {QUICK_MODE_OPTIONS.map((row) => (
+              <option key={row.value} value={row.value} className="bg-background">
+                {row.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </BarItem>
+      <BarItem id="speak-replies" rank={8}>
+        <HudButton
+          icon={speakOn ? Volume2 : VolumeX}
+          label={speakOn ? "Speak replies" : "Replies silent"}
+          stableLabel="Speak replies"
+          active={speakOn}
+          title={
+            speakOn
+              ? "Speak replies is on: she says her answers in Auto mode. Click to keep them on screen only."
+              : "Speak replies is off: answers stay on screen. Click to hear them again."
+          }
+          onClick={() => preferences.setVoice({ speakReplies: !speakOn })}
+        />
+      </BarItem>
+      <BarItem id="speed" rank={13}>
+        <label className="inline-flex items-center gap-1">
+          <Gauge className="size-3 text-muted-foreground" aria-hidden="true" />
+          <select
+            aria-label="Speaking speed"
+            title="How fast she speaks. Settings, Voice has the same value on a slider."
+            value={String(rate)}
+            onChange={(event) => setVoiceDelivery({ rate: Number(event.target.value) })}
+            className={QUICK_SELECT}
+          >
+            {speeds.map((speed) => (
+              <option key={speed} value={String(speed)} className="bg-background">
+                {speed}x
+              </option>
+            ))}
+          </select>
+        </label>
+      </BarItem>
     </>
   );
 }

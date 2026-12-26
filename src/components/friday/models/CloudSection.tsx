@@ -2,8 +2,6 @@ import { CatalogPanel } from "./blocks/CatalogPanel";
 import { FreeModels } from "./blocks/FreeModels";
 import { ProviderGroup } from "./blocks/ProviderGroup";
 import { ProvidersToolbar } from "./blocks/ProvidersToolbar";
-import { CloudKeys } from "./CloudKeys";
-import { CloudModelsSummary } from "./CloudModelsSummary";
 import { CloudSelection } from "./CloudSelection";
 import { ConnectPanel } from "./ConnectPanel";
 import { SectionBody } from "./SectionBody";
@@ -19,15 +17,13 @@ function CloudAllowlist() {
   return <CloudSelection models={registry.models} />;
 }
 
-/** Cloud: your keys, the free models, the models you allow, the catalogue and every provider. */
+/** Cloud: connect a provider and every key you gave, the free models, the models you allow, and the catalogue. */
 export function CloudSection() {
   return (
     <SectionBody
       section="cloud"
       blocks={{
-        keys: <CloudKeys />,
         free: <FreeModels />,
-        allowed: <CloudModelsSummary />,
         connect: <ConnectProvider />,
         allowlist: <CloudAllowlist />,
         browse: <CatalogPanel scope="cloud" />,

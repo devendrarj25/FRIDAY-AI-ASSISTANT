@@ -16,6 +16,7 @@
  */
 
 import { stageOff } from "./brain/stage-switches";
+import { pcModelPlan } from "./pc-model-plan";
 import { identity } from "./brain/identity";
 import { ruleMoment } from "./brain/rule-moment";
 import { noteWindow } from "./brain/rule-scope";
@@ -330,12 +331,16 @@ export async function refineTurnWithDispatchRole(
 /** The longest memory block a spoken turn carries. */
 const SPOKEN_MEMORY_CHARS = 800;
 const CHANNEL_LINE = /^This turn was (?:SPOKEN|TYPED):.*$/m;
+/** An ordinary mood says nothing a spoken turn has to read; any other one stays. */
+const CALM_LINE = /^Your current working state is "calm" \(interaction "neutral"\)\..*$/m;
 
 /**
  * The one spoken-reply rule. When the caller already added the voice-mode block (tone, pacing, pronunciation),
  * the length and markup limits are said there once; this keeps only what that block does not say.
  */
-function spokenRule(voiceBlockPresent: boolean): string {
+function spokenRule(voiceBlockPresent: boolean, brief = false): string {
+  if (brief && voiceBlockPresent)
+    return "AUTO MODE — you are speaking out loud. Give the direct answer first; if it is long, say one line and leave the rest on the screen.";
   return [
     "AUTO MODE — you are speaking out loud, like a phone voice assistant.",
     ...(voiceBlockPresent
@@ -366,6 +371,7 @@ export function prepareTurn(
 ): TurnDispatch {
   const mode = options.mode ?? "manual";
   const spoken = options.surface ? options.surface === "voice" : mode === "auto";
+  const brief = spoken && pcModelPlan.slowVoice();
   const tRecall = Date.now();
   const context = stageOff("context-recall")
     ? []
@@ -383,8 +389,10 @@ export function prepareTurn(
   // A spoken turn is lean: stable text first (the voice rule, the caller's language and voice lines), volatile
   // text last (memory, then the minute-rounded clock), so a prompt prefix can be reused and a slow CPU reads
   // less. The typed path keeps its full prompt.
-  if (spoken) parts.push(spokenRule(voiceBlockPresent));
+  if (spoken) parts.push(spokenRule(voiceBlockPresent, brief));
   else parts.push(systemContextPrompt());
+  // The caller's text starts with the fixed voice block, so it stands before the mood of this moment.
+  if (spoken && options.extra) parts.push(options.extra);
   // Read the owner's tone from what he actually wrote, and let FRIDAY's own
   // working state shape how she answers. Simulated states only — the fragment
   // itself forbids claiming human feelings.
@@ -392,14 +400,14 @@ export function prepareTurn(
     affect.observePrompt(prompt);
     const tone = affect.prompt();
     // The spoken rule already says how to pace a reply; the mood's own channel line would say it twice.
-    parts.push(
-      spoken
-        ? tone
-            .replace(CHANNEL_LINE, "")
-            .replace(/\n{2,}/g, "\n")
-            .trim()
-        : tone,
-    );
+    const said = spoken
+      ? tone
+          .replace(CHANNEL_LINE, "")
+          .replace(CALM_LINE, "")
+          .replace(/\n{2,}/g, "\n")
+          .trim()
+      : tone;
+    if (said) parts.push(said);
     if (!spoken) {
       const verdict = classifyPriority({ text: prompt });
       parts.push(
@@ -409,7 +417,6 @@ export function prepareTurn(
   } catch {
     /* affect is guidance, never a hard dependency of a turn */
   }
-  if (spoken && options.extra) parts.push(options.extra);
   const { own: ownContext, quoted: quotedContext } = splitQuotedLines(context);
   const boundedMemory = boundLines(ownContext, spoken ? SPOKEN_MEMORY_CHARS : 2400);
   if (boundedMemory.lines.length) {
@@ -462,7 +469,7 @@ export function prepareTurn(
   }
   return {
     system: identity.compile(parts.join("\n"), {
-      ...(spoken ? { lean: true } : {}),
+      ...(spoken ? { lean: true, ...(brief ? { brief: true } : {}) } : {}),
       moment: ruleMoment(prompt, spoken),
     }),
     modelIds: ids,

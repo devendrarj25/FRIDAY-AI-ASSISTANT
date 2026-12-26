@@ -9,7 +9,6 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { ChatTranscript } from "../../src/components/friday/ChatMessages";
 import { IconAction, LevelSwitch } from "../../src/components/friday/ChatToolbar";
-import { NeuralCircuit } from "../../src/components/friday/NeuralCircuit";
 import type { Message } from "../../src/lib/friday/brain-engine";
 import { Search } from "lucide-react";
 
@@ -18,13 +17,17 @@ const source = (path: string) => readFileSync(resolve(process.cwd(), path), "utf
 describe("Auto Mode HUD is a reserved row, not an overlay", () => {
   const ui = source("src/components/friday/AutoMode.tsx");
   const circuit = source("src/components/friday/NeuralCircuit.tsx");
+  const frame = source("src/components/friday/main-frame.tsx");
 
-  it("keeps voice badges and session stats in flex rows, not absolute overlays", () => {
-    expect(ui).toContain("flex min-h-0 flex-1 flex-col overflow-hidden");
+  it("keeps the voice bar in one row over the graphic and the numbers in one under it", () => {
     expect(ui).not.toContain("absolute left-3 top-3");
     expect(ui).not.toContain("absolute inset-x-3 bottom-3");
-    expect(ui).toContain("flex max-w-full shrink-0 flex-wrap items-center gap-1.5 px-3 pt-3");
-    expect(ui).toContain("flex shrink-0 flex-col gap-2 px-3 pb-3");
+    expect(ui).toMatch(
+      /<BarRowBox\s+keep="stop"\s+className="flex max-w-full shrink-0 flex-nowrap items-center gap-1\.5 overflow-x-clip/,
+    );
+    // Its own row, whose height the graphic's box does not include (chat-level.ts mainLayout, main-layout.test.ts).
+    expect(frame).toContain("hud-status absolute inset-x-0 flex select-none items-center");
+    expect(source("src/components/friday/MainWindow.tsx")).toContain("<HudStatusRow");
   });
 
   it("reuses the HudPanel toolbar wrap on the caption bar", () => {
@@ -33,10 +36,11 @@ describe("Auto Mode HUD is a reserved row, not an overlay", () => {
     );
   });
 
-  it("parks WORKING/IDLE on the HUD row in Auto Mode so it cannot cover Verification", () => {
-    expect(ui).toContain('{working ? "WORKING" : "IDLE"}');
-    expect(circuit).toContain("{large ? null : (");
-    expect(circuit).toContain("absolute right-3 top-3");
+  it("shows WORKING/IDLE on the status row in both modes, never over a card", () => {
+    expect(circuit).toContain('{working ? "WORKING" : "IDLE"}');
+    expect(circuit).not.toContain("absolute right-3 top-3");
+    expect(circuit).not.toContain("<HudBadge");
+    expect(frame).toContain("<HudBadge");
   });
 });
 
@@ -70,15 +74,14 @@ describe("Manual + Auto status stays on live stores", () => {
     expect(ui).toContain("useAssistantSlice(selectCaptions, shallowEqual)");
     expect(ui).toContain("useAssistantMode()");
     // The brain, the task ledger and the voice cue reach the HUD strip through the one selector hook.
-    expect(ui).toContain("useFridayHud(selectSession)");
-    expect(ui).toContain("useFridayHud(selectWorking)");
+    expect(source("src/components/friday/main-frame.tsx")).toContain("useFridayHud(selectSession)");
     expect(ui).toContain("useFridayHud(selectRunLabel)");
     expect(ui).not.toContain("useBrain()");
     expect(ui).not.toContain("useFridayLive()");
     const live = source("src/lib/friday/use-friday-live.ts");
-    expect(live).toContain("brain.subscribe(notify)");
-    expect(live).toContain("ledger.subscribe(notify)");
-    expect(live).toContain("assistantMode.subscribe(notify)");
+    expect(live).toMatch(/brain\.subscribe\(/);
+    expect(live).toMatch(/ledger\.subscribe\(/);
+    expect(live).toMatch(/assistantMode\.subscribe\(/);
   });
 
   it("does not offer hands-free or awake while a voice error is showing", () => {
@@ -90,68 +93,48 @@ describe("Manual + Auto status stays on live stores", () => {
 
 describe("Manual chat levels: Compact, Expanded, Full chat", () => {
   const route = source("src/routes/index.tsx");
+  const win = source("src/components/friday/MainWindow.tsx");
   const dock = source("src/components/friday/ChatDock.tsx");
-  const circuit = source("src/components/friday/NeuralCircuit.tsx");
 
-  it("Full chat (3) does not render the graphic; Expanded (2) fits it; ChatDock keeps its slot", () => {
-    expect(route).toContain("const chatSize = useChatLevel();");
-    expect(route).toContain("{chatSize === 3 ? null : (");
-    expect(route).toContain("<NeuralCircuit fit={chatSize === 2} />");
-    // The graphic panel and the mode-enter remount are unchanged.
-    expect(route).toContain(
-      "hud-panel relative min-h-0 flex-1 overflow-hidden rounded-lg rounded-b-none border-b-0",
-    );
-    expect(route).toContain('<div key={mode} className="mode-enter flex h-full min-h-0 flex-col">');
+  it("has one graphic for both modes and every level, outside everything a press replaces", () => {
     expect(route).toContain("<Stage />");
-    expect(route.indexOf("{chatSize === 3 ? null : (")).toBeLessThan(route.indexOf("<ChatDock />"));
-    expect(route.match(/<ChatDock \/>/g)).toHaveLength(1);
+    expect(route).toContain("<MainWindow />");
+    expect(win.match(/<NeuralCircuit /g)).toHaveLength(1);
+    expect(win).toContain("<NeuralCircuit parked={parked} onSelectNode={showNode} />");
+    expect(win).not.toMatch(/key=\{mode\}/);
+    expect(win.match(/<ChatDock \/>/g)).toHaveLength(1);
+    // No other screen of the app draws a graphic of its own.
+    for (const file of ["AutoMode.tsx", "ChatDock.tsx"])
+      expect(source(`src/components/friday/${file}`)).not.toContain("<NeuralCircuit");
   });
 
-  it("the transcript is squeezed only in Full chat, so an open search row never puts it on the composer", () => {
+  it("the transcript is a bounded column in the main window, so an open search row never puts it on the composer", () => {
     expect(source("src/components/friday/ChatMessages.tsx")).toContain(
-      'cn("relative", full && "flex min-h-0 flex-1 flex-col")',
+      'cn("relative", bounded && "flex min-h-0 flex-1 flex-col")',
     );
+    expect(dock).toContain("bounded={framed !== null || full}");
   });
 
-  it("Auto mode still uses the large graphic, untouched by the chat level", () => {
-    const auto = source("src/components/friday/AutoMode.tsx");
-    expect(auto).toContain("<NeuralCircuit large onSelectNode={selectCircuitNode} />");
-    expect(auto).not.toContain("useChatLevel");
-    // Manual scales only when asked (fit); Auto hides readout lines first and
-    // scales only when a bare box still cannot fit.
-    expect(circuit).toContain("maxDetails === 0");
-    expect(circuit).toContain("largeCircuitFitScale(stageW, stageH, viewportH, rem)");
-    expect(circuit).toContain(": fit\n      ? compactFit(stageW, stageH, viewportH, rem).scale");
-    const large = renderToStaticMarkup(createElement(NeuralCircuit, { large: true }));
-    expect(large).not.toContain("neural-circuit-compact");
-    // Unmeasured (static render): no scale, the graphic fills its stage.
-    expect(large).toContain("width:100%;height:100%");
-    expect(large).not.toContain("transform:scale(");
-    expect(large).toContain(
-      'class="neural-circuit relative isolate size-full overflow-hidden rounded-lg"',
-    );
-  });
-
-  it("Compact (1) renders the graphic exactly as Expanded does before any scale applies", () => {
-    const compact = renderToStaticMarkup(createElement(NeuralCircuit));
-    const expanded = renderToStaticMarkup(createElement(NeuralCircuit, { fit: true }));
-    expect(compact).toBe(expanded);
-    expect(compact.includes("IDLE") || compact.includes("WORKING")).toBe(true);
-    expect(compact).toContain("w-[420px] max-w-[38vh]");
-    expect(compact).toContain("width:100%;height:100%");
-  });
-
-  it("keeps Compact's preview height and the levels' heights and timing", () => {
-    expect(dock).toContain('level === 1 && "max-h-[7.5rem]"');
-    expect(dock).toContain('level === 2 && "max-h-[min(22rem,34vh)]"');
-    expect(dock).toContain("duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)]");
-    expect(source("src/components/friday/ChatMessages.tsx")).toContain('busy && "transition-none"');
+  it("changes size by moving, not by laying the page out on every frame", () => {
+    for (const file of [
+      "ChatDock.tsx",
+      "ChatMessages.tsx",
+      "AutoMode.tsx",
+      "MainWindow.tsx",
+      "main-frame.tsx",
+    ])
+      expect(source(`src/components/friday/${file}`), file).not.toMatch(
+        /transition-\[(?:max-)?(?:height|width)|(?<!:)transition-none|transition-all/,
+      );
+    expect(win).toContain("translateY(");
+    expect(win).toMatch(/duration: GLIDE_MS,\s*easing: GLIDE_EASE,\s*fill: "both"/);
     expect(dock).not.toContain("setExpanded");
     expect(dock).not.toContain("ChevronsUpDown");
   });
 
   it("keeps the composer uncontrolled with Enter to send and the IME check", () => {
-    expect(dock).toContain('defaultValue=""');
+    // The words of last time, from the store that outlives this component (composer-draft.test.ts).
+    expect(dock).toContain("defaultValue={composer.draft()}");
     expect(dock).not.toMatch(/<Textarea[^>]*\svalue=/);
     expect(dock).toContain('e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing');
     expect(dock).toContain("INPUT_MAX_PX");
@@ -187,6 +170,7 @@ describe("Manual chat levels: Compact, Expanded, Full chat", () => {
     expect(source("src/lib/friday/chat-history.ts").match(/const SESSION_KEY = /g)).toHaveLength(1);
     expect(dock).not.toContain("SESSION_KEY");
     expect(dock).toContain("library.subscribe(");
+    expect(source("src/components/friday/ChatMenus.tsx")).toContain("library.subscribe(");
     expect(dock).toContain("projectWorkspaces.subscribe(");
   });
 });
@@ -242,7 +226,9 @@ describe("Manual chat controls: labels, cursor, glass", () => {
     );
     expect(css).toContain(".friday-chat-messages {\n  cursor: auto;\n  user-select: text;\n}");
     expect(css).toContain(".chat-level-switch button {\n  cursor: pointer;\n}");
-    expect(css).toContain(".neural-circuit-compact {\n  cursor: default;\n  user-select: none;\n}");
+    expect(css).toContain(
+      ".hud-viewport .neural-circuit {\n  cursor: default;\n  user-select: none;\n}",
+    );
     // Only the Blur setting switches the Full chat blur off. Neon glow never does.
     expect(css).not.toContain("html.no-glow .friday-chat-full");
     expect(css).toContain("html.no-blur .friday-chat-full");

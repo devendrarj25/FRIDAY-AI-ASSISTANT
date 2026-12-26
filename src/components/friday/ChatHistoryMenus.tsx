@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   Copy,
@@ -35,7 +35,18 @@ import { copyText } from "@/lib/friday/clipboard";
  * components and read the transcript only when an item is used, so a streaming reply does not rebuild them.
  */
 
-export const HistoryMenu = memo(function HistoryMenu({
+/** The saved chats whose name or words hold every word that was typed. */
+export function findChats(sessions: Session[], query: string): Session[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return sessions;
+  return sessions.filter((s) => {
+    const text = `${s.title}\n${s.messages.map((m) => m.text).join("\n")}`.toLowerCase();
+    return words.every((word) => text.includes(word));
+  });
+}
+
+/** What the open menu shows. It exists only while the menu is open, so a closed one costs nothing. */
+function HistoryRows({
   sessions,
   history,
   onSwitch,
@@ -44,40 +55,76 @@ export const HistoryMenu = memo(function HistoryMenu({
   history: ChatHistory;
   onSwitch: (id: string) => void;
 }) {
+  const [query, setQuery] = useState("");
+  const found = useMemo(() => findChats(sessions, query), [sessions, query]);
+  return (
+    <>
+      <DropdownMenuLabel>Saved chats</DropdownMenuLabel>
+      {sessions.length ? (
+        <div className="px-2 pb-1">
+          <Input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            // The menu would take the letters for its own keyboard search; Escape and the arrows stay the menu's.
+            onKeyDown={(e) => {
+              if (e.key.length === 1 || e.key === "Backspace") e.stopPropagation();
+            }}
+            placeholder="Search saved chats"
+            aria-label="Search saved chats"
+            className="h-7 text-note"
+          />
+        </div>
+      ) : null}
+      {found.length === 0 ? (
+        <DropdownMenuItem disabled>
+          {sessions.length ? "No saved chat has these words" : "No saved chats yet"}
+        </DropdownMenuItem>
+      ) : (
+        found.map((s) => (
+          <DropdownMenuSub key={s.id}>
+            <DropdownMenuSubTrigger>
+              <span className="truncate">{s.title}</span>
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent>
+              <DropdownMenuItem onSelect={() => onSwitch(s.id)}>
+                <MessageSquarePlus className="size-4" /> Switch to this chat
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => history.beginRename(s.id)}>
+                <Pencil className="size-4" /> Rename
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                className="text-destructive"
+                onSelect={() => history.deleteSaved(s.id)}
+              >
+                <Trash2 className="size-4" /> Delete
+              </DropdownMenuItem>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        ))
+      )}
+    </>
+  );
+}
+
+export const HistoryMenu = memo(function HistoryMenu({
+  variant = "ghost",
+  ...props
+}: {
+  sessions: Session[];
+  history: ChatHistory;
+  onSwitch: (id: string) => void;
+  /** With its edge on the voice bar, like its neighbours there. */
+  variant?: "ghost" | "outline";
+}) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <IconAction icon={History} label="Chat history" below>
+        <IconAction icon={History} label="Chat history" below variant={variant}>
           <ChevronDown className="size-3" />
         </IconAction>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="max-h-72 w-64 overflow-y-auto">
-        <DropdownMenuLabel>Saved chats</DropdownMenuLabel>
-        {sessions.length === 0 ? (
-          <DropdownMenuItem disabled>No saved chats yet</DropdownMenuItem>
-        ) : (
-          sessions.map((s) => (
-            <DropdownMenuSub key={s.id}>
-              <DropdownMenuSubTrigger>
-                <span className="truncate">{s.title}</span>
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent>
-                <DropdownMenuItem onSelect={() => onSwitch(s.id)}>
-                  <MessageSquarePlus className="size-4" /> Switch to this chat
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => history.beginRename(s.id)}>
-                  <Pencil className="size-4" /> Rename
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  className="text-destructive"
-                  onSelect={() => history.deleteSaved(s.id)}
-                >
-                  <Trash2 className="size-4" /> Delete
-                </DropdownMenuItem>
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-          ))
-        )}
+        <HistoryRows {...props} />
       </DropdownMenuContent>
     </DropdownMenu>
   );

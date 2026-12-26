@@ -210,7 +210,7 @@ The contract tests that always run in `npm test`: `core/__tests__/project-indepe
 | `electron/` | the Windows program: windows, files, updates, keys | `character/`, `collections-guide/`, `handlers/`, `module-kit/` |
 | `installer/` | sources of Setup | `build/` |
 | `installer/build/` | Setup itself and its helpers |  |
-| `kernel/` | the service in Python: tools, memory, database, voice | `tests/` |
+| `kernel/` | the service in Python: tools, memory, database, voice | `tests/`, `voices/` |
 | `public/` | static files of the window | `character/` |
 | `releases/notes/` | published release notes |  |
 | `scripts/` | setup, build, update, Doctor and documents | `git-hooks/` |
@@ -897,6 +897,7 @@ Made from `PATHS` in `electron/friday-contract.cjs`. A name ending with `*` stan
 | `config/mcp-surface.json` | tools other programs may ask FRIDAY for | Comes with FRIDAY |  |  |
 | `config/memory-consolidation.json` | when memory is tidied | Comes with FRIDAY |  |  |
 | `config/memory-cues.json` | words that point to a memory | Comes with FRIDAY |  |  |
+| `config/model-runners.json` | which program runs an added or downloaded model | Comes with FRIDAY |  |  |
 | `config/models.yaml` | defaults of the model choice | Comes with FRIDAY |  |  |
 | `config/net-line-tiers.json` | how fast a line is | Comes with FRIDAY |  |  |
 | `config/production-capability-map.json` | what the installed app must be able to do | Comes with FRIDAY |  |  |

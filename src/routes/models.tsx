@@ -26,7 +26,13 @@ export const Route = createFileRoute("/models")({
   // search, so a key left out would let ?section=bogus through to the page.
   validateSearch: (search: Record<string, unknown>): ModelsLink & { tab?: undefined } => {
     const link = parseModelsSearch(search);
-    return { section: link.section, view: link.view, open: link.open, tab: undefined };
+    return {
+      section: link.section,
+      view: link.view,
+      open: link.open,
+      kind: link.kind,
+      tab: undefined,
+    };
   },
   component: ModelsPage,
 });

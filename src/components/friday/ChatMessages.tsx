@@ -1,8 +1,25 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  Fragment,
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { ArrowDown, Check, Copy, Pencil, RotateCcw } from "lucide-react";
 import type { Message, TurnExtras } from "@/lib/friday/brain-engine";
 import { brain } from "@/lib/friday/brain-engine";
-import { splitChatBlocks } from "@/lib/friday/chat-blocks";
+import {
+  answerBlocks,
+  answerPieces,
+  inlineOf,
+  type AnswerBlock,
+  type Inline,
+} from "@/lib/friday/chat-blocks";
 import {
   followsLatest,
   selectionHeldIn,
@@ -17,14 +34,20 @@ import type { OfferedAction } from "@/lib/friday/brain/tool-proposals";
 /**
  * The Manual-mode transcript. One row component serves all three chat
  * levels, so Compact and Expanded show exactly the same rows Full chat does.
- * Rows are memoised on the message object; the brain store replaces only the
- * message that changed, so a streaming reply re-renders one row, not all.
+ * Rows are memoised on the message object, and every function they get is one
+ * stable function. The words of a streaming reply come on the Brain's text
+ * channel and are read by the one line that shows them (AnswerBody), so a token
+ * draws that line and nothing else.
  */
 
 const regenerate = () => brain.regenerate();
 
 /** Within this many pixels of the bottom counts as "reading the newest". */
 const PIN_SLACK_PX = 24;
+/** Up to this many rows are all mounted; a longer chat starts with its newest ones and adds more when asked. */
+const ROWS_ALL = 300;
+const ROWS_FIRST = 120;
+const ROWS_MORE = 200;
 
 function CopyButton({
   text,
@@ -66,36 +89,205 @@ function CopyButton({
   );
 }
 
-/** FRIDAY's answer text: prose stays plain, fenced code gets its own box. */
-function AnswerBody({ text, className }: { text: string; className: string }) {
-  const blocks = splitChatBlocks(text);
-  if (!blocks.some((b) => b.kind === "code")) {
-    return <pre className={className}>{text}</pre>;
-  }
-  return (
-    <div className="space-y-1">
-      {blocks.map((block, i) =>
-        block.kind === "text" ? (
-          <pre key={i} className={className}>
-            {block.text}
-          </pre>
-        ) : (
-          <div
+/** The pieces of a line as elements. A link goes out through the window's own external opener. */
+function inlineNodes(pieces: Inline[]): ReactNode {
+  return pieces.map((piece, i) => {
+    switch (piece.t) {
+      case "text":
+        return <Fragment key={i}>{piece.text}</Fragment>;
+      case "code":
+        return (
+          <code key={i} className="rounded-sm bg-primary/10 px-1 font-mono text-[0.92em]">
+            {piece.text}
+          </code>
+        );
+      case "bold":
+        return (
+          <strong key={i} className="font-semibold text-foreground">
+            {inlineNodes(piece.kids)}
+          </strong>
+        );
+      case "italic":
+        return <em key={i}>{inlineNodes(piece.kids)}</em>;
+      case "strike":
+        return <s key={i}>{inlineNodes(piece.kids)}</s>;
+      case "link":
+        return (
+          <a
             key={i}
-            className="overflow-hidden rounded-surface border border-primary/20 bg-surface"
+            href={piece.href}
+            title={piece.href}
+            target="_blank"
+            rel="noreferrer"
+            className="text-primary underline decoration-primary/40 underline-offset-2 hover:decoration-primary"
           >
-            <div className="flex items-center justify-between border-b border-primary/10 px-2 py-0.5">
-              <span className="label-xs text-note-sm text-muted-foreground">
-                {block.lang || "code"}
+            {inlineNodes(piece.kids)}
+          </a>
+        );
+    }
+  });
+}
+const Line = memo(function Line({ text }: { text: string }) {
+  return <>{inlineNodes(inlineOf(text))}</>;
+});
+
+const CELL_ALIGN = { left: "text-left", center: "text-center", right: "text-right" } as const;
+
+function Block({ block, className }: { block: AnswerBlock; className: string }) {
+  switch (block.k) {
+    case "text":
+      return (
+        <p className={className}>
+          <Line text={block.text} />
+        </p>
+      );
+    case "heading":
+      return (
+        <p
+          role="heading"
+          aria-level={Math.min(6, block.level + 2)}
+          className={cn(
+            className,
+            "font-semibold text-primary",
+            block.level <= 2 && "text-[1.1em]",
+          )}
+        >
+          <Line text={block.text} />
+        </p>
+      );
+    case "list":
+      return (
+        <ul className={cn(className, "space-y-0.5")}>
+          {block.items.map((item, i) => (
+            <li
+              key={i}
+              className="flex gap-1.5"
+              style={item.depth ? { paddingInlineStart: `${item.depth * 1.1}rem` } : undefined}
+            >
+              <span className="shrink-0 text-primary">
+                {item.done === undefined ? item.marker : item.done ? "☑" : "☐"}
               </span>
-              <CopyButton text={block.code} label="Copy code" />
-            </div>
-            <pre className="overflow-x-auto p-2 text-data leading-relaxed text-foreground/90">
-              <code>{block.code}</code>
-            </pre>
+              <span className="min-w-0">
+                <Line text={item.text} />
+              </span>
+            </li>
+          ))}
+        </ul>
+      );
+    case "quote":
+      return (
+        <blockquote className={cn(className, "border-l-2 border-primary/30 pl-2.5 opacity-90")}>
+          <Line text={block.text} />
+        </blockquote>
+      );
+    case "rule":
+      return <hr className="border-primary/20" />;
+    case "table":
+      return (
+        <div className="max-w-full overflow-x-auto rounded-surface border border-primary/20">
+          <table className={cn(className, "w-full border-collapse")}>
+            <thead>
+              <tr className="bg-primary/8">
+                {block.head.map((cell, i) => (
+                  <th
+                    key={i}
+                    className={cn(
+                      "border-b border-primary/20 px-2 py-1 font-semibold text-primary",
+                      CELL_ALIGN[block.align[i] ?? "left"],
+                    )}
+                  >
+                    <Line text={cell} />
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {block.rows.map((row, i) => (
+                <tr key={i} className="border-t border-primary/10">
+                  {row.map((cell, j) => (
+                    <td
+                      key={j}
+                      className={cn("px-2 py-1 align-top", CELL_ALIGN[block.align[j] ?? "left"])}
+                    >
+                      <Line text={cell} />
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+    case "code":
+      return (
+        <div className="overflow-hidden rounded-surface border border-primary/20 bg-surface">
+          <div className="flex items-center justify-between border-b border-primary/10 px-2 py-0.5">
+            <span className="label-xs text-note-sm text-muted-foreground">
+              {block.lang || "code"}
+            </span>
+            <CopyButton text={block.code} label="Copy code" />
           </div>
-        ),
-      )}
+          <pre className="overflow-x-auto p-2 text-data leading-relaxed text-foreground/90">
+            <code>{block.code}</code>
+          </pre>
+        </div>
+      );
+  }
+}
+
+const AnswerPiece = memo(function AnswerPiece({
+  text,
+  className,
+}: {
+  text: string;
+  className: string;
+}) {
+  return answerBlocks(text).map((block, i) => (
+    <Block key={i} block={block} className={className} />
+  ));
+});
+
+/** Wake at most once per frame, and not at all while the window is hidden: the newest words are read when it is back. */
+function subscribeWords(wake: () => void): () => void {
+  let frame = 0;
+  const off = brain.subscribeText(() => {
+    if (frame) return;
+    frame = window.requestAnimationFrame(() => {
+      frame = 0;
+      wake();
+    });
+  });
+  return () => {
+    off();
+    if (frame) window.cancelAnimationFrame(frame);
+  };
+}
+const nothingToHear = () => () => undefined;
+
+/**
+ * FRIDAY's answer text: prose with its headings, lists and tables; fenced code gets its own box. The reply that is being
+ * written reads its words from the Brain's text channel, and what stands before its last piece is not drawn again.
+ */
+function AnswerBody({
+  message,
+  live,
+  className,
+}: {
+  message: Message;
+  live: boolean;
+  className: string;
+}) {
+  const read = () => {
+    const words = live ? brain.getText() : null;
+    return words?.messageId === message.id ? words.text : message.text;
+  };
+  const text = useSyncExternalStore(live ? subscribeWords : nothingToHear, read, read);
+  const pieces = useMemo(() => answerPieces(text), [text]);
+  return (
+    <div className="chat-answer space-y-1.5">
+      {pieces.map((piece, i) => (
+        <AnswerPiece key={i} text={piece} className={className} />
+      ))}
     </div>
   );
 }
@@ -185,6 +377,8 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   onChip,
   onOpen,
   onOffer,
+  quiet = true,
+  live = false,
 }: {
   message: Message;
   userBubbleClass: string;
@@ -193,15 +387,19 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   answerSize: "text-xs" | "text-sm";
   /** Only the last FRIDAY answer, and only while no turn is running. */
   canRegenerate: boolean;
+  /** False while a turn runs: chips and offers wait then (the functions stay the same ones, so no row is drawn anew). */
+  quiet?: boolean;
+  /** This row is the reply that is being written now. */
+  live?: boolean;
   /** Only the owner's newest typed message, and only while no turn is running. */
   onEdit?: ((message: Message) => void) | undefined;
   /** This reply's owner-only output and suggested replies (BrainState.turnExtras), shown in this bubble only. */
   extras?: TurnExtras | undefined;
-  /** Sends a suggested reply as the owner's next turn; absent while a turn runs. */
+  /** Sends a suggested reply as the owner's next turn. */
   onChip?: ((prompt: string) => void) | undefined;
   /** Opens the page an answer points to. */
   onOpen?: ((route: string) => void) | undefined;
-  /** Runs a change a model asked for; absent while a turn runs. */
+  /** Runs a change a model asked for. */
   onOffer?: ((runId: string, key: string) => void) | undefined;
 }) {
   if (message.role === "user") {
@@ -233,6 +431,11 @@ export const ChatMessageRow = memo(function ChatMessageRow({
       </div>
     );
   }
+  const answerClass = cn(
+    "whitespace-pre-wrap break-words font-sans leading-relaxed",
+    answerSize,
+    full ? "text-foreground/90" : "text-muted-foreground",
+  );
   return (
     <div
       className={cn(
@@ -266,16 +469,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
           </span>
         ) : null}
       </div>
-      {message.text ? (
-        <AnswerBody
-          text={message.text}
-          className={cn(
-            "whitespace-pre-wrap font-sans leading-relaxed",
-            answerSize,
-            full ? "text-foreground/90" : "text-muted-foreground",
-          )}
-        />
-      ) : null}
+      {message.text ? <AnswerBody message={message} live={live} className={answerClass} /> : null}
       {extras?.ownerOnly?.map((row, index) => (
         <div
           key={`own-${index}`}
@@ -294,7 +488,9 @@ export const ChatMessageRow = memo(function ChatMessageRow({
           key={offer.key}
           offer={offer}
           answerSize={answerSize}
-          onRun={onOffer && message.runId ? () => onOffer(message.runId!, offer.key) : undefined}
+          onRun={
+            quiet && onOffer && message.runId ? () => onOffer(message.runId!, offer.key) : undefined
+          }
         />
       ))}
       {extras?.chips?.length || extras?.links?.length ? (
@@ -303,7 +499,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
             <button
               key={chip.prompt}
               type="button"
-              disabled={!onChip}
+              disabled={!quiet || !onChip}
               title={`Send "${chip.prompt}"`}
               onClick={() => onChip?.(chip.prompt)}
               className={CHIP}
@@ -345,6 +541,8 @@ export function ChatTranscript({
   empty,
   className,
   onEditLast,
+  runId = null,
+  bounded = level === 3,
   extras,
   onChip,
   onOpen,
@@ -369,11 +567,18 @@ export function ChatTranscript({
   userBubbleClass: string;
   empty: string;
   className: string;
+  /** The turn that runs now: its reply is read from the Brain's text channel. */
+  runId?: string | null;
+  /** The transcript scrolls inside the room it is given (the main window), instead of growing with its text. */
+  bounded?: boolean;
   /** Puts the owner's last message back in the composer to change and send again. */
   onEditLast?: (message: Message) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const columnRef = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
+  /** The owner has text selected in here: the view holds still for him. */
+  const held = useRef(false);
   const [away, setAway] = useState(false);
   const full = level === 3;
   const answerSize = full && bubbleStyle !== "Compact" ? "text-sm" : "text-xs";
@@ -381,49 +586,82 @@ export function ChatTranscript({
   // message of the whole conversation, never on a filtered search result.
   const newest = conversation[conversation.length - 1];
   const regenerateId = newest?.role === "friday" ? newest.id : undefined;
+  const liveId =
+    busy && newest?.role === "friday" && newest.runId === runId ? newest.id : undefined;
   // Edit-and-resend is for the owner's newest typed message while the chat is quiet.
-  const lastOwn = [...conversation].reverse().find((m) => m.role === "user");
+  const lastOwn = conversation.filter((m) => m.role === "user").pop();
   const editId = !busy && lastOwn && !lastOwn.via && onEditLast ? lastOwn.id : undefined;
   const seen = useRef<TranscriptMark>({});
 
+  // A very long chat mounts its newest rows; the rest is one press away. The whole transcript stays in the store.
+  const first = conversation[0]?.id;
+  const [older, setOlder] = useState<{ chat: string | undefined; more: number }>({
+    chat: first,
+    more: 0,
+  });
+  const more = older.chat === first ? older.more : 0;
+  const hidden = messages.length > ROWS_ALL ? Math.max(0, messages.length - ROWS_FIRST - more) : 0;
+  const rows = hidden ? messages.slice(hidden) : messages;
+  /** How far the view was from the end when older rows were asked for: it is put back there once they stand. */
+  const keepFromEnd = useRef<number | null>(null);
+
   const toBottom = useCallback(() => {
-    const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    // The browser stops at the end by itself: asking for the height first would lay the page out again.
+    if (scrollRef.current) scrollRef.current.scrollTop = 1e9;
   }, []);
 
   // Before paint, so a new chunk never flashes one frame above the bottom.
   useLayoutEffect(() => {
-    const mark: TranscriptMark = {
-      first: conversation[0]?.id,
-      last: newest?.id,
-      lastRole: newest?.role,
-    };
+    const mark: TranscriptMark = { first, last: newest?.id, lastRole: newest?.role };
     if (followsLatest(pinned.current, seen.current, mark)) {
       pinned.current = true;
       setAway(false);
       // Selecting text while a reply streams holds the view still.
-      const held =
-        typeof window !== "undefined" && selectionHeldIn(scrollRef.current, window.getSelection());
-      if (!held) toBottom();
+      if (!held.current) toBottom();
     }
     seen.current = mark;
-  }, [messages, conversation, newest, level, toBottom]);
+  }, [messages, first, newest, level, toBottom]);
 
-  // The height animates between levels; follow it to the end only if pinned.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (el && keepFromEnd.current !== null) el.scrollTop = el.scrollHeight - keepFromEnd.current;
+    keepFromEnd.current = null;
+  }, [hidden]);
+
+  // The text or the box got another size (new words, another level, a row that opened): stay at the newest line, or
+  // keep the line he is reading where it is. The observer runs after layout and before paint, so nothing is measured twice.
   useEffect(() => {
     const el = scrollRef.current;
-    if (!el) return;
-    const onEnd = () => {
-      if (pinned.current) toBottom();
-    };
-    el.addEventListener("transitionend", onEnd);
-    return () => el.removeEventListener("transitionend", onEnd);
+    const column = columnRef.current;
+    if (!el || !column || typeof ResizeObserver === "undefined") return;
+    let height = el.clientHeight;
+    const ro = new ResizeObserver(() => {
+      const next = el.clientHeight;
+      if (pinned.current) {
+        if (!held.current) toBottom();
+      } else if (next !== height) el.scrollTop += height - next;
+      height = next;
+    });
+    ro.observe(el);
+    ro.observe(column);
+    return () => ro.disconnect();
   }, [toBottom]);
 
+  // Asked when the selection changes, not for every word that arrives: reading it lays the page out.
+  useEffect(() => {
+    const note = () => {
+      held.current = selectionHeldIn(
+        scrollRef.current as Parameters<typeof selectionHeldIn>[0],
+        window.getSelection(),
+      );
+    };
+    document.addEventListener("selectionchange", note);
+    return () => document.removeEventListener("selectionchange", note);
+  }, []);
+
   return (
-    // Only the full chat is a bounded column. In the smaller ones the panel grows with its parts: with `min-h-0` the
-    // search row was taken out of the transcript, which then lay over the composer.
-    <div className={cn("relative", full && "flex min-h-0 flex-1 flex-col")}>
+    // The transcript takes what the other rows leave: a bounded column in the main window and in the full chat.
+    <div data-glide-text className={cn("relative", bounded && "flex min-h-0 flex-1 flex-col")}>
       <div
         ref={scrollRef}
         role="log"
@@ -438,13 +676,26 @@ export function ChatTranscript({
           pinned.current = atBottom;
           if (away === atBottom) setAway(!atBottom);
         }}
-        className={cn("friday-chat-messages", className, busy && "transition-none")}
+        className={cn("friday-chat-messages", className)}
       >
-        <div className={cn("space-y-2", full && "mx-auto w-full max-w-[96rem]")}>
+        <div ref={columnRef} className={cn("space-y-2", full && "mx-auto w-full max-w-[96rem]")}>
           {messages.length === 0 ? (
             <p className="py-3 text-center text-meta text-muted-foreground">{empty}</p>
           ) : null}
-          {messages.map((m) => (
+          {hidden ? (
+            <button
+              type="button"
+              onClick={() => {
+                const el = scrollRef.current;
+                if (el) keepFromEnd.current = el.scrollHeight - el.scrollTop;
+                setOlder({ chat: first, more: more + ROWS_MORE });
+              }}
+              className={cn(CHIP, "mx-auto block")}
+            >
+              Earlier messages ({hidden})
+            </button>
+          ) : null}
+          {rows.map((m) => (
             <ChatMessageRow
               key={m.id}
               message={m}
@@ -455,9 +706,12 @@ export function ChatTranscript({
               canRegenerate={!busy && m.id === regenerateId}
               onEdit={m.id === editId ? onEditLast : undefined}
               extras={m.role === "friday" && m.runId ? extras?.[m.runId] : undefined}
-              onChip={busy ? undefined : onChip}
+              // Only a row that has something to press hears that a turn started or ended.
+              quiet={m.role === "friday" && m.runId && extras?.[m.runId] ? !busy : true}
+              live={m.id === liveId}
+              onChip={onChip}
               onOpen={onOpen}
-              onOffer={busy ? undefined : onOffer}
+              onOffer={onOffer}
             />
           ))}
           {busy && (!newest || newest.role === "user" || !newest.text) ? <TypingDots /> : null}

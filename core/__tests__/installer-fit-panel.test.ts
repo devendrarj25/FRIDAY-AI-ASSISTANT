@@ -378,7 +378,7 @@ describe("wiring", () => {
 
   it("mounts once on the Install Manager and once on the Models page, and the voice packs read the same store", () => {
     expect(installPageSource()).toContain('<InstallerFitPanel scope="installManager" />');
-    expect(modelsSource()).toContain('<InstallerFitPanel scope="models" />');
+    expect(modelsSource()).toContain('<InstallerFitPanel scope="modelEngines" />');
     const voice = read("src/components/friday/VoicePacksCard.tsx");
     expect(voice).toContain("useInstallerCatalog().catalog");
     expect(voice).toContain("bundleFit(");

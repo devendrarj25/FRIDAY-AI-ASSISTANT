@@ -17,18 +17,25 @@ import {
   DEFAULT_HINDI_VOICE,
   INDIAN_FEMALE_VOICES,
   PREVIEW_LINES,
+  AUTO_MOOD,
+  PITCH_LIMIT_ST,
   VOICE_PRESETS,
-  detectPreset,
-  pitchOffsetHz,
+  pitchFactor,
+  pitchLine,
+  pitchSemitones,
 } from "@/lib/friday/voice-presets";
+import { cleanMood } from "@/lib/friday/voice-engine/identity-prefs";
+
+/** Auto first, then her moods: the same list the FRIDAY voice card offers. */
+const MOODS = [AUTO_MOOD, ...VOICE_PRESETS];
 
 const SELECT =
   "hud-tile mt-1 w-full rounded-ctl border border-primary/25 bg-transparent px-2.5 py-1.5 font-mono text-xs text-foreground";
 
 /**
  * Settings → Voice → FRIDAY's voice. One place for how FRIDAY sounds: a female Indian voice for Hindi and one for
- * English (she switches per sentence, so Hinglish is spoken by both), a delivery preset, the three sliders, and
- * preview buttons for Hindi, English and Hinglish. The shipped choice is Swara, Neerja and the natural preset.
+ * English (she switches per sentence, so Hinglish is spoken by both), her mood, the three sliders, and
+ * preview buttons for Hindi, English and Hinglish. The shipped choice is Swara, Neerja and Auto mood.
  */
 export function FridayVoice() {
   const prefs = usePreferences();
@@ -37,7 +44,7 @@ export function FridayVoice() {
   const english = INDIAN_FEMALE_VOICES.filter((row) => row.lang === "en-IN");
   const hindiVoice = voice.hindiVoice || DEFAULT_HINDI_VOICE;
   const englishVoice = voice.englishVoice || DEFAULT_ENGLISH_VOICE;
-  const current = detectPreset(voice);
+  const current = cleanMood(voice.voiceMood);
 
   const pick = (kind: "hindi" | "english", id: string) => {
     preferences.setVoice(kind === "hindi" ? { hindiVoice: id } : { englishVoice: id });
@@ -50,14 +57,15 @@ export function FridayVoice() {
     }
   };
 
-  const preview = (line: string, lang: string, name: string) => {
+  /** Heard with the voice in use, whichever engine speaks now: never with an online voice he does not get in a reply. */
+  const preview = (line: string, lang: string) => {
     const blocked = speechBlockedReason();
     if (blocked) {
       toast.error(blocked);
       return;
     }
     const ok = speakSample(line, {
-      voiceName: name,
+      voiceName: "",
       lang,
       rate: voice.rate,
       pitch: voice.pitch,
@@ -113,11 +121,12 @@ export function FridayVoice() {
       <div className="mt-3">
         <p className="label-xs text-muted-foreground">Delivery</p>
         <div className="mt-1 flex flex-wrap gap-2">
-          {VOICE_PRESETS.map((preset) => (
+          {MOODS.map((preset) => (
             <Button
-              key={preset.id}
+              key={preset.id || "auto"}
               size="sm"
               variant={current === preset.id ? "default" : "outline"}
+              aria-pressed={current === preset.id}
               title={preset.hint}
               onClick={() => applyVoicePreset(preset.id)}
             >
@@ -125,9 +134,8 @@ export function FridayVoice() {
             </Button>
           ))}
           <span className="self-center text-meta-sm text-muted-foreground">
-            {current === "custom"
-              ? "Custom: the sliders were moved."
-              : VOICE_PRESETS.find((row) => row.id === current)?.hint}
+            {MOODS.find((row) => row.id === current)?.hint}
+            {voice.voicePreset === "custom" ? " Your sliders come on top." : ""}
           </span>
         </div>
       </div>
@@ -143,11 +151,12 @@ export function FridayVoice() {
         />
         <TuneRow
           label="Pitch"
-          value={voice.pitch}
-          min={0.7}
-          max={1.3}
-          detail={`${voice.pitch.toFixed(2)} (${pitchOffsetHz(voice.pitch) >= 0 ? "+" : ""}${pitchOffsetHz(voice.pitch)} Hz)`}
-          onChange={(pitch) => setVoiceDelivery({ pitch })}
+          value={pitchSemitones(voice.pitch)}
+          min={-PITCH_LIMIT_ST}
+          max={PITCH_LIMIT_ST}
+          step={0.25}
+          detail={pitchLine(voice.pitch)}
+          onChange={(semitones) => setVoiceDelivery({ pitch: pitchFactor(semitones) })}
         />
         <TuneRow
           label="Volume"
@@ -160,24 +169,16 @@ export function FridayVoice() {
       </div>
 
       <div className="mt-3 flex flex-wrap gap-2">
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => preview(PREVIEW_LINES.hi, "hi-IN", hindiVoice)}
-        >
+        <Button size="sm" variant="outline" onClick={() => preview(PREVIEW_LINES.hi, "hi-IN")}>
           <Mic className="size-4" /> Hear Hindi
         </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => preview(PREVIEW_LINES.en, "en-IN", englishVoice)}
-        >
+        <Button size="sm" variant="outline" onClick={() => preview(PREVIEW_LINES.en, "en-IN")}>
           <Mic className="size-4" /> Hear English
         </Button>
         <Button
           size="sm"
           variant="outline"
-          onClick={() => preview(PREVIEW_LINES.hinglish, "hi-IN", "")}
+          onClick={() => preview(PREVIEW_LINES.hinglish, "hi-IN")}
         >
           <Mic className="size-4" /> Hear Hinglish
         </Button>
@@ -187,7 +188,7 @@ export function FridayVoice() {
           onClick={() => {
             resetToBestVoice();
             void preferences.flush();
-            toast.success("FRIDAY's voice is back to Swara, Neerja and the natural delivery");
+            toast.success("FRIDAY's voice is back to her own, on Auto mood");
           }}
         >
           <RotateCcw className="size-4" /> Reset to the best voice

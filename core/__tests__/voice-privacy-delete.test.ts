@@ -17,6 +17,14 @@ const paths = req("../../electron/friday-paths.cjs") as {
   setFallbackRoot: (dir?: string) => string;
 };
 const privacy = req("../../electron/voice-privacy.cjs") as {
+  grantConsent: () => { ok: boolean };
+  deleteVoiceData: () => Promise<{
+    ok: boolean;
+    removed: number;
+    failed: number;
+    enrolled: boolean;
+    left?: string[];
+  }>;
   clearVoiceData: () => {
     ok: boolean;
     removed: number;
@@ -193,11 +201,63 @@ describe("delete voice data clears the voiceprint and the audio caches", () => {
   });
 });
 
+describe("the Delete voice data button deletes what its dialog says", () => {
+  it("removes the recordings, the profile, kept clips, the hearing log and voices made from his own voice", async () => {
+    privacy.useForTests({
+      tmpdir: () => sys,
+      enroll: {
+        status: () => {
+          const kept = fs.existsSync(path.join(root, "preferences", "voice-enrollment"));
+          return { counts: { total: kept ? 2 : 0 }, profile: { built: kept } };
+        },
+        forget: async () =>
+          fs.rmSync(path.join(root, "preferences", "voice-enrollment"), { recursive: true }),
+      },
+    });
+    privacy.grantConsent();
+    const enrolment = path.join(root, "preferences", "voice-enrollment");
+    const library = path.join(root, "voices", "library");
+    const mine = [
+      seed(path.join(enrolment, "samples"), "en-1-1.wav"),
+      seed(enrolment, "profile.enc", "{}"),
+      seed(root, "voiceprint.json", "{}"),
+      seed(path.join(root, "debug", "reports", "utterances"), "u1.wav"),
+      seed(path.join(root, "debug", "reports"), "voice-hearing.jsonl", "{}"),
+      seed(path.join(library, "my-voice"), "voice.json", '{"consent":{"source":"own"}}'),
+      seed(path.join(root, "cache", "tts"), `${HEX40}.mp3`),
+    ];
+    const his = [
+      seed(path.join(library, "made-one"), "voice.json", '{"consent":{"source":"made"}}'),
+      seed(path.join(root, "debug", "reports"), "other.jsonl", "{}"),
+    ];
+    const out = await privacy.deleteVoiceData();
+    expect(out).toMatchObject({ ok: true, failed: 0, enrolled: false, left: [] });
+    expect(out.removed).toBeGreaterThanOrEqual(6);
+    for (const file of mine) expect(fs.existsSync(file), file).toBe(false);
+    for (const file of his) expect(fs.existsSync(file), file).toBe(true);
+  });
+
+  it("names what stayed instead of saying it is gone", async () => {
+    privacy.useForTests({
+      tmpdir: () => sys,
+      enroll: {
+        status: () => ({ counts: { total: 1 }, profile: { built: true } }),
+        forget: async () => {
+          throw new Error("in use");
+        },
+      },
+    });
+    seed(path.join(root, "preferences", "voice-enrollment"), "profile.enc", "{}");
+    const out = await privacy.deleteVoiceData();
+    expect(out).toMatchObject({ ok: false, enrolled: true, left: ["voice enrolment"] });
+  });
+});
+
 describe("the IPC handler uses it", () => {
-  it("answers voice:voiceprint-clear with the privacy module's clear, not a bare voiceprint delete", () => {
+  it("answers voice:voiceprint-clear with the whole delete, not with the caches alone", () => {
     const main = fs.readFileSync(path.join(__dirname, "../../electron/main.cjs"), "utf8");
     expect(main).toMatch(
-      /ipcMain\.handle\("voice:voiceprint-clear",\s*\(\)\s*=>\s*voicePrivacy\.clearVoiceData\(\)\)/,
+      /ipcMain\.handle\("voice:voiceprint-clear",\s*\(\)\s*=>\s*voicePrivacy\.deleteVoiceData\(\)\)/,
     );
   });
 });

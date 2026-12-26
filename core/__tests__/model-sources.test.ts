@@ -4,15 +4,16 @@ import os from "node:os";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import { modelCatalog, modelById } from "@/lib/friday/model-catalog";
+import { runnerFor } from "@/lib/friday/model-runners";
 import { downloadSources, sourceCount } from "@/lib/friday/model-sources";
 
 const require = createRequire(import.meta.url);
 const download = require(path.resolve(__dirname, "..", "..", "electron", "model-download.cjs"));
 
 describe("multi-source downloads", () => {
-  it("gives every local catalog model at least one real source", () => {
+  it("gives every local catalog model something here runs at least one real source", () => {
     const orphans = modelCatalog
-      .filter((m) => m.kind === "local")
+      .filter((m) => m.kind === "local" && runnerFor(m).runner)
       .filter((m) => sourceCount(m.id) === 0)
       .map((m) => m.id);
     expect(orphans).toEqual([]);

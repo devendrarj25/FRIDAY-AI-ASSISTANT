@@ -327,9 +327,11 @@ export const FLOW_REGISTRY = {
     "voice.approvalTtlSec",
     "voice.audioPins",
     "voice.audioTuning",
+    "voice.captionScript",
     "voice.cloudVoice",
     "voice.cloudVoiceByProvider",
     "voice.confirmLevel",
+    "voice.defaultsRev",
     "voice.duckOthers",
     "voice.eagerTurn",
     "voice.earEngines",
@@ -354,6 +356,7 @@ export const FLOW_REGISTRY = {
     "voice.interruptGate",
     "voice.itn",
     "voice.keepUtteranceWavs",
+    "voice.learnOwnerVoice",
     "voice.listenStyle",
     "voice.liveConversation",
     "voice.liveWake",
@@ -379,12 +382,14 @@ export const FLOW_REGISTRY = {
     "voice.realtimeExperiment",
     "voice.recogniseMyVoice",
     "voice.recognitionLang",
+    "voice.replyLength",
     "voice.speakReplies",
     "voice.speakerMode",
     "voice.speakingEngine",
     "voice.speechLang",
     "voice.speechPrep",
     "voice.stageModes",
+    "voice.strangerReply",
     "voice.streamEngine",
     "voice.sttMultilingual",
     "voice.sttSize",
@@ -1755,6 +1760,10 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "models:inspect-import",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "models:inventory",
       file: "electron/main.cjs",
     },
@@ -1780,6 +1789,10 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "models:manual-fallback",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "models:pc-plan",
       file: "electron/main.cjs",
     },
     {
@@ -1816,6 +1829,10 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "models:remove",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "models:remove-import",
       file: "electron/main.cjs",
     },
     {
@@ -1903,6 +1920,10 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "models:set-voice-route",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "models:show",
       file: "electron/main.cjs",
     },
@@ -1936,6 +1957,10 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "models:verify-capabilities",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "models:voice-route",
       file: "electron/main.cjs",
     },
     {
@@ -2899,6 +2924,10 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "voice:neural-speak-stream",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "voice:neural-status",
       file: "electron/main.cjs",
     },
@@ -2908,6 +2937,30 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "voice:open-mic-privacy",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "voice:own-check",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "voice:own-list",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "voice:own-make",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "voice:own-remove",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "voice:own-rename",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "voice:own-sample",
       file: "electron/main.cjs",
     },
     {
@@ -2984,10 +3037,6 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "voice:voiceprint-clear",
-      file: "electron/main.cjs",
-    },
-    {
-      channel: "voice:voiceprint-status",
       file: "electron/main.cjs",
     },
     {
@@ -3523,6 +3572,10 @@ export const FLOW_REGISTRY = {
     {
       kind: "single",
       file: "kernel/file_tools.py",
+    },
+    {
+      kind: "speaks",
+      file: "kernel/voice_pin_selftest.py",
     },
     {
       kind: "speech",
@@ -4671,6 +4724,12 @@ export const FLOW_REGISTRY = {
       id: "flux-schnell",
       kind: "model",
       name: "FLUX.1 [schnell]",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
+      id: "friday-live-voice",
+      kind: "model",
+      name: "FRIDAY Voice Live",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
@@ -6344,7 +6403,7 @@ export const FLOW_REGISTRY = {
     {
       id: "speaker-wespeaker",
       kind: "model",
-      name: "FRIDAY Speaker (candidate)",
+      name: "FRIDAY Speaker",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
@@ -7424,16 +7483,16 @@ export const FLOW_REGISTRY = {
       total: 32,
     },
     options: {
-      mapped: 205,
-      total: 205,
+      mapped: 210,
+      total: 210,
     },
     capabilities: {
-      mapped: 613,
-      total: 613,
+      mapped: 614,
+      total: 614,
     },
     ipc: {
-      mapped: 675,
-      total: 675,
+      mapped: 686,
+      total: 686,
     },
     kernel: {
       mapped: 14,

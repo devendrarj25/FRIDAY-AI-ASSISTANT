@@ -121,3 +121,25 @@ def test_a_missing_or_bad_class_value_falls_back_to_the_plain_value(monkeypatch,
     assert router.embed_keep_alive() == "2m"
     _classed(tmp_path, monkeypatch, "not a table", keep_alive="25m")
     assert router.ollama_keep_alive(_model("ollama:llama3")) == "25m"
+
+
+def test_what_the_desktop_sends_with_a_turn_wins_over_the_class_and_the_env_over_both(monkeypatch) -> None:
+    monkeypatch.delenv(ENV, raising=False)
+    # Live voice or "keep loaded": every request resets Ollama's clock, so the pin has to travel with each turn.
+    token = router.KEEP_ALIVE.set(router.clean_keep_alive(-1))
+    try:
+        assert router.ollama_keep_alive() == -1
+        monkeypatch.setenv(ENV, "5m")
+        assert router.ollama_keep_alive() == "5m"
+    finally:
+        router.KEEP_ALIVE.reset(token)
+    monkeypatch.delenv(ENV, raising=False)
+    assert router.ollama_keep_alive() == "20m"
+
+
+def test_a_bad_keep_alive_of_the_desktop_is_dropped() -> None:
+    for bad in (None, True, 0, "0", -2, "soon", "", [], {}, 1.5):
+        assert router.clean_keep_alive(bad) is None, bad
+    assert router.clean_keep_alive("-1") == -1
+    assert router.clean_keep_alive("20m") == "20m"
+    assert router.clean_keep_alive(600) == 600

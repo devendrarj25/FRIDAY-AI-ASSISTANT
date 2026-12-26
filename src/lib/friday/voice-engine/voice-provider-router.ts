@@ -135,7 +135,7 @@ export const PROVIDERS: ProviderCaps[] = [
     interruption: true,
     freeTier: "limited",
     verified: false,
-    note: "Live API connected 2026-11-07 from Google's SDK source: wss address with the key in the query, setup message, audio in 16 kHz and out 24 kHz. The audio mime string and speechConfig shape are not confirmed by those sources. Never run on a live account. The free allowance is the owner's setting. Pricing page read 2026-11-27: free of charge, and free-tier content is used to improve Google products. Speech generation (generateContent with an AUDIO answer, voice Kore by default) is connected 2026-12-20 in electron/voice-cloud.cjs; the billing firewall is asked per model there.",
+    note: "Live API connected 2026-11-07 from Google's SDK source: wss address with the key in the query, setup message, audio in 16 kHz and out 24 kHz. The audio mime string and speechConfig shape are not confirmed by those sources. Never run on a live account. The free allowance is the owner's setting. Pricing page read 2026-11-27: free of charge, and free-tier content is used to improve Google products. Speech generation (generateContent with an AUDIO answer) is connected 2026-12-20 in electron/voice-cloud.cjs; the billing firewall is asked per model there. Speech to text with the same key is connected 2026-12-26: one clip (gemini-transcribe-1) in voice-cloud.cjs and a live stream (gemini-transcribe-live-1) in electron/gemini-ear.cjs, both free of charge on the Free tier of the pricing page read that day.",
     lane: { costProof: "official", trainsOnData: "yes", region: "unknown", codemixMode: "detect" },
   },
   {
@@ -542,7 +542,10 @@ export function routeVoice(
   return {
     provider: null,
     active: "none",
-    reason: settings.localEnabled ? "no local engine offers this" : "local AI is switched off",
+    // With nothing on this PC for it, the reason worth telling is why the cloud was not asked.
+    reason:
+      cloudWhy ||
+      (settings.localEnabled ? "no local engine offers this" : "local AI is switched off"),
     refused,
   };
 }

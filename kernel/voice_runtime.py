@@ -13,13 +13,15 @@ FRIDAY Echo
 (echo_canceller.py, pyaec) is optional: the live microphone path cleans with the renderer's own canceller
 (`audio-aec.ts`, setting `voice.echoReference`); this module only measures it (`echo-shadow`, levels, never a gate).
 
-Speaking: FRIDAY Voice (``friday_voice``, own runner of the Supertonic 3 graphs; code MIT, weights OpenRAIL-M) with
-the FRIDAY persona (``voice_persona``: a blend of the open voice presets plus the finishing chain of ``voice_fx``),
-when ``models/supertonic-3`` is on disk. A request is cut into clauses (``tts_frontend``), its delivery tags are read
-by ``tts_delivery`` (only for text the caller marks ``trusted``), and each clause is made, trimmed and finished in
-turn so the first one can play at once. When the own engine is absent or fails, the ``supertonic`` package speaks
-exactly as before. No automatic download on a speak call. System voices remain the offline speaker until then.
-Cloud speech is decided by the desktop, not here.
+Speaking: FRIDAY Voice Live (``tts_pocket``) is her voice when its files are here: it is heard while it is being made
+(the ``speak-stream`` op), says where every word starts, and stops within one 80 ms step. When it is missing, broken
+or too slow for this PC and ``models/supertonic-3`` is on disk, FRIDAY Voice takes the line (``friday_voice``, own
+runner of the Supertonic 3 graphs; code MIT, weights OpenRAIL-M) with the FRIDAY persona (``voice_persona``: a blend
+of the open voice presets plus the finishing chain of ``voice_fx``): the request is cut into clauses
+(``tts_frontend``), its delivery tags are read by ``tts_delivery`` (only for text the caller marks ``trusted``), and
+each clause is made, trimmed and finished in turn so the first one can play at once. When the own engine is absent or
+fails, the ``supertonic`` package speaks exactly as before. No automatic download on a speak call. System voices
+remain the offline speaker until then. Cloud speech is decided by the desktop, not here.
 
 Speaker verification stays not-ready. A missing verifier is not a match and
 never approves an action.
@@ -47,6 +49,7 @@ import language_segmenter
 import paths
 import tts_chain
 import tts_hindi_light
+import tts_pocket
 import voice_budget
 
 SILERO_NAME = "silero_vad.onnx"
@@ -294,7 +297,11 @@ def tts_status(live: bool = False) -> dict:
     ready = directory is not None
     own, rate, voice_id, recipe = _tts_facts(directory)
     last = f" Last error: {_engine_error}" if _engine_error else ""
-    if not ready:
+    live_state, live_reason = _live_state()
+    speaks_live = live_state == "ready"
+    if speaks_live:
+        reason = ""
+    elif not ready:
         reason = LOCAL_TTS_REASON
     elif not own and _breaker_open():
         reason = (
@@ -305,41 +312,52 @@ def tts_status(live: bool = False) -> dict:
         reason = f"The FRIDAY voice engine failed ({_engine_failures} in a row). {_engine_error}"
     else:
         reason = ""
+    second = "friday-voice" if own else ("supertonic-3" if ready else "none")
     return {
         "live": live,
-        "failures": _engine_failures,
-        "engineState": _engine_state(directory),
-        "retryInS": _retry_in_seconds(),
-        "ready": ready,
-        "engine": "friday-voice" if own else ("supertonic-3" if ready else "none"),
-        "own": own,
-        "voice": voice_id,
-        "voiceId": voice_id,
-        "sampleRate": rate,
-        "recipeVersion": recipe,
+        "failures": _live_failures if speaks_live else _engine_failures,
+        "engineState": ("ready" if tts_pocket.engine_open() else "idle") if speaks_live else _engine_state(directory),
+        "retryInS": 0 if speaks_live else _retry_in_seconds(),
+        "ready": ready or speaks_live,
+        "engine": LIVE_ENGINE if speaks_live else second,
+        "own": own or speaks_live,
+        "voice": tts_pocket.DEFAULT_VOICE if speaks_live else voice_id,
+        "voiceId": tts_pocket.DEFAULT_VOICE if speaks_live else voice_id,
+        "sampleRate": tts_pocket.RATE if speaks_live else rate,
+        "recipeVersion": LIVE_VERSION if speaks_live else recipe,
+        # The live voice by itself and the voice that takes over for it.
+        "liveVoice": {"state": live_state, "reason": live_reason, "fallback": second},
         "reason": reason,
         "offlineFallback": "sapi",
         "cloud": "opt-in",
-        "license": "MIT code, OpenRAIL-M weights",
+        "license": "CC-BY-4.0 weights" if speaks_live else "MIT code, OpenRAIL-M weights",
     }
 
 
 SPEAKER_FILE = "wespeaker-ecapa.onnx"
-# The file the optional pin (electron/voice-pins.cjs, WeSpeaker ResNet34-LM int8) downloads.
-SPEAKER_PINNED = ("speaker-wespeaker", "onnx", "model_int8.onnx")
+# The file the optional pin (electron/voice-pins.cjs, WeSpeaker ECAPA-TDNN512-LM) downloads, and the one before it.
+SPEAKER_PINNED = ("speaker-wespeaker", "voxceleb_ECAPA512_LM.onnx")
+SPEAKER_FORMER = ("speaker-wespeaker", "onnx", "model_int8.onnx")
 SPEAKER_LICENSE = "CC-BY-4.0"
 SPEAKER_ATTRIBUTION = "WeSpeaker. CC-BY-4.0. Not bundled. Not downloaded here."
 
 
 def speaker_engine() -> str:
-    """The speaker model on disk: the pinned download, then a hand-placed legacy file; "none" without one."""
+    """The speaker model on disk: the pinned download, a hand-placed file, the former pin; "none" without one."""
     pinned = voice_root().joinpath(*SPEAKER_PINNED)
-    try:
-        if pinned.is_file() and pinned.stat().st_size > 0:
-            return "wespeaker-resnet34-lm"
-    except OSError:
-        pass
-    return "wespeaker-ecapa" if find_named(SPEAKER_FILE) is not None else "none"
+    former = voice_root().joinpath(*SPEAKER_FORMER)
+
+    def there(path: Path) -> bool:
+        try:
+            return path.is_file() and path.stat().st_size > 0
+        except OSError:
+            return False
+
+    if there(pinned):
+        return "wespeaker-ecapa512-lm"
+    if find_named(SPEAKER_FILE) is not None:
+        return "wespeaker-ecapa"
+    return "wespeaker-resnet34-lm" if there(former) else "none"
 
 
 def speaker_status() -> dict:
@@ -354,7 +372,7 @@ def speaker_status() -> dict:
         "license": SPEAKER_LICENSE,
         "attribution": SPEAKER_ATTRIBUTION,
         "bundled": False,
-        "threshold": 0.75,
+        "threshold": 0.45,
     }
 
 
@@ -466,7 +484,7 @@ def status(live: bool = False) -> dict:
         "speaker": speaker_status(),
         "providers": execution_providers(),
         "hindiLight": tts_hindi_light.status(),
-        "voiceChain": tts_chain.plan(supertonic_dir() is not None),
+        "voiceChain": tts_chain.plan(supertonic_dir() is not None, _live_state()[0]),
         "voiceFrontend": tts_chain.frontend_state(),
         "memory": memory_status(),
     }
@@ -589,6 +607,8 @@ class SpeakOptions:
     first: bool = False
     pause_ms: int = 0
     pitch_st: float = 0.0  # FRIDAY's own identity pitch offset in semitones, bounded to +-voice_fx.PITCH_MAX_ST
+    gain_db: float = 0.0  # the owner's loudness trim (FRIDAY Voice Live applies it while it speaks)
+    live: bool = True  # False: this request already failed in FRIDAY Voice Live and is made by the next voice
 
 
 FIRST_CLAUSE_STEPS = 4  # measured: 4, 5 and 8 steps are equally intelligible; 2 is not, 3 is hissier
@@ -624,7 +644,9 @@ class _Utterance:
         self.chains: dict[tuple[str, tuple[tuple[str, float], ...]], Any] = {}
         self.active: Any = None  # the chain that made the last clause: its state moves to the next one
         self.fallback = ""  # why the package speaks it, when it does
-        self.voice = ""  # "friday" once FRIDAY Voice spoke a clause of it, "package" once the package had to
+        # "live" once FRIDAY Voice Live spoke a clause of it, "friday" for FRIDAY Voice, "package" when that had to
+        self.voice = ""
+        self.decoder: dict[str, Any] = {}  # the live voice's sound memory: its next clause joins without a click
         self.finishers: dict[tuple[int, float, float], Any] = {}  # the shared finishing step per rate and setting
 
 
@@ -634,7 +656,11 @@ _utterances: OrderedDict[str, _Utterance] = OrderedDict()
 def reset_speech_state() -> None:
     """Forget the engine, the personas and every utterance (tests, and a model swap)."""
     global _engine, _engine_dir, _engine_failures, _engine_error, _engine_off_until
+    global _live_failures, _live_error, _live_off_until
     _engine, _engine_dir, _engine_failures, _engine_error, _engine_off_until = None, "", 0, "", 0.0
+    _live_failures, _live_error, _live_off_until = 0, "", 0.0
+    _live_gate.reset()
+    tts_pocket.forget()
     _personas.clear()
     _utterances.clear()
 
@@ -945,28 +971,317 @@ def _speak_supertonic(spoken: str, speed: float, lang: str, style: str, stop: An
         return None
 
 
+# ---- FRIDAY Voice Live: her voice, heard while it is being made ------------------------------------------------------
+
+LIVE_ENGINE = tts_pocket.ENGINE
+LIVE_SWITCH = "FRIDAY_LIVE_VOICE"  # "0" leaves every line to FRIDAY Voice
+LIVE_VERSION = 1  # bump when the sound of the shipped voices changes, so an older saved line is never replayed
+LIVE_QUIET = 0.004  # a frame whose peak is under this is silence
+LIVE_SNAP_SPEED = 0.035  # a speed this near 1 is 1: nobody hears it, and the voice then stays untouched
+LIVE_SNAP_PITCH = 0.15
+LIVE_GATE_SECONDS = 1.5  # a shorter clip is mostly the start of one
+LIVE_SINGLE_LINES = 4  # the first frames go out one by one, later ones two to a line
+_live_gate = tts_chain.RtfGate()
+_live_failures = 0
+_live_error = ""
+_live_off_until = 0.0
+
+
+def _live_state() -> tuple[str, str]:
+    """``(state, reason)`` of the live voice: ``ready``, ``off``, ``missing-data``, ``missing-package``, ``broken``,
+    ``stopped`` (three failures in a row) or ``too-slow``. Opens nothing."""
+    if os.environ.get(LIVE_SWITCH, "").strip() == "0":
+        return "off", f"{LIVE_SWITCH}=0"
+    if tts_pocket.model_dir() is None:
+        return "missing-data", f"{tts_pocket.NAME} is not downloaded."
+    if not tts_pocket.ready():
+        return "missing-package", f"{tts_pocket.NAME} needs the onnxruntime and sentencepiece packages."
+    broken = tts_pocket.failure()
+    if broken:
+        return "broken", scrub_text(broken, 200)
+    if _clock() < _live_off_until:
+        wait = max(1, math.ceil(_live_off_until - _clock()))
+        if _live_gate.closed:
+            return "too-slow", f"This PC was too busy for {tts_pocket.NAME}; it is tried again in {wait} s."
+        return "stopped", f"{tts_pocket.NAME} failed and is tried again in {wait} s. {_live_error}".strip()
+    return "ready", ""
+
+
+def _live_clip(style: str) -> str:
+    """The live voice this style is spoken with now, or "" when another engine has to speak it."""
+    clip = tts_pocket.clip_for(style)
+    return clip if clip and _live_state()[0] == "ready" else ""
+
+
+def _live_voice_id(style: str) -> str:
+    """The voice a style was spoken with, as the page names it (``friday-bright`` and not the clip behind it)."""
+    clip = tts_pocket.clip_for(style)
+    return clip if clip.startswith(tts_pocket.OWN_PREFIX) or clip == tts_pocket.DEFAULT_VOICE else style.strip().lower()
+
+
+def _live_failed(exc: BaseException) -> None:
+    global _live_failures, _live_error, _live_off_until
+    _live_failures += 1
+    _live_error = _safe_error(exc)
+    if _live_failures >= ENGINE_MAX_FAILURES:
+        again = _live_failures > ENGINE_MAX_FAILURES
+        _live_off_until = _clock() + (ENGINE_RECOOL_SECONDS if again else ENGINE_COOL_SECONDS)
+
+
+def _live_spoke(work_s: float, audio_s: float) -> None:
+    """A clip was made: the failures are forgotten, and three clips in a row slower than speech rest the voice.
+
+    Only a clip long enough to say something about this PC counts, and the voice never rests when no other one of hers
+    is here to speak: slow is better than another person's voice."""
+    global _live_failures, _live_error, _live_off_until
+    _live_failures, _live_error = 0, ""
+    if _live_gate.closed:
+        _live_gate.reset()  # the rest is over: it is measured afresh
+    if audio_s >= LIVE_GATE_SECONDS and supertonic_dir() is not None:
+        _live_gate.record(work_s, audio_s)
+    if _live_gate.closed:
+        _live_off_until = _clock() + ENGINE_RECOOL_SECONDS
+
+
+def _live_words(text: str, lang: str) -> tuple[list[str], list[str], list[int]]:
+    """``(shown words, spoken words, for each spoken word its shown word)`` of one piece of a reply."""
+    import voice_text_frontend
+
+    shown = text.split()
+    readable = text
+    if os.environ.get(tts_chain.FRONTEND_SWITCH, "").strip() != "0":
+        readable = voice_text_frontend.prepare(text, lang).text
+    spoken = [word for word in tts_pocket.clean(readable).split() if voice_text_frontend.word_core(word)]
+    return shown, spoken, voice_text_frontend.pair_words(shown, spoken)
+
+
+class _LiveClause:
+    """One request in the live voice: ``frames()`` gives the sound as it is made with the shown words that begin in it.
+
+    ``words`` is what the page shows (the text without its delivery tags) and ``times`` the start of each on this
+    clause's own clock, filled while it speaks. ``given`` is the sound handed out so far, in samples."""
+
+    def __init__(self, text: str, speed: float, lang: str, clip: str, stop: Any, opts: SpeakOptions) -> None:
+        import tts_delivery
+
+        self.pieces = tts_delivery.parse(text[:PARSE_INPUT_CHARS], trusted=opts.trusted)
+        self.words = [word for piece in self.pieces for word in piece.text.split()]
+        self.speed = min(2.0, max(0.7, float(speed or 1.0)))
+        self.lang = lang
+        self.clip = clip
+        self.stop = stop or (lambda: False)
+        self.opts = opts
+        self.said: list[str] = [""] * len(self.words)  # how each shown word is spoken (Devanagari, numbers in words)
+        self.times: list[float] = []
+        self.given = 0
+        self.paused = 0
+        self.measured = True  # False when the graph gives no word times and they are estimated
+        self._quiet: list[tuple[Any, list[int]]] = []
+
+    def _mark(self, upto: int, at_ms: float) -> list[tuple[int, float]]:
+        """The shown words up to ``upto`` that have no start yet begin now."""
+        fresh = [(k, at_ms) for k in range(len(self.times), min(upto + 1, len(self.words)))]
+        self.times.extend(at for _, at in fresh)
+        return fresh
+
+    def _silence(self, ms: float) -> Any:
+        import numpy as np
+
+        count = int(tts_pocket.RATE * min(float(MAX_PAUSE_MS), ms) / 1000)
+        self.paused += count
+        return np.zeros(count, np.float32)
+
+    def frames(self) -> Any:
+        import tts_delivery
+
+        engine = tts_pocket.open_engine()
+        self.measured = engine.word_times
+        state = _utterance_state(self.opts.utt)
+        base_row = tts_pocket.voice_row(self.clip)
+        family = self.clip in tts_pocket.STYLE_CLIP.values()
+        first_word = 0
+        pause = 0.0
+        for piece in self.pieces:
+            _check(self.stop)
+            ctl = tts_delivery.controls_for(piece, self.speed)
+            pause = max(pause if self.given else 0.0, float(ctl.pause_before_ms))
+            if pause >= 1:
+                yield self._out(self._silence(pause), [])
+            if ctl.noise_ms > 0:
+                noise = tts_delivery.fallback_noise(tts_pocket.RATE, ctl.noise_ms, ctl.noise_db)
+                yield self._out(noise, [])
+            count = len(piece.text.split())
+            shown, spoken, owner = _live_words(piece.text, self.lang)
+            _note_said(self.said, first_word, spoken, owner)
+            if spoken and count:
+                clip, pace = self.clip, ctl.speed
+                tag = next((name for name in piece.tags_applied if name in tts_pocket.TAG_CLIP), "")
+                if tag and family:  # the mood is another clip of the same voice; it carries the mood's pace itself
+                    clip = tts_pocket.TAG_CLIP[tag]
+                    pace /= tts_delivery.TAGS[tag].speed
+                row = tts_pocket.voice_row(clip) if clip != self.clip else base_row
+                yield from self._piece(engine, state, clip, row, pace, ctl, shown, spoken, owner, first_word)
+            first_word += count
+            pause = float(ctl.pause_after_ms)
+        if self._quiet:  # what is silent at the end is left out, but for one frame
+            pcm, marks = self._quiet[0]
+            marks = marks + [k for _, more in self._quiet[1:] for k in more]
+            self._quiet = []
+            yield self._out(pcm, marks)
+        _check(self.stop)
+        tail = max(pause, float(self.opts.pause_ms)) if self.given else 0.0
+        if tail >= 1:
+            yield self._out(self._silence(tail), [])
+
+    def _piece(
+        self, engine: Any, state: _Utterance, clip: str, row: dict, pace: float, ctl: Any,
+        shown: list[str], spoken: list[str], owner: list[int], first_word: int,
+    ) -> Any:  # fmt: skip
+        import hashlib
+        from types import SimpleNamespace
+
+        import numpy as np
+        import voice_fx
+
+        speed = min(2.0, max(0.7, pace * float(row.get("speed") or 1.0)))
+        speed = 1.0 if abs(speed - 1.0) <= LIVE_SNAP_SPEED else speed
+        # A mood clip already has the pitch the settings page adds for that mood.
+        pitch = self.opts.pitch_st - (float(row.get("pitchSt") or 0.0) if self.opts.pitch_st else 0.0)
+        pitch = 0.0 if abs(pitch) < LIVE_SNAP_PITCH else pitch
+        gain = np.float32(10 ** ((float(row.get("gainDb") or 0.0) + ctl.gain_db + self.opts.gain_db) / 20))
+        chain = _chain_for(
+            state,
+            SimpleNamespace(cache_key="live", fx_spec=voice_fx.FINISH_SPEC),
+            ctl.fx_delta,
+            tts_pocket.RATE,
+        )
+        stretch = voice_fx.StreamStretch(tts_pocket.RATE, speed, pitch)
+        seed = int.from_bytes(hashlib.sha256(" ".join(spoken).encode("utf-8")).digest()[:4], "big")
+        limiter = chain.spec["limiter"]
+
+        def shaped(pcm: Any, last: bool = False) -> Any:
+            made = stretch.push(chain.process(np.asarray(pcm, np.float32) * gain)) if not last else stretch.flush()
+            return made if stretch.identity else voice_fx.soft_limit(made, limiter["threshold"], limiter["ceiling"])
+
+        estimate = self._estimate(shown, speed) if not engine.word_times else []
+        begun = self.given + sum(len(pcm) for pcm, _ in self._quiet)
+        source = engine.speak(
+            spoken, tts_pocket.voice_state(engine, clip), stop=self.stop, seed=seed, decoder=state.decoder
+        )
+        for frame in source:
+            if engine.word_times:
+                marks = [first_word + owner[k] for k, _ in frame.words if k < len(owner)]
+            else:
+                at = (self.given - begun) / tts_pocket.RATE * 1000
+                marks = [first_word + k for k, start in enumerate(estimate) if start <= at]
+            yield from self._heard(shaped(frame.pcm), marks)
+        _check(self.stop)
+        rest = shaped(None, last=True)
+        # Every word of the piece has been said by its end, whatever the pointer or the estimate says.
+        yield from self._heard(rest, [first_word + len(shown) - 1])
+
+    @staticmethod
+    def _estimate(shown: list[str], speed: float) -> list[float]:
+        import tts_timing
+
+        total = sum(tts_timing.word_units(w) + tts_timing.pause_units(w) for w in shown) * 150.0 / speed
+        return [row["startMs"] for row in tts_timing.estimate_word_times(" ".join(shown), max(1.0, total))]
+
+    def _heard(self, pcm: Any, marks: list[int]) -> Any:
+        """Sound goes out at once; silence waits until sound follows it, so none is left at the end."""
+        import numpy as np
+
+        if len(pcm) and float(np.max(np.abs(pcm))) >= LIVE_QUIET:
+            for quiet, held in self._quiet:
+                yield self._out(quiet, held)
+            self._quiet = []
+            yield self._out(pcm, marks)
+        elif len(pcm) or marks:
+            self._quiet.append((pcm, marks))
+
+    def _out(self, pcm: Any, marks: list[int]) -> tuple[Any, list[tuple[int, float]]]:
+        fresh = self._mark(max(marks), self.given / tts_pocket.RATE * 1000) if marks else []
+        self.given += len(pcm)
+        return pcm, fresh
+
+    def told(self) -> dict[int, str]:
+        """The shown words that are spoken otherwise than they are written."""
+        return {k: said for k, said in enumerate(self.said) if said and said != self.words[k]}
+
+    def word_times(self) -> list[dict]:
+        """``[{word, startMs, endMs}]`` of the shown words; a word ends where the next one starts."""
+        end = max(0.0, (self.given - self.paused) / tts_pocket.RATE * 1000)
+        starts = [*self.times, *([end] * (len(self.words) - len(self.times)))]
+        stops = [*starts[1:], max(end, starts[-1] if starts else 0.0)]
+        rows = zip(self.words, self.said, starts, stops, strict=True)
+        return [_word_row(w, said, a, b) for w, said, a, b in rows]
+
+
+def _note_said(said: list[str], first: int, spoken: list[str], owner: list[int]) -> None:
+    for word, k in zip(spoken, owner, strict=True):
+        said[first + k] = f"{said[first + k]} {word}".strip()
+
+
+def _word_row(word: str, said: str, start: float, end: float) -> dict:
+    """One shown word with its time; ``said`` is there when it is spoken otherwise than it is written."""
+    row: dict = {"word": word, "startMs": round(start, 1), "endMs": round(end, 1)}
+    return {**row, "said": said} if said and said != word else row
+
+
+def _speak_live(spoken: str, speed: float, lang: str, clip: str, stop: Any, opts: SpeakOptions):
+    """The whole request in the live voice as (float32 mono array, rate), or None when it could not be made."""
+    import numpy as np
+
+    clause = _LiveClause(spoken, speed, lang, clip, stop, opts)
+    started = time.perf_counter()
+    try:
+        parts = [pcm for pcm, _ in clause.frames()]
+    except SpeechCancelled:
+        raise
+    except Exception as exc:  # noqa: BLE001 - the next voice speaks the line
+        _live_failed(exc)
+        _render_note.fallback = "live-failed"
+        return None
+    _live_spoke(time.perf_counter() - started, clause.given / tts_pocket.RATE)
+    _render_note.engine, _render_note.fallback = LIVE_ENGINE, ""
+    _render_note.info = (round(clause.paused / tts_pocket.RATE * 1000), clause.word_times())
+    if opts.utt:
+        _utterance_state(opts.utt).voice = "live"
+    return (np.concatenate(parts) if parts else np.zeros(0, np.float32)), tts_pocket.RATE
+
+
 def _speak_array(
     text: str, speed: float = 1.0, lang: str = "", style: str = "", stop=None, opts: SpeakOptions | None = None
 ):
     """The one synthesis path. (float32 mono array, sample rate), or None when no engine can speak.
 
-    FRIDAY Voice speaks when the model folder is complete and onnxruntime is there; otherwise, or when it raises,
-    the ``supertonic`` package speaks the same text as it always did. ``stop`` is an optional callable checked
-    before and after every clause; when it answers true the call raises ``SpeechCancelled`` (the only exception
-    that leaves this function).
+    FRIDAY Voice Live speaks first when it can. Else FRIDAY Voice speaks when the model folder is complete and
+    onnxruntime is there; otherwise, or when it raises, the ``supertonic`` package speaks the same text as it
+    always did. ``stop`` is an optional callable checked before and after every clause (and every frame of the
+    live voice); when it answers true the call raises ``SpeechCancelled`` (the only exception that leaves this
+    function).
     """
     spoken = (text or "").strip()
     _render_note.engine, _render_note.fallback = "", ""
     if not spoken:
         return None
-    if supertonic_dir() is None:
-        return None
     options = opts or SpeakOptions()
     held = _utterances.get(options.utt) if options.utt else None
     voice = held.voice if held is not None else ""
+    clip = _live_clip(style) if options.live and voice in ("", "live") else ""
+    if clip:
+        made = _speak_live(spoken, speed, lang, clip, stop, options)
+        if made is not None:
+            return made if made[0].size else None
+    if voice == "live":  # the live voice left in the middle of this reply: one change, then the next voice keeps it
+        voice = ""
+    if supertonic_dir() is None:
+        return None
+    left_live = _render_note.fallback
     if voice != "package":
         made = _speak_friday(spoken, speed, lang, style, stop, options)
         if made is not None:
+            _render_note.fallback = left_live
             return made if made[0].size else None
         if voice == "friday":  # this reply already speaks in FRIDAY Voice: the voice never changes inside it
             raise VoiceEngineFailed(_engine_error or "engine unavailable")
@@ -1397,75 +1712,6 @@ def score_turn_payload(req: dict) -> dict:
     return score_turn(samples, 16000)
 
 
-def speaker_decision(similarity: float | None, enrolled: bool, sensitive: bool) -> dict:
-    """Extra signal only. A missing voiceprint does not block ordinary speech."""
-    if not sensitive:
-        return {"allow": True, "execute": False, "reason": "ordinary"}
-    if not enrolled or similarity is None:
-        return {"allow": True, "execute": False, "reason": "no-voiceprint"}
-    if similarity < 0.75:
-        return {"allow": False, "execute": False, "reason": "speaker-mismatch"}
-    return {"allow": True, "execute": False, "reason": "speaker-match"}
-
-
-def _cosine(left: list[float] | None, right: list[float] | None) -> float | None:
-    if not left or not right or len(left) != len(right):
-        return None
-    dot = 0.0
-    left_sq = 0.0
-    right_sq = 0.0
-    for raw_left, raw_right in zip(left, right, strict=True):
-        x = float(raw_left)
-        y = float(raw_right)
-        dot += x * y
-        left_sq += x * x
-        right_sq += y * y
-    if left_sq <= 0 or right_sq <= 0:
-        return None
-    return dot / ((left_sq**0.5) * (right_sq**0.5))
-
-
-def score_speaker(
-    probe: list[float] | None,
-    enrolled: list[float] | None,
-    threshold: float = 0.75,
-    model_present: bool = False,
-) -> dict:
-    """Score only. A match never executes, and a missing file is not a match."""
-    if not model_present:
-        return {
-            "ok": True,
-            "ready": False,
-            "score": None,
-            "match": False,
-            "execute": False,
-            "reason": "model-not-on-disk",
-            "license": SPEAKER_LICENSE,
-            "attribution": SPEAKER_ATTRIBUTION,
-        }
-    score = _cosine(probe, enrolled)
-    if score is None:
-        return {
-            "ok": False,
-            "ready": True,
-            "score": None,
-            "match": False,
-            "execute": False,
-            "reason": "voiceprint needs a numeric embedding",
-            "license": SPEAKER_LICENSE,
-        }
-    match = score >= float(threshold)
-    return {
-        "ok": True,
-        "ready": True,
-        "score": score,
-        "match": match,
-        "execute": False,
-        "reason": "speaker-match" if match else "speaker-mismatch",
-        "license": SPEAKER_LICENSE,
-    }
-
-
 def first_audio_latency(started_ms: int, heard_ms: int, budget_ms: int = 1000) -> dict:
     elapsed = int(heard_ms) - int(started_ms)
     return {"elapsedMs": elapsed, "budgetMs": int(budget_ms), "within": 0 <= elapsed <= int(budget_ms)}
@@ -1578,6 +1824,20 @@ def _hindi_punct_line() -> str:
     return "PASS hindi-punct pinned weights present"
 
 
+def _live_voice_line() -> str:
+    """FRIDAY Voice Live: its files on disk, the packages that run it and whether its graphs open here."""
+    row = tts_pocket.MODEL_DIR
+    if tts_pocket.model_dir() is None:
+        return f"OPTIONAL {row} optional - not installed"
+    state, reason = _live_state()
+    if state == "missing-package":
+        return f"FAIL {row} the weights are on disk but {reason.split('needs ')[-1].rstrip('.')} are not installed"
+    missing = tts_pocket.missing_files()
+    if missing:
+        return f"PASS {row} speaks; {missing[0]} is missing, so no new voice can be made"
+    return f"PASS {row} pinned weights present"
+
+
 def _hindi_light_line() -> str:
     """The optional light Hindi voice: the weights on disk and the two packages that run them."""
     import importlib.util
@@ -1651,6 +1911,7 @@ def check_lines() -> list[str]:
         lines.append(f"OPTIONAL speaker {speaker['reason']}")
     lines.append(_hindi_ear_line())
     lines.append(_hindi_punct_line())
+    lines.append(_live_voice_line())
     lines.append(_hindi_light_line())
     lines.extend(_whisper_ear_lines())
     providers = execution_providers()
@@ -1804,9 +2065,20 @@ def _speak_options(req: dict, utt: str) -> SpeakOptions | None:
     if isinstance(raw, int | float) and not isinstance(raw, bool) and math.isfinite(raw):
         pause = int(min(MAX_PAUSE_MS, max(0, raw)))
     pitch = voice_fx_clamp_pitch(req.get("pitchSt"))
-    if not (utt or trusted or first or pause or pitch):
+    gain = _trim_db(req.get("gainDb"))
+    live = req.get("_live") is not False
+    if not (utt or trusted or first or pause or pitch or gain) and live:
         return None
-    return SpeakOptions(utt=utt, trusted=trusted, first=first, pause_ms=pause, pitch_st=pitch)
+    return SpeakOptions(utt=utt, trusted=trusted, first=first, pause_ms=pause, pitch_st=pitch, gain_db=gain, live=live)
+
+
+def _trim_db(value: Any) -> float:
+    """The owner's loudness trim as a bounded number of dB; anything unreadable is 0."""
+    import voice_fx
+
+    if not isinstance(value, int | float) or isinstance(value, bool) or not math.isfinite(value):
+        return 0.0
+    return min(voice_fx.FINISH_TRIM_RANGE_DB, max(-voice_fx.FINISH_TRIM_RANGE_DB, float(value)))
 
 
 def _voice_facts(engine: str, style: str) -> dict:
@@ -1814,9 +2086,10 @@ def _voice_facts(engine: str, style: str) -> dict:
     own, the voice id, the recipe version (0 for an engine without a recipe), the finish version, the text front-end
     state (``ready``, ``missing-data`` or ``off``) and the pronunciation-map fingerprint. The Electron side reads
     these names; its saved-clip key carries the front-end state and the fingerprint."""
-    own = engine == "friday-voice"
-    recipe = 0
-    if own:
+    live = engine == LIVE_ENGINE
+    own = engine == "friday-voice" or live
+    recipe = LIVE_VERSION if live else 0
+    if own and not live:
         try:
             import voice_persona
 
@@ -1833,7 +2106,7 @@ def _voice_facts(engine: str, style: str) -> dict:
     return {
         "engine": engine,
         "own": own,
-        "voiceId": persona_name(style) if own else voice_style_name(style),
+        "voiceId": _live_voice_id(style) if live else persona_name(style) if own else voice_style_name(style),
         "recipeVersion": recipe,
         "finishVersion": finish,
         "frontend": tts_chain.spoken_frontend_state(),
@@ -1858,11 +2131,7 @@ def _finish_pcm16(data: bytes, rate: int, req: dict, utt: str) -> tuple[bytes, d
         import numpy as np
         import voice_fx
 
-        trim = req.get("gainDb")
-        trim_db = (
-            float(trim) if isinstance(trim, int | float) and not isinstance(trim, bool) and math.isfinite(trim) else 0.0
-        )
-        trim_db = min(voice_fx.FINISH_TRIM_RANGE_DB, max(-voice_fx.FINISH_TRIM_RANGE_DB, trim_db))
+        trim_db = _trim_db(req.get("gainDb"))
         key = (int(rate), float(voice_fx.FINISH_TARGET_LUFS), trim_db)
         finishers = _utterance_state(utt).finishers if utt else {}
         finisher = finishers.get(key)
@@ -1948,6 +2217,8 @@ def speak_pcm_payload(req: dict) -> dict:
                 kwargs["opts"] = options
             made = speak_pcm16(text, speed, lang, style, **kwargs)
             if made is None:
+                if tts_pocket.clip_for(style):
+                    tried.append({"engine": LIVE_ENGINE, "why": f"live-{_live_state()[0]}"})
                 missing = supertonic_dir() is None
                 why = "supertonic-missing-data" if missing else "supertonic-failed"
                 tried.append({"engine": "supertonic-3", "why": why})
@@ -1988,7 +2259,7 @@ def speak_pcm_payload(req: dict) -> dict:
         timing["wordTimes"] = note[1]
     # Every engine but FRIDAY Voice (which has its own chain) gets the one shared finishing step, when it is asked for.
     finish_info: dict = {}
-    if spoke != "friday-voice":
+    if spoke not in ("friday-voice", LIVE_ENGINE):
         data, finish_info = _finish_pcm16(data, rate, req, utt)
     return {
         "ok": True,
@@ -2004,6 +2275,259 @@ def speak_pcm_payload(req: dict) -> dict:
     }
 
 
+STREAM_SLICE_MS = 240  # how a clip that was made whole is cut for the stream
+
+
+def _stream_line(tag: dict, n: int, pcm: Any, words: list[tuple[int, float]], said: dict[int, str]) -> dict:
+    import base64
+
+    return {
+        "stream": True,
+        **tag,
+        "n": n,
+        "pcm16": base64.b64encode(_int16_pcm(pcm)).decode("ascii"),
+        "words": [{"i": i, "startMs": round(at, 1), **({"said": said[i]} if i in said else {})} for i, at in words],
+    }
+
+
+def _shown_times(shown: list[str], reply: dict, speech_ms: float) -> list[float]:
+    """The start of every shown word of a clip that was made whole: the voice's own times when they count the same
+    words, else spread over the speech by weight."""
+    import tts_timing
+
+    times = reply.get("wordTimes")
+    if isinstance(times, list) and len(times) == len(shown):
+        return [float(row["startMs"]) for row in times]
+    return [row["startMs"] for row in tts_timing.estimate_word_times(" ".join(shown), max(1.0, speech_ms))]
+
+
+def _stream_whole(req: dict, emit: Any, tag: dict, *, n: int, at: int, first_word: int, rate: int | None) -> dict:
+    """The next voices for a stream: the clip is made whole, then handed out in slices with the same word contract.
+
+    ``at`` and ``first_word`` are where the stream already is (samples and shown words) when the live voice broke off in
+    the middle; ``rate`` is then the rate the stream has, and the rest is brought to it."""
+    import base64
+
+    import numpy as np
+    import tts_delivery
+
+    reply = speak_pcm_payload({**req, "_live": False})
+    if not reply.get("ok"):
+        return reply
+    pcm = np.frombuffer(base64.b64decode(reply.pop("pcm16")), "<i2").astype(np.float32) / np.float32(32768)
+    made_at = int(reply["sampleRate"])
+    stream_rate = rate or made_at
+    if made_at != stream_rate:
+        pcm = tts_pocket.resample(pcm, made_at, stream_rate)
+    shown = tts_delivery.strip(str(req.get("text") or "")).split()
+    speech_ms = max(0.0, len(pcm) / stream_rate * 1000 - float(reply.get("pausedMs") or 0))
+    begins = _shown_times(shown, reply, speech_ms)
+    spoken_as = [""] * len(shown)
+    _shown, spoken, owner = _live_words(" ".join(shown), str(req.get("lang") or ""))
+    _note_said(spoken_as, 0, spoken, owner)
+    said = {first_word + k: text for k, text in enumerate(spoken_as) if text and text != shown[k]}
+    base = at / stream_rate * 1000
+    size = max(1, int(stream_rate * STREAM_SLICE_MS / 1000))
+    told = 0
+    for start in range(0, len(pcm), size):
+        if is_cancelled(str(tag.get("utt") or "")):
+            raise SpeechCancelled()
+        until = (start + size) / stream_rate * 1000
+        words = []
+        while told < len(begins) and (begins[told] < until or start + size >= len(pcm)):
+            words.append((first_word + told, base + begins[told]))
+            told += 1
+        emit(_stream_line(tag, n, pcm[start : start + size], words, said))
+        n += 1
+    ends = [*begins[1:], max(speech_ms, begins[-1] if begins else 0.0)]
+    reply["wordTimes"] = [
+        _word_row(word, text, base + a, base + b)
+        for word, text, a, b in zip(shown, spoken_as, begins, ends, strict=False)
+    ]
+    return {**reply, "sampleRate": stream_rate, "durMs": round((at + len(pcm)) / stream_rate * 1000), "frames": n}
+
+
+def speak_stream_payload(req: dict, emit: Any) -> dict:
+    """The ``speak-stream`` op: one clause handed out while it is made, whatever voice makes it.
+
+    ``text`` is what the page shows (with FRIDAY's own delivery tags when ``trusted``). ``emit`` gets the lines
+    ``{stream, utt, seq, n, sampleRate and engine (in the first), pcm16, words: [{i, startMs, said}]}``: base64 int16
+    mono, and the shown words that begin in it, on this clause's own clock (``said`` when a word is spoken otherwise
+    than it is written). The reply that ends it carries the fields of ``speak-pcm`` without ``pcm16``, plus ``durMs``,
+    ``firstMs`` (to the first line), ``rtf``, ``frames`` and ``wordTimes`` for every shown word. A live voice that
+    breaks off is finished by the next voice from the word it was at, in the same stream."""
+    text = req.get("text")
+    if not isinstance(text, str) or not text.strip():
+        return {"ok": False, "reason": "empty-text"}
+    utt = utterance_id(req.get("utt"))
+    tag: dict = {"utt": utt} if utt else {}
+    if isinstance(req.get("seq"), int) and not isinstance(req.get("seq"), bool):
+        tag["seq"] = req["seq"]
+
+    def stop() -> bool:
+        return is_cancelled(utt)
+
+    if stop():
+        return {"ok": False, "reason": "cancelled", **tag}
+    started = time.perf_counter()
+    first_ms = 0
+
+    def send(line: dict, rate: int, engine: str = LIVE_ENGINE) -> None:
+        nonlocal first_ms
+        if line["n"] == 0:
+            first_ms = round((time.perf_counter() - started) * 1000)
+            line["sampleRate"], line["engine"] = rate, engine
+        emit(line)
+
+    held = _utterances.get(utt) if utt else None
+    voice = held.voice if held is not None else ""
+    style = str(req.get("style") or "")
+    asked = str(req.get("engine") or "").strip().lower()
+    clip = _live_clip(style) if voice in ("", "live") and asked in ("", "supertonic", LIVE_ENGINE) else ""
+    n = at = first_word = 0
+    broke = ""
+    rest = req
+    rate: int | None = None
+    try:
+        if clip:
+            options = _speak_options(req, utt) or SpeakOptions()
+            try:
+                speed = float(req.get("speed") or 1)
+            except (TypeError, ValueError):
+                speed = 1.0
+            clause = _LiveClause(text, speed, str(req.get("lang") or ""), clip, stop, options)
+            try:
+                import numpy as np
+
+                parts: list[Any] = []
+                marks: list[tuple[int, float]] = []
+                work = time.perf_counter()
+                for pcm, words in clause.frames():
+                    parts.append(pcm)
+                    marks += words
+                    if n < LIVE_SINGLE_LINES or len(parts) == 2:
+                        send(_stream_line(tag, n, np.concatenate(parts), marks, clause.told()), tts_pocket.RATE)
+                        n, parts, marks = n + 1, [], []
+                if parts:
+                    send(_stream_line(tag, n, np.concatenate(parts), marks, clause.told()), tts_pocket.RATE)
+                    n += 1
+                spent = time.perf_counter() - work
+                if utt:
+                    _utterance_state(utt).voice = "live"
+                seconds = clause.given / tts_pocket.RATE
+                _live_spoke(spent, seconds)
+                if n == 0:
+                    return {"ok": False, "reason": "empty-text", **tag}
+                return {
+                    "ok": True,
+                    "sampleRate": tts_pocket.RATE,
+                    "ms": round(spent * 1000),
+                    "firstMs": first_ms,
+                    "rtf": round(spent / max(0.001, seconds), 3),
+                    "durMs": round(seconds * 1000),
+                    "frames": n,
+                    "pausedMs": round(clause.paused / tts_pocket.RATE * 1000),
+                    "wordTimes": clause.word_times(),
+                    "measuredTimes": clause.measured,
+                    "finished": True,
+                    **_voice_facts(LIVE_ENGINE, style),
+                    **tag,
+                }
+            except SpeechCancelled:
+                raise
+            except Exception as exc:  # noqa: BLE001 - the next voice finishes the clause
+                _live_failed(exc)
+                broke = "live-failed"
+                if n:  # part of it was heard: go on from the word that was being said
+                    first_word = max(0, len(clause.times) - 1)
+                    at, rate = clause.given, tts_pocket.RATE
+                    rest = {**req, "text": " ".join(clause.words[first_word:]), "trusted": False}
+        whole = (
+            _stream_whole(rest, lambda line: send(line, rate or 0), tag, n=n, at=at, first_word=first_word, rate=rate)
+            if n
+            else _stream_first(rest, send, tag)
+        )
+    except SpeechCancelled:
+        return {"ok": False, "reason": "cancelled", **tag}
+    if not whole.get("ok"):
+        return {**whole, "frames": n}
+    return {**whole, "firstMs": first_ms, **({"fallback": broke} if broke else {})}
+
+
+def _stream_first(req: dict, send: Any, tag: dict) -> dict:
+    """A stream no live sound opened: the clip's own rate is the rate of the stream."""
+    lines: list[dict] = []
+    reply = _stream_whole(req, lines.append, tag, n=0, at=0, first_word=0, rate=None)
+    for line in lines if reply.get("ok") else []:
+        send(line, int(reply["sampleRate"]), str(reply.get("engine") or ""))
+    return reply
+
+
+def _voice_file(req: dict) -> Path:
+    """The recording a voice op names: an absolute path to an ordinary file."""
+    name = req.get("in")
+    if not isinstance(name, str) or not name or len(name) > 1024 or "\x00" in name:
+        raise tts_pocket.PocketError("bad-request", "No recording was given.")
+    path = Path(name)
+    if not path.is_absolute() or not path.is_file():
+        raise tts_pocket.PocketError("unreadable", "The recording is not there any more.")
+    return path
+
+
+def voice_check_payload(req: dict) -> dict:
+    """The ``voice-check`` op: whether a voice can be made from the recording at ``in``, and why not."""
+    try:
+        samples, rate = tts_pocket.read_audio(_voice_file(req))
+        found = tts_pocket.check_recording(samples, rate)
+        return {**found, "engineReady": tts_pocket.ready() and not tts_pocket.missing_files()}
+    except tts_pocket.PocketError as exc:
+        return {"ok": False, "code": exc.code, "reason": str(exc)}
+
+
+def voice_make_payload(req: dict) -> dict:
+    """The ``voice-make`` op: one of the owner's voices from the recording at ``in`` (see ``tts_pocket.make_voice``)."""
+    try:
+        consent = req.get("consent")
+        record = tts_pocket.make_voice(
+            _voice_file(req),
+            str(req.get("voice") or ""),
+            str(req.get("label") or ""),
+            consent if isinstance(consent, dict) else {},
+        )
+        return {"ok": True, "voice": record}
+    except tts_pocket.PocketError as exc:
+        return {"ok": False, "code": exc.code, "reason": str(exc)}
+    except Exception as exc:  # noqa: BLE001 - the page gets a plain line, the log line keeps the class
+        return {"ok": False, "code": "failed", "reason": "The voice could not be made.", "error": _safe_error(exc)}
+
+
+def _warm_live(style: str) -> dict | None:
+    """The live voice made ready: its graphs, the voice of this style and her two moods, and one silent word."""
+    clip = _live_clip(style)
+    if not clip:
+        return None
+    started = time.perf_counter()
+    try:
+        engine = tts_pocket.open_engine()
+        state = tts_pocket.voice_state(engine, clip)
+        for _frame in engine.speak(["जी।"], state):
+            pass
+        if clip in tts_pocket.STYLE_CLIP.values():
+            for mood in tts_pocket.STYLE_CLIP.values():
+                tts_pocket.voice_state(engine, mood)
+    except Exception as exc:  # noqa: BLE001 - the next voice is warmed instead
+        _live_failed(exc)
+        return None
+    return {
+        "ok": True,
+        "engine": LIVE_ENGINE,
+        "voiceId": _live_voice_id(style),
+        "sampleRate": tts_pocket.RATE,
+        "wordTimes": engine.word_times,
+        "ms": round((time.perf_counter() - started) * 1000),
+    }
+
+
 def warm_up_payload(req: dict) -> dict:
     """Reply body of the ``warm-up`` op: open the engine, run one tiny synthesis, then one short clause through the
     whole path (persona, trim, chain), so the first spoken reply does not pay for the graphs, the voice blend or the
@@ -2012,6 +2536,9 @@ def warm_up_payload(req: dict) -> dict:
 
     started = time.perf_counter()
     style = str(req.get("style") or "")
+    warmed = _warm_live(style)
+    if warmed is not None:
+        return warmed
     engine = _friday_engine()
     if engine is not None:
         try:
@@ -2112,8 +2639,8 @@ def _cancel_payload(req: dict) -> dict:
     return {"ok": True, "utt": utt}
 
 
-def _handle(req: dict) -> tuple[dict, bool]:
-    """One worker op as (reply body, stop serving)."""
+def _handle(req: dict, emit: Any = None) -> tuple[dict, bool]:
+    """One worker op as (reply body, stop serving). ``emit`` sends a stream line of this request ahead of its reply."""
     op = str(req.get("op") or "")
     if op == "shutdown":
         return {"ok": True}, True
@@ -2144,7 +2671,7 @@ def _handle(req: dict) -> tuple[dict, bool]:
             # The engine that really spoke (the package fallback included) and the text front-end it read through,
             # so a saved clip is keyed and kept honestly.
             facts = _voice_facts(_render_note.engine or DEFAULT_ENGINE, str(req.get("style") or ""))
-            fallback = _render_note.fallback if _render_note.engine != "friday-voice" else ""
+            fallback = _render_note.fallback if _render_note.engine != LIVE_ENGINE else ""
             return {
                 "ok": True,
                 "path": str(dest),
@@ -2156,6 +2683,12 @@ def _handle(req: dict) -> tuple[dict, bool]:
         return {"ok": False, "reason": LOCAL_TTS_REASON if not audio else "no output path"}, False
     if op == "speak-pcm":
         return speak_pcm_payload(req), False
+    if op == "speak-stream":
+        return speak_stream_payload(req, emit or (lambda _line: None)), False
+    if op == "voice-check":
+        return voice_check_payload(req), False
+    if op == "voice-make":
+        return voice_make_payload(req), False
     if op == "warm-up":
         return warm_up_payload(req), False
     if op == "echo-shadow":
@@ -2174,11 +2707,11 @@ def _utf8_streams() -> None:
             pass
 
 
-def _dispatch(req: dict) -> tuple[dict, bool]:
+def _dispatch(req: dict, emit: Any = None) -> tuple[dict, bool]:
     """``_handle`` with a net under it: one request that raises is answered with an error envelope and the loop goes
     on. The old fields stay (``ok``, ``reason``); ``error`` carries a short code and message, no paths or secrets."""
     try:
-        return _handle(req)
+        return _handle(req, emit) if emit is not None else _handle(req)
     except Exception as exc:  # noqa: BLE001 - a bad request must never end the speak worker
         message = _safe_error(exc)
         return {
@@ -2189,7 +2722,7 @@ def _dispatch(req: dict) -> tuple[dict, bool]:
 
 
 def serve() -> int:
-    """Keep Supertonic loaded across speak calls. One JSON object per line.
+    """Keep the voice loaded across speak calls. One JSON object per line.
 
     A reader thread takes the lines. ``cancel`` is answered there at once (it must not wait behind the clause the
     worker is making); every other line goes in order to this thread, so replies keep the order of the requests.
@@ -2248,7 +2781,9 @@ def serve() -> int:
             emit(req["_bad"])
             continue
         rid = req.get("id")
-        payload, stop = _dispatch(req)
+        # Only an op that streams gets the line sender; a stream line carries the id of its request.
+        streams = req.get("op") == "speak-stream" and rid is not None
+        payload, stop = _dispatch(req, lambda line, rid=rid: emit({"id": rid, **line})) if streams else _dispatch(req)
         if rid is not None:
             payload = {"id": rid, **payload}
         emit(payload)

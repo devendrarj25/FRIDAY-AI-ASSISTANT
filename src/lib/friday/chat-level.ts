@@ -12,11 +12,15 @@
  *
  * The Auto (voice) window has its own three levels on the same rules, saved
  * under a second key:
- *   1 Compact    — the large live graphic, the last two caption lines.
- *   2 Expanded   — the graphic scaled to the room left, the full caption box.
+ *   1 Compact    — the live graphic, the last two caption lines.
+ *   2 Expanded   — the graphic in the room left, the full caption box.
  *   3 Transcript — no graphic: the voice control bar and a centred transcript.
+ *
+ * `mainLayout` turns a mode, a level and the size of the window into the place
+ * of the graphic and of the chat or caption box, for both modes with one rule.
  */
 import { useEffect, useState, useSyncExternalStore, type RefObject } from "react";
+import { HUD_MIN_H } from "./hud-layout";
 import { readLocalState, writeState } from "./persist";
 
 export type ChatLevel = 1 | 2 | 3;
@@ -189,6 +193,99 @@ export function voiceDisplayLevel(saved: ChatLevel, expanded: boolean): ChatLeve
   return saved === 2 || expanded ? 2 : 1;
 }
 
+/* ------------------------------------------------- where the parts of the main window stand */
+
+/** Lengths of the main window in px at 16 px root text; a larger text size scales them. */
+export const HUD_STATUS_H = 28;
+/** One line of the chat or of the captions: the least a box keeps when other rows take its room. */
+export const DOCK_LINE_H = 28;
+/** The space between the graphic's panel and the caption box. The chat is docked right under its panel. */
+export const VOICE_GAP = 8;
+
+const remScale = (rem: number) => (rem > 0 ? rem / 16 : 1);
+
+export type MainMode = "manual" | "auto";
+export type MainLayoutInput = {
+  mode: MainMode;
+  level: ChatLevel;
+  /** The room of the main window, in px. */
+  w: number;
+  h: number;
+  /** The root font size in px. */
+  rem: number;
+  /** What stands over the graphic: the voice bar and its one notice row (0 in the chat). */
+  top: number;
+  /** The fixed rows of the box below: its header, and in the chat the composer with one line and the toolbar. */
+  chrome: number;
+  /** What the box needs with every row that is open now (an approval, a search) and one line of text. */
+  need?: number;
+};
+export type MainLayout = {
+  /** The panel the graphic stands in, from the top of the window. */
+  stage: { h: number };
+  hud: { x: number; y: number; w: number; h: number };
+  status: { y: number; h: number };
+  dock: { y: number; h: number };
+  /** Level 3: the graphic is out of sight and stands still; it is never taken apart. */
+  parked: boolean;
+};
+
+/** How tall the text of the box wants to be: Compact shows a few lines, Expanded about a third of the window. */
+function dockWish(mode: MainMode, level: ChatLevel, h: number, s: number): number {
+  if (mode === "auto") return level === 1 ? 60 * s : 0.36 * h;
+  return level === 1 ? 120 * s : Math.min(352 * s, 0.34 * h);
+}
+
+/**
+ * The one layout rule of the main window. The graphic keeps its least height first and the text gets the rest, so at
+ * levels 1 and 2 the two can only share the room, never overlap: the graphic's box ends where the other one begins.
+ * The box has one height per level and window size, whatever is typed or streamed into it.
+ */
+export function mainLayout(input: MainLayoutInput): MainLayout {
+  const { mode, level } = input;
+  const w = Math.max(0, input.w);
+  const h = Math.max(0, input.h);
+  const s = remScale(input.rem);
+  const gap = mode === "auto" ? VOICE_GAP : 0;
+  const top = Math.min(h, Math.max(0, input.top));
+  const place = (dockH: number, statusH: number): MainLayout => {
+    const dock = Math.round(Math.max(0, Math.min(h, dockH)));
+    const edge = Math.max(top, h - dock - gap);
+    const hudH = Math.max(0, edge - top - statusH);
+    return {
+      stage: { h: edge },
+      hud: { x: 0, y: top, w, h: hudH },
+      status: { y: top + hudH, h: Math.min(statusH, edge - top) },
+      dock: { y: h - dock, h: dock },
+      parked: false,
+    };
+  };
+  if (level === 3) {
+    // The graphic keeps the place it has at Expanded, so leaving this level builds nothing again.
+    const behind = mainLayout({ ...input, level: 2 });
+    const dockY = mode === "auto" ? Math.min(h, top + gap) : 0;
+    return {
+      ...behind,
+      stage: { h: mode === "auto" ? top : 0 },
+      dock: { y: dockY, h: h - dockY },
+      parked: true,
+    };
+  }
+  const line = DOCK_LINE_H * s;
+  const least = input.chrome + line;
+  const want = Math.max(input.chrome + dockWish(mode, level, h, s), input.need ?? 0, least);
+  const hudMin = HUD_MIN_H * s;
+  let statusH = Math.round(HUD_STATUS_H * s);
+  let room = h - top - gap - statusH - hudMin;
+  // On a very short window the row of numbers goes first, then the graphic gives way to one line of text.
+  if (room < least) {
+    room += statusH;
+    statusH = 0;
+  }
+  // A row that is open (a question that waits for yes or no) is never cut: the graphic gives way to it.
+  return place(Math.min(want, Math.max(room, least, input.need ?? 0)), statusH);
+}
+
 export function useChatLevel(): ChatLevel {
   return useSyncExternalStore(
     chatLevel.subscribe,
@@ -246,360 +343,29 @@ export function useToolbarFit(ref: RefObject<HTMLElement | null>): number {
 }
 
 /**
- * The HUD mark. The logo's main ring spans LOGO_RING_SPAN of its 1024 px artwork; on the HUD it is scaled so the ring
- * fills HUD_RING_OF_ORB of the orb box, and the orb box is the middle (accent) ring around it. The artwork's circuit
- * tracery reaches CAPTION_DROP_OF_ORB of the box below the centre at the breathing peak, so the FRIDAY / ACTION /
- * EMOTION caption sits just under it, never on it.
+ * The voice bar is one row at every width. `items` are its controls with their measured widths; rank 0 never leaves the
+ * bar (the microphone, the phase, Pause, Mute, Stop, the dial with Stop everything, the size switch), and of the others
+ * the lowest rank stays longest. Returns the ids that go into More. Pure.
  */
-export const LOGO_RING_SPAN = 0.56;
-export const HUD_RING_OF_ORB = 0.82;
-export const HUD_LOGO_SCALE = Math.round((HUD_RING_OF_ORB / LOGO_RING_SPAN) * 1000) / 1000;
-export const CAPTION_DROP_OF_ORB = 0.47;
-export const CAPTION_GAP_PX = 8;
-/** The caption block's height (px at 16 px root text): FRIDAY plus the ACTION and EMOTION lines. */
-const CAPTION_PX = { compact: 56, large: 60 } as const;
-/** The orb box as CSS (the same length the accent ring uses), and in px for the layout math. */
-export const ORB_BOX_CSS = { large: "min(470px, 41vh)", compact: "min(330px, 30vh)" } as const;
-export function orbBoxPx(viewportH: number, large: boolean): number {
-  const vh = viewportH > 0 ? viewportH : 680;
-  return large ? Math.min(470, 0.41 * vh) : Math.min(330, 0.3 * vh);
-}
-/** The caption's top edge below the orb's centre, as CSS over `--hud-orb` (set on the orb's wrapper). */
-export const CAPTION_TOP_CSS = `calc(50% + var(--hud-orb) * ${CAPTION_DROP_OF_ORB} + ${CAPTION_GAP_PX}px)`;
-/** Height the centred mark needs: the tracery and the caption below the centre, mirrored above it. */
-function markHeightPx(orb: number, large: boolean, scale: number): number {
-  return (
-    2 *
-    (CAPTION_DROP_OF_ORB * orb + CAPTION_GAP_PX + CAPTION_PX[large ? "large" : "compact"] * scale)
-  );
-}
-
-/**
- * Card heights, measured in Chromium at 16 px root text (NeuralCircuit.tsx ComponentBox, Playwright at 1920 x 1080), so
- * the layout never has to guess. Every length on a card is in rem, so a larger text size scales them by the root font
- * size. A large card with no readout lines keeps a two-line summary (`base`); one that shows readout lines keeps its
- * summary to one line (`oneLineBase`, the full text stays in the tooltip) and adds `block` plus `line` per readout line.
- * A compact card has a two-line summary, or one line in the dense variant.
- */
-export const LARGE_CARD = { base: 93, oneLineBase: 78, block: 7, line: 17 } as const;
-export const COMPACT_CARD = { twoLine: 70, oneLine: 52, gap: 6 } as const;
-/** Clear space between two large cards above each other (compact cards keep COMPACT_CARD.gap). */
-export const CARD_GAP_PX = 8;
-const EDGE_PX = 4;
-/** Compact cards sit on a fixed 13% pitch (use-friday-live.ts LAYOUT, y = 8 ... 86), the top one at 8%. */
-const COMPACT_PITCH = 0.13;
-const COMPACT_TOP = 0.08;
-const CARD_ROWS = 7;
-
-const remScale = (rem: number) => (rem > 0 ? rem / 16 : 1);
-
-/** A large card's height in px with this many readout lines. */
-export function largeCardPx(lines: number, rem = 16): number {
-  const n = Math.max(0, Math.min(3, Math.floor(lines)));
-  const px =
-    n > 0 ? LARGE_CARD.oneLineBase + LARGE_CARD.block + LARGE_CARD.line * n : LARGE_CARD.base;
-  return px * remScale(rem);
-}
-/** A compact card's height in px (dense: a one-line summary). */
-export function compactCardPx(dense: boolean, rem = 16): number {
-  return (dense ? COMPACT_CARD.oneLine : COMPACT_CARD.twoLine) * remScale(rem);
-}
-/** The height seven large cards need in one column: the cards, the gaps between them and an edge above and below. */
-function largeColumnPx(lines: number, rem: number): number {
-  return CARD_ROWS * largeCardPx(lines, rem) + (CARD_ROWS - 1) * CARD_GAP_PX + 2 * EDGE_PX;
-}
-/** The height seven compact cards need when spread evenly over the graphic (the fitted Expanded graph). */
-function compactColumnPx(dense: boolean, rem: number): number {
-  return CARD_ROWS * compactCardPx(dense, rem) + (CARD_ROWS - 1) * COMPACT_CARD.gap + 2 * EDGE_PX;
-}
-/** The height the compact cards need on their fixed pitch (Compact chat): no two touch, the top one stays inside. */
-function fixedPitchColumnPx(dense: boolean, rem: number): number {
-  const card = compactCardPx(dense, rem);
-  return Math.max((card + COMPACT_CARD.gap) / COMPACT_PITCH, (card / 2 + EDGE_PX) / COMPACT_TOP);
-}
-/** Whether the compact cards on their fixed pitch need the dense variant to stay apart on a stage this tall. */
-export function compactDenseAt(stageH: number, rem = 16): boolean {
-  return stageH > 0 && stageH < fixedPitchColumnPx(false, rem);
-}
-
-/** The most readout lines (0-3) seven large cards can carry in a column this tall. */
-export function largeReadoutLinesAt(heightPx: number, rem = 16): number {
-  if (!(heightPx > 0)) return 0;
-  for (let n = 3; n > 0; n--) if (largeColumnPx(n, rem) <= heightPx) return n;
-  return 0;
-}
-
-/**
- * Where the large cards sit (percent of the graphic's height): evenly spaced from the first to the last, each card's
- * edge EDGE_PX inside the graphic, so no card crosses the status row above or the footer below.
- */
-export function largeCardRows(heightPx: number, lines: number, rem = 16): number[] {
-  return spreadRows(heightPx, largeCardPx(lines, rem), 7);
-}
-/** The same for the fitted compact graph (Expanded, or Auto's compact fallback); x keeps its stagger. */
-export function compactCardRows(heightPx: number, dense: boolean, rem = 16): number[] {
-  return spreadRows(heightPx, compactCardPx(dense, rem), 8);
-}
-function spreadRows(heightPx: number, cardPx: number, fallbackPad: number): number[] {
-  const pad = heightPx > 0 ? Math.min(20, ((cardPx / 2 + EDGE_PX) / heightPx) * 100) : fallbackPad;
-  return Array.from({ length: CARD_ROWS }, (_, i) => pad + (i * (100 - 2 * pad)) / (CARD_ROWS - 1));
-}
-
-/**
- * Expanded level: the compact graphic is laid out on a virtual stage big
- * enough for its boxes and mark, then scaled down uniformly so nothing
- * touches. The mark's rings are capped by the viewport height (vh), so the
- * stage it needs depends on it. Never enlarges.
- */
-const BOX_HALF_WIDTH_PX = 69; // w-[8.6rem] / 2
-const BOX_GAP_PX = 8;
-const INNER_BOX_EDGE = 0.31; // the innermost box column sits at 19% / 81%
-
-export function circuitDesignSize(
-  viewportH: number,
-  dense = false,
-  rem = 16,
-): { width: number; height: number } {
-  const vh = viewportH > 0 ? viewportH : 680;
-  const ring = Math.min(420, 0.38 * vh);
-  const orb = orbBoxPx(vh, false);
-  return {
-    height: Math.ceil(
-      Math.max(
-        300,
-        ring + 16,
-        markHeightPx(orb, false, remScale(rem)),
-        compactColumnPx(dense, rem),
-      ),
-    ),
-    width: Math.ceil(
-      Math.max(560, (ring / 2 + BOX_HALF_WIDTH_PX * remScale(rem) + BOX_GAP_PX) / INNER_BOX_EDGE),
-    ),
-  };
-}
-
-export function circuitFitScale(
-  stageW: number,
-  stageH: number,
-  viewportH: number,
-  dense = false,
-  rem = 16,
-): number {
-  if (!(stageW > 0) || !(stageH > 0)) return 1;
-  const need = circuitDesignSize(viewportH, dense, rem);
-  const scale = Math.min(1, stageH / need.height, stageW / need.width);
-  return Math.max(0.3, Math.floor(scale * 1000) / 1000);
-}
-
-/**
- * The compact graph's fit: two-line summaries while that stays readable, else the dense one-line cards when they let
- * the graph stay larger (a short window with the captions open).
- */
-export function compactFit(
-  stageW: number,
-  stageH: number,
-  viewportH: number,
-  rem = 16,
-): { scale: number; dense: boolean } {
-  const full = circuitFitScale(stageW, stageH, viewportH, false, rem);
-  if (full >= MIN_READABLE_SCALE) return { scale: full, dense: false };
-  const dense = circuitFitScale(stageW, stageH, viewportH, true, rem);
-  return dense > full ? { scale: dense, dense: true } : { scale: full, dense: false };
-}
-
-/**
- * Auto mode's large graphic: readout lines hide first (circuitReadoutLines).
- * When even a box with no readout lines cannot fit its slot, or the mark
- * would reach the boxes, the whole graphic scales down as one piece.
- * The mark's rings and logo are capped by the viewport height.
- */
-const LARGE_BOX_HALF_WIDTH_PX = 108; // w-[13.5rem] / 2
-const LARGE_INNER_BOX_EDGE = 0.38; // the box columns sit at 12% / 88%
-
-export function largeCircuitDesignSize(
-  viewportH: number,
-  rem = 16,
-): { width: number; height: number } {
-  const vh = viewportH > 0 ? viewportH : 680;
-  const ring = Math.min(600, 0.52 * vh);
-  const orb = orbBoxPx(vh, true);
-  return {
-    height: Math.ceil(
-      Math.max(largeColumnPx(0, rem), ring + 16, markHeightPx(orb, true, remScale(rem))),
-    ),
-    width: Math.ceil(
-      Math.max(
-        640,
-        (ring / 2 + LARGE_BOX_HALF_WIDTH_PX * remScale(rem) + BOX_GAP_PX) / LARGE_INNER_BOX_EDGE,
-      ),
-    ),
-  };
-}
-
-export function largeCircuitFitScale(
-  stageW: number,
-  stageH: number,
-  viewportH: number,
-  rem = 16,
-): number {
-  if (!(stageW > 0) || !(stageH > 0)) return 1;
-  const need = largeCircuitDesignSize(viewportH, rem);
-  const scale = Math.min(1, stageH / need.height, stageW / need.width);
-  return Math.max(0.3, Math.floor(scale * 1000) / 1000);
-}
-
-/** Below this the large cards' 12px text reads at under ~10px: the compact graphic is used instead when it fits larger. */
-export const MIN_READABLE_SCALE = 0.8;
-/** The fit scale moves in steps, so a panel that animates its height does not re-scale the graph on every frame. */
-const SCALE_STEP = 0.02;
-
-/**
- * Which presentation the circuit uses and at what scale. `fitted` is the scale the chosen presentation needs. The
- * large Auto graph falls back to the compact cards, wires and mark (the ones Manual Expanded uses) when it would
- * shrink below MIN_READABLE_SCALE and the compact graph fits larger, so a stage squeezed by open captions or
- * diagnostics stays readable. `dense` says the compact cards use their one-line summary. At full size nothing changes.
- */
-export function circuitLayoutFor(
-  large: boolean,
-  fitted: number,
-  stageW: number,
-  stageH: number,
-  viewportH: number,
-  rem = 16,
-  fit = false,
-): { large: boolean; scale: number; dense: boolean } {
-  const step = (v: number) => (v >= 1 ? 1 : Math.max(0.3, Math.floor(v / SCALE_STEP) * SCALE_STEP));
-  if (large && fitted < MIN_READABLE_SCALE) {
-    const compact = compactFit(stageW, stageH, viewportH, rem);
-    if (compact.scale > fitted)
-      return { large: false, scale: step(compact.scale), dense: compact.dense };
+export function barOverflow(
+  items: ReadonlyArray<{ id: string; rank: number; width: number }>,
+  available: number,
+  gap: number,
+  moreWidth: number,
+): string[] {
+  if (!(available > 0)) return [];
+  const total = items.reduce((sum, item) => sum + item.width + gap, -gap);
+  if (total <= available) return [];
+  let used = moreWidth;
+  for (const item of items) if (item.rank === 0) used += item.width + gap;
+  const out: string[] = [];
+  let full = false;
+  for (const item of [...items].filter((i) => i.rank > 0).sort((a, b) => a.rank - b.rank)) {
+    full ||= used + item.width + gap > available;
+    if (full) out.push(item.id);
+    else used += item.width + gap;
   }
-  const scale = step(fitted);
-  // A fitted compact graph spreads its cards evenly (compactCardRows); Compact chat keeps the fixed 13% pitch.
-  const dense = large
-    ? false
-    : fit
-      ? stageH > 0 && stageH / scale < compactColumnPx(false, rem)
-      : compactDenseAt(stageH, rem);
-  return { large, scale, dense };
-}
-
-/**
- * The stage size the graph lays out from, committed only once it has settled. A panel that animates its height (the
- * caption box, 260 ms) reports a new size on every frame; laying the whole graph out again for each would re-render
- * every card and wire about sixty times per transition on a 240 Hz panel. The first size commits at once; later ones
- * wait until the size has held for `settleMs`.
- */
-export function createSettledSize<T>(
-  commit: (size: T) => void,
-  timers: {
-    setTimer: (fn: () => void, ms: number) => unknown;
-    clearTimer: (h: unknown) => void;
-  },
-  settleMs = STAGE_SETTLE_MS,
-): { push: (size: T) => void; stop: () => void } {
-  let first = true;
-  let handle: unknown = null;
-  let pending: T | null = null;
-  return {
-    push(size: T) {
-      if (first) {
-        first = false;
-        commit(size);
-        return;
-      }
-      pending = size;
-      if (handle !== null) timers.clearTimer(handle);
-      handle = timers.setTimer(() => {
-        handle = null;
-        if (pending !== null) commit(pending);
-        pending = null;
-      }, settleMs);
-    },
-    stop() {
-      if (handle !== null) timers.clearTimer(handle);
-      handle = null;
-      pending = null;
-    },
-  };
-}
-/** How long a stage size must hold before the graph lays out for it (one frame plus the tail of a transition). */
-export const STAGE_SETTLE_MS = 140;
-
-/** One straight piece of a circuit wire, in px of the unscaled graphic, pointing toward the core. */
-export type WireSegment = {
-  key: string;
-  left: number;
-  top: number;
-  length: number;
-  /** Rotation in degrees (0 = pointing right). */
-  angle: number;
-  /** Pattern offset in px, so the current runs on through the bend without a jump. */
-  phase: number;
-};
-/** One period of the current's dash pattern, in px (CSS: .wire-current). */
-export const WIRE_PERIOD_PX = 36;
-
-/**
- * The two pieces of each wire: card to the bend, bend to the core at (50%, 50%). The SVG draws the same path in a
- * 0-100 viewBox stretched to the graphic, so a point (x%, y%) is (x * W / 100, y * H / 100) here. The current is
- * drawn on these pieces with transforms only (compositor), never with stroke-dashoffset.
- */
-export function wireSegments(
-  nodes: ReadonlyArray<{ id: string; side: "left" | "right"; x: number; y: number }>,
-  width: number,
-  height: number,
-): Array<{ id: string; segments: [WireSegment, WireSegment] }> {
-  const px = (x: number, y: number) => [(x * width) / 100, (y * height) / 100] as const;
-  const piece = (
-    key: string,
-    from: readonly [number, number],
-    to: readonly [number, number],
-    phase: number,
-  ) => {
-    const dx = to[0] - from[0];
-    const dy = to[1] - from[1];
-    return {
-      key,
-      left: Math.round(from[0] * 10) / 10,
-      top: Math.round(from[1] * 10) / 10,
-      length: Math.round(Math.hypot(dx, dy) * 10) / 10,
-      angle: Math.round(((Math.atan2(dy, dx) * 180) / Math.PI) * 100) / 100,
-      phase,
-    };
-  };
-  return nodes.map((n) => {
-    const start = px(n.side === "left" ? n.x + 5 : n.x - 5, n.y);
-    const bend = px(n.side === "left" ? 34 : 66, n.y);
-    const core = px(50, 50);
-    const first = piece(`${n.id}-a`, start, bend, 0);
-    const carry = Math.round((first.length % WIRE_PERIOD_PX) * 10) / 10;
-    return { id: n.id, segments: [first, piece(`${n.id}-b`, bend, core, carry)] };
-  });
-}
-
-/* Voice control bar widths in px, estimated from the rendered HUD chips at
-   font-mono 10px, h-6, px-2. Below VOICE_LABELS_MIN_WIDTH the buttons show
-   icons only (styles.css, the same width as a 48rem container). */
-export const VOICE_LABELS_MIN_WIDTH = 768;
-/** Never moves into More: mic chip, meter (~46), phase chip (~90), listen and speak buttons, the dial, Stop everything, the level switch. */
-export const VOICE_FIXED_WIDTH = { labelled: 900, iconOnly: 560 };
-/** Secondary tools in order: Voice flow, Voice settings, Diagnostics, Pipeline, Voice engine. */
-export const VOICE_SECONDARY_WIDTHS = {
-  labelled: [86, 104, 98, 82, 106],
-  iconOnly: [30, 30, 30, 30, 30],
-};
-
-/** How many secondary voice tools fit in the bar; the rest go into More. */
-export function voiceBarFit(width: number, count: number): number {
-  const n = Math.max(0, Math.min(count, VOICE_SECONDARY_WIDTHS.labelled.length));
-  if (!(width > 0)) return n;
-  const labelled = width >= VOICE_LABELS_MIN_WIDTH;
-  // Labelled bars wrap onto a second row (as they always have), so only an
-  // icon-only bar that still runs out of room moves tools into More.
-  if (labelled) return n;
-  const widths = VOICE_SECONDARY_WIDTHS.iconOnly.slice(0, n);
-  return toolbarFit(widths, width - VOICE_FIXED_WIDTH.iconOnly, MORE_WIDTH);
+  return out;
 }
 
 /**

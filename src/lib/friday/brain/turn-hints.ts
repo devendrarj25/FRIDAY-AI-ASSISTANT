@@ -1,8 +1,8 @@
 /**
  * FRIDAY · heard-turn hints for the Brain: the small, pure rules behind two things only.
  *
- *  1. Which language and script the reply should use, mirroring how the owner just spoke (Hindi in Devanagari,
- *     English in Latin, a mixed line answered in the same mix).
+ *  1. Which language and letters the reply uses (`replyScript`): Hinglish first, English for English, and the letters
+ *     the surface needs (a voice reads Hindi from Devanagari, the owner reads it in Roman).
  *  2. A short clarifying question, instead of acting, when the ear was not sure what it heard.
  *
  * The hints are metadata about the words, never part of them, and they carry no authority: nothing here can
@@ -17,11 +17,11 @@ export const TURN_CONFIDENCE_FLOOR = 0.45;
 /** A clipped line (cut at the length cap) may have lost words, so it needs this much more certainty. */
 export const CLIPPED_FLOOR_BONUS = 0.1;
 
+/** Beyond this share of the minority script the line is a real mix and is answered in Hinglish. */
+export const MIX_REPLY_SHARE = 0.15;
+
 /** After one clarifying question the next turn is taken as heard, so the owner is never asked twice in a row. */
 export const CLARIFY_WINDOW_MS = 30_000;
-
-/** Beyond this share of the minority script the line is a real mix and is answered in a mix. */
-export const MIX_REPLY_SHARE = 0.15;
 
 const HEARD_ECHO_CHARS = 80;
 
@@ -71,29 +71,105 @@ export function cleanTurnHints(raw: unknown): TurnHints | null {
   };
 }
 
+/** Where the answer goes: `voice` is read by a voice that speaks Hindi from Devanagari, `chat` is read on the screen. */
+export type ReplySurface = "voice" | "chat";
+/** Settings, reply language. `follow-user` answers in the language he used. */
+export type ReplyPin = "follow-user" | "english" | "hindi" | "hinglish";
+export type ReplyLanguageName = "english" | "hindi" | "hinglish";
+/**
+ * The letters of the answer: `latin` everything in Latin letters (English, and Hinglish the way he types it), `mixed`
+ * Hindi words in Devanagari and English words in Latin, `devanagari` Hindi in Devanagari on the screen.
+ */
+export type ReplyLetters = "latin" | "mixed" | "devanagari";
+
+/** The one line for each answer, with a sample, because a small model follows a sample better than a rule. */
+const SCRIPT_LINE: Record<string, string> = {
+  "hinglish/latin":
+    'Reply in Hinglish written only in Latin letters, the way he types, e.g. "Haan, ho gaya. Ab next step dekhte hain." Never use Devanagari letters.',
+  "hinglish/mixed":
+    'Speak natural Hinglish: Hindi words in Devanagari, English words in Latin letters, e.g. "हाँ, हो गया। अब next step देखते हैं।" Never write Hindi words in Latin letters.',
+  "hindi/devanagari":
+    "Reply in Hindi written in Devanagari; names, technical terms and code stay in Latin letters.",
+  "hindi/mixed": "Speak Hindi in Devanagari; names and technical terms stay in Latin letters.",
+  "english/latin": "Reply in simple Indian English.",
+};
+
+/** The short form for one turn: the standing rule of the prompt holds the sample. */
+const TURN_LINE: Record<string, string> = {
+  "hinglish/latin": "Hinglish, only in Latin letters (no Devanagari).",
+  "hinglish/mixed": "Hinglish, Hindi words in Devanagari, English words in Latin letters.",
+  "hindi/devanagari": "Hindi in Devanagari.",
+  "hindi/mixed": "Hindi in Devanagari.",
+  "english/latin": "English.",
+};
+
+/**
+ * The ONE rule for the language and the letters of an answer, for every prompt builder (Hinglish first):
+ *
+ *   he used            chat                      voice (the caption shows it in Roman, roman-caption.ts)
+ *   Roman Hinglish     Roman Hinglish            Hindi in Devanagari, English in Latin
+ *   Devanagari, mixed  Roman Hinglish            the same
+ *   English            English                   English
+ *
+ * A reply language pinned in Settings wins over what one line sounded like, and pinned Hindi is the one way to
+ * Devanagari on the screen. `lang` "" (nothing usable was heard) gives null: the standing rule of the prompt holds.
+ */
+export function replyScript(
+  surface: ReplySurface,
+  lang: TurnHintLang,
+  pin: ReplyPin = "follow-user",
+): { language: ReplyLanguageName; letters: ReplyLetters; line: string; turnLine: string } | null {
+  const language: ReplyLanguageName | null =
+    pin !== "follow-user"
+      ? pin
+      : lang === "en"
+        ? "english"
+        : lang === "hi" || lang === "hi-en"
+          ? "hinglish"
+          : null;
+  if (!language) return null;
+  const letters: ReplyLetters =
+    language === "english"
+      ? "latin"
+      : surface === "voice"
+        ? "mixed"
+        : language === "hindi"
+          ? "devanagari"
+          : "latin";
+  const key = `${language}/${letters}`;
+  return { language, letters, line: SCRIPT_LINE[key]!, turnLine: TURN_LINE[key]! };
+}
+
+/** The words that ask for Devanagari itself, or for a translation: then the answer keeps the letters the model chose. */
+const ASKS_FOR_LETTERS =
+  /devana?gari|देवनागरी|(?<![a-z])(?:shuddh?|pure)\s+hindi|(?<![a-z])hindi\s+(?:me|mein|main|script|letters|font)(?![a-z])|(?<![a-z])in\s+hindi(?![a-z])|(?:हिंदी|हिन्दी)\s+में|translat|anuva+d|अनुवाद|matlab\s+hindi/i;
+
+/** True when a typed line asks for Hindi letters or a translation, so nothing may be turned into Roman for it. */
+export function asksForDevanagari(line: string): boolean {
+  return ASKS_FOR_LETTERS.test(String(line ?? ""));
+}
+
 /**
  * The reply-language line for this turn, or "" when the hints say nothing usable or the owner pinned a reply
- * language in Settings (a pinned choice always wins over what one line sounded like).
+ * language in Settings (the standing language rule of the prompt already says it).
  */
-export function replyLanguageLine(hints: TurnHints | null, pinned: boolean): string {
+export function replyLanguageLine(
+  hints: (Pick<TurnHints, "lang"> & Partial<TurnHints>) | null,
+  pinned: boolean,
+  surface: ReplySurface = "voice",
+): string {
   if (!hints || pinned) return "";
-  if (hints.lang === "hi-en") {
-    // A Roman Hinglish line has no Devanagari, so its script mix is 0. It is still Hindi the owner said: answer
-    // in the same Roman Hinglish, not in English. Any Devanagari in the line keeps the script-mix lines below.
-    if (hints.romanised === true && hints.mix === 0) {
-      return "Reply language for this turn: the owner spoke Hindi or Hinglish written in Roman letters, so answer in the same natural Roman Hinglish (Hindi words in Latin letters, not English and not Devanagari). Keep technical terms, paths, commands and code in English.";
-    }
-    return hints.mix >= MIX_REPLY_SHARE
-      ? "Reply language for this turn: the owner mixed Hindi and English, so answer in the same natural Hindi and English mix. Write Hindi words in Devanagari and English words in Latin, and never transliterate either. Keep technical terms, paths, commands and code in English."
-      : "Reply language for this turn: the owner spoke mostly one language with a few words of the other. Answer in that main language and keep the few borrowed words as they were said.";
-  }
-  if (hints.lang === "hi") {
-    return "Reply language for this turn: Hindi, written in Devanagari. Keep technical terms, paths, commands and code in English.";
-  }
-  if (hints.lang === "en") {
-    return "Reply language for this turn: English, written in Latin script.";
-  }
-  return "";
+  // An English line with one Hindi word in it is an English line, and the other way round. A Roman Hinglish line has no
+  // Devanagari, so its script mix is 0 although it is Hindi: the ear says so with `romanised`.
+  if (
+    hints.lang === "hi-en" &&
+    hints.mix !== undefined &&
+    hints.mix < MIX_REPLY_SHARE &&
+    !(hints.romanised === true && hints.mix === 0)
+  )
+    return `Reply language for this turn: he spoke mostly one language with a few words of the other. Answer in that main language: ${TURN_LINE["english/latin"]!.replace(".", "")}, or ${replyScript(surface, "hi")!.turnLine}`;
+  const script = replyScript(surface, hints.lang);
+  return script ? `Reply language for this turn: ${script.turnLine}` : "";
 }
 
 /** True when the ear was not sure enough for this line to be acted on. An unknown confidence never blocks. */

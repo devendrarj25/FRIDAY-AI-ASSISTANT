@@ -85,7 +85,27 @@ describe("the chat model the app serves is the one this PC has", () => {
   });
 
   it("keeps a better installed qwen3:4b over a smaller tier (the plan keeps it too)", () => {
-    expect(pick(["qwen3:4b", "qwen3.5:2b"], { facts: facts(8, 6) })?.tag).toBe("qwen3:4b");
+    const held = ["qwen3:4b", "qwen3.5:2b"];
+    expect(pick(held, { facts: facts(8, 6), surface: "chat" })?.tag).toBe("qwen3:4b");
+    // Speech on this processor needs the lighter one: it says its first word in half the time.
+    expect(pick(held, { facts: facts(8, 6) })?.tag).toBe("qwen3.5:2b");
+  });
+
+  it("warms the voice brain for speech and the best model for typing, each the first of the plan's list that is here", () => {
+    const owner = {
+      ...facts(16, 12),
+      vramGb: 6,
+      gpuVendor: "nvidia",
+      gpuName: "Card",
+      gpus: [{ vendor: "nvidia", name: "Card", vramGb: 6, driver: "576.80", computeCap: 7.5 }],
+      cudaReady: true,
+      driverVersion: "576.80",
+    };
+    const held = ["qwen3.5:2b", "qwen3.5:4b", "qwen3.5:9b"];
+    expect(pick(held, { facts: owner })?.tag).toBe("qwen3.5:4b");
+    expect(pick(held, { facts: owner, surface: "chat" })?.tag).toBe("qwen3.5:9b");
+    // An install from before the 4b keeps what it has: nothing is loaded that is not there.
+    expect(pick(["qwen3.5:2b", "qwen3.5:9b"], { facts: owner })?.tag).toBe("qwen3.5:2b");
   });
 
   it("never picks a model the memory of this PC cannot carry", () => {
@@ -145,15 +165,15 @@ describe("Auto mode warm-up is wired to the discovery", () => {
 
   it("warms what Ollama holds ranked for this PC, not ollamaModels()[0]", () => {
     expect(main).toContain("function warmFastChatModel()");
-    expect(main).toContain("async function localChatTag()");
-    expect(main).toContain("library.installedChatModel(held, { facts })");
+    expect(main).toContain('async function localChatTag(surface = "voice")');
+    expect(main).toContain("library.installedChatModel(held, { facts, surface })");
     expect(main).toContain(".afterEarWarm(() => localChatTag())");
     expect(main).not.toContain('require("./local-library.cjs").ollamaModels()[0]');
   });
 
   it("goes through the prefetch-priority load slot and the governor", () => {
     const warm = main.slice(main.indexOf("function warmFastChatModel()"));
-    const body = warm.slice(0, warm.indexOf("async function localChatTag()"));
+    const body = warm.slice(0, warm.indexOf("async function localChatTag("));
     // The warm is a prewarm request (debounced, tier-gated, cancelled by Stop everything); the prewarm itself loads through
     // the prefetch slot and asks the governor first (electron/model-prewarm.cjs, tested in model-prewarm.test.ts).
     expect(body).toContain('modelPrewarm.request({ trigger: "voice-mode", tag, role: "fast" })');
@@ -164,7 +184,7 @@ describe("Auto mode warm-up is wired to the discovery", () => {
     );
     expect(built).toContain("governor.allowsPrefetch()");
     expect(built).toMatch(
-      /loadLeases\s*\.runLoad\("prefetch", \(\) => modelsApi\.ollamaWarm\(tag\), \{[\s\S]{0,200}cancel: \(\) => modelsApi\.ollamaUnload\(tag\),/,
+      /loadLeases\s*\.runLoad\("prefetch", \(\) => warmAndPrime\(tag\), \{[\s\S]{0,200}cancel: \(\) => modelsApi\.ollamaUnload\(tag\),/,
     );
   });
 });

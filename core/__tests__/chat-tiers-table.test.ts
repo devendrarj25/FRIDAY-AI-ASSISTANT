@@ -347,9 +347,14 @@ describe("snapshots: one per tier", () => {
 
   it.each(gpuWhole)(
     "%s GB of video memory in a PC with almost no RAM: the GPU tier, both models whole on the card",
-    (vram, [tier, fast, best]) => {
+    (vram, [tier, light, best]) => {
       const p = plan.chatModelFor(card(vram, { ramGb: 3, ramFreeGb: 2 }));
+      // The light model of the tier, or the better one that speaks beside the ear (voiceBrainFor).
+      const fast = p.voiceBrain.tag === best ? light : p.voiceBrain.tag;
       expect(summary(p)).toEqual({ tier, fast, best, tag: best, voice: null, device: "gpu" });
+      expect(plan.qualityOf(fast, table) as number).toBeGreaterThanOrEqual(
+        plan.qualityOf(light, table) as number,
+      );
       expect(p.fastModel.device).toBe("gpu");
       expect(p.bestModel.device).toBe("gpu");
       const busy = plan.chatModelFor(card(vram, { ramGb: 3, ramFreeGb: 2, vramFreeGb: 0.1 }));
@@ -380,7 +385,9 @@ describe("snapshots: one per tier", () => {
     (vram, best, device) => {
       const p = plan.chatModelFor(card(vram, { ramGb: 64 }));
       expect({ tag: p.tag, device: p.device }).toEqual({ tag: best, device });
-      expect(p.fastModel.device).toBe("gpu");
+      // Whole on the card, or a split beside the ear that is still fast enough to talk with.
+      expect(["gpu", "hybrid"]).toContain(p.fastModel.device);
+      expect(p.voiceBrain.tokPerS).toBeGreaterThanOrEqual(15);
       expect(p.placement.tokPerS).toBeGreaterThanOrEqual(p.placement.floorTokPerS);
     },
   );
@@ -413,7 +420,7 @@ describe("snapshots: one per tier", () => {
     }
   });
 
-  it("the owner PC (15.8 GB RAM, RTX 2060 6 GB, compute 7.5, driver 610.88): fast 2b whole on the card, best the 9b split over the card and RAM", () => {
+  it("the owner PC (15.8 GB RAM, RTX 2060 6 GB, compute 7.5, driver 610.88): the 4b speaks beside the ear, best the 9b split over the card and RAM", () => {
     const f = card(
       6,
       { ramGb: 15.8, ramFreeGb: 5.8, vramFreeGb: 5.2, driverVersion: "610.88" },
@@ -424,19 +431,19 @@ describe("snapshots: one per tier", () => {
     );
     const p = plan.chatModelFor(f);
     expect(p.tier).toBe("gpu-6");
-    expect(p.fastModel).toMatchObject({ tag: "qwen3.5:2b", device: "gpu" });
+    expect(p.fastModel).toMatchObject({ tag: "qwen3.5:4b", device: "hybrid", numCtx: 8192 });
     expect(p.bestModel).toMatchObject({ tag: "qwen3.5:9b", device: "hybrid", quant: "Q4_K_M" });
     expect(p.bestPin.gguf.file).toBe("Qwen3.5-9B-Q4_K_M.gguf");
     expect(p.bestPin.mmproj.file).toBe("mmproj-F16.gguf");
     expect(p.upgrade).toBeNull();
     expect(p.voice).toBeNull();
     const built = plan.buildSetupPlan(f, {});
-    expect(built.chat.fastModel.tag).toBe("qwen3.5:2b");
+    expect(built.chat.fastModel.tag).toBe("qwen3.5:4b");
     expect(built.chat.bestModel.tag).toBe("qwen3.5:9b");
     // nothing about the chat setup is offered: what it was not given is a quiet decision
     expect(built.offered.map((o: { id: string }) => o.id)).not.toContain("qwen3.5:9b");
     expect(built.chat.chosen.map((c: { pick: string }) => c.pick)).toEqual([
-      "qwen3.5:2b",
+      "qwen3.5:4b",
       "qwen3.5:9b",
     ]);
   });
@@ -676,8 +683,9 @@ describe("the fit rule and the caps", () => {
       expect(["gpu", "hybrid", "cpu"], `vram ${vram}`).toContain(p.device);
       expect(p.placement.tokPerS, `vram ${vram}`).toBeGreaterThanOrEqual(p.placement.floorTokPerS);
       expect(p.needs.memoryGb, `vram ${vram}`).toBeLessThanOrEqual(p.memory.usableGb + 1e-9);
-      // the fast model always runs whole on the card
-      expect(p.fastModel.device, `vram ${vram}`).toBe("gpu");
+      // the fast model runs on the card, whole or with a part of it in RAM beside the live ear, never in RAM alone
+      expect(["gpu", "hybrid"], `vram ${vram}`).toContain(p.fastModel.device);
+      if (p.fastModel.device === "hybrid") expect(p.voiceBrain.tag).toBe(p.fastModel.tag);
       if (p.device === "gpu")
         expect(p.needs.memoryGb, `vram ${vram}`).toBeLessThanOrEqual(
           vram - headroomFor(vram) + 1e-9,

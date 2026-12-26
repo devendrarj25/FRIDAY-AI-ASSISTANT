@@ -13,6 +13,7 @@ import { click, mount, settle, type Mounted } from "./helpers/dom-mount";
 
 const page = vi.hoisted(() => ({
   jump: vi.fn(),
+  edit: vi.fn(),
   bridge: "desktop" as "desktop" | "browser",
   providerState: {} as Record<string, unknown>,
   setNote: vi.fn(),
@@ -45,6 +46,7 @@ vi.mock("../../src/components/friday/models/use-models-page", async () => {
   const { useModelRegistry } = await import("../../src/lib/friday/use-model-registry");
   const { useModels } = await import("../../src/lib/friday/use-models");
   return {
+    modelsPageClock: Date.UTC(2026, 11, 1),
     useModelsPage: () => {
       const state = useModels();
       return {
@@ -71,7 +73,7 @@ import { models as engine } from "../../src/lib/friday/models-engine";
 import { allowlistStore } from "../../src/components/friday/models/cloud/allowlist-store";
 import { connectIntent } from "../../src/components/friday/models/cloud/connect-intent";
 import { knowledgeStore } from "../../src/components/friday/models/limits/knowledge-store";
-import { CloudKeys } from "../../src/components/friday/models/CloudKeys";
+import { ProviderGroup } from "../../src/components/friday/models/blocks/ProviderGroup";
 import { CloudModelsSummary } from "../../src/components/friday/models/CloudModelsSummary";
 import { CloudSelection } from "../../src/components/friday/models/CloudSelection";
 import { ConnectPanel } from "../../src/components/friday/models/ConnectPanel";
@@ -191,6 +193,7 @@ beforeEach(() => {
   page.bridge = "desktop";
   page.providerState = {};
   page.jump.mockReset();
+  page.edit.mockReset();
   page.setNote.mockReset();
   page.setChanges.mockReset();
   refresh = vi.spyOn(modelRegistry, "refresh").mockResolvedValue(undefined);
@@ -209,13 +212,14 @@ afterEach(async () => {
   patch({ ...base(), models: [], at: 0 });
 });
 
-describe("Cloud keys", () => {
-  it("says FRIDAY works fully on this PC when no provider is connected, and Connect jumps to the form", async () => {
-    const root = await show(createElement(CloudKeys));
+describe("The one provider list", () => {
+  it("says FRIDAY works fully on this PC when no provider is connected, and Connect opens the form with that provider", async () => {
+    const root = await show(createElement(ProviderGroup, { group: "cloud" }));
     expect(root.textContent).toContain(
       "No cloud provider is connected. FRIDAY works fully on this PC.",
     );
-    await click(buttonText(root, "Connect a cloud provider"));
+    await click(byLabel(root, "Connect OpenAI"));
+    expect(connectIntent.getSnapshot().provider).toBe("openai");
     expect(page.jump).toHaveBeenCalledWith({ section: "cloud", open: "connect" });
   });
 
@@ -237,9 +241,12 @@ describe("Cloud keys", () => {
         MODELS[2],
       ],
     });
-    const root = await show(createElement(CloudKeys));
-    const cards = byLabel(root, "Connected cloud providers")!.querySelectorAll("li");
+    const root = await show(createElement(ProviderGroup, { group: "cloud" }));
+    const cards = root.querySelectorAll("[data-cloud-card]");
     expect(cards).toHaveLength(1);
+    // Connected ones come first, and a provider stands once.
+    expect(root.querySelector("ul > li")).toBe(cards[0]);
+    expect(byLabel(root, "Connect Google Gemini")).toBeNull();
     const text = cards[0]!.textContent ?? "";
     expect(text).toContain("Connected");
     expect(text).toContain("Verified");
@@ -259,7 +266,7 @@ describe("Cloud keys", () => {
         error: null,
       },
     };
-    const root = await show(createElement(CloudKeys));
+    const root = await show(createElement(ProviderGroup, { group: "cloud" }));
     expect(root.textContent).toContain("Not verified yet");
   });
 
@@ -276,7 +283,7 @@ describe("Cloud keys", () => {
     };
     const test = vi.spyOn(engine, "testProvider").mockImplementation(() => undefined);
     const disconnect = vi.spyOn(engine, "disconnectProvider").mockImplementation(() => undefined);
-    const root = await show(createElement(CloudKeys));
+    const root = await show(createElement(ProviderGroup, { group: "cloud" }));
     await click(buttonText(root, "Test"));
     expect(test).toHaveBeenCalledWith("gemini");
     await click(buttonText(root, "Disconnect"));
@@ -300,7 +307,7 @@ describe("Cloud keys", () => {
         error: "API key not valid",
       },
     };
-    const root = await show(createElement(CloudKeys));
+    const root = await show(createElement(ProviderGroup, { group: "cloud" }));
     expect(root.textContent).toContain("API key not valid");
     expect(root.textContent).toContain("Not accepted");
     await click(buttonText(root, "Replace key"));
@@ -309,7 +316,7 @@ describe("Cloud keys", () => {
 
   it("tells a model-list error with Retry, and the preview mode", async () => {
     patch({ error: "network down" });
-    const root = await show(createElement(CloudKeys));
+    const root = await show(createElement(ProviderGroup, { group: "cloud" }));
     expect(root.textContent).toContain("network down");
     await click(buttonText(root, "Retry"));
     expect(refresh).toHaveBeenCalledWith(true);
@@ -319,6 +326,19 @@ describe("Cloud keys", () => {
     // The page banner says "Preview mode" once; the keys block does not repeat it.
     expect(root.textContent).not.toContain("Preview mode");
     expect(root.textContent).not.toContain("network down");
+  });
+});
+
+describe("Providers without a connector", () => {
+  it("stand folded with their page and no Connect that would fail", async () => {
+    const root = await show(createElement(ProviderGroup, { group: "cloud" }));
+    expect(root.querySelector("[data-no-connector] ul")).toBeNull();
+    const fold = q(root, "[data-no-connector] button");
+    await click(fold);
+    const list = q(root, "[data-no-connector] ul")!;
+    expect(list.querySelectorAll("li").length).toBeGreaterThan(0);
+    expect(list.querySelector("button")).toBeNull();
+    expect(list.textContent).toContain("Not wired yet");
   });
 });
 
@@ -423,7 +443,7 @@ describe("Free models now", () => {
 });
 
 describe("Cloud models you allow", () => {
-  it("summarises the saved list from the router's rows and Edit allowlist jumps to the editor", async () => {
+  it("summarises the saved list from the router's rows and Edit allowlist goes to the list", async () => {
     fake({
       modelAllowlist: vi.fn(async () => ({
         saved: true,
@@ -431,12 +451,12 @@ describe("Cloud models you allow", () => {
         paidEnabled: false,
       })),
     });
-    const root = await show(createElement(CloudModelsSummary));
+    const root = await show(createElement(CloudModelsSummary, { onEdit: page.edit }));
     expect(q(root, "[data-allow-line]")?.textContent).toBe(
       "2 of 4 allowed / 1 usable now / 1 wait for paid access",
     );
     await click(buttonText(root, "Edit allowlist"));
-    expect(page.jump).toHaveBeenCalledWith({ section: "cloud", open: "allowlist" });
+    expect(page.edit).toHaveBeenCalledTimes(1);
     expect(root.textContent).toContain("SENSITIVE content never goes to a cloud model");
     await click(buttonText(root, "See the Privacy firewall."));
     expect(page.jump).toHaveBeenCalledWith({ section: "limits", open: "privacy" });
@@ -448,7 +468,7 @@ describe("Cloud models you allow", () => {
       .mockRejectedValueOnce(new Error("store locked"))
       .mockResolvedValue({ saved: false, ids: [], paidEnabled: false });
     fake({ modelAllowlist });
-    const root = await show(createElement(CloudModelsSummary));
+    const root = await show(createElement(CloudModelsSummary, { onEdit: page.edit }));
     expect(root.textContent).toContain("store locked");
     await click(buttonText(root, "Retry"));
     await settle(4);
@@ -458,7 +478,7 @@ describe("Cloud models you allow", () => {
 
   it("is offline without the desktop bridge", async () => {
     delete (window as unknown as { friday?: unknown }).friday;
-    const root = await show(createElement(CloudModelsSummary));
+    const root = await show(createElement(CloudModelsSummary, { onEdit: page.edit }));
     expect(root.textContent).toContain("Preview mode");
   });
 });

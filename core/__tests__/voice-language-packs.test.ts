@@ -102,12 +102,14 @@ describe("the pack catalog", () => {
       "silero-vad",
       "smart-turn",
       "faster-whisper-small",
+      "friday-live-voice",
       "supertonic-3",
     ]);
     expect(ids("voice-pack-hindi")).toEqual([
       "hindi-ear",
       "hindi-punct",
       "hindi-light-tts",
+      "friday-live-voice",
       "supertonic-3",
       "hindi-fallback-ear",
     ]);
@@ -118,6 +120,7 @@ describe("the pack catalog", () => {
       "silero-vad",
       "smart-turn",
       "faster-whisper-small",
+      "friday-live-voice",
       "supertonic-3",
     ]);
   });
@@ -234,7 +237,7 @@ describe("pack status from the real installed state", () => {
     for (const row of [a, b, c]) {
       expect(row.state).toBe("partial");
       expect(row.have).toEqual(have);
-      expect(row.missing).toEqual(["faster-whisper-small", "supertonic-3"]);
+      expect(row.missing).toEqual(["faster-whisper-small", "friday-live-voice", "supertonic-3"]);
     }
   });
 
@@ -288,6 +291,7 @@ describe("pack plan", () => {
     expect(plan.steps.map((s) => s.id)).toEqual([
       "hindi-punct",
       "hindi-light-tts",
+      "friday-live-voice",
       "hindi-fallback-ear",
     ]);
     expect(plan.skipped).toEqual(["hindi-ear", "supertonic-3"]);
@@ -449,7 +453,7 @@ describe("the Models store installs a pack through its own install path", () => 
     models.state.bridge = "desktop";
     for (const id of ["silero-vad", "smart-turn"]) models.state.installed[id] = "1";
     const run = await models.installPack("voice-pack-english");
-    expect(seen).toEqual(["faster-whisper-small", "supertonic-3"]);
+    expect(seen).toEqual(["faster-whisper-small", "friday-live-voice", "supertonic-3"]);
     expect(run.ok).toBe(true);
     expect(models.state.packRuns["voice-pack-english"]?.phase).toBe("done");
   });

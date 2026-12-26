@@ -144,8 +144,9 @@ export function VoiceEarsSettings({ readStats }: { readStats?: () => Promise<Ear
         />
         <ToggleRow
           label="Use the PC's own playback as the echo reference"
-          hint="Experimental, off until tried on this PC."
+          hint="Not built yet: the canceller uses FRIDAY's own voice as its reference, not other sound of this PC."
           on={ears.pcAudioRef}
+          disabled={!ears.pcAudioRef}
           onToggle={() => set({ pcAudioRef: !ears.pcAudioRef })}
         />
         <ToggleRow

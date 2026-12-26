@@ -5,15 +5,18 @@
  * voiceprint and a personal "Friday" template from them). This file holds the guided prompts, what is enough,
  * and the three decisions Auto mode takes from a scored utterance:
  *
- *   * a sensitive command from a voice that does not match is not run on a voice match, and a match never
- *     approves anything (speakerDecision in voice-session.ts is unchanged: it can only block);
- *   * with "only answer my voice" on, an utterance that clearly is not the owner's is ignored (a stop is always heard);
+ *   * a sensitive command from a voice that is not surely his is not run, and a match never approves anything
+ *     (speakerDecision in voice-session.ts can only block);
+ *   * with "only answer my voice" on, only his voice is answered: another voice is ignored, and so is one that cannot
+ *     be told, unless he was clearly heard a moment ago or said her name in a very short line. A stop from anybody is
+ *     obeyed, and FRIDAY's own voice coming back through the microphone is never him;
  *   * with the personal wake on, the owner saying "Friday" wakes her even when the transcriber wrote something else.
  *
  * Nothing is sent anywhere. With no saved voice every function here is a no-op and `scoreUtterance` answers at once.
  */
 import { desktopApi } from "./desktop";
 import { seedToneBaseline } from "./voice-tone";
+import type { SpeakerVerdict } from "./voice-session";
 import type {
   VoiceEnrollCounts,
   VoiceEnrollStatus,
@@ -127,6 +130,76 @@ export const SPEECH_PROMPTS: EnrollPrompt[] = [
 
 export const ALL_PROMPTS: EnrollPrompt[] = [...WAKE_PROMPTS, ...SPEECH_PROMPTS];
 
+/**
+ * The guided recording, one line at a time: six sentences first (two of each way he talks), which is enough to know
+ * him, then five calls of her name. The rest of the prompts make it surer and stay in the full list.
+ */
+export const GUIDE_PROMPTS: EnrollPrompt[] =
+  "hg-1 hi-1 en-1 hg-4 hi-2 en-2 wake-1 wake-3 wake-4 wake-5 wake-6"
+    .split(" ")
+    .map((id) => ALL_PROMPTS.find((prompt) => prompt.id === id)!);
+
+/** The next line of the guide that has no recording yet, or null when it is complete. */
+export function nextGuidePrompt(recorded: ReadonlySet<string>): EnrollPrompt | null {
+  return GUIDE_PROMPTS.find((prompt) => !recorded.has(prompt.id)) ?? null;
+}
+
+/** What was built, in plain words. */
+export function profileVerdict(summary: VoiceProfileSummary | null | undefined): {
+  tone: "good" | "weak" | "none";
+  title: string;
+  line: string;
+} {
+  const speaker = summary?.speaker;
+  if (!speaker?.ready)
+    return {
+      tone: "none",
+      title: "Needs more recordings",
+      line: speaker?.reasons.length
+        ? `Not ready: ${speaker.reasons.join("; ")}.`
+        : "Record the sentences, then build.",
+    };
+  if (speaker.check !== "neural")
+    return {
+      tone: "weak",
+      title: "Basic check only",
+      line: "The speaker model is not on this PC, so about one other voice in ten can pass as yours.",
+    };
+  if (speaker.quality === "strong")
+    return {
+      tone: "good",
+      title: "Strong",
+      line: "Your recordings are alike and clear: FRIDAY knows your voice well.",
+    };
+  return speaker.quality === "good"
+    ? {
+        tone: "good",
+        title: "Good",
+        line: "FRIDAY knows your voice. A few more recordings make her surer.",
+      }
+    : {
+        tone: "weak",
+        title: "Needs more recordings",
+        line: "Your recordings differ a lot. Redo the quiet or noisy ones where you usually talk to her.",
+      };
+}
+
+/** The result of one test sentence, in plain words. `guest` is the test with somebody else. */
+export function testVerdictLine(verdict: SpeakerVerdict | null, guest: boolean): string {
+  if (verdict === null) return "No voice is saved yet, so there is nothing to compare with.";
+  if (verdict === "herself") return "That was FRIDAY's own voice.";
+  if (guest) {
+    if (verdict === "owner") return "Sounds like you. Choose Strict below, then try again.";
+    return verdict === "other"
+      ? "Not you. Good, she can tell you apart."
+      : "Not clear enough to pass as you.";
+  }
+  if (verdict === "owner") return "That is you.";
+  return verdict === "other"
+    ? "That did not sound like you. Speak in your normal voice, or record again."
+    : "Not sure. Say a whole sentence, a little closer to the microphone.";
+}
+
 export function promptText(prompt: EnrollPrompt, wakeWord: string): string {
   return prompt.text.replace("{wake}", (wakeWord || "Friday").trim() || "Friday");
 }
@@ -135,7 +208,7 @@ export function promptText(prompt: EnrollPrompt, wakeWord: string): string {
 export const MIN_WAKE_TAKES = 5;
 export const GOOD_WAKE_TAKES = 8;
 export const MIN_SPEECH_CLIPS = 6;
-export const MIN_SPEECH_SECONDS = 20;
+export const MIN_SPEECH_SECONDS = 12;
 
 export type EnrollProgress = {
   wakeTakes: number;
@@ -187,33 +260,75 @@ export type VoiceSettingsView = {
   ownerVoiceOnly: boolean;
   /** The owner's own "Friday" template may wake her when the transcript missed the word. */
   personalWake: boolean;
-  /** Similarity the owner's voice must reach; 0.75 is the edge the kernel calibrated. */
-  threshold: number;
+  /** How sure FRIDAY must be, around the line the kernel calibrated from his own recordings. */
+  bar: SpeakerBar;
 };
 
-export const DEFAULT_THRESHOLD = 0.75;
+export type SpeakerBar = "relaxed" | "normal" | "strict";
 
-export function parseThreshold(value: string | undefined | null): number {
-  const n = Number(value);
-  return Number.isFinite(n) && n >= 0.3 && n <= 0.99 ? n : DEFAULT_THRESHOLD;
+/** The three steps of the speaker match bar. The numbers move the calibrated line; they are never a line themselves. */
+export const SPEAKER_BARS: ReadonlyArray<{
+  id: SpeakerBar;
+  label: string;
+  hint: string;
+  shift: number;
+}> = [
+  {
+    id: "relaxed",
+    label: "Relaxed",
+    hint: "Knows you more easily, also tired or far away. A similar voice passes more often.",
+    shift: -0.07,
+  },
+  { id: "normal", label: "Normal", hint: "The line measured from your own recordings.", shift: 0 },
+  {
+    id: "strict",
+    label: "Strict",
+    hint: "Harder for a similar voice. She asks you to repeat more often.",
+    shift: 0.07,
+  },
+];
+
+/** The stored bar. A number is the raw bar of an older FRIDAY on another scale: it reads as Normal, never compared. */
+export function parseSpeakerBar(value: string | undefined | null): SpeakerBar {
+  return SPEAKER_BARS.find((row) => row.id === value)?.id ?? "normal";
 }
 
-/**
- * Is this the owner's voice? `null` means it cannot be told (no saved voice, or too little speech in the clip): the
- * caller must treat that as "unknown", never as a mismatch.
- */
-export function ownerVoice(
+/** The two lines of the basic check, for an answer that names none. */
+const BASIC_OWN_AT = 0.75;
+const BASIC_OTHER_BELOW = 0.65;
+/** Speech under this is hard to judge (kernel/voice_enroll.py SHORT_VOICED_MS). */
+export const SHORT_VOICED_MS = 1200;
+/** After a turn that was clearly his, a turn that cannot be told is still taken as his for this long. */
+export const OWNER_HEARD_MS = 60_000;
+
+/** Whose voice this turn was, at the owner's bar. `null` only when no voice is saved: nothing to compare with. */
+export function speakerVerdict(
   voice: VoiceMatchResult | null | undefined,
-  threshold = DEFAULT_THRESHOLD,
-): boolean | null {
+  bar: SpeakerBar = "normal",
+): SpeakerVerdict | null {
   const speaker = voice?.speaker;
-  if (!speaker?.enrolled || speaker.similarity == null) return null;
-  return speaker.similarity >= threshold;
+  if (!speaker?.enrolled) return null;
+  if (speaker.similarity == null) return "unsure";
+  if (speaker.verdict === "herself") return "herself";
+  const shift = SPEAKER_BARS.find((row) => row.id === bar)?.shift ?? 0;
+  if (speaker.similarity >= (speaker.ownAt ?? BASIC_OWN_AT) + shift) return "owner";
+  return speaker.similarity < (speaker.otherBelow ?? BASIC_OTHER_BELOW) + shift
+    ? "other"
+    : "unsure";
 }
+
+/** Too little speech to tell anybody by it. */
+const tooShort = (voice: VoiceMatchResult | null | undefined): boolean =>
+  Boolean(voice?.speaker) &&
+  (voice!.speaker!.voicedMs === undefined
+    ? voice!.speaker!.similarity == null
+    : voice!.speaker!.voicedMs < SHORT_VOICED_MS);
 
 export type VoiceTurnGate = {
-  /** Drop the whole utterance: it is clearly another voice and the owner asked for only theirs. */
+  /** Drop the whole utterance: it was not the owner's voice, or not surely enough while he asked for only his. */
   ignore: boolean;
+  /** Whose voice it was; null without a saved voice. */
+  who: SpeakerVerdict | null;
   /** The owner's personal "Friday" template matched although the transcript did not carry the word. */
   personalWake: boolean;
   reason: string;
@@ -225,11 +340,29 @@ export function voiceTurnGate(input: {
   transcriptWake: boolean;
   isStop: boolean;
   words: number;
+  /** A voice is saved, so a turn that brought no score is "unsure" and not "nobody is saved". */
+  saved?: boolean;
+  /** The last turn that clearly was his is less than OWNER_HEARD_MS old. */
+  ownerJustHeard?: boolean;
 }): VoiceTurnGate {
   const { voice, settings } = input;
-  const mine = ownerVoice(voice, settings.threshold);
-  if (settings.ownerVoiceOnly && mine === false && !input.isStop) {
-    return { ignore: true, personalWake: false, reason: "not the owner's voice" };
+  const who = speakerVerdict(voice, settings.bar) ?? (input.saved ? "unsure" : null);
+  const drop = (reason: string): VoiceTurnGate => ({
+    ignore: true,
+    who,
+    personalWake: false,
+    reason,
+  });
+  if (!input.isStop) {
+    if (who === "herself") return drop("FRIDAY's own voice");
+    if (settings.ownerVoiceOnly && who === "other") return drop("not the owner's voice");
+    if (
+      settings.ownerVoiceOnly &&
+      who === "unsure" &&
+      !input.ownerJustHeard &&
+      !(input.transcriptWake && tooShort(voice))
+    )
+      return drop("not sure it was the owner's voice");
   }
   // A template match only ever helps the owner: it needs the owner's voice to match when that can be told.
   if (
@@ -237,12 +370,83 @@ export function voiceTurnGate(input: {
     !input.transcriptWake &&
     voice?.wake?.ready === true &&
     voice.wake.matched === true &&
-    mine !== false &&
+    who !== "other" &&
+    who !== "herself" &&
     input.words <= 3
   ) {
-    return { ignore: false, personalWake: true, reason: "the owner's own Friday template matched" };
+    return {
+      ignore: false,
+      who,
+      personalWake: true,
+      reason: "the owner's own Friday template matched",
+    };
   }
-  return { ignore: false, personalWake: false, reason: "" };
+  return { ignore: false, who, personalWake: false, reason: "" };
+}
+
+/** What the caption says when a turn was not taken because the voice was not sure (or could not be checked at all). */
+export function unsureVoiceLine(language: string, checked: boolean): string {
+  if (language === "en")
+    return checked
+      ? "I am not sure that was you. Please say it again."
+      : "I could not check your voice. Please say it again.";
+  if (language === "hi")
+    return checked
+      ? "आपकी आवाज़ पक्की नहीं हुई, दोबारा बोलिए।"
+      : "आपकी आवाज़ जाँच नहीं पाई, दोबारा बोलिए।";
+  return checked
+    ? "Aapki awaaz pakki nahi hui, dobara boliye."
+    : "Aapki awaaz check nahi ho paayi, dobara boliye.";
+}
+
+/** The one polite line for somebody else, when the owner allows one (`voice.strangerReply`). */
+export function strangerLine(language: string): string {
+  if (language === "en") return "Sorry, I only answer my owner's voice.";
+  if (language === "hi") return "माफ़ कीजिए, मैं सिर्फ़ अपने ओनर की आवाज़ पर जवाब देती हूँ।";
+  return "Sorry, main sirf apne owner ki awaaz par jawab deti hoon.";
+}
+
+/** A polite line at most this often, so a talkative room is not answered line after line. */
+export const STRANGER_LINE_EVERY_MS = 60_000;
+
+/** May the polite line be said now? Only to a voice that surely is not his and that called her by name. */
+export function strangerReplyDue(input: {
+  setting: unknown;
+  who: SpeakerVerdict | null;
+  called: boolean;
+  speaking: boolean;
+  lastAt: number;
+  now: number;
+}): boolean {
+  return (
+    input.setting === "polite" &&
+    input.who === "other" &&
+    input.called &&
+    !input.speaking &&
+    input.now - input.lastAt >= STRANGER_LINE_EVERY_MS
+  );
+}
+
+/** What the page may promise about "Only answer my voice" now, and whether the switch may be turned on. */
+export function ownerOnlyState(status: VoiceEnrollStatus | null | undefined): {
+  ready: boolean;
+  check: "neural" | "basic" | "";
+  line: string;
+} {
+  const speaker = status?.profile.summary?.speaker;
+  if (!status?.profile.built || !speaker?.ready)
+    return { ready: false, check: "", line: "Record your voice first." };
+  if ((status.profile.check ?? speaker.check) === "neural")
+    return {
+      ready: true,
+      check: "neural",
+      line: "Ready. She answers only you; a stop from anybody is obeyed.",
+    };
+  return {
+    ready: true,
+    check: "basic",
+    line: "Basic check only: about one other voice in ten passes. The speaker model makes it strong.",
+  };
 }
 
 /** Names and words the owner listed, split on commas and line breaks, trimmed, de-duplicated, at most 30. */
@@ -266,17 +470,17 @@ export function speakerInput(
   settings: VoiceSettingsView,
   /** The turn came from a recogniser that gives no audio to score, while a voice is saved. */
   unverifiedSource = false,
-): { similarity: number | null; enrolled: boolean; threshold: number; unverified: boolean } {
+): { verdict: SpeakerVerdict | null; enrolled: boolean; tooShort: boolean; unverified: boolean } {
   if (settings.recogniseMyVoice && unverifiedSource && !voice) {
-    return { similarity: null, enrolled: true, threshold: settings.threshold, unverified: true };
+    return { verdict: null, enrolled: true, tooShort: false, unverified: true };
   }
   if (!settings.recogniseMyVoice || !voice?.speaker?.enrolled) {
-    return { similarity: null, enrolled: false, threshold: settings.threshold, unverified: false };
+    return { verdict: null, enrolled: false, tooShort: false, unverified: false };
   }
   return {
-    similarity: voice.speaker.similarity ?? null,
+    verdict: speakerVerdict(voice, settings.bar),
     enrolled: true,
-    threshold: settings.threshold,
+    tooShort: tooShort(voice),
     unverified: false,
   };
 }
@@ -330,6 +534,7 @@ export function voiceProfileBuilt(): boolean {
 export async function scoreUtterance(payload: {
   audioBytes: Uint8Array;
   mime?: string;
+  learn?: boolean;
 }): Promise<VoiceMatchResult | null> {
   if (!voiceProfileBuilt()) return null;
   const api = desktopApi();
@@ -394,9 +599,11 @@ export async function clearRecordings(): Promise<void> {
   await refreshVoiceProfile();
 }
 
-export async function forgetMyVoice(): Promise<void> {
+/** Removes the recordings and the profile. False when something stayed on the disk. */
+export async function forgetMyVoice(): Promise<boolean> {
   const status = await desktopApi()?.voiceEnrollForget?.();
-  publish(status?.ok ? status : null);
+  publish(status ?? null);
+  return status?.ok === true;
 }
 
 // ----------------------------------------------------------------------------- consent and "Delete my voice data"
@@ -436,6 +643,10 @@ export function describeVoiceDelete(result: VoicePrivacyDeleteResult | null | un
   if (removed) {
     parts.push(`${removed.samples} recording${removed.samples === 1 ? "" : "s"}`);
     if (removed.profile) parts.push("the voiceprint");
+    if (removed.ownVoices)
+      parts.push(
+        `${removed.ownVoices} voice${removed.ownVoices === 1 ? "" : "s"} made from your own`,
+      );
     parts.push(`${removed.wavs} kept clip${removed.wavs === 1 ? "" : "s"}`);
     if (removed.consent) parts.push("the consent record");
   }

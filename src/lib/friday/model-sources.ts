@@ -13,6 +13,7 @@
  */
 
 import { modelById, registryTag, type ModelSpec } from "./model-catalog";
+import { IMAGE_FILES, runnerFor } from "./model-runners";
 
 export type ModelSource =
   /** `ollama pull <ref>` against the official registry. */
@@ -72,6 +73,7 @@ const GGUF: Record<string, { repo: string; match?: string[] }[]> = {
     { repo: "bartowski/DeepSeek-R1-Distill-Qwen-14B-GGUF" },
     { repo: "lmstudio-community/DeepSeek-R1-Distill-Qwen-14B-GGUF" },
   ],
+  "bge-m3": [{ repo: "gpustack/bge-m3-GGUF", match: ["FP16", "Q8_0"] }],
   "gemma3-4b": [
     { repo: "ggml-org/gemma-3-4b-it-GGUF" },
     { repo: "bartowski/google_gemma-3-4b-it-GGUF" },
@@ -112,6 +114,14 @@ export function downloadSources(model: ModelSpec): ModelSource[] {
   };
 
   if (model.kind === "cloud") return out;
+  // Nothing on this PC runs it: there is nothing to fetch.
+  if (!runnerFor(model).runner) return out;
+  // An image model is the one checkpoint file ComfyUI loads, not the whole repository.
+  const checkpoint = IMAGE_FILES[model.id];
+  if (checkpoint) {
+    push({ kind: "url", url: checkpoint, label: model.source }, `url:${checkpoint}`);
+    return out;
+  }
 
   // 1 · the official Ollama registry tag, then the plain slug as a fallback.
   const tag = registryTag(model);

@@ -47,7 +47,7 @@ describe("the stored shape and its defaults", () => {
       minSpeechMs: 120,
       preRollMs: 500,
       eagerness: "normal",
-      eagerTurn: false,
+      eagerTurn: true,
       denoise: "off",
       scene: "score",
       otherVoice: "score",

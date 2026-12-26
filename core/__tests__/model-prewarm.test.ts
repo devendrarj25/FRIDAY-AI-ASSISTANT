@@ -54,21 +54,33 @@ function rig(tier = "T3", over: Record<string, unknown> = {}) {
 }
 
 describe("which triggers a tier runs", () => {
-  it("none on a T0 PC, the voice switch on T1, more on T2, all four on T3, read from the one table", () => {
-    expect(pre.policyFor("T0", { tiers: tiersFile })).toEqual({ enabled: false, triggers: [] });
-    expect(pre.policyFor("T1", { tiers: tiersFile }).triggers).toEqual(["voice-mode"]);
+  it("only Auto mode on a T0 PC, the chat box and the model behind a quick answer from T1 on, all on T3, read from the one table", () => {
+    // A small PC loads nothing ahead but the brain Auto mode needs with the first sentence.
+    expect(pre.policyFor("T0", { tiers: tiersFile })).toEqual({
+      enabled: true,
+      triggers: ["voice-mode"],
+    });
+    expect(pre.policyFor("T1", { tiers: tiersFile }).triggers).toEqual([
+      "voice-mode",
+      "chat-focus",
+      "after-swap",
+    ]);
     expect(pre.policyFor("T2", { tiers: tiersFile }).triggers).toEqual([
       "voice-mode",
       "chat-focus",
       "model-switch",
+      "after-swap",
     ]);
     expect(pre.policyFor("T3", { tiers: tiersFile }).triggers).toEqual(pre.TRIGGERS);
     expect(pre.policyFor("T3", { tiers: {} })).toEqual({ enabled: false, triggers: [] });
   });
 
-  it("a tier whose scheduler policy says warmModels false runs none even if the table lists some", () => {
-    const lie = { ollamaSettings: { residency: { prewarm: { T0: ["voice-mode"] } } } };
-    expect(pre.policyFor("T0", { tiers: lie })).toEqual({ enabled: false, triggers: [] });
+  it("a tier whose scheduler policy says warmModels false runs Auto mode's warm and no other, whatever the table lists", () => {
+    const lie = { ollamaSettings: { residency: { prewarm: { T0: [...pre.TRIGGERS] } } } };
+    expect(pre.policyFor("T0", { tiers: lie })).toEqual({
+      enabled: true,
+      triggers: ["voice-mode"],
+    });
   });
 });
 
@@ -192,11 +204,11 @@ describe("a prewarm", () => {
 
   it("a trigger the tier does not run is skipped, and so is a PC that is busy, under pressure or on battery", async () => {
     const t1 = rig("T1");
-    expect(t1.p.request({ trigger: "chat-focus", tag: "m", idleForMs: 1e9 })).toEqual({
+    expect(t1.p.request({ trigger: "workflow-due", tag: "m" })).toEqual({
       status: "skipped",
       reason: "tier",
     });
-    expect(rig("T0").p.request({ trigger: "voice-mode", tag: "m" })).toEqual({
+    expect(rig("T0").p.request({ trigger: "chat-focus", tag: "m", idleForMs: 1e9 })).toEqual({
       status: "skipped",
       reason: "tier",
     });
@@ -380,5 +392,52 @@ describe("cold-load history", () => {
     });
     expect(broken.record("m", 100)).toBe(100);
     expect(broken.median("m")).toBeNull();
+  });
+});
+
+describe("a loaded model stands in for a cold one twice, never for ever", () => {
+  it("counts the stand-ins of one model, hands its warm out once, and starts again when it is loaded", () => {
+    const memory = pre.createSwapMemory();
+    expect(memory.take()).toBeNull();
+    expect(memory.allowed("big:9b")).toBe(true);
+    memory.swapped("big:9b");
+    expect(memory.take()).toEqual({ tag: "big:9b", role: "best" });
+    expect(memory.take()).toBeNull();
+    memory.swapped("big:9b");
+    // The third turn waits for the load instead: the better model would never be used otherwise.
+    expect(memory.allowed("big:9b")).toBe(false);
+    expect(memory.allowed("other:4b")).toBe(true);
+    memory.loaded("big:9b");
+    expect(memory.allowed("big:9b")).toBe(true);
+    expect(memory.take()).toBeNull();
+  });
+
+  it("the warm behind an answer waits a second, then loads that model once", async () => {
+    const { p, warm, advance } = rig("T1");
+    expect(p.request({ trigger: "after-swap", tag: "big:9b" }).status).toBe("scheduled");
+    expect(warm).not.toHaveBeenCalled();
+    await advance(1000);
+    expect(warm).toHaveBeenCalledTimes(1);
+    expect(p.request({ trigger: "after-swap", tag: "big:9b" })).toEqual({
+      status: "skipped",
+      reason: "recent",
+    });
+  });
+});
+
+describe("the fixed head of a spoken prompt", () => {
+  const fixed = `You are FRIDAY.\n${"Rule: be kind.\n".repeat(40)}`;
+
+  it("is what two spoken turns began with, cut at a line end", () => {
+    const head = pre.sharedHead(`${fixed}Clock 10:41\nA`, `${fixed}Clock 10:52\nB`);
+    expect(fixed.startsWith(head)).toBe(true);
+    expect(head.length).toBeGreaterThan(fixed.length - 20);
+    expect(head).not.toContain("Clock");
+  });
+
+  it("is empty when there was no turn before, or the two share too little to be worth it", () => {
+    expect(pre.sharedHead("", fixed)).toBe("");
+    expect(pre.sharedHead("You are A.\nx", "You are A.\ny")).toBe("");
+    expect(pre.sharedHead(null, undefined)).toBe("");
   });
 });

@@ -1,0 +1,381 @@
+/**
+ * Who speaks and who writes, on every PC, in every mode, for every kind of turn: the real plan (setup-plan.cjs) feeds
+ * the real router (model-router.cjs). Rules, not tags: the rows of config/chat-tiers.json may change, these stay true.
+ *   - an installed chat model always answers unless the mode or a firewall forbids it
+ *   - the voice and chat models never get worse when a PC gets more memory or a bigger card
+ *   - a private, offline or Local turn never has a cloud leg
+ */
+import { createRequire } from "node:module";
+import { describe, expect, it } from "vitest";
+import { nvidia, noGpu, other, type Facts } from "./helpers/synthetic-pcs";
+import { pinKnowledgeClock } from "./helpers/knowledge-clock";
+
+const require_ = createRequire(import.meta.url);
+pinKnowledgeClock();
+const router = require_("../../electron/model-router.cjs");
+const setup = require_("../../electron/setup-plan.cjs");
+const library = require_("../../electron/local-library.cjs");
+const TIERS = require_("../../config/chat-tiers.json");
+
+type Placed = {
+  tag: string;
+  device: "gpu" | "hybrid" | "cpu";
+  tokPerS: number;
+  firstWordMs: number;
+  numCtx: number;
+  gpuShare: number;
+};
+type Brain = Placed & { order: Placed[]; slowFirstWordMs: number; sizeGb: number };
+type Plan = {
+  tag: string;
+  numCtx: number;
+  chatOrder: string[];
+  voiceBrain: Brain;
+  fastModel: { tag: string; sizeGb: number };
+  bestModel: { tag: string; sizeGb: number } | null;
+};
+
+const planOf = (facts: Facts, options: Record<string, unknown> = {}): Plan =>
+  setup.chatModelFor(facts, options);
+const quality = (tag: string): number => setup.qualityOf(tag, TIERS);
+
+const PCS: Array<[string, Facts]> = [
+  ["no card, 8 GB", noGpu(8)],
+  ["no card, 16 GB", noGpu(16)],
+  ["no card, 16 GB, quick processor", noGpu(16, { cpuClass: "high" })],
+  ["no card, 32 GB, quick processor", noGpu(32, { cpuClass: "high" })],
+  ["no card, 64 GB", noGpu(64)],
+  ["4 GB card, 16 GB", nvidia(4, 3.7, { ramGb: 16 })],
+  ["6 GB card, 16 GB (the owner's)", nvidia(6, 5.4, { ramGb: 15.8, cpuClass: "high" })],
+  ["8 GB card, 16 GB", nvidia(8, 7.5, { ramGb: 16 })],
+  ["10 GB card, 32 GB", nvidia(10, 9.4, { ramGb: 32 })],
+  ["12 GB card, 32 GB", nvidia(12, 11.4, { ramGb: 32 })],
+  ["12 GB AMD card, 32 GB", other("amd", 12, {}, { ramGb: 32 })],
+  ["16 GB card, 32 GB", nvidia(16, 15.4, { ramGb: 32 })],
+  ["24 GB card, 64 GB", nvidia(24, 23.4, { ramGb: 64 })],
+  ["48 GB card, 128 GB", nvidia(48, 47, { ramGb: 128 })],
+];
+
+const gbOf = (tag: string): number => {
+  for (const tier of TIERS.tiers)
+    for (const pin of [tier.fastPin, tier.bestPin, tier.upgrade])
+      if (pin?.ollamaTag === tag) return pin.downloadGb;
+  return 3;
+};
+const ollama = (tag: string, extra: Record<string, unknown> = {}) => ({
+  id: `ollama:${tag}`,
+  type: "local",
+  providerId: "ollama",
+  provider: "ollama",
+  contextK: 32,
+  meta: {
+    providerId: "ollama",
+    kind: "local",
+    modelName: tag,
+    connected: true,
+    sizeGb: gbOf(tag),
+    // What Ollama itself declares for these models.
+    capabilities: ["completion", "vision", "tools", "thinking"],
+    ...extra,
+  },
+});
+/** A cloud model whose price the pinned pricing knowledge proves: one on a free tier, one that costs. */
+const cloud = (access: "free" | "paid" = "free") => {
+  const [provider, id] =
+    access === "free" ? ["gemini", "gemini-2.5-flash"] : ["groq", "openai/gpt-oss-20b"];
+  return {
+    id: `${provider}:${id}`,
+    type: "cloud" as const,
+    contextK: 128,
+    providerId: provider,
+    providerModelId: id,
+    meta: { providerId: provider, kind: "cloud", modelName: id, connected: true },
+  };
+};
+
+const installedOf = (plan: Plan) => [
+  ...new Set([plan.fastModel.tag, plan.bestModel?.tag ?? plan.tag, plan.voiceBrain.tag]),
+];
+const MODES = ["auto", "local-only", "cloud-only", "hybrid", "manual", "multi"] as const;
+type Turn = { name: string; surface: "chat" | "voice"; task: string; lane?: "quick" | "full" };
+const TURNS: Turn[] = [
+  { name: "chat", surface: "chat", task: "chat" },
+  { name: "hard chat", surface: "chat", task: "reasoning" },
+  { name: "research", surface: "chat", task: "research" },
+  { name: "voice, full lane", surface: "voice", task: "chat", lane: "full" },
+  { name: "voice, quick lane", surface: "voice", task: "chat", lane: "quick" },
+  { name: "hard voice", surface: "voice", task: "reasoning", lane: "full" },
+];
+
+const route = (
+  models: unknown[],
+  plan: Plan,
+  facts: Facts,
+  turn: Turn,
+  options: Record<string, unknown> = {},
+) =>
+  router.routeRequest(models, {
+    task: turn.task,
+    surface: turn.surface,
+    ...(turn.lane ? { lane: turn.lane } : {}),
+    policy: "free-only",
+    hardware: facts,
+    plan,
+    limit: 4,
+    ...options,
+  });
+
+describe("every PC, every mode, every kind of turn", () => {
+  it.each(PCS)("%s: an installed model answers and each role goes to its model", (_name, facts) => {
+    const plan = planOf(facts);
+    const tags = installedOf(plan);
+    const locals = tags.map((tag) => ollama(tag));
+    const free = cloud();
+    for (const mode of MODES)
+      for (const turn of TURNS) {
+        const say = `${mode}, ${turn.name}`;
+        const preferred =
+          mode === "manual"
+            ? [`ollama:${plan.tag}`]
+            : mode === "multi"
+              ? [`ollama:${plan.tag}`, free.id]
+              : [];
+        const out = route([...locals, free], plan, facts, turn, { mode, preferred });
+        const first = out.models[0];
+        expect(first, `${say}: nobody answers`).toBeTruthy();
+        if (mode === "cloud-only") {
+          expect(
+            out.models.every((m: { type: string }) => m.type === "cloud"),
+            say,
+          ).toBe(true);
+          continue;
+        }
+        if (mode === "local-only")
+          expect(
+            out.models.every((m: { type: string }) => m.type === "local"),
+            say,
+          ).toBe(true);
+        if (mode === "manual" || mode === "multi") {
+          expect(first.id, say).toBe(`ollama:${plan.tag}`);
+          continue;
+        }
+        const slow = plan.voiceBrain.firstWordMs > plan.voiceBrain.slowFirstWordMs;
+        if (turn.surface === "voice" && mode === "auto" && slow)
+          expect(first.type, say).toBe("cloud");
+        else
+          expect(first.id, say).toBe(
+            `ollama:${turn.surface === "voice" ? plan.voiceBrain.tag : plan.tag}`,
+          );
+      }
+  });
+
+  it.each(PCS)("%s: private, offline and Local turns have no cloud leg", (_name, facts) => {
+    const plan = planOf(facts);
+    const models = [...installedOf(plan).map((tag) => ollama(tag)), cloud()];
+    for (const turn of TURNS)
+      for (const closed of [
+        { requirements: { privacy: "private" } },
+        { offline: true },
+        { mode: "local-only" },
+      ]) {
+        const out = route(models, plan, facts, turn, closed);
+        expect(out.models.length, turn.name).toBeGreaterThan(0);
+        expect(
+          out.models.every((m: { type: string }) => m.type === "local"),
+          turn.name,
+        ).toBe(true);
+      }
+  });
+});
+
+describe("a PC gains from its size", () => {
+  const VRAM = [4, 6, 8, 10, 12, 16, 20, 24, 32, 48];
+  const RAM = [8, 12, 16, 24, 32, 48, 64];
+
+  it("a bigger card never speaks or writes with a lower model", () => {
+    for (const ram of [16, 32, 64])
+      for (const cpuClass of ["mid", "high"]) {
+        let voice = 0;
+        let best = 0;
+        for (const vram of VRAM) {
+          const plan = planOf(nvidia(vram, vram - 0.5, { ramGb: ram, cpuClass }));
+          const say = `${vram} GB card, ${ram} GB RAM, ${cpuClass}: ${plan.voiceBrain.tag} / ${plan.tag}`;
+          expect(quality(plan.voiceBrain.tag), say).toBeGreaterThanOrEqual(voice);
+          expect(quality(plan.tag), say).toBeGreaterThanOrEqual(best);
+          voice = quality(plan.voiceBrain.tag);
+          best = quality(plan.tag);
+        }
+        // The point of the rule: a 24 GB card does not speak with the model of a 4 GB one.
+        expect(voice).toBeGreaterThan(20);
+      }
+  });
+
+  it("more RAM never speaks with a lower model on a PC without a card", () => {
+    for (const cpuClass of ["low", "mid", "high"]) {
+      let voice = 0;
+      for (const ram of RAM) {
+        const plan = planOf(noGpu(ram, { cpuClass }));
+        expect(quality(plan.voiceBrain.tag), `${ram} GB, ${cpuClass}`).toBeGreaterThanOrEqual(
+          voice,
+        );
+        voice = quality(plan.voiceBrain.tag);
+      }
+    }
+  });
+
+  it("the voice brain lives beside the live ear and the display, fast enough to talk with", () => {
+    const rules = TIERS.rules.voiceBrain;
+    for (const vram of VRAM) {
+      const plan = planOf(nvidia(vram, vram - 0.5, { ramGb: 32 }));
+      const v = plan.voiceBrain;
+      const floor = rules.minTokPerS[v.device];
+      expect(v.tokPerS, `${vram} GB: ${v.tag}`).toBeGreaterThanOrEqual(floor * rules.oneModelRatio);
+      // On any card she starts to speak within the time Auto calls slow.
+      expect(v.firstWordMs, `${vram} GB: ${v.tag}`).toBeLessThan(rules.slowFirstWordMs);
+    }
+  });
+
+  it("a smaller measured ear leaves room for a better brain, never for a worse one", () => {
+    for (const vram of VRAM) {
+      const facts = nvidia(vram, vram - 0.5, { ramGb: 32 });
+      const planned = quality(planOf(facts).voiceBrain.tag);
+      expect(quality(planOf(facts, { earVramGb: 1.2 }).voiceBrain.tag)).toBeGreaterThanOrEqual(
+        planned,
+      );
+      expect(quality(planOf(facts, { earVramGb: 3.2 }).voiceBrain.tag)).toBeLessThanOrEqual(
+        planned,
+      );
+    }
+  });
+
+  it("only two chat models per PC, and the pair fits the free disk", () => {
+    for (const [name, facts] of PCS) {
+      const plan = planOf(facts);
+      const pair = new Set([plan.fastModel.tag, plan.tag]);
+      expect(pair.has(plan.voiceBrain.tag), name).toBe(true);
+      const tight = planOf({ ...facts, diskFreeGb: 12 });
+      if (!tight.tag) continue;
+      const gb =
+        tight.fastModel.tag === tight.tag
+          ? gbOf(tight.tag)
+          : tight.fastModel.sizeGb + (tight.bestModel?.sizeGb ?? 0);
+      expect(gb * TIERS.rules.diskFactor, `${name}, 12 GB free`).toBeLessThanOrEqual(12);
+    }
+  });
+
+  it("one window for a model that serves chat and voice, and it fits beside the ear", () => {
+    const plan = planOf(nvidia(24, 23, { ramGb: 64 }));
+    expect(plan.voiceBrain.tag).toBe(plan.tag);
+    expect(plan.voiceBrain.numCtx).toBe(plan.numCtx);
+    const alone = planOf(nvidia(24, 23, { ramGb: 64 }), { earVramGb: 0.01 });
+    expect(alone.numCtx).toBeGreaterThanOrEqual(plan.numCtx);
+  });
+});
+
+describe("an install that never fetched the planned voice brain", () => {
+  const facts = nvidia(6, 5.4, { ramGb: 15.8, cpuClass: "high" });
+  const plan = planOf(facts);
+
+  it("speaks with the best one it has, in both lanes, and warms that same one", () => {
+    const tags = ["qwen3.5:2b", "qwen3.5:9b"].filter((t) => t !== plan.voiceBrain.tag);
+    const models = tags.map((tag) => ollama(tag));
+    const heir = plan.voiceBrain.order.find((o) => tags.includes(o.tag))!.tag;
+    for (const lane of ["quick", "full"] as const) {
+      const out = route(models, plan, facts, { name: "", surface: "voice", task: "chat", lane });
+      expect(out.models[0].id).toBe(`ollama:${heir}`);
+    }
+    expect(library.installedChatModel(tags, { facts })?.tag).toBe(heir);
+  });
+
+  it("setup keeps it and names the better one instead of pulling it", () => {
+    const chat = setup.buildSetupPlan(facts, {
+      installedModels: ["qwen3.5:2b", "qwen3.5:9b"],
+    }).chat;
+    expect(chat.fastModel.tag).toBe("qwen3.5:2b");
+    expect(chat.voiceBrain).toMatchObject({
+      tag: "qwen3.5:2b",
+      offer: { tag: plan.voiceBrain.tag },
+    });
+    expect(chat.voiceBrain.offer.sizeGb).toBeGreaterThan(0);
+    // A new PC gets the planned one at once and has nothing to offer.
+    const fresh = setup.buildSetupPlan(facts, { installedModels: [] }).chat;
+    expect(fresh.fastModel.tag).toBe(plan.voiceBrain.tag);
+    expect(fresh.voiceBrain.offer).toBeUndefined();
+  });
+
+  it("a model nobody planned still answers when it is the only one", () => {
+    const only = [ollama("some-owner-model:7b")];
+    for (const turn of TURNS) {
+      const out = route(only, plan, facts, turn, { mode: "local-only" });
+      expect(out.models[0]?.id, turn.name).toBe("ollama:some-owner-model:7b");
+    }
+  });
+});
+
+describe("the roles bend to what is measured and loaded", () => {
+  const facts = nvidia(6, 5.4, { ramGb: 15.8, cpuClass: "high" });
+  const plan = planOf(facts);
+  const voiceTag = plan.voiceBrain.tag;
+  const hard: Turn = { name: "", surface: "voice", task: "reasoning", lane: "full" };
+
+  it("a hard spoken question goes to the best model only when it is loaded", () => {
+    const cold = [ollama(voiceTag, { resident: true }), ollama(plan.tag)];
+    expect(route(cold, plan, facts, hard).models[0].id).toBe(`ollama:${voiceTag}`);
+    const warm = [ollama(voiceTag, { resident: true }), ollama(plan.tag, { resident: true })];
+    expect(route(warm, plan, facts, hard).models[0].id).toBe(`ollama:${plan.tag}`);
+    const easy = { ...hard, task: "chat" };
+    expect(route(warm, plan, facts, easy).models[0].id).toBe(`ollama:${voiceTag}`);
+  });
+
+  it("a best model that measured too slow on this PC leaves typed chat to the next one", () => {
+    const health = new router.ProviderHealthManager();
+    for (let i = 0; i < 4; i += 1) health.noteTtft(`ollama:${plan.tag}`, "chat", 900, 1.5);
+    const models = [ollama(voiceTag), ollama(plan.tag)];
+    const chat: Turn = { name: "", surface: "chat", task: "chat" };
+    expect(route(models, plan, facts, chat).models[0].id).toBe(`ollama:${plan.tag}`);
+    expect(route(models, plan, facts, chat, { health }).models[0].id).toBe(`ollama:${voiceTag}`);
+  });
+});
+
+describe("Auto opens a slow PC's spoken turn on a verified free cloud model", () => {
+  const facts = noGpu(16);
+  const plan = planOf(facts);
+  const voice: Turn = { name: "", surface: "voice", task: "chat", lane: "full" };
+  const local = ollama(plan.voiceBrain.tag);
+
+  it("and says why; a fast PC stays local first", () => {
+    const out = route([local, cloud()], plan, facts, voice);
+    expect(out.models[0].type).toBe("cloud");
+    expect(out.reason).toMatch(/first spoken word/);
+    const card = nvidia(8, 7.5, { ramGb: 16 });
+    const quick = planOf(card);
+    const near = route([ollama(quick.voiceBrain.tag), cloud()], quick, card, voice);
+    expect(near.models[0].type).toBe("local");
+  });
+
+  it("never for typed chat, a paid or unverified model, Hybrid, or a PC that measured fast", () => {
+    const chat: Turn = { name: "", surface: "chat", task: "chat" };
+    const free = cloud();
+    expect(route([local, free], plan, facts, chat).models[0].type).toBe("local");
+    expect(route([local, cloud("paid")], plan, facts, voice).models[0].type).toBe("local");
+    expect(route([local, free], plan, facts, voice, { mode: "hybrid" }).models[0].type).toBe(
+      "local",
+    );
+    const health = new router.ProviderHealthManager();
+    for (let i = 0; i < 3; i += 1) health.noteTtft(local.id, "voice", 900);
+    expect(route([local, free], plan, facts, voice, { health }).models[0].type).toBe("local");
+  });
+});
+
+describe("the load manager books each model where the plan puts it", () => {
+  it("the voice brain has its own split beside a best model whose experts sit in RAM", () => {
+    const plan = setup.chatModelFor(nvidia(6, 5.4, { ramGb: 32 }));
+    const rows = setup.specsFromPlan({ chat: plan, pc: { ramGb: 32 } });
+    const speaks = rows.find((r: { id: string }) => r.id === plan.voiceBrain.tag);
+    const writes = rows.find((r: { id: string }) => r.id === plan.tag);
+    expect(plan.placement.kind).toBe("hybrid");
+    expect(writes.placement.nCpuMoe).toBeTruthy();
+    expect(speaks.placement).toMatchObject({ kind: "hybrid", gpuShare: plan.voiceBrain.gpuShare });
+    expect(speaks.placement.nCpuMoe).toBeUndefined();
+  });
+});

@@ -1,6 +1,20 @@
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import { createPortal } from "react-dom";
 import {
   Bluetooth,
+  ChevronDown,
+  ChevronUp,
   Ear,
   MicOff,
   MoreHorizontal,
@@ -11,13 +25,13 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { CHAT_LEVELS, VOICE_LEVEL_LABELS, type ChatLevel } from "@/lib/friday/chat-level";
+  barOverflow,
+  CHAT_LEVELS,
+  VOICE_LEVEL_LABELS,
+  type ChatLevel,
+} from "@/lib/friday/chat-level";
 import { PANEL_BUTTON, useSlidingThumb } from "@/components/friday/ui";
 import {
   micFaultPanelModel,
@@ -44,7 +58,8 @@ import { cn } from "@/lib/utils";
 /**
  * Building blocks for the Auto (voice) window's control bar: one HUD button
  * shape, labelled groups (Listen, Speak, Safety, Tools), the Compact /
- * Expanded / Transcript switch, and a More menu for tools that do not fit.
+ * Expanded / Transcript switch, the one row with its More panel for what does
+ * not fit, and the one notice row.
  * The bar itself is assembled in AutoMode.tsx
  * from the live stores; nothing here holds voice state.
  *
@@ -110,12 +125,12 @@ export function HudButton({
 
 /** Thin separator between HUD groups. */
 export function HudDivider() {
-  return <span aria-hidden className="mx-0.5 h-4 w-px bg-primary/15" />;
+  return <span aria-hidden data-bar-divider className="mx-0.5 h-4 w-px shrink-0 bg-primary/15" />;
 }
 
 /**
- * A named group of controls. It does not box its children, so the HUD row
- * still wraps control by control at the window minimum.
+ * A named group of controls. It does not box its children: the bar is one row
+ * and moves control by control into More.
  */
 export function HudGroup({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -166,52 +181,222 @@ export function VoiceLevelSwitch({
   );
 }
 
-export type VoiceTool = {
-  id: string;
-  label: string;
-  icon: LucideIcon;
-  onSelect: () => void;
-  render: () => ReactNode;
+/* ------------------------------------------------------------ one row at every width */
+
+type BarRow = {
+  hidden: ReadonlySet<string>;
+  /** The open More panel: the controls that do not fit are drawn in there, with the very same handlers. */
+  more: HTMLElement | null;
+  enter: (id: string, rank: number, el: HTMLElement | null) => void;
+  leave: (id: string) => void;
 };
+const BarRowContext = createContext<BarRow | null>(null);
 
 /**
- * Tools that fit render as HUD buttons; the rest move into one More menu
- * with the same handlers. The mic chip and Stop everything are never tools.
+ * One control of the bar. `rank` 0 never leaves the row; the higher the rank, the earlier it goes into More. Outside a
+ * bar it is just its children.
  */
-export function VoiceTools({ tools, shown }: { tools: VoiceTool[]; shown: number }) {
-  const inline = tools.slice(0, shown);
-  const more = tools.slice(shown);
+export function BarItem({ id, rank, children }: { id: string; rank: number; children: ReactNode }) {
+  const row = useContext(BarRowContext);
+  const enter = row?.enter;
+  const leave = row?.leave;
+  useEffect(() => () => leave?.(id), [leave, id]);
+  const ref = useCallback((el: HTMLElement | null) => enter?.(id, rank, el), [enter, id, rank]);
+  if (!row) return <>{children}</>;
+  if (!row.hidden.has(id)) {
+    return (
+      // An empty chip (no named engine yet) takes no place at all, not even its gap.
+      <span
+        ref={ref}
+        data-bar-item={id}
+        className="inline-flex shrink-0 items-center gap-1.5 empty:hidden"
+      >
+        {children}
+      </span>
+    );
+  }
+  return row.more
+    ? createPortal(<div className="flex max-w-full flex-wrap gap-1.5">{children}</div>, row.more)
+    : null;
+}
+
+/** The room between two controls (gap-1.5) and the More button, in px at 16 px root text. */
+const BAR_GAP = 6;
+const MORE_PX = 34;
+/** At this width of the bar and below, its buttons show icons (styles.css `@container voice-bar`). */
+const BAR_LABELS_REM = 60;
+/** The width a kept control is given before it was ever seen ("Stop speaking" with its icon). */
+const KEPT_REM = 7.4;
+
+/**
+ * The one row of the voice bar. It measures its controls and moves what does not fit into More, by rank; nothing wraps,
+ * so the graphic under the bar always has the same room. One ResizeObserver, no polling.
+ */
+export function BarRowBox({
+  children,
+  className,
+  keep,
+}: {
+  children: ReactNode;
+  className?: string;
+  /** A rank 0 control that comes and goes: its room is counted also while it is away. */
+  keep?: string;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const items = useRef(new Map<string, { rank: number; width: number; el: HTMLElement | null }>());
+  const observer = useRef<ResizeObserver | null>(null);
+  const tight = useRef<boolean | null>(null);
+  const kept = useRef(0);
+  const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set());
+  const [more, setMore] = useState<HTMLElement | null>(null);
+
+  const fit = useCallback(() => {
+    const el = box.current;
+    if (!el) return;
+    const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    const style = getComputedStyle(el);
+    // The separators stand between the groups whatever is shown (their pixel, its margins and one gap).
+    const lines = el.querySelectorAll("[data-bar-divider]").length * (5 + (BAR_GAP * rem) / 16);
+    const room =
+      el.clientWidth -
+      lines -
+      (Number.parseFloat(style.paddingLeft) || 0) -
+      (Number.parseFloat(style.paddingRight) || 0);
+    // The labels just went away or came back (styles.css, the same width): what is in More has another width now, so
+    // it is measured on the bar once more.
+    const nowTight = el.clientWidth <= BAR_LABELS_REM * rem;
+    const turned = tight.current !== null && tight.current !== nowTight;
+    tight.current = nowTight;
+    const rows: { id: string; rank: number; width: number }[] = [];
+    for (const [id, item] of items.current) {
+      if (turned && !item.el) item.width = 0;
+      // A control in More keeps the width it had on the bar.
+      if (item.el) item.width = item.el.offsetWidth;
+      if (item.width > 0) rows.push({ id, rank: item.rank, width: item.width });
+      if (id === keep) kept.current = item.width;
+    }
+    if (turned) kept.current = 0;
+    if (keep && !rows.some((row) => row.id === keep)) {
+      rows.push({ id: keep, rank: 0, width: kept.current || (nowTight ? 2 : KEPT_REM) * rem });
+    }
+    const next = barOverflow(rows, room, (BAR_GAP * rem) / 16, (MORE_PX * rem) / 16);
+    setHidden((prev) =>
+      prev.size === next.length && next.every((id) => prev.has(id)) ? prev : new Set(next),
+    );
+  }, [keep]);
+
+  const enter = useCallback((id: string, rank: number, el: HTMLElement | null) => {
+    const held = items.current.get(id);
+    if (held?.el && observer.current) observer.current.unobserve(held.el);
+    items.current.set(id, { rank, width: held?.width ?? 0, el });
+    if (el) observer.current?.observe(el);
+  }, []);
+
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    fit();
+    const ro = new ResizeObserver(fit);
+    observer.current = ro;
+    ro.observe(el);
+    for (const item of items.current.values()) if (item.el) ro.observe(item.el);
+    return () => {
+      observer.current = null;
+      ro.disconnect();
+    };
+  }, [fit]);
+
+  const leave = useCallback(
+    (id: string) => {
+      items.current.delete(id);
+      fit();
+    },
+    [fit],
+  );
+
+  const row = useMemo(() => ({ hidden, more, enter, leave }), [hidden, more, enter, leave]);
   return (
-    <>
-      {inline.map((tool) => (
-        <span key={tool.id} className="contents">
-          {tool.render()}
-        </span>
-      ))}
-      {more.length ? (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              aria-label="More voice tools"
-              title="More voice tools"
-              className="inline-flex h-6 items-center rounded-ctl border border-primary/20 px-2 text-muted-foreground transition-colors hover:border-primary/35 hover:text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/60"
+    <BarRowContext.Provider value={row}>
+      <div ref={box} className={cn("voice-bar", className)}>
+        {children}
+        {hidden.size ? (
+          <Popover onOpenChange={(open) => !open && setMore(null)}>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                aria-label="More voice tools"
+                title="More voice tools"
+                className="inline-flex h-6 shrink-0 items-center rounded-ctl border border-primary/20 px-2 text-muted-foreground transition-colors hover:border-primary/35 hover:text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/60"
+              >
+                <MoreHorizontal className="size-3" />
+              </button>
+            </PopoverTrigger>
+            <PopoverContent
+              align="end"
+              className="voice-glass-menu w-80 p-2.5"
+              // The controls in here belong to the bar in React's eyes, so a press on one (or in a panel one of them
+              // opened) counts as "outside" there. It must not close the panel under the press.
+              onInteractOutside={(event) => {
+                const at = event.target as Element | null;
+                if (at?.closest?.("[data-radix-popper-content-wrapper]")) event.preventDefault();
+              }}
             >
-              <MoreHorizontal className="size-3" />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="voice-glass-menu w-48">
-            {more.map((tool) => (
-              <DropdownMenuItem key={tool.id} onSelect={tool.onSelect}>
-                <tool.icon className="size-4" /> {tool.label}
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      ) : null}
-    </>
+              <div
+                ref={setMore}
+                role="group"
+                aria-label="More voice tools"
+                className="friday-voice flex max-h-80 flex-wrap gap-1.5 overflow-y-auto text-meta-sm"
+              />
+            </PopoverContent>
+          </Popover>
+        ) : null}
+      </div>
+    </BarRowContext.Provider>
   );
 }
+
+/**
+ * The one notice row between the bar and the graphic. Everything that is wrong or under way stands in it, the most
+ * important first; it shows one line, and the rest opens on a press, so a fault never pushes the graphic away by itself.
+ */
+export function NoticeRow({ children }: { children: ReactNode }) {
+  const inner = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  const [more, setMore] = useState(false);
+  useLayoutEffect(() => {
+    const el = inner.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const look = () => setMore(el.offsetHeight > NOTICE_PX + 6);
+    const ro = new ResizeObserver(look);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return (
+    <div className="flex items-start gap-1.5 pr-3 text-meta-sm" data-voice-notices>
+      <div
+        className={cn(
+          "min-w-0 flex-1",
+          open && more ? "max-h-40 overflow-y-auto" : "max-h-13 overflow-hidden",
+        )}
+      >
+        <div ref={inner}>{children}</div>
+      </div>
+      {more ? (
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+          className={cn(PANEL_BUTTON, "mt-2.5 shrink-0 text-muted-foreground")}
+        >
+          {open ? <ChevronUp className="size-3" /> : <ChevronDown className="size-3" />}
+          {open ? "Less" : "All notices"}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+/** One notice line with its space above, in px. */
+const NOTICE_PX = 52;
 
 const PHASE_TONE: Record<PhaseChipModel["tone"], string> = {
   idle: "border-primary/25 bg-primary/5 text-muted-foreground",

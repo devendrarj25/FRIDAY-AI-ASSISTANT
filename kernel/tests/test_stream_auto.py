@@ -143,6 +143,24 @@ def test_a_warm_with_bench_measures_the_loaded_ear(worker):
     assert again["already"] is True and again["bench"]["chunks"] == BENCH_CHUNKS
 
 
+def test_the_best_of_three_checks_counts_and_a_pass_stops_early(worker, monkeypatch):
+    runs = iter([400.0, 90.0, 700.0])
+    asked: list[float] = []
+
+    def bench(_engine, **_options):
+        asked.append(next(runs))
+        return {"chunks": 10, "chunkMs": 320, "p95Ms": asked[-1], "maxMs": asked[-1], "meanMs": asked[-1]}
+
+    monkeypatch.setattr(stt.stream_ear, "self_bench", bench)
+    ask = {"op": "stream-warm", "streamEngine": "auto", "bench": {"runs": 3, "limitMs": 160}}
+    assert stt.handle_request(ask)["bench"]["p95Ms"] == 90.0  # the first was somebody else's burst
+    assert asked == [400.0, 90.0]
+    runs = iter([900.0, 500.0, 700.0])
+    asked.clear()
+    assert stt.handle_request(ask)["bench"]["p95Ms"] == 500.0
+    assert len(asked) == 3
+
+
 def test_a_warm_without_bench_is_unchanged(worker):
     reply = stt.handle_request({"op": "stream-warm", "streamEngine": "auto", "locale": "en-US"})
     assert reply["ok"] is True and "bench" not in reply

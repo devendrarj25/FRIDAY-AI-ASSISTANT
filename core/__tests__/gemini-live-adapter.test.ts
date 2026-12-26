@@ -20,7 +20,7 @@ const setupOf = (model: string, session: Record<string, unknown>) =>
   adapters.createGeminiAdapter({ model }).encode({ type: "session.update", session })[0].setup;
 
 describe("the Live setup", () => {
-  it("sends the Hindi language code only to a model that takes it, and leaves English to the model", () => {
+  it("sends the Hindi or the Indian English code only to a model that takes it, and no code the service does not know", () => {
     expect(setupOf("gemini-live-1", { language: "hi-IN" }).generationConfig.speechConfig).toEqual({
       languageCode: "hi",
     });
@@ -30,15 +30,19 @@ describe("the Live setup", () => {
       voiceConfig: { prebuiltVoiceConfig: { voiceName: "Kore" } },
       languageCode: "hi",
     });
+    expect(setupOf("gemini-live-1", { language: "en-IN" }).generationConfig.speechConfig).toEqual({
+      languageCode: "en-IN",
+    });
     expect(
-      setupOf("gemini-live-1", { language: "en-IN" }).generationConfig.speechConfig,
+      setupOf("gemini-live-1", { language: "en-US" }).generationConfig.speechConfig,
     ).toBeUndefined();
     expect(
       setupOf("gemini-2.5-flash-native-audio-preview", { language: "hi-IN" }).generationConfig
         .speechConfig,
     ).toBeUndefined();
     expect(adapters.geminiLanguageCode("hi")).toBe("hi");
-    expect(adapters.geminiLanguageCode("en-IN")).toBeNull();
+    expect(adapters.geminiLanguageCode("en-IN")).toBe("en-IN");
+    expect(adapters.geminiLanguageCode("fr-FR")).toBeNull();
   });
 
   it("turns on voice activity detection, the sliding context window and resumption", () => {
@@ -153,6 +157,70 @@ describe("server messages", () => {
   });
 });
 
+describe("words, pauses and answers beside the sound", () => {
+  const ready = (model = "gemini-live-1") => {
+    const adapter = adapters.createGeminiAdapter({ model });
+    adapter.encode({ type: "session.update", session: {} });
+    adapter.decode({ setupComplete: {} });
+    return adapter;
+  };
+
+  it("words of an answer that come before its first sound open the answer and are kept", () => {
+    const adapter = ready();
+    expect(
+      adapter.decode({ serverContent: { outputTranscription: { text: "Haan " } } }).events,
+    ).toEqual([
+      { type: "response.created" },
+      { type: "response.audio_transcript.delta", delta: "Haan " },
+    ]);
+    // The sound that follows belongs to the same answer: nothing is opened (and so cleared) a second time.
+    expect(
+      adapter.decode({
+        serverContent: { modelTurn: { parts: [{ inlineData: { data: "QQ==" } }] } },
+      }).events,
+    ).toEqual([{ type: "response.audio.delta", delta: "QQ==" }]);
+  });
+
+  it("an interruption keeps the words he said over the answer and forgets the question before", () => {
+    const adapter = ready();
+    adapter.decode({ serverContent: { inputTranscription: { text: "ek kahani sunao" } } });
+    adapter.decode({ serverContent: { outputTranscription: { text: "Ek raja" } } });
+    adapter.decode({ serverContent: { inputTranscription: { text: "ruko " } } });
+    adapter.decode({ serverContent: { interrupted: true } });
+    expect(
+      adapter.decode({ serverContent: { inputTranscription: { text: "kal bolna" } } }).events[0],
+    ).toMatchObject({ transcript: "ruko kal bolna" });
+  });
+
+  it("tells the service when the microphone pauses, and takes a turn in words", () => {
+    const early = adapters.createGeminiAdapter({ model: "gemini-live-1" });
+    early.encode({ type: "session.update", session: {} });
+    expect(early.encode(clientEvents.text("hello"))).toEqual([]); // held until the service is ready
+    expect(early.decode({ setupComplete: {} }).replies).toEqual([
+      { realtimeInput: { text: "hello" } },
+    ]);
+    expect(early.encode(clientEvents.pause())).toEqual([
+      { realtimeInput: { audioStreamEnd: true } },
+    ]);
+    expect(early.encode(clientEvents.text("  "))).toEqual([]);
+  });
+
+  it("asks for a late tool answer to wait for her sentence only where the model knows that", () => {
+    const answer = clientEvents.toolResponse([
+      { id: "c", name: "ask_friday", response: { result: "x" }, scheduling: "WHEN_IDLE" },
+    ]);
+    const sent = (model: string) =>
+      ready(model).encode(answer)[0].toolResponse.functionResponses[0].scheduling;
+    expect(sent("gemini-live-1")).toBe("WHEN_IDLE");
+    expect(sent("gemini-3.1-flash-live-preview")).toBeUndefined();
+  });
+
+  it("the memory digest fits behind the persona, and only there is anything cut", () => {
+    const long = clientEvents.startGemini({ instructions: "x".repeat(9_000) });
+    expect(long.session.instructions).toHaveLength(8_000);
+  });
+});
+
 class FakeSocket extends EventTarget {
   static made: FakeSocket[] = [];
   readyState = 0;
@@ -210,6 +278,50 @@ describe("the pipe", () => {
     expect(pipe.count()).toBe(0);
   });
 
+  it("what is sent while the socket still connects arrives when it opens, the setup first", () => {
+    FakeSocket.made = [];
+    const pipe = sessions.createRealtimeSessions({ WebSocketImpl: FakeSocket });
+    pipe.startCloud("g", "gemini", "gemini-live-1", "K", {});
+    const queued = { ok: true, queued: true };
+    expect(pipe.send("g", { type: "input_audio_buffer.append", audio: "AAA" })).toEqual(queued);
+    expect(pipe.send("g", { type: "session.update", session: { voice: "Leda" } })).toEqual(queued);
+    // The header try is replaced by the query try: what was held goes with it.
+    FakeSocket.made[0]!.dispatchEvent(new Event("close"));
+    const socket = FakeSocket.made[1]!;
+    socket.open();
+    expect(socket.sent).toHaveLength(1);
+    expect(
+      JSON.parse(socket.sent[0]!).setup.generationConfig.speechConfig.voiceConfig
+        .prebuiltVoiceConfig,
+    ).toEqual({ voiceName: "Leda" });
+    expect(FakeSocket.made[0]!.sent).toEqual([]);
+    pipe.close("g");
+  });
+
+  it("the provider's close code and words reach the caller, without the key and not without end", () => {
+    FakeSocket.made = [];
+    const closes: unknown[] = [];
+    const pipe = sessions.createRealtimeSessions({ WebSocketImpl: FakeSocket });
+    pipe.startCloud("g", "gemini", "gemini-live-1", "SECRETKEY", {
+      onClose: (why: string, info: unknown) => closes.push([why, info]),
+    });
+    const socket = FakeSocket.made[0]!;
+    socket.open();
+    socket.dispatchEvent(new Event("error"));
+    socket.dispatchEvent(
+      Object.assign(new Event("close"), {
+        code: 1007,
+        reason: `API key not valid: SECRETKEY ${"x".repeat(400)}`,
+      }),
+    );
+    expect(closes).toHaveLength(1);
+    const [why, info] = closes[0] as [string, { code: number; reason: string }];
+    expect(why).toBe("error");
+    expect(info.code).toBe(1007);
+    expect(info.reason).toMatch(/^API key not valid: \[key\]/);
+    expect(info.reason.length).toBeLessThanOrEqual(200);
+  });
+
   it("a session FRIDAY closes itself is never retried", () => {
     FakeSocket.made = [];
     const pipe = sessions.createRealtimeSessions({ WebSocketImpl: FakeSocket });
@@ -264,6 +376,31 @@ describe("the pipe", () => {
       expect(adapters.renewalAfterMs(provider, model), `${provider} ${model}`).toBe(ms);
       expect(tsRenewal(provider, model), `${provider} ${model}`).toBe(ms);
     }
+  });
+
+  it("a used-up or retired model rests and the next free one is taken; a refused key rests nothing", () => {
+    const isFree = (id: string) => access.modelFreeOnEvidence("gemini", id);
+    const rows = ["gemini-3.8-live", "gemini-4-live", "gemini-live-1"].map((id) => ({
+      name: `models/${id}`,
+    }));
+    const order = sessions.pickLiveModels(rows, isFree);
+    expect(order).toEqual(["gemini-live-1", "gemini-4-live", "gemini-3.8-live"]);
+    let at = 0;
+    const rest = sessions.createModelRest({ now: () => at });
+    const next = () => order.find((id: string) => !rest.resting(id));
+    rest.note(next(), sessions.closedForModel({ code: 1007, reason: "API key not valid" }));
+    expect(next()).toBe("gemini-live-1");
+    rest.note(next(), sessions.closedForModel({ code: 1011, reason: "quota exceeded" }));
+    expect(next()).toBe("gemini-4-live");
+    rest.note(next(), sessions.closedForModel({ code: 1008, reason: "model is not found" }));
+    expect(next()).toBe("gemini-3.8-live");
+    at = 61_000;
+    expect(next()).toBe("gemini-live-1");
+    rest.note("gemini-live-1", "quota");
+    at += 61_000; // the second refusal in a row rests twice as long
+    expect(next()).toBe("gemini-3.8-live");
+    rest.worked("gemini-live-1");
+    expect(next()).toBe("gemini-live-1");
   });
 
   it("the default Live model is the newest free-proven one the provider lists, never a pinned id", () => {

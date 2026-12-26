@@ -1167,7 +1167,7 @@ describe("chat ?draft= (Ask FRIDAY)", () => {
     expect(chatDraftOf("x".repeat(900))).toHaveLength(500);
     const route = readFileSync(join(process.cwd(), "src/routes/index.tsx"), "utf8");
     expect(route).toContain('draft: chatDraftOf(search["draft"])');
-    expect(route.match(/<ChatDock \/>/g)).toHaveLength(1);
+    expect(route).toContain("<MainWindow />");
     const dock = readFileSync(join(process.cwd(), "src/components/friday/ChatDock.tsx"), "utf8");
     const effect = dock.slice(
       dock.indexOf("const router = useRouter({ warn: false })"),

@@ -24,7 +24,7 @@ import {
   type ScriptSummary,
 } from "./script-policy";
 import { applyHinglishItn } from "./hinglish-itn";
-import { detectTurnLanguage } from "./hinglish-lexicon";
+import { SHORT_TURN_WORDS, detectTurnLanguage, labelLanguages } from "./hinglish-lexicon";
 import type { CodemixSpan } from "./language-segmenter";
 import { canonicalise } from "./script-policy";
 import { tidyTranscript, type TidyChange } from "./transcript-tidy";
@@ -67,6 +67,10 @@ export type StreamBridge = {
     words?: { text: string; startMs?: number; endMs?: number }[];
     audioMs?: number;
     rtf?: number;
+    /** The language slot the ear really opened, and the language it read by itself (automatic slot only). */
+    locale?: string;
+    lang?: string;
+    langConf?: number;
     fallback?: boolean;
     reason?: string;
   }>;
@@ -92,6 +96,8 @@ export type StreamFinal = {
   rtf: number;
   engine: string;
   locale: StreamLocale;
+  /** The language the ear itself read with enough confidence; absent when it did not say. */
+  heardLang?: "hi" | "en";
 };
 
 export type StreamSessionState = "idle" | "opening" | "open" | "closing" | "closed" | "fallback";
@@ -103,6 +109,65 @@ const DEFAULT_CHUNK_MS = 160;
 /** Audio waiting for a stalled ear beyond this is not worth streaming: the ordinary decode takes over. */
 export const STREAM_MAX_BACKLOG_MS = 8_000;
 const ID_CHARS = 64;
+/** A close waits this long for the final, or half the utterance when that is longer; then the ordinary decode reads it. */
+export const STREAM_CLOSE_MIN_MS = 1_500;
+/** An open ear whose feed has not answered for this long no longer decides when the turn ends. */
+export const STREAM_DEAF_MS = 1_200;
+
+/** The longest a close may take for an utterance of `audioMs`. */
+export function streamCloseLimit(audioMs: number): number {
+  return Math.max(STREAM_CLOSE_MIN_MS, 0.5 * Math.max(0, audioMs));
+}
+
+/**
+ * Whether the ear's final may stand in for the ordinary decode. An ear that listened in English to a turn nobody
+ * declared English writes Hindi speech as English-looking nonsense, so that text is refused; so is Latin text without
+ * one Hindi word when Hindi or Hinglish was declared and the ear did not itself read English. Whisper then reads the
+ * same audio.
+ */
+export function streamFinalTrusted(input: {
+  text: string;
+  asked: StreamLocale;
+  opened?: string;
+  heardLang?: "hi" | "en" | undefined;
+}): boolean {
+  if (input.asked === "en") return true;
+  const opened = String(input.opened ?? "").toLowerCase();
+  if (opened.startsWith("en") && !opened.startsWith("en-hi")) return false;
+  if (input.asked === "" || input.heardLang === "en") return true;
+  if (/[\u0900-\u097F]/u.test(input.text)) return true;
+  const words = input.text.match(/[A-Za-z]+/g) ?? [];
+  return words.length < SHORT_TURN_WORDS || labelLanguages(words).includes("hi");
+}
+
+let running = false;
+const runningListeners = new Set<(on: boolean) => void>();
+
+/**
+ * True only while the streaming ear really works on this PC: its last open went through and it has not fallen back
+ * since. `streamWanted` says what was asked for; the live-words pass and the barge-in ladder need what runs.
+ */
+export function streamRunning(): boolean {
+  return running;
+}
+
+export function noteStreamRunning(on: boolean): void {
+  if (running === on) return;
+  running = on;
+  for (const listener of [...runningListeners]) {
+    try {
+      listener(on);
+    } catch {
+      /* a listener never breaks the stream */
+    }
+  }
+}
+
+/** Hear the ear start and stop working. Returns the way to stop. */
+export function subscribeStreamRunning(listener: (on: boolean) => void): () => void {
+  runningListeners.add(listener);
+  return () => void runningListeners.delete(listener);
+}
 
 /** The recognition language the owner picked, as the ear's forced locale ("" lets the ear decide per segment). */
 export function streamLocale(recognitionLang: string | null | undefined): StreamLocale {
@@ -126,9 +191,22 @@ export type StreamAutoView = {
   detail: string;
 };
 
-/** The reasons that mean this PC is too small or too slow for "auto": the ear will not run until restart or a new bench. */
+/** The reasons that mean this PC is too small or too slow for "auto": the ear will not run until a new check. */
 const AUTO_REFUSALS: readonly string[] = ["few-cores", "slow"];
 let autoRefusal: string | null = null;
+let autoRefusalAt = 0;
+/** "Too slow" was measured at one moment: the main process is asked again after this long (it keeps the real verdict). */
+export const STREAM_RECHECK_MS = 30 * 60_000;
+
+function refusedNow(): string | null {
+  if (autoRefusal === "slow" && Date.now() - autoRefusalAt > STREAM_RECHECK_MS) autoRefusal = null;
+  return autoRefusal;
+}
+
+function setRefusal(reason: string | null): void {
+  autoRefusal = reason;
+  autoRefusalAt = Date.now();
+}
 
 const finiteOrNull = (value: unknown): number | null =>
   typeof value === "number" && Number.isFinite(value) ? value : null;
@@ -156,19 +234,19 @@ export function parseStreamAuto(raw: unknown): StreamAutoView | null {
 export function noteStreamAuto(raw: unknown): StreamAutoView | null {
   const view = parseStreamAuto(raw);
   if (!view) return null;
-  autoRefusal = view.state === "off" && AUTO_REFUSALS.includes(view.reason) ? view.reason : null;
+  setRefusal(view.state === "off" && AUTO_REFUSALS.includes(view.reason) ? view.reason : null);
   return view;
 }
 
 /** An open or warm reply that reads `auto-few-cores` or `auto-slow` is the same refusal. */
 export function noteStreamRefusal(reason: unknown): void {
   const word = typeof reason === "string" && reason.startsWith("auto-") ? reason.slice(5) : "";
-  if (AUTO_REFUSALS.includes(word)) autoRefusal = word;
+  if (AUTO_REFUSALS.includes(word)) setRefusal(word);
 }
 
 /** The refusal reason ("few-cores", "slow") while Electron refuses "auto" on this PC, else null. */
 export function streamAutoRefusal(): string | null {
-  return autoRefusal;
+  return refusedNow();
 }
 
 /** Forgets the remembered verdict (a new check, or a test). */
@@ -183,13 +261,13 @@ export function resetStreamAuto(): void {
 export function streamWanted(
   streamEngine: unknown,
 ): streamEngine is Exclude<StreamEngineChoice, "off"> {
-  if (streamEngine === "auto") return autoRefusal === null;
+  if (streamEngine === "auto") return refusedNow() === null;
   return streamEngine === "nemotron" || streamEngine === "stream-ear-nemotron";
 }
 
 /** What "auto" does, in one line, for the stream ear hint. */
 export const STREAM_AUTO_EXPLAINER =
-  "Auto turns it on when this PC has 12 GB of memory, 4 cores and passes a quick speed check the first time it is used.";
+  "Auto turns it on when this PC has 4 processor cores and passes a quick speed check. A check that came out slow is repeated after a day.";
 
 /** The one-line status of the stream ear for the settings hint: what the stored choice does on this PC right now. */
 export function streamEarHint(choice: unknown, auto: StreamAutoView | null): string {
@@ -360,6 +438,7 @@ export type StreamSessionDeps = {
   onFallback?: (reason: string) => void;
   /** A unique id for this utterance's stream. */
   streamId?: string;
+  now?: () => number;
 };
 
 /**
@@ -375,6 +454,9 @@ export class SttStreamSession {
   private pending: Float32Array[] = [];
   private pendingSamples = 0;
   private inFlight: Promise<void> | null = null;
+  /** When the feed now in flight was sent (null while none is). */
+  private feedAt: number | null = null;
+  private pushedSamples = 0;
   private opening: Promise<boolean> | null = null;
   private partials = 0;
   private ended = false;
@@ -399,9 +481,23 @@ export class SttStreamSession {
     return this.reason;
   }
 
-  /** True while the stream is opening or open: the ordinary early read and live-words passes stay off. */
+  /** True while the stream takes audio (opening or open). */
   get live(): boolean {
     return this.phase === "opening" || this.phase === "open";
+  }
+
+  /**
+   * True only while the ear really listens: open, and answering its feeds. Only then does its verdict end the turn; an
+   * ear that is still opening, or one that went quiet, leaves the end of the turn to the ordinary rules.
+   */
+  get owns(): boolean {
+    return (
+      this.phase === "open" && !(this.feedAt !== null && this.now() - this.feedAt > STREAM_DEAF_MS)
+    );
+  }
+
+  private now(): number {
+    return this.deps.now ? this.deps.now() : Date.now();
   }
 
   open(plan: StreamPlan): Promise<boolean> {
@@ -443,6 +539,7 @@ export class SttStreamSession {
         const clamped = Math.max(STREAM_MIN_CHUNK_MS, Math.min(STREAM_MAX_CHUNK_MS, ms));
         this.chunkSamples = Math.round((clamped / 1000) * STREAM_RATE);
         this.phase = "open";
+        noteStreamRunning(true);
         this.pump();
         return true;
       } catch {
@@ -457,8 +554,11 @@ export class SttStreamSession {
     if (!this.live || !samples.length) return;
     this.pending.push(samples);
     this.pendingSamples += samples.length;
+    this.pushedSamples += samples.length;
     if (this.pendingSamples > (STREAM_MAX_BACKLOG_MS / 1000) * STREAM_RATE) {
       this.abort("stalled");
+      noteStreamRunning(false);
+      this.deps.onFallback?.(this.reason);
       return;
     }
     this.pump();
@@ -466,12 +566,36 @@ export class SttStreamSession {
 
   /**
    * End the stream. With `finalize` the ear reads the tail and answers the final text; null means "transcribe the
-   * ordinary way" (refused, failed, empty, aborted).
+   * ordinary way" (refused, failed, empty, aborted). It never waits for a model that is still loading, and an ear that
+   * does not answer inside `streamCloseLimit` is dropped: a finished turn is never held by it.
    */
   async close(finalize = true): Promise<StreamFinal | null> {
-    if (this.phase === "opening") await this.opening;
+    if (this.phase === "opening") {
+      this.abort("not-ready");
+      return null;
+    }
     if (this.phase !== "open") return null;
     this.phase = "closing";
+    const limit = streamCloseLimit((this.pushedSamples / STREAM_RATE) * 1000);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<null>((resolve) => {
+      timer = setTimeout(() => {
+        if (this.phase === "closing") {
+          this.abort("close-timeout");
+          this.deps.onFallback?.(this.reason);
+          noteStreamRunning(false);
+        }
+        resolve(null);
+      }, limit);
+    });
+    try {
+      return await Promise.race([this.finish(finalize), late]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async finish(finalize: boolean): Promise<StreamFinal | null> {
     const bridge = this.deps.bridge!;
     try {
       await this.drain();
@@ -481,14 +605,32 @@ export class SttStreamSession {
         if (!(await this.send(chunk))) return null;
       }
       const reply = await bridge.closeSttStream!({ streamId: this.id, finalize });
+      // Given up on meanwhile (the close limit, a stop): the ordinary decode already has the audio.
+      if (this.phase !== "closing") return null;
       this.phase = "closed";
       if (!reply?.ok) {
         this.reason = text(reply?.reason) || "close-refused";
+        noteStreamRunning(false);
         this.deps.onFallback?.(this.reason);
         return null;
       }
       const final = text(reply.text).trim();
       if (!finalize || !final) return null;
+      const lang = reply.lang === "hi" || reply.lang === "en" ? reply.lang : undefined;
+      const heardLang =
+        lang && (num(reply.langConf) ?? 0) >= STREAM_LANG_MIN_CONF ? lang : undefined;
+      if (
+        !streamFinalTrusted({
+          text: final,
+          asked: this.locale,
+          opened: text(reply.locale),
+          heardLang,
+        })
+      ) {
+        this.reason = "wrong-language";
+        this.deps.onFallback?.(this.reason);
+        return null;
+      }
       return {
         text: final,
         words: Array.isArray(reply.words) ? reply.words : [],
@@ -496,9 +638,10 @@ export class SttStreamSession {
         rtf: num(reply.rtf) ?? 0,
         engine: this.engine,
         locale: this.locale,
+        ...(heardLang ? { heardLang } : {}),
       };
     } catch {
-      this.giveUp("threw");
+      if (this.phase === "closing") this.giveUp("threw");
       return null;
     }
   }
@@ -519,7 +662,11 @@ export class SttStreamSession {
   private giveUp(reason: string, notify = true): false {
     this.reason ||= reason;
     this.phase = "fallback";
-    if (notify) this.deps.onFallback?.(this.reason);
+    // A stop or a dropped utterance (no notice) says nothing about the ear; a refusal or a failure does.
+    if (notify) {
+      noteStreamRunning(false);
+      this.deps.onFallback?.(this.reason);
+    }
     return false;
   }
 
@@ -563,10 +710,12 @@ export class SttStreamSession {
   /** One feed. False when the stream is over (the caller falls back). */
   private async send(chunk: Float32Array): Promise<boolean> {
     try {
+      this.feedAt = this.now();
       const reply = await this.deps.bridge!.feedSttStream!({
         streamId: this.id,
         pcm: pcm16Base64(chunk),
       });
+      this.feedAt = null;
       if (this.phase === "fallback" || this.phase === "closed") return false;
       if (!reply?.ok) return this.giveUp(text(reply?.reason) || "feed-refused");
       this.read(reply);
@@ -955,7 +1104,7 @@ export function streamEarlyRead(final: Promise<StreamFinal | null>): {
       return {
         ok: true,
         text: got.text,
-        language: got.locale === "hi-en" ? "" : got.locale,
+        language: got.heardLang ?? (got.locale === "hi-en" ? "" : got.locale),
         engine: got.engine || "stream-ear",
       };
     },

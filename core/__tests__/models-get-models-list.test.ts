@@ -34,6 +34,8 @@ vi.mock("../../src/components/friday/models/use-models-page", async () => {
   };
 });
 
+import { models as engine } from "../../src/lib/friday/models-engine";
+import { pcModelPlan } from "../../src/lib/friday/pc-model-plan";
 import { CatalogPanel } from "../../src/components/friday/models/blocks/CatalogPanel";
 import { CATALOG_FIRST, CATALOG_PAGE } from "../../src/components/friday/models/catalog-scope";
 
@@ -46,6 +48,43 @@ afterEach(async () => {
 
 const rowsIn = (root: ParentNode, label: string) =>
   root.querySelectorAll(`ul[aria-label="${label}"] > li[data-model-row]`).length;
+
+describe("FRIDAY's plan for this PC", () => {
+  it("shows who writes and who speaks, and gets the better one only when he presses it", async () => {
+    const store = vi.spyOn(pcModelPlan, "getSnapshot").mockReturnValue({
+      ok: true,
+      chat: { planned: "qwen3:8b", inUse: "qwen3:4b", offer: { tag: "qwen3:8b", sizeGb: 5.2 } },
+      voice: {
+        planned: "someone/new:2b",
+        inUse: null,
+        device: null,
+        tokPerS: null,
+        firstWordMs: null,
+        estimated: true,
+        offer: { tag: "someone/new:2b", sizeGb: null },
+      },
+    });
+    const install = vi.spyOn(engine, "install").mockImplementation(() => undefined);
+    const found = vi.spyOn(engine, "installDiscovered").mockResolvedValue(undefined);
+    try {
+      view = await mount(createElement(CatalogPanel, { scope: "local" }));
+      await settle(6);
+      const role = (name: string) => view!.container.querySelector(`[data-plan-role="${name}"]`)!;
+      expect(role("Chat").textContent).toContain("In use");
+      expect(role("Voice").textContent).toContain("Not on this PC yet");
+      expect(install).not.toHaveBeenCalled();
+      await click(role("Chat").querySelector("button"));
+      expect(install).toHaveBeenCalledWith("qwen3-8b");
+      // A tag the catalogue does not list is pulled by its tag.
+      await click(role("Voice").querySelector("button"));
+      expect(found).toHaveBeenCalledWith(expect.objectContaining({ pullRef: "someone/new:2b" }));
+    } finally {
+      store.mockRestore();
+      install.mockRestore();
+      found.mockRestore();
+    }
+  });
+});
 
 describe("Get models list", () => {
   it("draws the first page of catalogue rows and a Show more that says how many it adds", async () => {

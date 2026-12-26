@@ -59,7 +59,8 @@ export function EngineChips() {
                 <span aria-hidden="true" className={cn("size-2 rounded-full", DOT[chip.tone])} />
                 <span className="font-medium text-foreground">{chip.name}</span>
                 <span className="text-muted-foreground">{chip.label}</span>
-                {chip.canStart ? (
+                {chip.canStart &&
+                !runners.status?.runners.some((row) => row.id === chip.id && row.needsModel) ? (
                   <Button
                     size="sm"
                     variant="ghost"

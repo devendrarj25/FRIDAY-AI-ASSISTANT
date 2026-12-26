@@ -143,6 +143,9 @@ contextBridge.exposeInMainWorld("friday", {
   listNeuralVoices: () => ipcRenderer.invoke("voice:neural-voices"),
   speakNeural: (payload) => ipcRenderer.invoke("voice:neural-speak", payload),
   speakNeuralPcm: (payload) => ipcRenderer.invoke("voice:neural-speak-pcm", payload),
+  // The same clause heard while it is made: frames come through onNeuralPcmFrame, the promise is the end of the stream.
+  speakNeuralStream: (payload) => ipcRenderer.invoke("voice:neural-speak-stream", payload),
+  onNeuralPcmFrame: on("voice:pcm-frame"),
   cancelNeuralPcm: (payload) => ipcRenderer.invoke("voice:neural-cancel-pcm", payload),
   echoShadow: (payload) => ipcRenderer.invoke("voice:echo-shadow", payload),
   restartTts: () => ipcRenderer.invoke("voice:restart-tts"),
@@ -158,7 +161,6 @@ contextBridge.exposeInMainWorld("friday", {
   openMicPrivacySettings: () => ipcRenderer.invoke("voice:open-mic-privacy"),
   duckAudio: (payload) => ipcRenderer.invoke("voice:duck", payload || {}),
   meetingStatus: () => ipcRenderer.invoke("voice:meeting"),
-  voiceprintStatus: () => ipcRenderer.invoke("voice:voiceprint-status"),
   clearVoiceprint: () => ipcRenderer.invoke("voice:voiceprint-clear"),
   voiceEnrollStatus: () => ipcRenderer.invoke("voice-enroll:status"),
   voiceEnrollSaveSample: (payload) => ipcRenderer.invoke("voice-enroll:save-sample", payload),
@@ -182,6 +184,13 @@ contextBridge.exposeInMainWorld("friday", {
   importVoiceModel: (payload) => ipcRenderer.invoke("voice:import", payload),
   removeVoiceModel: (filePath) => ipcRenderer.invoke("voice:remove", filePath),
   listVoiceModels: () => ipcRenderer.invoke("voice:list"),
+  // The owner's own voices for FRIDAY, made on this PC from a recording he gives.
+  ownVoiceList: () => ipcRenderer.invoke("voice:own-list"),
+  ownVoiceCheck: (payload) => ipcRenderer.invoke("voice:own-check", payload),
+  ownVoiceMake: (payload) => ipcRenderer.invoke("voice:own-make", payload),
+  ownVoiceRename: (payload) => ipcRenderer.invoke("voice:own-rename", payload),
+  ownVoiceRemove: (id) => ipcRenderer.invoke("voice:own-remove", id),
+  ownVoiceSample: (id) => ipcRenderer.invoke("voice:own-sample", id),
 
   // Durable JSON state per namespace (chat, brain, memory, models, tasks).
   // The identity is read synchronously at bridge creation so the renderer can
@@ -327,6 +336,9 @@ contextBridge.exposeInMainWorld("friday", {
   modelQualityTarget: () => ipcRenderer.invoke("models:quality-target"),
   modelRouteStrategy: () => ipcRenderer.invoke("models:route-strategy"),
   modelManualFallback: () => ipcRenderer.invoke("models:manual-fallback"),
+  modelVoiceRoute: () => ipcRenderer.invoke("models:voice-route"),
+  setModelVoiceRoute: (value) => ipcRenderer.invoke("models:set-voice-route", value || {}),
+  pcModelPlan: () => ipcRenderer.invoke("models:pc-plan"),
   modelSelection: () => ipcRenderer.invoke("models:selection"),
   modelAllowlist: () => ipcRenderer.invoke("models:allowlist"),
   modelBudget: () => ipcRenderer.invoke("models:budget"),
@@ -354,7 +366,9 @@ contextBridge.exposeInMainWorld("friday", {
   pullModel: (model, jobId) => ipcRenderer.invoke("models:pull", model, jobId || null),
   downloadModel: (payload) => ipcRenderer.invoke("models:download", payload || {}),
   pickModelFiles: (mode) => ipcRenderer.invoke("models:pick-files", mode || "file"),
+  inspectModelImport: (paths) => ipcRenderer.invoke("models:inspect-import", paths || []),
   importModel: (payload) => ipcRenderer.invoke("models:import", payload || {}),
+  removeModelImport: (payload) => ipcRenderer.invoke("models:remove-import", payload || {}),
   onModelImportProgress: on("models:import-progress"),
   // A dropped file's real path (the File object carries none inside the page).
   pathForFile: (file) => {
@@ -1057,6 +1071,7 @@ contextBridge.exposeInMainWorld("friday", {
   onModelHealthChanged: on("models:health-changed"),
   onModelUsageChanged: on("models:usage-changed"),
   onModelPolicy: on("models:policy"),
+  onModelVoiceRoute: on("models:voice-route"),
   onNetworkStatus: on("system:network"),
 
   // ---- 2D desktop companion (transparent overlay window) ----------------

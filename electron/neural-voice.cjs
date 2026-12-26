@@ -1,8 +1,8 @@
 /**
  * FRIDAY · neural voice
  *
- * Offline speech is FRIDAY Voice (the own engine, her default voice) when that
- * model is on disk, through kernel/voice_runtime.py. Until then the Windows SAPI voice speaks.
+ * Offline speech is FRIDAY Voice Live (her own voice, heard while it is made: `speakPcmStream`), then FRIDAY Voice,
+ * whichever is on disk, through kernel/voice_runtime.py. Until then the Windows SAPI voice speaks.
  * The speaker process stays up so the model is not loaded again for every line.
  *
  * edge-tts is the cloud path: Microsoft neural voices, including
@@ -143,6 +143,12 @@ const LOCAL_STYLES = [
   "friday",
   "friday-bright",
   "friday-calm",
+  "sister-a",
+  "sister-c",
+  "sister-d",
+  "sister-e",
+  "sister-f",
+  "sister-g",
   "F1",
   "F2",
   "F3",
@@ -153,7 +159,11 @@ const LOCAL_STYLES = [
 ];
 const LOCAL_STYLE_DEFAULT = "friday";
 /** The engines the worker may name in its status: FRIDAY's own runner, the old package, or none. */
-const FRIDAY_VOICE_ENGINES = new Set(["friday-voice", "supertonic-3", "none"]);
+const FRIDAY_VOICE_ENGINES = new Set(["friday-live", "friday-voice", "supertonic-3", "none"]);
+/** The two engines that are FRIDAY's own voice. */
+const OWN_ENGINES = new Set(["friday-live", "friday-voice"]);
+/** A voice the owner made himself (electron/own-voices.cjs), as a style: `own:<id>`. */
+const OWN_STYLE = /^own:[a-z0-9][a-z0-9-]{0,47}$/;
 
 /** The states the speech engine reports for itself (kernel `engineState`). */
 const FRIDAY_VOICE_ENGINE_STATES = new Set(["idle", "ready", "failing", "stopped"]);
@@ -170,6 +180,7 @@ function withRetryHint(reason, engineState, retryIn) {
 function normaliseLocalStyle(style) {
   if (typeof style !== "string") return "";
   const wanted = style.trim().toLowerCase();
+  if (OWN_STYLE.test(wanted)) return wanted;
   if (!wanted || wanted.length > 16) return "";
   return LOCAL_STYLES.find((id) => id.toLowerCase() === wanted) || "";
 }
@@ -198,17 +209,43 @@ function normaliseFridayVoiceStatus(raw) {
     Number.isFinite(retryInS) && retryInS > 0 ? Math.min(3600, Math.ceil(retryInS)) : 0;
   return {
     engine,
-    own: engine === "friday-voice" && tts.own === true,
+    own: OWN_ENGINES.has(engine) && tts.own === true,
     ready: engine !== "none" && tts.ready !== false,
     voiceId,
     sampleRate: cleanSampleRate(rate),
     recipeVersion: Number.isFinite(recipe) && recipe >= 0 ? Math.floor(recipe) : 0,
+    ...normaliseLiveVoice(tts.liveVoice),
     reason: withRetryHint(reason, engineState, retryIn),
     ...(engineState ? { engineState } : {}),
     ...(retryIn ? { retryInS: retryIn } : {}),
     ...(typeof tts.live === "boolean" ? { live: tts.live } : {}),
     ...(/^[a-z0-9-]+$/.test(state) ? { state } : {}),
     ...(Number.isFinite(failures) ? { failures: Math.max(0, Math.floor(failures)) } : {}),
+  };
+}
+
+const LIVE_VOICE_STATES = new Set([
+  "ready",
+  "off",
+  "missing-data",
+  "missing-package",
+  "broken",
+  "stopped",
+  "too-slow",
+]);
+
+/** The live voice by itself: its state, why it does not speak, and the voice that takes the line for it. */
+function normaliseLiveVoice(raw) {
+  if (!raw || typeof raw !== "object" || !LIVE_VOICE_STATES.has(raw.state)) return {};
+  return {
+    liveVoice: {
+      state: raw.state,
+      reason:
+        typeof raw.reason === "string"
+          ? scrubPaths(raw.reason.replace(/[\u0000-\u001f\u007f]/g, " ").trim()).slice(0, 200)
+          : "",
+      fallback: FRIDAY_VOICE_ENGINES.has(raw.fallback) ? raw.fallback : "none",
+    },
   };
 }
 
@@ -473,6 +510,7 @@ function setIdleUnloadMs(ms) {
 }
 /** A speak that has not answered after this long is slow (it keeps running); the hard deadline decides dead. */
 const SPEAK_SOFT_MS = 8000;
+const STREAM_SOFT_MS = 4000;
 /** The hard deadline of a warm speaker: this long per PCM_TEXT_CAP characters, never under the minimum. */
 const SPEAK_WARM_MS_PER_CAP = 15000;
 const SPEAK_WARM_MIN_MS = 8000;
@@ -622,7 +660,7 @@ function replyReason(answered, fallback) {
   return (answered ? "" : takeFailureReason()) || fallback;
 }
 
-const SPEAK_OPS = new Set(["speak", "speak-pcm"]);
+const SPEAK_OPS = new Set(["speak", "speak-pcm", "speak-stream"]);
 
 /**
  * One request to the speech worker: its reply, or null when there is none (it hung, died, was stopped or is paused
@@ -630,7 +668,7 @@ const SPEAK_OPS = new Set(["speak", "speak-pcm"]);
  * speaker is killed and the next line starts a fresh one instead of waiting out a fixed two minutes. A status or an
  * echo check never queues behind a busy speaker.
  */
-async function speakerRequest(py, payload, timeoutMs = 120000) {
+async function speakerRequest(py, payload, timeoutMs = 120000, onStream = undefined) {
   const op = String(payload?.op || "");
   const speaks = SPEAK_OPS.has(op);
   const worker = speakerWorker(py);
@@ -660,7 +698,21 @@ async function speakerRequest(py, payload, timeoutMs = 120000) {
         hardMs,
         ...(speaks
           ? {
-              softMs: SPEAK_SOFT_MS,
+              // Frames of a stream arrive all the time: a live voice silent for this long is slow.
+              softMs: onStream ? STREAM_SOFT_MS : SPEAK_SOFT_MS,
+              ...(onStream
+                ? {
+                    onStream,
+                    // A clause waits for the one before it: silence on its own line is no stall. The deadline decides,
+                    // and moves on while the worker is still sending frames (a slow PC is slow, not hung).
+                    stallMisses: 1000,
+                    extend: {
+                      stepMs: STREAM_SOFT_MS,
+                      maxMs: timeoutMs,
+                      progress: ({ sinceOutputMs }) => sinceOutputMs < STREAM_SOFT_MS,
+                    },
+                  }
+                : {}),
               onSlow: (info) => {
                 lastSlow = { op: info.op, elapsedMs: info.elapsedMs };
               },
@@ -689,6 +741,20 @@ function speakerNotify(payload) {
   return true;
 }
 
+/**
+ * One request of the app itself to the speech worker, which is started for it (making one of the owner's voices). The
+ * reply, or null when there is none.
+ */
+async function askWorker(
+  payload,
+  timeoutMs,
+  { request = speakerRequest, resolvePy = python } = {},
+) {
+  const py = await resolvePy();
+  if (!py) return { ok: false, code: "no-python", reason: "Python 3.12+ was not found." };
+  return request(py, payload, timeoutMs);
+}
+
 /** The reason a reply says a fallback engine spoke, or "" when it is absent or not a clean token. */
 const fallbackToken = (value) =>
   typeof value === "string" && PCM_FALLBACK.test(value) ? value : "";
@@ -696,7 +762,7 @@ const fallbackToken = (value) =>
 /** The recipe version of the voice recipe that last answered; the WAV cache key carries it. */
 let knownRecipe = 0;
 /** The engines whose files the WAV cache may hold; a line made by a fallback is never kept. */
-const CACHEABLE_ENGINES = ["friday-voice", "supertonic-3"];
+const CACHEABLE_ENGINES = ["friday-live", "friday-voice", "supertonic-3"];
 
 function wavCacheFile(
   dir,
@@ -790,7 +856,7 @@ async function speakLocal(
   const reply = async (engine, file, extra = {}) => ({
     ok: true,
     engine,
-    own: engine === "friday-voice" && extra.own === true,
+    own: OWN_ENGINES.has(engine) && extra.own === true,
     cloud: false,
     voice: voiceStyle || LOCAL_STYLE_DEFAULT,
     mime: "audio/wav",
@@ -802,7 +868,7 @@ async function speakLocal(
     const hit = wavCacheFile(dir, { ...parts, ...known(), engine });
     if ((await sizeOf(hit)) > 44) {
       try {
-        return await reply(engine, hit, { own: engine === "friday-voice" });
+        return await reply(engine, hit, { own: OWN_ENGINES.has(engine) });
       } catch {
         /* removed since it was looked at: made again below */
       }
@@ -840,7 +906,7 @@ async function speakLocal(
   if (answered.finishVersion !== undefined) knownFinish = cleanRecipe(answered.finishVersion);
   if (answered.frontend !== undefined) knownFrontend = cleanTextToken(answered.frontend);
   if (answered.textVersion !== undefined) knownTextVersion = cleanTextToken(answered.textVersion);
-  const own = engine === "friday-voice" && answered.own === true && !fallback;
+  const own = OWN_ENGINES.has(engine) && answered.own === true && !fallback;
   // Without the Roman-Hindi front-end data a line with Latin letters may be read as English: it is played but not
   // kept, so the line is made again (and read right) once the data is there. "off" is the owner's own choice.
   const unsettled =
@@ -926,6 +992,10 @@ function cleanPausedMs(value) {
   return Math.min(PCM_PAUSED_REPLY_MAX_MS, Math.round(value));
 }
 
+/** How a word is spoken when that differs from how it is shown (Devanagari, a number in words): one short line. */
+const cleanSaid = (value) =>
+  typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, 240) : "";
+
 /** Word timings from the worker: at most 400 items, each a short string with finite, forward-moving times. */
 function cleanWordTimes(value) {
   if (!Array.isArray(value)) return [];
@@ -939,7 +1009,13 @@ function cleanWordTimes(value) {
     if (typeof startMs !== "number" || typeof endMs !== "number") continue;
     if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) continue;
     if (startMs < last || endMs < startMs || endMs > 3_600_000) continue;
-    out.push({ word, startMs: Math.round(startMs), endMs: Math.round(endMs) });
+    const said = cleanSaid(item.said);
+    out.push({
+      word,
+      startMs: Math.round(startMs),
+      endMs: Math.round(endMs),
+      ...(said ? { said } : {}),
+    });
     last = endMs;
   }
   return out;
@@ -1087,8 +1163,8 @@ async function speakPcm(
       ? "hindi-light"
       : answered.engine === "kokoro"
         ? "kokoro"
-        : answered.engine === "friday-voice"
-          ? "friday-voice"
+        : OWN_ENGINES.has(answered.engine)
+          ? answered.engine
           : "supertonic-3";
   const answeredVoice = normaliseLocalStyle(answered.voiceId);
   const recipe = Number(answered.recipeVersion);
@@ -1104,7 +1180,7 @@ async function speakPcm(
       ? { lufs: Math.round(lufs * 10) / 10 }
       : {}),
     engine: engineName,
-    own: engineName === "friday-voice" && answered.own === true && !fallback,
+    own: OWN_ENGINES.has(engineName) && answered.own === true && !fallback,
     cloud: false,
     voice: voiceStyle || LOCAL_STYLE_DEFAULT,
     ...(answeredVoice ? { voiceId: answeredVoice } : {}),
@@ -1113,6 +1189,145 @@ async function speakPcm(
     pcm,
     ms: Number(answered.ms) || 0,
     pausedMs: cleanPausedMs(answered.pausedMs),
+    ...(wordTimes.length ? { wordTimes } : {}),
+    ...(fallback ? { fallback } : {}),
+    ...(Number.isInteger(seq) ? { seq } : {}),
+    ...(utterance ? { utt: utterance } : {}),
+  };
+}
+
+/** The most samples one stream line may carry (a clip made whole is cut into 240 ms lines at up to 48 kHz). */
+const STREAM_LINE_MAX_BYTES = 256 * 1024;
+
+/** The shown words that begin in one line: whole forward-moving numbers, at most 400. */
+function cleanStreamWords(value) {
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  for (const item of value.slice(0, WORD_TIMES_MAX)) {
+    const i = item?.i;
+    const startMs = item?.startMs;
+    if (!Number.isInteger(i) || i < 0 || i >= WORD_TIMES_MAX * 5) continue;
+    if (typeof startMs !== "number" || !Number.isFinite(startMs) || startMs < 0) continue;
+    const said = cleanSaid(item.said);
+    out.push({ i, startMs: Math.round(startMs * 10) / 10, ...(said ? { said } : {}) });
+  }
+  return out;
+}
+
+/** One line of the worker's stream as the page gets it, or null when it is not one. */
+function streamFrame(line, streamId) {
+  if (!line || typeof line !== "object" || !Number.isInteger(line.n) || line.n < 0) return null;
+  if (typeof line.pcm16 !== "string" || line.pcm16.length > STREAM_LINE_MAX_BYTES) return null;
+  const pcm = Buffer.from(line.pcm16, "base64");
+  const words = cleanStreamWords(line.words);
+  const rate = cleanSampleRate(line.sampleRate);
+  return {
+    stream: streamId,
+    n: line.n,
+    pcm: pcm.length % 2 ? pcm.subarray(0, pcm.length - 1) : pcm,
+    ...(rate ? { sampleRate: rate } : {}),
+    ...(cleanToken(line.engine) ? { engine: line.engine } : {}),
+    ...(words.length ? { words } : {}),
+  };
+}
+
+/** A name the page gives one stream, echoed on every frame of it. */
+const cleanStreamId = (value) =>
+  typeof value === "string" && PCM_UTTERANCE.test(value) ? value : "";
+
+/**
+ * One clause handed out while it is made (`speak-stream`), whatever local voice makes it. `onFrame` gets
+ * `{ stream, n, pcm (Buffer, 16-bit mono), sampleRate (first frame), words: [{ i, startMs }] }`; `i` counts the words
+ * of `text` without its delivery tags and `startMs` is on this clause's own clock. The promise is the end of the
+ * stream: `{ ok, engine, own, voiceId, sampleRate, durMs, firstMs, rtf, wordTimes, measuredTimes, pausedMs }` or
+ * `{ ok: false, reason }`. Local only, nothing on disk; frames of a cancelled utterance are dropped here.
+ */
+async function speakPcmStream(
+  {
+    text,
+    rate = 1,
+    lang = "",
+    style = "",
+    stream,
+    seq,
+    utt,
+    trusted,
+    first,
+    pauseMs,
+    pitchSt,
+    gainDb,
+  } = {},
+  onFrame = () => undefined,
+  { request = speakerRequest, resolvePy = python } = {},
+) {
+  const refuse = (reason) => ({ ok: false, engine: "local", cloud: false, reason });
+  const spoken = String(text || "")
+    .trim()
+    .slice(0, PCM_TEXT_CAP);
+  if (!spoken) return refuse("Nothing to speak.");
+  const streamId = cleanStreamId(stream);
+  if (!streamId) return refuse("bad-request");
+  const utterance = cleanUtterance(utt);
+  if (utterance && pcmCancelled.has(utterance)) return pcmCancelledAnswer(utterance, seq);
+  const py = await resolvePy();
+  if (!py) return refuse("Python 3.12+ was not found.");
+  const voiceStyle = normaliseLocalStyle(style);
+  let frames = 0;
+  const answered = await request(
+    py,
+    {
+      op: "speak-stream",
+      text: spoken,
+      speed: Number(rate) || 1,
+      lang: String(lang || ""),
+      style: voiceStyle,
+      finish: true,
+      ...(trusted === true ? { trusted: true } : {}),
+      ...(first === true ? { first: true } : {}),
+      ...(Number.isFinite(pauseMs) && pauseMs > 0
+        ? { pauseMs: Math.min(PCM_PAUSE_MAX_MS, Math.round(pauseMs)) }
+        : {}),
+      ...(Number.isInteger(seq) ? { seq } : {}),
+      ...(utterance ? { utt: utterance } : {}),
+      ...(cleanPitchSt(pitchSt) ? { pitchSt: cleanPitchSt(pitchSt) } : {}),
+      ...(cleanGainDb(gainDb) ? { gainDb: cleanGainDb(gainDb) } : {}),
+    },
+    60000,
+    (line) => {
+      if (utterance && pcmCancelled.has(utterance)) return;
+      const frame = streamFrame(line, streamId);
+      if (!frame || frame.n !== frames) return; // a line that does not follow the last one is never played
+      frames += 1;
+      onFrame(frame);
+    },
+  );
+  if (utterance && (pcmCancelled.has(utterance) || answered?.reason === "cancelled")) {
+    return pcmCancelledAnswer(utterance, seq);
+  }
+  if (!answered?.ok) {
+    return { ...refuse(replyReason(answered, "local neural voice is not installed")), frames };
+  }
+  const engine = [...OWN_ENGINES, "supertonic-3", "kokoro", "hindi-light"].includes(answered.engine)
+    ? answered.engine
+    : "supertonic-3";
+  const fallback = fallbackToken(answered.fallback);
+  const wordTimes = cleanWordTimes(answered.wordTimes);
+  const count = (value) => (Number.isFinite(Number(value)) ? Math.max(0, Number(value)) : 0);
+  return {
+    ok: true,
+    engine,
+    own: OWN_ENGINES.has(engine) && answered.own === true,
+    cloud: false,
+    voice: voiceStyle || LOCAL_STYLE_DEFAULT,
+    voiceId: normaliseLocalStyle(answered.voiceId) || LOCAL_STYLE_DEFAULT,
+    sampleRate: cleanSampleRate(answered.sampleRate),
+    frames,
+    ms: count(answered.ms),
+    firstMs: count(answered.firstMs),
+    rtf: count(answered.rtf),
+    durMs: count(answered.durMs),
+    pausedMs: cleanPausedMs(answered.pausedMs),
+    measuredTimes: answered.measuredTimes === true,
     ...(wordTimes.length ? { wordTimes } : {}),
     ...(fallback ? { fallback } : {}),
     ...(Number.isInteger(seq) ? { seq } : {}),
@@ -1857,6 +2072,8 @@ module.exports = {
   cleanPitchSt,
   speakLocal,
   speakPcm,
+  speakPcmStream,
+  askWorker,
   resetWarmUp,
   markSpeakerCold,
   cancelPcm,

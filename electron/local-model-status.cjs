@@ -31,6 +31,9 @@ function describeRunner(engine, provider) {
     line = models.length
       ? `${name} is running, but no model is loaded. Load one in ${name}.`
       : `${name} is running with no models. Pull or import one.`;
+  } else if (engine.needsModel) {
+    state = "runner-stopped";
+    line = `${name} is installed but stopped. Choose the model to run, then start it.`;
   } else if (engine.canStart) {
     state = "runner-stopped";
     line = `${name} is installed but stopped. Start it to serve your downloaded models.`;
@@ -48,7 +51,10 @@ function describeRunner(engine, provider) {
     id: engine.id,
     name,
     running: Boolean(engine.running),
-    canStart: Boolean(engine.canStart) && !engine.running,
+    canStart: Boolean(engine.canStart || engine.needsModel) && !engine.running,
+    ...(Array.isArray(engine.startModels) && engine.startModels.length > 1
+      ? { startModels: engine.startModels, needsModel: engine.needsModel === true }
+      : {}),
     servable: servable.length,
     models: models.length,
     state,

@@ -275,8 +275,14 @@ const BUILD_GB_PER_JOB = 1.5; // a C++/TypeScript job at peak; only applied when
  * of them. Under 3 cores the roles take turns (2 cores: the interface at normal priority preempts the workers).
  * `voiceBurst` is what the final speech reader may use while the language model is idle: a turn runs the reader
  * and then the model, never both at once, so the reader is not held to the steady share.
+ *
+ * `llmOn: "gpu"` is a PC whose language model computes on the graphics card: its cores would stand idle, so the speech
+ * stack gets them (at most 6) and the model keeps one for its host thread. From 7 free cores up the speech stack has at
+ * least 3 on any PC, so the live ear computes on two threads. This is the one table of speech threads: the ear and the
+ * voice both ask `kernel/voice_budget.py`, which divides the figure exported here (`coreEnv`).
  */
-function coreSplit(cores, efficiency) {
+const VOICE_GPU_CAP = 6;
+function coreSplit(cores, efficiency, { llmOn = "cpu" } = {}) {
   const n = Math.max(1, Math.floor(cores));
   const hybrid = efficiency > 0;
   let ui = hybrid ? 0 : 1;
@@ -286,7 +292,11 @@ function coreSplit(cores, efficiency) {
     ui = 0;
     pool = n;
   }
-  const voice = Math.max(1, Math.min(4, Math.floor(pool / 3)));
+  if (llmOn === "gpu" && pool >= 3) {
+    const voice = Math.min(VOICE_GPU_CAP, pool - 1);
+    return { ui, voice, llm: 1, voiceBurst: pool };
+  }
+  const voice = Math.max(pool >= 7 ? 3 : 1, Math.min(4, Math.floor(pool / 3)));
   let llm = Math.max(1, Math.min(GEN_CAP, pool - voice));
   if (hybrid && n <= 4) {
     // efficiency cores the interface leaves free, less any the two shares already took past the performance cores
@@ -301,7 +311,7 @@ function coreSplit(cores, efficiency) {
  * generation and batch maths); one physical core always stays free for the interface. Unknown counts fall back to
  * the logical thread count as if each thread were a core, which is the safe, smaller side for memory-bound work.
  * @param {object} topology from `normalizeCpuTopology`
- * @param {{ role?: string, ramGb?: number }} [opts]
+ * @param {{ role?: string, ramGb?: number, llmOn?: "cpu" | "gpu" }} [opts]
  */
 function recommendThreads(topology, opts = {}) {
   const role = ROLES.includes(opts.role) ? opts.role : "all";
@@ -342,7 +352,7 @@ function recommendThreads(topology, opts = {}) {
   const training = Math.max(1, Math.min(TRAIN_CAP, free));
   const background = backgroundThreads({ performanceCores: perf, efficiencyCores: eff, free });
 
-  const split = coreSplit(work, uiOnEfficiency ? eff : 0);
+  const split = coreSplit(work, uiOnEfficiency ? eff : 0, { llmOn: opts.llmOn });
   split.free = free;
   const generation = split.llm; // ONE number for the language model: the role, the share and the launch agree
   const voice = split.voice;
@@ -466,6 +476,15 @@ function createInferenceYield({
     untrack(pid) {
       tracked.delete(pid);
     },
+    /** A tracked process starts or stops serving the owner live. A foreground one is lifted at once and never lowered. */
+    setRole(pid, role) {
+      const entry = tracked.get(pid);
+      if (!entry) return false;
+      entry.role = role === "foreground" ? "foreground" : "background";
+      if (entry.role === "foreground" && entry.lowered && set(pid, BASE)) entry.lowered = false;
+      else if (entry.role === "background" && yielding && enabled) apply(true);
+      return true;
+    },
     /** One reading of the governor (`pressure`: ok, high, critical) and the frame budget (`frameDrop`). */
     update({ pressure = "ok", frameDrop = false } = {}) {
       if (!enabled) return { yielding: false, reason: "switched off" };
@@ -496,12 +515,16 @@ function createInferenceYield({
 /**
  * The environment the child processes read their core budget from, from the ONE thread rule: `FRIDAY_VOICE_CORES` (the
  * speech stack), `FRIDAY_TRAIN_CORES` (fine-tuning; the Python trainers also get OMP_NUM_THREADS and MKL_NUM_THREADS
- * from it) and `FRIDAY_BUILD_JOBS` (compile and pack work; capped by the planning RAM, 1.5 GB a job). A value already set
- * in `env` (the owner's override) is never replaced. Never throws.
+ * from it) and `FRIDAY_BUILD_JOBS` (compile and pack work; capped by the planning RAM, 1.5 GB a job). `opts.llmOn` says where the language model
+ * computes. A value already set in `env` (the owner's override) is never replaced. Never throws.
  */
 function coreEnv(topology, opts = {}, env = {}) {
   try {
-    const r = recommendThreads(topology, { role: "all", ramGb: opts.ramGb });
+    const r = recommendThreads(topology, {
+      role: "all",
+      ramGb: opts.ramGb,
+      llmOn: opts.llmOn,
+    });
     const wanted = {
       FRIDAY_VOICE_CORES: r.split.voice,
       FRIDAY_VOICE_BURST_CORES: r.split.voiceBurst,

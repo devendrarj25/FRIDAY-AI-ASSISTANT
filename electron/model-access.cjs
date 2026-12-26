@@ -200,6 +200,8 @@ const GEMINI_FREE_TIER = Object.freeze({
     "gemini-live-1",
     "gemini-4-live",
     "gemini-transcribe-live-1",
+    // Read on the same page on 2026-12-26: "Free of charge" on the Free tier, input and output.
+    "gemini-transcribe-1",
     "gemini-2.5-flash-native-audio",
     "gemini-3.1-flash-live-preview",
     "gemini-3.1-flash-tts",

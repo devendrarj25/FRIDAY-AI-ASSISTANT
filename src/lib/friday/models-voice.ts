@@ -1226,7 +1226,9 @@ export function wakeSpeakerView(input: {
   wake: { engine: string; ready: boolean; model: string | null; reason: string | null };
   enrolled: boolean | null;
   recogniseMyVoice: boolean;
-  otherVoice: string;
+  /** Which check the saved voice uses, and whether the speaker model is on this PC (null: not read yet). */
+  check: "neural" | "basic" | "";
+  model: boolean | null;
 }): WakeSpeakerView {
   const { wake } = input;
   const wakeLine = wake.ready
@@ -1237,7 +1239,9 @@ export function wakeSpeakerView(input: {
       ? "not read yet"
       : input.enrolled
         ? input.recogniseMyVoice
-          ? "Enrolled. It only adds care and never approves an action."
+          ? input.check === "neural"
+            ? "Enrolled with FRIDAY Speaker (neural). It only adds care and never approves an action."
+            : `Enrolled with the basic check${input.model === false ? ", the speaker model is missing" : ""}. It never approves an action.`
           : "Enrolled but switched off"
         : "No voiceprint saved. It never approves an action.";
   return {

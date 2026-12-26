@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { modelById, modelCatalog, registryRowMatches } from "@/lib/friday/model-catalog";
+import { modelCatalog, registryRowMatches, specById } from "@/lib/friday/model-catalog";
 import { MODEL_JOBS } from "@/lib/friday/model-jobs";
 import type { ModelRowData } from "@/lib/friday/model-row-data";
 import {
@@ -53,7 +53,7 @@ export function useChatRows(selection: ChatSelection): ChatRows {
     for (const job of MODEL_JOBS) {
       if (job.group !== "chat") continue;
       const assigned = state.routing[job.id];
-      const spec = assigned ? modelById.get(assigned) : undefined;
+      const spec = assigned ? specById(assigned) : undefined;
       if (!spec) continue;
       for (const model of registry.models) {
         if (!registryRowMatches(spec, model)) continue;

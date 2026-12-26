@@ -68,6 +68,8 @@ function chain(files: Map<string, string | null>, target: string): string {
 /** Loaded on first use, never with the home route. */
 const ON_DEMAND = [
   "components/friday/AutoMode.tsx",
+  // What the menus of the chat toolbar show: the first menu that opens, or the first idle moment, loads it.
+  "components/friday/ChatMenus.tsx",
   "components/friday/ImportBar.tsx",
   // The one manager of tools, skills, plugins, agents, workflows and modules, what it needs, and the marketplace behind
   // it: only a line that names one of them needs it.
@@ -179,7 +181,9 @@ describe("the home route's static imports", () => {
 
   it("load Auto mode, the import strip and the starter kit through import()", () => {
     const read = (rel: string) => readFileSync(path.join(SRC, rel), "utf8");
-    expect(read("routes/index.tsx")).toContain('import("@/components/friday/AutoMode")');
+    expect(read("components/friday/MainWindow.tsx")).toContain(
+      'import("@/components/friday/AutoMode")',
+    );
     expect(read("components/friday/AppShell.tsx")).toContain(
       'import("@/components/friday/ImportBar")',
     );

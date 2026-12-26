@@ -14,6 +14,7 @@ import { assistantMode } from "../../src/lib/friday/assistant-mode";
 import { brain } from "../../src/lib/friday/brain-engine";
 import { APP_RESTART_TOOL } from "../../src/lib/friday/app-control";
 import type { VoiceMatchResult } from "../../src/lib/friday/desktop";
+import { preferences } from "../../src/lib/friday/preferences";
 
 type Driver = {
   state: Record<string, unknown> & {
@@ -58,7 +59,7 @@ const settings = (over: Record<string, unknown> = {}) => ({
   recogniseMyVoice: true,
   ownerVoiceOnly: false,
   personalWake: true,
-  threshold: 0.75,
+  bar: "normal",
   ...over,
 });
 
@@ -137,9 +138,9 @@ describe("a spoken yes for a waiting command", () => {
     expect(dispatched).toEqual([COMMAND]);
   });
 
-  it("honours the owner's own threshold, not a fixed number", () => {
-    d.voiceSettings = () => settings({ threshold: 0.5 });
-    d.turnVoice = voice(0.6);
+  it("honours the owner's own bar, not a fixed number", () => {
+    d.voiceSettings = () => settings({ bar: "relaxed" });
+    d.turnVoice = voice(0.7);
     d.handleHeard("yes");
     expect(dispatched).toEqual([COMMAND]);
   });
@@ -256,5 +257,77 @@ describe("a spoken yes for a waiting app restart or shutdown", () => {
     d.turnVoice = voice(0.2);
     d.handleHeard("no");
     expect(approve).toHaveBeenCalledWith(false);
+  });
+});
+
+describe("Only answer my voice, end to end in Auto mode", () => {
+  type Inner = Driver & {
+    ownerHeardAt: number;
+    unsureShownAt: number;
+    strangerAnsweredAt: number;
+  };
+  const inner = d as unknown as Inner;
+  let shown: string[] = [];
+  const say = (text: string, similarity: number | null) => {
+    d.turnVoice = voice(similarity);
+    d.handleHeard(text);
+  };
+
+  beforeEach(() => {
+    vi.spyOn(voiceProfileModule, "voiceProfileBuilt").mockReturnValue(true);
+    d.state.pending = null;
+    d.voiceSettings = () => settings({ ownerVoiceOnly: true });
+    shown = [];
+    d.caption = (_who, text) => void shown.push(text);
+    inner.ownerHeardAt = 0;
+    inner.unsureShownAt = 0;
+    inner.strangerAnsweredAt = 0;
+    preferences.setVoice({ strangerReply: "silent" });
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("answers the owner and nobody else", () => {
+    say("Friday what time is it", 0.9);
+    expect(dispatched).toEqual(["what time is it"]);
+    say("Friday tell me a joke", 0.2);
+    expect(dispatched).toHaveLength(1);
+    expect(spoken).toEqual([]);
+  });
+
+  it("does not run a turn it is not sure of, and asks on the screen to say it again", () => {
+    say("Friday kal ka weather batao", 0.7);
+    expect(dispatched).toEqual([]);
+    expect(shown.at(-1)).toMatch(/dobara boliye/);
+    expect(spoken).toEqual([]);
+    // a turn no score came for says so, and is not run either
+    inner.unsureShownAt = 0;
+    d.turnVoice = null;
+    d.handleHeard("Friday what is the weather tomorrow");
+    expect(dispatched).toEqual([]);
+    expect(shown.at(-1)).toMatch(/could not check your voice/);
+  });
+
+  it("takes an unsure turn right after he was clearly heard", () => {
+    say("Friday what time is it", 0.9);
+    say("Friday what day is it today", 0.7);
+    expect(dispatched).toHaveLength(2);
+  });
+
+  it("obeys a stop from anybody", () => {
+    const stopped = vi.fn();
+    d.cancelSpeech = stopped;
+    d.state["speaking"] = true;
+    say("stop", 0.1);
+    expect(stopped).toHaveBeenCalled();
+  });
+
+  it("says one polite line to somebody who calls her, only when the owner allows it", () => {
+    preferences.setVoice({ strangerReply: "polite" });
+    say("Friday tell me a joke", 0.2);
+    say("Friday tell me a story now", 0.2);
+    expect(spoken).toEqual(["Sorry, I only answer my owner's voice."]);
+    say("we should leave at five", 0.2); // not called by name: room talk
+    expect(spoken).toHaveLength(1);
+    expect(dispatched).toEqual([]);
   });
 });

@@ -28,10 +28,6 @@ const TURBO_PIN = "dropbox-dash/faster-whisper-large-v3-turbo";
 const TURBO_MIRROR = "mobiuslabsgmbh/faster-whisper-large-v3-turbo";
 const HELD = [
   ["Supertone/supertonic-3", "Supertone/supertonic-3"],
-  [
-    "onnx-community/wespeaker-voxceleb-resnet34-LM",
-    "onnx-community/wespeaker-voxceleb-resnet34-LM",
-  ],
   [TURBO_PIN, TURBO_MIRROR],
 ] as const;
 
@@ -115,6 +111,8 @@ describe("the ModelScope copy of the pinned voice repositories", () => {
     // The first road of the turbo plan is the old name, so the speech plan keeps its two Hugging Face sources.
     expect(weights.modelscopeSource(weights.STT_REPOS["large-v3-turbo"])).toBeNull();
     expect(weights.modelscopeSource("snakers4/silero-vad")).toBeNull();
+    // The speaker model of the owner check is not on ModelScope (asked 2026-12-26: record not found).
+    expect(weights.modelscopeSource("Wespeaker/wespeaker-ecapa-tdnn512-LM")).toBeNull();
     expect(weights.modelscopeSource("someone/else")).toBeNull();
     expect(Object.keys(weights.MODELSCOPE_REPO_MAP)).toEqual([TURBO_PIN]);
   });
@@ -182,7 +180,7 @@ describe("a wrong ModelScope file is refused", () => {
   afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
   it("a copy whose bytes have the pinned size but another SHA-256 fails the audit and leaves nothing behind", async () => {
-    const repo = "onnx-community/wespeaker-voxceleb-resnet34-LM";
+    const repo = "Supertone/supertonic-3";
     const source = weights.modelscopeSource(repo);
     const seen: string[] = [];
     const result = await weights.downloadMirrorSet(source, dir, {
@@ -191,7 +189,9 @@ describe("a wrong ModelScope file is refused", () => {
         seen.push(url);
         const row = (source.files as Row[]).find((f) => f.url === url)!;
         fs.mkdirSync(path.dirname(dest), { recursive: true });
-        fs.writeFileSync(dest, Buffer.alloc(row.bytes, 7));
+        // A file of the right size and other bytes (zeros, so nothing large is written to the disk).
+        fs.writeFileSync(dest, "");
+        fs.truncateSync(dest, row.bytes);
       },
     });
     expect(result.ok).toBe(false);

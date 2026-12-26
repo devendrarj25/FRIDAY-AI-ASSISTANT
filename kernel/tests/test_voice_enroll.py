@@ -81,9 +81,9 @@ def test_builds_a_ready_profile_and_recognises_the_owner():
     assert profile["engine"] == ve.ENGINE and "owner" in profile["evidence"]
     assert profile["speaker"]["ready"] is True, profile["speaker"]
     own = ve.score_speaker(profile, sentence(OWNER, rng))
-    assert own["match"] is True and own["similarity"] >= 0.75
+    assert own["match"] is True and own["similarity"] >= 0.75 and own["verdict"] == "owner"
     other = ve.score_speaker(profile, sentence(OTHER, rng))
-    assert other["match"] is False and other["similarity"] < 0.75
+    assert other["match"] is False and other["similarity"] < 0.75 and other["verdict"] == "other"
     assert own["similarity"] > other["similarity"]
 
 
@@ -247,6 +247,139 @@ def test_the_owner_embedding_is_the_unit_mean_of_speech_clips_and_absent_without
         raise RuntimeError("no runtime")
 
     assert ve.owner_embedding(clips, embed=broken) is None
+
+
+# ---- the neural check (a stand-in model: the first numbers of the embedding say who speaks) -------------------------
+
+HIM, GUEST, HERSELF = 0, 1, 2
+
+
+def person(who: int, wobble: float = 0.0, extra: int = 10) -> np.ndarray:
+    out = np.zeros(192)
+    out[who] = 1.0
+    out[extra] = wobble
+    return out / np.linalg.norm(out)
+
+
+class StandIn(ve.VoiceModel):
+    """Reads who speaks from the loudness of the clip: 0.1 him, 0.2 a guest, 0.3 FRIDAY."""
+
+    def __init__(self, model_id="wespeaker-ecapa512-lm"):
+        self.mix = 1.0
+        super().__init__(model_id, self._who)
+
+    def _who(self, pcm):
+        level = float(np.abs(pcm).max())
+        who = HIM if level < 0.15 else GUEST if level < 0.25 else HERSELF
+        return self.mix * person(who) + (1 - self.mix) * person(20)
+
+
+def tone(level: float, seconds: float = 2.0) -> np.ndarray:
+    return (level * np.sin(2 * np.pi * 180 * np.arange(int(seconds * RATE)) / RATE)).astype(np.float32)
+
+
+def neural_profile(model, rng):
+    profile = ve.build_profile(owner_clips(rng))
+    kinds = [person(HIM, w, extra) for extra, w in enumerate((0.0, 0.2, 0.3, 0.1, 0.25, 0.15), start=10)]
+    replies = iter(kinds)
+    build = ve.VoiceModel(model.id, lambda _pcm: next(replies))
+    profile["neural"] = ve._build_neural([tone(0.1)] * len(kinds), build, [])
+    return profile
+
+
+def test_the_neural_check_knows_him_a_stranger_and_an_unsure_voice():
+    model = StandIn()
+    profile = neural_profile(model, np.random.default_rng(31))
+    neural = profile["neural"]
+    assert neural["ready"] and len(neural["centroid"]) == 192
+    assert ve.OWN_AT_MIN <= neural["ownAt"] <= ve.OWN_AT_MAX
+    him = ve.score_speaker(profile, tone(0.1), model)
+    assert him["verdict"] == "owner" and him["match"] is True and him["engine"] == "neural"
+    guest = ve.score_speaker(profile, tone(0.2), model)
+    assert guest["verdict"] == "other" and guest["match"] is False
+    model.mix = 0.27  # half him, half anything: not enough to be him, too much to be a clear stranger
+    unsure = ve.score_speaker(profile, tone(0.1), model)
+    assert guest["otherBelow"] <= unsure["similarity"] < neural["ownAt"]
+    assert unsure["verdict"] == "unsure" and unsure["match"] is False
+    # a short clip: a stranger is named only when he is clearly one
+    assert ve.score_speaker(profile, tone(0.1, 0.8), model)["otherBelow"] == ve.SHORT_OTHER_BELOW
+    assert ve.score_speaker(profile, tone(0.1, 0.1), model)["reason"] == "too-little-speech"
+    text = json.dumps(ve.public_summary(profile))
+    assert "centroid" not in text and "exemplars" not in text and '"check": "neural"' in text
+
+
+def test_her_own_voice_is_never_taken_for_him_even_when_it_sounds_like_his():
+    model = StandIn()
+    profile = neural_profile(model, np.random.default_rng(32))
+    # FRIDAY speaks with a voice that is half his (a clone of his own voice would be closer still)
+    echo = ve.VoiceModel(model.id, lambda _pcm: person(HIM) + person(HERSELF))
+    assert ve.score_speaker(profile, tone(0.3), echo)["verdict"] == "owner"
+    assert ve.set_self_voice(profile, echo, "friday", [tone(0.3)] * 5) is True
+    heard = ve.score_speaker(profile, tone(0.3), echo)
+    assert heard["verdict"] == "herself" and heard["match"] is False
+    assert ve.score_speaker(profile, tone(0.1), model)["verdict"] == "owner"  # he is still himself
+    # every voice she speaks with is kept, the oldest go, and a profile built again still knows them
+    for i in range(8):
+        ve.set_self_voice(profile, echo, f"voice-{i}", [tone(0.3)])
+    assert len(profile["neural"]["self"]) == ve.MAX_SELF_VOICES
+    fresh = neural_profile(model, np.random.default_rng(33))
+    ve.keep_self_voices(fresh, profile)
+    assert fresh["neural"]["self"] == profile["neural"]["self"]
+    assert ve.set_self_voice(None, echo, "friday", [tone(0.3)]) is False
+
+
+def test_it_learns_only_from_turns_that_are_clearly_his():
+    model = StandIn()
+    profile = neural_profile(model, np.random.default_rng(34))
+    assert "learned" not in ve.score_speaker(profile, tone(0.1), model)  # off unless the owner asked
+    assert ve.score_speaker(profile, tone(0.2), model, learn=True).get("learned") is None
+    assert ve.score_speaker(profile, tone(0.1, 1.0), model, learn=True).get("learned") is None  # too short
+    assert ve.score_speaker(profile, tone(0.1), model, learn=True)["learned"] == 1
+    assert ve.score_speaker(profile, tone(0.1), model, learn=True).get("learned") is None  # nothing new in it
+    for i in range(30):
+        ve.learn_from(profile["neural"], {"verdict": "owner", "voicedMs": 3000}, person(HIM, 0.6, 40 + i))
+    assert len(profile["neural"]["learned"]) == ve.MAX_LEARNED
+    # what was learned never decides what may be learned: a voice near only to a learned turn is refused
+    drift = person(HIM) * 0.2 + person(41)
+    drift = drift / np.linalg.norm(drift)
+    assert ve.learn_from(profile["neural"], {"verdict": "owner", "voicedMs": 3000}, drift) is False
+
+
+def test_the_basic_check_answers_when_the_model_is_missing_or_another_one():
+    rng = np.random.default_rng(35)
+    model = StandIn()
+    profile = neural_profile(model, rng)
+    for other in (None, StandIn("wespeaker-ecapa")):
+        answer = ve.score_speaker(profile, sentence(OWNER, rng), other)
+        assert answer["engine"] == "basic" and answer["verdict"] in ("owner", "unsure")
+        assert ve.score_speaker(profile, sentence(OTHER, rng), other)["verdict"] == "other"
+    # a profile of an older FRIDAY (no neural part at all) is still read
+    old = {**profile, "version": 1}
+    old.pop("neural")
+    assert ve.score_speaker(old, sentence(OWNER, rng), model)["engine"] == "basic"
+    assert ve.public_summary(old)["speaker"]["check"] == "basic" and ve.public_summary(old)["version"] == 1
+
+
+def test_the_worker_teaches_her_voice_and_hands_the_profile_out_only_when_it_grew(tmp_path, monkeypatch):
+    import wake_word
+
+    model = StandIn()
+    monkeypatch.setattr(ve, "load_voice_model", lambda: model)
+    profile = neural_profile(model, np.random.default_rng(36))
+    wake_word.handle_request({"op": "enroll_load", "profile": profile})
+    his, hers = tmp_path / "his.wav", tmp_path / "hers.wav"
+    _write_wav(his, tone(0.1))
+    _write_wav(hers, tone(0.3))
+    plain = wake_word.handle_request({"op": "enroll_score", "audio": str(his)})
+    assert plain["speaker"]["verdict"] == "owner" and "profile" not in plain
+    assert "approv" not in json.dumps(plain).lower()
+    taught = wake_word.handle_request({"op": "enroll_self", "voice": "friday", "audio": [str(hers)] * 3})
+    assert taught["ok"] and taught["summary"]["speaker"]["knowsHerself"] == ["friday"]
+    assert wake_word.handle_request({"op": "enroll_score", "audio": str(hers)})["speaker"]["verdict"] == "herself"
+    learned = wake_word.handle_request({"op": "enroll_score", "audio": str(his), "learn": True})
+    assert learned["speaker"]["learned"] == 1 and learned["profile"]["neural"]["learned"]
+    assert wake_word.handle_request({"op": "enroll_self", "voice": "", "audio": [str(hers)]})["ok"] is False
+    wake_word.handle_request({"op": "enroll_clear"})
 
 
 # ---- own-voice clone gate ----------------------------------------------------------------------------------------

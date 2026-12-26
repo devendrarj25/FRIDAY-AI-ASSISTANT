@@ -10,7 +10,7 @@ import {
   Wallet,
   type LucideProps,
 } from "lucide-react";
-import { modelById } from "@/lib/friday/model-catalog";
+import { specById } from "@/lib/friday/model-catalog";
 import { modeContextFrom, resolveSelection } from "@/lib/friday/model-modes";
 import {
   ACTIVITY_TILE_ID,
@@ -106,6 +106,11 @@ export function useStripTiles(): StripTile[] {
         : null,
     [registry, paidOpen],
   );
+  const voiceLead = useMemo(() => {
+    if (registry.at === 0 || registry.voiceRoute.follow) return "";
+    const own = resolveSelection(modeContextFrom(registry, { surface: "voice", paidOpen }));
+    return own.order[0]?.label ?? "no model";
+  }, [registry, paidOpen]);
   const voiceInput = {
     phase: voice.state.phase,
     status: voice.state.phase === "ready" ? voice.state.status : null,
@@ -121,6 +126,7 @@ export function useStripTiles(): StripTile[] {
       resolution,
       routeMode: registry.routeMode,
       models: registry.models,
+      voiceLead,
     }),
     ear: earTile(voiceInput),
     voice: voiceTile({
@@ -146,7 +152,8 @@ export function useStripTiles(): StripTile[] {
     memory: memoryTile({
       bridge,
       runtimes,
-      sizeGb: (id) => modelById.get(id)?.sizeGb ?? 0,
+      sizeGb: (id) =>
+        state.ownSpecs.find((own) => own.id === id)?.sizeGb ?? specById(id)?.sizeGb ?? 0,
       vramTotalGb: state.system.vramGb,
     }),
     activity: activityTile(state.jobs),

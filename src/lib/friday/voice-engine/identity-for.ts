@@ -59,10 +59,12 @@ export const MOODS: Record<
     azureStyle: string;
   }
 > = {
+  // Playful and natural leave the voice as it is (no stretch, no pitch step): the words carry the difference.
+  playful: { recipe: "friday", pace: 1, pitchSt: 0, azureStyle: "friendly" },
+  cheerful: { recipe: "friday-bright", pace: 1, pitchSt: 0.5, azureStyle: "cheerful" },
+  gentle: { recipe: "friday-calm", pace: 0.97, pitchSt: 0, azureStyle: "gentle" },
+  calm: { recipe: "friday-calm", pace: 0.94, pitchSt: -0.5, azureStyle: "calm" },
   natural: { recipe: "friday", pace: 1, pitchSt: 0, azureStyle: "" },
-  warm: { recipe: "friday", pace: 0.97, pitchSt: 0, azureStyle: "friendly" },
-  bright: { recipe: "friday-bright", pace: 1, pitchSt: 0.5, azureStyle: "cheerful" },
-  calm: { recipe: "friday-calm", pace: 0.94, pitchSt: -0.5, azureStyle: "gentle" },
 };
 
 /** The kernel's own speed multiplier of each recipe (`speed_scale` in `friday_voice_recipes.json`). */
@@ -72,20 +74,26 @@ export const RECIPE_SPEED_SCALE: Record<string, number> = {
   "friday-calm": 0.94,
 };
 
-/** The mood a stored style reads as when the owner never chose a mood: FRIDAY (default) is warm. */
+/** The mood a stored style reads as when the owner never chose a mood: FRIDAY (default) is playful. */
 export function moodFromStyle(style: unknown): VoiceMood {
-  if (style === "friday-bright") return "bright";
+  if (style === "friday-bright") return "cheerful";
   if (style === "friday-calm") return "calm";
-  return "warm";
+  return "playful";
 }
 
-const PRESET_STYLE = /^(F[1-5]|M[12])$/;
+/** A voice picked by itself: a bundled preset or one of the sister voices of FRIDAY Voice Live. It has no mood recipe. */
+const PRESET_STYLE = /^(F[1-5]|M[12]|sister-[a-g])$/;
 
-/** The mood in effect: the owner's choice, else the stored style's (a bundled preset is "natural": no recipe pace). */
+/**
+ * The mood in effect: the owner's choice, else the stored style's (a bundled preset is "natural": no recipe pace), else
+ * the mood Auto chose for this turn (spoken-manner.ts).
+ */
 export function moodOf(
-  settings: Pick<IdentitySettings, "voiceMood" | "localVoiceStyle">,
+  settings: Pick<IdentitySettings, "voiceMood" | "localVoiceStyle" | "autoMood">,
 ): VoiceMood {
   if (settings.voiceMood) return settings.voiceMood;
+  if (settings.autoMood && (!settings.localVoiceStyle || settings.localVoiceStyle === "friday"))
+    return settings.autoMood;
   return PRESET_STYLE.test(settings.localVoiceStyle)
     ? "natural"
     : moodFromStyle(settings.localVoiceStyle);
@@ -102,6 +110,8 @@ export type IdentitySettings = {
   localVoiceStyle: string;
   /** The mood the owner chose; "" derives it from `localVoiceStyle`. */
   voiceMood: VoiceMood | "";
+  /** The mood Auto chose for the turn being answered, read when the owner chose none. */
+  autoMood?: VoiceMood;
   /** The per-engine voice map. */
   engineVoices: EngineVoiceMap;
   /** The owner's loudness trim in dB (-6 to +6). */

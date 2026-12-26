@@ -1,6 +1,6 @@
 {
   "note": "SHA-256 of AGENTS.md, line endings normalised. Always on: there is no switch. Only the owner asks for a change to AGENTS.md; after it, record the file with: node scripts/workflow-lock.cjs --agents --write.",
   "files": {
-    "AGENTS.md": "cc7996167b1db7eaf1e32a9e9293d8944f89c07a8d06b43c1ec81837c03edc11"
+    "AGENTS.md": "8ae8daec64db657b23874e2fcc848092745af341782b90fa066da4bad717a7e3"
   }
 }

@@ -10,7 +10,7 @@ import { routeVoice, type UsageLedger } from "./voice-provider-router";
 import { toRouterSettings, type VoiceCloudPrefs } from "./voice-cloud-settings";
 import type { EngineMode } from "./voice-mode";
 import { finishWavBase64 } from "./pcm-clip-player";
-import { PITCH_MAX_ST } from "./identity-for";
+import { PITCH_MAX_ST, type VoiceMood } from "./identity-for";
 
 export type CloudSpeakResult =
   | {
@@ -20,10 +20,13 @@ export type CloudSpeakResult =
       provider: string;
       audio?: unknown;
       release?: () => void;
+      /** The sound went out as frames of the stream that was named (`stream`); there is no clip to play. */
+      streamed?: boolean;
+      durMs?: number;
       /** What the shared finishing step did to a WAV (a streamed or mp3 clip is not finished here). */
       finish?: { applied: boolean; gainDb: number; reason: string };
     }
-  | { ok: false; error: string };
+  | { ok: false; error: string; streamed?: boolean; durMs?: number };
 
 /** What the identity asks of a keyed voice besides the words (see `identityFor`). Every field is optional. */
 export type CloudIdentityParams = {
@@ -31,7 +34,7 @@ export type CloudIdentityParams = {
   voice?: string;
   /** Pitch offset in semitones, bounded to +-2; Sarvam gets it as its own -0.5..0.5 control. */
   pitchSt?: number;
-  /** The speaking style (Azure `express-as`), used only when the voice lists it. */
+  /** The speaking style: an Azure `express-as` name the voice lists, or plain words for Gemini ("playful and warm"). */
   speakingStyle?: string;
   /** The owner's loudness trim in dB; Sarvam gets it as its loudness control, a WAV is finished in this renderer. */
   trimDb?: number;
@@ -55,7 +58,23 @@ export const sarvamPitchOf = (semitones: number): number =>
 export const sarvamLoudnessOf = (trimDb: number): number =>
   Math.round(Math.min(2.5, Math.max(0.1, 10 ** (trimDb / 20))) * 100) / 100;
 
-type SpeakReply = { ok: boolean; error?: string; audioBase64?: string; mime?: string };
+/** How she is asked to sound on Gemini, by mood: a direction beside the words, never read aloud (voice-cloud.cjs). */
+export const GEMINI_MOOD_STYLE: Record<VoiceMood, string> = {
+  playful: "sweet, playful and quick-witted, like a lively young Indian woman",
+  cheerful: "bright, cheerful and full of energy, like a happy young Indian woman",
+  gentle: "soft, tender and caring, like a kind young Indian woman",
+  calm: "calm, steady and unhurried, like a reassuring young Indian woman",
+  natural: "warm, natural and friendly, like a young Indian woman talking",
+};
+
+type SpeakReply = {
+  ok: boolean;
+  error?: string;
+  audioBase64?: string;
+  mime?: string;
+  streamed?: boolean;
+  durMs?: number;
+};
 
 export type CloudSpeakDeps = {
   speak?: NonNullable<ReturnType<typeof desktopApi>>["voiceCloudSpeak"];
@@ -96,7 +115,7 @@ export const estimateSpeechMinutes = (text: string): number =>
   Math.max(0.02, text.length / 15 / 60);
 
 export async function speakWithCloud(
-  provider: "sarvam" | "azure-speech",
+  provider: "gemini" | "sarvam" | "azure-speech",
   input: {
     text: string;
     language: string;
@@ -112,6 +131,10 @@ export async function speakWithCloud(
     billingAllowsPaid?: boolean;
     /** The whole reply was classified SENSITIVE (not just this clause): refuse here and tell the main process. */
     sensitiveReply?: boolean;
+    /** A line of the talk going on now: the quickest voice model is wanted (Gemini), not the fullest. */
+    fast?: boolean;
+    /** A name for this line's stream: a provider that can (Gemini) sends the sound under it while it is made. */
+    stream?: string;
     /** The identity numbers for this engine and language (`identityFor`); optional, so a caller that has none is unchanged. */
     identity?: CloudIdentityParams;
   },
@@ -153,12 +176,17 @@ export async function speakWithCloud(
     language: input.language,
     ...(input.sensitiveReply === true ? { sensitiveReply: true } : {}),
     ...(typeof input.pace === "number" ? { pace: input.pace } : {}),
+    ...(provider === "gemini" && input.fast === true ? { fast: true } : {}),
+    ...(provider === "gemini" && input.stream ? { stream: input.stream } : {}),
     ...(provider === "sarvam" && input.prefs.sarvamSpeaker
       ? { speaker: input.prefs.sarvamSpeaker }
       : {}),
   };
   if (who) {
-    if (provider === "azure-speech") {
+    if (provider === "gemini") {
+      if (who.voice) request["voice"] = who.voice;
+      if (who.speakingStyle) request["style"] = who.speakingStyle;
+    } else if (provider === "azure-speech") {
       if (who.voice) request["voice"] = who.voice;
       if (typeof who.pitchSt === "number" && who.pitchSt !== 0) request["pitchSt"] = who.pitchSt;
       if (who.speakingStyle) request["style"] = who.speakingStyle;
@@ -176,6 +204,22 @@ export async function speakWithCloud(
   )(provider, request);
   const audio = (out as { audio?: unknown }).audio;
   const release = (out as { release?: () => void }).release;
+  if (out.streamed)
+    return out.ok
+      ? {
+          ok: true,
+          audioBase64: "",
+          mime: "audio/pcm",
+          provider,
+          streamed: true,
+          durMs: out.durMs ?? 0,
+        }
+      : {
+          ok: false,
+          error: out.error ?? "the voice broke off",
+          streamed: true,
+          durMs: out.durMs ?? 0,
+        };
   if (!out.ok || (!out.audioBase64 && !audio))
     return { ok: false, error: out.error ?? "the provider returned no audio" };
   // The shared finishing step for a WAV (a streamed clip or an mp3 is left as it is; the result says which).
@@ -217,7 +261,7 @@ export type CloudVoiceList =
  * list. Nothing is counted against the quota: a list is not speech.
  */
 export async function listCloudVoices(
-  provider: "sarvam" | "azure-speech",
+  provider: "gemini" | "sarvam" | "azure-speech",
   deps: {
     list?: (provider: string) => Promise<unknown>;
   } = {},
@@ -265,7 +309,7 @@ export async function listCloudVoices(
 }
 
 /**
- * May a live speech-to-text stream to Sarvam start now? The same gates as every cloud speech call (cloud on,
+ * May a live speech-to-text stream to this provider (Sarvam, Gemini) start now? The same gates as every cloud speech call (cloud on,
  * provider allowed, key saved, privacy off, inside the quota); nothing is counted here. The caller counts one
  * request when it opens the stream and the billed audio when the provider reports it.
  */
@@ -277,9 +321,11 @@ export function canStreamSpeechToText(
     privacyMode: boolean;
     online: boolean;
     billingAllowsPaid?: boolean;
+    provider?: "sarvam" | "gemini";
   },
   ledger: UsageLedger,
 ): { ok: true } | { ok: false; error: string } {
+  const provider = input.provider ?? "sarvam";
   const decision = routeVoice(
     {
       need: "stt",
@@ -292,11 +338,11 @@ export function canStreamSpeechToText(
     },
     {
       ...toRouterSettings(input.prefs, input.keys, input.mode),
-      allowedProviders: input.prefs.allowedProviders.filter((id) => id === "sarvam"),
+      allowedProviders: input.prefs.allowedProviders.filter((id) => id === provider),
     },
     ledger,
   );
-  return decision.active === "cloud" && decision.provider?.id === "sarvam"
+  return decision.active === "cloud" && decision.provider?.id === provider
     ? { ok: true }
-    : { ok: false, error: decision.refused.find((r) => r.id === "sarvam")?.why ?? decision.reason };
+    : { ok: false, error: decision.refused.find((r) => r.id === provider)?.why ?? decision.reason };
 }

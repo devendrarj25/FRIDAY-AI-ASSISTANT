@@ -2,11 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Mic, Play, Square, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { ToggleRow } from "@/components/friday/ui";
-import { EditField } from "@/components/friday/settings/fields";
+import { SegmentedControl, StatusPill, ToggleRow } from "@/components/friday/ui";
+import { EditField, SELECT_CLASS } from "@/components/friday/settings/fields";
 import { VoicePrivacy } from "@/components/friday/settings/VoicePrivacy";
+import { OwnVoiceGuide } from "@/components/friday/settings/voice/OwnVoiceGuide";
 import { desktopApi } from "@/lib/friday/desktop";
 import type { VoiceMatchResult, VoicePrivacyStatus } from "@/lib/friday/desktop";
+import { models } from "@/lib/friday/models-engine";
 import { preferences } from "@/lib/friday/preferences";
 import { usePreferences } from "@/lib/friday/use-preferences";
 import { useVoiceProfile } from "@/lib/friday/use-voice-profile";
@@ -14,15 +16,21 @@ import {
   ALL_PROMPTS,
   GOOD_WAKE_TAKES,
   MIN_SPEECH_CLIPS,
+  SPEAKER_BARS,
   buildProfile,
   clearRecordings,
   deleteSample,
   enrollProgress,
   forgetMyVoice,
+  giveVoiceConsent,
   loadVoicePrivacy,
-  parseThreshold,
+  ownerOnlyState,
+  parseSpeakerBar,
+  profileVerdict,
   promptText,
   saveSample,
+  speakerVerdict,
+  testVerdictLine,
   type EnrollPrompt,
 } from "@/lib/friday/voice-profile";
 import {
@@ -47,9 +55,9 @@ function Meter({ level }: { level: number }) {
 }
 
 /**
- * Settings → Voice → My voice. The owner records guided samples; FRIDAY builds a voiceprint and a personal "Friday"
- * template from them (kept encrypted on this PC) and may use them to recognise the owner, wake on the owner's
- * voice and hear the owner better. A voice match never approves an action.
+ * Settings → Voice → My voice. One line at a time the owner records his voice (OwnVoiceGuide); FRIDAY builds a
+ * voiceprint and a personal "Friday" template from it (kept encrypted on this PC), says in plain words how good it is,
+ * and may use it to answer only him, wake on his voice and hear him better. A voice match never approves an action.
  */
 export function VoiceEnrollment() {
   const status = useVoiceProfile();
@@ -59,8 +67,11 @@ export function VoiceEnrollment() {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [confirmForget, setConfirmForget] = useState(false);
-  const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<VoiceMatchResult | null>(null);
+  const [testing, setTesting] = useState<"" | "me" | "guest">("");
+  const [testResult, setTestResult] = useState<{
+    guest: boolean;
+    answer: VoiceMatchResult | null;
+  } | null>(null);
   const [privacy, setPrivacy] = useState<VoicePrivacyStatus | null>(null);
   const recorder = useRef<EnrollRecorder | null>(null);
   const playing = useRef<HTMLAudioElement | null>(null);
@@ -157,7 +168,7 @@ export function VoiceEnrollment() {
     if (result.ok) toast.success(result.message);
   };
 
-  const test = async () => {
+  const test = async (guest: boolean) => {
     if (recordingId || testing) return;
     setTestResult(null);
     const started = await startEnrollRecording({
@@ -168,19 +179,22 @@ export function VoiceEnrollment() {
       setNote(started.error);
       return;
     }
-    setTesting(true);
-    setNote("Listening for 4 seconds. Say a sentence.");
+    setTesting(guest ? "guest" : "me");
+    setNote(
+      guest
+        ? "Listening for 4 seconds. Let somebody else say a sentence."
+        : "Listening for 4 seconds. Say a sentence.",
+    );
     await new Promise((resolve) => setTimeout(resolve, 4000));
     const recording = await started.recorder.stop();
     setLevel(0);
     const api = desktopApi();
-    const result = await api?.voiceEnrollScore?.({
-      audioBytes: recording.wavBytes,
-      mime: "audio/wav",
-    });
-    setTesting(false);
-    setNote(null);
-    setTestResult(result ?? null);
+    const result = await api
+      ?.voiceEnrollScore?.({ audioBytes: recording.wavBytes, mime: "audio/wav" })
+      .catch(() => null);
+    setTesting("");
+    setNote(result?.ok ? null : "That sentence could not be checked. Try again.");
+    setTestResult(result?.ok ? { guest, answer: result } : null);
   };
 
   const forget = async () => {
@@ -190,20 +204,35 @@ export function VoiceEnrollment() {
       return;
     }
     setConfirmForget(false);
-    await forgetMyVoice();
+    const gone = await forgetMyVoice();
     setTestResult(null);
     reloadPrivacy();
-    toast.success("Your voice recordings and profile were removed");
+    if (gone) toast.success("Your voice recordings and profile were removed");
+    else
+      setNote("Something of your voice is still on this PC. Close other programs and try again.");
   };
 
-  const threshold = parseThreshold(prefs.fields["speakerThreshold"]);
+  const agree = async () => {
+    setBusy(true);
+    const answer = await giveVoiceConsent();
+    setBusy(false);
+    setNote(answer.ok ? null : answer.message);
+    reloadPrivacy();
+    return answer.ok;
+  };
+
+  const bar = parseSpeakerBar(prefs.fields["speakerThreshold"]);
+  const verdict = profileVerdict(summary);
+  const owner = ownerOnlyState(status);
+  const upgrade = status?.profile.upgrade ?? "";
+  const onlyMe = prefs.voice.ownerVoiceOnly === true;
 
   return (
     <div className="grid gap-3 rounded-md border border-border p-3 text-meta-sm text-muted-foreground">
       <div>
         <p className="text-foreground">My voice</p>
         <p>
-          Record a few sentences so FRIDAY can recognise you, wake up to your voice and hear you
+          Read a few lines aloud so FRIDAY can recognise you, wake up to your voice and hear you
           better. The recordings stay on this PC in your FRIDAY folder and the voiceprint is
           encrypted; nothing is uploaded. A voice match never approves an action, and it is a
           convenience, not a lock.
@@ -211,96 +240,135 @@ export function VoiceEnrollment() {
         {!desktop ? <p className="mt-1">Recording needs the FRIDAY desktop app.</p> : null}
       </div>
 
-      <div className="flex flex-wrap items-center gap-3">
-        <span className="text-foreground">
-          Wake word takes {progress.wakeTakes}/{GOOD_WAKE_TAKES}
+      <div className="flex flex-wrap items-center gap-2" role="status">
+        <StatusPill
+          label={built ? verdict.title : "Not set up"}
+          tone={verdict.tone === "good" ? "accent" : built ? "warning" : "muted"}
+        />
+        <span className="min-w-0 flex-1 text-foreground">
+          {built ? verdict.line : "She does not know your voice yet."}
+          {built && status?.profile.stale ? " Recordings changed since: build again." : ""}
         </span>
+      </div>
+      {upgrade === "building" ? (
+        <p role="status">FRIDAY is building your voice again with the better check…</p>
+      ) : upgrade === "record-again" ? (
+        <p role="status">
+          Your saved voice is from an older FRIDAY and its recordings are gone. Record your voice
+          once more to use the better check.
+        </p>
+      ) : desktop && status?.speakerModel === false ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <span>
+            The speaker model (25 MB) is not on this PC. Without it only the basic check works.
+          </span>
+          <Button size="sm" variant="outline" onClick={() => models.install("speaker-wespeaker")}>
+            Download FRIDAY Speaker
+          </Button>
+        </div>
+      ) : null}
+
+      <OwnVoiceGuide
+        desktop={desktop}
+        consented={consented}
+        busy={busy || Boolean(recordingId) || testing !== ""}
+        recorded={new Set((status?.samples ?? []).map((sample) => sample.promptId))}
+        built={built}
+        wakeWord={wakeWord}
+        deviceId={prefs.voice.inputDeviceId || null}
+        onAgree={agree}
+        onBuild={build}
+        onSaved={reloadPrivacy}
+      />
+
+      <div className="flex flex-wrap items-center gap-3">
         <span className="text-foreground">
           Sentences {progress.speechClips}/{MIN_SPEECH_CLIPS}+ ({progress.speechSeconds}s)
         </span>
-        {built ? (
-          <span className="text-foreground">
-            Profile built{status?.profile.stale ? " (recordings changed since: build again)" : ""}
-          </span>
-        ) : (
-          <span>No profile built yet</span>
-        )}
+        <span className="text-foreground">
+          Wake word takes {progress.wakeTakes}/{GOOD_WAKE_TAKES}
+        </span>
       </div>
       {progress.missing ? <p>{progress.missing}</p> : null}
 
-      <ul className="grid gap-1">
-        {ALL_PROMPTS.map((prompt) => {
-          const takes = takesFor(prompt);
-          const take = prompt.kind === "wake" ? 1 : 1;
-          const id = `${prompt.id}-${take}`;
-          const active = recordingId === id;
-          const done = takes.length > 0;
-          return (
-            <li
-              key={prompt.id}
-              className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 py-1 last:border-0"
-            >
-              <span className="min-w-0 flex-1">
-                <span className="text-foreground">{promptText(prompt, wakeWord)}</span>{" "}
-                <span>({prompt.hint})</span>
-                {done ? <span className="ml-1 text-primary">✓</span> : null}
-              </span>
-              <span className="flex items-center gap-1">
-                {active ? <Meter level={level} /> : null}
-                {active ? (
-                  <Button size="sm" variant="outline" onClick={() => stop(prompt, take)}>
-                    <Square className="mr-1 h-3 w-3" />
-                    Stop
-                  </Button>
-                ) : (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={!desktop || !consented || busy || Boolean(recordingId) || testing}
-                    onClick={() => record(prompt, take)}
-                    title={
-                      !desktop
-                        ? "Recording runs in the installed FRIDAY app"
-                        : !consented
-                          ? "Recording needs your agreement first: use the I agree button under Privacy, below"
-                          : undefined
-                    }
-                    aria-label={`${done ? "Re-record" : "Record"}: ${promptText(prompt, wakeWord)}`}
-                  >
-                    <Mic className="mr-1 h-3 w-3" />
-                    {done ? "Redo" : "Record"}
-                  </Button>
-                )}
-                {done ? (
-                  <>
-                    <Button size="sm" variant="ghost" aria-label="Play" onClick={() => play(id)}>
-                      <Play className="h-3 w-3" />
+      <details>
+        <summary className="cursor-pointer text-foreground">All recordings</summary>
+        <ul className="grid gap-1">
+          {ALL_PROMPTS.map((prompt) => {
+            const takes = takesFor(prompt);
+            const take = prompt.kind === "wake" ? 1 : 1;
+            const id = `${prompt.id}-${take}`;
+            const active = recordingId === id;
+            const done = takes.length > 0;
+            return (
+              <li
+                key={prompt.id}
+                className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 py-1 last:border-0"
+              >
+                <span className="min-w-0 flex-1">
+                  <span className="text-foreground">{promptText(prompt, wakeWord)}</span>{" "}
+                  <span>({prompt.hint})</span>
+                  {done ? <span className="ml-1 text-primary">✓</span> : null}
+                </span>
+                <span className="flex items-center gap-1">
+                  {active ? <Meter level={level} /> : null}
+                  {active ? (
+                    <Button size="sm" variant="outline" onClick={() => stop(prompt, take)}>
+                      <Square className="mr-1 h-3 w-3" />
+                      Stop
                     </Button>
+                  ) : (
                     <Button
                       size="sm"
-                      variant="ghost"
-                      aria-label="Delete this recording"
-                      onClick={() => deleteSample(id)}
+                      variant="outline"
+                      disabled={
+                        !desktop || !consented || busy || Boolean(recordingId) || testing !== ""
+                      }
+                      onClick={() => record(prompt, take)}
+                      title={
+                        !desktop
+                          ? "Recording runs in the installed FRIDAY app"
+                          : !consented
+                            ? "Recording needs your agreement first: use the I agree button under Privacy, below"
+                            : undefined
+                      }
+                      aria-label={`${done ? "Re-record" : "Record"}: ${promptText(prompt, wakeWord)}`}
                     >
-                      <Trash2 className="h-3 w-3" />
+                      <Mic className="mr-1 h-3 w-3" />
+                      {done ? "Redo" : "Record"}
                     </Button>
-                  </>
-                ) : null}
-              </span>
-            </li>
-          );
-        })}
-      </ul>
-      {desktop && privacy && !consented ? (
-        <p role="status">
-          Recording is off until you agree: use the I agree button under Privacy, below. Nothing is
-          recorded before that.
+                  )}
+                  {done ? (
+                    <>
+                      <Button size="sm" variant="ghost" aria-label="Play" onClick={() => play(id)}>
+                        <Play className="h-3 w-3" />
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        aria-label="Delete this recording"
+                        onClick={() => deleteSample(id)}
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </Button>
+                    </>
+                  ) : null}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+        {desktop && privacy && !consented ? (
+          <p role="status">
+            Recording is off until you agree: use the I agree button under Privacy, below. Nothing
+            is recorded before that.
+          </p>
+        ) : null}
+        <p>
+          Each recording stops by itself after {Math.round(MAX_SAMPLE_MS / 1000)} seconds. Speak in
+          your normal voice, close to the microphone, in a quiet room.
         </p>
-      ) : null}
-      <p>
-        Each recording stops by itself after {Math.round(MAX_SAMPLE_MS / 1000)} seconds. Speak in
-        your normal voice, close to the microphone, in a quiet room.
-      </p>
+      </details>
 
       <div className="flex flex-wrap gap-2">
         <Button
@@ -314,11 +382,20 @@ export function VoiceEnrollment() {
         <Button
           size="sm"
           variant="outline"
-          disabled={!built || testing || Boolean(recordingId)}
+          disabled={!built || testing !== "" || Boolean(recordingId)}
           title={!built ? "Build your voice profile first" : undefined}
-          onClick={() => test()}
+          onClick={() => test(false)}
         >
-          {testing ? "Listening…" : "Test: say a sentence"}
+          {testing === "me" ? "Listening…" : "Test: say a sentence"}
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={!built || testing !== "" || Boolean(recordingId)}
+          title={!built ? "Build your voice profile first" : undefined}
+          onClick={() => test(true)}
+        >
+          {testing === "guest" ? "Listening…" : "Try with somebody else"}
         </Button>
         <Button
           size="sm"
@@ -340,19 +417,37 @@ export function VoiceEnrollment() {
         >
           {confirmForget ? "Click again to forget" : "Forget my voice"}
         </Button>
-        {testing ? <Meter level={level} /> : null}
+        {testing !== "" ? <Meter level={level} /> : null}
       </div>
       {note ? <p className="text-foreground">{note}</p> : null}
       <VoicePrivacy privacy={privacy} desktop={desktop} onChanged={reloadPrivacy} />
 
+      {testResult ? (
+        <div className="grid gap-1" role="status">
+          <p className="text-foreground">
+            {testVerdictLine(speakerVerdict(testResult.answer, bar), testResult.guest)}
+          </p>
+          <p>
+            Voice similarity {pct(testResult.answer?.speaker?.similarity ?? undefined)}, your line{" "}
+            {pct(testResult.answer?.speaker?.ownAt)}.
+            {testResult.answer?.wake?.ready
+              ? ` Personal "${wakeWord}": ${testResult.answer.wake.matched ? "matched" : "no match"}.`
+              : ""}
+          </p>
+        </div>
+      ) : null}
+
       {summary?.speaker || summary?.wake ? (
-        <div className="grid gap-1">
-          <p className="text-foreground">What was built</p>
+        <details>
+          <summary className="cursor-pointer text-foreground">What was built</summary>
           {summary.speaker ? (
             <p>
-              Voiceprint: {summary.speaker.ready ? "ready" : "not ready"} ({summary.speaker.clips}{" "}
-              clips
-              {summary.speaker.seconds ? `, ${Math.round(summary.speaker.seconds)}s` : ""}).
+              Voiceprint: {summary.speaker.ready ? "ready" : "not ready"},{" "}
+              {summary.speaker.check === "neural" ? "speaker model" : "basic check"} (
+              {summary.speaker.clips} clips
+              {summary.speaker.seconds ? `, ${Math.round(summary.speaker.seconds)}s` : ""}
+              {summary.speaker.learned ? `, ${summary.speaker.learned} learned from talks` : ""}
+              {summary.speaker.knowsHerself?.length ? ", knows FRIDAY's own voice" : ""}).
               {summary.speaker.reasons.length ? ` ${summary.speaker.reasons.join("; ")}.` : ""}
             </p>
           ) : null}
@@ -366,29 +461,8 @@ export function VoiceEnrollment() {
               ).{summary.wake.reasons.length ? ` ${summary.wake.reasons.join("; ")}.` : ""}
             </p>
           ) : null}
-          <p>
-            {summary.evidence}. Use the test with someone else saying a sentence to see how far off
-            they score.
-          </p>
-        </div>
-      ) : null}
-
-      {testResult ? (
-        <div className="grid gap-1">
-          <p className="text-foreground">Last test</p>
-          <p>
-            Voice similarity{" "}
-            {testResult.speaker?.similarity == null
-              ? "could not be told (too little speech)"
-              : `${Math.round(testResult.speaker.similarity * 100)}% (${
-                  testResult.speaker.similarity >= threshold ? "matches you" : "does not match you"
-                }, bar ${Math.round(threshold * 100)}%)`}
-            .
-            {testResult.wake?.ready
-              ? ` Personal "${wakeWord}": ${testResult.wake.matched ? "matched" : "no match"}.`
-              : ""}
-          </p>
-        </div>
+          <p>How sure this is: {summary.evidence}.</p>
+        </details>
       ) : null}
 
       <div className="grid gap-1">
@@ -402,10 +476,50 @@ export function VoiceEnrollment() {
         />
         <ToggleRow
           label="Only answer my voice"
-          hint="Ignores what clearly is not your voice. A spoken stop is always heard. Off by default."
-          on={prefs.voice.ownerVoiceOnly === true}
+          hint={`${owner.line} When she is not sure, she shows it and asks you to say it again. It cannot cover a Live conversation, so none is opened while this is on.`}
+          on={onlyMe}
+          disabled={!onlyMe && !owner.ready}
+          onToggle={() => preferences.setVoice({ ownerVoiceOnly: !onlyMe })}
+        />
+        <label className="block py-1">
+          <span className="label-xs text-muted-foreground">When somebody else talks</span>
+          <select
+            value={prefs.voice.strangerReply}
+            disabled={!onlyMe}
+            title={onlyMe ? undefined : "Works together with Only answer my voice"}
+            onChange={(event) =>
+              preferences.setVoice({
+                strangerReply: event.target.value === "polite" ? "polite" : "silent",
+              })
+            }
+            className={SELECT_CLASS}
+          >
+            <option value="silent" className="bg-background">
+              Say nothing
+            </option>
+            <option value="polite" className="bg-background">
+              One polite line when they call her by name
+            </option>
+          </select>
+        </label>
+        <div className="py-1">
+          <p className="label-xs text-muted-foreground">Speaker match bar</p>
+          <SegmentedControl
+            label="Speaker match bar"
+            value={bar}
+            options={SPEAKER_BARS}
+            onChange={(next) => preferences.setField("speakerThreshold", next)}
+            className="mt-1"
+          />
+          <p className="mt-1">{SPEAKER_BARS.find((row) => row.id === bar)?.hint}</p>
+        </div>
+        <ToggleRow
+          label="Learn my voice from our talks"
+          hint="Turns that clearly are you make the saved voice surer over time. Only numbers are kept, at most 20, never the sound. Build again forgets them. Off by default."
+          on={prefs.voice.learnOwnerVoice === true}
+          disabled={prefs.voice.learnOwnerVoice !== true && owner.check !== "neural"}
           onToggle={() =>
-            preferences.setVoice({ ownerVoiceOnly: prefs.voice.ownerVoiceOnly !== true })
+            preferences.setVoice({ learnOwnerVoice: prefs.voice.learnOwnerVoice !== true })
           }
         />
         <ToggleRow

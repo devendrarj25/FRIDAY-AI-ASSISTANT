@@ -9,7 +9,7 @@
  *      that one model is loaded ahead of the turn through the governor's prefetch rate (never ahead of a real load,
  *      never under memory pressure or on battery). Triggers are debounced, cancelled by Stop everything and by a real
  *      turn, counted as hit or miss, and a trigger whose hit rate stays low turns itself off. Which triggers a PC runs
- *      is its tier's row of `residency.prewarm` in config/chat-tiers.json (a PC of tier T0 runs none).
+ *      is its tier's row of `residency.prewarm` in config/chat-tiers.json (a PC of tier T0 warms only for Auto mode).
  *   2. Progressive answering: when the model the turn needs is cold and a faster model is already resident, the turn
  *      starts on the resident model and hands off to the better one for a long or hard answer, while the better model
  *      loads. A model the owner picked by hand is kept (the turn only says it is loading).
@@ -20,7 +20,7 @@
  */
 "use strict";
 
-const TRIGGERS = ["voice-mode", "chat-focus", "model-switch", "workflow-due"];
+const TRIGGERS = ["voice-mode", "chat-focus", "model-switch", "workflow-due", "after-swap"];
 
 /** Per trigger: how long a burst of requests is collapsed (trailing, last wins), the least gap between two warms of one model, and the owner idle time the trigger needs first. */
 const TRIGGER_DEFAULTS = {
@@ -28,7 +28,12 @@ const TRIGGER_DEFAULTS = {
   "chat-focus": { debounceMs: 400, minGapMs: 60_000, needsIdleMs: 60_000 },
   "model-switch": { debounceMs: 1500, minGapMs: 0, needsIdleMs: 0 },
   "workflow-due": { debounceMs: 0, minGapMs: 60_000, needsIdleMs: 0 },
+  // A quick answer came from the loaded model because the right one was cold: that one loads behind it.
+  "after-swap": { debounceMs: 1000, minGapMs: 60_000, needsIdleMs: 0 },
 };
+
+/** How many turns in a row the loaded model may stand in for one that is cold; the next turn waits for the load. */
+const MAX_SWAPS = 2;
 
 /** A warm that nobody used within this long counts as a miss. */
 const HIT_WINDOW_MS = 5 * 60_000;
@@ -45,8 +50,9 @@ function readTiersTable() {
 }
 
 /**
- * What a tier prewarms: `{ enabled, triggers }`. `enabled` needs the start-up scheduler's `warmModels` (false on a T0
- * PC) and at least one trigger in the tier's row of `residency.prewarm`.
+ * What a tier prewarms: `{ enabled, triggers }`: the tier's row of `residency.prewarm`, as long as the start-up
+ * scheduler's `warmModels` allows it. A T0 PC (`warmModels` false) runs only `voice-mode`: Auto mode was switched on, the
+ * brain is needed with the first sentence, and nothing else loads ahead there.
  */
 function policyFor(tier, { tiers = readTiersTable() } = {}) {
   let warmModels = false;
@@ -56,8 +62,10 @@ function policyFor(tier, { tiers = readTiersTable() } = {}) {
     warmModels = false;
   }
   const row = tiers?.ollamaSettings?.residency?.prewarm?.[tier];
-  const triggers = (Array.isArray(row) ? row : []).filter((t) => TRIGGERS.includes(t));
-  return { enabled: warmModels && triggers.length > 0, triggers: warmModels ? triggers : [] };
+  const triggers = (Array.isArray(row) ? row : []).filter(
+    (t) => TRIGGERS.includes(t) && (warmModels || t === "voice-mode"),
+  );
+  return { enabled: triggers.length > 0, triggers };
 }
 
 /**
@@ -306,6 +314,52 @@ function chooseProgressive({
   return { model: selected.id, handoff: null, loading };
 }
 
+/** The shortest and the longest fixed head of a spoken prompt that is worth reading ahead (characters). */
+const HEAD_MIN = 400;
+const HEAD_MAX = 6000;
+
+/**
+ * The part of a spoken prompt that does not change: what two spoken turns in a row began with, cut at a line end, or ""
+ * when they share too little. A processor needs seconds to read it, so it is read right after the model is loaded and
+ * the engine keeps it (llama.cpp's prompt cache); the first sentence then waits only for its own words.
+ */
+function sharedHead(before, now) {
+  const a = String(before || "");
+  const b = String(now || "");
+  const end = Math.min(a.length, b.length, HEAD_MAX);
+  let i = 0;
+  while (i < end && a.charCodeAt(i) === b.charCodeAt(i)) i += 1;
+  const line = i === a.length && i === b.length ? i : a.lastIndexOf("\n", i - 1);
+  return line >= HEAD_MIN ? a.slice(0, line) : "";
+}
+
+/**
+ * What to do about the model a turn should have used but did not, because it was cold: `swapped(tag)` counts one more
+ * turn answered by a stand-in, `allowed(tag)` says whether another one may follow, `take()` returns (once) the tag to
+ * warm now that the answer has ended, `loaded(tag)` forgets the count.
+ */
+function createSwapMemory({ max = MAX_SWAPS } = {}) {
+  const runs = new Map();
+  let due = null;
+  return {
+    allowed: (tag) => (runs.get(tag) || 0) < max,
+    swapped(tag, role = "best") {
+      runs.set(tag, (runs.get(tag) || 0) + 1);
+      if (runs.size > 16) runs.delete(runs.keys().next().value);
+      due = { tag, role };
+    },
+    take() {
+      const next = due;
+      due = null;
+      return next;
+    },
+    loaded(tag) {
+      runs.delete(tag);
+      if (due?.tag === tag) due = null;
+    },
+  };
+}
+
 /**
  * Rolling median of the seconds a model took to load cold, kept per model (the last `keep` loads) in a store the caller
  * hands in (`read()` returns the plain object, `write(obj)` saves it; hardware-plan.json in main.cjs). No invented
@@ -348,6 +402,9 @@ function createColdLoadStats({ read = () => ({}), write = () => {}, keep = 9 } =
 
 module.exports = {
   createPrewarm,
+  createSwapMemory,
+  MAX_SWAPS,
+  sharedHead,
   chooseProgressive,
   createColdLoadStats,
   bootWarmDecision,

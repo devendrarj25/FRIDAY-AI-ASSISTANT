@@ -266,9 +266,8 @@ describe("eager guards, live: the speculative start that ships", () => {
     expect(d.draftId).toBe("draft-1");
   });
 
-  it("with the switch off (the shipped default) no draft is ever made, however stable the partial", () => {
+  it("with the switch off no draft is ever made, however stable the partial", () => {
     preferences.setVoice({ eagerTurn: false });
-    expect(DEFAULT_PREFERENCES.voice.eagerTurn).toBe(false);
     settle("what is the weather in Jaipur today.");
     expect(sent).toEqual([]);
     expect(d.speculative).toBe("");
@@ -292,7 +291,7 @@ describe("eager guards, live: the speculative start that ships", () => {
     // The one call: a plain draft for the transcript path, and a local-only one when the ear's turn started it.
     // The draft is written under the heard turn's own hints (reply language, confidence), as the final turn will be.
     expect(start).toMatch(
-      /brain\.startDraft\(command, \{\s*\.\.\.\(viaTurn \? \{ onlyLocal: true \} : \{\}\),\s*\.\.\.this\.turnHintsOption\(\),\s*\}\)/,
+      /brain\.startDraft\(command, \{\s*\.\.\.\(viaTurn \|\| [^?]*\? \{ onlyLocal: true \}\s*: \{\}\),\s*\.\.\.this\.turnHintsOption\(\),\s*\}\)/,
     );
     expect(start).not.toMatch(/this\.dispatch\(|brain\.send\(|pendingUserEcho/);
     expect(modeSource).not.toMatch(/dispatch\(command, true\)|draftEchoBase|draftRunId/);

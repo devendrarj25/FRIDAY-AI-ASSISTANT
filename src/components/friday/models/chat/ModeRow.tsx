@@ -10,7 +10,7 @@ import {
   setManualFallbackPolicy,
   setMultiStrategy,
 } from "@/lib/friday/model-modes";
-import type { ManualFallback } from "@/lib/friday/model-registry";
+import { choiceOf, type ManualFallback } from "@/lib/friday/model-registry";
 import {
   coolingCount,
   modeWord,
@@ -26,34 +26,37 @@ import type { ChatSelection } from "./use-chat-selection";
  * Model choice: the six selection modes, drawn from `SELECTION_MODES` (never a hand-written list) and written through
  * `applySelectionMode`, which trims or clears the picks the new mode cannot use. Under it: the mode's own one-line
  * explanation, what will really happen now (`resolveSelection`, the router's preview), the manual fallback policy (only
- * in Manual) and a warning line only when something is true.
+ * in Manual) and a warning line only when something is true. Chat and Voice draw this same row, each for its own choice.
  */
 export function ModeRow({ selection }: { selection: ChatSelection }) {
   const registry = useModelRegistry();
-  const { resolution, validation } = selection;
-  const spec = selectionMode(registry.routeMode);
+  const { resolution, validation, surface } = selection;
+  const choice = choiceOf(registry, surface);
+  const picks = choice.ids.length;
+  const spec = selectionMode(choice.mode);
   const cooling = coolingCount(registry.models);
-  const scopeNote = strategyScopeNote(registry.routeMode, registry.strategy);
+  const scopeNote = strategyScopeNote(choice.mode, choice.strategy);
   // Auto and Hybrid ignore picks, so a left-over pick only misleads. Local only and Cloud only read them as a narrowing
   // of the pool, and no list below can edit them there: Clear picks is the way back to the whole pool.
-  const leftoverPicks = spec.picks.use === "none" && registry.selected.length > 0;
-  const narrowingPicks = spec.picks.use === "restrict" && registry.selected.length > 0;
+  const leftoverPicks = spec.picks.use === "none" && picks > 0;
+  const narrowingPicks = spec.picks.use === "restrict" && picks > 0;
   const lines = resolution ? resolution.lines : [];
 
   return (
     <FieldRow label="Model choice">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <SegmentedControl
-          label="Model choice"
-          value={registry.routeMode}
+          label={surface === "voice" ? "Model choice for voice" : "Model choice"}
+          value={choice.mode}
           options={SELECTION_MODES.map((mode) => ({ id: mode.id, label: mode.label }))}
-          onChange={(mode) => void chooseMode(mode)}
+          className="friday-seg-wrap w-fit max-w-full flex-wrap"
+          onChange={(mode) => void chooseMode(mode, surface)}
         />
       </div>
       <p data-mode-description="" className="text-sm text-muted-foreground">
         {spec.description}
       </p>
-      <SameSetting where="Settings > AI and the chat dock menu" className="block" />
+      {surface === "chat" ? <SameSetting where="the chat dock menu" className="block" /> : null}
       {resolution ? (
         <div data-what-will-happen="" className="space-y-0.5">
           <p className="text-sm text-foreground">{resolution.headline}</p>
@@ -65,15 +68,17 @@ export function ModeRow({ selection }: { selection: ChatSelection }) {
         </div>
       ) : null}
 
-      {showsManualFallback(registry.routeMode) ? (
+      {showsManualFallback(choice.mode) ? (
         <div data-manual-fallback="" className="space-y-1 pt-1">
           <label className="flex flex-wrap items-center gap-2 text-meta text-muted-foreground">
             <span>If the picked model cannot answer</span>
             <select
-              aria-label="Manual fallback policy"
-              value={registry.manualFallback}
+              aria-label={
+                surface === "voice" ? "Manual fallback policy for voice" : "Manual fallback policy"
+              }
+              value={choice.manualFallback}
               onChange={(event) =>
-                void setManualFallbackPolicy(event.target.value as ManualFallback)
+                void setManualFallbackPolicy(event.target.value as ManualFallback, { surface })
               }
               className={SELECT_CLASS}
             >
@@ -85,7 +90,7 @@ export function ModeRow({ selection }: { selection: ChatSelection }) {
             </select>
           </label>
           <p className="text-meta-sm text-muted-foreground">
-            {MANUAL_FALLBACK_HINTS[registry.manualFallback]}
+            {MANUAL_FALLBACK_HINTS[choice.manualFallback]}
           </p>
         </div>
       ) : null}
@@ -107,12 +112,11 @@ export function ModeRow({ selection }: { selection: ChatSelection }) {
           <p className="flex flex-wrap items-center gap-2 text-meta text-muted-foreground">
             {narrowingPicks ? (
               <span data-narrowing-picks="">
-                {registry.selected.length} picked{" "}
-                {registry.selected.length === 1 ? "model" : "models"} narrow{" "}
-                {modeWord(registry.routeMode)} to {registry.selected.length === 1 ? "it" : "them"}.
+                {picks} picked {picks === 1 ? "model" : "models"} narrow {modeWord(choice.mode)} to{" "}
+                {picks === 1 ? "it" : "them"}.
               </span>
             ) : null}
-            <Button size="sm" variant="outline" onClick={() => clearPicks()}>
+            <Button size="sm" variant="outline" onClick={() => clearPicks(surface)}>
               Clear picks
             </Button>
           </p>
@@ -123,7 +127,11 @@ export function ModeRow({ selection }: { selection: ChatSelection }) {
               <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
               {scopeNote}
             </span>
-            <Button size="sm" variant="outline" onClick={() => setMultiStrategy("auto")}>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setMultiStrategy("auto", { surface })}
+            >
               Set strategy to Auto
             </Button>
           </p>

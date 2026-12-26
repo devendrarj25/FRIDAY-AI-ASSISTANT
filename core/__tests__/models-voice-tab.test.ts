@@ -6,7 +6,7 @@
  * wired has no button, a hosted row says where the audio or text goes, Preview voice follows the title bar's Auto mode
  * and never opens the microphone, and loading, error with Retry and offline are told as they are.
  */
-import { createElement } from "react";
+import { act, createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { click, mount, settle, type Mounted } from "./helpers/dom-mount";
 import { modelsFiles } from "./helpers/models-sources";
@@ -15,6 +15,8 @@ import path from "node:path";
 
 const page = vi.hoisted(() => ({
   jump: vi.fn(),
+  /** Nothing of the speech stack is on this PC yet. */
+  bare: false,
   navigate: vi.fn(),
   hear: vi.fn(async () => ({ ok: true as const })),
   assistant: {
@@ -50,9 +52,15 @@ vi.mock("../../src/lib/friday/use-models", async () => {
   const installed = Object.fromEntries(
     VOICE_ENGINES.filter((e) => e.pinRepo).map((e) => [e.id, "/models/" + e.id]),
   );
+  const none = {};
   const jobs: never[] = [];
   return {
-    useModels: () => ({ ...models.getSnapshot(), installed, jobs, lastScanAt: 1 }),
+    useModels: () => ({
+      ...models.getSnapshot(),
+      installed: page.bare ? none : installed,
+      jobs,
+      lastScanAt: 1,
+    }),
   };
 });
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
@@ -75,7 +83,9 @@ import { resetVoiceFactsForTest } from "../../src/components/friday/models/voice
 import { models as engine } from "../../src/lib/friday/models-engine";
 import { CloudVoiceLanes } from "../../src/components/friday/models/CloudVoiceLanes";
 import { HelperEngines } from "../../src/components/friday/models/HelperEngines";
-import { VoiceEars } from "../../src/components/friday/models/VoiceEars";
+import { ownerQuestions } from "../../src/lib/friday/ask-owner";
+import { modelRegistry } from "../../src/lib/friday/model-registry";
+import { EarList, VoiceEars } from "../../src/components/friday/models/VoiceEars";
 import { VoiceJobs } from "../../src/components/friday/models/VoiceJobs";
 import { VoicePipeline } from "../../src/components/friday/models/VoicePipeline";
 import { VoiceVoices } from "../../src/components/friday/models/VoiceVoices";
@@ -117,7 +127,6 @@ const goodBridge = (over: Bridge = {}): Bridge => ({
   voiceModeStatus: vi.fn(async () => STATUS),
   voiceCloudKeyStatus: vi.fn(async () => ({})),
   voiceBudget: vi.fn(async () => ({ ok: true, sttSize: "small", speechBudgetGb: 4 })),
-  voiceprintStatus: vi.fn(async () => ({ ok: true, enrolled: false })),
   ...over,
 });
 
@@ -158,6 +167,8 @@ beforeEach(() => {
     speakingEngine: "auto",
     ttsEngine: "auto",
     sttSize: "auto",
+    stageModes: { brain: "auto" },
+    liveConversation: false,
     cloudVoice: { ...DEFAULT_VOICE_CLOUD_PREFS },
   });
   setBridge(goodBridge());
@@ -244,6 +255,29 @@ describe("Ears (hear you)", () => {
     root = await show(createElement(VoiceEars));
     expect(root.querySelector('[data-voice-phase="offline"]')).not.toBeNull();
     expect(text(root)).toMatch(/desktop app reports whether an online ear/);
+  });
+});
+
+describe("ears and voices still to fetch", () => {
+  it("stand in Get models with Download, and the Voice tab only says how many and leads there", async () => {
+    page.bare = true;
+    try {
+      const root = await show(createElement(VoiceEars));
+      await expandRows(root);
+      expect([...root.querySelectorAll("[aria-label^='Download:']")]).toHaveLength(0);
+      const more = [...root.querySelectorAll("button")].find((b) =>
+        /^Get more ears \(\d+\)$/.test(text(b)),
+      );
+      await click(more);
+      expect(page.jump).toHaveBeenCalledWith({ section: "local", open: "get", kind: "ears" });
+      await view?.unmount();
+      const get = await show(createElement(EarList, { show: "get" }));
+      const rows = get.querySelectorAll("[data-voice-row]");
+      expect(rows.length).toBeGreaterThan(0);
+      expect(get.querySelectorAll("[aria-label^='Download:']")).toHaveLength(rows.length);
+    } finally {
+      page.bare = false;
+    }
   });
 });
 
@@ -336,10 +370,84 @@ describe("Voice pipeline", () => {
     expect(preferences.getSnapshot().voice.speakerMode).toBe("local");
   });
 
-  it("the Brain card only reads and links to Chat's jobs", async () => {
+  it("the Brain card follows chat and links to Chat's jobs", async () => {
     const root = await show(createElement(VoicePipeline));
+    expect(root.querySelector('[data-voice-brain="follow"]')).not.toBeNull();
+    expect(byName(root, "Model choice for voice")).toBeNull();
     await click(byName(root, "Edit in Chat jobs: spoken turns"));
     expect(page.jump).toHaveBeenCalledWith({ section: "chat", open: "jobs" });
+  });
+
+  it("Own choice gives voice its own mode and leaves chat alone", async () => {
+    const chat = modelRegistry.getSnapshot().routeMode;
+    const root = await show(createElement(VoicePipeline));
+    const press = async (group: string, label: string) => {
+      await click(
+        [...byName(root, group)!.querySelectorAll("button")].find((b) => text(b) === label),
+      );
+      await settle(3);
+    };
+    try {
+      await press("Which model answers in voice", "Own choice");
+      await press("Model choice for voice", "Local only");
+      expect(modelRegistry.getSnapshot().voiceRoute).toMatchObject({
+        follow: false,
+        mode: "local-only",
+      });
+      expect(modelRegistry.getSnapshot().routeMode).toBe(chat);
+      await press("Which model answers in voice", "Same as Chat");
+      expect(modelRegistry.getSnapshot().voiceRoute.follow).toBe(true);
+    } finally {
+      await modelRegistry.setVoiceRoute({ follow: true });
+    }
+  });
+
+  it("Voice runs on sets all three parts at once, says Custom when they differ, and asks before the cloud", async () => {
+    const root = await show(createElement(VoicePipeline));
+    const row = () =>
+      root.querySelector("[data-voice-runs-on]")!.getAttribute("data-voice-runs-on");
+    const press = async (label: string) => {
+      await click(
+        [...byName(root, "Voice runs on")!.querySelectorAll("button")].find(
+          (b) => text(b) === label,
+        ),
+      );
+      await settle(3);
+    };
+    expect(row()).toBe("auto");
+    await press("Local");
+    expect(row()).toBe("local");
+    expect(preferences.getSnapshot().voice).toMatchObject({
+      earMode: "local",
+      speakerMode: "local",
+      stageModes: { brain: "local" },
+    });
+    // One part of its own makes it Custom: here only the brain goes elsewhere.
+    await click(
+      [...byName(root, "Brain for voice mode")!.querySelectorAll("button")].find(
+        (b) => text(b) === "Cloud",
+      ),
+    );
+    await settle(2);
+    expect(row()).toBe("custom");
+    expect(preferences.getSnapshot().voice.stageModes.brain).toBe("cloud");
+    const leave = ownerQuestions.attach();
+    try {
+      await press("Cloud");
+      const question = ownerQuestions.get()!;
+      expect(question.ask.lines?.join(" ")).toContain("microphone audio goes to Google");
+      await act(async () => (question as { answer: (yes: boolean) => void }).answer(false));
+      await settle(2);
+      expect(preferences.getSnapshot().voice.earMode).toBe("local");
+      await press("Cloud");
+      await act(async () =>
+        (ownerQuestions.get() as { answer: (yes: boolean) => void }).answer(true),
+      );
+      await settle(2);
+      expect(row()).toBe("cloud");
+    } finally {
+      leave();
+    }
   });
 
   it("Change ear and Change voice write the manual picks", async () => {
@@ -389,11 +497,10 @@ describe("Voice pipeline", () => {
 
 describe("Voice jobs", () => {
   it("Speech to text writes the same sttSize as Settings; Text to speech writes the speaking pick", async () => {
-    const root = await show(createElement(VoiceJobs));
+    let root = await show(createElement(VoiceJobs, { section: "ears" }));
     const stt = byName(root, "Model for Speech to text") as HTMLSelectElement;
-    const tts = byName(root, "Model for Text to speech") as HTMLSelectElement;
     expect(stt).not.toBeNull();
-    expect(tts).not.toBeNull();
+    expect(byName(root, "Model for Text to speech")).toBeNull();
     const assign = vi.spyOn(engine, "assign");
     const setSize = async (value: string) => {
       stt.value = value;
@@ -406,13 +513,17 @@ describe("Voice jobs", () => {
     expect(preferences.getSnapshot().voice.sttSize).toBe("small");
     await setSize("auto");
     expect(preferences.getSnapshot().voice.sttSize).toBe("auto");
+    await view?.unmount();
+    root = await show(createElement(VoiceJobs, { section: "voices" }));
+    const tts = byName(root, "Model for Text to speech") as HTMLSelectElement;
+    expect(byName(root, "Model for Speech to text")).toBeNull();
     tts.value = "kokoro";
     await import("react").then(async ({ act }) => {
       await act(async () => tts.dispatchEvent(new Event("change", { bubbles: true })));
     });
     expect(preferences.getSnapshot().voice.speakingEngine).toBe("kokoro");
     assign.mockRestore();
-    expect(text(root)).toContain("Same choice as Voices (speak)");
+    expect(text(root)).toContain("Use in the list below sets the same choice");
   });
 });
 

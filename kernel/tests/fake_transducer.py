@@ -263,6 +263,7 @@ def install_fake_engine(monkeypatch: Any, root: Path, script: list[tuple[int, in
         aliases=("nemotron",),
         languages=stream_ear._nemotron_languages,
         priority=10,
+        mixed_auto=stream_ear._REGISTRY[stream_ear.ENGINE_NAME].mixed_auto,  # what the shipped engine declares
     )
     monkeypatch.setattr(stream_ear, "_REGISTRY", {stream_ear.ENGINE_NAME: spec})
     return model

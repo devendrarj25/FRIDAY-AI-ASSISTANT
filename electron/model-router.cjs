@@ -70,6 +70,76 @@ function normaliseManualFallback(value, fallback = DEFAULT_MANUAL_FALLBACK) {
 }
 
 /**
+ * The owner's model choice for ONE surface. Chat keeps the values it always had (mode, picks, strategy, fallback); voice
+ * follows them until he gives it its own (`voiceRoute.follow` false, the same six modes). A stored `voiceRoute` that is
+ * missing or broken follows chat, so an older install changes nothing.
+ */
+const VOICE_ROUTE_DEFAULT = Object.freeze({
+  follow: true,
+  mode: DEFAULT_ROUTE_MODE,
+  ids: Object.freeze([]),
+  strategy: "auto",
+  manualFallback: DEFAULT_MANUAL_FALLBACK,
+});
+function normaliseVoiceRoute(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || raw.follow !== false)
+    return { ...VOICE_ROUTE_DEFAULT, ids: [] };
+  const mode = normaliseRouteMode(raw.mode);
+  const ids = [
+    ...new Set(
+      (Array.isArray(raw.ids) ? raw.ids : [])
+        .filter((id) => typeof id === "string")
+        .map((id) => id.trim())
+        .filter(Boolean),
+    ),
+  ].slice(0, mode === "manual" ? 1 : 16);
+  return {
+    follow: false,
+    mode,
+    ids,
+    strategy: normaliseStrategy(raw.strategy),
+    manualFallback: normaliseManualFallback(raw.manualFallback),
+  };
+}
+
+/**
+ * Where the voice mode itself puts the brain: Local, Cloud and Hybrid name the place, Auto leaves it to the route. The
+ * stored brain stage decides; without one, listening and speaking that agree do. "Keep speech on this PC" beats all of
+ * it. src/lib/friday/brain/cognitive-route.ts `voiceBrainRouteMode` is the renderer's twin and is pinned equal to this.
+ */
+function voiceStageMode(voice) {
+  if (!voice || typeof voice !== "object") return null;
+  const placed = (v) => ({ local: "local-only", cloud: "cloud-only", hybrid: "hybrid" })[v] || null;
+  const known = (v) => ["auto", "local", "cloud", "hybrid"].includes(v);
+  let wanted;
+  const stored = voice.stageModes && typeof voice.stageModes === "object" && voice.stageModes.brain;
+  if (known(stored)) wanted = placed(stored);
+  else {
+    const either = voice.engineMode;
+    const ear = known(voice.earMode) ? voice.earMode : either;
+    const speaker = known(voice.speakerMode) ? voice.speakerMode : either;
+    wanted = ear === speaker ? placed(ear) : null;
+  }
+  return voice.privacyMode === true && wanted ? "local-only" : wanted;
+}
+
+/** The effective choice of a surface: `{ surface, follow, mode, ids, strategy, manualFallback }`. */
+function routeChoiceFor(surface, { chat = {}, voiceRoute = null, voice = null } = {}) {
+  const own = {
+    mode: normaliseRouteMode(chat.mode),
+    ids: Array.isArray(chat.ids) ? chat.ids.filter(Boolean) : [],
+    strategy: normaliseStrategy(chat.strategy),
+    manualFallback: normaliseManualFallback(chat.manualFallback),
+  };
+  if (surface !== "voice") return { surface: "chat", follow: true, ...own };
+  const route = normaliseVoiceRoute(voiceRoute);
+  const { follow, ...picked } = route;
+  const base = follow ? own : picked;
+  const stage = voiceStageMode(voice);
+  return { surface: "voice", follow, ...base, ids: [...base.ids], mode: stage || base.mode };
+}
+
+/**
  * Owner-facing cost modes. They are the vocabulary of the settings UI; the
  * router itself only ever enforces the hard policies above, so every cost
  * mode maps onto exactly one of them. Paid modes still pass through the
@@ -147,6 +217,8 @@ const ROUTE_STRATEGIES = [
   "candidate-judge",
 ];
 const DEFAULT_ROUTE_STRATEGY = "auto";
+/** A missing one of these ranks a chat model lower for the task; it never leaves the turn without an answer. */
+const SOFT_CAPABILITIES = new Set(["reasoning", "research", "coding"]);
 /** Name-only evidence is not enough for these capabilities. */
 const EVIDENCE_GATED = new Set(["vision", "tools"]);
 
@@ -1316,6 +1388,90 @@ function isVoiceFastModel(model, tags) {
   });
 }
 
+// ------------------------------------------------------------ roles of this PC ---
+/** Work a spoken turn may hand to the best model: only when that one is already loaded. */
+const HARD_TASKS = new Set(["reasoning", "coding", "research"]);
+/** What the planned model of a role is worth: more than any speed or size hint, less than a cooldown. */
+const VOICE_ROLE_BONUS = 10;
+const HARD_VOICE_BONUS = 12;
+const CHAT_ROLE_BONUS = 5;
+
+/** The engine tags a local model answers to, lower case, without a `:latest`. */
+function localTagsOf(model) {
+  return [model?.meta?.modelName, model?.providerModelId, model?.options?.model, model?.id]
+    .filter((v) => typeof v === "string" && v.trim())
+    .map((v) =>
+      v
+        .trim()
+        .toLowerCase()
+        .replace(/:latest$/, ""),
+    );
+}
+
+/** True when a local model is the one a plan names, with or without the engine or repository in front of the tag. */
+function isTagged(model, tag) {
+  const want = String(tag || "")
+    .trim()
+    .toLowerCase()
+    .replace(/:latest$/, "");
+  if (!want || model?.type !== "local") return false;
+  return localTagsOf(model).some(
+    (name) => name === want || name.endsWith(`:${want}`) || name.endsWith(`/${want}`),
+  );
+}
+
+/** True when two Ollama tags name one model (`isTagged` for a bare tag). */
+const isTaggedAs = (tag, want) => isTagged({ type: "local", id: String(tag || "") }, want);
+
+/**
+ * Who speaks and who writes on this PC among the models that may answer now: `{ voice, best, voiceRow }` (ids, and the
+ * plan's row of the voice one), each null when the plan names none that is installed. `plan` is runtime/chat-ctx.json
+ * (setup-plan.cjs): `voiceBrain.order` and `chatOrder`, best first, so an install that never fetched the planned model
+ * uses the best one it has. A model that measured under the slowest useful speed on this PC leaves its role to the next.
+ */
+function planRoles(models, plan) {
+  const out = { voice: null, best: null, voiceRow: null };
+  if (!plan || typeof plan !== "object") return out;
+  const locals = (models || []).filter((m) => m?.type === "local");
+  const slow = (m) => measuredTps(m) !== null && measuredTps(m) < 4;
+  const take = (tags) => {
+    let last = null;
+    for (const tag of tags) {
+      const hit = locals.find((m) => isTagged(m, tag));
+      if (!hit) continue;
+      if (!slow(hit)) return { hit, tag };
+      last ||= { hit, tag };
+    }
+    return last;
+  };
+  const rows = Array.isArray(plan.voiceBrain?.order) ? plan.voiceBrain.order : [];
+  const voice = take(rows.map((r) => r?.tag));
+  if (voice) {
+    out.voice = voice.hit.id;
+    out.voiceRow = rows.find((r) => r?.tag === voice.tag) || null;
+  }
+  const best = take(Array.isArray(plan.chatOrder) ? plan.chatOrder : [plan.tag]);
+  if (best) out.best = best.hit.id;
+  return out;
+}
+
+/** The score a role of this PC adds. A spoken turn, short or long, belongs to the voice brain; a typed one to the best model. */
+function roleBonus(
+  model,
+  roles,
+  { surface, normTask, requirements, qualityTarget, voiceEligible },
+) {
+  if (!roles || model.type !== "local") return 0;
+  if (surface === "voice") {
+    const hard = HARD_TASKS.has(normTask) || (Number(requirements?.contextK) || 0) > 32;
+    const ready = model.meta?.resident === true || !voiceEligible;
+    if (hard && model.id === roles.best && ready) return HARD_VOICE_BONUS;
+    return model.id === roles.voice ? VOICE_ROLE_BONUS : 0;
+  }
+  if (surface !== "chat" || normTask === "fast" || qualityTarget === "fastest") return 0;
+  return model.id === roles.best ? CHAT_ROLE_BONUS : 0;
+}
+
 /** Only these two lanes mean something to the scorer; anything else is ignored. */
 function normaliseLane(value) {
   return value === "quick" || value === "full" ? value : null;
@@ -1345,6 +1501,8 @@ function scoreModel(
     lane = null,
     voiceTags = null,
     mainLocalPresent = false,
+    roles = null,
+    voiceEligible = false,
   } = {},
 ) {
   const normTask = normaliseRoutingTask(task);
@@ -1418,8 +1576,9 @@ function scoreModel(
     score += (qp.speedScore || 0) * 4;
     if (role === "fast") score += 2;
     // Two local brains: a quick spoken side line goes to the fast model, the real answer to the main one.
-    // A turn escalate() would send up (hard task, long context) never gets the preference.
-    if (voiceFast) {
+    // A turn escalate() would send up (hard task, long context) never gets the preference. Where this PC's plan names
+    // its voice brain (roles), that one model speaks in both lanes and this older rule rests.
+    if (voiceFast && !roles?.voice) {
       const sentUp =
         FAST_LANE_EXCLUDED_TASKS.has(normTask) || (Number(requirements.contextK) || 0) > 32;
       if (normaliseLane(lane) === "quick" && !sentUp) score += 8;
@@ -1465,6 +1624,13 @@ function scoreModel(
 
   score += qualityAdjustment(model, qualityTarget, normTask);
   score += hardwareAdjustment(model, hardware, { normTask, surface });
+  score += roleBonus(model, roles, {
+    surface,
+    normTask,
+    requirements,
+    qualityTarget,
+    voiceEligible,
+  });
 
   return Number(score.toFixed(3));
 }
@@ -1831,7 +1997,15 @@ function hardReject(model, ctx) {
   if (m.role === "embed" && ctx.task !== "embed" && ctx.task !== "embeddings") return "role";
   const life = String(m.lifecycle || m.meta?.lifecycle || "").toLowerCase();
   if (life === "retired" || life === "deprecated" || m.deprecated === true) return "retired";
-  if (ctx.neededCap && !m.capabilities[ctx.neededCap]) return "capability";
+  if (ctx.neededCap && !m.capabilities[ctx.neededCap]) {
+    // Reasoning, research and coding are strengths, not doors: a chat model without the flag still answers, ranked
+    // below one that has it (scoreModel). Seeing, tools, embeddings and sound stay hard, and so does strict evidence.
+    const soft =
+      SOFT_CAPABILITIES.has(ctx.neededCap) &&
+      m.capabilities.chat === true &&
+      ctx.requirements.strictEvidence !== true;
+    if (!soft) return "capability";
+  }
   if (ctx.requirements.streaming === true && m.supportsStreaming === false) return "streaming";
   if (ctx.requirements.tools === true && !m.capabilities?.tools) return "tools";
   if (ctx.requirements.vision === true && !m.capabilities?.vision) return "vision";
@@ -1982,6 +2156,7 @@ function prepareRoute(models, options = {}) {
   const mainLocalPresent = eligible.some(
     (m) => m.type === "local" && !isVoiceFastModel(m, options.voiceTags),
   );
+  const roles = options.plan ? planRoles(eligible, options.plan) : null;
   const rest = eligible
     .filter((m) => !pinned.includes(m))
     .map((m) => ({
@@ -1997,6 +2172,7 @@ function prepareRoute(models, options = {}) {
         ...(options.lane ? { lane: options.lane } : {}),
         ...(options.voiceTags ? { voiceTags: options.voiceTags } : {}),
         ...(mainLocalPresent ? { mainLocalPresent } : {}),
+        ...(roles ? { roles, voiceEligible: roles.voice !== null } : {}),
       }),
     }))
     .sort((a, b) => b.score - a.score || a.m.id.localeCompare(b.m.id))
@@ -3441,6 +3617,38 @@ function measuredLaneOrder(models, surface) {
   return c >= l * MEASURED_LEAD ? "cloud" : "local";
 }
 
+/**
+ * True when Auto should open a spoken turn on a verified free cloud model although nothing was measured yet: the local
+ * voice brain needs longer than the plan's `slowFirstWordMs` to its first word (measured when known, else the plan's
+ * estimate) and a free cloud chat model is there. Without this the lane order could never learn that the cloud is
+ * faster, because a lane that is never used is never measured. Only decideLane asks, after it has returned for private,
+ * offline, local-only, hybrid, manual and multi turns.
+ */
+function slowVoiceWantsCloud(models, plan) {
+  if (!plan) return false;
+  const { voice, voiceRow } = planRoles(models, plan);
+  if (!voice) return false;
+  const limit = Number(plan.voiceBrain?.slowFirstWordMs) || 3000;
+  const row = models.find((m) => m.id === voice);
+  const measured =
+    Number(row?.ttftCount) >= MEASURED_MIN_SAMPLES && Number(row?.ttftMs) > 0
+      ? Number(row.ttftMs)
+      : null;
+  const local = measured ?? Number(voiceRow?.firstWordMs);
+  if (!(local > limit)) return false;
+  return models.some(
+    (m) =>
+      !modelAccess.isLocalModel(m) &&
+      (m.access || classifyAccess(m)) === "free" &&
+      m.capabilities?.chat !== false &&
+      !m.coolingDown &&
+      m.status !== "unavailable" &&
+      m.meta?.loaded !== false &&
+      // a cloud model that measured slower than this PC gives no reason to leave it
+      !(Number(m.ttftCount) >= MEASURED_MIN_SAMPLES && Number(m.ttftMs) * MEASURED_LEAD > local),
+  );
+}
+
 function localCapableLoaded(models) {
   return (models || []).some((model) => {
     if (!modelAccess.isLocalModel(model)) return false;
@@ -3505,16 +3713,20 @@ function decideLane(models, options = {}) {
   const surface =
     options.surface === "voice" || options.surface === "chat" ? options.surface : "chat";
   // Auto picks the faster lane once both are measured (three samples each); a tie stays local first.
-  const measured =
+  const seen =
     hybrid || !localCapableLoaded(models)
       ? null
-      : measuredLaneOrder(
-          options.health
-            ? models.map((m) => describe(m, options.health, options.now ?? Date.now()))
-            : models,
-          surface,
-        );
-  const localFirst = hybrid || (localCapableLoaded(models) && measured !== "cloud");
+      : options.health
+        ? models.map((m) => describe(m, options.health, options.now ?? Date.now()))
+        : models;
+  const measured = seen ? measuredLaneOrder(seen, surface) : null;
+  const slowVoice =
+    Boolean(seen) &&
+    surface === "voice" &&
+    measured === null &&
+    slowVoiceWantsCloud(seen, options.plan);
+  const localFirst =
+    hybrid || (localCapableLoaded(models) && measured !== "cloud" && slowVoice !== true);
   const handoff = localFirst
     ? ["local", "cloud-free", ...(paidOpen ? ["cloud-paid"] : [])]
     : ["cloud-free", "local", ...(paidOpen ? ["cloud-paid"] : [])];
@@ -3525,9 +3737,11 @@ function decideLane(models, options = {}) {
       ? "hybrid is local first; cloud answers only when no model on this PC can"
       : measured === "cloud"
         ? "a verified free cloud model measured clearly faster than the local ones, so the cloud lane is first"
-        : localFirst
-          ? "a capable local model is available, so the local lane is first"
-          : "no capable local model is loaded, so verified free cloud is first",
+        : slowVoice
+          ? "this PC needs several seconds to its first spoken word, so a verified free cloud model starts first"
+          : localFirst
+            ? "a capable local model is available, so the local lane is first"
+            : "no capable local model is loaded, so verified free cloud is first",
     paidOpen,
   };
 }
@@ -4563,6 +4777,12 @@ module.exports = {
   MANUAL_FALLBACKS,
   DEFAULT_MANUAL_FALLBACK,
   normaliseManualFallback,
+  VOICE_ROUTE_DEFAULT,
+  normaliseVoiceRoute,
+  voiceStageMode,
+  routeChoiceFor,
+  planRoles,
+  isTaggedAs,
   EXCLUSIVE_MODES,
   explainFailure,
   explainUnavailable,

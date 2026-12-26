@@ -56,8 +56,8 @@ SAMPLES = [
     ("wait one moment", "hi-en", "hi-en", False),
 ]
 
-PINNED_LINES = 479
-PINNED_HASH = "02390b36497a5641a7830bf683b3ea3056e55083a6749644dcbc2c596764e77d"
+PINNED_LINES = 1154
+PINNED_HASH = "0ce37ee1df1689264e3dfc0b417cdafdcac1f1921bb414436523a1baef42ad21"
 
 
 def test_forty_sample_lines_read_the_same_as_the_renderer():
@@ -112,7 +112,7 @@ def test_tail_and_backchannel_tables_are_shared_data():
 def test_table_hash_is_pinned_and_matches_the_renderer():
     root = Path(__file__).resolve().parents[2]
     data = json.loads((root / "config" / "hinglish-lexicon.json").read_text(encoding="utf-8"))
-    assert data["version"] == lex.LEXICON_VERSION == "hinglish-lex-3"
+    assert data["version"] == lex.LEXICON_VERSION == "hinglish-lex-4"
     lines = lex.table_lines()
     assert lines == sorted(lines)
     assert len(lines) == PINNED_LINES

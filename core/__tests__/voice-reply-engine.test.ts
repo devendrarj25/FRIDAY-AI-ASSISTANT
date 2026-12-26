@@ -98,7 +98,7 @@ describe("the speak path honours the voice identity", () => {
     prefetchSpeech("Ek second.", tuning);
     await tick(5);
     expect(asked).toHaveLength(1);
-    saveIdentityPatch({ voiceMood: "bright" }, nothingStored);
+    saveIdentityPatch({ voiceMood: "cheerful" }, nothingStored);
     await speakText("Ek second.", tuning);
     expect(asked).toHaveLength(2);
   });
@@ -202,13 +202,13 @@ describe("the raw-sample path carries the identity too", () => {
     lib.resetPrefetchedSpeech();
     lib.resetPcmPlayback();
     resetIdentitySession();
-    saveIdentityPatch({ voiceMood: "bright", loudnessTrimDb: -1.5 }, nothingStored);
+    saveIdentityPatch({ voiceMood: "cheerful", loudnessTrimDb: -1.5 }, nothingStored);
     const { preferences, DEFAULT_PREFERENCES } = await import("../../src/lib/friday/preferences");
     preferences.update({
       voice: {
         ...DEFAULT_PREFERENCES.voice,
         pcmPlayback: true,
-        voiceMood: "bright",
+        voiceMood: "cheerful",
         loudnessTrimDb: -1.5,
       },
     });

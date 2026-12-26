@@ -169,7 +169,7 @@ describe("the deadline follows the text", () => {
   it("is no longer the fixed two minutes for a speak", () => {
     const source = read("electron/neural-voice.cjs");
     expect(source).toContain("speakDeadlineMs(");
-    expect(source).toContain("softMs: SPEAK_SOFT_MS");
+    expect(source).toContain("softMs: onStream ? STREAM_SOFT_MS : SPEAK_SOFT_MS");
     expect(source).toContain("const SPEAK_SOFT_MS = 8000");
   });
 });

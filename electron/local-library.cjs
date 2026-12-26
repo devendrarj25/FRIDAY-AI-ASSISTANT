@@ -546,8 +546,9 @@ function voiceScore(row, options) {
 
 /**
  * The chat model this PC really has in Ollama. The setup plan (electron/setup-plan.cjs) chooses the chat model by
- * this PC's memory, so the app must not assume one tag. Order: `options.prefer` (the tag in use) when installed; else
- * the installed chat model ranked best by the plan's `qualityOf`, among those whose weights plus margin fit the plan's
+ * this PC's memory, so the app must not assume one tag. Order: `options.prefer` (the tag in use) when installed; else,
+ * with `facts`, the first installed model of the plan's own list for the surface (its voice brain, or for
+ * `surface: "chat"` its best model); else the installed chat model ranked best by the plan's `qualityOf`, among those whose weights plus margin fit the plan's
  * usable memory (`options.facts` = hardware facts; without them every installed chat model counts), the plan's own
  * tier tag winning a tie; else the default model (the best tag of the chat-tiers tier named by the runner's `chatDefaultTier`; the `ollamaModels()`
  * row qwen3:4b only when that table cannot be read), and a PC with only qwen3:4b installed keeps it. With `facts`, the router's voice score orders first (`options.surface: "chat"` keeps quality
@@ -590,7 +591,19 @@ function installedChatModel(installed, options = {}) {
     if (preferred) return { tag: preferred.name, source: "prefer" };
     if (!cfg || !rows.length) return fallback();
 
-    const pick = options.facts ? plan.chatModelFor(options.facts, { tiers: cfg }) : null;
+    const pick = options.facts
+      ? plan.chatModelFor(options.facts, { tiers: cfg, installedModels: installed })
+      : null;
+    // The plan names who speaks and who writes on this PC, best first (setup-plan.cjs voiceBrainFor, chatOrder): the
+    // first one that is installed is the model the router ranks first for that surface too.
+    const order =
+      options.surface === "chat"
+        ? pick?.chatOrder
+        : (pick?.voiceBrain?.order || []).map((row) => row.tag);
+    for (const tag of order || []) {
+      const hit = rows.find((row) => row.key === bareTag(tag));
+      if (hit) return { tag: hit.name, source: "installed" };
+    }
     const usable = Number(pick?.memory?.usableGb);
     const margin = plan.budgetOf(cfg.rules).overhead;
     const listed = new Map();

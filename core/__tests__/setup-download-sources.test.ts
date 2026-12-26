@@ -772,9 +772,11 @@ describe("the plan row for ONNX Runtime says present or install from what the ve
 describe("the speaker model has one name on both sides", () => {
   it("the kernel looks for the file the pin downloads", () => {
     const kernel = readFileSync(path.join(root, "kernel/voice_runtime.py"), "utf8");
-    const pin = Object.keys(pins.pinForRepo("onnx-community/wespeaker-voxceleb-resnet34-LM").files);
-    expect(pin).toContain("onnx/model_int8.onnx");
-    expect(kernel).toMatch(/SPEAKER_PINNED = \("speaker-wespeaker", "onnx", "model_int8\.onnx"\)/);
+    const pin = Object.keys(pins.pinForRepo("Wespeaker/wespeaker-ecapa-tdnn512-LM").files);
+    expect(pin).toEqual(["voxceleb_ECAPA512_LM.onnx"]);
+    expect(kernel).toContain(`SPEAKER_PINNED = ("speaker-wespeaker", "${pin[0]}")`);
+    const scene = readFileSync(path.join(root, "kernel/ear_scene.py"), "utf8");
+    expect(scene).toContain(`SPEAKER_PINNED = ("speaker-wespeaker", "${pin[0]}")`);
     expect(kernel).toContain('SPEAKER_FILE = "wespeaker-ecapa.onnx"');
     expect(
       weights

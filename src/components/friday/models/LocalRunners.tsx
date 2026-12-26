@@ -18,7 +18,7 @@ import {
 import { engineChips, runnerActionsFor, type RunnerActionId } from "@/lib/friday/models-local";
 import { useInstaller } from "@/lib/friday/use-installer";
 import runnersFile from "../../../../config/local-runners.json";
-import { ComfyPanel } from "./ComfyPanel";
+import { EngineFacts, ModelToRun } from "./local/EngineFacts";
 import { MoreEngines } from "./local/MoreEngines";
 import { useRunnerFlow } from "./local/use-runner-flow";
 import { refreshRunnerStatus, useRunnerStatus } from "./local/runner-flow-status";
@@ -28,7 +28,7 @@ import { modelsPageClock } from "./use-models-page";
  * Engines and launchers: every official launcher with the buttons that make sense for its state (Install, Update, Start,
  * Stop), what each model serves, and "More engines" for the runtimes without a tile.
  */
-export function LocalRunners({ comfy = true }: { comfy?: boolean } = {}) {
+export function LocalRunners() {
   const { phase, status, error, refresh } = useRunnerStatus();
   const flow = useRunnerFlow();
   // A finished install job changes what is installed: read the runner status again.
@@ -40,6 +40,8 @@ export function LocalRunners({ comfy = true }: { comfy?: boolean } = {}) {
     if (finishedInstalls > 0) void refreshRunnerStatus();
   }, [finishedInstalls]);
   const [clicked, setClicked] = useState<Record<string, boolean>>({});
+  /** The model each engine will be started with, by engine id. */
+  const [toRun, setToRun] = useState<Record<string, string>>({});
   const [releaseNote, setReleaseNote] = useState<Record<string, string>>({});
   const pinLine = pinAgeLabel(runnersFile.checked, modelsPageClock);
   const chips = engineChips(runnersFile.runners, status);
@@ -70,7 +72,11 @@ export function LocalRunners({ comfy = true }: { comfy?: boolean } = {}) {
             const actions = new Set<RunnerActionId>(
               runnerActionsFor(live, Boolean(runnerPackage(runner.id))),
             );
+            // FRIDAY installs it herself when the Install Manager has it, whatever the launcher list says about a file.
+            const check = runnerPackage(runner.id) ? "You will be asked first" : lines.check;
             const note = flow.notes[runner.id];
+            const startModels = live && actions.has("start") ? (live.startModels ?? []) : [];
+            const model = startModels.find((one) => one.path === toRun[runner.id]);
             // The installer store's own row says whether this runner's package has an update (and never offers the
             // same update again once it ran); the tile shows Update for it, with the same two clicks as Install.
             const pkg = runnerPackage(runner.id);
@@ -93,7 +99,7 @@ export function LocalRunners({ comfy = true }: { comfy?: boolean } = {}) {
                   <div className="flex shrink-0 items-center gap-1">
                     {chip && live ? <StatusPill label={chip.label} tone={chip.tone} /> : null}
                     <Badge variant="outline" className="label-xs">
-                      {runner.catalog === "none" ? "no catalog" : runner.catalog}
+                      {runner.catalog === "none" ? "Hugging Face or your files" : runner.catalog}
                     </Badge>
                   </div>
                 </div>
@@ -116,8 +122,8 @@ export function LocalRunners({ comfy = true }: { comfy?: boolean } = {}) {
                   </p>
                 ) : null}
                 {note || actions.has("install") || actions.has("download") ? (
-                  <p className="mt-1 text-note text-muted-foreground" title={note || lines.check}>
-                    {note || lines.check}
+                  <p className="mt-1 text-note text-muted-foreground" title={note || check}>
+                    {note || check}
                   </p>
                 ) : null}
                 <p
@@ -126,18 +132,31 @@ export function LocalRunners({ comfy = true }: { comfy?: boolean } = {}) {
                 >
                   {releaseNote[runner.id] || pinLine}
                 </p>
+                {startModels.length > 1 ? (
+                  <ModelToRun
+                    engineName={runner.name}
+                    choices={startModels}
+                    value={model?.path ?? ""}
+                    onChange={(path) => setToRun((prev) => ({ ...prev, [runner.id]: path }))}
+                  />
+                ) : null}
                 <div className="mt-2 flex flex-wrap gap-1">
                   {actions.has("download") ? (
                     <Button
                       size="sm"
                       variant="outline"
                       aria-label={`Download ${runner.name}`}
-                      onClick={() =>
+                      title={`Opens ${runner.officialPage}`}
+                      onClick={() => {
+                        const open = desktopApi()?.openExternalUrl;
                         flow.note(
                           runner.id,
-                          `${lines.source} · ${lines.size || "size not pinned"} · ${lines.check}`,
-                        )
-                      }
+                          open
+                            ? `Its official page is open. Install ${runner.name} from there, then press Detect models.`
+                            : `Get it from ${runner.officialPage}`,
+                        );
+                        void open?.(runner.officialPage);
+                      }}
                     >
                       Download
                     </Button>
@@ -180,7 +199,7 @@ export function LocalRunners({ comfy = true }: { comfy?: boolean } = {}) {
                       size="sm"
                       variant="outline"
                       aria-label={`Install ${runner.name}`}
-                      title={launcherLines(runner, true).check}
+                      title={check}
                       disabled={pkgJobActive}
                       onClick={() => {
                         setClicked((prev) => ({ ...prev, [runner.id]: true }));
@@ -205,8 +224,11 @@ export function LocalRunners({ comfy = true }: { comfy?: boolean } = {}) {
                       size="sm"
                       variant="ghost"
                       aria-label={`Start ${runner.name}`}
-                      disabled={flow.busy === runner.id}
-                      onClick={() => flow.start(runner)}
+                      disabled={flow.busy === runner.id || (live?.needsModel === true && !model)}
+                      title={
+                        live?.needsModel && !model ? "Choose the model to run first" : undefined
+                      }
+                      onClick={() => flow.start(runner, model)}
                     >
                       {flow.confirmingStart(runner.id) ? "Confirm start" : "Start"}
                     </Button>
@@ -243,6 +265,7 @@ export function LocalRunners({ comfy = true }: { comfy?: boolean } = {}) {
                     </Button>
                   ) : null}
                 </div>
+                <EngineFacts engineId={runner.id} />
               </div>
             );
           })}
@@ -267,7 +290,6 @@ export function LocalRunners({ comfy = true }: { comfy?: boolean } = {}) {
         ) : null}
       </HudPanel>
       <MoreEngines />
-      {comfy ? <ComfyPanel /> : null}
       <HudPanel title="Curated library" hint="official page plus a manual import">
         <ul className="space-y-1.5">
           {runnersFile.curated.map((row) => (

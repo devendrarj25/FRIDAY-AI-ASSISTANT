@@ -125,14 +125,19 @@ describe("search", () => {
   it("is always visible, searches online on Enter and when nothing local matches", () => {
     const page = modelsSource();
     expect(page).not.toContain('className="relative hidden sm:block"');
-    expect(page).toContain('if (e.key === "Enter") void engine.discover(query)');
-    expect(page).toContain("void engine.discover(text)");
+    expect(page).toContain(
+      'if (e.key === "Enter") void engine.discover(query, "downloads", searchKind)',
+    );
+    expect(page).toContain('void engine.discover(text, "downloads", searchKind)');
     expect(page).toContain("onlineFit(d, state.system)");
   });
 
   it("asks the model index for GGUF only, so Install never pulls a whole safetensors repo", () => {
     const models = read("electron/models.cjs");
-    expect(models).toContain('params.set("filter", "gguf")');
+    expect(models).toContain('if (ask.gguf) params.set("filter", "gguf")');
+    // Every kind that offers Install asks for GGUF; the others offer their page and the reason (model-runners.test.ts).
+    for (const kind of ["chat", "coding", "vision", "memory"])
+      expect(models).toMatch(new RegExp(`${kind}: \\{ gguf: true`));
   });
 });
 

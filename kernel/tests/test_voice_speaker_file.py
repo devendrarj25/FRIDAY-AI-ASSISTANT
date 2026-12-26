@@ -38,10 +38,15 @@ class SpeakerFileTests(unittest.TestCase):
 
     def test_the_pinned_download_is_found(self):
         status = self._status([voice_runtime.SPEAKER_PINNED])
-        self.assertEqual(voice_runtime.SPEAKER_PINNED, ("speaker-wespeaker", "onnx", "model_int8.onnx"))
+        self.assertEqual(voice_runtime.SPEAKER_PINNED, ("speaker-wespeaker", "voxceleb_ECAPA512_LM.onnx"))
         self.assertTrue(status["ready"])
-        self.assertEqual(status["engine"], "wespeaker-resnet34-lm")
+        self.assertEqual(status["engine"], "wespeaker-ecapa512-lm")
         self.assertFalse(status["gate"])
+
+    def test_the_file_of_an_older_friday_counts_until_the_new_one_is_here(self):
+        self.assertEqual(self._status([voice_runtime.SPEAKER_FORMER])["engine"], "wespeaker-resnet34-lm")
+        both = self._status([voice_runtime.SPEAKER_FORMER, voice_runtime.SPEAKER_PINNED])
+        self.assertEqual(both["engine"], "wespeaker-ecapa512-lm")
 
     def test_a_hand_placed_legacy_file_still_counts(self):
         status = self._status([(voice_runtime.SPEAKER_FILE,)])

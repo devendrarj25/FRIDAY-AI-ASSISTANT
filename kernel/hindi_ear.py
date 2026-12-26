@@ -237,7 +237,7 @@ def _keys(words) -> frozenset[str]:
     return frozenset(_gate_key(s) for w in words for s in str(w).split("|") if s)
 
 
-_HINDI_KEYS = _keys(hinglish_lexicon._SURE.values()) | _keys(HINDI_GRAMMAR_WORDS)
+_HINDI_KEYS = _keys(hinglish_lexicon.EAR_SURE.values()) | _keys(HINDI_GRAMMAR_WORDS)
 _STRONG_KEYS = _keys(ENGLISH_FUNCTION_WORDS) - _HINDI_KEYS
 _WEAK_KEYS = (_keys(hinglish_lexicon._LOAN) | _keys(ENGLISH_WEAK_WORDS)) - _HINDI_KEYS - _STRONG_KEYS
 _LOAN_LATIN = sorted(set(hinglish_lexicon._LOAN.values()) | set(ENGLISH_FOLD_WORDS))
@@ -266,7 +266,7 @@ def english_gate(text: str | None, confidence: float | None, hotwords: Sequence[
         return verdict("keep", "no-words")
     if any("a" <= ch.lower() <= "z" for c in cores for ch in c):
         return verdict("keep", "mixed-script")  # the ear wrote Latin letters itself: Hinglish, kept as written
-    sure_hindi = set(hinglish_lexicon._SURE)
+    sure_hindi = set(hinglish_lexicon.EAR_SURE)
     folds = _FOLD_KEYS | _folds(w for w in hotwords if w.isascii() and w.lower() not in sure_hindi)
     for core in cores:
         key = _gate_key(core)

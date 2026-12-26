@@ -27,6 +27,7 @@ import { useAssistantSlice } from "@/lib/friday/use-assistant-mode";
 import { useManualEngineFacts } from "@/lib/friday/use-manual-engine-facts";
 import { speakingNowWith } from "@/lib/friday/voice-library";
 import { cleanMood } from "@/lib/friday/voice-engine/identity-for";
+import { cleanReplyLength, REPLY_LENGTH_OPTIONS } from "@/lib/friday/voice-engine/spoken-manner";
 import { speakingEngineRows } from "@/lib/friday/voice-engine/speaking-engines";
 import {
   engineVoiceOptions,
@@ -242,7 +243,7 @@ export function VoiceIdentityCard() {
           <label className="block">
             <span className="label-xs text-muted-foreground">How she sounds (mood)</span>
             <select
-              value={voice.voiceMood}
+              value={cleanMood(voice.voiceMood)}
               onChange={(event) =>
                 preferences.setVoice({ voiceMood: cleanMood(event.target.value) })
               }
@@ -256,7 +257,30 @@ export function VoiceIdentityCard() {
             </select>
             <span className="mt-1 block text-meta-sm text-muted-foreground">
               {MOOD_OPTIONS.find((row) => row.id === voice.voiceMood)?.hint} The same mood is asked
-              of every engine that can follow it.
+              of every engine that can follow it, and she words her answers to match.
+            </span>
+          </label>
+          <label className="block">
+            <span className="label-xs text-muted-foreground">Spoken answers</span>
+            <select
+              value={cleanReplyLength(voice.replyLength)}
+              onChange={(event) =>
+                preferences.setVoice({ replyLength: cleanReplyLength(event.target.value) })
+              }
+              className={SELECT_CLASS}
+            >
+              {REPLY_LENGTH_OPTIONS.map((row) => (
+                <option key={row.id} value={row.id} className="bg-background">
+                  {row.label}
+                </option>
+              ))}
+            </select>
+            <span className="mt-1 block text-meta-sm text-muted-foreground">
+              {
+                REPLY_LENGTH_OPTIONS.find((row) => row.id === cleanReplyLength(voice.replyLength))
+                  ?.hint
+              }{" "}
+              The whole answer is always on the screen.
             </span>
           </label>
           <TuneRow

@@ -63,7 +63,7 @@ export function useRunnerFlow() {
   );
 
   const start = useCallback(
-    (runner: FlowRunner) => {
+    (runner: FlowRunner, model?: { path: string; name: string }) => {
       const api = desktopApi();
       if (!api?.startModelEngine) {
         note(runner.id, "Start runs in the desktop app on this PC.");
@@ -73,7 +73,7 @@ export function useRunnerFlow() {
         setConfirming(`start:${runner.id}`);
         note(
           runner.id,
-          `FRIDAY will launch ${runner.name} on this PC. Click Start again to allow it.`,
+          `FRIDAY will launch ${runner.name} on this PC${model ? ` with ${model.name}` : ""}. Click Start again to allow it.`,
         );
         return;
       }
@@ -81,7 +81,7 @@ export function useRunnerFlow() {
       setBusy(runner.id);
       note(runner.id, `Starting ${runner.name}…`);
       void api
-        .startModelEngine(runner.id)
+        .startModelEngine(runner.id, ...(model ? [model.path] : []))
         .then((result) =>
           note(
             runner.id,

@@ -822,9 +822,9 @@ describe("G11: the owner PC listens on the GPU with the turbo model, whatever th
       sttDevice: "cuda",
       sttCompute: "int8_float16",
     });
-    // two chat models: fast 2b whole on the card and best 9b split over the card and RAM
+    // two chat models: the 4b that speaks beside this very ear, and the best 9b split over the card and RAM
     const chat = plan.chatModelFor(owner());
-    expect(chat.fastModel).toMatchObject({ tag: "qwen3.5:2b", device: "gpu" });
+    expect(chat.fastModel).toMatchObject({ tag: "qwen3.5:4b", device: "hybrid" });
     expect(chat.bestModel).toMatchObject({ tag: "qwen3.5:9b", device: "hybrid" });
     // the plan keeps no chat-share figure any more: the speech size follows the card's TOTAL video memory only
     expect(plan).not.toHaveProperty("chatVramGb");

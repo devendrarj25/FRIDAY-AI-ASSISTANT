@@ -441,9 +441,13 @@ describe("hands-free conversation and the show-how offer", () => {
       "(this.state.handsFree && !this.wakeWordRequired && Date.now() < this.awakeUntil)",
     );
     const end = mode.slice(mode.indexOf("onEnd: () => {"));
-    const block = end.slice(0, end.indexOf('this.to("tts-end")'));
+    const block = end.slice(0, end.indexOf("this.endReplyPhase(gen);\n      },"));
     expect(block).toContain("this.openFollowUp();");
-    expect(block).toContain("if (this.state.handsFree) this.setAwake();");
+    // The awake window counts from the end of the whole reply, not of one of its clauses.
+    const over = mode.slice(mode.indexOf("private endReplyPhase("));
+    expect(over.slice(0, over.indexOf('this.to("tts-end")'))).toContain(
+      "if (this.state.handsFree) this.setAwake();",
+    );
   });
 });
 

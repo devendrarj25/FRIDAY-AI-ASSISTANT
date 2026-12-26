@@ -316,18 +316,21 @@ describe("the main-process gate and the status rows", () => {
 
   it("status hides the paid and unproven lanes until paid access is on and says how many", async () => {
     const off = await makeMode(open(), false).status();
-    // Only the proven free lanes (Azure F0, both stages, and the Gemini speaker, whose billing is asked per model)
+    // Only the proven free lanes (Azure F0 and Gemini, both stages each; Gemini's billing is asked per model)
     // are listed while paid access is off; the OpenRouter ear bills per use and is hidden.
     expect(off.lanes.map((row: { id: string }) => row.id)).toEqual([
+      "gemini",
       "azure-speech",
       "azure-speech",
       "gemini",
     ]);
-    expect(off.lanes.find((row: { id: string }) => row.id === "gemini")).toMatchObject({
-      stage: "speaker",
-    });
+    expect(
+      off.lanes
+        .filter((row: { id: string }) => row.id === "gemini")
+        .map((row: { stage: string }) => row.stage),
+    ).toEqual(["ear", "speaker"]);
     expect(off.lanes.map((row: { id: string }) => row.id)).not.toContain("openrouter");
-    expect(off.hiddenLanes).toBe(modeCjs.CLOUD_LANES.length - 3);
+    expect(off.hiddenLanes).toBe(modeCjs.CLOUD_LANES.length - 4);
     const on = await makeMode(open(), true).status();
     const ears = on.lanes.filter((row: { stage: string }) => row.stage === "ear");
     expect(ears.map((row: { id: string }) => row.id)).toEqual(
@@ -911,13 +914,13 @@ describe("cloud lanes: free only with proof, the rest hidden until proven and ma
     });
   const HIDDEN = ["google-chirp", "elevenlabs", "deepgram", "cloudflare"];
 
-  it("with paid access off only Azure F0 and the per-model Gemini speaker are listed; Sarvam, Groq, OpenAI, OpenRouter and the unproven four are hidden", async () => {
+  it("with paid access off only Azure F0 and the per-model Gemini lanes are listed; Sarvam, Groq, OpenAI, OpenRouter and the unproven four are hidden", async () => {
     const off = await make(false).status();
     const ids = off.lanes.map((row: { id: string }) => row.id);
     expect(new Set(ids)).toEqual(new Set(["azure-speech", "gemini"]));
     for (const id of ["sarvam", "groq", "openai", "openrouter", ...HIDDEN])
       expect(ids).not.toContain(id);
-    expect(lanesFor(off.lanes, "ear")).toEqual(["azure-speech"]);
+    expect(lanesFor(off.lanes, "ear")).toEqual(["gemini", "azure-speech"]);
     expect(lanesFor(off.lanes, "speaker")).toEqual(["azure-speech", "gemini"]);
     // Gemini is not on this allow list, so it is listed but never Ready.
     expect(off.lanes.find((row: { id: string }) => row.id === "gemini")).toMatchObject({

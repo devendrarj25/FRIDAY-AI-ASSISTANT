@@ -1113,6 +1113,7 @@ const MODEL_LABELS = Object.freeze({
   "smart-turn": "Voice model: end-of-turn detector",
   "silero-vad": "Voice model: speech detector",
   "wake-embed": "Voice model: wake-word embedding",
+  "friday-live-voice": "Voice model: FRIDAY's live voice",
   "supertonic-3": "Voice model: offline voice (Supertonic 3)",
   "hindi-ear": "Voice model: Hindi ear",
   "hindi-punct": "Voice model: Hindi punctuation",

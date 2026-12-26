@@ -84,6 +84,7 @@ describe("the voice install plan on a 16 GB CPU-only PC", () => {
       "silero-vad",
       "smart-turn",
       "faster-whisper-small",
+      "friday-live-voice",
       "supertonic-3",
       "hindi-ear",
       "hindi-punct",

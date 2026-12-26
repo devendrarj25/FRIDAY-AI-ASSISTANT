@@ -2339,6 +2339,10 @@ async function registerOnce(name, file, onEvent, signal, io) {
   const call = io.fetch || fetch;
   if (!(await ollamaReachable(signal))) return { ok: false, error: "ollama not running" };
   const mmproj = io.mmproj && fs.existsSync(io.mmproj) ? String(io.mmproj) : "";
+  // A split model goes to the engine as all its parts, in order; `file` is the first of them.
+  const shards = (Array.isArray(io.shards) ? io.shards : []).filter(
+    (part) => part !== file && fs.existsSync(part),
+  );
   try {
     // Creating a tag imports the whole file into Ollama's own store, so a tag
     // that is already there is verified by name and left alone.
@@ -2359,6 +2363,18 @@ async function registerOnce(name, file, onEvent, signal, io) {
     const uploaded = await uploadBlob(call, file, digest, signal, onEvent);
     if (uploaded === "legacy") return legacyRegister(call, name, file, signal);
     if (uploaded) return { ok: false, error: uploaded };
+    const partDigests = {};
+    for (const part of shards) {
+      const partDigest = await digestOf(part, path.basename(part));
+      const sent = await uploadBlob(call, part, partDigest, signal, onEvent);
+      if (sent)
+        return {
+          ok: false,
+          error:
+            sent === "legacy" ? "this Ollama is too old for a split model; update Ollama" : sent,
+        };
+      partDigests[path.basename(part)] = partDigest;
+    }
     if (mmproj) {
       const extra = await uploadBlob(call, mmproj, projectorDigest, signal, onEvent);
       if (extra && extra !== "legacy") return { ok: false, error: extra };
@@ -2371,6 +2387,7 @@ async function registerOnce(name, file, onEvent, signal, io) {
         model: name,
         files: {
           [path.basename(file)]: digest,
+          ...partDigests,
           ...(mmproj ? { [path.basename(mmproj)]: projectorDigest } : {}),
         },
         // The family's official prompt renderer, output parser and sampling values (config/chat-tiers.json

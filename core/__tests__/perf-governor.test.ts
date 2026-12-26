@@ -1,6 +1,7 @@
 /**
  * FRIDAY must stay smooth beside a game and on any PC, without a smaller workload:
- *  - decorative loops hold still while another window is in use (the occlusion check is off for the voice timers),
+ *  - decorative loops hold still while another window is in use (the occlusion check is off for the voice timers), and
+ *    the HUD goes on there with fewer frames,
  *  - the page steps its decoration down only after it measured itself missing frames, and back up slowly,
  *  - the AI service runs below normal priority and the window above normal while it is in use,
  *  - the graphics state and the main loop's delay are reported, so "it lags" has a number behind it.
@@ -11,8 +12,10 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   getHardwareProfile,
+  hudRate,
   resetHardwareProfile,
   setHardwareProfile,
+  setOnBattery,
   type HardwareProfile,
 } from "../../src/lib/friday/frame-budget";
 import { appearanceState } from "../../src/lib/friday/appearance";
@@ -29,6 +32,7 @@ import {
   UNFOCUSED_CLASS,
   createGovernor,
   getPerfStatus,
+  hudEasing,
   installPerfGovernor,
   isWorkInFlight,
   setWorkInFlight,
@@ -239,8 +243,9 @@ describe("installing it in the page", () => {
     expect(src).toContain("working: isWorkInFlight,");
     const live = fs.readFileSync(path.resolve("src/lib/friday/use-friday-live.ts"), "utf8");
     expect(live).toMatch(/setWorkInFlight\(/);
-    // Cleared when the graph unmounts, so a run marked in flight never outlives the screen that set it.
-    expect(live).toMatch(/return \(\) => setWorkInFlight\(false\)/);
+    // Cleared by the one store when its last reader leaves: two readers can never clear each other's flag.
+    expect(live.match(/setWorkInFlight\(/g)).toHaveLength(2);
+    expect(live).toMatch(/The last reader left[^\n]*\n\s*setWorkInFlight\(false\);/);
   });
 
   it("pauses longer between samples in the first minute after boot (12 s) than after it (10 s)", async () => {
@@ -264,6 +269,94 @@ describe("installing it in the page", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(delays[1]).toBe(10_000);
     off();
+  });
+
+  it("steps the HUD to 30 while another window is in use or the PC is on battery, and gives the panel its rate back", () => {
+    const f = fakeEnv();
+    const style = new Map<string, string>();
+    const root = {
+      ...f.env.root,
+      style: {
+        setProperty: (k: string, v: string) => void style.set(k, v),
+        removeProperty: (k: string) => style.delete(k),
+      },
+    };
+    const off = installPerfGovernor({ ...f.env, root });
+    expect(root.dataset["hudRate"]).toBeUndefined();
+    f.state.focused = false;
+    f.focusChanged();
+    expect(root.dataset["hudRate"]).toBe("30");
+    for (const name of ["breathe", "glow", "dot", "sweep"])
+      expect(style.get(`--hud-ease-${name}`)).toMatch(/^linear\(/);
+    f.state.focused = true;
+    f.focusChanged();
+    expect(root.dataset["hudRate"]).toBeUndefined();
+    setOnBattery(true);
+    expect(root.dataset["hudRate"]).toBe("30");
+    setOnBattery(false);
+    expect(root.dataset["hudRate"]).toBeUndefined();
+    setOnBattery(true);
+    off();
+    expect(root.dataset["hudRate"]).toBeUndefined();
+    setOnBattery(false);
+  });
+
+  it("changes no tier for slow frames that a busy page explains, and does for the same frames without it", async () => {
+    // Every fifth frame is 80 ms late; `ends` places them on the clock.
+    const frames = choppy();
+    let at = 0;
+    const times = frames.map((ms) => (at += ms));
+    const page = (tasks: boolean) => {
+      const f = fakeEnv();
+      let long: (ms: number, start?: number) => void = () => undefined;
+      const env = {
+        ...f.env,
+        onLongTask: (fn: (ms: number, start?: number) => void) => ((long = fn), () => undefined),
+        sampleFrames: async (_ms: number, ends: number[]) => {
+          ends.push(...times);
+          if (tasks) frames.forEach((ms, i) => ms > 40 && long(70, (times[i] as number) - 75));
+          return frames;
+        },
+      };
+      return { f, env };
+    };
+    const busy = page(true);
+    const offBusy = installPerfGovernor(busy.env);
+    for (let i = 0; i < BAD_TO_STEP_DOWN + 2; i++) await busy.f.tick();
+    expect(busy.f.classes.size).toBe(0);
+    offBusy();
+    const slow = page(false);
+    const offSlow = installPerfGovernor(slow.env);
+    for (let i = 0; i < BAD_TO_STEP_DOWN; i++) await slow.f.tick();
+    expect(slow.f.classes.has("friday-perf-balanced")).toBe(true);
+    offSlow();
+  });
+
+  it("holds the look during a run, whatever the window measures, and judges again after it", async () => {
+    const f = fakeEnv();
+    let working = true;
+    const off = installPerfGovernor({ ...f.env, working: () => working });
+    f.setSample(choppy());
+    for (let i = 0; i < BAD_TO_STEP_DOWN + 3; i++) await f.tick();
+    expect(f.classes.size).toBe(0);
+    working = false;
+    for (let i = 0; i < BAD_TO_STEP_DOWN; i++) await f.tick();
+    expect(f.classes.has("friday-perf-balanced")).toBe(true);
+    off();
+  });
+
+  it("draws the HUD 15 times a second where the processor draws the window, 30 on a lean page", () => {
+    const now = { software: false, focused: true, onBattery: false, tier: "full" as const };
+    expect(hudRate(now)).toBe(0);
+    expect(hudRate({ ...now, tier: "balanced" })).toBe(0);
+    expect(hudRate({ ...now, tier: "lean" })).toBe(30);
+    expect(hudRate({ ...now, focused: false })).toBe(30);
+    expect(hudRate({ ...now, software: true, focused: false })).toBe(15);
+    // The eased loops get one tread per frame of half a period.
+    const treads = (rate: 15 | 30) =>
+      Object.values(hudEasing(rate)).map((css) => css.split(", ").length);
+    expect(treads(30)).toEqual([64, 42, 30, 102]);
+    expect(treads(15)).toEqual([32, 21, 15, 51]);
   });
 
   it("does not measure a window nobody is looking at", async () => {
@@ -503,8 +596,10 @@ describe("the style rules", () => {
 
   it("pauses only loops that never end when another window is in use, so a reveal is never left half-drawn", () => {
     const block = css.slice(css.indexOf("html.friday-unfocused body::before"));
-    expect(block).toContain(".orb-halo");
-    expect(block).toContain(".animate-spin");
+    const selectors = block.slice(0, block.indexOf("{"));
+    expect(selectors).toContain(".animate-spin");
+    // FRIDAY may be at work in full view on the second screen: the HUD keeps moving there, stepped.
+    expect(selectors).not.toMatch(/\.(?:orb-|circuit-(?:flow|live)|node-glow|pulse-dot)/);
     expect(css).not.toMatch(/html\.friday-unfocused \*[,\s{]/);
   });
 

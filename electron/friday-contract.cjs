@@ -277,6 +277,7 @@ const SHIPPED_CONFIG = {
   "mcp-surface.json": "tools other programs may ask FRIDAY for",
   "memory-consolidation.json": "when memory is tidied",
   "memory-cues.json": "words that point to a memory",
+  "model-runners.json": "which program runs an added or downloaded model",
   "models.yaml": "defaults of the model choice",
   "net-line-tiers.json": "how fast a line is",
   "production-capability-map.json": "what the installed app must be able to do",

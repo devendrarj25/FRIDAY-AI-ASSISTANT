@@ -222,7 +222,9 @@ describe("num_ctx comes from the memory left, the native window and the device",
       const cap = f["ramGb"] >= 48 ? 65536 : f["ramGb"] >= 32 ? 32768 : 16384;
       if (p.device !== "gpu") expect(p.numCtx).toBeLessThanOrEqual(cap);
     }
-    expect(plan.chatModelFor(nvidia(12, 11)).numCtx).toBe(65536);
+    // Gemma 4 12B speaks here too: its window is what fits beside the live ear, not beside an empty card.
+    expect(plan.chatModelFor(nvidia(12, 11)).numCtx).toBe(32768);
+    expect(plan.chatModelFor(nvidia(12, 11), { earVramGb: 0.01 }).numCtx).toBe(65536);
     expect(plan.chatModelFor(nvidia(6, 5)).numCtx).toBe(16384);
     expect(plan.chatModelFor(noGpu(16)).numCtx).toBe(8192);
     expect(plan.chatModelFor(noGpu(32)).numCtx).toBe(32768);
@@ -501,7 +503,7 @@ const withDriver = (version: string, cuda: string) =>
   nvidia(12, 11, { driverVersion: version, cuda: { driverCuda: cuda } }, { driver: version });
 
 describe("hardware plan: the window follows the real attention layout", () => {
-  it("a 16 GB card gets at least 8k and a 12 GB card 64k (Gemma 4 12B keeps 8 global layers only; the 16 GB card spends its room on the 8-bit build)", () => {
+  it("a 16 GB card gets at least 8k and a 12 GB card 32k beside the live ear (Gemma 4 12B keeps 8 global layers only; the 16 GB card spends its room on the 8-bit build)", () => {
     const t = tiersFile.tiers.find((x: { id: string }) => x.id === "gpu-16");
     expect(t.kvKbPerToken).toBeLessThanOrEqual(32);
     expect(t.kvEstimated).toBeUndefined();
@@ -657,10 +659,10 @@ describe("two chat models per PC, by TOTAL RAM and TOTAL video memory", () => {
     });
   });
 
-  it("the owner's PC (15.8 GB RAM, RTX 2060 6 GB): fast qwen3.5:2b whole on the card and best qwen3.5:9b split over the card and RAM (no offer)", () => {
+  it("the owner's PC (15.8 GB RAM, RTX 2060 6 GB): fast qwen3.5:4b beside the ear, which speaks, and best qwen3.5:9b split over the card and RAM (no offer)", () => {
     const f = nvidia(6, 5.2, { ramGb: 15.8, ramFreeGb: 5.8 });
     const p = pairOf(f);
-    expect(p.fast).toMatchObject({ tag: "qwen3.5:2b", device: "gpu" });
+    expect(p.fast).toMatchObject({ tag: "qwen3.5:4b", device: "hybrid", numCtx: 8192 });
     expect(p.best).toMatchObject({
       tag: "qwen3.5:9b",
       device: "hybrid",
@@ -670,16 +672,21 @@ describe("two chat models per PC, by TOTAL RAM and TOTAL video memory", () => {
     expect(p.fast.numCtx).toBeGreaterThanOrEqual(4096);
     const pick = plan.chatModelFor(f);
     expect(pick.voice).toBeNull();
+    // the ear, this brain and the display share 6 GB: most of the 4b sits on the card and it is fast enough to talk with
+    expect(pick.voiceBrain).toMatchObject({ tag: "qwen3.5:4b", device: "hybrid", estimated: true });
+    expect(pick.voiceBrain.gpuShare).toBeGreaterThan(0.8);
+    expect(pick.voiceBrain.tokPerS).toBeGreaterThanOrEqual(15);
+    expect(pick.voiceBrain.firstWordMs).toBeLessThan(3000);
     // nothing is offered: the 9b is the pick, the estimate reaches the 8 tokens a second floor of a split
     expect(pick.upgrade).toBeNull();
     expect(pick.placement).toMatchObject({ kind: "hybrid", where: "GPU+CPU", floorTokPerS: 8 });
     expect(pick.placement.tokPerS).toBeGreaterThanOrEqual(8);
     expect(pick.chosen.map((c: { role: string; where: string }) => [c.role, c.where])).toEqual([
-      ["fast", "GPU"],
+      ["fast", "GPU+CPU"],
       ["best", "GPU+CPU"],
     ]);
     expect(pick.bestPin.gguf.file).toBe("Qwen3.5-9B-Q4_K_M.gguf");
-    expect(pick.fastPin.gguf.file).toBe("Qwen3.5-2B-Q8_0.gguf");
+    expect(pick.fastPin.gguf.file).toBe("Qwen3.5-4B-Q4_K_M.gguf");
   });
 
   it("free memory never changes the pair: a busy PC plans the same two models", () => {

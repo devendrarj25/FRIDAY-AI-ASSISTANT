@@ -316,7 +316,7 @@ describe("the plan, the policy and the wiring", () => {
     expect(body).toContain("void bootWarmNow().warmModel();");
     const factory = main.slice(
       main.indexOf("function bootWarmNow()"),
-      main.indexOf("async function localChatTag()"),
+      main.indexOf("async function localChatTag("),
     );
     expect(factory).toContain("stt.status(false, { localOnly: true, warm: true })");
     // Loading is not listening: no microphone, capture or speaking call in the warm wiring.

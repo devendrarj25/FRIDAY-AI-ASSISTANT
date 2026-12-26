@@ -859,6 +859,11 @@
       "about": "words that point to a memory"
     },
     {
+      "path": "config/model-runners.json",
+      "kind": "shipped",
+      "about": "which program runs an added or downloaded model"
+    },
+    {
       "path": "config/models.json",
       "kind": "settings",
       "about": "your model choices"

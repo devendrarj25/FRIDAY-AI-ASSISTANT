@@ -34,8 +34,12 @@ def _spellings(pairs: list[list[str]]) -> dict[str, str]:
     return {v: second for first, second in pairs for v in first.split("|")}
 
 
-_SURE = _spellings(_DATA["sureHindi"]) | _spellings(_DATA["sureHindiAdded"])
+#: The words the Hindi ear's English gate counts as Hindi: its thresholds were measured with these.
+EAR_SURE = _spellings(_DATA["sureHindi"]) | _spellings(_DATA["sureHindiAdded"])
+_SURE = EAR_SURE | _spellings(_DATA["sureHindiMore"])
 _AMBIGUOUS = {first: second for first, second in _DATA["ambiguous"]}
+#: Words English uses too: the voice reads them as Hindi inside a Hinglish sentence, a transcript never does.
+SPOKEN_HINDI = _spellings(_DATA["spokenHindi"])
 _LOAN = {lexicon_key(s): latin for latin, spellings in _DATA["loanwords"] for s in spellings.split("|")}
 
 
@@ -52,6 +56,7 @@ def table_lines() -> list[str]:
     lines = {f"sure|{k}|{v}" for k, v in _SURE.items()}
     lines |= {f"ambiguous|{k}|{v}" for k, v in _AMBIGUOUS.items()}
     lines |= {f"loan|{k}|{v}" for k, v in _LOAN.items()}
+    lines |= {f"spoken|{k}|{v}" for k, v in SPOKEN_HINDI.items()}
     lines |= {f"tail|{w}" for w in DANGLING_TAIL_WORDS}
     lines |= {f"backchannel|{w}" for w in BACKCHANNEL_WORDS}
     return sorted(lines)

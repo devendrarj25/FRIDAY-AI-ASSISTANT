@@ -1,8 +1,8 @@
 /**
  * FRIDAY · the owner's voice privacy (desktop side).
  *
- * No raw audio is kept by default. Three things hold voice data on this PC, and this file is the one place that
- * knows all three:
+ * No raw audio is kept by default. Six things hold voice data on this PC, and this file is the one place that
+ * knows them all:
  *   1. the enrolment samples, the encrypted voiceprint and the older voiceprint file (electron/voice-enroll.cjs);
  *   2. the utterance WAVs the speech worker keeps only when the owner turns the retention setting on
  *      (`<FRIDAY folder>/debug/reports/utterances`, written by kernel/stt.py);
@@ -18,6 +18,8 @@
  *      made on this PC only. It needs its own consent record that names the owner and says no other person's voice is
  *      used. A clone is a label and a folder, deleted on request; it never leaves the PC and a speaker match never
  *      approves an action (the gate itself is `clone_plan` in kernel/voice_enroll.py).
+ *
+ *   6. the hearing log (`debug/reports/voice-hearing.jsonl`) and the library voices made from the owner's own voice.
  *
  * Saving an enrolment sample or building a voiceprint needs the consent record. "Delete my voice data" removes all
  * of them and says what it removed and what is left. Nothing here leaves the PC.
@@ -57,6 +59,26 @@ const retentionFile = () => path.join(privacyDir(), "retention.json");
 /** Where the speech worker keeps utterance WAVs (kernel/stt.py `_record_hearing`), under the same data root. */
 function wavsDir() {
   return path.join(paths.root() || "", "debug", "reports", "utterances");
+}
+
+/** What the ear measured and heard, one line per utterance (kernel/stt.py `_record_hearing`). */
+const hearingLog = () => path.join(paths.root() || "", "debug", "reports", "voice-hearing.jsonl");
+
+/** The folders of library voices made from the owner's own voice (`voices/library/<id>/voice.json`, consent source "own"). */
+function ownLibraryVoices() {
+  const base = path.join(paths.root() || "", "voices", "library");
+  let names = [];
+  try {
+    names = paths.root() ? fs.readdirSync(base) : [];
+  } catch {
+    return [];
+  }
+  return names
+    .map((name) => path.join(base, name))
+    .filter((folder) => {
+      const row = readJson(path.join(folder, "voice.json"));
+      return row?.consent?.source === "own" || row?.origin === "own";
+    });
 }
 
 function readJson(file) {
@@ -613,7 +635,7 @@ function removeClip(file) {
 }
 
 /**
- * "Delete voice data" in one call: the voiceprint and every audio cache the speech paths leave behind. Strict: only a
+ * The first half of "Delete voice data": the voiceprint and every audio cache the speech paths leave behind. Strict: only a
  * file named the way FRIDAY names it (16 hex and an audio extension, or 40 hex and mp3, or 40 hex and wav in the reply cache) goes, a link is never followed
  * or removed, and a cache folder that links out of its root is skipped. Safe to call twice.
  * Answers how many files went (the voiceprint counts as one), their size, and how many stayed.
@@ -662,6 +684,31 @@ function clearVoiceData() {
   return { ok: failed === 0 && !enrolled, removed, bytes, failed, enrolled };
 }
 
+/**
+ * The "Delete voice data" button: everything `deleteAll` knows (his recordings, the voiceprint, kept clips, the hearing
+ * log, voices made from his own voice, the consent) plus the caches above, counted together. The button once removed
+ * only the last of these while its dialog promised the recordings; now the two buttons delete the same things.
+ */
+async function deleteVoiceData() {
+  const quick = clearVoiceData();
+  if (!paths.root()) return quick;
+  const all = await deleteAll();
+  const gone = all.removed || {};
+  return {
+    ...quick,
+    ok: quick.ok && all.ok,
+    removed:
+      quick.removed +
+      (gone.samples || 0) +
+      (gone.wavs || 0) +
+      (gone.ownVoices || 0) +
+      (gone.profile ? 1 : 0),
+    failed: quick.failed + all.left.length,
+    enrolled: Boolean(all.status?.enrolment.profile),
+    left: all.left,
+  };
+}
+
 function isFile(file) {
   try {
     return fs.lstatSync(file).isFile();
@@ -696,7 +743,7 @@ function status() {
   };
 }
 
-/** What `deleteAll` finds still on disk, so a failure is named instead of hidden. */
+/** What `deleteAll` finds still on disk, so a failure is named and never hidden. */
 function leftovers() {
   const left = [];
   if (!paths.root()) return left;
@@ -707,6 +754,8 @@ function leftovers() {
   if (fs.existsSync(consentFile())) left.push("consent record");
   if (fs.existsSync(cloneConsentFile())) left.push("clone consent record");
   if (listClones().length) left.push("own-voice clones");
+  if (fs.existsSync(hearingLog())) left.push("hearing log");
+  if (ownLibraryVoices().length) left.push("voices made from your own voice");
   return left;
 }
 
@@ -739,6 +788,14 @@ async function deleteAll() {
   }
   const cleared = clearCaches();
   const clones = revokeCloneConsent();
+  const ownVoices = ownLibraryVoices();
+  for (const target of [hearingLog(), ...ownVoices]) {
+    try {
+      fs.rmSync(target, { recursive: true, force: true });
+    } catch {
+      /* named by the check below */
+    }
+  }
   try {
     fs.rmSync(consentFile(), { force: true });
   } catch {
@@ -751,6 +808,7 @@ async function deleteAll() {
       samples: before.enrolment.samples,
       profile: before.enrolment.profile,
       wavs: before.wavs.count,
+      ownVoices: ownVoices.length,
       consent: before.consent.given,
     },
     clonesRemoved: clones.removed,
@@ -781,6 +839,7 @@ module.exports = {
   readRetention,
   status,
   deleteAll,
+  deleteVoiceData,
   clearVoiceData,
   boundTtsCache,
   boundTtsCacheAsync,

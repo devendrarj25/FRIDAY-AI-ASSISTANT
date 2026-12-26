@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { MonitorCog } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { inModelKind } from "@/lib/friday/models-local";
 import { useCatalogScope } from "../catalog-scope";
 import { CatalogRowList } from "../local/CatalogRowList";
 import { checkSystem } from "../look-again";
@@ -11,10 +12,15 @@ const BIGGER_RIGS_FIRST = 3;
 
 /** Recommended for this PC, and bigger models for a bigger rig: each a short list of rows with Download. */
 export function RecommendedModels() {
-  const { state, recommended, stretch } = useModelsPage();
-  const { scope } = useCatalogScope();
+  const page = useModelsPage();
+  const { state } = page;
+  const { scope, kind } = useCatalogScope();
+  const recommended = page.recommended.filter((spec) => inModelKind(spec, kind));
+  const stretch = page.stretch.filter((spec) => inModelKind(spec, kind));
   const [allRigs, setAllRigs] = useState(false);
   if (scope !== "local") return null;
+  // Another kind is chosen and none of the suggestions is of it: the list under this has them.
+  if (kind !== "all" && recommended.length + stretch.length === 0) return null;
   const probed = Boolean(state.system.probedAt);
   const pc = [
     state.system.gpu || "CPU",

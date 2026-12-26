@@ -140,12 +140,18 @@ describe("the 16 GB CPU-only budget", () => {
       "silero-vad",
       "smart-turn",
       "faster-whisper-small",
+      "friday-live-voice",
       "supertonic-3",
       "hindi-ear",
       "hindi-punct",
     ]);
     const hindi = b.packs.find((p) => p.id === "voice-pack-hindi")!;
-    expect(hindi.install).toEqual(["hindi-ear", "hindi-punct", "supertonic-3"]);
+    expect(hindi.install).toEqual([
+      "hindi-ear",
+      "hindi-punct",
+      "friday-live-voice",
+      "supertonic-3",
+    ]);
     expect(hindi.optional).toEqual(["hindi-light-tts", "hindi-fallback-ear"]);
     const hinglish = b.packs.find((p) => p.id === "voice-pack-hinglish")!;
     expect(hinglish.optional).toContain("hinglish-ear");
@@ -590,7 +596,7 @@ describe("the catalog's manifest fields are the pinned ones", () => {
 
   it("every pinned voice model has the same fields and numbers on both sides, and the disk bytes are the pins' sum", () => {
     const ids = registry.modelRegistry().map((row) => row.catalogId);
-    expect(ids.length).toBe(26); // 14 before the two denoisers, the speaker model, the Vaani ear, the streaming ear, the Trelis Hinglish ear, the wake embedding, the four acquired-ear rows (English, Swift, Quick and its vocabulary) and FRIDAY Ear Hinglish Pro (the community conversion)
+    expect(ids.length).toBe(27); // 14 before FRIDAY Voice Live, the two denoisers, the speaker model, the Vaani ear, the streaming ear, the Trelis Hinglish ear, the wake embedding, the four acquired-ear rows (English, Swift, Quick and its vocabulary) and FRIDAY Ear Hinglish Pro (the community conversion)
     expect(ids).toEqual(
       expect.arrayContaining([
         "denoise-dpdfnet",

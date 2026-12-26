@@ -9,7 +9,9 @@ import {
   Eraser,
   Hand,
   ListTree,
+  Keyboard,
   Loader2,
+  MessageSquarePlus,
   Mic,
   MicOff,
   Pause,
@@ -25,21 +27,43 @@ import {
   Wrench,
   type LucideIcon,
 } from "lucide-react";
-import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { useRouter } from "@tanstack/react-router";
-import { NeuralCircuit } from "@/components/friday/NeuralCircuit";
 import {
-  ageOf,
-  useFridayHud,
-  type FridayHud,
-  type LiveComponent,
-} from "@/lib/friday/use-friday-live";
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { useRouter } from "@tanstack/react-router";
+import { Composer, type ComposerHandle } from "@/components/friday/ChatDock";
+import { HudBadge } from "@/components/friday/NeuralCircuit";
+import { HistoryMenu, RenameChatField } from "@/components/friday/ChatHistoryMenus";
+import {
+  DockBox,
+  faultContext,
+  remPx,
+  SessionNumbers,
+  TopBox,
+  useDockRows,
+  useFrameLevel,
+  useVoicePane,
+  useVoiceWindowLevel,
+  voicePane,
+  type CaptionPanel,
+} from "@/components/friday/main-frame";
+import { useFridayHud, type FridayHud } from "@/lib/friday/use-friday-live";
+import { brain, type BrainState } from "@/lib/friday/brain-engine";
+import type { ChatHistory } from "@/lib/friday/chat-history-controller";
+import type { Session } from "@/lib/friday/chat-history";
+import { useBrainSlice } from "@/lib/friday/use-brain";
+import { useChatHistory } from "@/lib/friday/use-chat-history";
 import { assistantMode, type AssistantModeState } from "@/lib/friday/assistant-mode";
 import { shallowEqual, useAssistantMode, useAssistantSlice } from "@/lib/friday/use-assistant-mode";
 import { usePreferences } from "@/lib/friday/use-preferences";
 import { cn } from "@/lib/utils";
 import { faultLanguage, plainFaultLine } from "@/lib/friday/mic-session";
-import type { MicState } from "@/lib/friday/voice-audio";
 import { healFault } from "@/lib/friday/voice-heal";
 import { faultIsFixable } from "@/lib/friday/voice-readiness";
 import { pttActive, subscribePtt } from "@/lib/friday/push-to-talk";
@@ -48,14 +72,11 @@ import { rememberRun, voiceAutoGraph } from "@/lib/friday/flow-modes";
 import { flowStudio } from "@/lib/friday/flow-studio-store";
 import { preferences } from "@/lib/friday/preferences";
 import { autonomy } from "@/lib/friday/self/autonomy";
+import { chatSwitchHold } from "@/lib/friday/chat-turn";
 import { copyText } from "@/lib/friday/clipboard";
 import {
   isTypingTarget,
   levelForKey,
-  useMeasuredWidth,
-  useVoiceLevel,
-  voiceBarFit,
-  voiceDisplayLevel,
   voiceErrorChip,
   voiceLevel,
   type ChatLevel,
@@ -65,12 +86,13 @@ import { VoiceEnginePanel } from "@/components/friday/VoiceEnginePanel";
 import { VoiceTaskPanel } from "@/components/friday/VoiceTaskPanel";
 import { VoiceNoteBanner } from "@/components/friday/VoiceNotesPanel";
 import {
+  BarItem,
+  BarRowBox,
   HudButton,
   HudDivider,
   HudGroup,
+  NoticeRow,
   VoiceLevelSwitch,
-  VoiceTools,
-  type VoiceTool,
   MicFaultPanel,
   PhaseChip,
   ModeChips,
@@ -79,7 +101,7 @@ import {
 import { interimPlaceholder, plainStateLabel } from "@/components/friday/voice-live-status-model";
 import { VoiceLevelMeter } from "@/components/friday/VoiceLevelMeter";
 import { voiceLatency } from "@/lib/friday/voice-engine/latency-monitor";
-import { ConfirmationCard, VoiceTranscript } from "@/components/friday/VoiceTranscript";
+import { VoiceTranscript } from "@/components/friday/VoiceTranscript";
 import { ListenQuickControls, SpeakQuickControls } from "@/components/friday/VoiceQuickControls";
 import {
   copyStripFace,
@@ -95,35 +117,16 @@ import { namedEarLine, namedSpeakerLine, type EarLang } from "@/lib/friday/ear-l
 import { useEarFacts } from "@/lib/friday/use-ear-facts";
 
 /**
- * Auto Mode main screen.
+ * What Auto Mode puts into the main window: the voice bar over the graphic and the caption box under it.
  *
- * The stage is the *same* live neural graphic Manual mode uses — same boxes,
- * same neon wires, same real event source — just rendered larger. Voice state
- * sits above it in one control bar (Listen, Speak, Safety, Tools), and
- * everything FRIDAY says or needs to show lands in the caption box below.
+ * The graphic itself is the window's own (MainWindow.tsx), the same one Manual shows. Voice state sits in one control
+ * bar (Listen, Speak, Safety, Tools) that is one row at every width, with one notice row under it, and everything
+ * FRIDAY says or needs to show lands in the caption box.
  *
- * Three levels (chat-level.ts, saved under friday.voice.level.v1): Compact
- * shows the last two caption lines, Expanded the whole caption box (FRIDAY
- * can lift Compact to Expanded for code or long text), and Transcript drops
- * the graphic for a centred conversation. The microphone chip and Stop
- * everything are on the bar at every level.
+ * Three levels (chat-level.ts, saved under friday.voice.level.v1): Compact shows the last two caption lines, Expanded
+ * the whole caption box (FRIDAY can lift Compact to Expanded for code or long text), and Transcript covers the graphic
+ * with a centred conversation. The microphone chip and Stop everything are on the bar at every level.
  */
-
-function selectCircuitNode(node: LiveComponent) {
-  assistantMode.show({
-    kind: "list",
-    title: `${node.label} · ${node.state}`,
-    items: [
-      node.active ? (node.action ?? node.status) : node.status,
-      ...node.details.map((detail) => `${detail.k}: ${detail.v}`),
-      node.active
-        ? "last activity: now"
-        : node.activeAt
-          ? `last activity: ${ageOf(node.activeAt, Date.now()) ?? "now"}`
-          : "",
-    ].filter(Boolean),
-  });
-}
 
 /** A caption-strip button; `pressed` marks an open panel. */
 function StripButton({
@@ -201,23 +204,6 @@ function VoicePipelineLog({ voice }: { voice: AssistantModeState }) {
   );
 }
 
-type CaptionPanel = "diagnostics" | "pipeline" | "engine" | null;
-
-/**
- * The microphone class and whether FRIDAY is already retrying by herself, so a fault line names the real cause
- * (the same retry rule as the mic fault panel in VoiceControlBar).
- */
-function faultContext(voice: Pick<AssistantModeState, "mic">): {
-  micState?: MicState;
-  healing: boolean;
-} {
-  const state = voice.mic.state;
-  return {
-    ...(state !== "available" ? { micState: state } : {}),
-    healing: state === "device-offline" || state === "no-microphone",
-  };
-}
-
 /** Words for the mic chip's accessible name: what the microphone is doing. */
 function micState(
   voice: Pick<AssistantModeState, "error" | "muted" | "paused" | "listening">,
@@ -278,12 +264,6 @@ const selectBar = (state: AssistantModeState) => ({
   ttsVoice: state.tts.voice,
 });
 
-const selectFooter = (state: AssistantModeState) => ({
-  pending: state.pending,
-  status: state.status,
-  mic: state.mic,
-});
-
 const selectCaptions = (state: AssistantModeState) => ({
   captions: state.captions,
   interim: state.interim,
@@ -299,64 +279,18 @@ const selectCaptions = (state: AssistantModeState) => ({
   mic: state.mic,
 });
 
-const selectWorking = (hud: FridayHud) => hud.working;
 const selectRunLabel = (hud: FridayHud) => hud.runLabel;
-const selectSession = (hud: FridayHud) => hud.session;
+/** An answer of the owner's own turn is being made (a background task is not one). */
+const selectAnswering = (state: BrainState) => {
+  const run = state.runs.find((row) => row.id === state.activeRunId);
+  return Boolean(run && run.owner?.kind !== "task");
+};
 
 /** The owner's pick is saved; Compact and Expanded also drive `expanded`. */
 function selectLevel(next: ChatLevel) {
   voiceLevel.set(next);
   if (next !== 3) assistantMode.setExpanded(next === 2);
 }
-
-/** Real session numbers — no simulation, straight from the stores */
-const SessionNumbers = memo(function SessionNumbers() {
-  const session = useFridayHud(selectSession);
-  return (
-    <div className="flex min-w-0 flex-wrap gap-x-3 gap-y-1 text-meta-sm text-muted-foreground">
-      <span>
-        runs <span className="text-primary">{session.runs}</span>
-      </span>
-      <span>
-        avg <span className="text-primary">{session.avgMs || 0}ms</span>
-      </span>
-      <span>
-        tokens <span className="text-primary">{session.tokens}</span>
-      </span>
-      <span>
-        tasks <span className="text-primary">{session.tasks}</span>
-      </span>
-      <span>
-        errors{" "}
-        <span className={session.errors ? "text-destructive" : "text-accent"}>
-          {session.errors}
-        </span>
-      </span>
-    </div>
-  );
-});
-
-const WorkingChip = memo(function WorkingChip() {
-  const working = useFridayHud(selectWorking);
-  return (
-    <span
-      className={cn(
-        "ml-auto inline-flex h-6 items-center gap-1.5 rounded-ctl border px-2 text-meta-sm",
-        working
-          ? "border-accent/40 bg-accent/10 text-accent"
-          : "border-primary/25 bg-primary/8 text-muted-foreground",
-      )}
-    >
-      <span
-        className={cn(
-          "size-1.5 rounded-full",
-          working ? "bg-accent pulse-dot" : "bg-muted-foreground",
-        )}
-      />
-      {working ? "WORKING" : "IDLE"}
-    </span>
-  );
-});
 
 const RunChip = memo(function RunChip() {
   const label = useFridayHud(selectRunLabel);
@@ -369,7 +303,6 @@ const RunChip = memo(function RunChip() {
   );
 });
 
-/** The control bar. The microphone state and Stop everything are on it at every level. */
 /** The owner's language for the named ear line: Hinglish when the fault language is Hinglish, else English or Hindi. */
 function earLangOf(faultLang: string): EarLang {
   return faultLang === "hinglish" || faultLang === "hi" ? (faultLang as EarLang) : "en";
@@ -414,14 +347,51 @@ const EarNamedChip = memo(function EarNamedChip({ on, lang }: { on: boolean; lan
   );
 });
 
+const selectStop = (state: AssistantModeState) =>
+  state.speaking ? "speaking" : state.phase === "thinking" ? "thinking" : "";
+
+/** One place ends what she does now: what she says, or the answer she is still thinking about. */
+const StopControl = memo(function StopControl() {
+  const doing = useAssistantSlice(selectStop);
+  const answering = useBrainSlice(selectAnswering);
+  if (doing === "speaking") {
+    return (
+      <BarItem id="stop" rank={0}>
+        <HudButton
+          icon={Square}
+          onClick={() => assistantMode.stopSpeaking()}
+          title="Stop speaking: silences this reply and keeps listening"
+          label="Stop speaking"
+        />
+      </BarItem>
+    );
+  }
+  if (!doing && !answering) return null;
+  return (
+    <BarItem id="stop" rank={0}>
+      <HudButton
+        icon={Square}
+        onClick={stopAnswer}
+        title="Stop answer: ends the answer she is thinking about and keeps listening"
+        label="Stop answer"
+      />
+    </BarItem>
+  );
+});
+
+/** The control bar. The microphone state and Stop everything are on it at every level. */
 const ControlBar = memo(function ControlBar({
   level,
   panel,
-  onTogglePanel,
+  sessions,
+  history,
+  onSwitchChat,
 }: {
   level: ChatLevel;
   panel: CaptionPanel;
-  onTogglePanel: (next: Exclude<CaptionPanel, null>) => void;
+  sessions: Session[];
+  history: ChatHistory;
+  onSwitchChat: (id: string) => void;
 }) {
   const voice = useAssistantSlice(selectBar, shallowEqual);
   const talkHeld = usePttActive();
@@ -432,18 +402,15 @@ const ControlBar = memo(function ControlBar({
   // No router in a static render; Voice settings then simply does nothing.
   const router = useRouter({ warn: false });
   const full = level === 3;
-  // The quick controls (devices, language, voice mode, Replay) show at Expanded and Transcript; Compact stays minimal.
-  const quickOn = level >= 2;
   const resetBlocked = resetMicBlockedReason({
     muted: voice.muted,
     paused: voice.paused,
     stopped: voice.stopped === true,
   });
-  const barRef = useRef<HTMLDivElement>(null);
-  const barWidth = useMeasuredWidth(barRef);
   // The last finished turn's time to first sound, read from the one latency record (null until a turn ran).
   // The monitor has no subscribe, so this refreshes on the voice-state re-render that follows each turn.
   const lastTurn = voiceLatency.summary("budget.firstSound");
+  const micLine = plainFaultLine(voice.status, faultLang, faultContext(voice));
 
   const openVoiceFlow = () => {
     const prefsNow = preferences.getSnapshot();
@@ -476,44 +443,197 @@ const ControlBar = memo(function ControlBar({
     void router?.navigate({ to: "/settings", search: { section: "voice" } as never });
   };
 
-  // Secondary tools, in the order they move into More on a narrow bar.
-  const tools: VoiceTool[] = [
-    {
-      id: "flow",
-      label: "Voice flow",
-      icon: Workflow,
-      onSelect: openVoiceFlow,
-      render: () => (
-        <HudButton
-          icon={Workflow}
-          title="Open this voice session as a live flow"
-          label="Voice flow"
-          onClick={openVoiceFlow}
-        />
-      ),
-    },
-    {
-      id: "settings",
-      label: "Voice settings",
-      icon: Settings2,
-      onSelect: openVoiceSettings,
-      render: () => (
-        <HudButton
-          icon={Settings2}
-          title="Open Settings, Voice"
-          label="Voice settings"
-          onClick={openVoiceSettings}
-        />
-      ),
-    },
-    ...(full
-      ? [
-          {
-            id: "diagnostics",
-            label: "Diagnostics",
-            icon: Activity,
-            onSelect: () => onTogglePanel("diagnostics"),
-            render: () => (
+  const speakerLine = namedSpeakerLine({ engine: voice.ttsEngine, voice: voice.ttsVoice });
+  return (
+    // The place of Stop is kept free while there is nothing to stop, so no control jumps when she starts to answer.
+    <BarRowBox
+      keep="stop"
+      className="flex max-w-full shrink-0 flex-nowrap items-center gap-1.5 overflow-x-clip px-3 py-2.5 text-meta-sm"
+    >
+      <HudGroup label="Listen">
+        <BarItem id="mic" rank={0}>
+          {/* What the microphone is doing right now. Never hidden, never moved
+            into More. */}
+          <span
+            role="status"
+            aria-live="polite"
+            aria-label={`Microphone ${micState(voice)}: ${micLine}`}
+            title={micLine}
+            data-mic={micState(voice)}
+            className={cn(
+              "voice-mic-chip inline-flex h-6 w-40 items-center gap-1.5 rounded-ctl border px-2",
+              voice.error
+                ? "border-destructive/40 bg-destructive/10 text-destructive"
+                : voice.listening
+                  ? "border-accent/40 bg-accent/10 text-accent"
+                  : "border-primary/25 bg-primary/5 text-muted-foreground",
+            )}
+          >
+            {voice.listening ? (
+              <Mic className="size-3 shrink-0 pulse-dot" />
+            ) : (
+              <MicOff className="size-3 shrink-0" />
+            )}
+            <span className="min-w-0 truncate">
+              {voice.muted ? "muted · " : ""}
+              {micLine}
+            </span>
+          </span>
+        </BarItem>
+        <BarItem id="meter" rank={9}>
+          <VoiceLevelMeter active={voice.listening && !voice.muted && !voice.paused} />
+        </BarItem>
+        <BarItem id="phase" rank={0}>
+          <PhaseChip
+            phase={voice.phase}
+            voiceState={voice.voiceState}
+            pending={voice.pending !== null}
+          />
+        </BarItem>
+        <BarItem id="pause" rank={0}>
+          <HudButton
+            icon={voice.paused ? Play : Pause}
+            onClick={() => assistantMode.setPaused(!voice.paused)}
+            active={voice.paused}
+            flips
+            title={pauseTitle({ paused: voice.paused })}
+            label={voice.paused ? "Resume listening" : "Pause listening"}
+          />
+        </BarItem>
+        {assistantMode.listenStyle() === "push-to-talk" ? (
+          <BarItem id="ptt" rank={1}>
+            <HudButton
+              icon={Hand}
+              // Keyboard activation (Enter or Space on the focused button) toggles.
+              onClick={(event) => {
+                if (event.detail === 0) assistantMode.togglePushToTalk();
+              }}
+              onPointerDown={() => assistantMode.holdToTalk(true)}
+              onPointerUp={() => assistantMode.holdToTalk(false)}
+              onPointerLeave={() => assistantMode.holdToTalk(false)}
+              title={
+                prefs.voice.pttKey === "ctrl-space"
+                  ? "Hold to talk. Ctrl+Space in this window, Ctrl+Alt+Space toggles from anywhere."
+                  : pttKeyHint(prefs.voice.pttKey)
+              }
+              active={talkHeld}
+              flips
+              label={talkHeld ? "listening · release to send" : "hold to talk"}
+            />
+          </BarItem>
+        ) : null}
+        <BarItem id="hands-free" rank={2}>
+          <HudButton
+            icon={Ear}
+            onClick={() => assistantMode.toggleHandsFree()}
+            // The label says the switch's state; how to talk now goes to the tooltip.
+            title={`Hands-free: speak without repeating the wake word. Now: ${
+              voice.handsFree && !voice.error
+                ? "hands-free · just talk"
+                : voice.awake && !voice.error
+                  ? "awake · go ahead"
+                  : wakeWord
+                    ? sayWake
+                    : "say your wake word …"
+            }`}
+            active={voice.handsFree}
+            stableLabel="Hands-free"
+            label={voice.handsFree ? "Hands-free on" : "Hands-free off"}
+          />
+        </BarItem>
+        <ListenQuickControls />
+        <BarItem id="reset" rank={17}>
+          <HudButton
+            icon={RotateCcw}
+            onClick={() => assistantMode.resetMicrophone()}
+            disabled={Boolean(resetBlocked)}
+            title={resetBlocked || "Close and reopen the microphone"}
+            label="Reset microphone"
+          />
+        </BarItem>
+        <BarItem id="ear" rank={22}>
+          <EarNamedChip on={voice.mode === "auto"} lang={earLangOf(faultLang)} />
+        </BarItem>
+      </HudGroup>
+
+      <HudDivider />
+      <HudGroup label="Speak">
+        <StopControl />
+        <BarItem id="mute" rank={0}>
+          <HudButton
+            icon={voice.muted ? VolumeX : Volume2}
+            onClick={() => assistantMode.toggleMuted()}
+            active={voice.muted}
+            flips
+            title={
+              voice.muted
+                ? "Unmute: brings her voice and the microphone back"
+                : "Mute: stops her voice and the microphone"
+            }
+            label={voice.muted ? "Unmute voice" : "Mute voice"}
+          />
+        </BarItem>
+        <SpeakQuickControls voice={voice} />
+        {speakerLine ? (
+          <BarItem id="speaker" rank={23}>
+            <span
+              role="status"
+              className="voice-speaker-chip inline-flex h-6 max-w-full items-center gap-1.5 truncate rounded-ctl border border-primary/25 bg-primary/5 px-2 text-muted-foreground"
+            >
+              <Volume2 className="size-3 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 truncate">{speakerLine}</span>
+            </span>
+          </BarItem>
+        ) : null}
+      </HudGroup>
+
+      <HudDivider />
+      {/* How much FRIDAY may do without asking, and the kill switch */}
+      <HudGroup label="Safety">
+        <BarItem id="safety" rank={0}>
+          <AutonomyDial compact />
+        </BarItem>
+      </HudGroup>
+
+      <HudDivider />
+      <HudGroup label="Tools">
+        <BarItem id="new-chat" rank={6}>
+          <HudButton
+            icon={MessageSquarePlus}
+            title="New chat: this one is saved first"
+            label="New chat"
+            flips
+            onClick={() => history.newChat()}
+          />
+        </BarItem>
+        <BarItem id="history" rank={7}>
+          <HistoryMenu
+            sessions={sessions}
+            history={history}
+            onSwitch={onSwitchChat}
+            variant="outline"
+          />
+        </BarItem>
+        <BarItem id="settings" rank={14}>
+          <HudButton
+            icon={Settings2}
+            title="Open Settings, Voice"
+            label="Voice settings"
+            onClick={openVoiceSettings}
+          />
+        </BarItem>
+        <BarItem id="flow" rank={15}>
+          <HudButton
+            icon={Workflow}
+            title="Open this voice session as a live flow"
+            label="Voice flow"
+            onClick={openVoiceFlow}
+          />
+        </BarItem>
+        {/* At the other levels these three are on the strip over the captions. */}
+        {full ? (
+          <>
+            <BarItem id="diagnostics" rank={18}>
               <HudButton
                 icon={Activity}
                 label="Diagnostics"
@@ -521,16 +641,10 @@ const ControlBar = memo(function ControlBar({
                   panel === "diagnostics" ? "Close voice diagnostics" : "Open voice diagnostics"
                 }
                 active={panel === "diagnostics"}
-                onClick={() => onTogglePanel("diagnostics")}
+                onClick={() => voicePane.toggle("diagnostics")}
               />
-            ),
-          },
-          {
-            id: "pipeline",
-            label: "Pipeline",
-            icon: ListTree,
-            onSelect: () => onTogglePanel("pipeline"),
-            render: () => (
+            </BarItem>
+            <BarItem id="pipeline" rank={19}>
               <HudButton
                 icon={ListTree}
                 label="Pipeline"
@@ -538,29 +652,49 @@ const ControlBar = memo(function ControlBar({
                   panel === "pipeline" ? "Close the voice pipeline" : "Open the voice pipeline"
                 }
                 active={panel === "pipeline"}
-                onClick={() => onTogglePanel("pipeline")}
+                onClick={() => voicePane.toggle("pipeline")}
               />
-            ),
-          },
-          {
-            id: "engine",
-            label: "Voice engine",
-            icon: SlidersHorizontal,
-            onSelect: () => onTogglePanel("engine"),
-            render: () => (
+            </BarItem>
+            <BarItem id="engine" rank={20}>
               <HudButton
                 icon={SlidersHorizontal}
                 label="Voice engine"
                 title={panel === "engine" ? "Close the voice engine" : "Open the voice engine"}
                 active={panel === "engine"}
-                onClick={() => onTogglePanel("engine")}
+                onClick={() => voicePane.toggle("engine")}
               />
-            ),
-          },
-        ]
-      : []),
-  ];
-  const shownTools = voiceBarFit(barWidth, tools.length);
+            </BarItem>
+          </>
+        ) : null}
+      </HudGroup>
+
+      {voice.handsFree || voice.dictating ? (
+        <BarItem id="modes" rank={21}>
+          <ModeChips handsFree={voice.handsFree} dictating={voice.dictating} />
+        </BarItem>
+      ) : null}
+      <BarItem id="latency" rank={24}>
+        <LatencyChip summary={lastTurn} />
+      </BarItem>
+      <BarItem id="run" rank={25}>
+        <RunChip />
+      </BarItem>
+      {full ? (
+        <BarItem id="size" rank={0}>
+          <VoiceLevelSwitch level={level} onSelect={selectLevel} />
+        </BarItem>
+      ) : null}
+    </BarRowBox>
+  );
+});
+
+/**
+ * What is wrong or under way, the most important first, in the one notice row: the microphone, a fault with its Fix
+ * control, the speech model, a download.
+ */
+const VoiceNotices = memo(function VoiceNotices() {
+  const voice = useAssistantSlice(selectBar, shallowEqual);
+  const faultLang = faultLanguage(usePreferences().voice);
   const errorLine = voice.error
     ? plainFaultLine(voice.error, faultLang, faultContext(voice))
     : null;
@@ -581,217 +715,47 @@ const ControlBar = memo(function ControlBar({
     downloadShown,
     fixable,
   });
-
   return (
-    <div
-      ref={barRef}
-      className={cn(
-        "voice-bar flex max-w-full shrink-0 flex-wrap items-center gap-1.5 px-3 pt-3 text-meta-sm",
-        full && "pb-3",
-      )}
-    >
-      <HudGroup label="Listen">
-        {/* What the microphone is doing right now. Never hidden, never moved
-            into More. */}
-        <span
-          role="status"
-          aria-live="polite"
-          aria-label={`Microphone ${micState(voice)}: ${micLine}`}
-          data-mic={micState(voice)}
-          className={cn(
-            "voice-mic-chip inline-flex h-6 items-center gap-1.5 rounded-ctl border px-2",
-            voice.error
-              ? "border-destructive/40 bg-destructive/10 text-destructive"
-              : voice.listening
-                ? "border-accent/40 bg-accent/10 text-accent"
-                : "border-primary/25 bg-primary/5 text-muted-foreground",
-          )}
-        >
-          {voice.listening ? <Mic className="size-3 pulse-dot" /> : <MicOff className="size-3" />}
-          {voice.muted ? "muted · " : ""}
-          {micLine}
-        </span>
-        <VoiceLevelMeter active={voice.listening && !voice.muted && !voice.paused} />
-        <PhaseChip
-          phase={voice.phase}
-          voiceState={voice.voiceState}
-          pending={voice.pending !== null}
-        />
-        <EarNamedChip on={voice.mode === "auto"} lang={earLangOf(faultLang)} />
-        <HudButton
-          icon={Ear}
-          onClick={() => assistantMode.toggleHandsFree()}
-          // The label says the switch's state; how to talk now goes to the tooltip.
-          title={`Hands-free: speak without repeating the wake word. Now: ${
-            voice.handsFree && !voice.error
-              ? "hands-free · just talk"
-              : voice.awake && !voice.error
-                ? "awake · go ahead"
-                : wakeWord
-                  ? sayWake
-                  : "say your wake word …"
-          }`}
-          active={voice.handsFree}
-          stableLabel="Hands-free"
-          label={voice.handsFree ? "Hands-free on" : "Hands-free off"}
-        />
-        {assistantMode.listenStyle() === "push-to-talk" ? (
-          <HudButton
-            icon={Hand}
-            // Keyboard activation (Enter or Space on the focused button) toggles.
-            onClick={(event) => {
-              if (event.detail === 0) assistantMode.togglePushToTalk();
-            }}
-            onPointerDown={() => assistantMode.holdToTalk(true)}
-            onPointerUp={() => assistantMode.holdToTalk(false)}
-            onPointerLeave={() => assistantMode.holdToTalk(false)}
-            title={
-              prefs.voice.pttKey === "ctrl-space"
-                ? "Hold to talk. Ctrl+Space in this window, Ctrl+Alt+Space toggles from anywhere."
-                : pttKeyHint(prefs.voice.pttKey)
-            }
-            active={talkHeld}
-            flips
-            label={talkHeld ? "listening · release to send" : "hold to talk"}
-          />
-        ) : null}
-        <HudButton
-          icon={voice.paused ? Play : Pause}
-          onClick={() => assistantMode.setPaused(!voice.paused)}
-          active={voice.paused}
-          flips
-          title={pauseTitle({ paused: voice.paused })}
-          label={voice.paused ? "Resume listening" : "Pause listening"}
-        />
-        <HudButton
-          icon={RotateCcw}
-          onClick={() => assistantMode.resetMicrophone()}
-          disabled={Boolean(resetBlocked)}
-          title={resetBlocked || "Close and reopen the microphone"}
-          label="Reset microphone"
-        />
-        {quickOn ? <ListenQuickControls /> : null}
-      </HudGroup>
-
-      {voice.speaking || quickOn ? (
-        <>
-          <HudDivider />
-          <HudGroup label="Speak">
-            {voice.speaking ? (
-              <>
-                <span className="inline-flex h-6 items-center gap-1.5 rounded-ctl border border-primary/40 bg-primary/10 px-2 text-primary">
-                  <Volume2 className="size-3" /> speaking
-                </span>
-                <HudButton
-                  icon={Square}
-                  onClick={() => assistantMode.stopSpeaking()}
-                  title="Stop speaking: silences this reply and keeps listening"
-                  label="Stop speaking"
-                />
-              </>
-            ) : null}
-            {full ? (
-              <HudButton
-                icon={voice.muted ? VolumeX : Volume2}
-                onClick={() => assistantMode.toggleMuted()}
-                active={voice.muted}
-                flips
-                title={
-                  voice.muted
-                    ? "Unmute: brings her voice and the microphone back"
-                    : "Mute: stops her voice and the microphone"
-                }
-                label={voice.muted ? "Unmute voice" : "Mute voice"}
-              />
-            ) : null}
-            {quickOn && namedSpeakerLine({ engine: voice.ttsEngine, voice: voice.ttsVoice }) ? (
+    <NoticeRow>
+      <MicFaultPanel onRetry={() => assistantMode.fixVoice()} />
+      <div className="flex flex-wrap items-center gap-1.5 px-3 pb-2 text-meta-sm empty:hidden">
+        {errorChip.show && voice.error ? (
+          <span
+            data-voice-error-fault={errorFault}
+            className={cn(
+              "inline-flex min-h-6 max-w-full items-center gap-1.5 rounded-ctl border px-2 py-0.5",
+              errorFault === "none"
+                ? "border-primary/30 bg-primary/5 text-primary"
+                : "border-destructive/40 bg-destructive/10 text-destructive",
+            )}
+          >
+            {errorChip.text ? <span className="min-w-0 break-words">{errorChip.text}</span> : null}
+            {/* The Fix control shows only for a defect FRIDAY can repair, and not while a repair is already running. */}
+            {voice.repair.running ? (
               <span
                 role="status"
-                className="voice-speaker-chip inline-flex h-6 max-w-full items-center gap-1.5 truncate rounded-ctl border border-primary/25 bg-primary/5 px-2 text-muted-foreground"
+                className="inline-flex shrink-0 items-center gap-1 px-1.5 py-0.5"
+                aria-label={`Fixing voice: ${voice.repair.step || "working"}`}
               >
-                <Volume2 className="size-3 shrink-0" aria-hidden="true" />
-                <span className="min-w-0 truncate">
-                  {namedSpeakerLine({ engine: voice.ttsEngine, voice: voice.ttsVoice })}
-                </span>
+                <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+                Fixing {voice.repair.step}
               </span>
+            ) : fixable ? (
+              <button
+                type="button"
+                title="Fix voice"
+                className="inline-flex shrink-0 items-center gap-1 rounded-ctl border border-destructive/40 px-1.5 py-0.5 transition-colors hover:bg-destructive/15 active:bg-destructive/25"
+                onClick={() => assistantMode.fixVoice()}
+              >
+                <Wrench className="size-3" />
+                Fix voice
+              </button>
             ) : null}
-            {quickOn ? <SpeakQuickControls voice={voice} /> : null}
-          </HudGroup>
-        </>
-      ) : null}
-
-      <HudDivider />
-      {/* How much FRIDAY may do without asking, and the kill switch */}
-      <HudGroup label="Safety">
-        <AutonomyDial compact />
-      </HudGroup>
-
-      <HudDivider />
-      <HudGroup label="Tools">
-        <VoiceTools tools={tools} shown={shownTools} />
-      </HudGroup>
-
-      <ModeChips handsFree={voice.handsFree} dictating={voice.dictating} />
-      <LatencyChip summary={lastTurn} />
-
-      <RunChip />
-      <VoiceDownloadBar download={voice.download} />
-      {errorChip.show && voice.error ? (
-        <span
-          data-voice-error-fault={errorFault}
-          className={cn(
-            "inline-flex min-h-6 max-w-full items-center gap-1.5 rounded-ctl border px-2 py-0.5",
-            errorFault === "none"
-              ? "border-primary/30 bg-primary/5 text-primary"
-              : "border-destructive/40 bg-destructive/10 text-destructive",
-          )}
-        >
-          {errorChip.text ? <span className="min-w-0 break-words">{errorChip.text}</span> : null}
-          {/* The Fix control shows only for a defect FRIDAY can repair, and not while a repair is already running. */}
-          {voice.repair.running ? (
-            <span
-              role="status"
-              className="inline-flex shrink-0 items-center gap-1 px-1.5 py-0.5"
-              aria-label={`Fixing voice: ${voice.repair.step || "working"}`}
-            >
-              <Loader2 className="size-3 animate-spin" aria-hidden="true" />
-              Fixing {voice.repair.step}
-            </span>
-          ) : fixable ? (
-            <button
-              type="button"
-              title="Fix voice"
-              className="inline-flex shrink-0 items-center gap-1 rounded-ctl border border-destructive/40 px-1.5 py-0.5 transition-colors hover:bg-destructive/15 active:bg-destructive/25"
-              onClick={() => assistantMode.fixVoice()}
-            >
-              <Wrench className="size-3" />
-              Fix voice
-            </button>
-          ) : null}
-        </span>
-      ) : null}
-
-      <WorkingChip />
-      {full ? <VoiceLevelSwitch level={level} onSelect={selectLevel} /> : null}
-    </div>
-  );
-});
-
-/** Under the circuit: a confirmation that waits, the session numbers and the formal status line. */
-const StageFooter = memo(function StageFooter() {
-  const voice = useAssistantSlice(selectFooter, shallowEqual);
-  const faultLang = faultLanguage(usePreferences().voice);
-  return (
-    <div className="flex shrink-0 flex-col gap-2 px-3 pb-3">
-      {voice.pending ? <ConfirmationCard pending={voice.pending} /> : null}
-
-      <div className="flex min-w-0 flex-wrap items-end justify-between gap-4">
-        <SessionNumbers />
-        <p className="shrink-0 text-right font-display text-xs font-bold uppercase tracking-[0.22em] text-primary glow-text">
-          {plainFaultLine(voice.status, faultLang, faultContext(voice))}
-        </p>
+          </span>
+        ) : null}
+        <VoiceDownloadBar download={voice.download} />
       </div>
-    </div>
+    </NoticeRow>
   );
 });
 
@@ -858,7 +822,7 @@ const CaptionStrip = memo(function CaptionStrip({
   muted,
   level,
   panel,
-  onTogglePanel,
+  onType,
   follow,
   copied,
   deleteStep,
@@ -872,7 +836,8 @@ const CaptionStrip = memo(function CaptionStrip({
   muted: boolean;
   level: ChatLevel;
   panel: CaptionPanel;
-  onTogglePanel: (next: Exclude<CaptionPanel, null>) => void;
+  /** Compact has no box to write in: this opens it. */
+  onType: (() => void) | null;
   follow: boolean;
   copied: CopyNote;
   deleteStep: DeleteStep;
@@ -889,23 +854,31 @@ const CaptionStrip = memo(function CaptionStrip({
           label={`diagnostics · ${stateLabel}`}
           title={panel === "diagnostics" ? "Close voice diagnostics" : "Open voice diagnostics"}
           pressed={panel === "diagnostics"}
-          onClick={() => onTogglePanel("diagnostics")}
+          onClick={() => voicePane.toggle("diagnostics")}
         />
         <StripButton
           icon={ListTree}
           label={`pipeline · ${pipelineCount}`}
           title={panel === "pipeline" ? "Close the voice pipeline" : "Open the voice pipeline"}
           pressed={panel === "pipeline"}
-          onClick={() => onTogglePanel("pipeline")}
+          onClick={() => voicePane.toggle("pipeline")}
         />
         <StripButton
           icon={SlidersHorizontal}
           label="engine"
           title={panel === "engine" ? "Close the voice engine" : "Open the voice engine"}
           pressed={panel === "engine"}
-          onClick={() => onTogglePanel("engine")}
+          onClick={() => voicePane.toggle("engine")}
         />
         <span aria-hidden className="h-3.5 w-px bg-primary/15" />
+        {onType ? (
+          <StripButton
+            icon={Keyboard}
+            label="type"
+            title="Type to her instead of speaking"
+            onClick={onType}
+          />
+        ) : null}
         <StripButton
           icon={muted ? VolumeX : Volume2}
           label={muted ? "muted" : "voice"}
@@ -969,11 +942,9 @@ function VoicePanePanel({ panel }: { panel: Exclude<CaptionPanel, null> }) {
 const CaptionBox = memo(function CaptionBox({
   level,
   panel,
-  onTogglePanel,
 }: {
   level: ChatLevel;
   panel: CaptionPanel;
-  onTogglePanel: (next: Exclude<CaptionPanel, null>) => void;
 }) {
   const voice = useAssistantSlice(selectCaptions, shallowEqual);
   const prefs = usePreferences();
@@ -995,8 +966,6 @@ const CaptionBox = memo(function CaptionBox({
   // pipeline panel, where it can be checked, not in the conversation.
   const conversation = voice.captions.filter((caption) => caption.tag !== "ambient");
   const visible = tall ? conversation : conversation.slice(-2);
-  // No layout animation while speech streams in or out.
-  const streaming = Boolean(voice.interim) || voice.speaking;
   // One plain-words fault line for the empty transcript.
   const errorLine = voice.error
     ? plainFaultLine(voice.error, faultLang, faultContext(voice))
@@ -1004,11 +973,49 @@ const CaptionBox = memo(function CaptionBox({
   // The live "you" line, with a placeholder while speech is picked up; nothing is invented once it ends.
   const interimShown = interimPlaceholder(voice.interim, voice.voiceState);
 
+  const stripRef = useRef<HTMLDivElement>(null);
+  const footRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<ComposerHandle>(null);
+  /** "type" was pressed at Compact: the box takes the focus as soon as it stands. */
+  const wantsBox = useRef(false);
+  useDockRows(
+    [stripRef, footRef],
+    // The strip, and from Expanded on the box with one line of text and its padding.
+    () => (stripRef.current?.offsetHeight ?? 0) + (tall ? remPx() * 3.875 + 5 : 0) + 2,
+    `${tall}:${full}`,
+  );
   useEffect(() => {
-    if (!follow) return;
-    const el = scroller.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (!tall || !wantsBox.current) return;
+    wantsBox.current = false;
+    composerRef.current?.focus();
+  }, [tall]);
+  const openBox = useCallback(() => {
+    wantsBox.current = true;
+    selectLevel(2);
+  }, []);
+
+  // The browser stops at the end by itself: asking for the height first would lay the page out again.
+  useLayoutEffect(() => {
+    if (follow && scroller.current) scroller.current.scrollTop = 1e9;
   }, [voice.captions, voice.interim, voice.display, voice.pending, level, tall, follow]);
+  // The box got another height: stay at the newest line, or keep the line he is reading where it is.
+  const following = useRef(follow);
+  useEffect(() => {
+    following.current = follow;
+  }, [follow]);
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let height = el.clientHeight;
+    const ro = new ResizeObserver(() => {
+      const next = el.clientHeight;
+      if (following.current) el.scrollTop = 1e9;
+      else if (next !== height) el.scrollTop += height - next;
+      height = next;
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   useEffect(
     () => () => {
@@ -1053,37 +1060,32 @@ const CaptionBox = memo(function CaptionBox({
   return (
     <div
       className={cn(
-        "hud-panel flex shrink-0 flex-col overflow-hidden rounded-lg transition-[height] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)]",
-        // Open captions or a side pane take 42vh, but never the stage's reserved height
-        // (--friday-voice-stage-min): the graph keeps a readable size and the captions scroll.
-        full
-          ? "voice-glass min-h-0 flex-1"
-          : tall
-            ? "h-[42vh] max-h-[max(6rem,calc(100%_-_var(--friday-voice-stage-min)))]"
-            : "h-[5.6rem]",
-        streaming && "transition-none",
+        "hud-panel flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg",
+        full && "voice-glass",
       )}
     >
-      {full ? null : (
-        <CaptionStrip
-          showing={Boolean(voice.display)}
-          stateLabel={plainStateLabel(voice.voiceState).toLowerCase()}
-          pipelineCount={voice.voiceLogCount}
-          muted={voice.muted}
-          level={level}
-          panel={panel}
-          onTogglePanel={onTogglePanel}
-          follow={follow}
-          copied={copied}
-          deleteStep={deleteStep}
-          onToggleFollow={toggleFollow}
-          onCopy={copyTranscript}
-          onDeleteHeard={deleteHeard}
-        />
-      )}
+      <div ref={stripRef} className="shrink-0">
+        {full ? null : (
+          <CaptionStrip
+            showing={Boolean(voice.display)}
+            stateLabel={plainStateLabel(voice.voiceState).toLowerCase()}
+            pipelineCount={voice.voiceLogCount}
+            muted={voice.muted}
+            level={level}
+            panel={panel}
+            onType={tall ? null : openBox}
+            follow={follow}
+            copied={copied}
+            deleteStep={deleteStep}
+            onToggleFollow={toggleFollow}
+            onCopy={copyTranscript}
+            onDeleteHeard={deleteHeard}
+          />
+        )}
+      </div>
 
       <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+        <div data-glide-text className="relative flex min-h-0 min-w-0 flex-1 flex-col">
           <div
             ref={scroller}
             role="log"
@@ -1107,7 +1109,7 @@ const CaptionBox = memo(function CaptionBox({
               captions={visible}
               interim={interimShown}
               display={voice.display}
-              pending={full ? voice.pending : null}
+              pending={voice.pending}
               layout={full ? "bubble" : "line"}
               showTime={full && prefs.toggles["chatTimestamps"] === true}
               wakeWord={wakeWord}
@@ -1131,37 +1133,85 @@ const CaptionBox = memo(function CaptionBox({
         {panel ? <VoicePanePanel panel={panel} /> : null}
       </div>
 
-      {full ? (
-        <div className="voice-strip flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-primary/15 px-3 py-1">
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-meta-sm text-muted-foreground">
-            <CaptionTools
-              follow={follow}
-              copied={copied}
-              deleteStep={deleteStep}
-              onToggleFollow={toggleFollow}
-              onCopy={copyTranscript}
-              onDeleteHeard={deleteHeard}
-            />
+      <div ref={footRef} data-glide-hold className="shrink-0">
+        {tall ? (
+          <div className="border-t border-primary/15 p-2">
+            <div className={cn(full && "mx-auto w-full max-w-[96rem]")}>
+              {/* Written to her in the voice window: answered aloud, as a spoken line is. */}
+              <Composer
+                ref={composerRef}
+                surface="voice"
+                room={composerRoom}
+                onSend={endReply}
+                onSent={typedTurn}
+                onStop={stopAnswer}
+              />
+            </div>
           </div>
-          <SessionNumbers />
-        </div>
-      ) : null}
+        ) : null}
+        {full ? (
+          <div className="voice-strip flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-primary/15 px-3 py-1">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-meta-sm text-muted-foreground">
+              <CaptionTools
+                follow={follow}
+                copied={copied}
+                deleteStep={deleteStep}
+                onToggleFollow={toggleFollow}
+                onCopy={copyTranscript}
+                onDeleteHeard={deleteHeard}
+              />
+            </div>
+            <div className="flex min-w-0 items-center gap-3">
+              <SessionNumbers />
+              <HudBadge />
+            </div>
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 });
 
+/** A line he writes takes the place of what she is saying, as one he speaks does. */
+const endReply = () => {
+  if (assistantMode.getSnapshot().speaking) assistantMode.stopSpeaking();
+};
+const typedTurn = (text: string) => assistantMode.noteTypedTurn(text);
+const stopAnswer = () => {
+  if (!assistantMode.stopAnswer()) brain.stop("foreground");
+};
+/** The box in the voice window grows to three lines, then scrolls: the captions keep the rest. */
+const composerRoom = () => remPx() * 5.25;
+
+const selectMessages = (state: BrainState) => state.messages;
+const selectBusy = (state: BrainState) => state.activeRunId !== null;
+
 export function AutoMode() {
-  const expanded = useAssistantSlice((state) => state.expanded);
-  const saved = useVoiceLevel();
-  const level = voiceDisplayLevel(saved, expanded);
-  const full = level === 3;
-  const micPanel = <MicFaultPanel onRetry={() => assistantMode.fixVoice()} />;
-  // Diagnostics and the pipeline open beside the captions, never inside them.
-  const [panel, setPanel] = useState<CaptionPanel>(null);
-  const togglePanel = useCallback(
-    (next: Exclude<CaptionPanel, null>) => setPanel((open) => (open === next ? null : next)),
-    [],
+  const framed = useFrameLevel();
+  const own = useVoiceWindowLevel();
+  const level = framed ?? own;
+  const panel = useVoicePane();
+  // The conversation is the same one Chat shows, so it is saved, renamed and switched here too.
+  const { history, view } = useChatHistory(
+    useBrainSlice(selectMessages),
+    useBrainSlice(selectBusy),
   );
+  // One rule with Chat: the open chat is saved first, and a running reply holds the switch.
+  const [held, setHeld] = useState<string | null>(null);
+  const switchChat = useCallback(
+    (id: string) => {
+      const idle = !brain.getSnapshot().activeRunId;
+      if (idle) history.switchTo(id);
+      setHeld(chatSwitchHold(idle).notice);
+    },
+    [history],
+  );
+  const notice = view.notice ?? held;
+  const renaming = view.renamingId
+    ? (view.sessions.find((row) => row.id === view.renamingId) ?? null)
+    : null;
+  // A pane that is open belongs to this window: it is closed when he leaves it.
+  useEffect(() => () => voicePane.set(null), []);
 
   return (
     // Alt+1/2/3 size the voice window only while focus is inside it and not
@@ -1171,7 +1221,7 @@ export function AutoMode() {
       className="friday-voice contents"
       onKeyDown={(event) => {
         if (event.key === "Escape" && panel) {
-          setPanel(null);
+          voicePane.set(null);
           return;
         }
         if (isTypingTarget(event.target)) return;
@@ -1182,32 +1232,43 @@ export function AutoMode() {
         }
       }}
     >
-      {/* The screen is chrome: a stray Ctrl+A or drag must not grey every
+      {/* The bar is chrome: a stray Ctrl+A or drag must not grey every
           label. Captions and the diagnostic panels stay selectable. */}
-      <div className="flex h-full min-h-0 select-none flex-col gap-2">
-        {full ? (
-          // Transcript: the control bar alone, no graphic and no circuit.
-          <div className="hud-panel voice-glass relative flex shrink-0 flex-col rounded-lg">
-            <ControlBar level={level} panel={panel} onTogglePanel={togglePanel} />
-            {micPanel}
-          </div>
-        ) : (
-          /* Stage: the real live graphic, bigger. HUD and stats are flex rows
-             (same tokens as the old overlays) so they never sit on the boxes. */
-          <div className="hud-panel relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg">
-            <ControlBar level={level} panel={panel} onTogglePanel={togglePanel} />
-            {micPanel}
-
-            <div className="relative min-h-0 flex-1 overflow-hidden">
-              <NeuralCircuit large onSelectNode={selectCircuitNode} />
-            </div>
-
-            <StageFooter />
-          </div>
-        )}
-
-        <CaptionBox level={level} panel={panel} onTogglePanel={togglePanel} />
-      </div>
+      <TopBox>
+        <div className="select-none">
+          <ControlBar
+            level={level}
+            panel={panel}
+            sessions={view.sessions}
+            history={history}
+            onSwitchChat={switchChat}
+          />
+          <VoiceNotices />
+          {renaming ? (
+            <RenameChatField key={renaming.id} session={renaming} history={history} />
+          ) : null}
+          {notice ? (
+            <p className="px-3 pb-2 text-meta-sm text-warning" role="status">
+              {notice}{" "}
+              <button
+                type="button"
+                className="underline hover:text-primary"
+                onClick={() => {
+                  setHeld(null);
+                  history.dismissNotice();
+                }}
+              >
+                Dismiss
+              </button>
+            </p>
+          ) : null}
+        </div>
+      </TopBox>
+      <DockBox>
+        <div className="flex min-h-0 flex-1 select-none flex-col">
+          <CaptionBox level={level} panel={panel} />
+        </div>
+      </DockBox>
     </div>
   );
 }

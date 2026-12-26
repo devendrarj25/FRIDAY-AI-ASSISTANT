@@ -35,6 +35,7 @@ export type DraftRefusal =
   | "not-a-plain-question"
   | "needs-live-data"
   | "no-local-or-free-model"
+  | "slow-pc"
   | "no-desktop";
 
 export type DraftStart =

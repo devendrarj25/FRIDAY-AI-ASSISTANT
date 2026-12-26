@@ -96,6 +96,27 @@ describe("pins", () => {
     expect(r.isPinned({ role: "fast", id: "a" })).toBe(false);
   });
 
+  it("the chat model that speaks now is the one that is held, whatever its place in the plan", () => {
+    const { r } = make({ ramGb: 32, vramGb: 24 });
+    // A 24 GB card speaks with its best model; an older install speaks with what it has.
+    r.setVoiceBrain("Big:27b");
+    const big = { id: "big:27b", role: "best" };
+    const light = { id: "light:2b", role: "fast" };
+    expect(r.keepAliveFor(big)).not.toBe(-1);
+    r.setVoiceSession(true);
+    expect(r.isPinned(big)).toBe(true);
+    expect(r.keepAliveFor(big)).toBe(-1);
+    // The light model beside it holds no memory for a job it does not have.
+    expect(r.isPinned(light)).toBe(false);
+    expect(r.isPinned({ id: "ear", role: "speech", kind: "voice-engine" })).toBe(true);
+    r.setVoiceSession(false);
+    expect(r.keepAliveFor(big)).not.toBe(-1);
+    // Nothing known: the light model of the plan is held, as before.
+    r.setVoiceBrain(null);
+    r.setVoiceSession(true);
+    expect(r.isPinned(light)).toBe(true);
+  });
+
   it("the owner's keep-loaded pins a model by tag, whatever its case or :latest", () => {
     const { r } = make();
     r.setOwnerPins(["Qwen3:8B:latest", "", null]);

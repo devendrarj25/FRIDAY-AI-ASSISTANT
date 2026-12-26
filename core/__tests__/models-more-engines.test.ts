@@ -307,8 +307,7 @@ describe("Runner tiles (mounted)", () => {
         models: [],
       })),
     };
-    // The tiles without the ComfyUI panel: a plain wrapper, as the Models page mounts them with `comfy`.
-    view = await mount(createElement(() => LocalRunners({ comfy: false })));
+    view = await mount(createElement(LocalRunners));
     await settle(8);
     const root = view.container;
     // Jan reads as not installed: Install only, never Update beside it.

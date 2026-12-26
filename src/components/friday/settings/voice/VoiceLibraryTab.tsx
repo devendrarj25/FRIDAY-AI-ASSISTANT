@@ -16,13 +16,20 @@ export function VoiceLibraryTab() {
         <LocalVoicePicker />
       </HudPanel>
       <VoiceLibraryPanel />
-      <HudPanel title="Names and words" icon={BookA} hint="how a word is said">
+      <HudPanel
+        title="How words are said"
+        icon={BookA}
+        hint="names, places and the voice Windows uses"
+      >
         <div className="space-y-3">
           <EditField
             label="Voice"
             value={prefs.voice.voiceName}
             onChange={(v) => preferences.setVoice({ voiceName: v })}
           />
+          <p className="text-meta-sm text-muted-foreground">
+            The name of a Windows voice. It speaks only when none of FRIDAY's own voices can.
+          </p>
           <PronunciationSettings />
         </div>
       </HudPanel>

@@ -126,9 +126,12 @@ def winget_id(name: str) -> str | None:
 
 
 # The GPU name and the inference runtimes do not change from one second to the next, but the desktop asks for
-# them on every status poll and each answer runs a program (nvidia-smi can take seconds on a bad driver).
-# They are read off the event loop and remembered for a short while.
+# them on every status poll and each answer runs a program (nvidia-smi can take seconds while a model loads).
+# They are read off the event loop and remembered: a status answer never waits for a new reading. A stale value is
+# returned as it is and read again behind it, so a busy card cannot make "is FRIDAY up" look like "FRIDAY is down".
 HARDWARE_TTL_S = 60.0
+# The very first answer has nothing remembered yet: it waits this long for the reading, then answers without it.
+HARDWARE_FIRST_WAIT_S = 1.0
 
 
 class RuntimeManager:
@@ -137,9 +140,10 @@ class RuntimeManager:
         self.root.mkdir(parents=True, exist_ok=True)
         self.storage = storage
         self._hardware: dict[str, tuple[float, object]] = {}
+        self._reading: dict[str, asyncio.Task] = {}
 
     def _remembered(self, key: str, read, *, now=time.monotonic):
-        """The last answer for `key` while it is fresh, otherwise a new one."""
+        """The last answer for `key` while it is fresh, otherwise a new one (a caller that may wait: a runtime list)."""
         hit = self._hardware.get(key)
         at = now()
         if hit is not None and at - hit[0] < HARDWARE_TTL_S:
@@ -148,11 +152,44 @@ class RuntimeManager:
         self._hardware[key] = (at, value)
         return value
 
+    def _read_behind(self, key: str, read) -> asyncio.Task:
+        """The one reading of `key` in flight, off the event loop; a second asker joins it."""
+        task = self._reading.get(key)
+        if task is not None and not task.done() and task.get_loop() is asyncio.get_running_loop():
+            return task
+
+        async def job() -> None:
+            try:
+                value = await asyncio.to_thread(read)
+            except Exception:
+                # A reading that failed keeps the last good value; the next poll after the TTL tries again.
+                hit = self._hardware.get(key)
+                if hit is not None:
+                    self._hardware[key] = (time.monotonic(), hit[1])
+                return
+            self._hardware[key] = (time.monotonic(), value)
+
+        task = asyncio.get_running_loop().create_task(job())
+        self._reading[key] = task
+        return task
+
+    async def _at_once(self, key: str, read, *, now=time.monotonic):
+        """The last answer for `key` at once; a missing or stale one is read behind the answer."""
+        hit = self._hardware.get(key)
+        if hit is not None and now() - hit[0] < HARDWARE_TTL_S:
+            return hit[1]
+        task = self._read_behind(key, read)
+        if hit is not None:
+            return hit[1]
+        await asyncio.wait({task}, timeout=HARDWARE_FIRST_WAIT_S)
+        hit = self._hardware.get(key)
+        return hit[1] if hit is not None else None
+
     async def hardware_status(self) -> dict:
-        """GPU and inference runtimes for `kernel.status`, off the event loop."""
+        """GPU and inference runtimes for `kernel.status`: what is remembered, None for a value not read yet."""
         gpu, inference = await asyncio.gather(
-            asyncio.to_thread(self._remembered, "gpu", self.gpu_info),
-            asyncio.to_thread(self._remembered, "inference", self.inference_runtimes),
+            self._at_once("gpu", self.gpu_info),
+            self._at_once("inference", self.inference_runtimes),
         )
         return {"gpu": gpu, "inference": inference}
 

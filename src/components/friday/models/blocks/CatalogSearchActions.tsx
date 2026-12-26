@@ -18,7 +18,7 @@ import { useCatalogScope } from "../catalog-scope";
  */
 export function CatalogSearchActions() {
   const { state } = useModelsPage();
-  const { scope, query, setQuery } = useCatalogScope();
+  const { scope, query, setQuery, searchKind } = useCatalogScope();
   const online = scope === "local";
   const canSearch = Boolean(desktopApi()?.searchModels);
   const canAi = Boolean(desktopApi()?.aiSuggestModels);
@@ -32,7 +32,7 @@ export function CatalogSearchActions() {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter") void engine.discover(query);
+                if (e.key === "Enter") void engine.discover(query, "downloads", searchKind);
               }}
               placeholder="Search models… (Enter searches online)"
               aria-label="Search models"
@@ -55,7 +55,7 @@ export function CatalogSearchActions() {
               variant="outline"
               disabled={state.discovering || !canSearch}
               title={canSearch ? undefined : SEARCH_ONLINE_NEEDS_DESKTOP}
-              onClick={() => engine.discover(query)}
+              onClick={() => engine.discover(query, "downloads", searchKind)}
             >
               {state.discovering ? "Searching online…" : "Search online"}
             </Button>
@@ -63,7 +63,7 @@ export function CatalogSearchActions() {
               size="sm"
               variant="outline"
               disabled={state.discovering || !canSearch}
-              onClick={() => engine.discover(query, "latest")}
+              onClick={() => engine.discover(query, "latest", searchKind)}
               title={
                 canSearch
                   ? "Newest releases first, straight from the public index"

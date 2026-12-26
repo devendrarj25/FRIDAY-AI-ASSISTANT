@@ -418,8 +418,8 @@ describe("the real engines behind the pass (fake bridge, no device)", () => {
   const ackOn = () =>
     preferences.update({ voice: { ...DEFAULT_PREFERENCES.voice, instantAck: true } });
 
-  it("with the instant acknowledgement off (the default) no acknowledgement line is made", async () => {
-    expect(DEFAULT_PREFERENCES.voice.instantAck).toBe(false);
+  it("with the instant acknowledgement off no acknowledgement line is made", async () => {
+    preferences.update({ voice: { ...DEFAULT_PREFERENCES.voice, instantAck: false } });
     g.window = bridge();
     const report = await lib.startPrewarm(state);
     expect(report.outcomes.map((o) => `${o.step}:${o.state}`)).toEqual([

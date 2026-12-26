@@ -1218,6 +1218,199 @@ function numCtxFor(row, mem, kind, spareGb, rules) {
   return pick;
 }
 
+/** The terms of config/chat-tiers.json `rules.voiceBrain`, each with the default a table without them gets. */
+function voiceRulesOf(rules) {
+  const v = isRecord(rules?.voiceBrain) ? rules.voiceBrain : {};
+  const by = (table, defaults) =>
+    Object.fromEntries(
+      Object.entries(defaults).map(([k, d]) => [k, num(isRecord(table) ? table[k] : null) ?? d]),
+    );
+  return {
+    ctx: positive(v.ctx) ?? 8192,
+    displayGb: num(v.displayGb) ?? 0.7,
+    displayShare: num(v.displayShare) ?? 0.06,
+    ear: num(v.earVramGb) ?? 2.2,
+    floors: by(v.minTokPerS, { gpu: 20, hybrid: 15, cpu: 10 }),
+
+    oneModelRatio: num(v.oneModelRatio) ?? 0.6,
+    promptTokens: positive(v.promptTokens) ?? 900,
+    prefill: by(v.prefillFactor, { gpu: 30, hybrid: 15, cpu: 5 }),
+    slowFirstWordMs: positive(v.slowFirstWordMs) ?? 3000,
+  };
+}
+
+/**
+ * Installed models the table does not list but knows by family and size (an older qwen3:4b): judged like a row of the
+ * table, so a PC keeps using the better model it already has. They stand in for a planned one and are never planned.
+ */
+function heldRowsOf(installed, cfg) {
+  const { rows } = voiceRowsOf(cfg);
+  const listed = new Set(rows.map((r) => String(r.row.tag).toLowerCase()));
+  // A name without a size (a list that only knows tags) is weighed as a 4-bit build of its parameter count.
+  const guess = (tag) => {
+    const billions = /(?:^|[:-])e?(\d+(?:\.\d+)?)b(?:-|$)/.exec(tag);
+    return billions ? Number(billions[1]) * 0.65 : 0;
+  };
+  const out = [];
+  for (const m of normalizeInstalled(installed, cfg)) {
+    const quality = listed.has(m.tag) ? null : qualityOf(m.tag, cfg);
+    const size = m.weightsGb > 0 ? m.weightsGb : guess(m.tag);
+    if (quality === null || !(size > 0)) continue;
+    out.push({
+      row: {
+        tag: m.tag,
+        downloadGb: size,
+        weightsGb: size,
+        projectorGb: 0,
+        moe: activeFractionOf({ tag: m.tag }) !== null,
+      },
+      quality,
+    });
+  }
+  return out;
+}
+
+/** The rows a spoken turn may use, once per table: every pinned model, then the table's alternatives (never planned). */
+const voiceRowsMemo = new WeakMap();
+function voiceRowsOf(cfg) {
+  const known = voiceRowsMemo.get(cfg);
+  if (known) return known;
+  const fastRows = cfg.tiers.map((t) => tierModels(t, cfg).fast).filter(Boolean);
+  const catalog = [...catalogRows(cfg), ...fastRows];
+  const pinned = new Set(catalog.map((r) => r.tag));
+  const seen = new Set();
+  const rows = [];
+  for (const row of [...catalog, ...knownRows(cfg).values()]) {
+    const quality = qualityOf(row.tag, cfg);
+    if (seen.has(row.tag) || quality === null || !(num(row.downloadGb) > 0)) continue;
+    seen.add(row.tag);
+    rows.push({ row, quality });
+  }
+  const out = { rows, fastRows, pinned };
+  voiceRowsMemo.set(cfg, out);
+  return out;
+}
+
+/**
+ * The brain of spoken turns on this PC: `{ pick, order }`, or null when no row of the table can speak here. `pick` is
+ * the model setup plans, `order` every row that passes the same rule, best first and ending with the light models, so an
+ * install that never fetched the pick speaks with the best one it has instead of loading nothing (the router, the
+ * warm-up and the kernel walk it). Each is `{ tag, device, tokPerS, firstWordMs, numCtx, gpuShare }`.
+ * The rule and its numbers stand in config/chat-tiers.json `rules.voiceBrain`. `env` is chatModelFor's; `best` its winner
+ * (`{ row }`) or null; `earGb` the video memory the live ear takes (measured or planned), undefined when unknown.
+ */
+function voiceBrainFor(
+  env,
+  cfg,
+  { best = null, light = null, earGb, pairFits = () => true, held = [] } = {},
+) {
+  const V = voiceRulesOf(env.rules);
+  const { mem } = env;
+  const ear = num(earGb) ?? V.ear;
+  const card = mem.gpu
+    ? {
+        ...mem.gpu,
+        usableGb: Math.max(
+          0,
+          mem.gpu.totalGb - Math.max(V.displayGb, V.displayShare * mem.gpu.totalGb) - ear,
+        ),
+      }
+    : null;
+  const voiceEnv = {
+    ...env,
+    mem: { ...mem, gpu: card },
+    // the window is the voice's own, the projector sits where Ollama puts it (with the model), no room is kept to grow
+    B: { ...env.B, fitCtx: V.ctx, projectorOnCpu: false },
+    S: { ...env.S, floors: { gpu: 0, hybrid: 0, cpu: 0 } },
+    rules: { ...env.rules, placement: { ...env.rules?.placement, hybridSpareGb: 0 } },
+    diskAvail: Infinity,
+    extraDlGb: 0,
+  };
+  const kinds = card ? new Set(["gpu", "hybrid", "cpu"]) : new Set(["cpu"]);
+  const bwG = card ? gpuBandwidthOf(card, env.S) : 0;
+  const bwC = cpuBandwidthOf(env.f, env.S, env.arm64Native);
+  const moeOf = (row) => row.moe === true || activeFractionOf(row) !== null;
+  const firstWordMs = (row, at) => {
+    const active = weightsOf(row) * env.B.overhead * (activeFractionOf(row) ?? 1);
+    const s =
+      at.kind === "gpu"
+        ? active / bwG / V.prefill.gpu
+        : at.kind === "cpu"
+          ? active / bwC / V.prefill.cpu
+          : active *
+            (at.gpuShare / bwG / V.prefill.gpu + (1 - at.gpuShare) / bwC / V.prefill.hybrid);
+    return Math.round((V.promptTokens * s + 1 / at.tokPerS) * 1000);
+  };
+  // Where a row speaks from: the card, whole or with the rest of a dense model in RAM (0), or RAM alone (1).
+  const judge = (row, ratio = 1) => {
+    const list = placementsOf(row, voiceEnv, kinds).placements;
+    let found = null;
+    for (const at of list) {
+      if (at.tokPerS + 1e-9 < V.floors[at.kind] * ratio) continue;
+      if (at.kind === "hybrid" && moeOf(row)) continue;
+      const group = at.kind === "cpu" ? 1 : 0;
+      if (!found || group < found.group) found = { group, at };
+    }
+    return found;
+  };
+  const rowOf = (row, verdict) => ({
+    tag: row.tag,
+    device: verdict.at.kind,
+    tokPerS: round1(verdict.at.tokPerS),
+    firstWordMs: firstWordMs(row, verdict.at),
+    numCtx: Math.min(
+      V.ctx,
+      verdict.at.kind === "gpu"
+        ? V.ctx
+        : cpuCtxCap(mem.ramTotal, isRecord(env.rules?.numCtx) ? env.rules.numCtx : {}),
+    ),
+    gpuShare: Math.round(verdict.at.gpuShare * 100) / 100,
+  });
+
+  const { rows, fastRows, pinned } = voiceRowsOf(cfg);
+  const found = [];
+  for (const { row, quality } of [...rows, ...held]) {
+    const verdict = judge(row);
+    if (verdict) found.push({ row, quality, verdict });
+  }
+  found.sort(
+    (a, b) =>
+      a.verdict.group - b.verdict.group ||
+      b.quality - a.quality ||
+      KIND_ORDER[a.verdict.at.kind] - KIND_ORDER[b.verdict.at.kind] ||
+      // the light model the tier already names before a second build of the same one
+      Number(b.row.tag === light?.tag) - Number(a.row.tag === light?.tag) ||
+      a.row.downloadGb - b.row.downloadGb ||
+      a.row.tag.localeCompare(b.row.tag),
+  );
+  let top = found.find((x) => pinned.has(x.row.tag) && pairFits(x.row)) || null;
+  // One model for chat and voice when the best one can speak: no second download, no reload between the two.
+  if (best && top && best.row.tag !== top.row.tag && qualityOf(best.row.tag, cfg) === top.quality) {
+    const verdict = judge(best.row, V.oneModelRatio);
+    if (verdict && verdict.group <= top.verdict.group)
+      top = { row: best.row, quality: top.quality, verdict };
+  }
+  const order = found.map((x) => rowOf(x.row, x.verdict));
+  // The light models close the list whatever their estimate: a slow voice beats none.
+  const lightest = [light, ...fastRows].filter(Boolean);
+  for (const row of [...lightest].sort((a, b) => b.downloadGb - a.downloadGb)) {
+    if (order.some((o) => o.tag === row.tag)) continue;
+    const at = bestPlacement(placementsOf(row, voiceEnv, kinds).placements);
+    if (at) order.push(rowOf(row, { at }));
+  }
+  const pick = top
+    ? rowOf(top.row, top.verdict)
+    : order.find((o) => o.tag === light?.tag) || order.find((o) => pinned.has(o.tag)) || null;
+  if (!pick) return null;
+  return {
+    pick,
+    row: top?.row || lightest.find((r) => r.tag === pick.tag) || null,
+    order: [pick, ...order.filter((o) => o.tag !== pick.tag)],
+    slowFirstWordMs: V.slowFirstWordMs,
+    roomGb: card ? card.usableGb : null,
+  };
+}
+
 const WHERE = { gpu: "GPU", hybrid: "GPU+CPU", cpu: "CPU" };
 
 /**
@@ -1236,7 +1429,8 @@ const WHERE = { gpu: "GPU", hybrid: "GPU+CPU", cpu: "CPU" };
  * no tier is planned on the CPU. `options.tiers` overrides the table, `options.diskReserveGb` is disk other downloads
  * of the same setup already take (before the 1.3 factor), `options.measured` is `{ tag: tokensPerSecond }` measured on
  * this PC (a model measured under the floor of its placement is not placed again), `options.speechBudgetGb` stands in
- * for the voice plan's RAM budget. Free memory only adds `warn`.
+ * for the voice plan's RAM budget, `options.installedModels` are the models Ollama holds (they only join the lists of
+ * stand-ins, `chatOrder` and `voiceBrain.order`; the pick is the table's). Free memory only adds `warn`.
  */
 function chatModelFor(facts, options = {}) {
   const f = isRecord(facts) ? facts : {};
@@ -1508,7 +1702,7 @@ function chatModelFor(facts, options = {}) {
     p.kind === "gpu" ? p.gpuNeedGb : p.kind === "cpu" ? p.cpuNeedGb : p.needGb;
   const need = round1(needIn(at));
   const spare = round1(spareOf(at));
-  const numCtx = numCtxFor(main, mem, kind, spareOf(at), rules);
+  let numCtx = numCtxFor(main, mem, kind, spareOf(at), rules);
   const rowOut = (row, p, ctx) => ({
     tag: row.tag,
     sizeGb: row.downloadGb,
@@ -1534,6 +1728,54 @@ function chatModelFor(facts, options = {}) {
       numCtxFor(picked.fast, mem, picked.fastAt.kind, spareOf(picked.fastAt), rules),
     );
   }
+  // The brain of spoken turns, by the rule of `voiceBrainFor`: it takes the place of the tier's light model, or is the
+  // best model itself (then the light model stays as the spare one). It is pulled beside the best model, so the pair must
+  // fit the disk; on a tight one the next row that fits is taken, and the tier's own light model at worst.
+  const held = heldRowsOf(options.installedModels, cfg);
+  const voice = voiceBrainFor(env, cfg, {
+    best: bestFits ? { row: main } : null,
+    light: fastRow,
+    held,
+    // The ear is counted on every card that can carry it, whether its libraries are already there or not, so setup, the
+    // app and a PC that gains them later plan one and the same brain. Through Vulkan the ear stays on the processor.
+    earGb: num(options.earVramGb) ?? (mem.gpu?.backend === "cuda" ? voiceRulesOf(rules).ear : 0),
+    pairFits: (row) =>
+      row.tag === main.tag ||
+      row.tag === fastRow.tag ||
+      (bestFits &&
+        fastRow.tag !== main.tag &&
+        weightsOf(row) <= weightsOf(main) + 1e-9 &&
+        ((num(row.downloadGb) ?? 0) + (num(main.downloadGb) ?? 0)) * diskFactor <=
+          diskAvail + 1e-9),
+  });
+  if (voice?.row && voice.pick.tag !== main.tag && voice.pick.tag !== fastRow.tag) {
+    fastRow = voice.row;
+    fastModel = {
+      tag: voice.row.tag,
+      sizeGb: voice.row.downloadGb,
+      needGb: round1(
+        weightsOf(voice.row) * B.overhead +
+          kvGbOf(voice.row, voice.pick.numCtx, rules) +
+          (num(voice.row.projectorGb) ?? 0) +
+          (voice.pick.device === "cpu" ? B.bufCpu : B.bufGpu),
+      ),
+      device: voice.pick.device,
+      numCtx: voice.pick.numCtx,
+      quant: voice.row.quant ?? null,
+    };
+  }
+  // A best model that also speaks keeps ONE window for both surfaces, sized beside the ear: a larger one would push
+  // layers into RAM as soon as the ear is loaded, and a second one would make Ollama load the model again.
+  if (voice && voice.pick.tag === main.tag && kind === "gpu" && voice.roomGb !== null) {
+    // The ear and the display are already held back, so all of what is left may be the window.
+    const beside = numCtxFor(main, mem, kind, voice.roomGb - at.gpuNeedGb, {
+      ...rules,
+      numCtx: { ...(isRecord(rules.numCtx) ? rules.numCtx : {}), spareShare: 1 },
+    });
+    numCtx = Math.min(numCtx, Math.max(voiceRulesOf(rules).ctx, beside));
+    mainOut.numCtx = numCtx;
+  }
+  if (voice && voice.pick.tag === main.tag) voice.pick.numCtx = numCtx;
   const oneModelClass = picked || lone;
   // The true blocker of the better model: memory (or speed), the free disk, or both, from the flags that decided the pick.
   const pairWhy = (() => {
@@ -1653,7 +1895,7 @@ function chatModelFor(facts, options = {}) {
       pick: fastRow.tag,
       where: WHERE[fastModel.device],
       sizeBytes: sizeBytes(fastRow),
-      note: "the quick lane (voice and short turns)",
+      note: "speaks in Auto mode, and answers short turns",
     });
   chosen.push({
     role: bestFits ? "best" : "fast",
@@ -1701,6 +1943,30 @@ function chatModelFor(facts, options = {}) {
     numCtx,
     // Only two chat models per PC: there is no separate third voice model (the voice lane uses the fast model of the pair, `fastModel`).
     voice: null,
+    // Which of the two answers a spoken turn, and what an install that lacks it speaks with (voiceBrainFor).
+    voiceBrain: voice
+      ? {
+          ...voice.pick,
+          sizeGb:
+            num((voice.row || (voice.pick.tag === main.tag ? main : fastRow))?.downloadGb) ?? null,
+          estimated: true,
+          slowFirstWordMs: voice.slowFirstWordMs,
+          order: voice.order,
+        }
+      : null,
+    // Every model that writes well here, best first: the router and the warm-up take the first one that is installed.
+    chatOrder: [
+      ...new Set([
+        main.tag,
+        ...[
+          ...fits,
+          ...held.filter((x) => place(x.row, kinds, { diskAvail: Infinity }).placements.length > 0),
+        ]
+          .sort((a, b) => b.quality - a.quality)
+          .map((x) => x.row.tag),
+        fastRow.tag,
+      ]),
+    ],
     fastModel,
     bestModel,
     fastPin: pinOf2(fastRow),
@@ -1825,18 +2091,72 @@ function normalizeInstalled(list, cfg) {
   return out;
 }
 
+/**
+ * A PC that already holds a model that can speak keeps it as its voice brain: a better one is named in `voiceBrain.offer`
+ * for the Models page and never pulled beside it by itself. `installed` is normalizeInstalled's list.
+ */
+function keepInstalledVoice(pick, installed, cfg) {
+  const brain = pick.voiceBrain;
+  if (!brain || !pick.fastModel) return pick;
+  const have = new Set(installed.map((m) => m.tag));
+  const held = brain.order.find((o) => have.has(o.tag));
+  if (!held || held.tag === brain.tag) return pick;
+  const { order, slowFirstWordMs, estimated, ...planned } = brain;
+  const row = knownRows(cfg).get(held.tag.toLowerCase());
+  const size = (tag) => num(knownRows(cfg).get(String(tag).toLowerCase())?.downloadGb);
+  const voiceBrain = {
+    ...held,
+    estimated,
+    slowFirstWordMs,
+    order,
+    sizeGb: size(held.tag),
+    offer: planned,
+  };
+  // The best model speaks itself, or the held one is the best model: the light one of the pair stays as planned.
+  if (planned.tag === pick.tag || held.tag === pick.tag) return { ...pick, voiceBrain };
+  return {
+    ...pick,
+    voiceBrain,
+    fastModel: {
+      tag: held.tag,
+      sizeGb: size(held.tag) ?? pick.fastModel.sizeGb,
+      needGb: pick.fastModel.needGb,
+      device: held.device,
+      numCtx: held.numCtx,
+      quant: row?.quant ?? null,
+    },
+    fastPin: null,
+    chosen: pick.chosen.map((c) =>
+      c.role === "fast" && c.pick === pick.fastModel.tag
+        ? {
+            ...c,
+            pick: held.tag,
+            where: WHERE[held.device],
+            sizeBytes: Math.round((size(held.tag) ?? 0) * DISK_GB),
+          }
+        : c,
+    ),
+  };
+}
+
 /** The chat step of the plan: the tier choice, what is installed, and what setup does about it. */
 function planChat(f, deps, ctx) {
   const cfg = loadTiers(deps);
-  const pick = chatModelFor(f, {
+  const planned = chatModelFor(f, {
     ...(cfg ? { tiers: cfg } : {}),
     ...(deps.llamaPin !== undefined ? { llamaPin: deps.llamaPin } : {}),
     ...(isRecord(deps.measured) ? { measured: deps.measured } : {}),
     ...(num(deps.speechBudgetGb) !== null ? { speechBudgetGb: deps.speechBudgetGb } : {}),
     ...(num(ctx.speechVramGb) > 0 ? { speechVramGb: ctx.speechVramGb } : {}),
+    ...(Array.isArray(deps.installedModels) ? { installedModels: deps.installedModels } : {}),
+    // the ear's real use on this card, once it was measured (hardware-plan.json)
+    ...(num(deps.earVramGb) > 0 ? { earVramGb: deps.earVramGb } : {}),
     // what this setup's own downloads take, plus the room the CMD build needs after it (deps.buildReserveGb)
     diskReserveGb: (num(ctx.diskReserveGb) ?? 0) + buildReserveGbOf(deps),
   });
+  const pick = cfg
+    ? keepInstalledVoice(planned, normalizeInstalled(deps.installedModels, cfg), cfg)
+    : planned;
   const base = {
     runner: "ollama",
     ...pick,
@@ -3174,7 +3494,11 @@ function specsFromPlan(plan, options = {}) {
         kind: model.device === "gpu" ? "gpu" : model.device === "hybrid" ? "hybrid" : "cpu",
       };
       if (placement.kind === "hybrid") {
-        const gpuShare = positive(p.gpuShare);
+        // The plan's placement is the best model's; the voice brain beside the ear has a split of its own.
+        const own = model.tag === chat.tag;
+        const gpuShare = positive(
+          own ? p.gpuShare : chat.voiceBrain?.tag === model.tag ? chat.voiceBrain.gpuShare : null,
+        );
         placement = {
           kind: "hybrid",
           ...(gpuShare !== null ? { gpuShare } : {}),
@@ -3184,7 +3508,7 @@ function specsFromPlan(plan, options = {}) {
                 gpuLayers: Math.min(facts.layers, Math.round(gpuShare * facts.layers)),
               }
             : {}),
-          ...(chat.runtime?.nCpuMoe
+          ...(own && chat.runtime?.nCpuMoe
             ? { nCpuMoe: facts ? facts.layers : chat.runtime.nCpuMoe }
             : {}),
         };

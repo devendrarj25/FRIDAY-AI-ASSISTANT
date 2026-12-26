@@ -338,8 +338,8 @@ const GREETING =
   /^(?:hi|hii+|hey|hello|yo|hola|namaste|namaskar|namaskaar|suprabhat|hlo|नमस्ते|नमस्कार|सुप्रभात|good\s+(?:morning|afternoon|evening))[\s!.,।]*$/i;
 const THANKS =
   /^(?:thanks|thank you|thx|ty|shukriya|dhanyavaad|dhanyavad|धन्यवाद|शुक्रिया|great|perfect|nice|awesome|good job|well done)[\s!.,।]*$/i;
-const HOW_ARE_YOU =
-  /^(?:how are you|how'?s it going|kaisi ho|kaise ho|kya haal hai|kya chal raha hai|कैसे हो|क्या हाल है|you (?:there|awake|up))(?:\s+(?:today|doing|now))?[\s!.,।]*$/i;
+export const HOW_ARE_YOU =
+  /^(?:(?:hey|hi|aur|and|और|friday|tum|tu|aap|तुम|तू|आप)[\s,]+){0,2}(?:how are you|how'?s it going|kaisi (?:ho|hain?)|kaise (?:ho|hain?)|kya haal hai|kya chal raha hai|कैसे (?:हो|हैं)|कैसी (?:हो|हैं)|क्या हाल है|you (?:there|awake|up))(?:[\s,]+(?:today|doing|now|friday|tum|aap|aaj|yaar|तुम|आप|आज|यार)){0,2}[\s!.,?।]*$/i;
 const WHO_ARE_YOU = /\b(who are you|what are you|your name|tum kaun ho|introduce yourself)\b/i;
 const WHO_OWNS =
   /\b(who owns (you|friday)|who made you|who created you|who (is|'s) your (owner|creator|maker)|kisne (banaya|banayi)|copyright|publisher)\b/i;

@@ -221,6 +221,7 @@ describe("the optional planned set follows the PC", () => {
       "silero-vad",
       "smart-turn",
       "faster-whisper-small",
+      "friday-live-voice",
       "supertonic-3",
       "hindi-ear",
       "hindi-punct",
@@ -320,7 +321,7 @@ describe("the voice plan carries them as optional items with a fallback", () => 
     expect(weights.planFallback("denoise-gtcrn")).toMatch(
       /FRIDAY Denoise when it is installed, else the browser's own noise filter/,
     );
-    expect(weights.planFallback("speaker-wespeaker")).toMatch(/no speaker check/);
+    expect(weights.planFallback("speaker-wespeaker")).toMatch(/the basic owner check/);
     for (const id of ["denoise-gtcrn", "denoise-dpdfnet", "speaker-wespeaker"])
       expect(weights.isPlanOptional(id)).toBe(true);
   });

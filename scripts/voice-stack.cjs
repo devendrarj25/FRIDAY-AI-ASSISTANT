@@ -536,6 +536,7 @@ function languageRows({
   };
   add("hindi ears (STT)", ["hindi-ear"], ["numpy", "onnxruntime"], ["onnx_asr"]);
   add("hindi fallback ear", ["hindi-fallback-ear"], ["faster_whisper"]);
+  add("live voice (TTS)", ["friday-live-voice"], ["onnxruntime", "sentencepiece"]);
   add("hindi speaking (TTS)", ["supertonic-3"], ["supertonic"]);
   add("hindi light TTS", ["hindi-light-tts"], []);
   add("hindi punctuation", ["hindi-punct"], ["sentencepiece"]);
@@ -960,6 +961,7 @@ function inventory({
     ["kernel/hindi_ear.py", "Hindi ear (IndicConformer int8)"],
     ["kernel/whisper_ears.py", "Hinglish ear and Hindi fallback (faster-whisper folders)"],
     ["kernel/hindi_punct.py", "Hindi punctuation (sentencepiece)"],
+    ["kernel/tts_pocket.py", "FRIDAY Voice Live (streamed speech)"],
     ["kernel/tts_hindi_light.py", "light Hindi voice (speak-pcm engine hindi-light)"],
     ["kernel/router.py", "model router"],
     ["kernel/privacy.py", "privacy firewall"],

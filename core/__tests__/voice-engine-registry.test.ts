@@ -218,10 +218,15 @@ describe("usable means a wrapper and a self-test, never a hope", () => {
         "TigreGotico/audiosronnx-gtcrn",
         "bjollans/whisper-large-v3-vaani-hindi-ct2",
         "nikh360pro/capsbro-hinglish-ct2",
-        "onnx-community/wespeaker-voxceleb-resnet34-LM",
+        "Wespeaker/wespeaker-ecapa-tdnn512-LM",
         "soniqo/Nemotron-3.5-ASR-Streaming-Multilingual-0.6B-ONNX-INT8",
+        "btxev3/pocket-tts-onnx",
       ].sort(),
     );
+    const live = voiceEngineById.get("friday-live-voice")!;
+    expect(isUsable(live)).toBe(true); // it has its runtime, says a word in its self-test and is the voice by default
+    expect(live.status).toBe("installed-by-default");
+    expect(pins.SELF_TESTS[live.pinRepo!]).toMatchObject({ kind: "speaks", wrapper: live.wrapper });
     expect(weights.EXTRA_MODELS.map((row) => row.catalogId)).toEqual(
       expect.arrayContaining([
         "denoise-dpdfnet",
@@ -741,6 +746,7 @@ describe("hosted lanes and last-resort rungs are rows, with honest words", () =>
     }
     const ears = lanes.filter((row) => row.lane!.stage === "ear" && row.lane!.connected);
     expect(ears.map((row) => row.lane!.id).sort()).toEqual([
+      "gemini",
       "groq",
       "openai",
       "openrouter",

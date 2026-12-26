@@ -174,6 +174,7 @@ extraResources:
       - "mcp-surface.json"
       - "memory-consolidation.json"
       - "memory-cues.json"
+      - "model-runners.json"
       - "models.yaml"
       - "net-line-tiers.json"
       - "production-capability-map.json"

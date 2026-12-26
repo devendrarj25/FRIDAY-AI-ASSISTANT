@@ -43,7 +43,10 @@ export function TurnTrace({ runId }: { runId: string }) {
   if (!lanes.length && !isRunning) return null;
 
   // The turn clock's own record of this run: the three slowest stages, from the redacted run trace.
-  const slowest = [...buildRunTrace(runId).stages].sort((a, b) => b.ms - a.ms).slice(0, 3);
+  // Read only while the panel that shows them is open: the strip itself is drawn again as the turn goes on.
+  const slowest = popoverOpen
+    ? [...buildRunTrace(runId).stages].sort((a, b) => b.ms - a.ms).slice(0, 3)
+    : [];
 
   const latestStep = steps[steps.length - 1];
   const totalMs = lanes.reduce((sum, l) => sum + (l.ms ?? 0), 0);

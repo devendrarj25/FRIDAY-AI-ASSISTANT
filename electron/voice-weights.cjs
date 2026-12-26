@@ -30,6 +30,9 @@ const STT_FALLBACK_REPOS = {
   "large-v3-turbo": ["dropbox-dash/faster-whisper-large-v3-turbo"],
 };
 
+/** FRIDAY Voice Live, her voice while it is being made (kernel/tts_pocket.py); its folder is `<root>/models/friday-live-voice`. */
+const LIVE_VOICE_REPO = "btxev3/pocket-tts-onnx";
+
 /** The neural voice repository; its folder is `<root>/models/supertonic-3`. */
 const TTS_REPO = "Supertone/supertonic-3";
 
@@ -60,8 +63,8 @@ const DENOISE_REPO = "Ceva-IP/DPDFNet";
 /** The tiny streaming denoiser (FRIDAY Denoise Lite) in `<root>/models/denoise-gtcrn`; setup fetches it on every profile, and it is used only when the listening plan or `ears.denoise` names it. */
 const GTCRN_REPO = "TigreGotico/audiosronnx-gtcrn";
 
-/** The optional speaker-verification candidate in `<root>/models/speaker-wespeaker`. */
-const SPEAKER_REPO = "onnx-community/wespeaker-voxceleb-resnet34-LM";
+/** The speaker model of the owner check in `<root>/models/speaker-wespeaker` (the folder keeps its name from the file before). */
+const SPEAKER_REPO = "Wespeaker/wespeaker-ecapa-tdnn512-LM";
 
 /** The optional Hindi large-v3 fine-tune (a candidate, never a default) in `<root>/models/hindi-vaani-ear`. */
 const HINDI_VAANI_REPO = "bjollans/whisper-large-v3-vaani-hindi-ct2";
@@ -113,9 +116,10 @@ const STREAM_EAR_FALLBACK = "the turn-by-turn ears (the speech model and the Hin
  *     the listening plan picks it for a loud room, and the batch reader and the streaming ear read it when `ears.denoise` names it;
  *   · denoise-dpdfnet (FRIDAY Denoise, 10 MB) goes on the balanced and quality profiles (a strong PC picks it first); the
  *     lite profile leaves it on demand;
- *   · speaker-wespeaker (FRIDAY Speaker, 6.7 MB) is the speaker model kernel/ear_scene.py and the voice check read;
+ *   · speaker-wespeaker (FRIDAY Speaker, 25 MB) is the speaker model kernel/ear_scene.py and the owner check (kernel/voice_enroll.py) read;
  */
 const OPTIONAL_PLAN_FALLBACKS = {
+  "friday-live-voice": "FRIDAY Voice (Supertonic)",
   "hinglish-ear": "the Hindi ear and the speech model of today (Roman Hinglish is read by them)",
   "hindi-fallback-ear": "the Hindi ear and the speech model of today",
   "hindi-light-tts": "FRIDAY Voice (Supertonic) in Hindi",
@@ -123,7 +127,7 @@ const OPTIONAL_PLAN_FALLBACKS = {
   "denoise-dpdfnet":
     "FRIDAY Denoise Lite, else the browser's own noise filter, until it is installed",
   "speaker-wespeaker":
-    "no speaker check (every voice is heard as the owner's) until it is installed",
+    "the basic owner check (weaker, no download) until it is installed",
   "faster-whisper-large-v3-turbo": "the live speech model of this PC (small) for the final pass",
   "parakeet-ear": "the speech model of today for English",
   "hinglish-ear-pro": "the Hinglish ear (Swift) and the speech model of today",
@@ -187,6 +191,13 @@ const EXTRA_MODELS = [
     rowId: "hindi-punct-pin",
     label: "FRIDAY Punctuate Hindi",
     kind: "stt",
+  },
+  {
+    catalogId: "friday-live-voice",
+    repo: LIVE_VOICE_REPO,
+    rowId: "friday-live-voice-pin",
+    label: "FRIDAY Voice Live",
+    kind: "tts",
   },
   {
     catalogId: "hindi-light-tts",
@@ -806,8 +817,8 @@ function sttPlan(model, root) {
  * A second road to the same pinned weights: ModelScope holds copies of the five Systran faster-whisper repositories under
  * the same names (tiny, base, small, medium, large-v3). All 21 pinned files were compared on 2026-11-28 against the
  * pins: the SHA-256 and byte count ModelScope lists for each equal the pin, and a download of three files was hashed
- * here and matched. The same day every file of Supertone/supertonic-3 (17), onnx-community/wespeaker-voxceleb-resnet34-LM
- * (3) and the turbo speech model (5, under its old publisher name) was downloaded from ModelScope and hashed: all equal the pin. The mirror is NOT part of `sttPlan().sources` (the first road stays Hugging Face, exactly as it
+ * here and matched. The same day every file of Supertone/supertonic-3 (17)
+ * and the turbo speech model (5, under its old publisher name) was downloaded from ModelScope and hashed: all equal the pin. The mirror is NOT part of `sttPlan().sources` (the first road stays Hugging Face, exactly as it
  * was); `sttSourcesWithMirror` is the one place that adds it, behind Hugging Face, and moves it first only when the
  * Doctor reach probe says Hugging Face is down. A file is accepted only when it matches the pinned SHA-256 and size,
  * so a wrong or moved mirror file is refused like any other source. `Revision=master` is a moving name on purpose:
@@ -820,7 +831,6 @@ const HUGGING_FACE_HOST = "huggingface.co";
 const MODELSCOPE_REPOS = new Set([
   ...["tiny", "base", "small", "medium", "large-v3"].map((size) => STT_REPOS[size]),
   "Supertone/supertonic-3",
-  "onnx-community/wespeaker-voxceleb-resnet34-LM",
   // The turbo pin is the renamed repository; ModelScope still holds it under the first publisher name.
   "dropbox-dash/faster-whisper-large-v3-turbo",
 ]);
@@ -1659,6 +1669,7 @@ const VOICE_PACKS = [
       { id: "silero-vad" },
       { id: "smart-turn" },
       { id: "faster-whisper-small", swap: "english-ear" },
+      { id: "friday-live-voice" },
       { id: "supertonic-3" },
     ],
   },
@@ -1669,6 +1680,7 @@ const VOICE_PACKS = [
       { id: "hindi-ear" },
       { id: "hindi-punct" },
       { id: "hindi-light-tts" },
+      { id: "friday-live-voice" },
       { id: "supertonic-3" },
       { id: "hindi-fallback-ear" },
     ],
@@ -1683,6 +1695,7 @@ const VOICE_PACKS = [
       { id: "silero-vad" },
       { id: "smart-turn" },
       { id: "faster-whisper-small", swap: "english-ear" },
+      { id: "friday-live-voice" },
       { id: "supertonic-3" },
     ],
   },
@@ -1786,6 +1799,7 @@ const FRIDAY_IDENTITY = {
   "moonshine-ear": ["friday-ear-quick", "FRIDAY Ear Quick"],
   "moonshine-ear-vocab": ["friday-ear-quick-vocab", "FRIDAY Ear Quick Vocabulary"],
   "hinglish-ear-pro": ["friday-ear-hinglish-pro", "FRIDAY Ear Hinglish Pro"],
+  "friday-live-voice": ["friday-voice-live", "FRIDAY Voice Live"],
   "supertonic-3": ["friday-voice", "FRIDAY Voice"],
   "silero-vad": ["friday-listen-gate", "FRIDAY Listen Gate"],
   "smart-turn": ["friday-turn", "FRIDAY Turn"],
@@ -2133,7 +2147,7 @@ const LARGE_V3_MIN_VRAM_GB = 8;
 function residentNeedGb(size) {
   const gbOf = (id) => manifestOf(id)?.minRamGb || 0;
   return round1(
-    gbOf(STT_CATALOG[size]) + gbOf("supertonic-3") + gbOf("silero-vad") + gbOf("smart-turn"),
+    gbOf(STT_CATALOG[size]) + gbOf("friday-live-voice") + gbOf("silero-vad") + gbOf("smart-turn"),
   );
 }
 const LANGUAGE_PACKS = ["voice-pack-english", "voice-pack-hindi", "voice-pack-hinglish"];
@@ -2168,7 +2182,7 @@ function listeningPcClass({ cpuClass = null, threads = null, ramGb = null, gpu =
  *   Roman Hinglish ear   hinglish-ear-pro when the tier plans it and the speech budget carries it, else hinglish-ear (Swift)
  *   noise clean-up       the cleaner the listening plan picks first for this PC class (audio-plan.ts): DPDFNet2 on a strong
  *                        PC, GTCRN (0.5 MB) on every other
- *   speaker check        speaker-wespeaker (owner versus another voice, kernel/ear_scene.py)
+ *   speaker check        speaker-wespeaker (owner versus another voice, kernel/voice_enroll.py and kernel/ear_scene.py)
  *   English final        the tier's English ear (parakeet on the CPU tiers; the live Whisper ear on G6), never on the lite
  *                        profile, where the tiny English ear of voiceInstallPlan serves instead
  *   CPU promotion        the large-v3-turbo weights the bench opens, only while the bench is pending
@@ -2250,7 +2264,9 @@ function speakingVoiceLine(speechTier) {
   const chain = Array.isArray(speechTier?.tts?.chain) ? speechTier.tts.chain : [];
   const [first, ...rest] = chain;
   const name = (link) =>
-    link.id === "windows-sapi" ? `${link.id} (the Windows voice)` : `${link.id} (FRIDAY Voice)`;
+    link.id === "windows-sapi"
+      ? `${link.id} (the Windows voice)`
+      : `${link.id} (${fridayNameOf(link.id) || "FRIDAY Voice"})`;
   const why = SPEECH_TIER_WORDS[speechTier?.tier];
   return `speaking voice: ${first ? name(first) : "none"}${
     rest.length ? `; ${rest.map(name).join(", then ")} takes over only if it cannot speak` : ""
@@ -2303,11 +2319,12 @@ function speechTierPlan(total, vram, gpuInfo, choice) {
     streaming: cell(STREAM_EAR_ID),
     languageAuto: { id: "script-ratio-lid", streamingLid: STREAM_EAR_ID },
   };
-  // The voice chain this PC plans: FRIDAY Voice (Supertonic 3), then Windows SAPI. Kokoro and its eSpeak NG data are not
+  // The voice chain this PC plans: FRIDAY Voice Live, then FRIDAY Voice (Supertonic 3), then Windows SAPI. Kokoro and its eSpeak NG data are not
   // planned (no working runner: `budgetFor` records that in `decisions`); their pins and the product code stay.
   const tts = {
     chain: [
-      { id: "supertonic-3", role: "first", label: "Roman Hinglish default" },
+      { id: "friday-live-voice", role: "first", label: "Hinglish and English, live" },
+      { id: "supertonic-3", role: "second", label: "Roman Hinglish" },
       { id: "windows-sapi", role: "last resort" },
     ],
     fastVoice: "hindi-light-tts",
@@ -2320,7 +2337,7 @@ function speechTierPlan(total, vram, gpuInfo, choice) {
         "roman Hindi words to Devanagari",
         "numbers and dates read out",
       ],
-      note: "kernel/voice_text_frontend.py converts Roman Hinglish text before Supertonic speaks it",
+      note: "kernel/voice_text_frontend.py converts Roman Hinglish text before a voice speaks it",
     },
   };
   // Slow or heavy voices are never fetched by setup: the owner installs them from the Models page.
@@ -2555,6 +2572,7 @@ function budgetFor(totalRamGb, _freeRamGb, vramGb, gpuInfo = {}, options = {}) {
     "silero-vad",
     "smart-turn",
     ear,
+    "friday-live-voice",
     "supertonic-3",
     "hindi-ear",
     ...(hindiPunct ? ["hindi-punct"] : []),
@@ -2597,7 +2615,8 @@ function budgetFor(totalRamGb, _freeRamGb, vramGb, gpuInfo = {}, options = {}) {
   });
   const residents = [
     { role: "live-ear", id: ear, gb: manifestOf(ear)?.minRamGb ?? 0 },
-    { role: "voice", id: "supertonic-3", gb: manifestOf("supertonic-3")?.minRamGb ?? 0 },
+    // One voice is held at a time: Supertonic is loaded only when it has to speak.
+    { role: "voice", id: "friday-live-voice", gb: manifestOf("friday-live-voice")?.minRamGb ?? 0 },
     {
       role: "helpers",
       id: "silero-vad+smart-turn",
@@ -2947,7 +2966,7 @@ function budgetForProbe(probe, options = {}) {
 
 /**
  * The live streaming ear under `voice.streamEngine` "auto" (the shipped default): on only when this PC has at least
- * 12 GB of RAM and 4 cores AND a first-run self-bench of the ear (10 synthetic chunks of 320 ms, kernel/stream_ear.py
+ * 4 cores AND a self-bench of the ear (10 synthetic chunks of 320 ms, kernel/stream_ear.py
  * `self_bench`) computes a chunk in 160 ms or less at the 95th percentile, half of real time. A named engine is the
  * owner's choice and is never gated; "off" is always off. electron/stt.cjs stores the bench and re-runs it when the
  * hardware facts change.
@@ -3505,6 +3524,7 @@ function voiceInstallPlan(root, probe, deps = {}) {
   const ROLE = {
     "silero-vad": "voice activity",
     "smart-turn": "turn detection",
+    "friday-live-voice": "live voice",
     "supertonic-3": "voice",
     "hindi-ear": "Hindi ear",
     "hindi-punct": "Hindi punctuation",

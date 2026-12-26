@@ -74,7 +74,7 @@ import { models } from "./models-engine";
 import { readLocalState, restoreFromDisk, writeState } from "./persist";
 import { shouldWriteLessons } from "./settings-runtime";
 import { bootRuntime, completeTurn } from "./runtime";
-import { settleInterrupted, toolActivity } from "./chat-turn";
+import { settleInterrupted, toolActivity, toolTitle, typedLanguageLine } from "./chat-turn";
 import {
   kindOfTool,
   kindOfRecalled,
@@ -147,6 +147,8 @@ import { appendTraceStep, completeRunningStep, type TurnTraceStep } from "./brai
 import { turnDone, turnMark, turnTimingEnabled, withDeadline } from "./brain/turn-timing";
 import { dispatchPluginHook } from "./plugin-hooks";
 import { openingLine, type SocialContext, voiceModeBlock } from "./conversation-style";
+import { cleanMood, type VoiceMood } from "./voice-engine/identity-prefs";
+import { SPOKEN_LIMITS, spokenManner, type ReplyLength } from "./voice-engine/spoken-manner";
 import { stripDeliveryTags, stripDeliveryTagsLive } from "./voice-engine/delivery-tags";
 import { recallArc } from "./conversation-arc";
 import { userProfileDigest, vocative } from "./brain/user-profile";
@@ -235,7 +237,7 @@ export function taskRoutingFor(
 ): { modelIds: string[] } | null {
   if (options.modelIds?.length || options.routingContract) return null;
   try {
-    const snapshot = usageRegistry.getSnapshot();
+    const snapshot = usageRegistry.snapshotFor(surface);
     if (snapshot.selected.length) return null;
     // Manual and Multi treat a list as the whole pool; a preference must not become that.
     if (snapshot.routeMode === "manual" || snapshot.routeMode === "multi") return null;
@@ -257,6 +259,13 @@ export type RoutingSurface = "voice" | "chat";
 /** Spread this into the options of every spoken send: `brain.send(text, { ...VOICE_SEND })`. */
 export const VOICE_SEND = { routingSurface: "voice" } as const;
 
+/** What the turn trace says when the voice mode placed the brain. */
+const VOICE_ROUTE_NOTE = {
+  "local-only": "voice mode Local: local engines only",
+  "cloud-only": "voice mode Cloud: cloud models only",
+  hybrid: "voice mode Hybrid: this PC first, then the cloud",
+} as const;
+
 /** Fails safe: anything that is not exactly "voice" is chat (Auto mode alone never makes a send spoken). */
 export function resolveSurface(raw: unknown): RoutingSurface {
   return raw === "voice" ? "voice" : "chat";
@@ -276,6 +285,17 @@ export function scrubSendContext(raw: unknown): string {
   return clean.trim().slice(0, SEND_CONTEXT_MAX);
 }
 
+/** The spoken length of this turn, and the mood when the owner picked one (Auto keeps one tone line, so the prompt holds). */
+function ownerManner(): { length?: ReplyLength; mood?: VoiceMood } {
+  try {
+    const voice = preferences.getSnapshot().voice;
+    const mood = cleanMood(voice.voiceMood);
+    return { length: spokenManner(voice).length, ...(mood ? { mood } : {}) };
+  } catch {
+    return {}; // preferences are unavailable in some previews
+  }
+}
+
 /**
  * The two spoken-turn lines every plain model call and every full turn shares: the reply language the ear heard
  * (empty when Settings pins one) and the voice-mode block. One place, so a draft, a quick-lane answer and the
@@ -287,8 +307,14 @@ function turnVoiceParts(
 ): { languageLine: string; voiceBlock: string } {
   const pinned = replyIdentity.getSnapshot().profile.replyLanguage !== "follow-user";
   return {
-    languageLine: replyLanguageLine(hints, pinned),
-    voiceBlock: options.voice ? voiceModeBlock({ deliveryTags: options.deliveryTags }) : "",
+    languageLine: replyLanguageLine(hints, pinned, options.voice ? "voice" : "chat"),
+    voiceBlock: options.voice
+      ? voiceModeBlock({
+          deliveryTags: options.deliveryTags,
+          ...ownerManner(),
+          ...(pcModelPlan.slowVoice() ? { brief: true } : {}),
+        })
+      : "",
   };
 }
 
@@ -374,7 +400,8 @@ export function withRoutingDefaults(options: {
   let modelIds = options.modelIds;
   let routingContract = options.routingContract;
   try {
-    const snapshot = usageRegistry.getSnapshot();
+    // A spoken turn carries the choice of voice mode, which follows chat until the owner gives it its own.
+    const snapshot = usageRegistry.snapshotFor(options.routingSurface ?? "chat");
     if (!routeMode) routeMode = snapshot.routeMode;
     // A provider named in the prompt replaces the picker's picks for this turn.
     if (!modelIds?.length && !options.providerIds?.length && snapshot.selected.length)
@@ -447,7 +474,10 @@ import { kernelApi } from "./kernel-api";
 import { composer } from "./composer";
 import { mergeTurnExtra, turnAwarenessExtra } from "./turn-awareness";
 import { identity as replyIdentity } from "./brain/identity";
+import { pcModelPlan } from "./pc-model-plan";
+import { devanagariShare, romanChatText } from "./voice-engine/roman-caption";
 import {
+  asksForDevanagari,
   CLARIFY_WINDOW_MS,
   cleanTurnHints,
   clarificationLine,
@@ -607,6 +637,10 @@ export type Run = {
   turnId?: string;
   /** The lane this run took. */
   lane?: "quick" | "full";
+  /** What the check of the finished answer said, for the HUD. Absent for a run that was not checked. */
+  check?: { state: "passed" | "repaired" | "failed"; at: number };
+  /** The last tool the model called in this run, by the name it was called with. */
+  tool?: string;
 };
 
 export function accessBadge(entry: { access?: string; type?: string | null }): string {
@@ -806,7 +840,15 @@ export type BrainState = {
   checkingUpdates: boolean;
   schedule: ScheduledJob[];
   log: BrainLog[];
-  stats: { requests: number; toolCalls: number; approvals: number; lessons: number; avgMs: number };
+  stats: {
+    requests: number;
+    toolCalls: number;
+    approvals: number;
+    lessons: number;
+    avgMs: number;
+    /** How long the last finished turns took, oldest first (at most RECENT_TURNS); absent in an older save. */
+    recentMs?: number[];
+  };
   /**
    * Per run: a private toolkit action's output for the owner's eyes in that reply's bubble only, and suggested replies
    * ("Install qpdf") the chat shows as buttons. Kept in memory for the last few runs, never saved with the chat, never
@@ -826,6 +868,10 @@ export type TurnExtras = {
 };
 /** Runs whose extras are kept. */
 const TURN_EXTRAS_KEPT = 12;
+/** Finished turns whose duration is kept for the HUD's median. */
+const RECENT_TURNS = 20;
+/** Steps the first word of an answer ends: the wait for a model, a tool the model called, a check that asked again. */
+const ENDS_WITH_FIRST_WORD = new Set(["router.select", "execution.runners", "verify.answer"]);
 
 /* --------------------------------------------------------------- utilities */
 
@@ -1300,6 +1346,9 @@ const WHY_FAILED =
 /** How long a yes still belongs to the line FRIDAY asked about. */
 const CONFIRM_WAIT_MS = 120_000;
 
+/** The reply that is streaming: which message it is, and its words so far (delivery tags already gone). */
+export type LiveText = { runId: string; messageId: string; text: string };
+
 class BrainStore {
   private listeners = new Set<() => void>();
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -1567,30 +1616,82 @@ class BrainStore {
     return this.snapshot;
   };
 
-  /** Streamed words reach the screen at most this often; every other change is published at once. */
+  /** Streamed words reach the text listeners at most this often; every other change is published at once. */
   private static readonly DELTA_EMIT_MS = 40;
+  /** While only words arrive, the whole state is still published this often, so a reader of the state is never far off. */
+  private static readonly DELTA_STATE_MS = 500;
   private deltaEmitAt = 0;
+  private stateEmitAt = 0;
+  private textListeners = new Set<() => void>();
+  private liveText: LiveText | null = null;
+
+  /**
+   * The words of the reply that is streaming. They have a channel of their own: a token changes one text, so it wakes
+   * the line that shows it (and the voice that says it), never the menus, the header or the HUD.
+   */
+  subscribeText = (listener: () => void) => {
+    this.textListeners.add(listener);
+    return () => {
+      this.textListeners.delete(listener);
+    };
+  };
+
+  /** The reply that is streaming now, or null. The object is the same one until the words change. */
+  getText = (): LiveText | null => {
+    const runId = this.state.activeRunId;
+    if (!runId) return (this.liveText = null);
+    // The streaming bubble is at the end of the thread.
+    const messages = this.state.messages;
+    for (let at = messages.length - 1; at >= 0; at -= 1) {
+      const row = messages[at]!;
+      if (row.role !== "friday" || row.runId !== runId) continue;
+      const held = this.liveText;
+      if (held && held.messageId === row.id && held.text === row.text) return held;
+      return (this.liveText = { runId, messageId: row.id, text: row.text });
+    }
+    return (this.liveText = null);
+  };
   private deltaTimer: ReturnType<typeof setTimeout> | null = null;
   private deltaDirty = false;
 
   /**
-   * A token changes the state at once (the text is exact) but is published to the listeners at most once per
+   * A token changes the state at once (the text is exact) but is published to the text listeners at most once per
    * DELTA_EMIT_MS: the first token of a burst goes out immediately, the rest ride one timer that exists only
-   * while a reply streams. Done, error, stop and every other emit publish the latest state and cancel it.
+   * while a reply streams. Done, error, stop and every other emit publish the latest state and cancel it. A token that
+   * changed more than the words (`structural`: the first one, or another model took over) publishes the state too.
    */
-  private emitDelta() {
+  private emitDelta(structural = false) {
+    if (structural) {
+      this.emit(false);
+      return;
+    }
     const wait = BrainStore.DELTA_EMIT_MS - (Date.now() - this.deltaEmitAt);
     if (wait <= 0) {
-      this.emit(false);
+      this.emitText();
       return;
     }
     this.deltaDirty = true;
     if (this.deltaTimer === null) {
       this.deltaTimer = setTimeout(() => {
         this.deltaTimer = null;
-        this.emit(false);
+        this.emitText();
       }, wait);
     }
+  }
+
+  /** Only words changed: the text listeners hear of it, and now and then everybody. */
+  private emitText() {
+    if (Date.now() - this.stateEmitAt >= BrainStore.DELTA_STATE_MS) {
+      this.emit(false);
+      return;
+    }
+    if (this.deltaTimer !== null) {
+      clearTimeout(this.deltaTimer);
+      this.deltaTimer = null;
+    }
+    this.deltaEmitAt = Date.now();
+    this.deltaDirty = true;
+    this.textListeners.forEach((l) => l());
   }
 
   private emit(persist = true) {
@@ -1599,9 +1700,11 @@ class BrainStore {
       this.deltaTimer = null;
     }
     this.deltaEmitAt = Date.now();
+    this.stateEmitAt = this.deltaEmitAt;
     this.deltaDirty = false;
     this.snapshot = { ...this.state };
     this.listeners.forEach((l) => l());
+    this.textListeners.forEach((l) => l());
     if (persist) this.persist();
   }
 
@@ -1785,7 +1888,7 @@ class BrainStore {
         run,
         event.replace ? String(event.text || "") : (this.rawAnswers.get(run.id) ?? "") + event.text,
       );
-      const shown = stripDeliveryTagsLive(raw);
+      const shown = this.onScreen(run, stripDeliveryTagsLive(raw));
       // The streaming bubble is at the end of the thread: search from the end and replace that one entry.
       let at = this.state.messages.length - 1;
       while (at >= 0) {
@@ -1804,6 +1907,7 @@ class BrainStore {
         ];
       }
       run.answer = shown;
+      const newModel = Boolean(event.modelId) && this.servedModelIds.get(run.id) !== event.modelId;
       if (event.modelId) {
         const buffer = this.streamBuffers.get(event.modelId) ?? { text: "", at: Date.now() };
         buffer.text += event.text;
@@ -1820,17 +1924,23 @@ class BrainStore {
         execute.ms = Date.now() - run.startedAt;
       }
       applyDesktopPhase(run, "stream", `streaming from ${event.modelId ?? "selected model"}`);
-      const waiting = run.trace?.some(
-        (step) => step.nodeId === "router.select" && step.state === "running",
+      const waiting = run.trace?.find(
+        (step) => step.state === "running" && ENDS_WITH_FIRST_WORD.has(step.nodeId),
       );
       if (event.modelId) {
         this.servedModelIds.set(run.id, event.modelId);
         turnProvenance.noteServed(run.id, event.modelId);
       }
       if (waiting) {
-        this.finishTurnStep(run, "done", `first token from ${event.modelId ?? "selected model"}`);
+        this.finishTurnStep(
+          run,
+          "done",
+          waiting.nodeId === "router.select"
+            ? `first token from ${event.modelId ?? "selected model"}`
+            : undefined,
+        );
       }
-      this.emitDelta();
+      this.emitDelta(at < 0 || newModel || Boolean(waiting));
     };
     this.chatHandlers.delta = deltaHandler;
     window.friday.onChatDelta?.(deltaHandler);
@@ -1850,6 +1960,9 @@ class BrainStore {
         execute.detail = toolActivity(event.name);
         execute.ms = Date.now() - run.startedAt;
       }
+      // The trace says which tool runs, so the HUD lights the Tool card for it and the Model card again with the words.
+      run.tool = event.name;
+      this.noteTurn(run, "execution.runners", `running ${toolTitle(event.name)}`, false);
       this.emit(false);
     };
     this.chatHandlers.tool = toolHandler;
@@ -2045,9 +2158,20 @@ class BrainStore {
     this.rawAnswers.delete(id);
   }
 
+  /**
+   * A typed answer in the letters the owner reads (Roman Hinglish): a small model that wrote its Hindi in Devanagari
+   * anyway is shown the way he types. An answer that only quotes a Hindi word, one he asked for in Hindi letters or as a
+   * translation, a pinned Hindi reply and a spoken run stay as they were written.
+   */
+  private onScreen(run: Run, text: string): string {
+    if (this.voiceRuns.has(run.id) || devanagariShare(text) < 0.3) return text;
+    if (replyIdentity.getSnapshot().profile.replyLanguage === "hindi") return text;
+    return asksForDevanagari(run.prompt) ? text : romanChatText(text);
+  }
+
   /** Rewrites the reply already shown for this run, in place. */
   private replaceAnswer(run: Run, written: string) {
-    const text = stripDeliveryTags(written);
+    const text = this.onScreen(run, stripDeliveryTags(written));
     run.answer = text;
     const index = [...this.state.messages]
       .reverse()
@@ -2078,7 +2202,7 @@ class BrainStore {
   private flushAnswer(run: Run) {
     const raw = this.rawAnswers.get(run.id);
     if (raw === undefined) return;
-    const text = stripDeliveryTags(raw);
+    const text = this.onScreen(run, stripDeliveryTags(raw));
     if (text !== run.answer) this.replaceAnswer(run, text);
   }
 
@@ -2128,6 +2252,7 @@ class BrainStore {
     const entry = this.lastCognition?.runId === run.id ? this.lastCognition : null;
     if (!entry) return;
     const dial = autonomy.getSnapshot();
+    this.noteTurn(run, "verify.answer", "checking the answer with tools");
     try {
       const out = await checkWithTools(
         entry.cognition.prompt,
@@ -2140,6 +2265,7 @@ class BrainStore {
     } catch {
       /* a tool that could not run is a check not made, never a reason to fail the answer */
     }
+    if (this.isLive(run)) this.finishTurnStep(run, "done");
   }
 
   private tryRepair(run: Run, answeredBy: string | null): boolean {
@@ -2192,6 +2318,7 @@ class BrainStore {
     });
     run.agents.forEach((agent) => (agent.state = "running"));
 
+    this.noteTurn(run, "verify.answer", "asking again with what was missing", false);
     const requestId = `chat-${run.id}-repair`;
     this.activeRequestId = requestId;
     this.lastDispatch = { runId: run.id, modelIds: alternatives };
@@ -2349,7 +2476,7 @@ class BrainStore {
   ): LiveRoute {
     try {
       return resolveLiveRoute({
-        live: usageRegistry.getSnapshot(),
+        live: usageRegistry.snapshotFor(surface),
         routing: models.getSnapshot().routing,
         task,
         surface,
@@ -2694,7 +2821,8 @@ class BrainStore {
       languageLine || voiceBlock || context
         ? {
             ...startOptions,
-            extra: mergeTurnExtra(options.extra, context, languageLine, voiceBlock),
+            // The voice block never changes between two spoken turns, so it leads: what an engine has read stays read.
+            extra: mergeTurnExtra(voiceBlock, options.extra, context, languageLine),
           }
         : startOptions,
       rawOptions.owner,
@@ -3695,12 +3823,12 @@ class BrainStore {
       return;
     }
     const surface = resolveSurface(options.routingSurface);
-    // Voice mode Local keeps the spoken turn's brain on this PC too (it only narrows: Cloud, Hybrid and Auto leave the
-    // owner's route alone, and the privacy and billing firewalls still decide after it).
+    // The voice mode places the brain too: Local on this PC, Cloud in the cloud, Hybrid here first (Auto leaves the
+    // owner's route alone; the privacy and billing firewalls still decide after it).
     const voiceRoute = voiceBrainRouteMode(preferences.getSnapshot().voice, surface);
     if (voiceRoute && options.routeMode !== voiceRoute) {
       options = { ...options, routeMode: voiceRoute };
-      this.noteTurn(run, "router.select", "voice mode Local: local engines only");
+      this.noteTurn(run, "router.select", VOICE_ROUTE_NOTE[voiceRoute]);
     }
     // The Core Brain pass sends nothing yet, so nothing else would notice if it hung.
     this.armWatchdog(watchdogMs(surface, "turn-start"));
@@ -3789,10 +3917,9 @@ class BrainStore {
       return;
     }
 
+    const chosen = usageRegistry.snapshotFor(surface);
     const ownerAuto =
-      usageRegistry.getSnapshot().routeMode === "auto" &&
-      usageRegistry.getSnapshot().selected.length === 0 &&
-      !(options.modelIds && options.modelIds.length);
+      chosen.routeMode === "auto" && chosen.selected.length === 0 && !options.modelIds?.length;
     const modelIds = ownerAuto
       ? []
       : cognition.modelIds.length
@@ -3830,7 +3957,7 @@ class BrainStore {
       const route = this.routeModel(
         task,
         surface,
-        turnSensitive || voiceRoute ? "private" : this.privateTurn(text),
+        turnSensitive || voiceRoute === "local-only" ? "private" : this.privateTurn(text),
       );
       if (route.outcome === NO_LIVE_MODEL && managed) {
         void sayManaged();
@@ -3901,6 +4028,7 @@ class BrainStore {
         cognition,
         ...(ownerText ? { ownerText } : {}),
         ...(options.routeMode ? { routeMode: options.routeMode } : {}),
+        surface,
       });
       if (handled) return;
     }
@@ -3950,7 +4078,14 @@ class BrainStore {
         // The real spoken turn is on the full lane: the main model answers it, never the small fast one.
         ...(surface === "voice" ? { lane: run.lane ?? ("full" as const) } : {}),
         ...(effort ? { reasoningEffort: effort } : {}),
-        ...(surface === "voice" ? { maxTokens: VOICE_MAX_TOKENS } : {}),
+        ...(surface === "voice"
+          ? {
+              maxTokens: Math.max(
+                VOICE_MAX_TOKENS,
+                SPOKEN_LIMITS[ownerManner().length ?? "short"].maxTokens,
+              ),
+            }
+          : {}),
         runId: run.id,
         ...offers,
         system: cognition.system,
@@ -4029,7 +4164,7 @@ class BrainStore {
     try {
       reply = (
         await askFriday(text, {
-          system: quickSystem(meta.context, this.quickVoiceParts(meta, surface), text),
+          system: quickSystem(meta.context, this.quickVoiceParts(meta, surface, text), text),
           timeoutMs: 45_000,
           ephemeral: true,
           // A spoken side answer is a quick voice line: the small fast model takes it when this PC has one next to
@@ -4073,14 +4208,19 @@ class BrainStore {
   private quickVoiceParts(
     meta: { context?: string; turn?: TurnHints | null },
     surface: "voice" | "chat",
+    text = "",
   ): QuickVoiceParts {
     const parts = turnVoiceParts(meta.turn ?? null, {
       voice: surface === "voice",
       deliveryTags: false,
     });
+    const follows = replyIdentity.getSnapshot().profile.replyLanguage === "follow-user";
+    const languageLine =
+      parts.languageLine ||
+      (surface === "chat" && follows && !meta.turn ? typedLanguageLine(text) : "");
     return {
-      ...(parts.languageLine && !String(meta.context || "").includes(parts.languageLine)
-        ? { languageLine: parts.languageLine }
+      ...(languageLine && !String(meta.context || "").includes(languageLine)
+        ? { languageLine }
         : {}),
       ...(parts.voiceBlock ? { voiceBlock: parts.voiceBlock } : {}),
     };
@@ -4093,6 +4233,15 @@ class BrainStore {
   }[] {
     const failed = new Set(this.state.runs.filter((r) => r.state === "failed").map((r) => r.id));
     this.markPrivateMessages();
+    // What she said aloud is stored as the voice needed it (Hindi in Devanagari). A typed turn is told it in Roman, so
+    // the talk before never pulls the model into the other letters; what the owner typed is never touched.
+    const typed =
+      !this.voiceRuns.has(runId) &&
+      this.draft?.id !== runId &&
+      replyIdentity.getSnapshot().profile.replyLanguage !== "hindi";
+    const wasHindi = new Set(
+      typed ? this.state.runs.filter((r) => asksForDevanagari(r.prompt)).map((r) => r.id) : [],
+    );
     return compactHistory(
       this.state.messages
         // A run stopped by the owner's interruption keeps the part that was heard (the model sees it cut, marked).
@@ -4103,7 +4252,11 @@ class BrainStore {
         .filter((m) => !(m.role === "user" && m.runId === runId))
         .slice(-30)
         .map((m) => {
-          const text = m.playedText === undefined ? m.text : cutReplyForModel(m.playedText);
+          const kept = m.playedText === undefined ? m.text : cutReplyForModel(m.playedText);
+          const text =
+            typed && m.role === "friday" && !(m.runId && wasHindi.has(m.runId))
+              ? romanChatText(kept)
+              : kept;
           return {
             role: m.role,
             text,
@@ -4137,6 +4290,8 @@ class BrainStore {
       /** What the owner brought into the turn: every leg's egress check must see what a single turn would. */
       ownerText?: string;
       routeMode?: string;
+      /** Where the turn comes from: voice can have its own way to run several models. */
+      surface?: RoutingSurface;
     },
   ): Promise<boolean> {
     this.push(
@@ -4159,7 +4314,7 @@ class BrainStore {
         count: decision.count,
         reason: decision.reason,
         qualityTarget: usageRegistry.getSnapshot().qualityTarget,
-        strategy: usageRegistry.getSnapshot().strategy,
+        strategy: usageRegistry.snapshotFor(dispatch.surface ?? "chat").strategy,
         ...(dispatch.modelIds.length ? { modelIds: routeRefs(dispatch.modelIds) } : {}),
       });
     } catch (error) {
@@ -4690,6 +4845,71 @@ class BrainStore {
   }
 
   /**
+   * A finished turn that another engine answered by voice (the Live conversation): it joins this same thread, so the
+   * chat shows it, the next turn knows it and memory learns from it like from any other. `said` is what was really
+   * heard of the answer; a private turn is marked, and no cloud model is shown it later. It starts nothing.
+   */
+  noteOutsideTurn(turn: {
+    heard: string;
+    said: string;
+    interrupted: boolean;
+    sensitive: boolean;
+    modelId: string;
+    modelName: string;
+  }): void {
+    const heard = turn.heard.trim();
+    const said = turn.said.trim();
+    if (!heard && !said) return;
+    const at = Date.now();
+    const runId = nextId("live");
+    const mark = turn.sensitive ? { private: true as const } : {};
+    this.state.messages = [
+      ...this.state.messages,
+      ...(heard
+        ? [
+            {
+              id: nextId("msg"),
+              role: "user" as const,
+              text: heard,
+              at,
+              runId,
+              source: "voice" as const,
+              ...mark,
+            },
+          ]
+        : []),
+      ...(said
+        ? [
+            {
+              id: nextId("msg"),
+              role: "friday" as const,
+              text: said,
+              at,
+              runId,
+              source: "voice" as const,
+              answeredBy: { modelId: turn.modelId, line: turn.modelName },
+              ...(turn.interrupted ? { playedText: said, interrupted: true } : {}),
+              ...mark,
+            },
+          ]
+        : []),
+    ];
+    if (heard && said)
+      completeTurn({
+        taskId: runId,
+        mode: "auto",
+        prompt: heard,
+        answer: said,
+        ok: true,
+        ms: 0,
+        modelIds: [],
+        ...(turn.sensitive ? { private: true } : {}),
+      });
+    this.syncKernelThread();
+    this.emit();
+  }
+
+  /**
    * Stop the run that is currently streaming so a new voice/chat turn can start. The default (`"all"`) is what the
    * Stop button, Clear chat and the kill switch have always done. `"foreground"` ends the foreground turn and
    * leaves a task-owned run running; `{ taskId }` ends only that task's run. A live draft is a foreground guess
@@ -4878,10 +5098,13 @@ class BrainStore {
       rows = [];
     }
     if (!draftPool(rows, onlyLocal).length) return no("no-local-or-free-model");
+    // A PC that reads its prompt on the processor cannot spare a guess: the real turn would wait behind it.
+    if (pcModelPlan.slowVoice()) return no("slow-pc");
+    const placed = voiceBrainRouteMode(preferences.getSnapshot().voice, "voice");
 
     const id = nextId("draft");
     const contract = createRoutingContract({
-      routeMode: onlyLocal ? "local-only" : "auto",
+      routeMode: onlyLocal ? "local-only" : (placed ?? "auto"),
       costPolicy: "free-only",
       task: "chat",
       requirements: {
@@ -5557,6 +5780,10 @@ class BrainStore {
       });
       this.servedModelIds.delete(run.id);
       this.push(verification.ok ? "ok" : "warn", `verification — ${verification.detail}`);
+      run.check = {
+        state: !verification.ok ? "failed" : this.repairedRuns.has(run.id) ? "repaired" : "passed",
+        at: Date.now(),
+      };
       this.recordDoneTurn(run, "verify.answer", verification.detail, Date.now() - tVerify);
       this.lastCognition = null;
       if (this.state.settings.selfImprove) void coreBrain.reviewSelf();
@@ -5600,6 +5827,7 @@ class BrainStore {
     this.state.activeRunId = null;
     const n = this.state.stats.requests || 1;
     this.state.stats.avgMs = Math.round((this.state.stats.avgMs * (n - 1) + run.ms) / n);
+    this.state.stats.recentMs = [...(this.state.stats.recentMs ?? []), run.ms].slice(-RECENT_TURNS);
     this.push("ok", `run ${run.id} complete in ${(run.ms / 1000).toFixed(1)}s`);
     this.speakReply(run.answer);
     dispatchPluginHook("on-turn-complete", { runId: run.id, ms: run.ms, ok: true });

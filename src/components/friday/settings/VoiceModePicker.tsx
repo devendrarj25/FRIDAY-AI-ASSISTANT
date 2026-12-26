@@ -3,6 +3,7 @@ import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { LoadingState, SegmentedControl, StatusPill, ToggleRow } from "@/components/friday/ui";
 import { ErrorState } from "@/components/friday/PageStates";
+import { LiveTalkLine } from "@/components/friday/LiveTalkLine";
 import { preferences } from "@/lib/friday/preferences";
 import { usePreferences } from "@/lib/friday/use-preferences";
 import {
@@ -21,6 +22,7 @@ import {
 import { sanitizeVoiceStageModes } from "@/lib/friday/preferences";
 import { modeRows, type ModeRow } from "@/lib/friday/voice-engine/voice-choices";
 import { waitingPaidLine } from "@/lib/friday/voice-engine/heard-answered";
+import { applyVoiceSetup } from "@/lib/friday/voice-engine/voice-setup";
 import type { VoiceModeState } from "@/lib/friday/use-voice-mode-status";
 
 const MODE_LABEL: Record<EngineMode, string> = {
@@ -50,22 +52,24 @@ export function brainModeSummary(mode: EngineMode): string {
 
 /**
  * The Gemini stock voices offered for the cloud speaker (Google's speech generation page, read 2026-12-20; the list a
- * key reads at run time is not checked here). FRIDAY's default is Kore. No real person's or character's voice.
+ * key reads at run time is not checked here), the ones nearest to FRIDAY's own voice by Google's description first
+ * (upbeat, youthful, breezy, warm, friendly). FRIDAY's default is Laomedeia. No real person's or character's voice.
  */
 export const GEMINI_VOICES = [
-  "Kore",
-  "Aoede",
+  "Laomedeia",
   "Leda",
+  "Aoede",
+  "Sulafat",
+  "Achird",
+  "Kore",
   "Callirrhoe",
   "Autonoe",
   "Despina",
   "Erinome",
-  "Laomedeia",
   "Achernar",
   "Gacrux",
   "Pulcherrima",
   "Vindemiatrix",
-  "Sulafat",
   "Zephyr",
   "Puck",
   "Charon",
@@ -192,13 +196,20 @@ export function VoiceModePicker({
 
       <ToggleRow
         label="Live conversation"
-        hint="Off by default. Speech to speech through Gemini Live inside Auto mode, only with a model Google lists as free (or paid access on). Turning it on is your yes to sending microphone audio to Google for these sessions. It closes on mute, pause, Stop everything, leaving Auto or privacy mode."
+        hint="Off by default. Speech to speech through Gemini Live inside Auto mode, only with a model Google lists as free (or paid access on). Turning it on is your yes to sending microphone audio to Google for these sessions; with a free key Google may use it to improve its products. It closes on mute, pause, Stop everything, leaving Auto or privacy mode."
         on={prefs.voice.liveConversation === true}
         onToggle={() => {
-          preferences.setVoice({ liveConversation: prefs.voice.liveConversation !== true });
+          // The words beside this switch are what he says yes to; the press opens every gate the talk needs.
+          const setup = applyVoiceSetup(
+            prefs.voice,
+            { live: prefs.voice.liveConversation !== true },
+            { consent: true },
+          );
+          if (setup.ok) preferences.setVoice(setup.patch);
           onChanged();
         }}
       />
+      {prefs.voice.liveConversation === true ? <LiveTalkLine /> : null}
 
       {state.phase === "loading" ? (
         <LoadingState label="Reading the ears and voices…" rows={2} />

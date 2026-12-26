@@ -389,11 +389,17 @@ describe("G4-7: the call sites that use the heard turn's hints and the voice sur
     d.turnRecordLive = true;
     d.startDraftRun(QUESTION, true);
     d.startDraftRun(QUESTION, false);
+    const stages = voice["stageModes"];
+    voice["stageModes"] = { brain: "cloud" };
+    d.startDraftRun(QUESTION, false);
+    voice["stageModes"] = stages;
     voice["eagerTurn"] = false;
-    expect(seen).toHaveLength(2);
+    expect(seen).toHaveLength(3);
     expect(seen[0]?.onlyLocal).toBe(true);
     expect(seen[0]?.turn).toMatchObject({ lang: "en" });
-    expect(seen[1]?.onlyLocal).toBeUndefined();
+    // A guess stays on this PC whatever asked for it; only a brain the owner himself set to Cloud may be guessed with.
+    expect(seen[1]?.onlyLocal).toBe(true);
+    expect(seen[2]?.onlyLocal).toBeUndefined();
     expect(seen[1]?.turn).toMatchObject({ lang: "en" });
   });
 

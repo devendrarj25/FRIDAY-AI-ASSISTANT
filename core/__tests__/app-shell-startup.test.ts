@@ -58,22 +58,19 @@ describe("sidebar chrome survives route changes", () => {
 });
 
 describe("the first bundle leaves out what only later screens use", () => {
-  it("loads Auto mode on first use, with the same waiting view as every page, in the same keyed slot", () => {
-    const route = read("src/routes/index.tsx");
-    expect(route).not.toMatch(/import \{ AutoMode \} from/);
-    expect(route).toContain('import("@/components/friday/AutoMode")');
-    expect(route).toContain('import { RoutePending } from "@/components/friday/PageStates"');
-    expect(route).toContain("<Suspense fallback={<RoutePending />}>");
-    // The lazy screen sits inside the same remount boundary, so the mode switch keeps its behaviour.
-    expect(route.indexOf('<div key={mode} className="mode-enter')).toBeLessThan(
-      route.indexOf("<Suspense fallback={<RoutePending />}>"),
-    );
+  it("loads Auto mode on first use, with the same waiting view as every page, in the caption box's place", () => {
+    const win = read("src/components/friday/MainWindow.tsx");
+    expect(read("src/routes/index.tsx")).toContain("<MainWindow />");
+    expect(win).not.toMatch(/import \{ AutoMode \} from/);
+    expect(win).toContain('import("@/components/friday/AutoMode")');
+    expect(win).toContain('import { RoutePending } from "@/components/friday/PageStates"');
+    expect(win).toMatch(/fallback=\{\s*<DockBox>\s*<RoutePending \/>\s*<\/DockBox>\s*\}/);
+    // The graphic stands before and outside the lazy part, so it is on screen while the voice screen loads.
+    expect(win.indexOf("<NeuralCircuit")).toBeLessThan(win.indexOf("<Suspense"));
     // The chat dock is mounted in Manual mode only.
-    const manual = route.slice(route.indexOf(": ("), route.indexOf("</AppShell>"));
-    expect(manual).toContain("<ChatDock />");
-    expect(route.slice(route.indexOf('mode === "auto"'), route.indexOf(": ("))).not.toContain(
-      "ChatDock",
-    );
+    const modes = win.slice(win.indexOf('{mode === "auto" ? ('));
+    expect(modes.slice(0, modes.indexOf(") : ("))).not.toContain("ChatDock");
+    expect(modes.slice(modes.indexOf(") : ("))).toContain("<ChatDock />");
   });
 
   it("loads the import strip when a page that has one opens, and prefetches it once idle", () => {

@@ -2,19 +2,25 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  BEST_PRESET,
   DEFAULT_ENGLISH_VOICE,
   DEFAULT_HINDI_VOICE,
   INDIAN_FEMALE_VOICES,
   PREVIEW_LINES,
   VOICE_PRESETS,
   bestVoiceFields,
-  detectPreset,
+  AUTO_MOOD,
+  NEUTRAL_DELIVERY,
+  PITCH_LIMIT_ST,
+  VOICE_PRESET_VERSION,
+  pitchFactor,
+  pitchLine,
   pitchOffsetHz,
+  pitchSemitones,
   presetFields,
   upgradeVoiceDefaults,
 } from "../../src/lib/friday/voice-presets";
-import { neuralVoiceFor } from "../../src/lib/friday/voice-library";
+import { VOICE_MOODS } from "../../src/lib/friday/voice-engine/identity-prefs";
+import { applyVoicePreset, neuralVoiceFor } from "../../src/lib/friday/voice-library";
 import { preferences, DEFAULT_PREFERENCES } from "../../src/lib/friday/preferences";
 import {
   assessTone,
@@ -54,41 +60,67 @@ describe("FRIDAY's shipped voice", () => {
     for (const row of INDIAN_FEMALE_VOICES) expect(known.has(row.id), row.id).toBe(true);
   });
 
-  it("starts on the natural delivery: the voice's own pitch, a touch slower than its own pace", () => {
-    const natural = VOICE_PRESETS.find((p) => p.id === BEST_PRESET)!;
-    expect(natural.pitch).toBe(1);
-    expect(natural.rate).toBeGreaterThanOrEqual(0.9);
-    expect(natural.rate).toBeLessThanOrEqual(1);
+  it("starts on the voice's own pitch, a touch slower than its own pace, and on Auto mood", () => {
+    expect(NEUTRAL_DELIVERY.pitch).toBe(1);
+    expect(NEUTRAL_DELIVERY.rate).toBeGreaterThanOrEqual(0.9);
+    expect(NEUTRAL_DELIVERY.rate).toBeLessThanOrEqual(1);
     expect(DEFAULT_PREFERENCES.voice).toMatchObject({
-      rate: natural.rate,
-      pitch: natural.pitch,
-      volume: natural.volume,
+      rate: NEUTRAL_DELIVERY.rate,
+      pitch: NEUTRAL_DELIVERY.pitch,
+      volume: NEUTRAL_DELIVERY.volume,
+      voiceMood: "",
+      replyLength: "short",
     });
-    // small changes sound better than large ones: no preset leaves a narrow band around the voice's own delivery
-    for (const preset of VOICE_PRESETS) {
-      expect(preset.rate).toBeGreaterThanOrEqual(0.9);
-      expect(preset.rate).toBeLessThanOrEqual(1.1);
-      expect(Math.abs(preset.pitch - 1)).toBeLessThanOrEqual(0.06);
-      expect(preset.volume).toBeGreaterThanOrEqual(0.9);
-    }
-    expect(new Set(VOICE_PRESETS.map((p) => p.id)).size).toBe(VOICE_PRESETS.length);
   });
 
-  it("names the preset the sliders equal, and 'custom' once they moved", () => {
-    for (const preset of VOICE_PRESETS) {
-      expect(detectPreset({ rate: preset.rate, pitch: preset.pitch, volume: preset.volume })).toBe(
-        preset.id,
-      );
-      expect(presetFields(preset.id)).toMatchObject({ rate: preset.rate, voicePreset: preset.id });
-    }
-    expect(detectPreset({ rate: 1.3, pitch: 1, volume: 1 })).toBe("custom");
+  it("offers one mood list: the Delivery buttons are the moods the voice knows, with Auto beside them", () => {
+    expect(VOICE_PRESETS.map((p) => p.id)).toEqual([...VOICE_MOODS]);
+    expect([AUTO_MOOD, ...VOICE_PRESETS].map((p) => p.label)).toEqual([
+      "Auto",
+      "Playful",
+      "Cheerful",
+      "Gentle",
+      "Calm",
+      "Natural",
+    ]);
+  });
+
+  it("a mood press sets the mood and puts the sliders back, so two controls never add up", () => {
+    for (const preset of [AUTO_MOOD, ...VOICE_PRESETS])
+      expect(presetFields(preset.id)).toMatchObject({
+        voiceMood: preset.id,
+        rate: NEUTRAL_DELIVERY.rate,
+        pitch: 1,
+        volume: 1,
+      });
+    preferences.setVoice({ rate: 1.4, pitch: 1.1 });
+    applyVoicePreset("gentle");
+    expect(preferences.getSnapshot().voice).toMatchObject({
+      voiceMood: "gentle",
+      rate: 0.97,
+      pitch: 1,
+    });
+    applyVoicePreset("");
+    expect(preferences.getSnapshot().voice.voiceMood).toBe("");
     expect(bestVoiceFields()).toMatchObject({
       hindiVoice: DEFAULT_HINDI_VOICE,
       englishVoice: DEFAULT_ENGLISH_VOICE,
-      voicePreset: "natural",
+      voiceMood: "",
+      voicePreset: "auto",
       speakReplies: true,
       hinglish: true,
     });
+  });
+
+  it("the pitch slider shows only what the voice can do: two semitones each way", () => {
+    expect(pitchSemitones(1)).toBe(0);
+    expect(pitchLine(1)).toBe("her own pitch");
+    for (const st of [-2, -0.75, 0.25, 1, 2]) expect(pitchSemitones(pitchFactor(st))).toBe(st);
+    expect(pitchLine(pitchFactor(1))).toBe("+1 semitone");
+    // an old value from beyond the range (the slider once went to 1.3) shows at the end it is spoken at
+    expect(pitchSemitones(1.3)).toBe(PITCH_LIMIT_ST);
+    expect(pitchSemitones(0.7)).toBe(-PITCH_LIMIT_ST);
+    expect(pitchSemitones(Number.NaN)).toBe(0);
   });
 
   it("has a preview line for Hindi, English and Hinglish", () => {
@@ -102,15 +134,14 @@ describe("FRIDAY's shipped voice", () => {
 describe("an install that never chose its voice numbers", () => {
   const old = { rate: 0.96, pitch: 1.12, volume: 1 };
 
-  it("moves exactly the first shipped numbers to the natural preset, once", () => {
+  it("moves exactly the first shipped numbers to the neutral ones, once", () => {
     const moved = upgradeVoiceDefaults({ ...old });
     expect(moved.changed).toBe(true);
     expect(moved.voice).toMatchObject({
       rate: 0.97,
       pitch: 1,
       volume: 1,
-      voicePreset: "natural",
-      voicePresetVersion: 1,
+      voicePresetVersion: VOICE_PRESET_VERSION,
     });
     expect(upgradeVoiceDefaults(moved.voice).changed).toBe(false);
   });
@@ -123,9 +154,35 @@ describe("an install that never chose its voice numbers", () => {
     ]) {
       const result = upgradeVoiceDefaults({ ...mine });
       expect(result.voice).toMatchObject(mine);
-      expect((result.voice as { voicePresetVersion?: number }).voicePresetVersion).toBe(1);
+      expect((result.voice as { voicePresetVersion?: number }).voicePresetVersion).toBe(
+        VOICE_PRESET_VERSION,
+      );
     }
-    expect(upgradeVoiceDefaults({ ...old, voicePresetVersion: 1 }).changed).toBe(false);
+    // an install that made the first step keeps those numbers: there they are its own choice
+    expect(upgradeVoiceDefaults({ ...old, voicePresetVersion: 1 }).voice).toMatchObject(old);
+    expect(upgradeVoiceDefaults({ ...old, voicePresetVersion: VOICE_PRESET_VERSION }).changed).toBe(
+      false,
+    );
+  });
+
+  it("a pressed Delivery button or a bright or calm local style becomes the mood it meant", () => {
+    const from = (voice: object) => upgradeVoiceDefaults({ voicePresetVersion: 1, ...voice }).voice;
+    expect(from({ rate: 1.06, pitch: 1.04, volume: 1 })).toMatchObject({
+      voiceMood: "cheerful",
+      rate: 0.97,
+      pitch: 1,
+    });
+    expect(from({ rate: 0.93, pitch: 1.04, volume: 0.95 })).toMatchObject({ voiceMood: "gentle" });
+    expect(from({ localVoiceStyle: "friday-calm", rate: 1.2 })).toMatchObject({
+      voiceMood: "calm",
+      localVoiceStyle: "",
+      rate: 1.2,
+    });
+    // a real voice stays, and a mood he chose himself wins
+    expect(from({ localVoiceStyle: "F3" })).toMatchObject({ localVoiceStyle: "F3" });
+    expect(from({ localVoiceStyle: "friday-bright", voiceMood: "calm" })).toMatchObject({
+      voiceMood: "calm",
+    });
   });
 });
 

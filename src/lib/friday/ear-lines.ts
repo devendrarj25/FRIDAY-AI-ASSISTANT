@@ -297,6 +297,8 @@ export function namedSpeakerLine(input: {
   const voice = String(input.voice || "").trim();
   const name = (label: string) => (voice && !label.includes(voice) ? `${label} ${voice}` : label);
   switch (engine) {
+    case "friday-live":
+      return "Voice: FRIDAY Voice Live · local";
     case "supertonic":
     case "supertonic-3":
     case "friday-voice":

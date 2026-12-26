@@ -4,10 +4,11 @@ import { cn } from "@/lib/utils";
 
 /**
  * The FRIDAY brand mark, rendered "alive": a breathing logo, a slow orbital
- * ring and a radar sweep that only animate while the kernel is connected.
+ * ring and a radar sweep. While the kernel is down it stands still and grey where it was (.core-off), so it goes on from
+ * the same frame when the kernel is back.
  */
 /**
- * The logo's main ring is not centred in its image: it sits at 49.3% / 45.9% and spans about 56% of it (chat-level.ts
+ * The logo's main ring is not centred in its image: it sits at 49.3% / 45.9% and spans about 56% of it (hud-layout.ts
  * LOGO_RING_SPAN). A fitted mark
  * moves the ring to the centre of the orb and scales it about its own centre. The wrapper carries this static
  * transform because the breathing loop animates the image's own transform.
@@ -36,10 +37,14 @@ export function FridayOrb({
   logoScale?: number;
   className?: string;
 }) {
-  const moving = live && !still;
+  const moving = !still;
   return (
     <span
-      className={cn("relative inline-grid shrink-0 place-items-center", className)}
+      className={cn(
+        "relative inline-grid shrink-0 place-items-center",
+        !live && "core-off",
+        className,
+      )}
       style={{ width: size, height: size }}
       aria-hidden="true"
     >
@@ -48,27 +53,27 @@ export function FridayOrb({
       <span
         className={cn(
           "absolute inset-0 rounded-full",
-          moving ? "orb-halo" : still && live ? "opacity-35" : "opacity-20",
+          moving ? "orb-halo" : live ? "opacity-35" : "opacity-20",
         )}
       >
         <span
-          className="absolute inset-0 rounded-full blur-xl"
+          className="orb-glow absolute inset-0 rounded-full blur-xl"
           style={{
             background:
               "conic-gradient(from 0deg, var(--color-primary), oklch(0.72 0.16 200), oklch(0.7 0.18 300), var(--color-primary))",
           }}
         />
       </span>
-      <span
-        className={cn(
-          "absolute inset-[6%] rounded-full border border-primary/25",
-          moving && "orb-spin-slow",
-        )}
-        style={{
-          maskImage:
-            "conic-gradient(#000 0 25%, transparent 25% 50%, #000 50% 75%, transparent 75%)",
-        }}
-      />
+      {/* The same for the broken ring: its mask sits on a still child, so only finished paint turns. */}
+      <span className={cn("absolute inset-[6%]", moving && "orb-spin-slow")}>
+        <span
+          className="absolute inset-0 rounded-full border border-primary/25"
+          style={{
+            maskImage:
+              "conic-gradient(#000 0 25%, transparent 25% 50%, #000 50% 75%, transparent 75%)",
+          }}
+        />
+      </span>
       {moving ? (
         <span
           className="orb-sweep absolute inset-0 rounded-full"
@@ -79,17 +84,14 @@ export function FridayOrb({
         />
       ) : null}
       <span
-        className="relative block size-full"
+        className={cn("relative block size-full", !live && "opacity-50 grayscale")}
         style={logoScale === undefined ? undefined : logoFitStyle(logoScale)}
       >
         <img
           src={logoUrl}
           alt=""
           decoding="async"
-          className={cn(
-            "block size-full object-contain",
-            moving ? "orb-breathe" : live ? "" : "opacity-50 grayscale",
-          )}
+          className={cn("block size-full object-contain", moving && "orb-breathe")}
           draggable={false}
         />
       </span>

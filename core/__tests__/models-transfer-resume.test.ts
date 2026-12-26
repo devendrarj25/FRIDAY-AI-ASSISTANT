@@ -86,7 +86,8 @@ describe("resume", () => {
     const out = await models.resumeTransfer("job-1");
     expect(out).toEqual({ ok: true, via: "restart" });
     expect(install).toHaveBeenCalledWith("qwen2.5-1.5b");
-    expect(models.state.jobs[0]!.phase).toBe("Cancelled");
+    // The stopped row is the same download, so it does not stay beside the new one.
+    expect(models.state.jobs).toEqual([]);
   });
 
   it("restarts a failed or cancelled row, and a model after an app restart", async () => {

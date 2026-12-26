@@ -300,15 +300,8 @@ describe("engines", () => {
   });
 
   it("shows the launcher buttons that make sense for the state", () => {
-    expect(runnerActionsFor(null, true)).toEqual([
-      "download",
-      "check",
-      "install",
-      "start",
-      "stop",
-      "open",
-      "uninstall",
-    ]);
+    // Nothing is known yet: only what is always true is offered, never Start and Stop side by side.
+    expect(runnerActionsFor(null, true)).toEqual(["open", "check", "install"]);
     expect(runnerActionsFor(live("serving"), true)).toEqual(["open", "check", "stop", "uninstall"]);
     expect(runnerActionsFor(live("runner-stopped"), true)).toContain("start");
     expect(runnerActionsFor(live("runner-not-installed"), true)).toContain("install");

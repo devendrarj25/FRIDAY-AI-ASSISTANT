@@ -35,7 +35,13 @@ const privacy = require("../../electron/voice-privacy.cjs") as {
   };
   deleteAll: () => Promise<{
     ok: boolean;
-    removed: { samples: number; profile: boolean; wavs: number; consent: boolean };
+    removed: {
+      samples: number;
+      profile: boolean;
+      wavs: number;
+      ownVoices: number;
+      consent: boolean;
+    };
     cleared: { replies: number; rawClips: number; wakeClips: number; systemClips: number };
     left: string[];
   }>;
@@ -264,7 +270,13 @@ describe("Delete my voice data", () => {
     const out = await privacy.deleteAll();
     expect(out.ok).toBe(true);
     expect(out.left).toEqual([]);
-    expect(out.removed).toEqual({ samples: 3, profile: true, wavs: 2, consent: true });
+    expect(out.removed).toEqual({
+      samples: 3,
+      profile: true,
+      wavs: 2,
+      ownVoices: 0,
+      consent: true,
+    });
     expect(fs.existsSync(enrolment)).toBe(false);
     expect(fs.existsSync(clip)).toBe(false);
     expect(fs.existsSync(privacy.wavsDir())).toBe(false);
@@ -278,7 +290,13 @@ describe("Delete my voice data", () => {
   it("is safe to run when nothing is stored, and with no folder it says so", async () => {
     const empty = await privacy.deleteAll();
     expect(empty).toMatchObject({ ok: true, left: [] });
-    expect(empty.removed).toEqual({ samples: 0, profile: false, wavs: 0, consent: false });
+    expect(empty.removed).toEqual({
+      samples: 0,
+      profile: false,
+      wavs: 0,
+      ownVoices: 0,
+      consent: false,
+    });
     paths.setRoot(null);
     expect(await privacy.deleteAll()).toMatchObject({ ok: false, reason: "no-root" });
   });
@@ -325,13 +343,16 @@ describe("Delete my voice data", () => {
     expect(privacy.status().caches.count).toBe(1);
   });
 
-  it("leaves other debug reports alone", async () => {
-    const report = path.join(root, "debug", "reports", "voice-hearing.jsonl");
+  it("deletes the hearing log and leaves other debug reports alone", async () => {
+    const report = path.join(root, "debug", "reports", "startup.jsonl");
+    const heard = path.join(root, "debug", "reports", "voice-hearing.jsonl");
     fs.mkdirSync(path.dirname(report), { recursive: true });
+    fs.writeFileSync(heard, "{}\n");
     fs.writeFileSync(report, "{}\n");
     keepClip("00001-raw.wav", 0);
     await privacy.deleteAll();
     expect(fs.existsSync(report)).toBe(true);
+    expect(fs.existsSync(heard)).toBe(false);
   });
 
   it("is named by a plain result line, with anything left", () => {

@@ -422,7 +422,7 @@ describe("FRIDAY Core follows the chat plan of this PC", () => {
         ),
       );
     // 8 physical cores: the old logical budget gave 8 threads on top of speech and the interface
-    expect(await threads({ tuning: false, physicalCores: 8 })).toBe(5);
+    expect(await threads({ tuning: false, physicalCores: 8 })).toBe(4);
     // a hybrid chip: the interface sits on an efficiency core, the model takes the performance cores minus speech
     expect(
       await threads({ tuning: false, physicalCores: 14, performanceCores: 6, efficiencyCores: 8 }),

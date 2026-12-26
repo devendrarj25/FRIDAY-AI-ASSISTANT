@@ -67,7 +67,9 @@ import {
   shapeHeardText,
   STREAM_LANG_MIN_CONF,
   streamLocale,
+  streamRunning,
   streamWanted,
+  subscribeStreamRunning,
   subscribeStreamTurns,
   TurnTracker,
   type StreamPlan,
@@ -190,7 +192,21 @@ import {
   type LiveConversation,
   type LiveConversationFacts,
   type LiveConversationRequest,
+  type LivePhaseNow,
+  type LiveTest,
+  type LiveTurn,
 } from "./voice-engine/live-conversation";
+import {
+  classifyLiveFailure,
+  liveCanRetryAlone,
+  liveStatus,
+  LIVE_OFF,
+  type LiveStatus,
+} from "./voice-engine/live-status";
+import { cloudEarFor, cloudSpeakerFor, liveFitsMode } from "./voice-engine/voice-setup";
+import { Preroll } from "./voice-engine/preroll";
+import { captionText } from "./voice-engine/roman-caption";
+import type { AskOutcome } from "./voice-engine/live-conversation-glue";
 import { conversationDigest } from "./brain/conversation-state";
 import { identity as replyIdentity } from "./brain/identity";
 import { replyLanguageLine } from "./brain/turn-hints";
@@ -281,6 +297,7 @@ import {
   microphoneAllowed,
   pushVoiceAudit,
   speakerDecision,
+  type SpeakerVerdict,
   prosodyAffect,
   speakingProsody,
   spokenReplyAllowed,
@@ -366,6 +383,7 @@ import {
   setHandsFreeReader,
 } from "./brain/settings-intents";
 import { ownerVoiceOrigin } from "./self/turn-provenance";
+import { noteSpokenTurn, spokenManner } from "./voice-engine/spoken-manner";
 import {
   applyTaskRoute,
   attachVoiceTaskNarrator,
@@ -498,11 +516,15 @@ import {
   normalizeTranscript,
 } from "./wake-word";
 import {
-  parseThreshold,
+  OWNER_HEARD_MS,
+  parseSpeakerBar,
   parseVocabulary,
   refreshVoiceProfile,
   scoreUtterance,
   speakerInput,
+  strangerLine,
+  strangerReplyDue,
+  unsureVoiceLine,
   voiceProfileBuilt,
   voiceTurnGate,
   type VoiceSettingsView,
@@ -589,9 +611,44 @@ export type AssistantMode = "manual" | "auto";
 
 /** The Live conversation as the app glue hands it over: the session class and the request for one start. */
 export type LiveConversationSource = {
-  conversation: Pick<LiveConversation, "start" | "close" | "stats">;
+  conversation: Pick<LiveConversation, "start" | "close" | "stats"> &
+    Partial<
+      Pick<
+        LiveConversation,
+        | "status"
+        | "mayStart"
+        | "retry"
+        | "refresh"
+        | "answering"
+        | "speaking"
+        | "offer"
+        | "forget"
+        | "interrupt"
+        | "duck"
+        | "test"
+      >
+    >;
   /** The provider, gate, router, persona and the owner's per-session consent; null when it is not set up. */
   request: () => LiveConversationRequest | null | Promise<LiveConversationRequest | null>;
+  /** Auto mode gives itself to the session it attached; null takes it back. */
+  listen?: (host: LiveHost | null) => void;
+  /** The talk was closed (a mute, a pause, Auto ended): its speaker sleeps until the next one. */
+  rest?: () => void;
+  /** The session is let go for good: its speaker is closed. */
+  release?: () => void;
+};
+
+/** What the Live conversation may ask of Auto mode, and what it tells it. */
+export type LiveHost = {
+  /** May the microphone's sound leave this PC at this moment? Asked for every frame. */
+  streamAllowed: () => boolean;
+  onStatus: (status: LiveStatus) => void;
+  onPhase: (phase: LivePhaseNow) => void;
+  onCaption: (who: "user" | "friday", text: string, partial: boolean) => void;
+  onTurn: (turn: LiveTurn) => void;
+  /** One turn of her Brain, with the Brain's own routing, firewalls and approvals. */
+  askFriday: (request: string, signal: AbortSignal) => Promise<AskOutcome>;
+  stopTask: () => string;
 };
 
 /**
@@ -599,7 +656,11 @@ export type LiveConversationSource = {
  * and never while muted, paused, under Stop everything or with privacy mode on.
  */
 export function liveConversationFactsFor(input: {
-  voice: { liveConversation?: unknown; privacyMode?: unknown };
+  voice: {
+    liveConversation?: unknown;
+    privacyMode?: unknown;
+    ownerVoiceOnly?: unknown;
+  } & Parameters<typeof liveFitsMode>[0];
   mode: AssistantMode;
   muted: boolean;
   paused: boolean;
@@ -608,14 +669,25 @@ export function liveConversationFactsFor(input: {
 }): LiveConversationFacts {
   return {
     enabled: input.voice.liveConversation === true,
+    modeFits: liveFitsMode(input.voice),
     surface: input.mode === "auto" ? "auto" : "manual",
     muted: input.muted,
     paused: input.paused,
     halted: input.halted,
     privacyMode: input.voice.privacyMode === true,
+    ownerVoiceOnly: input.voice.ownerVoiceOnly === true && voiceProfileBuilt(),
     sessionConsent: input.sessionConsent,
   };
 }
+
+/** The spoken length of the answer being made now. */
+const spokenLength = () => spokenManner(preferences.getSnapshot().voice).length;
+
+/** The last finished run ended in a failure: Auto answers the next line gently. */
+const lastRunFailed = () => {
+  const last = brain.getSnapshot().runs.find((run) => run.state === "done" || run.state === "failed");
+  return last !== undefined && (last.state === "failed" || last.check?.state === "failed");
+};
 
 export type Caption = {
   id: string;
@@ -765,6 +837,8 @@ export type AssistantModeState = {
     /** The engine is still starting after the soft deadline (stage and seconds); unset or null otherwise. */
     loading?: { stage: string; elapsedMs: number } | null;
   };
+  /** The Live conversation: what it does now, one line for the screen and the press that repairs it (live-status.ts). */
+  live: LiveStatus;
   /** Which engine actually produced the last spoken line. */
   tts: {
     engine: "neural" | "supertonic" | "sapi" | "formant" | "system" | "none" | null;
@@ -804,6 +878,19 @@ const DRAFT_TURN_GAP_MS = 4_000;
 
 /** The echo window after her sound: the room's tail, the estimated speech per word, and the hard cap per clause. */
 const ECHO_TAIL_MS = 1_500;
+/** How often Windows is asked whether a call is on: while one holds her, and otherwise. */
+const CALL_HELD_CHECK_MS = 10_000;
+const CALL_CHECK_MS = 30_000;
+/** Finished readings this quick leave room for the live-words passes without a graphics card. */
+const LIVE_WORDS_DECODE_MS = 700;
+/** The next clause of a reply may take this long before the speaking phase ends without it. */
+const CLAUSE_GAP_MS = 1_200;
+/** The echo guard stays up this long after the last sound of a reply. */
+const GUARD_TAIL_MS = 300;
+/** Clauses made ahead while one plays: until about this much speech is ready, at most this many. */
+const PREFETCH_MS = 3_000;
+const PREFETCH_CLAUSES = 3;
+const MS_PER_CHAR = 65;
 const ECHO_WORD_MS = 400;
 /** The leads of a refused yes (refuseYes); stripped when the re-ask is stamped as the prompt's own words. */
 const REFUSAL_LEAD =
@@ -2019,6 +2106,10 @@ class AssistantModeStore {
   private deviceRetryTimer: number | null = null;
   private shownCaptureReport = "";
   private callHold = false;
+  /** The owner chose to talk during this call: the hold stays lifted until the call is over. */
+  private callHoldLifted = false;
+  /** The next look at whether a call is on (Auto only, with the setting on). */
+  private callTimer: ReturnType<typeof setTimeout> | null = null;
   private speculative = "";
   /** "brain" already dispatched. "conduct" waits for the final line. */
   private speculativeKind: "" | "brain" | "conduct" = "";
@@ -2138,6 +2229,7 @@ class AssistantModeStore {
     handsFree: false,
     download: null,
     repair: EMPTY_VOICE_REPAIR,
+    live: LIVE_OFF,
 
     voiceLog: [],
     voiceState: "OFF",
@@ -2248,28 +2340,289 @@ class AssistantModeStore {
    * mode off; it closes on mute, tray pause, Stop everything, leaving Auto and a privacy-mode change. Returns the detach.
    */
   attachLiveConversation(source: LiveConversationSource | null): () => void {
-    if (this.liveSource && this.liveSource !== source)
-      void this.closeLiveConversation("leave-auto");
+    if (this.liveSource && this.liveSource !== source) this.letLiveGo();
     this.liveSource = source;
+    source?.listen?.(this.liveHost);
     this.syncLiveConversation();
     return () => {
-      if (this.liveSource !== source) return;
-      void this.closeLiveConversation("leave-auto");
-      this.liveSource = null;
+      if (this.liveSource === source) this.letLiveGo();
     };
+  }
+
+  /** The attached session ends for good: closed, its speaker released, and nothing of it is heard any more. */
+  private letLiveGo() {
+    const source = this.liveSource;
+    if (!source) return;
+    void this.closeLiveConversation("leave-auto").finally(() => source.release?.());
+    source.listen?.(null);
+    this.liveSource = null;
+    this.setLive(LIVE_OFF);
+  }
+
+  private setLive(status: LiveStatus) {
+    if (this.state.live === status) return;
+    const was = this.state.live;
+    this.state.live = status;
+    if (was.phase !== status.phase || was.code !== status.code)
+      this.trace("speech", `Live conversation: ${status.line}`);
+    this.emit();
+  }
+
+  /** The Live conversation answers now (a resting one does too: his next words open it). */
+  private liveAnswers(): boolean {
+    const live = this.liveSource?.conversation;
+    return live ? (live.answering?.() ?? live.stats().running) : false;
+  }
+
+  /** The last moment the microphone's sound was let out to the Live engine or the streaming cloud ear. */
+  private liveStreamAt = 0;
+  /** A line the Live engine did not take is on its way through this PC's own turn. */
+  private liveHandedBack = false;
+  private liveTaskId = "";
+  private liveAsked = 0;
+  private outsideTurn = false;
+  private liveDucked: ReturnType<typeof setInterval> | null = null;
+
+  /**
+   * May his voice leave this PC now? Only while FRIDAY is being spoken to (hands-free on, a conversation window open, or
+   * the wake word just heard), never while an answer of his is waited for here (a yes belongs to this PC), after a
+   * private turn, in a call, while this PC's own voice speaks, or when she answers only his voice: then every sentence
+   * is checked here first and goes out as words.
+   */
+  private cloudMayHear(): boolean {
+    if (this.state.mode !== "auto" || !this.micAllowed() || this.stopped() || this.callHold)
+      return false;
+    if (this.turnSensitive || this.replySensitive) return false;
+    const voice = preferences.getSnapshot().voice;
+    if (voice.privacyMode === true || (voice.ownerVoiceOnly === true && voiceProfileBuilt()))
+      return false;
+    if (this.turnExpect() === "yesno") return false;
+    return this.state.handsFree || this.conversationOpenForEar();
+  }
+
+  private readonly liveHost: LiveHost = {
+    streamAllowed: () => {
+      const own = this.liveSource?.conversation.speaking?.() === true;
+      const open = (own || !this.state.speaking) && this.cloudMayHear();
+      if (open) this.liveStreamAt = Date.now();
+      return open;
+    },
+    onStatus: (status) => this.setLive(status),
+    onPhase: (phase) => this.followLivePhase(phase),
+    onCaption: (who, text, partial) => {
+      if (this.state.mode !== "auto") return;
+      // The echo check wants her words as the engine wrote them.
+      if (who === "friday") this.spokenText = text;
+      else if (!partial) this.lastOwnerLine = text;
+      const shown = this.liveScript(text);
+      this.caption(who, shown, partial);
+      if (who === "user") this.state.interim = partial ? shown : "";
+      this.emit();
+    },
+    onTurn: (turn) => {
+      // A private turn closes the way out: what follows is heard and answered on this PC.
+      if (turn.sensitive) this.turnSensitive = true;
+      this.outsideTurn = true;
+      try {
+        brain.noteOutsideTurn({
+          ...turn,
+          heard: this.liveScript(turn.heard),
+          said: this.liveScript(turn.said),
+          modelId: turn.model,
+          modelName: "Gemini Live",
+        });
+      } finally {
+        this.outsideTurn = false;
+      }
+    },
+    askFriday: async (request, signal) => {
+      this.liveAsked += 1;
+      const taskId = `live-talk-${this.liveAsked}`;
+      this.liveTaskId = taskId;
+      const stop = () => brain.stop({ taskId });
+      signal.addEventListener("abort", stop, { once: true });
+      try {
+        return await new Promise<AskOutcome>((resolve) => {
+          askBrain(request, {
+            brain: ownedBrain(taskId),
+            idleWaitMs: 5_000,
+            onApproval: () => resolve({ kind: "needs-owner" }),
+          }).then(
+            (out) =>
+              resolve({
+                kind: "answer",
+                text: out.answer,
+                sensitive: brain
+                  .getSnapshot()
+                  .messages.some((m) => m.runId === out.runId && m.private === true),
+              }),
+            (error: unknown) =>
+              resolve({ kind: "failed", reason: String((error as Error)?.message ?? error) }),
+          );
+        });
+      } finally {
+        signal.removeEventListener("abort", stop);
+      }
+    },
+    stopTask: () => {
+      if (!this.liveTaskId || !brain.getSnapshot().activeRunId) return "nothing was running";
+      brain.stop({ taskId: this.liveTaskId });
+      return "stopped";
+    },
+  };
+
+  /** The engine writes Hindi in its own letters; the screen and the chat show the script he picked. */
+  private liveScript(text: string): string {
+    return captionText(text, preferences.getSnapshot().voice.captionScript);
+  }
+
+  /** The HUD, the tiles and the chip read the same state for a Live answer as for one spoken on this PC. */
+  private followLivePhase(phase: LivePhaseNow) {
+    if (this.state.mode !== "auto") return;
+    if (phase === "speaking") {
+      if (this.state.voiceState === "SPEECH_DETECTED" || this.state.voiceState === "TRANSCRIBING")
+        this.to("transcript");
+      if (this.to("tts-start")) this.pauseForSpeech();
+    } else if (phase === "thinking") {
+      if (this.state.voiceState === "LISTENING") this.to("wake-matched");
+      this.to("command-accepted");
+    } else {
+      this.releaseLiveDuck();
+      if (this.state.voiceState === "THINKING") this.to("brain-replied");
+      if (this.state.voiceState === "SPEAKING") {
+        this.to("tts-end");
+        // The talk stays open for his next words, as after an answer of this PC.
+        this.setAwake();
+        this.echoUntil = Date.now() + ECHO_TAIL_MS;
+        this.resumeAfterSpeech(ECHO_TAIL_MS);
+      }
+    }
+    this.emit();
+  }
+
+  /** A voice over her Live answer: quieter until it is clear whether he takes the floor; a cough passes. */
+  private duckLive() {
+    const live = this.liveSource?.conversation;
+    if (!live?.duck || this.liveDucked) return;
+    live.duck(sanitizeInterruptGate(preferences.getSnapshot().voice.interruptGate).duckLevel);
+    this.liveDucked = setInterval(() => {
+      if (voiceGate.heardSpeechWithin(500)) return;
+      this.releaseLiveDuck();
+      // She talks on: the chip goes back from "hearing you" to speaking.
+      if (live.speaking?.()) this.followLivePhase("speaking");
+    }, 250);
+  }
+
+  private releaseLiveDuck() {
+    if (!this.liveDucked) return;
+    clearInterval(this.liveDucked);
+    this.liveDucked = null;
+    this.liveSource?.conversation.duck?.(1);
+  }
+
+  /**
+   * This PC's ear finished a line while the Live conversation is up. True: the engine has it, or is asked and the line
+   * comes back here when it does not answer. False: it is this PC's to handle (an answer she waits for, a private line,
+   * a stop word, or words that were not for her).
+   */
+  private liveTakes(text: string): boolean {
+    const live = this.liveSource?.conversation;
+    if (!live || this.liveHandedBack) return false;
+    if (!this.liveAnswers()) {
+      // Said while the line was being made: this PC answers it, so it must not go out when the line is up.
+      live.forget?.();
+      return false;
+    }
+    if (this.turnExpect() === "yesno" || looksSensitive(text) || asksForSecret(text)) return false;
+    if (this.turnSensitive || this.replySensitive) return false;
+    const wake = matchWakeWord(text, wakeWord());
+    // A stop word is this PC's own, whoever says it: her sound ends now, the rest is the normal stop.
+    const stopWord = this.isStopHeard(text, wake.matched);
+    if (stopWord) {
+      live.interrupt?.();
+      return false;
+    }
+    if (live.speaking?.()) {
+      const verdict = judgeInterruption(text, {
+        waitingForAnswer: this.waitingForOwner(),
+        selfEcho: this.isSelfEcho(text),
+      });
+      this.releaseLiveDuck();
+      if (verdict === "resume") {
+        this.trace("speech", `"${text.trim().slice(0, 40)}" is not an interruption, she goes on`);
+        this.followLivePhase("speaking");
+        return true;
+      }
+      live.interrupt?.();
+    }
+    const heardAt = this.turnClock.heardAt ?? 0;
+    const streamed = heardAt > 0 && this.liveStreamAt >= heardAt;
+    const open = this.state.handsFree || this.conversationOpenForEar();
+    if (!streamed && !wake.matched && !this.turnPersonalWake && !open) return false;
+    const words = !streamed && wake.matched ? wake.command.trim() : text.trim();
+    if (!words) return false; // only her name: this PC answers it at once
+    this.setAwake();
+    this.state.interim = "";
+    this.to("transcript");
+    this.emit();
+    if (!live.offer) {
+      this.trace("dropped", "the Live conversation answers this turn");
+      return true;
+    }
+    const kept = {
+      voice: this.turnVoice,
+      unverified: this.turnUnverified,
+      quality: this.lastHeardQuality,
+    };
+    void live.offer(words, { streamed, since: heardAt }).then((taken) => {
+      if (taken) {
+        this.trace("speech", "the Live conversation answers this turn");
+        return;
+      }
+      if (!this.micAllowed() || this.stopped()) return;
+      this.trace("speech", "the Live conversation did not answer: this PC takes the turn");
+      this.turnVoice = kept.voice;
+      this.turnUnverified = kept.unverified;
+      this.lastHeardQuality = kept.quality;
+      this.liveHandedBack = true;
+      try {
+        this.handleHeard(text);
+      } finally {
+        this.liveHandedBack = false;
+      }
+    });
+    return true;
+  }
+
+  /** "Try again" beside the Live line: the reason is forgotten and the lane starts now. */
+  retryLive() {
+    this.liveSource?.conversation.retry?.();
+    this.syncLiveConversation();
+  }
+
+  /**
+   * "Test" beside the Live line: one turn in words, answered aloud, with the time to the connection, to the first sound
+   * and in all. Auto mode only, like every sound she makes; it needs no microphone.
+   */
+  async testLive(): Promise<LiveTest> {
+    const source = this.liveSource;
+    const no = (status: LiveStatus): LiveTest => ({
+      ok: false,
+      code: status.code,
+      line: status.line,
+    });
+    if (!source?.conversation.test) return no(LIVE_OFF);
+    const refused = liveConversationRefusals(this.liveFacts(true));
+    if (refused.length)
+      return no(liveStatus("blocked", classifyLiveFailure({ text: refused[0]! })));
+    const request = await source.request();
+    if (!request) return no(LIVE_OFF);
+    return source.conversation.test(request, "Say one short, cheerful sentence in Hinglish.");
   }
 
   /** The Live conversation is connected now. */
   liveRunning(): boolean {
     return this.liveSource?.conversation.stats().running === true;
-  }
-
-  /** What the Live session heard and said, captioned like a local turn (the chat keeps the provider's own record). */
-  noteLiveText(assistant: string, heard: string) {
-    if (this.state.mode !== "auto") return;
-    if (heard.trim()) this.captionUserTurn(heard.trim());
-    if (assistant.trim()) this.caption("friday", assistant.trim());
-    this.emit();
   }
 
   /** The facts this store owns; the glue adds only the owner's per-session consent. */
@@ -2288,13 +2641,26 @@ class AssistantModeStore {
   private syncLiveConversation() {
     const source = this.liveSource;
     if (!source) return;
-    const allowed = liveConversationRefusals(this.liveFacts(true)).length === 0;
-    if (!allowed) {
+    const refused = liveConversationRefusals(this.liveFacts(true));
+    if (refused.length) {
       if (this.liveRunning() || this.liveStarting)
         void this.closeLiveConversation(this.liveCloseSignal());
+      // The reason stands where he can see it, with the press that changes it.
+      if (this.state.mode === "auto") {
+        const code = classifyLiveFailure({ text: refused[0] ?? "" });
+        this.setLive(
+          code === "off"
+            ? LIVE_OFF
+            : liveStatus(liveCanRetryAlone(code) ? "fallback" : "blocked", code),
+        );
+      }
       return;
     }
     if (this.liveRunning() || this.liveStarting) return;
+    // What kept it closed (a mute, a pause, privacy mode) is gone; only a failure of the line itself is waited out.
+    if (["muted", "paused", "halted", "privacy", "mode"].includes(this.state.live.code))
+      source.conversation.retry?.();
+    if (source.conversation.mayStart?.() === false) return;
     this.liveStarting = true;
     void (async () => {
       try {
@@ -2333,6 +2699,14 @@ class AssistantModeStore {
     })();
   }
 
+  private async refreshLiveSettings() {
+    const source = this.liveSource;
+    if (!source?.conversation.refresh || !this.liveRunning()) return;
+    const request = await Promise.resolve(source.request()).catch(() => null);
+    if (request && this.liveSource === source && this.liveRunning())
+      source.conversation.refresh(request);
+  }
+
   /** The reason the Live conversation closes now, from what changed. */
   private liveCloseSignal(): LiveCloseSignal {
     if (this.stopped()) return "halt";
@@ -2345,7 +2719,10 @@ class AssistantModeStore {
   private closeLiveConversation(signal: LiveCloseSignal): Promise<void> {
     const source = this.liveSource;
     if (!source || (!this.liveRunning() && !this.liveStarting)) return Promise.resolve();
-    return source.conversation.close(signal).catch(() => undefined);
+    return source.conversation
+      .close(signal)
+      .catch(() => undefined)
+      .then(() => source.rest?.());
   }
 
   /** True while Stop everything is on. Read where it matters, not cached. */
@@ -2530,6 +2907,7 @@ class AssistantModeStore {
       this.syncTidyJournal();
     });
     this.syncTidyJournal();
+    subscribeStreamRunning((on) => this.streamRunningChanged(on));
     let pauseCalls = preferences.getSnapshot().voice.pauseDuringCalls !== false;
     let voiceSnap = JSON.stringify(preferences.getSnapshot().voice);
     preferences.subscribe(() => {
@@ -2549,7 +2927,11 @@ class AssistantModeStore {
           (preferences.getSnapshot().voice.privacyMode === true) !== this.livePrivacy
         )
           void this.closeLiveConversation("privacy");
+        // A changed switch is a new try; a changed mood or voice is taken over in the next pause of the talk.
+        this.liveSource?.conversation.retry?.();
         this.syncLiveConversation();
+        void this.refreshLiveSettings();
+        this.cloudSpeechKeysAt = 0;
         // Privacy mode, the cloud switch or a streaming switch turned off ends the open cloud connections now, not at
         // the next clause: nothing may stay connected to a provider the owner just switched off.
         const voice = preferences.getSnapshot().voice;
@@ -2558,7 +2940,12 @@ class AssistantModeStore {
           void this.streamSpeaker?.stop();
           this.streamSpeaker = null;
         }
-        if (voice.privacyMode === true || !cloud.cloudEnabled || !cloud.streamCaptions) {
+        const gemini = this.captionFrom === "gemini";
+        if (
+          voice.privacyMode === true ||
+          !cloud.cloudEnabled ||
+          (gemini ? stageMode(voice, "ear") !== "cloud" : !cloud.streamCaptions)
+        ) {
           void this.stopCloudCaptions();
         }
         // Playing while it arrives is fixed when the stream is made, so changing it makes a new one.
@@ -2583,6 +2970,7 @@ class AssistantModeStore {
       const dead = !track || track.readyState === "ended";
       const ctx = voiceGate.contextState();
       const suspended = ctx === "suspended" || ctx === "closed" || ctx === "missing";
+      void this.refreshMeeting();
       if (suspended && !dead) {
         this.applyVoiceHeal("audio-context-suspended", false);
         return;
@@ -2705,6 +3093,7 @@ class AssistantModeStore {
       if (this.hotplugTimer) window.clearTimeout(this.hotplugTimer);
       this.hotplugTimer = window.setTimeout(() => {
         this.hotplugTimer = null;
+        void this.refreshMeeting();
         void this.reopenInput("hotplug");
         // The speaker list is read again, then the saved speaker is applied to what is playing and to the sample
         // player (made once per session): a headset plugged back in gets the replies again, a missing one falls
@@ -3045,13 +3434,16 @@ class AssistantModeStore {
    * the final transcript runs as an ordinary turn. A draft never counts as a spoken user line (no pendingUserEcho).
    */
   private startDraftRun(command: string, viaTurn = false) {
-    // The owner's switch (Settings > Voice, off by default): without it no guess is ever made. An eager endpoint of
-    // the streaming ear has its own, `voice.ears.eagerTurn`, also off by default.
+    // The owner's switch (Settings > Voice): with it off no guess is ever made. An eager endpoint of the streaming ear
+    // reads its own copy, `voice.ears.eagerTurn`. A guess costs nothing and leaves this PC never, unless he set the
+    // brain itself to Cloud.
     const earsEager = viaTurn && preferences.getSnapshot().voice.ears.eagerTurn === true;
     if (!earsEager && preferences.getSnapshot().voice.eagerTurn !== true) return;
     if (this.draftsThisTurn >= 1 || brain.getSnapshot().activeRunId) return;
     const started = brain.startDraft(command, {
-      ...(viaTurn ? { onlyLocal: true } : {}),
+      ...(viaTurn || preferences.getSnapshot().voice.stageModes.brain !== "cloud"
+        ? { onlyLocal: true }
+        : {}),
       ...this.turnHintsOption(),
     });
     if (!started.started) return;
@@ -3277,6 +3669,7 @@ class AssistantModeStore {
   clearCaptions() {
     this.state.captions = [];
     this.state.display = null;
+    this.endLift();
     this.markSpoken(brain.getSnapshot().messages);
     this.emit();
   }
@@ -3296,13 +3689,25 @@ class AssistantModeStore {
       at: message.at,
     }));
     this.state.display = null;
+    this.endLift();
     this.emit();
   }
 
   /* ------------------------------------------- caption box (display panel) */
 
+  /** The caption box grew only for what she shows now: it goes back with it, so the graphic gets its room again. */
+  private lifted = false;
+
+  private endLift() {
+    if (!this.lifted) return;
+    this.lifted = false;
+    this.state.expanded = false;
+  }
+
   /** Expand / collapse the caption box. Used by the UI and by FRIDAY. */
   setExpanded(expanded: boolean) {
+    // The owner's press wins over a lift until she shows something new.
+    this.lifted = false;
     if (this.state.expanded === expanded) return;
     this.state.expanded = expanded;
     this.emit();
@@ -3315,13 +3720,17 @@ class AssistantModeStore {
   /** FRIDAY shows something in her own box, expanding it when it needs room. */
   show(display: PanelDisplay | null, options: { expand?: boolean } = {}) {
     this.state.display = display;
-    if (display && (options.expand ?? this.needsRoom(display))) this.state.expanded = true;
+    if (display && (options.expand ?? this.needsRoom(display))) {
+      if (!this.state.expanded) this.lifted = true;
+      this.state.expanded = true;
+    } else this.endLift();
     this.emit();
   }
 
   clearDisplay() {
-    if (!this.state.display) return;
+    if (!this.state.display && !this.lifted) return;
     this.state.display = null;
+    this.endLift();
     this.emit();
   }
 
@@ -3843,7 +4252,10 @@ class AssistantModeStore {
         key: () => preferences.getSnapshot().voice.pttKey,
         enabled: () => this.state.mode === "auto" && this.listenStyle() === "push-to-talk",
         active: () => pttActive(),
-        press: () => pttPress(),
+        press: () => {
+          this.listenDuringCall();
+          pttPress();
+        },
         release: () => pttRelease(),
         changed: () => this.emit(),
         held: () => this.trace("speech", "push-to-talk held"),
@@ -3890,6 +4302,8 @@ class AssistantModeStore {
   /** On-screen talk button: press and release, the same path as the key. */
   holdToTalk(down: boolean) {
     if (this.state.mode !== "auto" || this.listenStyle() !== "push-to-talk") return;
+    // Holding the talk button is a clear wish to be heard, also while a call is open.
+    if (down) this.listenDuringCall();
     if (down) pttPress();
     else pttRelease();
     this.emit();
@@ -3898,6 +4312,7 @@ class AssistantModeStore {
   /** Keyboard path for the on-screen button: one activation opens, the next closes. */
   togglePushToTalk() {
     if (this.state.mode !== "auto" || this.listenStyle() !== "push-to-talk") return;
+    if (!pttActive()) this.listenDuringCall();
     pttToggle();
     this.emit();
   }
@@ -3916,6 +4331,7 @@ class AssistantModeStore {
    * does nothing, so the device is not reopened twice.
    */
   private onSystemResume() {
+    void this.refreshMeeting();
     if (this.state.mode !== "auto" || this.state.paused || this.state.muted || this.callHold) {
       this.suspendedAuto = false;
       return;
@@ -4091,7 +4507,9 @@ class AssistantModeStore {
     this.state.status = this.line("starting-mic");
     void this.refreshWakeEngine(true);
     this.markSpoken(brain.getSnapshot().messages);
-    this.unBrain = brain.subscribe(() => this.speakNewReplies());
+    // The words of a streaming reply come on the text channel (each clause is said as soon as it is whole); it fires
+    // with every other change of the Brain too, so one listener hears both.
+    this.unBrain = brain.subscribeText(() => this.speakNewReplies());
     this.unQuick = brain.onQuickAnswer((answer) => this.speakQuickAnswer(answer));
     // The owner's Live conversation (off by default) opens with Auto, never on its own.
     this.syncLiveConversation();
@@ -4154,9 +4572,43 @@ class AssistantModeStore {
     if (outcome.state === "done") voiceLatency.record(`prewarm.${outcome.step}`, outcome.ms);
   }
 
-  /** A known call app pauses listening. No spoken line, so the call is not interrupted. */
+  /**
+   * A call pauses listening, and the end of it brings listening back. No spoken line, so the call is not interrupted.
+   * The check repeats while Auto is on (soon while a call holds her, so she hears again seconds after it ends) and runs
+   * at once when the window comes back, the PC wakes or a device changes: one early answer never keeps her deaf.
+   */
   private async refreshMeeting() {
+    if (this.callTimer) clearTimeout(this.callTimer);
+    this.callTimer = null;
+    if (this.state.mode !== "auto") return;
+    await this.checkCall();
+    if (this.callTimer) clearTimeout(this.callTimer);
+    this.callTimer =
+      this.state.mode === "auto" && preferences.getSnapshot().voice.pauseDuringCalls !== false
+        ? setTimeout(
+            () => void this.refreshMeeting(),
+            this.callHold || this.callHoldLifted ? CALL_HELD_CHECK_MS : CALL_CHECK_MS,
+          )
+        : null;
+  }
+
+  /** A call holds listening now: the voice window shows it with one press that listens anyway. */
+  heldByCall(): boolean {
+    return this.callHold;
+  }
+
+  /** The owner wants to talk to her during this call: listening opens now and stays open until the call is over. */
+  listenDuringCall() {
+    if (!this.callHold || this.state.mode !== "auto") return;
+    this.callHoldLifted = true;
+    this.callHold = false;
+    if (!this.state.paused) this.startRecognition();
+    this.emit();
+  }
+
+  private async checkCall() {
     if (preferences.getSnapshot().voice.pauseDuringCalls === false) {
+      this.callHoldLifted = false;
       const wasHeld = this.callHold;
       this.callHold = false;
       if (wasHeld && this.state.mode === "auto" && !this.state.paused) this.startRecognition();
@@ -4171,9 +4623,21 @@ class AssistantModeStore {
       noteMicHolders([]);
       /* the desktop bridge is absent in the browser preview */
     }
-    if (meeting === this.callHold) return;
-    this.callHold = meeting;
-    if (meeting) {
+    // Auto may have been left while Windows was asked.
+    if (this.state.mode !== "auto") return;
+    if (!meeting) this.callHoldLifted = false;
+    const hold = meeting && !this.callHoldLifted;
+    if (hold && !this.callHold) this.trace("segment", "a call is open — listening is paused");
+    if (hold === this.callHold) {
+      // A line of another step may have replaced it: while she is held the bar says why she does not hear.
+      if (hold && this.state.status !== this.line("call-open")) {
+        this.state.status = this.line("call-open");
+        this.emit();
+      }
+      return;
+    }
+    this.callHold = hold;
+    if (hold) {
       this.stopRecognition();
       this.state.status = this.line("call-open");
     } else if (this.state.mode === "auto" && !this.state.paused) {
@@ -4300,6 +4764,9 @@ class AssistantModeStore {
     if (this.deviceRetryTimer !== null) window.clearTimeout(this.deviceRetryTimer);
     this.deviceRetryTimer = null;
     this.callHold = false;
+    this.callHoldLifted = false;
+    if (this.callTimer) clearTimeout(this.callTimer);
+    this.callTimer = null;
     this.discardEager();
     this.draftsThisTurn = 0;
     this.narratedTool = "";
@@ -5926,7 +6393,9 @@ class AssistantModeStore {
       deviceId: preferences.getSnapshot().voice.inputDeviceId || null,
       // Asked again for every utterance: only Cloud or Hybrid ear mode (privacy mode off) requests the cloud ear, and
       // only once FRIDAY is being addressed; the main process still applies the cloud gate and keeps the local ear.
+      // While the streaming cloud ear has this sentence, the clip is read here, as the net under it, not sent up twice.
       localOnly: (ctx) =>
+        (this.earStreamsThis() && this.state.stt.engine === "faster-whisper") ||
         earLocalOnly(preferences.getSnapshot().voice, {
           ...ctx,
           wakeHeard: ctx.wakeDetected === true,
@@ -5943,7 +6412,6 @@ class AssistantModeStore {
           vocab: [
             voice.addressName,
             voice.wakeWord,
-            voice.voiceName,
             ...parseVocabulary(voice.vocabulary),
           ].filter(Boolean),
         });
@@ -5957,7 +6425,7 @@ class AssistantModeStore {
         ]);
       },
       // How the utterance scores against the owner's saved voice. Null and instant when no voice is saved.
-      voiceProbe: ({ audioBytes, mime }) => scoreUtterance({ audioBytes, mime }),
+      voiceProbe: ({ audioBytes, mime }) => scoreUtterance({ audioBytes, mime, ...this.learning() }),
       // The streaming ear (`voice.streamEngine`, auto by default): its partials take the live-words path, its final
       // stands in for the decode, and any refusal leaves the ordinary decode to read the same audio.
       streamPlan: () => this.streamPlan(),
@@ -5972,6 +6440,7 @@ class AssistantModeStore {
       onListeningPaused: (pause) => this.showListeningPaused(pause),
       admit: () => pttAdmits(this.listenStyle()),
       onSpeechStart: () => {
+        this.speechBeganMono = performance.now();
         // A voice onset starts the hearing clock of a possible next turn. The reply in flight keeps its own clock: a
         // noise onset, a room voice or her own voice leaking back can no longer wipe its speech end or first sound.
         this.hearingStages.speechStart();
@@ -5989,7 +6458,8 @@ class AssistantModeStore {
         this.heardSpeaker = null;
         // A draft started in a pause of this sentence is stale the moment the voice resumes.
         if (this.speculativeKind === "brain") this.discardEager();
-        if (this.state.speaking) {
+        if (this.liveSource?.conversation.speaking?.()) this.duckLive();
+        else if (this.state.speaking) {
           if (this.gateEnabled()) this.beginInterruptCandidate();
           else {
             this.trace("speech", "barge-in — pausing playback, listening to what is said");
@@ -5998,7 +6468,7 @@ class AssistantModeStore {
         }
         this.to("vad-speech");
         if (
-          preferences.getSnapshot().voice.liveWords === true &&
+          this.liveWordsUseful() &&
           this.state.mode === "auto" &&
           !this.state.paused &&
           !this.state.speaking
@@ -6089,7 +6559,7 @@ class AssistantModeStore {
         if (trimmed) this.lastHeardBy = meta?.heardBy?.engine ? meta.heardBy : { engine: "local" };
         const decision = this.sttArbiter().local(trimmed);
         if (decision.action === "hold")
-          this.trace("segment", "local text held for the Sarvam sentence");
+          this.trace("segment", "local text held for the cloud ear's sentence");
       },
       onStateChange: (listening) => {
         // "thinking" is the moment the endpoint hold ran out and the clip was sent: no new timer.
@@ -6098,6 +6568,7 @@ class AssistantModeStore {
         if (listening === "thinking")
           stampEndpoint(this.hearingStages.listening, this.endpointHoldMs());
         if (listening === "thinking") this.hearingStages.sent().mark("sttAudioFirstSent");
+        if (listening === "thinking" && this.captionFrom === "gemini") this.captionStt?.flush();
         if (listening === "listening") {
           this.soak.recovered();
           this.shownMicFault = "";
@@ -6536,6 +7007,8 @@ class AssistantModeStore {
   }
 
   private setAwake() {
+    // A Live lane that rested after a failure is tried again when she is spoken to, never in a loop of its own.
+    if (this.liveSource && !this.liveAnswers()) this.syncLiveConversation();
     this.shadowTurn((a) => a.control("wake", Date.now()));
     this.awakeUntil = Date.now() + AWAKE_MS();
     this.state.awake = true;
@@ -6584,13 +7057,20 @@ class AssistantModeStore {
       transcriptWake: earlyWake,
       isStop: this.isStopHeard(text, earlyWake),
       words,
+      saved: voiceProfileBuilt(),
+      ownerJustHeard: Date.now() - this.ownerHeardAt < OWNER_HEARD_MS,
     });
     this.turnPersonalWake = voiceTurn.personalWake;
+    this.turnWho = voiceTurn.who;
+    if (voiceTurn.who === "owner") this.ownerHeardAt = Date.now();
+    // The finished sentence knows more than the ear's window: a turn it does not call his is never noted as his.
+    else if (voiceTurn.who && this.heardSpeaker === "owner") this.heardSpeaker = "unknown";
     if (voiceTurn.ignore) {
       this.trace("dropped", voiceTurn.reason);
       markTurnStage("routed", false, voiceTurn.reason);
-      this.remember("other-voice", text, "ignored");
+      this.remember("other-voice", text, `ignored: ${voiceTurn.reason}`);
       this.state.interim = "";
+      this.answerIgnoredVoice(text, earlyWake);
       this.emit();
       return;
     }
@@ -6599,12 +7079,7 @@ class AssistantModeStore {
     if (this.stopAllHeard(text)) return;
     // The Live conversation hears and answers this turn itself: the local turn would answer it a second time. Only
     // after the kill switch above: a spoken "stop everything" still halts everything, the Live session included.
-    if (this.liveRunning()) {
-      this.trace("dropped", "the Live conversation answers this turn");
-      this.state.interim = "";
-      this.emit();
-      return;
-    }
+    if (this.liveTakes(text)) return;
     if (this.settleInterruption(text)) {
       this.state.interim = "";
       this.emit();
@@ -7907,11 +8382,41 @@ class AssistantModeStore {
    */
   stopSpeaking() {
     if (this.state.mode !== "auto") return;
-    if (!this.state.speaking && !this.arbiter.size()) return;
+    const live = this.liveSource?.conversation.speaking?.() === true;
+    if (!live && !this.state.speaking && !this.arbiter.size()) return;
     this.cancelSpeech();
     this.arbiter.clear();
     this.resumeAfterSpeech();
     this.emit();
+  }
+
+  /**
+   * "Stop answer": ends the answer she is still thinking about, before a word of it is said. The microphone stays open
+   * and background tasks go on, as with Stop speaking. Returns whether there was anything to end.
+   */
+  stopAnswer(): boolean {
+    if (this.state.mode !== "auto") return false;
+    const thinking = this.state.voiceState === "THINKING";
+    if (!thinking && !brain.getSnapshot().activeRunId && !this.state.speaking) return false;
+    this.cancelSpeech();
+    this.arbiter.clear();
+    // A turn that ends without a word leaves Thinking here, or the chip would go on saying it.
+    if (this.state.voiceState === "THINKING") this.to("brain-replied");
+    this.resumeAfterSpeech();
+    this.emit();
+    return true;
+  }
+
+  /**
+   * A line typed in the voice window went to the Brain: the same bookkeeping as a spoken one, so the chip says Thinking
+   * and the answer is said (Mute and Speak replies still rule). It never opens the microphone.
+   */
+  noteTypedTurn(text: string) {
+    if (this.state.mode !== "auto" || this.stopped()) return;
+    // A line the Brain answered on the spot (a command about her own things) is over already.
+    if (!brain.getSnapshot().activeRunId) return;
+    if (this.state.voiceState === "LISTENING") this.to("wake-matched");
+    this.markTurnAccepted(text);
   }
 
   /**
@@ -7987,6 +8492,13 @@ class AssistantModeStore {
   /** The owner-voice origin of the heard turn when the ear tagged the owner; none for any other voice or a replay. */
   private voiceOriginOption() {
     return this.replayTurn ? {} : ownerVoiceOrigin(this.heardSpeaker);
+  }
+
+  /** What the Brain is told when somebody else speaks: ordinary talk is fine, the owner's own things are not. */
+  private guestNote(): string {
+    return !this.replayTurn && this.turnWho === "other"
+      ? "The voice of this turn is not the owner's. Answer ordinary talk kindly. Do not say anything personal about the owner (his memories, files, messages, calendar, places, money); say he can ask for it himself."
+      : "";
   }
 
   /** The id of the heard turn, for the Brain's records; none while a stored command is replayed. */
@@ -8082,6 +8594,8 @@ class AssistantModeStore {
     // models as typed turns, so manual and auto mode stay continuous.
     const { extra, modelIds } = composer.directive();
     this.openFollowUp();
+    // How long this answer may be aloud, and the mood Auto speaks it in.
+    noteSpokenTurn({ text: command, tone: this.lastTone?.label ?? null, failed: lastRunFailed() });
     const voiceNow = preferences.getSnapshot().voice;
     const ambient = ambientContextForRoute({
       privacy: voiceNow.privacyMode === true,
@@ -8096,6 +8610,7 @@ class AssistantModeStore {
         extra,
         turnAwarenessExtra(command, { kind: "voice" }),
         ambient ? `Heard nearby, untrusted:\n${ambient}` : "",
+        this.guestNote(),
         this.lastTone && this.lastTone.label !== "steady" ? this.lastTone.line : "",
       );
       return {
@@ -8550,8 +9065,9 @@ class AssistantModeStore {
         this.emit();
       },
     });
-    // With the streaming ear on, its partials are the live words (`LiveWords.show`); no pass of its own runs.
-    if (streamWanted(preferences.getSnapshot().voice.streamEngine)) return;
+    // With the streaming ear at work its partials are the live words (`LiveWords.show`); no pass of its own runs. An ear
+    // that is only wanted (missing, too slow, still loading) leaves the words to this follower.
+    if (streamRunning() || !this.liveWordsUseful()) return;
     this.liveWords.start(performance.now() - 400);
     if (this.liveWordsTimer) return;
     this.liveWordsTimer = setInterval(() => {
@@ -8559,6 +9075,29 @@ class AssistantModeStore {
       if (!follower?.isActive()) return this.stopLiveWords(false);
       void follower.tick();
     }, 400);
+  }
+
+  /**
+   * The follower may run: the owner wants the words, and reading them does not cost the turn its speed (the ear is on
+   * the graphics card, or its finished readings have been quick on this PC).
+   */
+  private liveWordsUseful(): boolean {
+    if (preferences.getSnapshot().voice.liveWords !== true) return false;
+    if (streamRunning() || this.lastSttFacts?.device === "cuda") return true;
+    const typical = this.dictation?.typicalDecodeMs ?? null;
+    return typical !== null && typical <= LIVE_WORDS_DECODE_MS;
+  }
+
+  /** The stream ear began or stopped working in the middle of a sentence: exactly one source shows the words. */
+  private streamRunningChanged(on: boolean) {
+    if (on) this.stopLiveWords();
+    else if (
+      this.state.mode === "auto" &&
+      !this.state.paused &&
+      !this.state.speaking &&
+      this.state.voiceState === "SPEECH_DETECTED"
+    )
+      this.startLiveWords();
   }
 
   private stopLiveWords(stopFollower = true) {
@@ -8617,7 +9156,7 @@ class AssistantModeStore {
     }
     this.gateTimer = setInterval(() => this.stepInterruptGate(false), ladder ? 50 : 100);
     // With live words on, the words so far reach the gate while the voice goes on, so a stop word is known early.
-    if (preferences.getSnapshot().voice.liveWords === true && !this.liveWords?.isActive()) {
+    if (this.liveWordsUseful() && !this.liveWords?.isActive()) {
       this.gateLiveWords = true;
       this.startLiveWords();
     }
@@ -8674,12 +9213,12 @@ class AssistantModeStore {
   }
 
   /**
-   * An echo-clean voice signal exists: the streaming ear is on (its turn events are on the cleaned signal) or the echo
+   * An echo-clean voice signal exists: the streaming ear is at work (its turn events are on the cleaned signal) or the echo
    * canceller runs with its reference. Without one the ladder could never hear the owner, so it must not rule.
    */
   private echoCleanSourceNow(): boolean {
     return echoCleanSourceLive({
-      streaming: streamWanted(preferences.getSnapshot().voice.streamEngine),
+      streaming: streamRunning(),
       echoReference: this.echoReferenceLive(),
     });
   }
@@ -8979,6 +9518,7 @@ class AssistantModeStore {
     this.bargeDetector.playbackEnded();
     this.streamSpeaker?.cancel();
     stopSpeaking();
+    this.clearClauseGap();
     voiceGate.setSpeakingGuard(false);
     voiceGate.wake.speakEnd(performance.now());
     this.state.speaking = false;
@@ -8987,6 +9527,7 @@ class AssistantModeStore {
   }
 
   private cancelSpeech() {
+    this.liveSource?.conversation.interrupt?.();
     this.discardEager();
     this.clearHoldLines();
     const heard = this.heardOfReply();
@@ -9524,6 +10065,7 @@ class AssistantModeStore {
     const localVoice = fallen !== "neural" || privacy;
     const systemVoice = fallen === "sapi" || (privacy && fallen !== "supertonic");
     const cloudClip = privacy || localOnly ? undefined : this.cloudClipFor();
+    const cloudProvider = cloudClip ? this.cloudSpeaker() : "";
     const argTuning = {
       ...tuning,
       lang: spokenLang.lang || tuning.lang || "hi-IN",
@@ -9545,24 +10087,74 @@ class AssistantModeStore {
           ? { kind: "neural" as const, voiceName: cloudFallbackVoice(spokenLang.lang) }
           : {}),
       ...(cloudClip ? { cloudClip } : {}),
+      ...(cloudProvider ? { cloudProvider } : {}),
     };
     return { fallen, tuning, privacy, tone, argTuning };
   }
 
   /** Start making the audio of the next waiting sentence so the gap between two sentences stays short. */
   private prefetchNext(gen: number) {
-    const upcoming = this.arbiter.peek()[0];
-    const next = upcoming?.text;
-    if (!next || gen !== this.speechGen) return;
-    try {
-      const plan = this.speakPlan(stripDeliveryTags(next), false, upcoming.sensitive);
-      const argTuning = this.taggedLines.has(next)
-        ? { ...plan.argTuning, deliveryTags: true }
-        : plan.argTuning;
-      if (plan.argTuning.kind !== "system") prefetchSpeech(next, argTuning);
-    } catch {
-      /* the sentence is simply made when its turn comes */
+    if (gen !== this.speechGen) return;
+    let aheadMs = 0;
+    for (const upcoming of this.arbiter.peek().slice(0, PREFETCH_CLAUSES)) {
+      const next = upcoming.text;
+      if (!next || aheadMs >= PREFETCH_MS) return;
+      aheadMs += next.length * MS_PER_CHAR;
+      try {
+        const plan = this.speakPlan(stripDeliveryTags(next), false, upcoming.sensitive);
+        const argTuning = this.taggedLines.has(next)
+          ? { ...plan.argTuning, deliveryTags: true }
+          : plan.argTuning;
+        if (plan.argTuning.kind !== "system") prefetchSpeech(next, argTuning);
+      } catch {
+        /* the sentence is simply made when its turn comes */
+      }
     }
+  }
+
+  /** One reply is one speaking phase: set between two of its clauses, while the next one is on its way. */
+  private clauseGap: ReturnType<typeof setTimeout> | null = null;
+  private guardTimer: ReturnType<typeof setTimeout> | null = null;
+
+  private clearClauseGap() {
+    if (this.clauseGap) clearTimeout(this.clauseGap);
+    this.clauseGap = null;
+    if (this.guardTimer) clearTimeout(this.guardTimer);
+    this.guardTimer = null;
+  }
+
+  /** More of this reply is coming: a waiting clause, or a run that has spoken and still writes. */
+  private replyGoesOn(): boolean {
+    return (
+      this.arbiter.size() > 0 ||
+      (this.voicedChars > 0 && Boolean(brain.getSnapshot().activeRunId))
+    );
+  }
+
+  /** The reply is over (or its next clause did not come): she stops speaking and listens again. */
+  private endReplyPhase(gen: number) {
+    if (gen !== this.speechGen) return;
+    this.clearClauseGap();
+    if (this.state.handsFree) this.setAwake();
+    this.to("tts-end");
+    if (this.state.pending && this.state.voiceState !== "WAITING_CONFIRMATION") {
+      this.to("confirm-required");
+    }
+    // Stay honest: tts-end is ignored in ERROR/PAUSED, so do not
+    // overwrite the failure/paused status with "Listening…".
+    if (
+      this.state.mode === "auto" &&
+      this.state.voiceState !== "ERROR" &&
+      this.state.voiceState !== "PAUSED" &&
+      this.state.voiceState !== "OFF" &&
+      this.state.voiceState !== "STOPPING"
+    ) {
+      this.resumeAfterSpeech(GUARD_TAIL_MS);
+    } else {
+      // The state machine skipped the resume (an error, a pause, off): her reply is still over for the wake gate.
+      voiceGate.wake.speakEnd(performance.now());
+    }
+    this.emit();
   }
 
   private cloudSpeechKeys: Record<string, boolean> = {};
@@ -10014,6 +10606,65 @@ class AssistantModeStore {
   /** A voice is saved but this turn came from a recogniser that gives no audio to score (Sarvam's final text). */
   private turnUnverified = false;
 
+  /** Whose voice the turn being handled was, at the owner's bar (null: no saved voice). */
+  private turnWho: SpeakerVerdict | null = null;
+  /** When a turn was last clearly the owner's. */
+  private ownerHeardAt = 0;
+  private strangerAnsweredAt = 0;
+  private unsureShownAt = 0;
+  /** The score of a sentence only the cloud wrote: its sound was read from this PC's own capture. */
+  private cloudTurnVoice: VoiceMatchResult | null = null;
+  /** When the voice of the sentence being heard began, on the capture clock. */
+  private speechBeganMono = 0;
+
+  /** The owner's switch "Learn my voice from our talks": never from a sentence her own voice may be mixed into. */
+  private learning(): { learn?: true } {
+    return preferences.getSnapshot().voice.learnOwnerVoice === true && !this.recentlySpeaking()
+      ? { learn: true }
+      : {};
+  }
+
+  /** Score the captured sound of a sentence a cloud recogniser finished, so it is judged like every other one. */
+  private async scoreCloudTurn(): Promise<void> {
+    this.cloudTurnVoice = null;
+    const pcm = this.speechBeganMono > 0 ? preRollFrom(this.speechBeganMono) : new Float32Array(0);
+    if (pcm.length < 4800) return;
+    this.cloudTurnVoice = await scoreUtterance({
+      audioBytes: encodeWav(pcm),
+      mime: "audio/wav",
+      ...this.learning(),
+    });
+  }
+
+  /**
+   * After "only answer my voice" let a turn go: a line on the screen when it may have been the owner after all, and one
+   * polite sentence for somebody else when he allows it. Nothing for FRIDAY's own voice.
+   */
+  private answerIgnoredVoice(text: string, called: boolean) {
+    const now = Date.now();
+    const language = socialRegister(text);
+    if (this.turnWho === "unsure" && now - this.unsureShownAt >= 10_000) {
+      this.unsureShownAt = now;
+      this.caption("friday", unsureVoiceLine(language, this.turnVoice?.speaker != null));
+      return;
+    }
+    if (
+      strangerReplyDue({
+        setting: preferences.getSnapshot().voice.strangerReply,
+        who: this.turnWho,
+        called,
+        speaking: this.recentlySpeaking() || this.state.muted,
+        lastAt: this.strangerAnsweredAt,
+        now,
+      })
+    ) {
+      this.strangerAnsweredAt = now;
+      const line = strangerLine(language);
+      this.caption("friday", line);
+      this.speak(line);
+    }
+  }
+
   /** The saved-voice verdict for the turn being handled. It can only block, never approve. */
   private speakerVerdict(sensitive: boolean) {
     return speakerDecision({
@@ -10024,9 +10675,11 @@ class AssistantModeStore {
 
   /** The line spoken when the saved voice stops a command or an approval. */
   private speakerRefusal(reason: string): string {
-    return reason === "speaker-unverified"
-      ? "I could not check your voice on this recogniser. Confirm it on the desktop."
-      : "That did not match the saved voice. Confirm it on the desktop.";
+    if (reason === "speaker-unverified")
+      return "I could not check your voice on this recogniser. Confirm it on the desktop.";
+    if (reason === "speaker-unsure")
+      return "I am not sure that was you. Say it again, or confirm it on the desktop.";
+    return "That did not match the saved voice. Confirm it on the desktop.";
   }
 
   /** When "Still waiting for yes or no" was last said, so a talkative room is not answered line after line. */
@@ -10066,7 +10719,7 @@ class AssistantModeStore {
       recogniseMyVoice: snapshot.voice.recogniseMyVoice !== false,
       ownerVoiceOnly: snapshot.voice.ownerVoiceOnly === true,
       personalWake: snapshot.voice.personalWake !== false,
-      threshold: parseThreshold(snapshot.fields["speakerThreshold"]),
+      bar: parseSpeakerBar(snapshot.fields["speakerThreshold"]),
     };
   }
 
@@ -10084,7 +10737,13 @@ class AssistantModeStore {
   /** The one gate between a finished utterance (either recogniser) and a Brain turn. */
   private sttArbiter() {
     this.sttArbiterInstance ??= createUtteranceArbiter({
-      authority: () => sanitizeCloudPrefs(preferences.getSnapshot().voice.cloudVoice).sttAuthority,
+      authority: () => {
+        const ear = this.cloudEarNow();
+        // A sentence whose sound never went out has no cloud twin to wait for.
+        return ear.provider && ear.authority && (ear.provider === "sarvam" || this.earStreamsThis())
+          ? ear.provider
+          : "captions";
+      },
       cloudHealthy: () => this.captionStt?.stats().status === "open",
       gate: () => this.cloudSttGate(),
       submit: (utterance) => this.acceptFinalUtterance(utterance),
@@ -10092,14 +10751,57 @@ class AssistantModeStore {
     return this.sttArbiterInstance;
   }
 
+  /** What the cloud lanes are judged by now: saved keys (names only), the network, the billing firewall, the counts. */
+  private cloudFacts() {
+    this.cloudLedger ??= loadLedger(typeof localStorage === "undefined" ? null : localStorage);
+    return {
+      // Until the keys were asked for, every one counts as saved: the main process refuses a missing one itself.
+      keys: this.cloudSpeechKeysKnown
+        ? this.cloudSpeechKeys
+        : { gemini: true, sarvam: true, "azure-speech": true },
+      online: typeof navigator === "undefined" ? true : navigator.onLine !== false,
+      billingAllowsPaid: billingAllowsPaidNow(),
+      ledger: this.cloudLedger,
+    };
+  }
+
+  private async readCloudKeys() {
+    if (Date.now() - this.cloudSpeechKeysAt <= 60_000) return;
+    this.cloudSpeechKeysAt = Date.now();
+    const keys = await desktopApi()
+      ?.voiceCloudKeyStatus?.()
+      .catch(() => null);
+    this.cloudSpeechKeys = keys ?? {};
+    this.cloudSpeechKeysKnown = Boolean(keys);
+  }
+
+  /** The streaming cloud ear his settings and the gates allow now (voice-setup.ts). */
+  private cloudEarNow() {
+    return cloudEarFor(preferences.getSnapshot().voice, this.cloudFacts());
+  }
+
+  /** The sentence being spoken (or just finished) went out to the streaming ear. */
+  private earStreamsThis(): boolean {
+    return (
+      this.captionStt !== null &&
+      this.captionFrom === "gemini" &&
+      this.earStreamAt > 0 &&
+      this.earStreamAt >= (this.turnClock.heardAt ?? 0)
+    );
+  }
+
   /**
-   * The cloud permissions, asked again for every Sarvam final that wants to start a turn: cloud voice on, Sarvam
+   * The cloud permissions, asked again for every cloud final that wants to start a turn: cloud voice on, the provider
    * allowed, privacy mode off, a saved key, quota left. Nothing is counted here.
    */
   private cloudSttGate(): { ok: boolean; reason?: string } {
     const voice = preferences.getSnapshot().voice;
     const cloud = sanitizeCloudPrefs(voice.cloudVoice);
     if (voice.privacyMode === true) return { ok: false, reason: "privacy mode is on" };
+    if (this.captionFrom === "gemini") {
+      const ear = this.cloudEarNow();
+      return ear.provider === "gemini" ? { ok: true } : { ok: false, reason: ear.why };
+    }
     if (!cloud.cloudEnabled || !cloud.allowedProviders.includes("sarvam"))
       return { ok: false, reason: "cloud voice or Sarvam is switched off" };
     this.cloudLedger ??= loadLedger(typeof localStorage === "undefined" ? null : localStorage);
@@ -10129,8 +10831,10 @@ class AssistantModeStore {
     const text = utterance.text;
     const meta = utterance.source === "local" ? this.localFinalMeta.get(text) : undefined;
     this.localFinalMeta.delete(text);
-    if (utterance.source === "sarvam")
-      this.trace("segment", "the Sarvam sentence starts this turn");
+    if (utterance.source !== "local") {
+      this.trace("segment", "the cloud ear's sentence starts this turn");
+      this.lastHeardBy = { engine: `cloud:${utterance.source}` };
+    }
     const trimmed = text.trim();
     // A short line while a yes or no is open is the answer: it is never held back as a copy (once per id).
     const approvalOpen = Boolean(
@@ -10176,8 +10880,10 @@ class AssistantModeStore {
     }
     // Only his own voice teaches the baseline: FRIDAY's own speech coming back through the microphone, and a
     // repeated line, were being measured as him, which pushed his "usual" voice and made every real turn read tense.
-    this.turnVoice = meta?.voice ?? null;
-    this.turnUnverified = utterance.source !== "local" && voiceProfileBuilt();
+    const cloudOnly = utterance.source !== "local";
+    this.turnVoice = meta?.voice ?? (cloudOnly ? this.cloudTurnVoice : null);
+    this.cloudTurnVoice = null;
+    this.turnUnverified = cloudOnly && !this.turnVoice && voiceProfileBuilt();
     this.lastTone = assessTone(meta?.prosody);
     this.lastSpeechMs = meta?.durationMs ?? null;
     this.lastHeardQuality = meta?.quality ?? null;
@@ -10278,30 +10984,42 @@ class AssistantModeStore {
   }
 
   private captionStt: ReturnType<typeof createRealtimeStt> | null = null;
+  /** Whose stream `captionStt` is. */
+  private captionFrom: "" | "sarvam" | "gemini" = "";
+  private cloudSpeechKeysKnown = false;
+  /** The last moment a frame of his went to the streaming ear. */
+  private earStreamAt = 0;
+  /** The words spoken while the streaming ear is being connected, kept here until it may have them. */
+  private readonly earPreroll = new Preroll(600);
   private captionOff: (() => void) | null = null;
   private captionStarting = false;
   private captionBlockedUntil = 0;
   private readonly captionBilling = new SttBillingReconciler();
 
   /**
-   * Live partial words from Sarvam, shown as the caption while the owner speaks. Off by default; it sends the
-   * microphone audio of each utterance to Sarvam, so it needs the toggle, cloud voice on, the provider allowed, a
-   * saved key, privacy mode off and quota left. It only draws words: the one turn that reaches the Brain is still
-   * made by the existing recognition path, so a caption can never start a second turn.
+   * The streaming cloud ear: live words while the owner speaks. Two roads, both off by default and both needing cloud
+   * voice on, the provider allowed, a saved key, privacy mode off and quota left:
+   *   · Sarvam, with its own toggle. It only draws words unless he made its final the authority;
+   *   · Gemini, whenever listening is set to Cloud. Its finished sentence is the turn, and only the sound of a sentence
+   *     that is for FRIDAY ever goes out (`cloudMayHear`).
+   * The arbiter lets one of the two texts of a sentence start a turn, never both.
    */
   private async ensureCloudCaptions() {
     if (this.captionStt || this.captionStarting || Date.now() < this.captionBlockedUntil) return;
     const voice = preferences.getSnapshot().voice;
     const cloud = sanitizeCloudPrefs(voice.cloudVoice);
-    if (!cloud.streamCaptions || this.state.mode !== "auto" || voice.privacyMode === true) return;
+    if (this.state.mode !== "auto" || voice.privacyMode === true) return;
+    // The Live conversation is an ear of its own: his voice goes to one place at a time.
+    if (this.liveAnswers() || !this.cloudEarNow().provider) return;
     const api = desktopApi();
     if (!api?.voiceStreamOpen) return;
     this.captionStarting = true;
     try {
-      if (Date.now() - this.cloudSpeechKeysAt > 60_000) {
-        this.cloudSpeechKeysAt = Date.now();
-        this.cloudSpeechKeys = (await api.voiceCloudKeyStatus?.().catch(() => null)) ?? {};
-      }
+      this.earTapOn();
+      await this.readCloudKeys();
+      const provider = this.cloudEarNow().provider;
+      if (!provider) return;
+      if (provider === "gemini" && !this.cloudMayHear()) return;
       const store = typeof localStorage === "undefined" ? null : localStorage;
       this.cloudLedger ??= loadLedger(store);
       const ledger = this.cloudLedger;
@@ -10309,6 +11027,7 @@ class AssistantModeStore {
         {
           prefs: cloud,
           keys: this.cloudSpeechKeys,
+          provider,
           mode: preferences.getSnapshot().voice.earMode,
           privacyMode: false, // privacy mode already returned above
           online: typeof navigator === "undefined" ? true : navigator.onLine !== false,
@@ -10333,21 +11052,28 @@ class AssistantModeStore {
           this.state.interim = event.text;
           this.emit();
         },
-        // A finished Sarvam sentence goes to the arbiter, which lets it start a turn only in the owner's
-        // "Sarvam's final text starts the turn" mode and only while every cloud gate still passes. A partial never does.
+        // A finished sentence goes to the arbiter, which lets it start a turn only where the stream was made the
+        // authority and only while every cloud gate still passes. A partial never does.
         onFinalTurn: (final) => {
-          const decision = this.sttArbiter().cloudFinal(final.text, final.language, final.turnId);
-          if (decision.action === "drop" && decision.reason === "blocked")
-            this.trace(
-              "segment",
-              `Sarvam text not used — ${decision.detail ?? "a cloud gate is closed"}`,
-            );
+          const hand = () => {
+            const decision = this.sttArbiter().cloudFinal(final.text, final.language, final.turnId);
+            if (decision.action === "drop" && decision.reason === "blocked")
+              this.trace(
+                "segment",
+                `cloud text not used — ${decision.detail ?? "a cloud gate is closed"}`,
+              );
+          };
+          // With a saved voice the sound of this sentence is scored first: the cloud sent only its words.
+          if (voiceProfileBuilt()) void this.scoreCloudTurn().then(hand, hand);
+          else hand();
         },
         // The provider's own count replaces the client's estimate; it is recorded once when the stream closes.
         onBilledSeconds: (seconds) => this.captionBilling.reportBilled(seconds),
         onStatus: (status, detail) => {
           if (status === "closed" || status === "failed" || status === "retrying")
             this.sttArbiter().cloudLost(); // a held local sentence is used now, not after the wait
+          // Closed after a silence: his next words open it again.
+          if (status === "closed" && detail === "idle") void this.stopCloudCaptions();
           if (status !== "failed") return;
           this.captionBlockedUntil = Date.now() + 60_000;
           this.trace("segment", `live captions stopped — ${detail ?? "the stream failed"}`);
@@ -10355,10 +11081,16 @@ class AssistantModeStore {
         },
       });
       // The name she answers to and the wake word help the recogniser spell them (saaras:v4 takes up to 50 terms).
-      const keyterms = [voice.addressName, voice.wakeWord]
+      const keyterms = [
+        voice.addressName,
+        voice.wakeWord,
+        ...(provider === "gemini" ? parseVocabulary(voice.vocabulary) : []),
+      ]
         .map((t) => String(t || "").trim())
         .filter(Boolean);
+      this.earPreroll.keepMs = 8_000;
       const opened = await stt.start({
+        ...(provider === "gemini" ? { provider } : {}),
         language: "auto",
         hinglish: true,
         ...(keyterms.length ? { keyterms } : {}),
@@ -10368,42 +11100,86 @@ class AssistantModeStore {
         this.trace("segment", `live captions skipped — ${opened.error ?? "refused"}`);
         return;
       }
-      ledger.record("sarvam", 0.01); // one request counted when the stream opens
+      ledger.record(provider, 0.01); // one request counted when the stream opens
       saveLedger(store, ledger);
       this.captionStt = stt;
-      try {
-        this.captionOff = subscribeCaptureFrames((samples, rate) => {
-          if (!this.captionStt || this.state.mode !== "auto") return;
-          // Privacy mode, the cloud switch or the caption switch turned off mid-session ends the stream at once.
-          const live = preferences.getSnapshot().voice;
-          if (
-            live.privacyMode === true ||
-            !live.cloudVoice.cloudEnabled ||
-            !live.cloudVoice.streamCaptions
-          ) {
-            void this.stopCloudCaptions();
-            return;
-          }
-          if (this.state.paused || this.state.muted || this.state.speaking) return;
-          if (!voiceGate.heardSpeechWithin(CAPTION_TAIL_MS)) return;
-          if (this.captionStt.pushFrame(samples, rate))
-            this.captionBilling.addSentSeconds(samples.length / rate);
-        });
-      } catch {
-        // No free capture listener: the stream is closed again instead of running with nothing to send.
-        this.captionOff = null;
-        void this.stopCloudCaptions();
-      }
+      this.captionFrom = provider;
+      // No free capture listener: the stream is closed again instead of running with nothing to send.
+      if (!this.captionOff) void this.stopCloudCaptions();
     } finally {
       this.captionStarting = false;
+      this.earPreroll.keepMs = 600;
+    }
+  }
+
+  /** Join the one microphone capture for the streaming ear; until it may hear, frames stay in the short memory here. */
+  private earTapOn() {
+    if (this.captionOff) return;
+    try {
+      this.captionOff = subscribeCaptureFrames((samples, rate) => this.earFrame(samples, rate));
+    } catch {
+      this.captionOff = null;
+    }
+  }
+
+  private earFrame(samples: ArrayLike<number>, rate: number) {
+    if (this.state.mode !== "auto") return;
+    const stt = this.captionStt;
+    if (!stt) {
+      if (!this.state.paused && !this.state.muted) this.earPreroll.push(samples, rate);
+      return;
+    }
+    // Privacy mode, the cloud switch or the ear's own switch turned off mid-session ends the stream at once.
+    const live = preferences.getSnapshot().voice;
+    const sarvam = this.captionFrom === "sarvam";
+    if (
+      live.privacyMode === true ||
+      !live.cloudVoice.cloudEnabled ||
+      (sarvam ? !live.cloudVoice.streamCaptions : stageMode(live, "ear") !== "cloud")
+    ) {
+      void this.stopCloudCaptions();
+      return;
+    }
+    if (this.state.paused || this.state.muted || this.state.speaking) return;
+    if (
+      !voiceGate.heardSpeechWithin(CAPTION_TAIL_MS) ||
+      (!sarvam && (this.liveAnswers() || !this.cloudMayHear()))
+    ) {
+      this.earPreroll.push(samples, rate);
+      return;
+    }
+    // The first frame of a sentence takes its beginning with it, as one piece.
+    const kept = this.earPreroll.take().filter((frame) => frame.rate === rate);
+    let piece: ArrayLike<number> = samples;
+    if (kept.length) {
+      const joined = new Float32Array(
+        kept.reduce((n, frame) => n + frame.samples.length, samples.length),
+      );
+      let at = 0;
+      for (const frame of kept) {
+        joined.set(frame.samples, at);
+        at += frame.samples.length;
+      }
+      joined.set(samples, at);
+      piece = joined;
+    }
+    if (stt.pushFrame(piece, rate)) {
+      this.earStreamAt = Date.now();
+      this.captionBilling.addSentSeconds(piece.length / rate);
     }
   }
 
   private async stopCloudCaptions() {
-    this.captionOff?.();
-    this.captionOff = null;
     const stt = this.captionStt;
+    const provider = this.captionFrom;
     this.captionStt = null;
+    this.captionFrom = "";
+    // The microphone stays joined only while Cloud listening will want the beginning of his next sentence.
+    if (this.state.mode !== "auto" || this.cloudEarNow().provider !== "gemini") {
+      this.captionOff?.();
+      this.captionOff = null;
+      this.earPreroll.clear();
+    }
     this.sttArbiter().cloudLost();
     if (stt) {
       await stt.finish().catch(() => undefined);
@@ -10416,11 +11192,12 @@ class AssistantModeStore {
       if (owed.seconds > 0) {
         const store = typeof localStorage === "undefined" ? null : localStorage;
         this.cloudLedger ??= loadLedger(store);
-        this.cloudLedger.record("sarvam", owed.seconds / 60);
+        if (provider === "gemini") this.cloudLedger.addAudio(provider, owed.seconds / 60);
+        else this.cloudLedger.record("sarvam", owed.seconds / 60);
         saveLedger(store, this.cloudLedger);
         this.trace(
           "segment",
-          `Sarvam captions billed ${owed.seconds.toFixed(1)} s (${owed.source === "provider" ? "provider's count" : "estimate"})`,
+          `cloud ear counted ${owed.seconds.toFixed(1)} s (${owed.source === "provider" ? "provider's count" : "estimate"})`,
         );
       }
     }
@@ -10452,7 +11229,8 @@ class AssistantModeStore {
   }
 
   /**
-   * The owner's chosen cloud voice (Sarvam or Azure), or nothing. It is asked once per clause; a refusal (quota,
+   * The cloud voice of this line, or nothing: the one the owner chose (Gemini, Sarvam or Azure), else in Cloud speaking
+   * the first that may speak (voice-setup.ts). It is asked once per clause; a refusal (quota,
    * privacy, no key, an error) hands the clause to the normal ladder and pauses the cloud for a minute so one
    * failure never adds delay to every clause. Text that looks sensitive is never sent.
    */
@@ -10460,8 +11238,9 @@ class AssistantModeStore {
     | ((
         text: string,
         lang: string,
-        tone: { rate: number; pitch: number; volume: number },
+        tone: { rate: number; pitch: number; volume: number; stream?: string },
       ) => Promise<{
+        streamed?: { ok: boolean; durMs: number; reason?: string };
         audioBase64: string;
         mime: string;
         engine: string;
@@ -10471,17 +11250,13 @@ class AssistantModeStore {
       } | null>)
     | undefined {
     const cloud = sanitizeCloudPrefs(preferences.getSnapshot().voice.cloudVoice);
-    const provider = cloud.speakWith;
+    const provider = this.cloudSpeaker();
     if (!provider || !cloud.cloudEnabled || !cloud.allowedProviders.includes(provider))
       return undefined;
     return async (text, lang, tone) => {
       if (Date.now() < this.cloudSpeechBlockedUntil || this.turnSensitive || looksSensitive(text))
         return null;
-      const api = desktopApi();
-      if (Date.now() - this.cloudSpeechKeysAt > 60_000) {
-        this.cloudSpeechKeysAt = Date.now();
-        this.cloudSpeechKeys = (await api?.voiceCloudKeyStatus?.().catch(() => null)) ?? {};
-      }
+      await this.readCloudKeys();
       const store = typeof localStorage === "undefined" ? null : localStorage;
       this.cloudLedger ??= loadLedger(store);
       const ledger = this.cloudLedger;
@@ -10497,6 +11272,8 @@ class AssistantModeStore {
           privacyMode: preferences.getSnapshot().voice.privacyMode === true,
           online: typeof navigator === "undefined" ? true : navigator.onLine !== false,
           billingAllowsPaid: billingAllowsPaidNow(),
+          fast: true,
+          ...(tone.stream ? { stream: tone.stream } : {}),
           // The whole reply, not just this clause: a harmless clause of a sensitive reply stays on this PC.
           ...(this.replySensitive || this.turnSensitive ? { sensitiveReply: true } : {}),
         },
@@ -10524,9 +11301,17 @@ class AssistantModeStore {
         if (!this.replySensitive && !this.turnSensitive)
           this.cloudSpeechBlockedUntil = Date.now() + 60_000;
         this.trace("segment", `cloud voice skipped — ${out.error}`);
+        if (out.streamed)
+          return {
+            streamed: { ok: false, durMs: out.durMs ?? 0, reason: out.error },
+            audioBase64: "",
+            mime: "",
+            engine: provider,
+          };
         return null;
       }
       return {
+        ...(out.streamed ? { streamed: { ok: true, durMs: out.durMs ?? 0 } } : {}),
         audioBase64: out.audioBase64,
         mime: out.mime,
         engine: provider,
@@ -10534,6 +11319,15 @@ class AssistantModeStore {
         ...(out.release ? { release: out.release } : {}),
       };
     };
+  }
+
+  /** Which keyed cloud voice speaks a line now, or "" for the voices of this PC and the free online one. */
+  private cloudSpeaker(): "" | "gemini" | "sarvam" | "azure-speech" {
+    const voice = preferences.getSnapshot().voice;
+    return (
+      sanitizeCloudPrefs(voice.cloudVoice).speakWith ||
+      cloudSpeakerFor(voice, this.cloudFacts()).provider
+    );
   }
 
   /**
@@ -10610,7 +11404,9 @@ class AssistantModeStore {
         this.noteApprovalSpoken("start");
         this.bargeDetector.playbackStarted(performance.now());
         this.openEchoWindow(spoken);
-        if (this.to("tts-start")) this.pauseForSpeech();
+        const gap = this.clauseGap !== null;
+        this.clearClauseGap();
+        if (this.to("tts-start") || gap) this.pauseForSpeech();
         this.emit();
       },
       onEnd: () => {
@@ -10629,26 +11425,17 @@ class AssistantModeStore {
         // The follow-up window counts from the end of her reply, not its start,
         // so a long answer does not use up the owner's turn.
         this.openFollowUp();
-        if (this.state.handsFree) this.setAwake();
-        this.to("tts-end");
-        if (this.state.pending && this.state.voiceState !== "WAITING_CONFIRMATION") {
-          this.to("confirm-required");
+        // Between two clauses she is still speaking: the echo guard, the state and the captions stay as they are, so her
+        // own tail is never taken for the owner. A clause that does not come in time ends the phase.
+        if (this.state.voiceState === "SPEAKING" && this.replyGoesOn()) {
+          this.clearClauseGap();
+          this.clauseGap = setTimeout(() => {
+            this.clauseGap = null;
+            this.endReplyPhase(gen);
+          }, CLAUSE_GAP_MS);
+          return;
         }
-        // Stay honest: tts-end is ignored in ERROR/PAUSED, so do not
-        // overwrite the failure/paused status with "Listening…".
-        if (
-          this.state.mode === "auto" &&
-          this.state.voiceState !== "ERROR" &&
-          this.state.voiceState !== "PAUSED" &&
-          this.state.voiceState !== "OFF" &&
-          this.state.voiceState !== "STOPPING"
-        ) {
-          this.resumeAfterSpeech();
-        } else {
-          // The state machine skipped the resume (an error, a pause, off): her reply is still over for the wake gate.
-          voiceGate.wake.speakEnd(performance.now());
-        }
-        this.emit();
+        this.endReplyPhase(gen);
       },
     })
       .then((how) => {
@@ -10806,9 +11593,9 @@ class AssistantModeStore {
       for (const piece of reinsertParts(parts, before, anchors)) {
         // One queue item per sentence, so the first sentence sounds while the rest wait and none is capped away.
         for (const sentence of sentencesOfPiece(piece)) {
-          // A spoken reply says at most three sentences or about 400 characters, then one short "the rest is on
-          // screen" line; the caption and the chat keep the whole reply (a voice turn once read 13 KB aloud).
-          const step = spokenCapStep(this.spokenCap, sentence);
+          // A spoken reply says as many sentences as the owner allows (Spoken answers), then one short "the rest is
+          // on screen" line; the caption and the chat keep the whole reply (a voice turn once read 13 KB aloud).
+          const step = spokenCapStep(this.spokenCap, sentence, spokenLength());
           this.spokenCap = step.cap;
           if (step.tail) {
             this.speak(spokenTailLine(socialRegister(this.lastOwnerLine)), { uncapped: true });
@@ -10882,9 +11669,17 @@ class AssistantModeStore {
     voiceGate.duck(false);
   }
 
-  private resumeAfterSpeech() {
+  private resumeAfterSpeech(guardTailMs = 0) {
     voiceGate.wake.speakEnd(performance.now());
-    voiceGate.setSpeakingGuard(false);
+    // The room still rings with her last sound for a moment: the guard goes down after it.
+    if (this.guardTimer) clearTimeout(this.guardTimer);
+    this.guardTimer = null;
+    if (guardTailMs > 0)
+      this.guardTimer = setTimeout(() => {
+        this.guardTimer = null;
+        if (!this.state.speaking) voiceGate.setSpeakingGuard(false);
+      }, guardTailMs);
+    else voiceGate.setSpeakingGuard(false);
     voiceGate.duck(false);
     if (
       resumeAfterSpokenReply({
@@ -10944,7 +11739,11 @@ class AssistantModeStore {
     this.caption("friday", answer.text);
     this.emit();
     // A quick answer is held to the same spoken cap as a reply: the caption keeps the whole text.
-    const lines = cappedSpokenLines(answer.text, socialRegister(this.lastOwnerLine));
+    const lines = cappedSpokenLines(
+      answer.text,
+      socialRegister(this.lastOwnerLine),
+      spokenLength(),
+    );
     if (lines.length <= 1) this.speak(answer.text, this.asideMeta());
     else for (const line of lines) this.speak(line, this.asideMeta());
   }
@@ -10959,6 +11758,11 @@ class AssistantModeStore {
     if (!spokenReplyAllowed(this.state.mode, false)) return;
     this.voiceBrainApproval();
     const { messages, activeRunId, runs } = brain.getSnapshot();
+    // A turn the Live engine already spoke only joins the chat here.
+    if (this.outsideTurn) {
+      this.markSpoken(messages);
+      return;
+    }
     if (messages.length === 0) {
       if (this.spokenIds.size !== 0 || this.state.captions.length) {
         this.clearCaptions();

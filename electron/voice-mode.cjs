@@ -67,14 +67,14 @@ function autoCloudFill(localEar) {
  * FRIDAY's fixed default voice on each cloud provider, so a cloud lane never speaks in a provider default. Hindi and
  * English share one identity; the owner can change each one (`voice.cloudVoiceByProvider`). No real person's or
  * character's voice is copied: each is a stock voice of that provider. The TS twin has the same table.
- *   · gemini      "Kore" (the voice the Live and speech-generation pages use as their example, read 2026-12-20)
+ *   · gemini      "Laomedeia" ("Upbeat" on Google's page): by its description the nearest to FRIDAY's own voice
  *   · openai      "marin" (OpenAI's recommended realtime voice; paid gate)
  *   · azure-speech / edge-tts  the Indian female pair, Swara (hi-IN) and Neerja (en-IN)
  *   · sarvam      "priya" (gender unverified on Sarvam's page)
  *   · xai, elevenlabs  "" = the first female stock voice the provider's own list names at run time (unverified)
  */
 const DEFAULT_CLOUD_VOICE_BY_PROVIDER = Object.freeze({
-  gemini: "Kore",
+  gemini: "Laomedeia",
   openai: "marin",
   "azure-speech": "hi-IN-SwaraNeural",
   "edge-tts": "hi-IN-SwaraNeural",
@@ -119,6 +119,13 @@ function stayedLocalReason(modeInput, facts = {}) {
  * A key is only ever read through `hasCloudKey` (Electron safeStorage); nothing here stores or holds one.
  */
 const CLOUD_LANES = Object.freeze([
+  {
+    id: "gemini",
+    stage: "ear",
+    label: "Gemini speech to text",
+    connected: true,
+    unverified: false,
+  },
   {
     id: "openai",
     stage: "ear",

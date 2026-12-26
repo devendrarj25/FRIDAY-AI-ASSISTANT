@@ -29,8 +29,13 @@ function meetingDetected(names) {
   return (names || []).some((name) => MEETING.some((pattern) => pattern.test(String(name))));
 }
 
-/** The programs that hold the microphone now, from what `reg query` prints: a last use that has no end yet. */
-function microphoneUsers(text) {
+/**
+ * The programs that hold the microphone now, from what `reg query` prints: a last use that has no end yet. A desktop
+ * program that crashed leaves such an entry behind for good, so with the list of running programs (`running`) one that
+ * does not run is no user. A Store app is named by its package, which that list does not show: it counts as before.
+ */
+function microphoneUsers(text, running = []) {
+  const alive = new Set(running.map((name) => String(name).toLowerCase()));
   const users = [];
   let key = "";
   for (const line of String(text || "").split(/\r?\n/)) {
@@ -38,7 +43,9 @@ function microphoneUsers(text) {
     else if (/\bLastUsedTimeStop\b.*\b0x0\s*$/i.test(line) && key) {
       // A desktop program is written as its path with # for \, a Store app as its package name.
       const last = key.split("\\").pop() || "";
-      users.push(last.split("#").pop() || last);
+      const name = last.split("#").pop() || last;
+      if (alive.size && /\.exe$/i.test(name) && !alive.has(name.toLowerCase())) continue;
+      users.push(name);
     }
   }
   return [...new Set(users)];
@@ -65,7 +72,29 @@ const defaultRun = (file, args) =>
     );
   });
 
-async function status(run = defaultRun, platform = process.platform) {
+/** One answer serves everybody who asks within this time: the voice session and the plugins ask the same question. */
+const SHARED_MS = 3000;
+let shared = { at: 0, answer: null, open: false };
+
+/** Is a call on? Two short Windows reads, never two of them at once. */
+function status(run = defaultRun, platform = process.platform) {
+  if (run !== defaultRun) return readStatus(run, platform);
+  const now = Date.now();
+  // A slow read is joined for as long as it runs; its answer then counts from when it came.
+  if (shared.open || (shared.answer && now >= shared.at && now - shared.at <= SHARED_MS))
+    return shared.answer;
+  const answer = readStatus(run, platform);
+  const mine = { at: now, answer, open: true };
+  shared = mine;
+  const settled = () => {
+    mine.open = false;
+    mine.at = Date.now();
+  };
+  answer.then(settled, settled);
+  return answer;
+}
+
+async function readStatus(run, platform) {
   if (platform !== "win32") return { ok: true, meeting: false, names: [], reason: "unsupported" };
   const [microphone, tasks] = await Promise.all([
     run("reg", ["query", MICROPHONE, "/s", "/v", "LastUsedTimeStop"]),
@@ -79,7 +108,7 @@ async function status(run = defaultRun, platform = process.platform) {
     .filter(Boolean);
   const zoom = names.find((name) => IN_CALL.test(name)) ? "Zoom" : "";
   if (microphone !== null) {
-    const app = callOf(microphoneUsers(microphone)) || zoom;
+    const app = callOf(microphoneUsers(microphone, names)) || zoom;
     return { ok: true, meeting: Boolean(app), app, names, reason: "" };
   }
   return { ok: true, meeting: meetingDetected(names), app: zoom, names, reason: "" };

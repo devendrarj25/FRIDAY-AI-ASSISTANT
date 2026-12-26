@@ -1,20 +1,74 @@
 import { useState, type ReactNode } from "react";
-import { ExternalLink, RadioTower, Search } from "lucide-react";
-import { EmptyState, FilterTabs, HudPanel, StatusPill } from "@/components/friday/ui";
+import { ExternalLink, Link2, Lock, RadioTower, Search, ShieldCheck } from "lucide-react";
+import { ErrorState } from "@/components/friday/PageStates";
+import { EmptyState, FilterTabs, HudPanel, LoadingState, StatusPill } from "@/components/friday/ui";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { PROVIDER_KNOWLEDGE_VIEW, providerKnowledgeLine } from "@/lib/friday/knowledge-age";
-import { providers } from "@/lib/friday/model-catalog";
+import { providers, UNSUPPORTED_CLOUD, type Provider } from "@/lib/friday/model-catalog";
+import { modelRegistry } from "@/lib/friday/model-registry";
+import { ENGINE_IDS } from "@/lib/friday/model-sections";
+import { buildProviderCard } from "@/lib/friday/models-cloud";
 import { models as engine } from "@/lib/friday/models-engine";
+import { connectIntent } from "../cloud/connect-intent";
+import { KeyCard } from "../cloud/KeyCard";
+import runnersFile from "../../../../../config/local-runners.json";
 import { ProviderUse } from "../ProviderUse";
+import { useModelsJump } from "../use-models-jump";
 import { modelsPageClock, useModelsPage } from "../use-models-page";
+
+/** Local servers that have their own tile in Engines and launchers. */
+const TILED = new Set<string>([...ENGINE_IDS, ...runnersFile.runners.map((runner) => runner.id)]);
 
 /** Providers drawn before "Show more"; each press adds the same number again. */
 const PAGE = 8;
 
 type Shown = "all" | "connected" | "rest";
 
-/** One provider list (local engines or cloud providers): found by name or by state, with health checks and actions. */
+/** What the cloud list says first: nothing leaves this PC without a key, and a key is no permission to spend. */
+function CloudHead({ reading, empty }: { reading: boolean; empty: boolean }) {
+  const { registry } = useModelsPage();
+  const jump = useModelsJump();
+  return (
+    <div className="space-y-2" data-cloud-keys="">
+      <p className="label-xs text-primary/80">Cloud keys</p>
+      <p className="flex flex-wrap items-center gap-x-1.5 text-meta text-muted-foreground">
+        <Lock className="size-3.5 shrink-0" aria-hidden="true" />
+        <span>SENSITIVE content never goes to a cloud model.</span>
+        <Button
+          size="sm"
+          variant="link"
+          className="h-auto p-0 text-meta"
+          onClick={() => jump({ section: "limits", open: "privacy" })}
+        >
+          Privacy status is on the Limits tab.
+        </Button>
+        <ShieldCheck className="size-3.5 shrink-0" aria-hidden="true" />
+        <span>A stored key never authorises spending.</span>
+      </p>
+      {registry.error ? (
+        <ErrorState
+          title="The cloud model list could not refresh"
+          error={registry.error}
+          onRetry={() => void modelRegistry.refresh(true)}
+        />
+      ) : null}
+      {reading ? <LoadingState label="Reading your cloud providers..." rows={2} /> : null}
+      {empty && !reading ? (
+        <EmptyState
+          title="No cloud provider is connected. FRIDAY works fully on this PC."
+          hint="Add your own key only if you want cloud models. Nothing is sent to a cloud model until you do."
+        />
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * One provider list: found by name or by state, with health checks and actions. Cloud: every provider once, the
+ * connected ones first with their key, Test, Replace key and Disconnect, the others with Connect (the form above).
+ * Local: only the programs that have no tile in Engines and launchers, so no engine stands twice.
+ */
 export function ProviderGroup({
   group,
   toolbar,
@@ -24,10 +78,20 @@ export function ProviderGroup({
   toolbar?: ReactNode;
 }) {
   const { state, registry } = useModelsPage();
+  const jump = useModelsJump();
+  const connect = (id: string) => {
+    connectIntent.ask(id);
+    jump({ section: "cloud", open: "connect" });
+  };
+  const [noConnector, setNoConnector] = useState(false);
   const [query, setQuery] = useState("");
   const [shown, setShown] = useState<Shown>("all");
   const [limit, setLimit] = useState(PAGE);
-  const all = providers.filter((p) => p.kind === group);
+  const everyone = providers.filter((p) => p.kind === group);
+  const all = everyone.filter((p) =>
+    group === "cloud" ? !UNSUPPORTED_CLOUD.has(p.id) : !TILED.has(p.id),
+  );
+  const unsupported = group === "cloud" ? everyone.filter((p) => UNSUPPORTED_CLOUD.has(p.id)) : [];
   const connected = (id: string) => {
     const ps = state.providerState[id as keyof typeof state.providerState];
     return Boolean(ps?.apiKey) || (group === "local" && Boolean(ps?.online));
@@ -43,9 +107,19 @@ export function ProviderGroup({
   return (
     <HudPanel
       title={group === "local" ? "Local providers" : "All cloud providers"}
-      hint={`${rows.length} of ${all.length} shown`}
+      hint={
+        group === "local"
+          ? "programs without a tile of their own"
+          : `${rows.length} of ${all.length} shown - your own keys, kept on this PC`
+      }
       bodyClassName="space-y-3"
     >
+      {group === "cloud" ? (
+        <CloudHead
+          reading={state.bridge === "desktop" && registry.at === 0 && !registry.error}
+          empty={on === 0}
+        />
+      ) : null}
       <div className="flex flex-wrap items-start gap-2" data-provider-toolbar="">
         <div className="relative min-w-[14rem] max-w-sm flex-1">
           <Search
@@ -104,6 +178,37 @@ export function ProviderGroup({
       <ul className="grid gap-2.5 lg:grid-cols-2">
         {rows.slice(0, limit).map((p) => {
           const ps = state.providerState[p.id]!;
+          const use = (
+            <ProviderUse
+              providerId={p.id}
+              name={p.name}
+              checking={Boolean(ps.checking)}
+              connected={connected(p.id)}
+              found={ps.models}
+              models={registry.models}
+              cloud={group === "cloud"}
+            />
+          );
+          if (group === "cloud" && ps.apiKey) {
+            return (
+              <KeyCard
+                key={p.id}
+                card={buildProviderCard(p, ps, registry.models)}
+                onTest={() => engine.testProvider(p.id)}
+                onDisconnect={() => {
+                  engine.disconnectProvider(p.id);
+                  void modelRegistry.refresh(true);
+                }}
+                onReplace={() => connect(p.id)}
+              >
+                <p className="truncate text-note-sm text-muted-foreground">
+                  {providerKnowledgeLine(PROVIDER_KNOWLEDGE_VIEW[p.id], modelsPageClock)}
+                </p>
+                <p className="text-note text-muted-foreground">{p.notes}</p>
+                {use}
+              </KeyCard>
+            );
+          }
           return (
             <li key={p.id} className="hud-tile min-w-0 rounded-surface px-3 py-2.5">
               <div className="flex items-start justify-between gap-2">
@@ -151,15 +256,19 @@ export function ProviderGroup({
                 </div>
               </div>
               <p className="mt-1 text-note text-muted-foreground">{p.notes}</p>
-              <ProviderUse
-                providerId={p.id}
-                name={p.name}
-                checking={Boolean(ps.checking)}
-                connected={connected(p.id)}
-                found={ps.models}
-                models={registry.models}
-                cloud={group === "cloud"}
-              />
+              {group === "cloud" ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="mt-1.5"
+                  aria-label={`Connect ${p.name}`}
+                  onClick={() => connect(p.id)}
+                >
+                  <Link2 className="size-3.5" aria-hidden="true" />
+                  Connect
+                </Button>
+              ) : null}
+              {use}
             </li>
           );
         })}
@@ -169,6 +278,49 @@ export function ProviderGroup({
           Show {Math.min(PAGE, rows.length - limit)} more ({rows.length - limit} left)
         </Button>
       ) : null}
+      {unsupported.length ? (
+        <div className="space-y-2" data-no-connector="">
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-expanded={noConnector}
+            onClick={() => setNoConnector((shownNow) => !shownNow)}
+          >
+            {noConnector ? "Hide" : "Show"} no connector yet ({unsupported.length})
+          </Button>
+          {noConnector ? (
+            <ul className="grid gap-2.5 lg:grid-cols-2">
+              {unsupported.map((p) => (
+                <NoConnector key={p.id} provider={p} />
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      ) : null}
     </HudPanel>
+  );
+}
+
+/** A provider FRIDAY cannot be connected to yet: what it is and its official page, and no button that would fail. */
+function NoConnector({ provider }: { provider: Provider }) {
+  return (
+    <li className="hud-tile min-w-0 space-y-1 rounded-surface px-3 py-2.5">
+      <div className="flex items-center gap-1.5">
+        <span className="truncate text-sm font-medium">{provider.name}</span>
+        <StatusPill label="Not wired yet" tone="muted" />
+      </div>
+      <p className="text-note text-muted-foreground">{provider.notes}</p>
+      {provider.docs ? (
+        <a
+          href={provider.docs}
+          target="_blank"
+          rel="noreferrer"
+          className="inline-flex items-center gap-1 text-meta text-primary hover:underline"
+        >
+          Documentation
+          <ExternalLink className="size-3.5" aria-hidden="true" />
+        </a>
+      ) : null}
+    </li>
   );
 }

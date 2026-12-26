@@ -13,6 +13,7 @@
  * bypassed by Manual or Multi.
  */
 import {
+  choiceOf,
   modelRegistry,
   type ManualFallback,
   type ModelAccess,
@@ -1079,55 +1080,86 @@ export function multiRolesRequested(input: {
 
 /* ----------------------------------------------------------------- actions */
 
+/** The surface a write is for. Voice gets its own choice with the first write; chat keeps the values it always had. */
+type ForSurface = { surface?: Surface };
+
 /**
  * The one write path for a selection mode. It stores the mode, trims or clears picks the mode cannot use, and (for
  * Manual) may pin a model. The store pushes each value to the main-process router, which stays the authority.
  */
 export async function applySelectionMode(
   mode: RouteMode,
-  options: { pin?: string } = {},
+  options: { pin?: string } & ForSurface = {},
 ): Promise<void> {
   const next = normaliseRouteMode(mode);
-  const current = modelRegistry.getSnapshot().selected;
-  const base = options.pin && next === "manual" ? [options.pin] : current;
+  const surface = options.surface ?? "chat";
+  const current = modelRegistry.choiceFor(surface);
+  const base = options.pin && next === "manual" ? [options.pin] : current.ids;
+  // A shape chosen for Multi would go on shaping Auto and Hybrid. One he chose while in them stays.
+  const reset = current.mode === "multi" && next !== "multi" && current.strategy !== "auto";
+  if (surface === "voice") {
+    await modelRegistry.setVoiceRoute({
+      mode: next,
+      ids: picksForMode(next, base),
+      ...(reset ? { strategy: "auto" } : {}),
+    });
+    return;
+  }
   // Order matters: the picks are trimmed for the new mode before the router starts reading the mode.
   modelRegistry.setSelection(picksForMode(next, base));
+  if (reset) await modelRegistry.setStrategy("auto");
   await modelRegistry.setRouteMode(next);
 }
 
 /** Pin the one model Manual uses and switch to Manual. */
-export async function pinManualModel(id: string): Promise<void> {
-  await applySelectionMode("manual", { pin: id });
+export async function pinManualModel(id: string, options: ForSurface = {}): Promise<void> {
+  await applySelectionMode("manual", { pin: id, ...options });
 }
 
 /** Choose the several models Multi uses. Switches to Multi when it is not already on. */
-export async function setMultiPicks(ids: readonly string[]): Promise<void> {
+export async function setMultiPicks(
+  ids: readonly string[],
+  options: ForSurface = {},
+): Promise<void> {
+  if (options.surface === "voice") {
+    await modelRegistry.setVoiceRoute({ mode: "multi", ids: picksForMode("multi", ids) });
+    return;
+  }
   // The mode goes first: while the registry is still on Manual it keeps only one pick.
   if (modelRegistry.getSnapshot().routeMode !== "multi") await modelRegistry.setRouteMode("multi");
   modelRegistry.setSelection(picksForMode("multi", ids));
 }
 
 /** Add or remove one model from the Multi picks (and from the Manual pin: toggling swaps it). */
-export async function toggleMultiPick(id: string): Promise<void> {
-  const snapshot = modelRegistry.getSnapshot();
-  const has = snapshot.selected.includes(id);
-  const next = has ? snapshot.selected.filter((x) => x !== id) : [...snapshot.selected, id];
-  await setMultiPicks(next);
+export async function toggleMultiPick(id: string, options: ForSurface = {}): Promise<void> {
+  const { ids } = modelRegistry.choiceFor(options.surface ?? "chat");
+  const next = ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id];
+  await setMultiPicks(next, options);
 }
 
 /** Choose how Multi runs its models. Every strategy is a stored route value the router reads. */
-export async function setMultiStrategy(strategy: RouteStrategy): Promise<void> {
-  await modelRegistry.setStrategy(normaliseStrategy(strategy));
+export async function setMultiStrategy(
+  strategy: RouteStrategy,
+  options: ForSurface = {},
+): Promise<void> {
+  const next = normaliseStrategy(strategy);
+  if (options.surface === "voice") await modelRegistry.setVoiceRoute({ strategy: next });
+  else await modelRegistry.setStrategy(next);
 }
 
 /** Choose what a Manual pin may fall back to. */
-export async function setManualFallbackPolicy(policy: ManualFallback): Promise<void> {
-  await modelRegistry.setManualFallback(normaliseManualFallback(policy));
+export async function setManualFallbackPolicy(
+  policy: ManualFallback,
+  options: ForSurface = {},
+): Promise<void> {
+  const next = normaliseManualFallback(policy);
+  if (options.surface === "voice") await modelRegistry.setVoiceRoute({ manualFallback: next });
+  else await modelRegistry.setManualFallback(next);
 }
 
 /** Hand the choice back to FRIDAY: Auto with no picks. */
-export async function useAutomatic(): Promise<void> {
-  await applySelectionMode("auto");
+export async function useAutomatic(options: ForSurface = {}): Promise<void> {
+  await applySelectionMode("auto", options);
 }
 
 /** The context a registry state gives, ready for `resolveSelection` and `validateSelection`. */
@@ -1137,11 +1169,12 @@ export function modeContextFrom(
     Pick<ModeContext, "surface" | "paidOpen" | "offline" | "lead" | "collaborationEnabled">
   > = {},
 ): ModeContext {
+  const choice = choiceOf(state, extra.surface ?? "chat");
   return {
-    mode: state.routeMode,
-    picks: state.selected,
-    strategy: state.strategy,
-    manualFallback: state.manualFallback,
+    mode: choice.mode,
+    picks: choice.ids,
+    strategy: choice.strategy,
+    manualFallback: choice.manualFallback,
     qualityTarget: state.qualityTarget,
     policy: state.policy,
     models: state.models,

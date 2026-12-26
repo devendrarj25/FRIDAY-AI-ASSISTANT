@@ -84,6 +84,41 @@ async function checkpoints(options = {}) {
 }
 
 /**
+ * The lines for ComfyUI's own `extra_model_paths.yaml` that let it load the image models FRIDAY keeps: every folder of
+ * the models folder that holds one checkpoint file. "" when there is none yet.
+ */
+function folderConfig(modelsDir) {
+  if (!modelsDir) return "";
+  const table = require("./resource-paths.cjs").readConfigJson("model-runners.json", null).value;
+  const known = Object.keys(table?.catalogue?.imageFiles || {});
+  const holds = (dir) => {
+    try {
+      return fs.readdirSync(dir).some((name) => /\.(safetensors|ckpt|gguf)$/i.test(name));
+    } catch {
+      return false;
+    }
+  };
+  const folders = known.filter((id) => holds(path.join(modelsDir, id)));
+  try {
+    for (const name of fs.readdirSync(path.join(modelsDir, "imported"))) {
+      const marker = path.join(modelsDir, "imported", name, ".friday-import.json");
+      if (JSON.parse(fs.readFileSync(marker, "utf8")).kind === "image")
+        folders.push(`imported/${name}`);
+    }
+  } catch {
+    /* nothing was added yet, or its note cannot be read */
+  }
+  if (!folders.length) return "";
+  return [
+    "friday:",
+    `  base_path: ${JSON.stringify(modelsDir)}`,
+    "  checkpoints: |",
+    ...folders.map((folder) => `    ${folder}`),
+    "",
+  ].join("\n");
+}
+
+/**
  * The standard text-to-image graph from ComfyUI's own API example: checkpoint,
  * two prompts, an empty latent, KSampler, VAE decode, save.
  */
@@ -245,6 +280,7 @@ module.exports = {
   endpoint,
   status,
   checkpoints,
+  folderConfig,
   textToImageWorkflow,
   validateWorkflow,
   run,

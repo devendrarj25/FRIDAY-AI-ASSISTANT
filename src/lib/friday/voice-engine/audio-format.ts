@@ -114,6 +114,7 @@ export class StreamSincResampler {
   private tailStart = 0;
   private total = 0;
   private next = 0;
+  private readonly kernels = new Map<number, Float64Array>();
 
   constructor(
     private readonly fromRate: number,
@@ -124,6 +125,23 @@ export class StreamSincResampler {
     this.step = fromRate / toRate;
     this.cutoff = toRate < fromRate ? 0.92 * (toRate / fromRate) : 1;
     this.reach = Math.ceil(zeroCrossings / this.cutoff);
+  }
+
+  /** The weights around one output position; a pair of rates has few of them (two for 24 to 48 kHz), so they are kept. */
+  private weightsAt(fraction: number): Float64Array {
+    const key = Math.round(fraction * 1e6);
+    const held = this.kernels.get(key);
+    if (held) return held;
+    const row = new Float64Array(this.reach * 2);
+    let norm = 0;
+    for (let k = 0; k < row.length; k += 1) {
+      const w = this.weight(fraction - (k - this.reach + 1));
+      row[k] = w;
+      norm += w;
+    }
+    for (let k = 0; k < row.length; k += 1) row[k] = norm !== 0 ? (row[k] ?? 0) / norm : 0;
+    if (this.kernels.size < 1024) this.kernels.set(key, row);
+    return row;
   }
 
   private weight(d: number): number {
@@ -154,20 +172,29 @@ export class StreamSincResampler {
     const out: number[] = [];
     while (Math.floor(this.next) + this.reach <= last) {
       const centre = Math.floor(this.next);
+      const row = this.weightsAt(this.next - centre);
+      const first = centre - this.reach + 1;
       let acc = 0;
-      let norm = 0;
-      for (let i = centre - this.reach + 1; i <= centre + this.reach; i += 1) {
-        const w = this.weight(this.next - i);
-        norm += w;
-        if (i >= 0) acc += w * (data[i - origin] ?? 0);
-      }
-      out.push(norm !== 0 ? acc / norm : 0);
+      for (let k = first < 0 ? -first : 0; k < row.length; k += 1)
+        acc += (row[k] ?? 0) * (data[first + k - origin] ?? 0);
+      out.push(acc);
       this.next += this.step;
     }
     const keepFrom = Math.max(0, Math.floor(this.next) - this.reach);
     this.tail = data.slice(Math.max(0, keepFrom - origin));
     this.tailStart = Math.max(origin, keepFrom);
     return Float32Array.from(out);
+  }
+
+  /** The end of the stream: the samples that still waited for what comes after them, as if silence did. */
+  flush(): Float32Array {
+    if (this.fromRate === this.toRate || this.total === 0) return new Float32Array();
+    const end = this.total;
+    const from = this.next;
+    const rest = this.push(new Float32Array(this.reach + 1));
+    const kept = rest.subarray(0, Math.max(0, Math.ceil((end - from) / this.step - 1e-9)));
+    this.reset();
+    return kept;
   }
 
   reset(): void {

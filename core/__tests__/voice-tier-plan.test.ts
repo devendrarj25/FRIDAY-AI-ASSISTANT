@@ -116,8 +116,9 @@ describe("the speech plan per language and tier", () => {
       ]);
       expect(plan.stt.streaming?.id ?? null).toBe(row.streaming);
       expect(plan.stt.languageAuto.id).toBe("script-ratio-lid");
-      // the voice chain: Supertonic 3 first, Windows SAPI last (Kokoro has no working runner); hindi-light-tts is the fast voice
+      // the voice chain: FRIDAY Voice Live first, Supertonic 3 takes over, Windows SAPI last (Kokoro has no working runner); hindi-light-tts is the fast voice
       expect(plan.tts.chain.map((link: { id: string }) => link.id)).toEqual([
+        "friday-live-voice",
         "supertonic-3",
         "windows-sapi",
       ]);
@@ -296,7 +297,7 @@ describe("a PC without a usable GPU skips every GPU item with the plan's text", 
     expect(lines).not.toMatch(/skipped|optional|offered|on demand/i);
     // The voice is said in plain words: which voice speaks, what takes over, and what in this PC set the tier. No tier code.
     expect(lines).toContain(
-      "speaking voice: supertonic-3 (FRIDAY Voice); windows-sapi (the Windows voice) takes over only if it cannot speak. This PC has 15 to 30 GB of memory, which sets the listening models, not the voice",
+      "speaking voice: friday-live-voice (FRIDAY Voice Live); supertonic-3 (FRIDAY Voice), then windows-sapi (the Windows voice) takes over only if it cannot speak. This PC has 15 to 30 GB of memory, which sets the listening models, not the voice",
     );
     expect(lines).not.toMatch(/speech tier|\bT16\b|\bG6\b/);
     const gone = result.decisions.filter((row: { id: string }) =>
@@ -356,6 +357,7 @@ describe("a PC without a usable GPU skips every GPU item with the plan's text", 
   it("a card that is not the NVIDIA 6 GB class says why, and a 6 GB NVIDIA card skips nothing", () => {
     const amd = weights.budgetForProbe(gpuProbe(15.8, 8, "AMD Radeon RX 7600", false)).speechTier;
     expect(amd.tts.chain.map((link: { id: string }) => link.id)).toEqual([
+      "friday-live-voice",
       "supertonic-3",
       "windows-sapi",
     ]);
@@ -384,7 +386,11 @@ describe("the planned pins are the ones the voice chain names", () => {
   it("the voice chain names no Kokoro link on any RAM tier, while the pins stay in voice-pins for the Models page", () => {
     for (const ram of [8, 12, 15.8, 31.8]) {
       const chain = planOf(ram).tts.chain as { id: string; role: string }[];
-      expect(chain.map((link) => link.id)).toEqual(["supertonic-3", "windows-sapi"]);
+      expect(chain.map((link) => link.id)).toEqual([
+        "friday-live-voice",
+        "supertonic-3",
+        "windows-sapi",
+      ]);
       expect(chain.some((link) => link.role === "fallback")).toBe(false);
     }
     expect(pins.planPinFor("kokoro-82m-fp16")).toBeTruthy();

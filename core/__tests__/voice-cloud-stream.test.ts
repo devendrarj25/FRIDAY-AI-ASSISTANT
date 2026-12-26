@@ -116,8 +116,9 @@ describe("the main process wires the guard and keeps the cloud lane off by defau
     expect(main).toMatch(
       /const sendStream = voiceCloud\.guardedStreamSend\(voiceCloudApi, sarvamStreams\);/,
     );
+    // The Gemini ear takes sound only (its own test); everything else goes through the guard.
     expect(main).toMatch(
-      /ipcMain\.handle\("voice-stream:send", \(_e, id, message\) =>\s*sendStream\(String\(id \|\| ""\), message\),?\s*\);/,
+      /ipcMain\.handle\("voice-stream:send", \(_e, id, message\) =>\s*geminiEar\.has\(String\(id \|\| ""\)\)\s*\? geminiEar\.send\(String\(id \|\| ""\), message\)\s*: sendStream\(String\(id \|\| ""\), message\),?\s*\);/,
     );
     expect(main).not.toMatch(/sarvamStreams\.send\(String\(id/);
   });

@@ -1,8 +1,9 @@
+import { useState } from "react";
 import { EmptyState, HudPanel, StatusPill } from "@/components/friday/ui";
 import { ErrorState } from "@/components/friday/PageStates";
 import { Button } from "@/components/ui/button";
 import type { CatalogStatus } from "@/lib/friday/catalog";
-import { desktopApi } from "@/lib/friday/desktop";
+import { desktopApi, type EngineStatus } from "@/lib/friday/desktop";
 import { entryOf, installer, isJobActive } from "@/lib/friday/installer-engine";
 import {
   engineInstallAction,
@@ -12,6 +13,7 @@ import {
 import { useInstaller } from "@/lib/friday/use-installer";
 import runnersFile from "../../../../../config/local-runners.json";
 import { useEngineList } from "./engine-list-status";
+import { EngineFacts, ModelToRun } from "./EngineFacts";
 import { useRunnerFlow, type FlowRunner } from "./use-runner-flow";
 
 const TILE_IDS = runnersFile.runners.map((runner) => runner.id);
@@ -33,7 +35,10 @@ export function MoreEngines() {
   const state = useInstaller();
   const engines = useEngineList();
   const flow = useRunnerFlow();
-  const rows = moreEngineRows(installer.modelEntries(), TILE_IDS, engines.engines ?? []);
+  // FRIDAY Core has a panel of its own under this one, with its switch.
+  const rows = moreEngineRows(installer.modelEntries(), TILE_IDS, engines.engines ?? []).filter(
+    (row) => row.pkg !== "friday-core",
+  );
   return (
     <HudPanel
       title="More engines"
@@ -88,11 +93,14 @@ function MoreEngineTile({
   flow,
 }: {
   row: MoreEngineRow;
-  live: { running: boolean; canStart: boolean; canStop: boolean; hint: string | null } | null;
+  live: EngineStatus | null;
   jobActive: boolean;
   scanning: boolean;
   flow: ReturnType<typeof useRunnerFlow>;
 }) {
+  const [path, setPath] = useState("");
+  const startModels = live && !live.running ? (live.startModels ?? []) : [];
+  const model = startModels.find((one) => one.path === path);
   const entry = row.pkg ? entryOf(row.pkg) : undefined;
   const status = entry ? installer.statusOf(entry) : null;
   const rowActions = entry ? installer.actionsOf(entry) : { actions: [], note: null };
@@ -111,7 +119,9 @@ function MoreEngineTile({
       ? `Running${live.hint && !live.canStop ? ` · ${live.hint}` : ""}`
       : live.canStart
         ? "Stopped, ready to start"
-        : live.hint || "Not running"
+        : live.needsModel
+          ? "Stopped. Choose the model to run, then start it."
+          : live.hint || "Not running"
     : "";
   const note = flow.notes[id];
   return (
@@ -145,6 +155,14 @@ function MoreEngineTile({
           {note || (jobActive ? "In the Install Manager queue." : rowActions.note)}
         </p>
       ) : null}
+      {startModels.length > 1 ? (
+        <ModelToRun
+          engineName={row.name}
+          choices={startModels}
+          value={model?.path ?? ""}
+          onChange={setPath}
+        />
+      ) : null}
       <div className="mt-2 flex flex-wrap gap-1">
         {action === "install" ? (
           <Button
@@ -177,13 +195,14 @@ function MoreEngineTile({
             Scan
           </Button>
         ) : null}
-        {row.engineId && live && !live.running && live.canStart ? (
+        {row.engineId && live && !live.running && (live.canStart || live.needsModel) ? (
           <Button
             size="sm"
             variant="ghost"
             aria-label={`Start ${row.name}`}
-            disabled={flow.busy === id}
-            onClick={() => flow.start(runner)}
+            disabled={flow.busy === id || (live.needsModel === true && !model)}
+            title={live.needsModel && !model ? "Choose the model to run first" : undefined}
+            onClick={() => flow.start(runner, model)}
           >
             {flow.confirmingStart(id) ? "Confirm start" : "Start"}
           </Button>
@@ -210,6 +229,7 @@ function MoreEngineTile({
           </Button>
         ) : null}
       </div>
+      {row.engineId ? <EngineFacts engineId={row.engineId} /> : null}
     </li>
   );
 }

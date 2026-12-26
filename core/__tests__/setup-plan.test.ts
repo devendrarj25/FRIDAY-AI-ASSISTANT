@@ -632,9 +632,9 @@ describe("setup plan: voice, output, never throws", () => {
     expect(joined).toMatch(/this PC: 15\.8 GB RAM in total, /);
     expect(joined).toMatch(/6 GB video memory in total, compute 7\.5/);
     expect(joined).not.toMatch(/GB free\)|5\.8 GB free|5\.2 GB free|free memory is low/);
-    // the two chat models with the tier that chose them: the fast one whole on the card, the best (the 9b) split over the card and RAM
+    // the two chat models with the tier that chose them: the fast one (the voice brain) beside the ear, the best (the 9b) split over the card and RAM
     expect(joined).toMatch(
-      /chat models \(tier gpu-6: graphics card with 6 GB of video memory\): fast qwen3\.5:2b \(2\.7 GB, on the GPU\), best qwen3\.5:9b \(6\.6 GB, split over the GPU and RAM\)/,
+      /chat models \(tier gpu-6: graphics card with 6 GB of video memory\): fast qwen3\.5:4b \(3\.3 GB, split over the GPU and RAM\), best qwen3\.5:9b \(6\.6 GB, split over the GPU and RAM\)/,
     );
     // what was not chosen is a decision (data): it is never printed, and it is in the plan's decisions
     expect(joined).not.toMatch(/chat upgrade offer|offered|skipped|optional/i);
@@ -672,8 +672,8 @@ describe("setup plan: voice, output, never throws", () => {
     });
     const json = plan.toJSON(plan.buildSetupPlan(f, deps()));
     expect(JSON.parse(JSON.stringify(json))).toEqual(json);
-    // prefetch-models.cjs pulls these two chat models: the fast one whole on the card, the best split over the card and RAM
-    expect(json.fastModel).toMatchObject({ tag: "qwen3.5:2b", device: "gpu" });
+    // prefetch-models.cjs pulls these two chat models: the one that speaks beside the ear, and the best one
+    expect(json.fastModel).toMatchObject({ tag: "qwen3.5:4b", device: "hybrid" });
     expect(json.bestModel).toMatchObject({ tag: "qwen3.5:9b", device: "hybrid" });
     expect(json).not.toHaveProperty("voiceTwin");
     const ids = json.required.map((r: { id: string }) => r.id);

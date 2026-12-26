@@ -52,6 +52,7 @@
 !/config/mcp-surface.json
 !/config/memory-consolidation.json
 !/config/memory-cues.json
+!/config/model-runners.json
 !/config/models.yaml
 !/config/net-line-tiers.json
 !/config/production-capability-map.json

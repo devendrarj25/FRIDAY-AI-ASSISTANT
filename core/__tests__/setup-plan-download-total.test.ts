@@ -115,7 +115,7 @@ describe("setup plan download total: the shape", () => {
     const assets = coreManifest.runtime.assets as { id: string; sizeHint: number }[];
     const bytes = (id: string) => assets.find((a) => a.id === id)!.sizeHint;
     expect(stageOf(p, "llama")).toBe(bytes("cuda-13.5-x64") + bytes("cudart-13.5-x64"));
-    expect(p.chat.fastModel.tag).toBe("qwen3.5:2b");
+    expect(p.chat.fastModel.tag).toBe("qwen3.5:4b");
     expect(p.chat.bestModel.tag).toBe("qwen3.5:9b");
     expect(p.chat.voice).toBeNull();
     // `sizeGb` is decimal GB (the pinned file sizes / 1e9): a download counts 1e9 bytes per GB, never GiB
@@ -129,9 +129,16 @@ describe("setup plan download total: the shape", () => {
 
   it("a chat model Ollama already holds is not counted again", () => {
     const all = plan.buildSetupPlan(owner(), deps());
-    const held = plan.buildSetupPlan(owner(), deps({ installedModels: ["qwen3.5:2b"] }));
+    const held = plan.buildSetupPlan(owner(), deps({ installedModels: ["qwen3.5:4b"] }));
     expect(stageOf(held, "chat")).toBeLessThan(stageOf(all, "chat"));
-    expect(stageOf(all, "chat") - stageOf(held, "chat")).toBe(Math.round(2.7 * 1e9));
+    expect(stageOf(all, "chat") - stageOf(held, "chat")).toBe(Math.round(3.3 * 1e9));
+    // An older voice brain that is here keeps the job: the better one is named, never fetched beside it by itself.
+    const older = plan.buildSetupPlan(owner(), deps({ installedModels: ["qwen3.5:2b"] }));
+    expect(stageOf(older, "chat")).toBe(Math.round(older.chat.bestModel.sizeGb * 1e9));
+    expect(older.chat.voiceBrain).toMatchObject({
+      tag: "qwen3.5:2b",
+      offer: { tag: "qwen3.5:4b", sizeGb: 3.3 },
+    });
   });
 
   it("offline: nothing is fetched, so the total is zero", () => {

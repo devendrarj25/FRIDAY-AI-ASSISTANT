@@ -51,10 +51,11 @@ from http_contract import HealthBody, VersionBody, product_version
 from memory_mirror import MemoryMirror
 from memory_store import MemoryStore
 from planner import Planner
+from router import KEEP_ALIVE as router_keep_alive
 from router import NO_TOOLS as router_no_tools
 from router import PROPOSALS as router_proposals
 from router import TOOL_HINTS as router_tool_hints
-from router import ModelRouter, clean_tool_hints, describe_failure, is_local_model
+from router import ModelRouter, clean_keep_alive, clean_tool_hints, describe_failure, is_local_model
 from runner import ProjectRunner
 from runtimes import RuntimeManager
 from workspace import Workspace
@@ -1103,6 +1104,8 @@ async def dispatch(method: str, params: dict, send) -> dict:
         # A phone turn has no such button, so nothing is proposed there.
         proposals_token = router_proposals.set(params.get("toolProposals") is True and not phone_cognize)
         hints_token = router_tool_hints.set(clean_tool_hints(params.get("toolHints")))
+        # How long Ollama holds this turn's model: the desktop knows what is pinned (live voice, "keep loaded").
+        keep_token = router_keep_alive.set(clean_keep_alive(params.get("keepAlive")))
         # Sent down only when the desktop set them, so a caller that does not keeps the old call shape.
         # maxTokens caps this reply; ownerText is what the owner brought in (attachments, screen text) and is
         # read by the privacy firewall only.
@@ -1145,7 +1148,7 @@ async def dispatch(method: str, params: dict, send) -> dict:
                 surface=params.get("routingSurface") if params.get("routingSurface") in ("voice", "chat") else None,
                 lane=params.get("lane") if params.get("lane") in ("quick", "full") else None,
                 reasoning_effort=params.get("reasoningEffort")
-                if params.get("reasoningEffort") in ("low", "medium", "high")
+                if params.get("reasoningEffort") in ("none", "low", "medium", "high")
                 else None,
                 history=history,
                 hardware_hints=params.get("hardwareHints"),
@@ -1186,6 +1189,7 @@ async def dispatch(method: str, params: dict, send) -> dict:
                 router_no_tools.reset(no_tools_token)
             router_proposals.reset(proposals_token)
             router_tool_hints.reset(hints_token)
+            router_keep_alive.reset(keep_token)
         await persist_replies()
         if not replies:
             return {

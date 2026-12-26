@@ -633,9 +633,15 @@ const lookups: TargetLookups = {
   modelIdForTag: (tag) => modelByTag(tag)?.id ?? null,
 };
 
+const TITLES: Record<InstallerScope, string> = {
+  installManager: "Downloads for this PC",
+  models: "Models this PC can run",
+  modelEngines: "Engines this PC can run",
+};
+
 /**
  * The connected panel: the Install Manager passes `scope="installManager"` (tools, engines, runtime packs), the Models
- * page `scope="models"` (voice models and curated chat models). Both read the one catalogue store.
+ * page `scope="modelEngines"` (the engines it owns; its models are in Get models). Both read the one catalogue store.
  */
 export function InstallerFitPanel({ scope, title }: { scope: InstallerScope; title?: string }) {
   const catalogState = useInstallerCatalog();
@@ -691,7 +697,7 @@ export function InstallerFitPanel({ scope, title }: { scope: InstallerScope; tit
   return (
     <InstallerFitView
       scope={scope}
-      title={title ?? (scope === "models" ? "Models this PC can run" : "Downloads for this PC")}
+      title={title ?? TITLES[scope]}
       state={catalogState}
       now={Math.max(clock, catalogState.catalog?.generatedAt ?? 0)}
       lookups={lookups}

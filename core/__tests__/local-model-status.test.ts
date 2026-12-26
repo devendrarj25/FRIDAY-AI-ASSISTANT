@@ -84,7 +84,7 @@ describe("local model status says which fact is missing", () => {
     expect(start.slice(0, 1400)).toContain('refreshRoutable(true, "runner-started")');
     const page = modelsSource();
     expect(page).toContain("Click Start again to allow it");
-    expect(page).toContain("startModelEngine(runner.id)");
+    expect(page).toContain("startModelEngine(runner.id, ");
     expect(readFileSync("electron/preload.cjs", "utf8")).toContain("models:local-status");
   });
 

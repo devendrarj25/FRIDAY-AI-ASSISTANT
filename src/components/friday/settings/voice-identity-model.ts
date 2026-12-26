@@ -21,17 +21,11 @@ import { withEngineVoice } from "@/lib/friday/voice-engine/voice-identity-store"
 import type { VoiceOption } from "@/lib/friday/voice-engine/voice-preview";
 import type { SpeakingEngineId } from "@/lib/friday/tts-ladder";
 import type { VoicePreferences } from "@/lib/friday/preferences";
+import { AUTO_MOOD, VOICE_PRESETS } from "@/lib/friday/voice-presets";
 
 export const MOOD_OPTIONS: ReadonlyArray<{ id: VoiceMood | ""; label: string; hint: string }> = [
-  {
-    id: "",
-    label: "Auto (the local voice style)",
-    hint: "Reads the style the local voice already has.",
-  },
-  { id: "natural", label: "Natural", hint: "Even and plain." },
-  { id: "warm", label: "Warm", hint: "A little softer and slower." },
-  { id: "bright", label: "Bright", hint: "A little lighter and quicker." },
-  { id: "calm", label: "Calm", hint: "Lower and steady." },
+  AUTO_MOOD,
+  ...VOICE_PRESETS,
 ];
 
 /** The moods the card offers are exactly the moods the identity knows. */

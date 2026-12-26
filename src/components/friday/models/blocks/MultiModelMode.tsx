@@ -1,5 +1,5 @@
 import { Button } from "@/components/ui/button";
-import { HudPanel, StatusPill } from "@/components/friday/ui";
+import { HudPanel, StatusPill, ToggleRow } from "@/components/friday/ui";
 import { Switch } from "@/components/ui/switch";
 import { normaliseLocalAnswer } from "@/lib/friday/model-sections";
 import {
@@ -12,7 +12,9 @@ import {
 } from "@/lib/friday/model-modes";
 import { modelNameOf } from "@/lib/friday/model-row-data";
 import { NOT_WIRED } from "@/lib/friday/models-chat";
+import { brain as brainStore } from "@/lib/friday/brain-engine";
 import { models as engine } from "@/lib/friday/models-engine";
+import { useBrain } from "@/lib/friday/use-brain";
 import { SELECT_CLASS } from "../chat/chat-bits";
 import { useModelsJump } from "../use-models-jump";
 import { useModelsPage } from "../use-models-page";
@@ -32,7 +34,7 @@ const TOGETHER = new Set(["parallel", "race"]);
  * Block "multi" (Chat): how Multi mode runs the models, with the picks shown read-only.
  *
  * It holds two settings and owns no state: "Parallel execution" and "Local answer strategy" are two views of the ONE
- * stored route strategy (the same value as the strategy selects in Chat models you can use and in Routing & Modes), and
+ * stored route strategy (the Multi strategy of Routing & Modes, which stands above this block), and
  * each reads that value back, so none of them can disagree with the router. Majority vote has no executor, so it says
  * "Not wired yet" and cannot be chosen. Which models are picked is chosen in one place only, the Chat models list
  * (checkboxes in Multi mode); here they are listed, with a link to change them.
@@ -40,6 +42,7 @@ const TOGETHER = new Set(["parallel", "race"]);
 export function MultiModelMode() {
   const { registry } = useModelsPage();
   const jump = useModelsJump();
+  const brain = useBrain();
   const strategy = registry.strategy;
   const together = TOGETHER.has(strategy);
   // What the stored strategy means as a Local answer choice, or null when it is another shape (Hedge, Cascade, ...).
@@ -94,11 +97,16 @@ export function MultiModelMode() {
     >
       <div className="space-y-3" data-multi-mode="">
         <p className="text-note text-muted-foreground">
-          These are the same strategy that Chat models you can use and Routing &amp; Modes set,
-          shown as presets. Multi mode runs the picked models{" "}
-          {runsTogether ? "together" : "one after another"} ({cap.label}).{" "}
+          These are presets of the Multi strategy in Routing &amp; Modes above. Multi mode runs the
+          picked models {runsTogether ? "together" : "one after another"} ({cap.label}).{" "}
           {stored ? LOCAL_ANSWER_CAPABILITIES[stored].note : cap.description}
         </p>
+        <ToggleRow
+          label="Answer with multiple models and reconcile"
+          hint="A hard question goes to more than one model, and one answer is made of them"
+          on={brain.settings.multiModel}
+          onToggle={() => brainStore.toggleSetting("multiModel")}
+        />
         <div className="space-y-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="label-xs text-primary/80">

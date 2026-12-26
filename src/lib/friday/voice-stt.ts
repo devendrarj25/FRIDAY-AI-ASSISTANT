@@ -501,8 +501,21 @@ export async function installStt(): Promise<{ ok: boolean; error?: string }> {
   }
 }
 
-/** The owner's voice score is scored beside the transcription; it never holds a turn longer than this. */
-const VOICE_PROBE_MS = 4000;
+/** The owner's voice score runs beside the transcription; once the words are there it holds the turn no longer than this. */
+const VOICE_PROBE_MS = 600;
+/** ... and this long when only the owner's voice is answered: there the score decides whether the turn counts. */
+const VOICE_PROBE_OWNER_ONLY_MS = 1500;
+/** The wake probe is asked before the decode; past this the decode starts and a late match still counts. */
+const WAKE_PROBE_MS = 300;
+/** A decode refused because the reader is taken is asked again with the same audio, this often and this far apart. */
+const BUSY_RETRIES = 4;
+const BUSY_RETRY_MS = 400;
+/** A restarting speech worker is waited for with the utterance in hand up to this long; later the words would be stale. */
+const RESTART_WAIT_MS = 10_000;
+/** A microphone fault that did not go away is tried again this often. */
+const FAULT_RETRY_MS = 60_000;
+/** The segment clock runs on the judged audio; its timer steps in when none was judged for this long. */
+const TICK_FALLBACK_MS = 160;
 
 /**
  * The stream bridge with the owner's `voice.ears` added to stream-open (main clamps it again) and the gate engine of
@@ -526,6 +539,8 @@ function earsBridge<T extends StreamBridge | null | undefined>(bridge: T): T {
     },
   };
 }
+
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 function withTimeout<T>(promise: Promise<T | null>, ms: number): Promise<T | null> {
   return new Promise((resolve) => {
@@ -851,6 +866,10 @@ export function turnHoldPlan(input: {
   return { ask, close: Boolean(input.tooLong) || input.quietMs >= budget };
 }
 
+type TranscribeRequest = Parameters<
+  NonNullable<NonNullable<ReturnType<typeof desktop>>["transcribe"]>
+>[0];
+
 /** What a decode returns to the renderer (the early read returns the same fields, marked not final). */
 type TranscribeReply = {
   ok: boolean;
@@ -978,6 +997,8 @@ export class DesktopDictation {
   private workletSeenAt = 0;
   private bugLogged = false;
   private lastFault = "";
+  /** When the watchdog last acted on a fault, so one that stays is tried again (`FAULT_RETRY_MS`). */
+  private faultAt = 0;
   /** When the live track went muted (0 while it is not): a short mute is waited out, and its unmute clears it. */
   private mutedAt = 0;
   private histogram = emptyHistogram();
@@ -985,6 +1006,8 @@ export class DesktopDictation {
 
   /** The streaming ear of the open segment (null when it is off, refused or not a PCM segment). */
   private streamSession: SttStreamSession | null = null;
+  /** When the judged audio last stepped the open segment (0 while only the timer does). */
+  private lastTickAt = 0;
   /** Samples of this segment already handed to the stream. */
   private streamFed = 0;
   private streamSeq = 0;
@@ -1007,6 +1030,11 @@ export class DesktopDictation {
 
   get active(): boolean {
     return this.running;
+  }
+
+  /** A running average of the last finished readings in ms, or null before the first one. */
+  get typicalDecodeMs(): number | null {
+    return this.decodeMs;
   }
 
   /** False when the live track is producing no audio. A dead holder is reclaimed. */
@@ -1107,7 +1135,10 @@ export class DesktopDictation {
     this.armWatchdog();
     this.bindTrack(voiceGate.micStream());
     this.options.onStateChange?.("listening");
-    this.unsubscribe = voiceGate.subscribe((snapshot) => {
+    const offTicks = voiceGate.subscribeTicks?.(() => {
+      if (this.running && this.timer) this.segmentTick();
+    });
+    const offGate = voiceGate.subscribe((snapshot) => {
       if (!this.running) return;
       const live = voiceGate.micStream();
       if (live && live !== this.stream) {
@@ -1131,13 +1162,17 @@ export class DesktopDictation {
         this.options.onDiagnostic?.({ stage: "speech", detail: "speech detected" });
         // `speaking` latches only when a segment really starts. A failed
         // start must not freeze the next utterance.
-        this.speaking = this.beginSegment();
+        this.speaking = this.beginSegment(snapshot.heardAt);
         if (this.speaking) this.options.onSpeechStart?.();
       } else if (!snapshot.speech) {
         this.speechSince = 0;
       }
       if (this.speaking) this.evaluateSegment(snapshot.speech);
     });
+    this.unsubscribe = () => {
+      offTicks?.();
+      offGate();
+    };
 
     return true;
   }
@@ -1237,8 +1272,10 @@ export class DesktopDictation {
           this.lastFault = "";
         return;
       }
-      if (this.lastFault === decision.message) return;
       const now = Date.now();
+      // The same fault is told once and tried again after a while: giving up for good would leave her deaf.
+      if (this.lastFault === decision.message && now - this.faultAt < FAULT_RETRY_MS) return;
+      this.faultAt = now;
       if (!allowRestart(this.restartStamps, now)) {
         this.lastFault = decision.message;
         this.options.onDiagnostic?.({
@@ -1304,8 +1341,16 @@ export class DesktopDictation {
     this.options.onFault?.({ kind, message });
   }
 
-  /** @returns true only when a segment is really recording now. */
-  private beginSegment(): boolean {
+  /** An utterance is being recorded now, from the PCM ring or by the recorder. */
+  private segmentOpen(): boolean {
+    return Boolean(this.recorder || this.pcmSegment);
+  }
+
+  /**
+   * `heardAt` is when the speech was heard: a page that was busy learns of it later.
+   * @returns true only when a segment is really recording now.
+   */
+  private beginSegment(heardAt?: number): boolean {
     this.stream = voiceGate.micStream();
     if (this.recorder) return this.recorder.stream === this.stream;
     if (this.pcmSegment) return Boolean(this.stream);
@@ -1318,7 +1363,7 @@ export class DesktopDictation {
     // (see `enqueue`) instead of being thrown away while FRIDAY is thinking.
 
     if (workletCapturing()) {
-      this.openSegmentClock();
+      this.openSegmentClock(heardAt);
       this.pcmSegment = true;
       this.recorder = null;
       this.openStream();
@@ -1399,14 +1444,17 @@ export class DesktopDictation {
   }
 
   /** Shared start of a segment. The ring keeps PRE_ROLL_MS of audio before speech. */
-  private openSegmentClock(): void {
+  private openSegmentClock(heardAt?: number): void {
     this.chunks = [];
     this.turnHold = "idle";
     this.turnGen += 1;
     this.turnScore = null;
     this.streamTail = "";
     this.provisional.openSegment();
-    const start = pttSegmentStart(performance.now(), this.pttLeadMs());
+    const start = pttSegmentStart(
+      Math.min(performance.now(), heardAt ?? Number.POSITIVE_INFINITY),
+      this.pttLeadMs(),
+    );
     this.pttSegment = this.pttFollows() && pttCapturing(Date.now(), this.lang() || "en");
     this.startedMono = start.startedMono;
     this.startedAt = Date.now() - (performance.now() - start.startedMono);
@@ -1487,15 +1535,16 @@ export class DesktopDictation {
     const session = this.streamSession;
     if (!session?.live || !this.pcmFrom) return;
     const due = capturedSince(this.pcmFrom + PRE_ROLL_MS) - this.streamFed;
-    if (due < (STREAM_MIN_CHUNK_MS / 1000) * STREAM_RATE) return;
-    const all = preRollFrom(this.pcmFrom + PRE_ROLL_MS);
-    if (all.length < this.streamFed) {
+    if (due < 0) {
       // The ring moved past the start of this segment: what was fed no longer lines up.
       this.dropStream("ring");
       return;
     }
-    session.push(all.subarray(this.streamFed));
-    this.streamFed = all.length;
+    if (due < (STREAM_MIN_CHUNK_MS / 1000) * STREAM_RATE) return;
+    // Only the new samples are copied, not the whole utterance on every step.
+    const fresh = preRollFrom(this.pcmFrom + PRE_ROLL_MS, PRE_ROLL_MS, this.streamFed);
+    session.push(fresh);
+    this.streamFed += fresh.length;
   }
 
   /**
@@ -1513,13 +1562,24 @@ export class DesktopDictation {
     const session = this.streamSession;
     if (session?.live && held.length > this.streamFed) session.push(held.subarray(this.streamFed));
     this.streamFed = 0;
-    this.pcmFrom = performance.now();
+    // From the first frame after the ones just taken: on a busy page later frames still wait with an earlier stamp.
+    const heardAt = voiceGate.getSnapshot().heardAt;
+    this.pcmFrom = heardAt === undefined ? performance.now() : heardAt + 0.001;
   }
 
   /** The stream's final as this utterance's early read, or null (no stream, refused): the ordinary decode runs. */
   private takeStreamRead(): EarlyRead {
     const session = this.streamSession;
-    if (!session?.live) {
+    if (!session?.owns) {
+      // Still opening, or silent: the ordinary decode reads this audio now, and nobody waits for the stream.
+      if (session?.live)
+        this.options.onDiagnostic?.({
+          stage: "segment",
+          detail:
+            session.state === "opening"
+              ? "streaming ear not ready yet — the ordinary decode reads this utterance"
+              : "streaming ear is not answering — the ordinary decode reads this utterance",
+        });
       this.dropStream("closed");
       return null;
     }
@@ -1604,83 +1664,94 @@ export class DesktopDictation {
       return;
     }
     if (this.timer) return;
+    this.lastTickAt = 0;
     this.timer = window.setInterval(() => {
-      if (!this.running || (!this.recorder && !this.pcmSegment)) {
-        if (this.timer) window.clearInterval(this.timer);
-        this.timer = null;
-        return;
-      }
-      const late = segmentClock({
-        startedMono: this.startedMono,
-        nowMono: performance.now(),
-        startedWall: this.startedAt,
-        nowWall: Date.now(),
-        maxUtteranceMs: maxMs,
-      });
-      if (late.close) {
-        this.finishSegment(late.reason);
-        return;
-      }
-      this.feedStream();
-      // The streaming ear judged the turn over: the utterance ends now (push-to-talk still waits for the key).
-      if (this.streamSession?.endOfTurn && !this.pttSegment) {
-        this.finishSegment("stream-endpoint");
-        return;
-      }
-      const snapshot = voiceGate.getSnapshot();
-      this.spillRing(snapshot.speech, snapshot.sinceSpeech);
-      const quietFor = snapshot.sinceSpeech ?? 0;
-      const tooLong = performance.now() - this.startedMono > maxMs;
-      const silenceMs = this.silenceBudget();
-      const maxWaitMs = this.maxWaitMs();
-      const cap = Math.min(maxWaitMs, 1600, silenceMs >= 1000 ? silenceMs : silenceMs + 780);
-      if (snapshot.speech && this.turnHold !== "idle") {
-        // Speech resumed: whatever the model said about the earlier pause no longer applies.
-        this.turnHold = "idle";
-        this.turnGen += 1;
-        this.turnScore = null;
-        // ... and an early read of that pause is for audio that is no longer the whole of what was said.
-        this.provisional.invalidate();
-      }
-      const plan = turnHoldPlan({
-        hold: this.turnHold,
-        speech: snapshot.speech,
-        quietMs: quietFor,
-        silenceMs,
-        capMs: cap,
-        canScore: turnScoreReady !== "absent" && Boolean(desktop()?.scoreTurn),
-        tooLong,
-        // One owner: a live streaming ear's verdict ends the turn (above); the renderer never scores beside it.
-        streamOwns: Boolean(this.streamSession?.live),
-        maxWaitMs,
-      });
-      if (plan.ask) {
-        this.turnHold = "scoring";
-        void this.requestTurnScore(this.turnGen);
-      }
-      const verdict = pttCloseDecision({
-        pttSegment: this.pttSegment,
-        capturing: pttCapturing(Date.now(), this.lang() || "en"),
-        silenceClose: plan.close,
-        tooLong,
-      });
-      if (!verdict.close && !tooLong && !this.pttSegment)
-        this.maybeReadEarly({ speech: snapshot.speech, tooLong, quietMs: quietFor });
-      if (!verdict.close) return;
-      if (this.pcmSegment || !this.recorder) {
-        this.finishSegment(verdict.reason);
-        return;
-      }
-      if (this.timer) window.clearInterval(this.timer);
-      this.timer = null;
-      this.speaking = false;
-      try {
-        if (this.recorder.state !== "inactive") this.recorder.stop();
-      } catch {
-        /* already stopped */
-      }
+      // The judged audio drives the segment (`segmentTick` on the gate's ticks); this is for when none arrives.
+      if (this.lastTickAt && performance.now() - this.lastTickAt < TICK_FALLBACK_MS) return;
+      this.segmentTick(true);
     }, 80);
     void speech;
+  }
+
+  /** One step of the open utterance: feed the stream, ask the turn model, close when the owner is done. */
+  private segmentTick(fromTimer = false): void {
+    if (!fromTimer) this.lastTickAt = performance.now();
+    const maxMs = this.options.maxUtteranceMs ?? LONGFORM_MAX_UTTERANCE_MS;
+    if (!this.running || !this.segmentOpen()) {
+      if (this.timer) window.clearInterval(this.timer);
+      this.timer = null;
+      return;
+    }
+    const late = segmentClock({
+      startedMono: this.startedMono,
+      nowMono: performance.now(),
+      startedWall: this.startedAt,
+      nowWall: Date.now(),
+      maxUtteranceMs: maxMs,
+    });
+    if (late.close) {
+      this.finishSegment(late.reason);
+      return;
+    }
+    this.feedStream();
+    // The streaming ear judged the turn over: the utterance ends now (push-to-talk still waits for the key).
+    if (this.streamSession?.endOfTurn && !this.pttSegment) {
+      this.finishSegment("stream-endpoint");
+      return;
+    }
+    const snapshot = voiceGate.getSnapshot();
+    this.spillRing(snapshot.speech, snapshot.sinceSpeech);
+    const quietFor = snapshot.sinceSpeech ?? 0;
+    const tooLong = performance.now() - this.startedMono > maxMs;
+    const silenceMs = this.silenceBudget();
+    const maxWaitMs = this.maxWaitMs();
+    const cap = Math.min(maxWaitMs, 1600, silenceMs >= 1000 ? silenceMs : silenceMs + 780);
+    if (snapshot.speech && this.turnHold !== "idle") {
+      // Speech resumed: whatever the model said about the earlier pause no longer applies.
+      this.turnHold = "idle";
+      this.turnGen += 1;
+      this.turnScore = null;
+      // ... and an early read of that pause is for audio that is no longer the whole of what was said.
+      this.provisional.invalidate();
+    }
+    const plan = turnHoldPlan({
+      hold: this.turnHold,
+      speech: snapshot.speech,
+      quietMs: quietFor,
+      silenceMs,
+      capMs: cap,
+      canScore: turnScoreReady !== "absent" && Boolean(desktop()?.scoreTurn),
+      tooLong,
+      // One owner: the verdict of a streaming ear that really listens ends the turn (above); the renderer never scores
+      // beside it. An ear that is still opening, or went silent, owns nothing.
+      streamOwns: Boolean(this.streamSession?.owns),
+      maxWaitMs,
+    });
+    if (plan.ask) {
+      this.turnHold = "scoring";
+      void this.requestTurnScore(this.turnGen);
+    }
+    const verdict = pttCloseDecision({
+      pttSegment: this.pttSegment,
+      capturing: pttCapturing(Date.now(), this.lang() || "en"),
+      silenceClose: plan.close,
+      tooLong,
+    });
+    if (!verdict.close && !tooLong && !this.pttSegment)
+      this.maybeReadEarly({ speech: snapshot.speech, tooLong, quietMs: quietFor });
+    if (!verdict.close) return;
+    if (this.pcmSegment || !this.recorder) {
+      this.finishSegment(verdict.reason);
+      return;
+    }
+    if (this.timer) window.clearInterval(this.timer);
+    this.timer = null;
+    this.speaking = false;
+    try {
+      if (this.recorder.state !== "inactive") this.recorder.stop();
+    } catch {
+      /* already stopped */
+    }
   }
 
   private async requestTurnScore(gen: number): Promise<void> {
@@ -1829,7 +1900,7 @@ export class DesktopDictation {
   /** At the model-confirmed end of the pause: read what was said now, so the answer is ready when the pause closes. */
   private maybeReadEarly(input: { speech: boolean; tooLong: boolean; quietMs: number }) {
     // The streaming ear already reads this utterance; a second decode would only wait for its turn gate.
-    if (this.streamSession?.live) return;
+    if (this.streamSession?.owns) return;
     // A turn that may go to the cloud ear is not read early: a local guess would stand in for the cloud's words.
     if (this.cloudMayHear({ wakeDetected: this.earlyWake?.detected === true })) return;
     if (this.segmentSamples > (LONGFORM_EARLY_READ_MAX_MS / 1000) * STREAM_RATE) return;
@@ -1958,11 +2029,57 @@ export class DesktopDictation {
     this.options.onListeningPaused?.(pause);
   }
 
+  /**
+   * The ordinary decode of one utterance. The audio stays in hand: a reader that is taken, a bridge call that threw and a
+   * worker that restarts within a few seconds are asked again with the same clip, so a finished turn is not lost to them.
+   */
+  private async decode(request: TranscribeRequest): Promise<TranscribeReply> {
+    let threw = false;
+    let restarted = false;
+    for (let attempt = 0; ; attempt += 1) {
+      let result: TranscribeReply;
+      try {
+        result = (await desktop()?.transcribe?.(request)) as TranscribeReply;
+      } catch (error) {
+        if (threw || !this.running) throw error;
+        threw = true;
+        this.options.onDiagnostic?.({
+          stage: "segment",
+          detail: `the speech reader failed (${String((error as Error)?.message || error).slice(0, 120)}) — reading the same audio again`,
+        });
+        await pause(BUSY_RETRY_MS);
+        continue;
+      }
+      const wait =
+        result?.reason === "busy" && attempt < BUSY_RETRIES
+          ? BUSY_RETRY_MS
+          : result?.reason === "crash-loop" &&
+              !restarted &&
+              Number(result.retryAfterMs) > 0 &&
+              Number(result.retryAfterMs) <= RESTART_WAIT_MS
+            ? Number(result.retryAfterMs) + 50
+            : 0;
+      if (!wait || !this.running) return result;
+      if (result.reason === "crash-loop") {
+        restarted = true;
+        this.noteCrashLoop(result);
+      }
+      this.options.onDiagnostic?.({
+        stage: "segment",
+        detail:
+          result.reason === "busy"
+            ? "the speech reader is taken — this utterance is read as soon as it is free"
+            : `the speech worker restarts — this utterance is read in ${Math.ceil(wait / 1000)} s`,
+      });
+      await pause(wait);
+    }
+  }
+
   private async send(blob: Blob, early: WakeProbe | null = null, provisional: EarlyRead = null) {
     const api = desktop();
     if (!api?.transcribe) {
       provisional?.cancel();
-      this.speaking = false;
+      if (!this.segmentOpen()) this.speaking = false;
       this.options.onError?.("the desktop transcriber bridge is unavailable");
       this.options.onDiagnostic?.({ stage: "error", detail: "no transcribe bridge" });
       return;
@@ -1971,7 +2088,7 @@ export class DesktopDictation {
       provisional?.cancel();
       // Too short to hold speech — but never silently: a mic that captures
       // nothing looks exactly like this, and the owner deserves to see it.
-      this.speaking = false;
+      if (!this.segmentOpen()) this.speaking = false;
       this.options.onDiagnostic?.({
         stage: "dropped",
         detail: dropLine("too-short", "utterance too short to transcribe"),
@@ -1989,8 +2106,14 @@ export class DesktopDictation {
       // instead of scoring the same clip twice. The bytes stay bytes — a
       // base64 string on this thread stalls the interface.
       let wake: WakeProbe | null = early;
+      let lateWake: WakeProbe | null = null;
       if (!wake?.detected && this.options.wakeProbe) {
-        wake = await this.options.wakeProbe({ audioBytes, mime: blob.type });
+        // A probe that fails or is slow never costs the utterance: the words themselves still carry her name.
+        const probe = this.options
+          .wakeProbe({ audioBytes, mime: blob.type })
+          .then((found) => (lateWake = found))
+          .catch(() => null);
+        wake = await withTimeout(probe, WAKE_PROBE_MS);
         if (wake)
           this.options.onDiagnostic?.({
             stage: "wake",
@@ -2005,10 +2128,7 @@ export class DesktopDictation {
         });
       }
       const voicePromise = this.options.voiceProbe
-        ? withTimeout(
-            this.options.voiceProbe({ audioBytes, mime: blob.type }).catch(() => null),
-            VOICE_PROBE_MS,
-          )
+        ? this.options.voiceProbe({ audioBytes, mime: blob.type }).catch(() => null)
         : Promise.resolve(null);
       this.options.onStateChange?.("thinking");
       if (!provisional) {
@@ -2034,14 +2154,16 @@ export class DesktopDictation {
           bytes: blob.size,
         });
       }
-      const result = (adopted ??
-        (await api.transcribe({
+      const result =
+        adopted ??
+        (await this.decode({
           audioBytes,
           mime: blob.type,
           ...this.decodeFields(),
           localOnly,
           ...(keepUtteranceWavs() ? { keepWav: true } : {}),
-        }))) as TranscribeReply;
+        }));
+      wake ??= lateWake;
       if (result?.ok) {
         this.pause = null;
         this.lastErrorDetail = "";
@@ -2096,7 +2218,12 @@ export class DesktopDictation {
               ms: Date.now() - startedAt,
             });
           }
-          const voice = await voicePromise;
+          const voice = await withTimeout(
+            voicePromise,
+            preferences.getSnapshot().voice.ownerVoiceOnly === true
+              ? VOICE_PROBE_OWNER_ONLY_MS
+              : VOICE_PROBE_MS,
+          );
           if (voice?.speaker?.enrolled) {
             this.options.onDiagnostic?.({
               stage: "segment",
@@ -2143,7 +2270,7 @@ export class DesktopDictation {
       this.busy = false;
       // The segment is over — never leave capture latched. A recorder that is
       // already running belongs to the NEXT utterance, so its latch stands.
-      if (!this.recorder) this.speaking = false;
+      if (!this.segmentOpen()) this.speaking = false;
       if (this.running) this.options.onStateChange?.("listening");
     }
   }

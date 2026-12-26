@@ -105,16 +105,20 @@ export function shouldDuck(input: {
   return input.enabled === true && input.speaking === true && input.quiet !== true;
 }
 
+/** Whose voice a turn was: the owner's, somebody else's, FRIDAY's own (her echo), or not to be told. */
+export type SpeakerVerdict = "owner" | "other" | "herself" | "unsure";
+
 /**
  * Extra speaker signal. A missing voiceprint does not block ordinary speech,
  * and this result never approves an action.
  */
 export function speakerDecision(input: {
-  similarity: number | null;
+  /** Null when no voice is saved or recognition is off. */
+  verdict: SpeakerVerdict | null;
   enrolled: boolean;
   sensitive: boolean;
-  /** The similarity the owner's voice must reach. Default 0.75, the edge the kernel calibrates to. */
-  threshold?: number;
+  /** The clip held too little speech to judge ("haan"): then it passes to the ordinary confirmation, as without a profile. */
+  tooShort?: boolean;
   /**
    * The utterance's audio was never scored although a voice is saved (a text-only recogniser, such as the
    * Sarvam final text, made it). It cannot be told apart from anyone, so sensitive work is not accepted from it.
@@ -125,11 +129,14 @@ export function speakerDecision(input: {
   if (input.unverified && input.enrolled) {
     return { allow: false, execute: false, reason: "speaker-unverified" };
   }
-  if (!input.enrolled || input.similarity == null)
+  if (!input.enrolled || !input.verdict)
     return { allow: true, execute: false, reason: "no-voiceprint" };
-  if (input.similarity < (input.threshold ?? 0.75))
+  if (input.verdict === "owner") return { allow: true, execute: false, reason: "speaker-match" };
+  if (input.verdict !== "unsure")
     return { allow: false, execute: false, reason: "speaker-mismatch" };
-  return { allow: true, execute: false, reason: "speaker-match" };
+  return input.tooShort
+    ? { allow: true, execute: false, reason: "too-short-to-tell" }
+    : { allow: false, execute: false, reason: "speaker-unsure" };
 }
 
 /** Cosine similarity of two embeddings. A missing or empty vector is not a match. */

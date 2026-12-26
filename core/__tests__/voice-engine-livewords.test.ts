@@ -130,10 +130,9 @@ describe("LiveWords", () => {
 });
 
 describe("live words wiring", () => {
-  it("is off by default and switched in Settings, and only Auto mode follows an utterance", () => {
-    expect(DEFAULT_PREFERENCES.voice.liveWords).toBe(false);
+  it("is switched in Settings, runs only where it is quick, and only Auto mode follows an utterance", () => {
     const mode = readFileSync("src/lib/friday/assistant-mode.ts", "utf8");
-    expect(mode).toContain("voice.liveWords === true");
+    expect(mode).toMatch(/liveWordsUseful\(\)[^}]*voice\.liveWords !== true\) return false;/);
     expect(mode).toContain("this.liveWords.start(");
     expect(voiceSettingsSource()).toContain("liveWords");
   });
@@ -190,7 +189,7 @@ describe("LiveWords on a slow recogniser", () => {
     expect(r.calls.length).toBe(2);
   });
 
-  it("is still off by default and opt-in", () => {
-    expect(DEFAULT_PREFERENCES.voice.liveWords).toBe(false);
+  it("is on by default: the PC's own speed decides whether the extra readings run", () => {
+    expect(DEFAULT_PREFERENCES.voice.liveWords).toBe(true);
   });
 });

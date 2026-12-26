@@ -25,13 +25,16 @@ import {
   ROUTE_STRATEGY_LABELS,
 } from "@/lib/friday/model-registry";
 import {
+  blockById,
   homeOfBlock,
   initialSection,
+  isModelKind,
   isModelSection,
   knowledgeLine,
   readSavedSection,
   viewOfLink,
   writeSavedSection,
+  type ModelKind,
   type ModelSection,
   type ModelsLink,
   type ModelsSummaryInput,
@@ -84,12 +87,15 @@ function useModelsPageState(
     section: isModelSection(rawLink?.section) ? rawLink.section : undefined,
     view: rawLink?.view,
     open: rawLink?.open && homeOfBlock(rawLink.open) ? rawLink.open : undefined,
+    kind: isModelKind(rawLink?.kind) ? rawLink.kind : undefined,
   };
   const state = useModels();
   const registry = useModelRegistry();
   // The place an address without a section opens, and the whole place where the page has no address (a test).
   const [own, setOwn] = useState<ModelsLink>(() => {
-    const noLocal = !modelCatalog.some((m) => m.kind === "local" && state.installed[m.id]);
+    const noLocal =
+      state.imported.length === 0 &&
+      !modelCatalog.some((m) => m.kind === "local" && state.installed[m.id]);
     const noCloud = !providers.some((p) => p.kind === "cloud" && state.providerState[p.id]?.apiKey);
     return {
       section: initialSection({
@@ -117,9 +123,10 @@ function useModelsPageState(
   const setSection = (next: ModelSection) => go({ section: next });
   const setView = (next: string) => go({ section, view: next });
   /** Opens the tab and sub-tab that own a block and brings it into view, also when they are open already. */
-  const openBlock = (id: string) => {
+  const openBlock = (wanted: string, kind?: ModelKind) => {
+    const id = blockById(wanted)?.id ?? wanted;
     const home = homeOfBlock(id);
-    if (home && home !== "page") go({ section: home, open: id });
+    if (home && home !== "page") go({ section: home, open: id, ...(kind ? { kind } : {}) });
     reveals.current = SETTLE_MS.map((ms, turn) =>
       window.setTimeout(() => revealBlock(id, turn === 0), ms),
     );
@@ -180,8 +187,10 @@ function useModelsPageState(
     // statusOf reads the shared registry; these revisions keep it synchronized.
     void state.installed;
     void state.providerState;
-    return new Map(modelCatalog.map((m) => [m.id, engine.statusOf(m.id)] as const));
-  }, [state.installed, state.providerState]);
+    return new Map(
+      [...modelCatalog, ...state.ownSpecs].map((m) => [m.id, engine.statusOf(m.id)] as const),
+    );
+  }, [state.installed, state.providerState, state.ownSpecs]);
 
   /**
    * What this exact PC can run well today — measured against the detected
@@ -197,6 +206,7 @@ function useModelsPageState(
       const level = checkSupport(m, state.system).level;
       return level === "Supported" || level === "Optimal";
     });
+    // A model nothing here runs has no source, so it is never recommended (model-runners.ts).
     const downloadable = local.filter((m) => sourceCount(m.id) > 0);
     const fits = downloadable
       .filter((m) => fitsAny.includes(m))
@@ -211,9 +221,11 @@ function useModelsPageState(
 
   const counts = useMemo(() => {
     const values = [...statuses.values()];
-    const local = modelCatalog.filter((m) => m.kind === "local" && state.installed[m.id]);
+    const local = [...modelCatalog, ...state.ownSpecs].filter(
+      (m) => m.kind === "local" && state.installed[m.id],
+    );
     // The installed list leaves the speech stack to the Voice tab, so the counts that name it do the same.
-    const listed = local.filter((m) => !isVoiceStackModel(m.id, VOICE_IDS, m.category));
+    const listed = local.filter((m) => m.origin || !isVoiceStackModel(m.id, VOICE_IDS, m.category));
     return {
       total: modelCatalog.length,
       installed: listed.length,
@@ -223,7 +235,7 @@ function useModelsPageState(
       diskGb: local.reduce((sum, m) => sum + m.sizeGb, 0),
       running: Object.values(state.runtimes).filter((r) => r.state === "Running").length,
     };
-  }, [statuses, state.installed, state.providerState, state.runtimes]);
+  }, [statuses, state.installed, state.ownSpecs, state.providerState, state.runtimes]);
 
   const activeJobs = state.jobs.filter((j) => isJobActive(j.phase));
   const vramUsed = Object.values(state.runtimes).reduce((s, r) => s + r.vramGb, 0);
@@ -278,6 +290,8 @@ function useModelsPageState(
     view,
     setView,
     openBlock,
+    /** The kind of model the address asks Get models to show. */
+    kind: place.kind,
     summary,
     routeDraft,
     setRouteDraft,

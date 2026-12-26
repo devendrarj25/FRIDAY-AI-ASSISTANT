@@ -94,7 +94,9 @@ describe("auto model routing", () => {
       main.indexOf("async function startChat"),
     );
     expect(stream).toContain('method: "chat.stream"');
-    expect(stream).toContain("routeMode: request.routeMode || modelRouteMode()");
+    expect(stream).toContain(
+      "routeMode: request.routeMode || routeChoice(request.routingSurface).mode",
+    );
     expect(stream).toContain("allowFallback: false");
 
     const rpc = main.slice(
@@ -106,7 +108,7 @@ describe("auto model routing", () => {
 
   it("never translates local-only/cloud-only into multi just because models are selected", () => {
     const main = readFileSync(resolve(process.cwd(), "electron/main.cjs"), "utf8");
-    expect(main).toContain("const routeMode = request.routeMode || modelRouteMode()");
+    expect(main).toContain("const routeMode = request.routeMode || choice.mode");
     expect(main).not.toContain('wanted.length ? "multi"');
     expect(main).toContain("exclusive: wanted.length > 0");
     expect(main).toContain("function startModelRegistryRefresh()");

@@ -226,6 +226,40 @@
       "model": "qwen3.5:9b",
       "env": "off",
       "expected": null
+    },
+    {
+      "name": "a model that stands in for the planned voice brain gets the window planned beside the ear",
+      "record": {
+        "tag": "qwen3.5:9b",
+        "numCtx": 32768,
+        "voice": null,
+        "fast": { "tag": "qwen3.5:4b", "numCtx": 8192 },
+        "voiceBrain": {
+          "tag": "qwen3.5:4b",
+          "order": [
+            { "tag": "qwen3.5:4b", "numCtx": 8192 },
+            { "tag": "other:3b", "numCtx": 4096 }
+          ]
+        }
+      },
+      "model": "other:3b",
+      "env": "",
+      "expected": 4096
+    },
+    {
+      "name": "the best model that also speaks keeps its own window",
+      "record": {
+        "tag": "qwen3.5:9b",
+        "numCtx": 16384,
+        "voice": null,
+        "voiceBrain": {
+          "tag": "qwen3.5:9b",
+          "order": [{ "tag": "qwen3.5:9b", "numCtx": 16384 }]
+        }
+      },
+      "model": "qwen3.5:9b",
+      "env": "",
+      "expected": 16384
     }
   ]
 }

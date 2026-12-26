@@ -79,7 +79,23 @@ export const PROFILE_ENGINES: Record<
     languages: ["hi", "en"],
     pitch: true,
     pitchRangeSt: 2,
-    styles: ["", "friday", "friday-bright", "friday-calm", "F1", "F2", "F3", "F4", "F5"],
+    styles: [
+      "",
+      "friday",
+      "friday-bright",
+      "friday-calm",
+      "sister-a",
+      "sister-c",
+      "sister-d",
+      "sister-e",
+      "sister-f",
+      "sister-g",
+      "F1",
+      "F2",
+      "F3",
+      "F4",
+      "F5",
+    ],
     modelId: NEURAL_VOICE_MODEL,
     kind: "local",
     cost: "free-local",
@@ -402,6 +418,15 @@ export function ownerPresetStyle(voice: Partial<ProfileSource>): "M1" | "M2" | "
 /** One row of the voice picker: the stored value, the words shown, and what it is. */
 export type LocalVoiceChoice = { id: LocalVoiceStyle; label: string; hint: string };
 
+/** The other voices FRIDAY Voice Live ships with (kernel/voices): made from descriptions, no real person. */
+export const SISTER_VOICES: readonly LocalVoiceChoice[] = (
+  ["a", "c", "d", "e", "f", "g"] as const
+).map((letter) => ({
+  id: `sister-${letter}` as const,
+  label: `Voice ${letter.toUpperCase()} (female)`,
+  hint: "another voice of FRIDAY Voice Live",
+}));
+
 /**
  * What the Settings voice picker offers, in order. The default is stored as "" (an empty value and "friday" both
  * mean her own voice). The presets are the bundled voice styles of the engine, kept as the owner's explicit choice.
@@ -414,6 +439,7 @@ export const LOCAL_VOICE_CHOICES: readonly LocalVoiceChoice[] = [
     hint: "the same voice, a little lighter and livelier",
   },
   { id: "friday-calm", label: "FRIDAY calm", hint: "the same voice, a little slower and softer" },
+  ...SISTER_VOICES,
   { id: "F1", label: "Preset F1 (female)", hint: "a bundled female preset" },
   { id: "F2", label: "Preset F2 (female)", hint: "a bundled female preset" },
   { id: "F3", label: "Preset F3 (female)", hint: "a bundled female preset" },
@@ -438,6 +464,9 @@ export type LocalVoicePickerState =
   | { kind: "empty"; note: string }
   | { kind: "unready"; note: string }
   | { kind: "ready"; note: string; own: boolean };
+
+/** The two engines that speak as FRIDAY herself: FRIDAY Voice Live and FRIDAY Voice. */
+export const OWN_VOICE_ENGINES: ReadonlySet<string> = new Set(["friday-live", "friday-voice"]);
 
 /** The picker's state from what the settings page knows. Pure; the page only draws it. */
 export function localVoicePickerState(input: {
@@ -473,9 +502,9 @@ export function localVoicePickerState(input: {
   }
   return {
     kind: "ready",
-    own: status.engine === "friday-voice" && status.own,
+    own: OWN_VOICE_ENGINES.has(status.engine) && status.own,
     note:
-      status.engine === "friday-voice" && status.own
+      OWN_VOICE_ENGINES.has(status.engine) && status.own
         ? "FRIDAY's own engine is speaking on this PC."
         : "The older voice package is speaking; FRIDAY's own engine is not active, so the FRIDAY voices may sound like a preset.",
   };

@@ -78,7 +78,7 @@ describe("Task routing says who reads each assignment", () => {
       fast: "turns",
       speech: "voice",
       voice: "voice",
-      image: "none",
+      image: "pictures",
       embedding: "memory",
       rerank: "memory",
     });

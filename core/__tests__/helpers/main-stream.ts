@@ -95,7 +95,11 @@ export type StreamArgs = {
   collect?: boolean;
 };
 
-export function streamHarness(options: { allowed?: boolean } = {}) {
+export function streamHarness(
+  options: { allowed?: boolean; voiceMode?: string; held?: string } = {},
+) {
+  // The route mode voice has of its own, and the Ollama tag a live session holds.
+  const { voiceMode = "auto", held = "" } = options;
   FakeSocket.all = [];
   const chatAborts = require_("./chat-abort.cjs").createChatAbortRegistry();
   const authorised: { content: string; label: string }[] = [];
@@ -120,7 +124,11 @@ export function streamHarness(options: { allowed?: boolean } = {}) {
     privacyFirewall: require_("./privacy-firewall.cjs"),
     modelRouter: require_("./model-router.cjs"),
     KERNEL_OWNER_TEXT_MAX: 800_000,
-    modelRouteMode: () => "auto",
+    routeChoice: (surface: unknown) => ({ mode: surface === "voice" ? voiceMode : "auto" }),
+    ollamaTagOfRow: (model: { meta?: { providerId?: string; modelName?: string } }) =>
+      model.meta?.providerId === "ollama" ? (model.meta.modelName ?? null) : null,
+    residencySpecOf: (tag: string) => ({ id: tag, role: "fast" }),
+    residency: { keepAliveFor: (spec: { id: string }) => (spec.id === held ? -1 : "20m") },
     require: (name: string) => require_(name),
   };
   const names = Object.keys(deps);

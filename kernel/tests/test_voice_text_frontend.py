@@ -21,7 +21,7 @@ DICTIONARY = {
     "kal": "काल",  # Lekhani's own known miss: the curated table must win
     "ke": "के",
     "liye": "लिए",
-    "kharidna": "खरीदना",
+    "suljhana": "सुलझाना",
     "hai": "है",
     "aaj": "आज",
     "baje": "बजे",
@@ -54,9 +54,9 @@ def _kinds(text: str) -> list[tuple[str, str]]:
 
 
 def test_every_word_gets_one_of_three_languages():
-    got = dict(_kinds("mujhe kal meeting ke liye laptop kharidna hai नमस्ते"))
+    got = dict(_kinds("mujhe kal meeting ke liye laptop suljhana hai नमस्ते"))
     assert got["नमस्ते"] == "devanagari"
-    assert got["mujhe"] == got["kharidna"] == got["liye"] == "roman-hindi"
+    assert got["mujhe"] == got["suljhana"] == got["liye"] == "roman-hindi"
     assert got["meeting"] == got["laptop"] == "english"
     assert set(got.values()) <= set(front.KINDS)
 
@@ -67,19 +67,19 @@ def test_short_words_both_languages_use_follow_the_sentence():
 
 
 def test_spans_group_runs_of_one_language():
-    spans = front.split_spans("mujhe kal meeting ke liye laptop kharidna hai")
+    spans = front.split_spans("mujhe kal meeting ke liye laptop suljhana hai")
     assert [(s.text.strip(), s.kind) for s in spans] == [
         ("mujhe kal", "roman-hindi"),
         ("meeting", "english"),
         ("ke liye", "roman-hindi"),
         ("laptop", "english"),
-        ("kharidna hai", "roman-hindi"),
+        ("suljhana hai", "roman-hindi"),
     ]
 
 
 def test_roman_hinglish_hindi_words_become_devanagari_and_english_words_stay(with_data):
-    got = front.prepare("mujhe kal meeting ke liye laptop kharidna hai")
-    assert got.text == "मुझे कल meeting के लिए laptop खरीदना है"  # kal comes from the curated table, not Lekhani
+    got = front.prepare("mujhe kal meeting ke liye laptop suljhana hai")
+    assert got.text == "मुझे कल meeting के लिए laptop सुलझाना है"  # kal comes from the curated table, not Lekhani
     assert got.frontend == "ready" and got.converted == 6 and got.language == "hi"
 
 
@@ -110,23 +110,23 @@ def test_money_and_percent_in_roman_hinglish(with_data):
 
 
 def test_without_the_data_files_the_checked_table_still_spells_and_says_so(no_data):
-    got = front.prepare("mujhe kal meeting ke liye laptop kharidna hai")
+    got = front.prepare("mujhe kal meeting ke liye laptop suljhana hai")
     # the hand-checked table needs no data file: the words it knows come out in Devanagari
     for word in ("मुझे", "कल", "के", "लिए", "है"):
         assert word in got.text
     for word in ("mujhe", "kal", " ke ", "liye", " hai"):
         assert word not in f" {got.text} "
     # English stays as written, and a Roman word the table does not know waits for Lekhani instead of a guess
-    assert "meeting" in got.text and "laptop" in got.text and "kharidna" in got.text
-    assert got.text == "मुझे कल meeting के लिए laptop kharidna है"
+    assert "meeting" in got.text and "laptop" in got.text and "suljhana" in got.text
+    assert got.text == "मुझे कल meeting के लिए laptop suljhana है"
     assert got.frontend == "missing-data" and got.converted == 5
     # the number rules need no data file either
     assert front.prepare("aaj 3 baje").text == "आज तीन बजे"
 
 
 def test_without_the_data_files_an_unknown_roman_word_is_never_guessed(no_data):
-    got = front.prepare("kharidna")
-    assert got.text == "kharidna" and got.converted == 0 and got.frontend == "missing-data"
+    got = front.prepare("suljhana")
+    assert got.text == "suljhana" and got.converted == 0 and got.frontend == "missing-data"
 
 
 def test_status_reports_the_data_state(monkeypatch, tmp_path):
@@ -142,8 +142,8 @@ def test_a_fault_in_the_reader_never_stops_a_reply(monkeypatch):
             raise RuntimeError("boom")
 
     monkeypatch.setattr(lekhani_translit, "get", lambda: Broken())
-    got = front.prepare("mujhe kharidna hai")
-    assert got.text == "mujhe kharidna hai" and got.frontend == "missing-data"
+    got = front.prepare("mujhe suljhana hai")
+    assert got.text == "mujhe suljhana hai" and got.frontend == "missing-data"
 
 
 def test_empty_and_punctuation_only_text(with_data):
@@ -234,3 +234,72 @@ def test_a_title_and_a_percent_inside_a_hindi_sentence_are_read_in_hindi(wrong_d
     assert got.language == "hi"
     assert got.text == "डॉक्टर Sharma ने पचास प्रतिशत कहा"
     assert front.prepare("Dr. Sharma is here at 5").text == "doctor Sharma is here at five"
+
+
+# ---- common Roman Hindi is read as Hindi, and English stays English -----------------------------------------------
+
+EVERYDAY = """
+arre ji poora aayi aaye aata karne kiya hui yaar dekhiye jab tab saath khush dil badhiya waise jaise matlab
+galti din sahi bada chhota lo le de diya mil socha bola sunao banaya karke wah kahani pyaar dhyan mehnat hafta
+itna jitna shayad turant achhi acche bura sundar mazedaar chinta dikkat madad koshish likha padha bheja khola
+chalti ruka rakha hataya badlo dhundho dega dungi lunga lenge aaungi jaunga jayega rahega sako bataungi dikhaya
+sunti bolti kehti kyonki magar warna taaki kisko jisko wahi yahi kaunsa inhone maine aapne sabko khud mujhse
+isme tumhari hamare tujhe sasta hazaar aadha kayi gussa khana khao piyo doodh garam thandi barish naam jagah
+wajah sawal jawab khaas taiyaar soch baitho pasand zaroorat awaaz aasaan mushkil nikalo pehla doosra
+""".split()
+
+
+@pytest.mark.parametrize("word", EVERYDAY)
+def test_an_everyday_roman_hindi_word_reaches_the_voice_in_devanagari(no_data, word):
+    said = front.prepare(f"mujhe {word} chahiye tha").text.split()[1]
+    assert not said.isascii(), said
+
+
+@pytest.mark.parametrize(
+    ("said", "read"),
+    [
+        ("Hum log ghar pe the.", "हम लोग घर पे थे."),
+        ("aap log in karo", "आप log in करो"),
+        ("so main kal aaungi", "so मैं कल आऊँगी"),
+        ("suno, thoda paani pi lo", "सुनो, थोड़ा पानी पी लो"),
+        ("ji", "जी"),
+        ("are wah! mast idea hai", "अरे वाह! मस्त idea है"),
+        ("deploy karne ke baad kernel restart kar dena", "deploy करने के बाद kernel restart कर देना"),
+        ("Mujhe Rahul ne bataya, Chrome update kar lo.", "मुझे Rahul ने बताया, Chrome update कर लो."),
+        ("The meeting is at noon, are you ready?", "The meeting is at noon, are you ready?"),
+        ("I love this song, it is so good", "I love this song, it is so good"),
+        ("Please log the time and call me", "Please log the time and call me"),
+    ],
+)
+def test_words_of_both_languages_follow_the_sentence(no_data, said, read):
+    assert front.prepare(said).text == read
+
+
+# ---- the shown word of every spoken word --------------------------------------------------------------------------
+
+
+def _paired(shown: str) -> list[tuple[str, str]]:
+    import tts_pocket
+
+    display = shown.split()
+    spoken = tts_pocket.clean(front.prepare(shown).text).split()
+    spoken = [w for w in spoken if front.word_core(w)]
+    owner = front.pair_words(display, spoken)
+    assert len(owner) == len(spoken) and owner == sorted(owner)
+    return [(s, display[k]) for s, k in zip(spoken, owner, strict=True)]
+
+
+def test_an_amount_a_date_and_a_unit_belong_to_the_word_that_was_shown(no_data):
+    pairs = _paired("Aapka bill ₹1,250 ka hai, 12/01/2027 tak bhar do.")
+    assert [s for s, d in pairs if d == "₹1,250"] == "एक हज़ार दो सौ पचास रुपये".split()
+    assert ("का", "ka") in pairs and ("तक", "tak") in pairs and ("दो.", "do.") in pairs
+    assert len([s for s, d in pairs if d == "12/01/2027"]) >= 3
+    size = _paired("File ka size 2.5 GB hai.")
+    assert [d for _, d in size].count("2.5") == 3 and [d for _, d in size].count("GB") == 1
+
+
+def test_a_spelled_short_word_and_a_lone_mark(no_data):
+    pairs = _paired("Aapki HTML file - ready hai")
+    assert [s for s, d in pairs if d == "HTML"] == "एच टी एम एल".split()
+    assert all(d != "-" for _, d in pairs) and pairs[-1] == ("है", "hai")
+    assert front.pair_words([], ["a"]) == [] and front.pair_words(["a"], []) == []

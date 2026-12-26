@@ -66,6 +66,7 @@ win.friday = {
 const { assistantMode } = await import("../../src/lib/friday/assistant-mode");
 const { brain } = await import("../../src/lib/friday/brain-engine");
 const { preferences } = await import("../../src/lib/friday/preferences");
+const { noteStreamRunning } = await import("../../src/lib/friday/voice-engine/stream-session");
 const { voiceGate } = await import("../../src/lib/friday/voice-audio");
 assistantMode.subscribe(() => undefined);
 
@@ -477,7 +478,7 @@ describe("review fixes: pause on voice, decide on words", () => {
       modeSource.indexOf("private beginInterruptCandidate()"),
       modeSource.indexOf("private endInterruptCandidate("),
     );
-    expect(begin).toMatch(/voice\.liveWords === true[\s\S]{0,160}this\.startLiveWords\(\)/);
+    expect(begin).toMatch(/this\.liveWordsUseful\(\)[\s\S]{0,160}this\.startLiveWords\(\)/);
   });
 });
 
@@ -560,8 +561,10 @@ describe("the barge-in ladder on the live conductor (opt-in)", () => {
       interruptGate: { enabled: true, ladder: true } as never,
       streamEngine: "auto",
     });
+    noteStreamRunning(true);
   });
   afterEach(() => {
+    noteStreamRunning(false);
     preferences.setVoice({
       interruptGate: { enabled: true, ladder: false } as never,
       streamEngine: "off",
@@ -702,8 +705,16 @@ describe("the barge-in ladder without an echo-clean source falls back to the pla
     expect(library.stops + stopCalls.length).toBeGreaterThan(0);
   });
 
+  it("a stream ear that is only wanted is no source: the plain gate still rules", () => {
+    preferences.setVoice({ streamEngine: "auto" });
+    speech = true;
+    d.beginInterruptCandidate();
+    expect(library.duck).toEqual([true]);
+  });
+
   it("with a source live the ladder rules again: no duck at the first sound", () => {
     preferences.setVoice({ streamEngine: "auto" });
+    noteStreamRunning(true);
     speech = true;
     d.beginInterruptCandidate();
     run(300);
@@ -712,6 +723,7 @@ describe("the barge-in ladder without an echo-clean source falls back to the pla
 
   it("echo-cleaned speech that goes on is never resumed at 2 s", () => {
     preferences.setVoice({ streamEngine: "auto" });
+    noteStreamRunning(true);
     speech = true;
     d.beginInterruptCandidate();
     for (let spent = 0; spent < 2600; spent += 50) {

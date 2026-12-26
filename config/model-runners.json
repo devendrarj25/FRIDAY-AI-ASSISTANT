@@ -1,0 +1,236 @@
+{
+  "schema": 1,
+  "about": "Which program on this PC runs a model file. The main process (electron/model-import.cjs) and the Models page (src/lib/friday/model-runners.ts) read this one table. The first rule that names the format, the kind and the container decides.",
+  "runners": {
+    "ollama": {
+      "name": "Ollama",
+      "package": "Ollama"
+    },
+    "llamacpp": {
+      "name": "llama.cpp",
+      "package": "llama.cpp"
+    },
+    "transformers": {
+      "name": "Hugging Face runner",
+      "package": "Hugging Face runner"
+    },
+    "comfyui": {
+      "name": "ComfyUI",
+      "package": null
+    },
+    "speech": {
+      "name": "FRIDAY speech engine",
+      "package": null
+    }
+  },
+  "kinds": {
+    "chat": "Chat model",
+    "vision": "Chat model that sees images",
+    "embedding": "Memory (embedding) model",
+    "rerank": "Memory (reranking) model",
+    "ear": "Ear (speech to text)",
+    "voice": "Voice (text to speech)",
+    "image": "Image model",
+    "lora": "Add-on for another model (LoRA)",
+    "unknown": "Model weights"
+  },
+  "rules": [
+    {
+      "kind": [
+        "lora"
+      ],
+      "runner": null,
+      "store": false,
+      "reason": "This is an add-on (LoRA), not a whole model. Merge it into its base model first, then add the merged model."
+    },
+    {
+      "format": [
+        "GGUF"
+      ],
+      "kind": [
+        "chat",
+        "vision"
+      ],
+      "runner": "ollama",
+      "alternatives": [
+        "llamacpp"
+      ]
+    },
+    {
+      "format": [
+        "GGUF"
+      ],
+      "kind": [
+        "embedding"
+      ],
+      "runner": "ollama"
+    },
+    {
+      "format": [
+        "GGUF"
+      ],
+      "kind": [
+        "rerank"
+      ],
+      "runner": null,
+      "store": true,
+      "reason": "FRIDAY has no engine for reranking models yet. The file is kept in your FRIDAY folder."
+    },
+    {
+      "format": [
+        "GGUF",
+        "Safetensors",
+        "PyTorch"
+      ],
+      "kind": [
+        "image"
+      ],
+      "runner": "comfyui",
+      "store": true,
+      "reason": "ComfyUI runs image models. Point it at your FRIDAY models folder (Local, Images shows how), then pick the file there."
+    },
+    {
+      "format": [
+        "Safetensors",
+        "PyTorch"
+      ],
+      "container": [
+        "folder"
+      ],
+      "kind": [
+        "chat",
+        "vision"
+      ],
+      "runner": "transformers"
+    },
+    {
+      "format": [
+        "Safetensors",
+        "PyTorch"
+      ],
+      "container": [
+        "folder"
+      ],
+      "kind": [
+        "ear"
+      ],
+      "runner": "transformers",
+      "note": "It can be tested here. FRIDAY's own hearing uses the ears of the Voice tab."
+    },
+    {
+      "format": [
+        "CTranslate2"
+      ],
+      "kind": [
+        "ear"
+      ],
+      "runner": null,
+      "store": true,
+      "reason": "Not wired yet: FRIDAY hears with the ears of the Voice tab and cannot load an own Whisper folder there. The folder is kept."
+    },
+    {
+      "format": [
+        "Safetensors",
+        "PyTorch",
+        "ONNX"
+      ],
+      "kind": [
+        "voice"
+      ],
+      "runner": null,
+      "store": true,
+      "reason": "Not wired yet: FRIDAY speaks with the voices of the Voice tab and has no engine for this kind of voice file. It is kept. To use a voice recording, open Settings, Voice."
+    },
+    {
+      "format": [
+        "Safetensors",
+        "PyTorch"
+      ],
+      "container": [
+        "folder"
+      ],
+      "kind": [
+        "embedding",
+        "rerank"
+      ],
+      "runner": null,
+      "store": true,
+      "reason": "No runner here serves this kind from a folder. A GGUF of the same model runs in Ollama. The folder is kept."
+    },
+    {
+      "format": [
+        "Safetensors"
+      ],
+      "container": [
+        "file"
+      ],
+      "runner": null,
+      "store": true,
+      "reason": "One weight file is not enough: the Hugging Face runner (Transformers) and vLLM need the whole model folder with config.json and the tokenizer. The file is kept."
+    },
+    {
+      "format": [
+        "PyTorch"
+      ],
+      "container": [
+        "file"
+      ],
+      "runner": null,
+      "store": false,
+      "reason": "A single PyTorch file cannot run here: it says nothing about the model it belongs to, and it can run code when it is opened. Get the Safetensors or GGUF version."
+    },
+    {
+      "format": [
+        "ONNX"
+      ],
+      "runner": null,
+      "store": true,
+      "reason": "Not wired yet: FRIDAY has no general runner for ONNX (ONNX Runtime) models. The file is kept."
+    },
+    {
+      "runner": null,
+      "store": true,
+      "reason": "FRIDAY could not tell what kind of model this is, so no runner is chosen. It is kept."
+    }
+  ],
+  "catalogue": {
+    "none": {
+      "blip2": "The Hugging Face runner answers chat turns; this older image captioner has none.",
+      "blip-caption": "The Hugging Face runner answers chat turns; this older image captioner has none.",
+      "florence-2": "FRIDAY has no engine for this vision model yet.",
+      "yolov8": "FRIDAY has no engine for object detection yet.",
+      "sam2": "FRIDAY has no engine for image segmentation yet.",
+      "kandinsky3": "It is published only as a Diffusers folder, which no runner here loads.",
+      "whisper-large-v3": "FRIDAY hears with the faster-whisper builds of this model, which are listed as their own ears.",
+      "whispercpp-base": "FRIDAY hears with the faster-whisper ears instead of whisper.cpp.",
+      "vosk-en": "FRIDAY has no Vosk engine.",
+      "piper-en": "FRIDAY has no Piper engine.",
+      "coqui-tts": "FRIDAY has no Coqui engine.",
+      "xtts-v2": "FRIDAY has no XTTS engine.",
+      "gpt4all-falcon": "GPT4All downloads its models inside its own app.",
+      "localai-mistral": "LocalAI installs its models from its own gallery.",
+      "vllm-qwen-72b": "vLLM runs on Linux or in WSL 2, not directly on Windows.",
+      "starcoder-7b": "It completes code and cannot answer a chat turn, and no other job here reads it.",
+      "replit-code-3b": "It completes code and cannot answer a chat turn, and no other job here reads it.",
+      "embeddinggemma-2": "No runner here serves embedding models from a folder. The Ollama rows of the Memory kind run.",
+      "bge-large-en": "No runner here serves embedding models from a folder. The Ollama rows of the Memory kind run.",
+      "e5-large": "No runner here serves embedding models from a folder. The Ollama rows of the Memory kind run.",
+      "all-minilm": "No runner here serves embedding models from a folder. The Ollama rows of the Memory kind run.",
+      "jina-embeddings-v3": "No runner here serves embedding models from a folder. The Ollama rows of the Memory kind run.",
+      "harrier-oss-v1-0.6b": "The download is not a file Ollama reads. Convert it to GGUF, then add that file in Add your own."
+    },
+    "programs": {
+      "comfyui": "A program, not a model.",
+      "a1111": "A program, not a model."
+    },
+    "noneCategories": {
+      "Reranking": "FRIDAY has no engine for reranking models yet."
+    },
+    "imageFiles": {
+      "sd15": "https://huggingface.co/stable-diffusion-v1-5/stable-diffusion-v1-5/resolve/main/v1-5-pruned-emaonly.safetensors",
+      "sdxl": "https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/resolve/main/sd_xl_base_1.0.safetensors",
+      "flux-schnell": "https://huggingface.co/Comfy-Org/flux1-schnell/resolve/main/flux1-schnell-fp8.safetensors",
+      "playground25": "https://huggingface.co/playgroundai/playground-v2.5-1024px-aesthetic/resolve/main/playground-v2.5-1024px-aesthetic.fp16.safetensors"
+    }
+  }
+}

@@ -4,7 +4,7 @@ import { EmptyState, HudPanel, MetricBar, StatusPill } from "@/components/friday
 import { ErrorState } from "@/components/friday/PageStates";
 import { Button } from "@/components/ui/button";
 import { useKeepLoaded, useRuntimeStatus } from "@/lib/friday/capability-runtime";
-import { modelById, modelByTag, registryTag } from "@/lib/friday/model-catalog";
+import { modelByTag, registryTag } from "@/lib/friday/model-catalog";
 import { models as engine } from "@/lib/friday/models-engine";
 import { loadedRows, memoryBars, type ResidentRow } from "@/lib/friday/models-local";
 import { fridayGpuUse } from "@/lib/friday/pc-status";
@@ -24,7 +24,7 @@ const RESIDENT_NAMES: Record<string, string> = { "speech-worker": "Speech engine
 
 /** The governor lists a resident model by engine tag; the page knows it by catalogue id. */
 function matchResident(id: string, resident: readonly ResidentRow[]): ResidentRow | null {
-  const spec = modelById.get(id);
+  const spec = engine.specOf(id);
   const tag = spec ? registryTag(spec) : null;
   return (
     resident.find(
@@ -57,12 +57,14 @@ export function LiveRuntime() {
     runtimes: Object.values(state.runtimes),
     resident,
     keptIds: keep.ids,
-    nameOf: (id) => modelById.get(id)?.name ?? RESIDENT_NAMES[id] ?? id,
-    ctxOf: (id) => modelById.get(id)?.ctxK ?? 0,
+    nameOf: (id) => engine.specOf(id)?.name ?? RESIDENT_NAMES[id] ?? id,
+    ctxOf: (id) => engine.specOf(id)?.ctxK ?? 0,
     matchResident,
-    isKnownResident: (row) => modelByTag(row.id) !== null,
+    isKnownResident: (row) =>
+      modelByTag(row.id) !== null ||
+      state.ownSpecs.some((spec) => normalTag(spec.engineTag ?? "") === normalTag(row.id)),
   });
-  const loaded = rows.filter((row) => modelById.has(row.id)).length;
+  const loaded = rows.filter((row) => engine.specOf(row.id)).length;
   const others = rows.length - loaded;
   const preview = state.bridge !== "desktop";
   const estimate = preview || !state.system.probedAt;
@@ -117,7 +119,7 @@ export function LiveRuntime() {
                 <span className="text-meta text-muted-foreground">{row.ctx}</span>
                 <span className="text-meta text-muted-foreground">{row.idle}</span>
                 <span className="flex items-center justify-end gap-1.5">
-                  {modelById.has(row.id) ? (
+                  {engine.specOf(row.id) ? (
                     <>
                       <Button
                         size="sm"

@@ -7,6 +7,10 @@
  * a voiceprint and a personal "Friday" template. The profile is encrypted with the Windows safe store, kept beside
  * the samples, and handed to the worker when it starts, so it is never on disk in the clear.
  *
+ * The profile knows three things: his voice (the neural check of kernel/voice_enroll.py, or the basic one while its
+ * model file is missing), his "Friday", and how FRIDAY herself sounds, so her echo is never taken for him. A profile
+ * from an older FRIDAY, or one built before the model file was here, is built again by itself from his recordings.
+ *
  * Nothing here leaves the PC. A voice match never approves an action (src/lib/friday/voice-session.ts), and
  * "Forget my voice" removes the samples, the profile and the older voiceprint file. Nothing is stored before the
  * owner has agreed (the consent record, electron/voice-privacy.cjs): a sample and a voiceprint need it.
@@ -39,12 +43,25 @@ const CONSENT_REFUSAL = Object.freeze({
 /** The worker generation the profile was last loaded into. A restarted worker has none. */
 let loadedGeneration = -1;
 
+/** The shape kernel/voice_enroll.py builds today (PROFILE_VERSION). An older one is built again. */
+const PROFILE_VERSION = 2;
+/** The speaker model file of the neural check, and the name a hand-placed one has (kernel/ear_scene.py). */
+const SPEAKER_FILES = [
+  ["speaker-wespeaker", "voxceleb_ECAPA512_LM.onnx"],
+  ["voice", "wespeaker-ecapa.onnx"],
+  ["wespeaker-ecapa.onnx"],
+];
+
 /** Tests replace the wake worker and the safe store; the app never does. */
 let injected = {};
 function useForTests(deps = {}) {
   injected = deps;
   secretBox.useForTests(deps.safeStorage || null);
   loadedGeneration = -1;
+  upgradeTried = "";
+  upgrading = null;
+  ownClips.clear();
+  ownSettled.clear();
 }
 
 function wake() {
@@ -277,9 +294,65 @@ async function decryptProfile() {
 }
 
 /** Encrypt and save the profile. The old file stays if encryption or the write fails. */
-async function saveProfile(profile, summary) {
+async function saveProfile(profile, summary, builtAt = Date.now()) {
   const enc = await secretBox.encryptText(JSON.stringify(profile));
-  writeJson(profileFile(), { v: 1, enc, builtAt: Date.now(), summary });
+  writeJson(profileFile(), { v: PROFILE_VERSION, enc, builtAt, summary });
+  ownSettled.clear();
+}
+
+/** What the running worker added to the profile (a turn of his, or her own voice). Kept only while he still has one. */
+async function keepGrown(result) {
+  const file = readProfileFile();
+  if (!file || !result?.profile || !result.summary?.built) return;
+  try {
+    await saveProfile(result.profile, result.summary, file.builtAt);
+  } catch {
+    /* the saved profile stays as it was; the worker knows it until it ends */
+  }
+}
+
+/** Is the file of the neural check on this PC? */
+function speakerModelThere() {
+  const root = paths.root();
+  return Boolean(
+    root &&
+    SPEAKER_FILES.some((parts) => {
+      try {
+        return fs.statSync(path.join(root, "models", ...parts)).size > 0;
+      } catch {
+        return false;
+      }
+    }),
+  );
+}
+
+let upgrading = null;
+let upgradeTried = "";
+
+/**
+ * What an older or weaker profile needs: "" nothing, "ready" it can be built again by itself, "record-again" his
+ * recordings are gone, "model-missing" only the download is missing.
+ */
+function upgradeNeed(file = readProfileFile(), manifest = readManifest()) {
+  if (!file) return "";
+  const neural = file.summary?.speaker?.check === "neural";
+  if (Number(file.summary?.version) >= PROFILE_VERSION && neural) return "";
+  if (!speakerModelThere()) return "model-missing";
+  return manifest.samples.length && privacy.hasConsent() ? "ready" : "record-again";
+}
+
+/** Build the profile again when that is all it needs: once for each saved profile, never while one is building. */
+function upgradeProfile() {
+  const file = readProfileFile();
+  if (upgrading || upgradeNeed(file) !== "ready" || upgradeTried === String(file.builtAt))
+    return upgrading;
+  upgradeTried = String(file.builtAt);
+  upgrading = build().finally(() => {
+    upgrading = null;
+    // Whatever came out rests until he records or builds: a model file that cannot be opened is not tried in a loop.
+    upgradeTried = String(readProfileFile()?.builtAt);
+  });
+  return upgrading;
 }
 
 function status() {
@@ -303,13 +376,26 @@ function status() {
       builtAt: file?.builtAt || 0,
       stale: built && manifest.changedAt > (file?.builtAt || 0),
       summary: file?.summary || null,
+      /** Which check answers: "neural", "basic", or "" without a profile. */
+      check: built ? file?.summary?.speaker?.check || "basic" : "",
+      upgrade: upgrading ? "building" : upgradeNeed(file, manifest),
     },
+    speakerModel: speakerModelThere(),
   };
 }
 
-/** The status with a fresh answer from the OS about encryption. */
+/**
+ * The status with a fresh answer from the OS about encryption. Auto mode asks it at its start and Settings on opening,
+ * so this is also where an older profile is built again and the worker opens the current one: the first sentence is
+ * then judged in time.
+ */
 async function statusFresh() {
-  await secretBox.available();
+  if (await secretBox.available()) {
+    if (!upgradeProfile() && readProfileFile())
+      void ensureLoaded().catch(() => {
+        /* the first score tries again and says why */
+      });
+  }
   return status();
 }
 
@@ -386,7 +472,7 @@ function tempAudio(mime) {
  * Score one utterance against the saved profile: speaker similarity and the personal wake match. With no profile
  * it answers `enrolled: false` at once, without starting the worker. Never throws.
  */
-async function score({ audioBytes, mime } = {}) {
+async function score({ audioBytes, mime, learn } = {}) {
   if (!readProfileFile()) return { ok: true, enrolled: false, speaker: null, wake: null };
   const bytes =
     audioBytes && (audioBytes.length || audioBytes.byteLength) ? Buffer.from(audioBytes) : null;
@@ -395,8 +481,12 @@ async function score({ audioBytes, mime } = {}) {
   try {
     fs.writeFileSync(file, bytes);
     if (!(await ensureLoaded())) return { ok: false, reason: "profile-unreadable" };
-    const { result } = await wake().workerCall({ op: "enroll_score", audio: file }, 30_000);
+    const { result } = await wake().workerCall(
+      { op: "enroll_score", audio: file, ...(learn === true ? { learn: true } : {}) },
+      30_000,
+    );
     if (!result?.ok) return { ok: false, reason: result?.reason || "score-failed" };
+    if (result.profile) await keepGrown(result);
     return {
       ok: true,
       enrolled: Boolean(result.speaker?.enrolled),
@@ -413,6 +503,77 @@ async function score({ audioBytes, mime } = {}) {
     } catch {
       /* a temporary clip that stays is cleared with the cache */
     }
+  }
+}
+
+// ----------------------------------------------------------------------------- FRIDAY's own voice
+const OWN_CLIPS = 3;
+const OWN_MIN_S = 1.5;
+const OWN_MAX_S = 5;
+/** voice name -> clips she just spoke with it, until there are enough to teach the profile. */
+const ownClips = new Map();
+/** Voices that need no more asking, so a spoken line does not read the profile file. Emptied when the profile changes. */
+const ownSettled = new Set();
+
+/** The saved profile already knows this voice as hers, or there is nothing to teach (no profile, or the basic check). */
+function knowsOwnVoice(voice) {
+  if (ownSettled.has(voice)) return true;
+  const speaker = readProfileFile()?.summary?.speaker;
+  const settled = speaker?.check !== "neural" || (speaker.knowsHerself || []).includes(voice);
+  if (settled) ownSettled.add(voice);
+  return settled;
+}
+
+function wavOf(pcm, rate) {
+  const head = Buffer.alloc(44);
+  head.write("RIFF", 0, "ascii");
+  head.writeUInt32LE(36 + pcm.length, 4);
+  head.write("WAVEfmt ", 8, "ascii");
+  head.writeUInt32LE(16, 16);
+  head.writeUInt16LE(1, 20);
+  head.writeUInt16LE(1, 22);
+  head.writeUInt32LE(rate, 24);
+  head.writeUInt32LE(rate * 2, 28);
+  head.writeUInt16LE(2, 32);
+  head.writeUInt16LE(16, 34);
+  head.write("data", 36, "ascii");
+  head.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([head, pcm]);
+}
+
+/**
+ * A line FRIDAY just spoke on this PC (16-bit mono samples and their rate). Three of them teach the profile how she
+ * sounds with that voice, so her echo in the microphone is "herself" and never the owner. Costs nothing without a
+ * profile or once the voice is known; the audio is held in memory and in one short-lived cache file, never kept.
+ */
+function noteOwnVoice({ pcm, sampleRate, voice } = {}) {
+  const rate = Number(sampleRate);
+  const name = String(voice || "").slice(0, 60);
+  if (!name || !Buffer.isBuffer(pcm) || !(rate >= 8000 && rate <= 48_000)) return null;
+  if (pcm.length < rate * 2 * OWN_MIN_S || knowsOwnVoice(name)) return null;
+  const clips = ownClips.get(name) || [];
+  if (clips.length >= OWN_CLIPS) return null; // being taught, or refused once in this run
+  clips.push(wavOf(Buffer.from(pcm.subarray(0, Math.floor(rate * OWN_MAX_S) * 2)), rate));
+  ownClips.set(name, clips);
+  if (clips.length < OWN_CLIPS) return null;
+  return teachOwnVoice(name, clips).catch(() => false);
+}
+
+async function teachOwnVoice(voice, clips) {
+  const files = clips.map((clip) => {
+    const file = tempAudio("audio/wav");
+    fs.writeFileSync(file, clip);
+    return file;
+  });
+  try {
+    if (!(await ensureLoaded())) return false;
+    const { result } = await wake().workerCall({ op: "enroll_self", voice, audio: files }, 30_000);
+    if (!result?.ok) return false;
+    await keepGrown(result);
+    return true;
+  } finally {
+    clips.fill(null);
+    for (const file of files) fs.rmSync(file, { force: true });
   }
 }
 
@@ -440,12 +601,15 @@ async function forget() {
     /* no older voiceprint */
   }
   loadedGeneration = -1;
+  ownClips.clear();
+  ownSettled.clear();
   try {
     await wake().workerCall({ op: "enroll_clear" }, 10_000);
   } catch {
     /* no worker running: nothing is held in memory */
   }
-  return { ok: true, ...status() };
+  const left = fs.existsSync(baseDir()) || require("./voiceprint.cjs").status().enrolled;
+  return { ...status(), ok: !left };
 }
 
 module.exports = {
@@ -464,5 +628,9 @@ module.exports = {
   counts,
   samplesDir,
   ensureLoaded,
+  speakerModelThere,
+  upgradeNeed,
+  upgradeProfile,
+  noteOwnVoice,
   useForTests,
 };

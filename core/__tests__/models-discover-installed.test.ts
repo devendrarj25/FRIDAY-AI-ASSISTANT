@@ -69,7 +69,7 @@ describe("Discover rows are wired to the real state and the existing remove path
     expect(engine).toContain("modelId: discoveredFolderId(item)");
     expect(engine).toMatch(/async removeDiscovered\(item: OnlineModel\)[\s\S]*api\.removeModel\(/);
     expect(engine).toContain("downloadedId: folderId");
-    expect(engine).toContain("this.state.localTags.push(model.id)");
+    expect(engine).toContain("this.state.localTags = localModels.map((model) => model.tag)");
   });
 
   it("shows Installed and a Delete control from the scan, keeping Install/Refresh", () => {

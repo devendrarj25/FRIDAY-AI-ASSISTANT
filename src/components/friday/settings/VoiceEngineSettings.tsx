@@ -34,6 +34,7 @@ import {
   prepareForSpeech,
   sanitizePronunciations,
 } from "@/lib/friday/voice-engine/text-normalizer";
+import { speakingNowWith } from "@/lib/friday/voice-library";
 import { speakWithCloud } from "@/lib/friday/voice-engine/voice-cloud-client";
 import { saveLedger } from "@/lib/friday/voice-engine/voice-cloud-settings";
 
@@ -376,6 +377,7 @@ function CloudSpeechTest({
           onChange={(e) => set({ speakWith: e.target.value as VoiceCloudPrefs["speakWith"] })}
         >
           <option value="">This PC and the free Neural voice (default)</option>
+          <option value="gemini">Gemini speech (your Models key, cloud)</option>
           <option value="sarvam">Sarvam AI (Indian female voice, cloud)</option>
           <option value="azure-speech">Azure Speech (the voice named above, cloud)</option>
         </select>
@@ -422,9 +424,14 @@ function CloudSpeechTest({
       ) : null}
       {cloud.speakWith ? (
         <p>
-          Each clause of a reply is sent to {cloud.speakWith === "sarvam" ? "Sarvam" : "Azure"} and
-          counted against your quota. It needs cloud voice on, the provider allowed, a saved key,
-          and privacy mode off. Anything that looks sensitive is never sent, and when the cloud
+          Each clause of a reply is sent to{" "}
+          {cloud.speakWith === "sarvam"
+            ? "Sarvam"
+            : cloud.speakWith === "gemini"
+              ? "Google"
+              : "Azure"}{" "}
+          and counted against your quota. It needs cloud voice on, the provider allowed, a saved
+          key, and privacy mode off. Anything that looks sensitive is never sent, and when the cloud
           refuses or fails the normal voice speaks.
         </p>
       ) : null}
@@ -721,7 +728,7 @@ export function VoiceEngineSettings() {
               Listening: faster-whisper {profile.stt.model} on {profile.stt.device} (
               {profile.stt.computeType}, {profile.stt.threads} threads). Answers: the chat model
               Setup chose for this PC on {profile.llm.device}, context {profile.llm.context}.
-              Speech: Supertonic on the CPU. One background worker.
+              {speakingNowWith().line} One background worker.
             </p>
             <p>
               A suggestion only; nothing is changed or downloaded. Models it would use that may need

@@ -657,6 +657,9 @@ function writeEndpoint(userData, id, endpoint) {
   const decision = acceptEndpoint(id, cleanBase(endpoint));
   if (!decision.ok) return decision;
   const base = decision.endpoint;
+  // The privacy firewall treats a local engine as this PC, so a new address has to be on it.
+  if (base && LOCAL_ENGINES[id] && !loopbackHost(endpointHost(base)))
+    return { ok: false, error: "a local engine must be on this PC (127.0.0.1 or localhost)" };
   let raw = {};
   try {
     raw = JSON.parse(fs.readFileSync(file, "utf8")) || {};
@@ -1020,9 +1023,15 @@ async function ollamaProbeRun(model, prompt = "Reply with the single word: ready
  * model only reads "ready" after it answered. The first call can include
  * loading the weights, so it waits far longer than a normal chat.
  */
-async function engineProbeRun(id, model, prompt = "Reply with the single word: ready.") {
+async function engineProbeRun(
+  id,
+  model,
+  prompt = "Reply with the single word: ready.",
+  { kind = "chat", fetchImpl = fetch } = {},
+) {
   const base = localEndpointCandidates(id)[0];
   if (!base) return { ok: false, error: `no endpoint for ${id}` };
+  if (kind === "ear") return transcriptionProbeRun(base, model, fetchImpl);
   const res = await request(`${base}/v1/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -1039,6 +1048,66 @@ async function engineProbeRun(id, model, prompt = "Reply with the single word: r
   return text
     ? { ok: true, latencyMs: res.latencyMs, response: text.slice(0, 200) }
     : { ok: false, error: "empty answer" };
+}
+
+/** One second of quiet as a WAV file (16 kHz, 16 bit, one channel): enough to prove that an ear loads and answers. */
+function quietWav(seconds = 1, rate = 16000) {
+  const bytes = Math.round(seconds * rate) * 2;
+  const wav = Buffer.alloc(44 + bytes);
+  wav.write("RIFF", 0, "latin1");
+  wav.writeUInt32LE(36 + bytes, 4);
+  wav.write("WAVEfmt ", 8, "latin1");
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(rate, 24);
+  wav.writeUInt32LE(rate * 2, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write("data", 36, "latin1");
+  wav.writeUInt32LE(bytes, 40);
+  return wav;
+}
+
+/** The test of a speech-to-text model: it must answer the transcription call. Silence has no words, so empty text passes. */
+async function transcriptionProbeRun(base, model, fetchImpl) {
+  const started = Date.now();
+  try {
+    const form = new FormData();
+    form.append("model", model);
+    form.append("file", new Blob([quietWav()], { type: "audio/wav" }), "quiet.wav");
+    const res = await fetchImpl(`${base}/v1/audio/transcriptions`, {
+      method: "POST",
+      body: form,
+      signal: AbortSignal.timeout(300000),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok || typeof body?.text !== "string")
+      return { ok: false, error: errorLine(body) || `HTTP ${res.status}` };
+    return { ok: true, latencyMs: Date.now() - started, response: body.text.slice(0, 200) };
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error) };
+  }
+}
+
+const errorLine = (body) => {
+  const said = body?.error?.message || body?.error || body?.detail || "";
+  return typeof said === "string" ? said.slice(0, 200) : "";
+};
+
+/** The test of a memory (embedding) model: one short text must come back as numbers. */
+async function ollamaEmbedProbe(model) {
+  const res = await request(`${OLLAMA}/api/embed`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model, input: "ready" }),
+    timeout: 120000,
+  });
+  if (!res.ok) return { ok: false, error: res.error || `HTTP ${res.status}` };
+  const vector = res.body?.embeddings?.[0];
+  return Array.isArray(vector) && vector.length
+    ? { ok: true, latencyMs: res.latencyMs, dimensions: vector.length }
+    : { ok: false, error: "it answered without a vector" };
 }
 
 /** Ollama keeps a model resident; keep_alive: 0 unloads it for real. */
@@ -1114,6 +1183,13 @@ function plannedNumCtx(chat, model, cfg) {
   if (fast && sameCtxTag(fast.tag, model) && Number.isInteger(fast.numCtx) && fast.numCtx > 0) {
     return Math.max(NUM_CTX_MIN, Math.min(fast.numCtx, NUM_CTX_FAST_MAX, native(model)));
   }
+  // A model that stands in for the planned voice brain gets the window that was planned for it beside the ear.
+  const speaks = (Array.isArray(chat.voiceBrain?.order) ? chat.voiceBrain.order : []).find((o) =>
+    sameCtxTag(o?.tag, model),
+  );
+  if (speaks && Number.isInteger(speaks.numCtx) && speaks.numCtx > 0) {
+    return Math.max(NUM_CTX_MIN, Math.min(speaks.numCtx, NUM_CTX_FAST_MAX, native(model)));
+  }
   const twins = [chat.voice?.tag, ...setupPlan.voiceModelTags(cfg ? { tiers: cfg } : {})];
   if (twins.some((tag) => sameCtxTag(tag, model))) {
     const own = Number.isInteger(chat.voice?.ctx) && chat.voice.ctx > 0 ? chat.voice.ctx : planned;
@@ -1157,6 +1233,18 @@ function ollamaNumCtx({
 const CHAT_PLAN_TTL_MS = 15 * 60 * 1000;
 let chatPlanCache = null;
 let chatPlanJob = null;
+let recordedPlan = { root: null, at: 0, chat: null };
+/** What the live ear really took on this card (GB), once it was measured; the plan's estimate stands until then. */
+let measuredEarGb = null;
+
+/** Tell the plan the ear's measured video memory. A value out of any ear's range is ignored. Returns whether it changed. */
+function setEarVramGb(gb) {
+  const n = Math.round(Number(gb) * 10) / 10;
+  if (!(n >= 0.3 && n <= 5) || n === measuredEarGb) return false;
+  measuredEarGb = n;
+  chatPlanCache = null;
+  return true;
+}
 
 async function measureChatFacts(options) {
   if (typeof options.detect === "function") return options.detect();
@@ -1194,7 +1282,20 @@ async function computeChatPlan(options) {
       ...planningFacts(options.facts ?? (await measureChatFacts(options))),
       diskFreeGb: null,
     };
-    const plan = setupPlan.buildSetupPlan(facts, options.tiers ? { tiers: options.tiers } : {});
+    // What Ollama holds only joins the lists of stand-ins (a model the table does not list); it never moves the plan.
+    const held =
+      options.installedModels ??
+      (options.facts || options.detect
+        ? []
+        : ((await ollamaModels().catch(() => null))?.models || []).map((m) => ({
+            name: m.name,
+            size: m.catalogue?.size,
+          })));
+    const plan = setupPlan.buildSetupPlan(facts, {
+      ...(options.tiers ? { tiers: options.tiers } : {}),
+      installedModels: held,
+      ...(measuredEarGb ? { earVramGb: measuredEarGb } : {}),
+    });
     const picked = plan?.chat;
     const chat =
       picked?.tag && Number.isInteger(picked.numCtx) && picked.numCtx > 0
@@ -1217,6 +1318,13 @@ async function computeChatPlan(options) {
             Number.isInteger(picked.fastModel.numCtx) &&
             picked.fastModel.numCtx > 0
               ? { fast: { tag: picked.fastModel.tag, numCtx: picked.fastModel.numCtx } }
+              : {}),
+            // Who speaks and who writes on this PC, each with what stands in for it when it is not installed
+            // (setup-plan.cjs voiceBrainFor, chatOrder): the router, the warm-up and the kernel read this record.
+            ...(picked.voiceBrain ? { voiceBrain: picked.voiceBrain } : {}),
+            ...(Array.isArray(picked.chatOrder) ? { chatOrder: picked.chatOrder } : {}),
+            ...(picked.placement?.kind
+              ? { placement: { kind: picked.placement.kind, tokPerS: picked.placement.tokPerS } }
               : {}),
           }
         : null;
@@ -1247,9 +1355,26 @@ async function refreshChatPlan(options = {}) {
   return chatPlanJob;
 }
 
+/** The plan this process holds (tag, window, voiceBrain, chatOrder), or the one recorded for the kernel; null before either. */
+function chatPlanNow(root = paths.root()) {
+  if (chatPlanCache?.chat) return chatPlanCache.chat;
+  // Before the first plan of this run the last one stands in, read at most twice a minute.
+  if (recordedPlan.root === root && Date.now() - recordedPlan.at < 30_000) return recordedPlan.chat;
+  recordedPlan = { root, at: Date.now(), chat: null };
+  try {
+    const found = JSON.parse(fs.readFileSync(path.join(root, "runtime", "chat-ctx.json"), "utf8"));
+    if (found && typeof found.tag === "string") recordedPlan.chat = found;
+  } catch {
+    /* none yet */
+  }
+  return recordedPlan.chat;
+}
+
 function resetChatPlan() {
   chatPlanCache = null;
   chatPlanJob = null;
+  measuredEarGb = null;
+  recordedPlan = { root: null, at: 0, chat: null };
 }
 
 /**
@@ -1339,6 +1464,31 @@ async function ollamaWarm(model, keepAlive = undefined, options = {}) {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(ollamaWarmBody(model, keepAlive)),
+    timeout: 60000,
+  });
+  return res.ok ? { ok: true } : { ok: false, error: res.error || `HTTP ${res.status}` };
+}
+
+/** The request that reads the fixed head of a spoken prompt: the same window and no thinking, as the turn itself sends. */
+function ollamaPrimeBody(model, head, keepAlive, options = {}) {
+  const window = ollamaNumCtx({ ...options, model });
+  return {
+    model,
+    messages: [{ role: "system", content: String(head) }],
+    stream: false,
+    think: false,
+    keep_alive: keepAlive === undefined ? ollamaKeepAlive(options) : keepAlive,
+    options: { ...(window ? { num_ctx: window } : {}), num_predict: 1 },
+  };
+}
+
+/** Read the fixed head of the spoken prompt into a loaded model, so the first sentence waits only for its own words. Best effort. */
+async function ollamaPrime(model, head, keepAlive) {
+  if (!model || !String(head || "").trim()) return { ok: false, error: "nothing to read" };
+  const res = await request(`${OLLAMA}/api/chat`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(ollamaPrimeBody(model, head, keepAlive)),
     timeout: 60000,
   });
   return res.ok ? { ok: true } : { ok: false, error: res.error || `HTTP ${res.status}` };
@@ -2398,6 +2548,19 @@ async function testProviderChat(
 // official instruction instead of a green light.
 const { spawn, execFile } = require("node:child_process");
 
+/** The one vision projector (mmproj) lying beside a model file, so an own vision model can see. "" when none or several. */
+function projectorBeside(file) {
+  try {
+    const dir = path.dirname(String(file));
+    const found = fs
+      .readdirSync(dir)
+      .filter((name) => /mmproj/i.test(name) && /\.gguf$/i.test(name));
+    return found.length === 1 ? path.join(dir, found[0]) : "";
+  } catch {
+    return "";
+  }
+}
+
 const ENGINE_CONTROL = {
   ollama: {
     start: ["ollama", ["serve"]],
@@ -2421,7 +2584,13 @@ const ENGINE_CONTROL = {
       bin: () =>
         require("./llama-runtime.cjs").findServer(paths.root() || paths.base()) || "llama-server",
       // A user's own GGUF keeps the stock command line. FRIDAY Core has its own start (`startCore`).
-      args: (file) => ["-m", file, "--host", "127.0.0.1", "--port", "8080", "-c", "4096"],
+      args: (file) => {
+        const projector = projectorBeside(file);
+        return [
+          ...["-m", file, "--host", "127.0.0.1", "--port", "8080", "-c", "4096"],
+          ...(projector ? ["--mmproj", projector] : []),
+        ];
+      },
       // FRIDAY starts this one and so keeps its process id, to stop it again.
       managed: true,
       timeoutMs: 45000,
@@ -2970,6 +3139,8 @@ function resolveEngineStart(id, files, selection = null) {
         : download.uniqueSafetensorDirs(inventory);
     const selected = exactSelectedWeight(id, selection, picked, inventory);
     // Several GGUF files and no choice: the chat model setup downloaded is used rather than guessing.
+    // Every model it could be started with, so the page can ask which one instead of guessing.
+    const startModels = picked.map((file) => ({ path: file, name: path.basename(file) }));
     const chosen =
       selected ||
       (picked.length === 1 ? picked[0] : null) ||
@@ -2982,6 +3153,7 @@ function resolveEngineStart(id, files, selection = null) {
         start: [bin, spec.modelStart.args(target)],
         hint: null,
         timeoutMs: spec.modelStart.timeoutMs || 45000,
+        startModels,
       };
     }
     if (selection) {
@@ -3002,7 +3174,9 @@ function resolveEngineStart(id, files, selection = null) {
       typeof spec.modelStart.manyHint === "function"
         ? spec.modelStart.manyHint(picked.length)
         : spec.stopHint;
-    return { start: null, hint: many, timeoutMs: 20000 };
+    const bin =
+      typeof spec.modelStart.bin === "function" ? spec.modelStart.bin() : spec.modelStart.bin;
+    return { start: null, hint: many, timeoutMs: 20000, startModels, needs: bin };
   }
   return {
     start: null,
@@ -3228,7 +3402,9 @@ async function engineStatus() {
     Promise.all(ids.map((id) => ENGINE_CONTROL[id].probe().catch(() => false))),
     Promise.all(
       resolved.map((entry) =>
-        entry.start ? commandAvailable(entry.start[0]) : Promise.resolve(false),
+        entry.start || entry.needs
+          ? commandAvailable(entry.start ? entry.start[0] : entry.needs)
+          : Promise.resolve(false),
       ),
     ),
   ]);
@@ -3237,7 +3413,10 @@ async function engineStatus() {
     name: id === "ollama" ? "Ollama" : LOCAL_ENGINES[id]?.name || id,
     running: running[i],
     canStart: Boolean(resolved[i].start) && available[i],
-    canStop: Boolean(ENGINE_CONTROL[id].stop),
+    canStop: Boolean(ENGINE_CONTROL[id].stop) || managedEngines.has(id),
+    startModels: resolved[i].startModels || [],
+    // Installed, stopped, and several models to choose from: it starts once one is named.
+    needsModel: !resolved[i].start && Boolean(resolved[i].needs) && available[i],
     hint: running[i]
       ? ENGINE_CONTROL[id].stopHint || null
       : resolved[i].start && !available[i]
@@ -3801,7 +3980,44 @@ function writeDiscoveryCache(userData, payload) {
   }
 }
 
-function hfToSpec(m) {
+/**
+ * What each kind asks the public index for: its task there, whether only GGUF counts (what the engines here run), the
+ * page's category, and for a kind no engine here loads from the index, why there is no Install.
+ */
+const SEARCH_KINDS = Object.freeze({
+  chat: { gguf: true },
+  coding: { gguf: true },
+  vision: { gguf: true, task: "image-text-to-text", category: "Vision" },
+  memory: { gguf: true, task: "feature-extraction", category: "Embedding" },
+  ears: {
+    task: "automatic-speech-recognition",
+    category: "Speech to Text",
+    reason: "FRIDAY hears with the ears listed here. Another one has no engine yet.",
+  },
+  voices: {
+    task: "text-to-speech",
+    category: "Text to Speech",
+    reason: "FRIDAY speaks with the voices listed here. Another one has no engine yet.",
+  },
+  images: {
+    task: "text-to-image",
+    category: "Image",
+    reason:
+      "ComfyUI runs image models. Get the checkpoint file from its page and add it in Add your own.",
+  },
+});
+
+function hfToSpec(m, kind = "chat") {
+  const spec = hfSpecOf(m);
+  const ask = SEARCH_KINDS[kind] || SEARCH_KINDS.chat;
+  return {
+    ...spec,
+    ...(ask.category ? { category: ask.category } : {}),
+    ...(ask.reason ? { sources: [], pullRef: null, noRunner: ask.reason } : {}),
+  };
+}
+
+function hfSpecOf(m) {
   const id = String(m.modelId || m.id || "");
   const tags = Array.isArray(m.tags) ? m.tags : [];
   const gguf = tags.includes("gguf");
@@ -3848,9 +4064,10 @@ function hfToSpec(m) {
 
 async function searchOnlineModels(
   query = "",
-  { userData = null, limit = 40, sort = "downloads" } = {},
+  { userData = null, limit = 40, sort = "downloads", kind = "chat", fetchList = request } = {},
 ) {
-  const q = `${String(query || "").trim()}|${sort}`;
+  const ask = SEARCH_KINDS[kind] || SEARCH_KINDS.chat;
+  const q = `${String(query || "").trim()}|${sort}|${kind}`;
   const fresh = Date.now() - discoveryCache.at < 5 * 60_000 && discoveryCache.query === q;
   if (fresh && discoveryCache.items.length)
     return { at: discoveryCache.at, items: discoveryCache.items, cached: true };
@@ -3865,35 +4082,39 @@ async function searchOnlineModels(
   if (search) params.set("search", search);
   // FRIDAY's local engines run GGUF. A search for text must not return a
   // multi-gigabyte safetensors repo that "Install" would then pull whole.
-  params.set("filter", "gguf");
+  if (ask.gguf) params.set("filter", "gguf");
+  if (ask.task) params.set("pipeline_tag", ask.task);
 
-  const res = await request(`https://huggingface.co/api/models?${params.toString()}`, {
+  const res = await fetchList(`https://huggingface.co/api/models?${params.toString()}`, {
     timeout: 12_000,
   });
   let items = [];
-  if (res.ok && Array.isArray(res.body)) items = res.body.map(hfToSpec);
+  if (res.ok && Array.isArray(res.body)) items = res.body.map((row) => hfToSpec(row, kind));
 
   // Anything the local Ollama daemon already knows about is pullable directly.
   try {
-    const local = await ollamaModels();
-    const localItems = (local || []).map((m) => ({
-      id: `ollama:${m.name}`,
-      name: m.name,
-      vendor: "ollama",
-      provider: "ollama",
-      kind: "local",
-      category: "Chat",
-      format: "GGUF",
-      params: m.details?.parameter_size || "—",
-      downloads: 0,
-      likes: 0,
-      updatedAt: m.modified_at || null,
-      url: `https://ollama.com/library/${String(m.name).split(":")[0]}`,
-      pullRef: m.name,
-      source: "ollama.com",
-      sources: [{ kind: "ollama", ref: m.name, label: `Ollama registry · ${m.name}` }],
-      installedLocally: true,
-    }));
+    const wanted = search.toLowerCase();
+    const local = ask.reason ? [] : (await ollamaModels()).models || [];
+    const localItems = local
+      .filter((m) => wanted && String(m.name).toLowerCase().includes(wanted))
+      .map((m) => ({
+        id: `ollama:${m.name}`,
+        name: m.name,
+        vendor: "ollama",
+        provider: "ollama",
+        kind: "local",
+        category: "Chat",
+        format: "GGUF",
+        params: m.parameters || "—",
+        downloads: 0,
+        likes: 0,
+        updatedAt: m.installedAt || null,
+        url: `https://ollama.com/library/${String(m.name).split(":")[0]}`,
+        pullRef: m.name,
+        source: "ollama.com",
+        sources: [{ kind: "ollama", ref: m.name, label: `Ollama registry · ${m.name}` }],
+        installedLocally: true,
+      }));
     const seen = new Set(items.map((i) => i.name.toLowerCase()));
     items = [...localItems.filter((i) => !seen.has(i.name.toLowerCase())), ...items];
   } catch {
@@ -3902,7 +4123,8 @@ async function searchOnlineModels(
 
   if (items.length === 0) {
     const cached = readDiscoveryCache(userData);
-    if (cached.items.length)
+    // Only an answer to the same question: the last list may be another search, or another kind of model.
+    if (cached.items.length && cached.query === q)
       return { at: cached.at, items: cached.items, cached: true, offline: true };
     return {
       at: Date.now(),
@@ -3926,21 +4148,27 @@ async function searchOnlineModels(
  * suggestion that cannot be resolved to a downloadable repo is dropped, so the
  * list never contains a model that cannot actually be installed.
  */
-async function aiModelSuggestions({ userData = null, system = null, query = "" } = {}) {
-  const order = ["openai", "groq", "openrouter", "deepseek", "mistral", "together", "xai"];
-  let picked = null;
-  for (const id of order) {
-    const key = resolveKey(userData, id);
-    if (key && CLOUD[id]?.chat) {
-      picked = { id, key, cfg: CLOUD[id] };
-      break;
-    }
-  }
-  if (!picked)
+async function aiModelSuggestions({
+  userData = null,
+  system = null,
+  query = "",
+  candidates = [],
+  ask = request,
+} = {}) {
+  // `candidates` are the cloud chat models both firewalls allow now, free ones first (main.cjs). Nothing else is asked.
+  const usable = candidates
+    .map((row) => ({ id: row.providerId, model: row.modelId, cfg: CLOUD[row.providerId] }))
+    .map((row) => ({ ...row, key: row.cfg ? resolveKey(userData, row.id) : null }))
+    .filter((row) => row.key && row.model && row.cfg.wire === "online")
+    .map((row) => ({ ...row, base: resolveEndpoints(userData, row.id)?.base }))
+    .filter((row) => row.base)
+    .slice(0, 3);
+  if (!usable.length)
     return {
       ok: false,
       items: [],
-      error: "add a cloud provider API key to let FRIDAY refresh the catalogue with AI",
+      error:
+        "no cloud model may be asked now: connect a provider with a free model, or turn paid access on",
     };
 
   const profile = system
@@ -3956,35 +4184,26 @@ async function aiModelSuggestions({ userData = null, system = null, query = "" }
     .filter(Boolean)
     .join(" ");
 
-  const model =
-    picked.id === "openai"
-      ? "gpt-4o-mini"
-      : picked.id === "groq"
-        ? "llama-3.3-70b-versatile"
-        : picked.id === "deepseek"
-          ? "deepseek-chat"
-          : picked.id === "mistral"
-            ? "mistral-small-latest"
-            : picked.id === "xai"
-              ? "grok-2-latest"
-              : "openai/gpt-4o-mini";
-
-  const res = await request(`${picked.cfg.chat}/chat/completions`, {
-    method: "POST",
-    timeout: 30_000,
-    headers: { "content-type": "application/json", ...chatHeaders(picked.cfg, picked.key) },
-    body: JSON.stringify({
-      model,
-      messages: [{ role: "user", content: prompt }],
-      response_format: { type: "json_object" },
-    }),
-  });
+  let res = null;
+  let picked = usable[0];
+  for (const row of usable) {
+    picked = row;
+    res = await ask(`${row.base}/chat/completions`, {
+      method: "POST",
+      timeout: 30_000,
+      headers: { "content-type": "application/json", ...chatHeaders(row.cfg, row.key) },
+      body: JSON.stringify({ model: row.model, messages: [{ role: "user", content: prompt }] }),
+    });
+    if (res.ok) break;
+  }
   if (!res.ok)
     return { ok: false, items: [], error: res.error || `${picked.id} returned HTTP ${res.status}` };
 
   let parsed = null;
   try {
-    parsed = JSON.parse(res.body?.choices?.[0]?.message?.content || "{}");
+    // Not every model answers with bare JSON: the object is taken out of the words around it.
+    const said = String(res.body?.choices?.[0]?.message?.content || "");
+    parsed = JSON.parse(said.slice(said.indexOf("{"), said.lastIndexOf("}") + 1) || "{}");
   } catch {
     parsed = null;
   }
@@ -4075,16 +4294,21 @@ module.exports = {
   withEngineFacts,
   ollamaPull,
   ollamaDelete,
+  ollamaEmbedProbe,
   ollamaProbeRun,
   engineProbeRun,
   ollamaUnload,
   ollamaWarm,
   ollamaWarmBody,
+  ollamaPrimeBody,
+  ollamaPrime,
   ollamaKeepAlive,
   ollamaKeepAliveFor,
   planningFacts,
   ollamaNumCtx,
   refreshChatPlan,
+  chatPlanNow,
+  setEarVramGb,
   resetChatPlan,
   ollamaRunning,
   coreOffload,

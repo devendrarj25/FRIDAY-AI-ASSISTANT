@@ -26,7 +26,7 @@ import {
   resetMicBlockedReason,
 } from "../../src/components/friday/auto-bar-model";
 import { HudButton } from "../../src/components/friday/VoiceControlBar";
-import { SpeakQuickControls } from "../../src/components/friday/VoiceQuickControls";
+import { DevicePickers, SpeakQuickControls } from "../../src/components/friday/VoiceQuickControls";
 import { sanitizeEngineMode } from "../../src/lib/friday/voice-engine/voice-mode";
 import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
@@ -226,6 +226,24 @@ describe("Auto bar wiring", () => {
       ui.indexOf('<HudGroup label="Speak">'),
     );
   });
+
+  it("every select of the bar has an icon in front that says what it is", () => {
+    const controls = read("src/components/friday/VoiceQuickControls.tsx");
+    for (const [icon, name] of [
+      ["Languages", "Recognition language"],
+      ["Hand", "Push-to-talk key"],
+      ["Cpu", "Voice mode"],
+      ["Gauge", "Speaking speed"],
+    ])
+      expect(controls, name).toMatch(
+        new RegExp(
+          `<${icon} className="size-3 [^>]*aria-hidden="true" />\\s*<select\\s+aria-label="${name}"`,
+        ),
+      );
+    // The speed is the stored rate of Settings, Voice, and a slider value between the steps is shown as it is.
+    expect(controls).toContain("setVoiceDelivery({ rate: Number(event.target.value) })");
+    expect(controls).toContain("[rate, ...SPEEDS]");
+  });
 });
 
 describe("a disabled HUD button", () => {
@@ -265,8 +283,11 @@ describe("the Speak quick controls draw with names for every control", () => {
     expect(html).toContain('aria-label="Replay last reply"');
     expect(html).toContain('aria-label="Speak replies"');
     expect(html).toContain('aria-label="Voice mode"');
-    // Devices are read after mount, so a first paint says it is reading and never shows an empty select.
-    expect(html).toContain("Reading speakers");
+    expect(html).toContain('aria-label="Speaking speed"');
+    // Devices are read when their panel opens; a first paint says it is reading and never shows an empty select.
+    const devices = renderToStaticMarkup(createElement(DevicePickers));
+    expect(devices).toContain("Reading microphones");
+    expect(devices).toContain("Reading speakers");
   });
 
   it("disables Replay with the reason when muted or in Manual", () => {
