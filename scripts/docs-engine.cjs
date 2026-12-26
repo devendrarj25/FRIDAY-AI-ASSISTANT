@@ -583,12 +583,28 @@ const MAPS = [
   },
 ];
 
+/**
+ * The maps this machine can draw. The table of the package reads electron-builder.yml with an npm package, and the hosted
+ * kernel jobs repair the documents in a checkout without node_modules: there it stays as it is, and the jobs that have the
+ * packages hold it. Any other error is a fault and is thrown.
+ */
+const drawnMaps = () =>
+  MAPS.flatMap(({ file, marks, block }) => {
+    try {
+      return [{ file, marks, text: block() }];
+    } catch (error) {
+      if (error.code === "MODULE_NOT_FOUND" && !fs.existsSync(path.join(ROOT, "node_modules")))
+        return [];
+      throw error;
+    }
+  });
+
 /** The documents whose generated map differs from the contract, or is gone. */
 const staleMaps = () => [
   ...new Set(
-    MAPS.filter(({ file, block }) => !exists(file) || !read(file).includes(block())).map(
-      ({ file }) => file,
-    ),
+    drawnMaps()
+      .filter(({ file, text }) => !exists(file) || !read(file).includes(text))
+      .map(({ file }) => file),
   ),
 ];
 
@@ -1315,8 +1331,8 @@ function sync({ root = ROOT } = {}) {
   )
     touched.push("ARCHITECTURE.md");
   for (const rel of syncCounts()) if (!touched.includes(rel)) touched.push(rel);
-  for (const { file, marks, block } of MAPS)
-    if (exists(file) && writeBlock(file, ...marks, block()) && !touched.includes(file))
+  for (const { file, marks, text } of drawnMaps())
+    if (exists(file) && writeBlock(file, ...marks, text) && !touched.includes(file))
       touched.push(file);
   if (exists("docs/FRIDAY_PROVIDERS_AND_SECRETS.md")) {
     if (

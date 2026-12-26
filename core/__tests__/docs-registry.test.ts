@@ -7,6 +7,7 @@
  * The index and the map are generated, so this test is what keeps them true after
  * any future upgrade.
  */
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -224,6 +225,30 @@ describe("the maps of the folders", () => {
     expect(read("ARCHITECTURE.md")).toContain(docs.folderMapBlock());
     expect(read("docs/FRIDAY_STORAGE_CONTRACT.md")).toContain(docs.phaseBlock());
     expect(read("ARCHITECTURE.md")).toContain(docs.sourceMapBlock());
+  });
+
+  // The hosted kernel jobs repair the documents in a checkout without node_modules (scripts/heal-workspace.cjs).
+  it("can be checked without node_modules, and an npm package missing beside the others is still a fault", () => {
+    const run = (packages: boolean) =>
+      spawnSync(
+        process.execPath,
+        [
+          "-e",
+          `const Module = require("node:module"), fs = require("node:fs"), load = Module._load;
+           Module._load = function (name, ...rest) {
+             if (/^[a-z@]/.test(name) && !Module.isBuiltin(name))
+               throw Object.assign(new Error("Cannot find module " + name), { code: "MODULE_NOT_FOUND" });
+             return load.call(this, name, ...rest);
+           };
+           const real = fs.existsSync;
+           if (!${packages}) fs.existsSync = (at) => !/[\\\\/]node_modules$/.test(String(at)) && real(at);
+           console.log(JSON.stringify(require("./scripts/docs-engine.cjs").inspect().staleMaps));`,
+        ],
+        { cwd: ROOT, encoding: "utf8" },
+      );
+    const without = run(false);
+    expect(without.stdout.trim().split("\n").at(-1), without.stderr).toBe("[]");
+    expect(run(true).stderr).toContain("Cannot find module js-yaml");
   });
 
   it("name every place of the table once, with the file that makes or uses it", () => {
