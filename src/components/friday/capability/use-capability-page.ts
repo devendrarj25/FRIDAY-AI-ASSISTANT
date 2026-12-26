@@ -17,6 +17,7 @@ import type { Confirm } from "@/components/friday/install/ConfirmDialog";
 import { useCapabilities, type CapabilityItem } from "@/lib/friday/capability-trees";
 import { staggerEffects } from "@/lib/friday/defer-effect";
 import { safeCall } from "@/lib/friday/desktop";
+import { listedId } from "@/lib/friday/moved-ids";
 import { installer } from "@/lib/friday/installer-engine";
 import { preferences } from "@/lib/friday/preferences";
 import type { CapabilityStatusKey, SectionAddress } from "@/lib/friday/section-link";
@@ -115,12 +116,6 @@ export function useCapabilityPage(config: PageSetup) {
   const searchRef = useRef<HTMLInputElement | null>(null);
 
   const prefs = usePreferences();
-  const pinnedField = prefs.fields[config.pinnedField];
-  const pinnedIds = useMemo(() => pinnedOf(pinnedField, kind), [pinnedField, kind]);
-  const pinned = useMemo<ReadonlySet<string>>(() => new Set(pinnedIds), [pinnedIds]);
-  const setPinned = (ids: readonly string[]) =>
-    preferences.setField(config.pinnedField, ids.join(","));
-
   // The question closes back onto the control it came from, so the keyboard never lands at the top of the page.
   const askedFrom = useRef<HTMLElement | null>(null);
   const ask = (next: Confirm) => {
@@ -184,6 +179,15 @@ export function useCapabilityPage(config: PageSetup) {
     [all],
   );
   const byId = useMemo(() => new Map(all.map((row) => [row.id, row])), [all]);
+  const pinnedField = prefs.fields[config.pinnedField];
+  // A favourite of a shipped item is still found by the id it had before.
+  const pinnedIds = useMemo(
+    () => [...new Set(pinnedOf(pinnedField, kind).map((id) => listedId(id, byId)))],
+    [pinnedField, kind, byId],
+  );
+  const pinned = useMemo<ReadonlySet<string>>(() => new Set(pinnedIds), [pinnedIds]);
+  const setPinned = (ids: readonly string[]) =>
+    preferences.setField(config.pinnedField, ids.join(","));
   const rawById = useMemo(() => new Map(items.map((item) => [item.id, item])), [items]);
   const itemOf = useCallback(
     (id: string): CapabilityItem | undefined => rawById.get(id),
@@ -421,10 +425,7 @@ export function useCapabilityPage(config: PageSetup) {
   };
 
   const pin = (row: CapabilityView) =>
-    preferences.setField(
-      config.pinnedField,
-      togglePinned(prefs.fields[config.pinnedField], kind, row.id),
-    );
+    preferences.setField(config.pinnedField, togglePinned(pinnedIds.join(","), kind, row.id));
 
   /** Chat opens with the words in the box; nothing is sent until the owner sends it. */
   const askWords = (draft: string) => void leave(() => navigate({ to: "/", search: { draft } }));

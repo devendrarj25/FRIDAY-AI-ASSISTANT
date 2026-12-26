@@ -1,5 +1,5 @@
 /** Devices: the phone on the cable, Bluetooth, the WiFi network, and FRIDAY on the phone. */
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Bluetooth, Cable, Loader2, RefreshCw, Smartphone, Wifi } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { AppShell } from "@/components/friday/AppShell";
@@ -29,6 +29,12 @@ export function DevicesPage() {
   const [remote, setRemote] = useState<CompanionRemoteState | null | undefined>(() =>
     desktopApi()?.companionRemote ? undefined : null,
   );
+  // A look takes seconds; one that began before his switch would show the state of before it.
+  const switched = useRef(0);
+  const onRemote = useCallback((next: CompanionRemoteState) => {
+    switched.current += 1;
+    setRemote(next);
+  }, []);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => onVisibleSecond((at) => setNow((was) => (at - was >= 15_000 ? at : was))), []);
 
@@ -38,11 +44,12 @@ export function DevicesPage() {
     if (!api?.companionRemote) return;
     let alive = true;
     const read = async () => {
+      const began = switched.current;
       try {
         const probe = await api.companionRemote?.();
-        if (alive) setRemote(probe ?? null);
+        if (alive && began === switched.current) setRemote(probe ?? null);
       } catch (error) {
-        if (alive) setRemote(null);
+        if (alive && began === switched.current) setRemote(null);
         throw error;
       }
     };
@@ -189,7 +196,7 @@ export function DevicesPage() {
               state={state}
               guard={guard}
               remote={remote}
-              onRemote={setRemote}
+              onRemote={onRemote}
               now={now}
             />
           )}

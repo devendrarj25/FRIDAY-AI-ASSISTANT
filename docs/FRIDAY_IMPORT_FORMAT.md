@@ -34,9 +34,11 @@ Default `segment` when omitted or not allowed for the tree:
 | tools     | `custom`        | `system`, `filesystem`, `applications`, `browser`, `network`, `automation`, `developer`, `devices`, `data`, `documents`, `text`, `media`, `time`, `math`, `knowledge`, `productivity`, `custom` |
 | agents    | `installed`     | `system`, `core`, `custom`, `installed`                                                                                                                                                         |
 | modules   | `custom`        | `ai`, `system`, `automation`, `communication`, `developer`, `ui`, `custom`                                                                                                                      |
-| plugins   | `installed`     | `installed`, `marketplace`, `disabled`, `sandbox`, `updates`                                                                                                                                    |
-| workflows | `saved`         | `active`, `saved`, `templates`, `schedules`, `history`                                                                                                                                          |
+| plugins   | `installed`     | `core`, `installed`, `marketplace`, `disabled`, `sandbox`, `updates`                                                                                                                            |
+| workflows | `saved`         | `core`, `active`, `saved`, `templates`, `schedules`, `history`                                                                                                                                  |
 | models    | `configs`       | `local`, `cloud`, `downloaded`, `configs`                                                                                                                                                       |
+
+`core` of skills, plugins and workflows is FRIDAY's own. A pack that asks for it is written to the default segment, which is yours: an update never writes there.
 
 ## 3. Which tree a pack belongs to
 

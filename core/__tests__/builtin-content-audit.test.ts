@@ -44,7 +44,7 @@ async function call(id: string, input: object): Promise<Answer> {
   return { ...value, ok: run.ok, error: value.error ?? run.error };
 }
 const core = (id: string, prompt: string) => call(`skills/core/${id}`, { prompt });
-const custom = (id: string, prompt: string) => call(`skills/custom/${id}`, { prompt });
+const custom = (id: string, prompt: string) => call(`skills/core/${id}`, { prompt });
 
 /** [skill, what is said, what the answer must hold] */
 const RIGHT: [string, string, RegExp][] = [
@@ -161,7 +161,7 @@ describe("custom skills", () => {
 
   it("the tax of one lot of shares is worked out from one sentence", async () => {
     const gains = async (prompt: string) => {
-      const run = await call("skills/custom/capital-gains-india", {
+      const run = await call("skills/core/capital-gains-india", {
         script: "scripts/gains.mjs",
         args: [JSON.stringify({ prompt })],
       });
@@ -178,7 +178,7 @@ describe("custom skills", () => {
   }, 60_000);
 
   it("a score outside of 1 to 10 is told, not counted", async () => {
-    const got = await call("skills/custom/rsn-weighted-score", {
+    const got = await call("skills/core/rsn-weighted-score", {
       criteria: [{ name: "price", weight: 1 }],
       options: [
         { name: "A", scores: { price: 40 } },
@@ -250,7 +250,7 @@ describe("agents", () => {
         /none of its tools fits/,
       );
     } finally {
-      bench.close();
+      await bench.close();
     }
   }, 60_000);
 });

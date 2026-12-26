@@ -7,7 +7,8 @@
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import type { DeskTask, personalDesk } from "../../src/lib/friday/personal-desk";
 import { openDesktop, type Dialog, type OwnerDesktop } from "./helpers/owner-desktop";
-import { makeTemp, removeTemp } from "./helpers/temp-dir";
+import { removeReleased } from "./helpers/released";
+import { makeTemp } from "./helpers/temp-dir";
 
 type Brain = {
   send: (line: string, options: { promptOrigin: "typed" }) => { accepted: boolean };
@@ -61,9 +62,10 @@ beforeAll(async () => {
   brain.subscribe(() => undefined);
   await vi.waitFor(() => expect(brain.state.messages.length).toBeGreaterThan(0), WAIT);
 }, 90_000);
-afterAll(() => {
+afterAll(async () => {
   brain?.stop("all");
-  removeTemp(workspace);
+  await desk?.close();
+  await removeReleased(workspace);
 });
 
 it("his own order writes at once, in three languages, with its time and repeat", async () => {

@@ -138,9 +138,14 @@ const isPackId = (id) =>
 function dataPath(id) {
   const [tree, segment, slug] = String(id || "").split("/");
   if (!isPackId(id)) return "";
-  // Two plugins of one name in different places never share a folder: one would read, or remove, what the other saved.
+  // Two plugins of one name in different places never share a folder: one would read, or remove, what the other saved. One
+  // that ships keeps the folder it had when it lay in plugins/installed; plugins.cjs dataDirFor steps aside for an own one.
   if (tree === "plugins")
-    return path.join("plugins", "data", segment === "installed" ? slug : `${segment}__${slug}`);
+    return path.join(
+      "plugins",
+      "data",
+      ["installed", "core"].includes(segment) ? slug : `${segment}__${slug}`,
+    );
   // The file module-data.cjs keeps the records in.
   if (tree === "modules")
     return path.join("data", "modules", `${String(id).split("/").slice(1).join("-")}.json`);

@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { hasManagedPython } from "./helpers/environment";
 import { moduleBench, type ModuleBench } from "./helpers/module-bench";
 
 let bench: ModuleBench;
@@ -294,6 +295,11 @@ describe("Data Workbench", () => {
     expect(
       (await run("filter", { path: "sales.csv", column: "Town", value: "x" })).error,
     ).toContain("City");
+  });
+
+  it.skipIf(!hasManagedPython("sqlite3"))("answers a question in SQL and only reads", async () => {
+    const run = await open(id);
+    bench.write("sales.csv", SALES);
     const sql = await run("ask", {
       path: "sales.csv",
       sql: "select count(*) as n from t",

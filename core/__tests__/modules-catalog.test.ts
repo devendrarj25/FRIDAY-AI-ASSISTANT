@@ -9,6 +9,7 @@ import path from "node:path";
 import os from "node:os";
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
+import { hasManagedPython } from "./helpers/environment";
 
 const ROOT = path.resolve(__dirname, "../..");
 const require = createRequire(import.meta.url);
@@ -172,8 +173,9 @@ print(json.dumps(names))
       checkPack: (
         pack: unknown,
         deps: { root: string },
-      ) => Promise<{ ok: boolean; checks: { name: string; ok: boolean }[] }>;
+      ) => Promise<{ ok: boolean; checks: { name: string; ok: boolean; detail: string }[] }>;
     };
+    const pictures = hasManagedPython("PIL");
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "friday-module-check-"));
     try {
       const dirs = walkNamed(path.join(ROOT, "modules"), "manifest.json").map((file) =>
@@ -184,7 +186,12 @@ print(json.dumps(names))
       for (const dir of dirs) {
         const result = await checkPack(loadPack(dir, "modules"), { root });
         const tested = result.checks.some((check) => check.name === "Self-test" && check.ok);
-        if (!result.ok || !tested) failed.push([path.basename(dir), result.checks]);
+        // A machine without the picture package says so in plain words; where the package is, the example has to work.
+        const wrong = result.checks.filter(
+          (check) =>
+            !check.ok && (pictures || !/part of FRIDAY's Python is missing/.test(check.detail)),
+        );
+        if (wrong.length || !tested) failed.push([path.basename(dir), result.checks]);
       }
       expect(failed, JSON.stringify(failed)).toEqual([]);
     } finally {

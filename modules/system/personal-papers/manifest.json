@@ -36,7 +36,7 @@
     "मेरे ज़रूरी कागज़ कहाँ रखे हैं"
   ],
   "home": { "view": "seen" },
-  "workflows": ["workflows/saved/document-expiry", "workflows/saved/tax-papers-folder"],
+  "workflows": ["workflows/core/document-expiry", "workflows/core/tax-papers-folder"],
   "actions": {
     "overview": {
       "title": "What ends when",

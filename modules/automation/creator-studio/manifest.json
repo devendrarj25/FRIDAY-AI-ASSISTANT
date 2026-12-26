@@ -33,7 +33,7 @@
     "वीडियो को अपलोड के लिए तैयार करो"
   ],
   "home": { "action": "overview", "view": "sum" },
-  "workflows": ["workflows/saved/video-publish-kit"],
+  "workflows": ["workflows/core/video-publish-kit"],
   "actions": {
     "overview": {
       "title": "Videos in work",
@@ -46,7 +46,7 @@
         "properties": {}
       },
       "example": {},
-      "uses": ["plugins/installed/creator-desk#upload_calendar"]
+      "uses": ["plugins/core/creator-desk#upload_calendar"]
     },
     "add": {
       "title": "Add a video",
@@ -88,7 +88,7 @@
         }
       },
       "example": { "title": "How I plan my week", "stage": "script" },
-      "uses": ["plugins/installed/creator-desk#add_video"]
+      "uses": ["plugins/core/creator-desk#add_video"]
     },
     "move": {
       "title": "Move a video on",
@@ -115,7 +115,7 @@
         }
       },
       "example": { "title": "plan my week" },
-      "uses": ["plugins/installed/creator-desk#move_on"],
+      "uses": ["plugins/core/creator-desk#move_on"],
       "phrases": [
         "move my video {title} on to {stage}",
         "meri video {title} ab {stage} par hai",
@@ -140,7 +140,7 @@
         }
       },
       "example": { "title": "plan my week" },
-      "uses": ["plugins/installed/creator-desk#drop_video"]
+      "uses": ["plugins/core/creator-desk#drop_video"]
     },
     "ready": {
       "title": "Ready for upload?",
@@ -185,7 +185,7 @@
       "timeoutMs": 180000,
       "uses": [
         "tools/media/creator-kit#upload_check",
-        "plugins/installed/creator-desk#check_title",
+        "plugins/core/creator-desk#check_title",
         "tools/media/creator-kit#chapters"
       ],
       "phrases": [

@@ -194,11 +194,11 @@ const TREES = {
     names: ["manifest.json", "module.json"],
   },
   plugins: {
-    segments: ["installed", "marketplace", "disabled", "sandbox", "updates"],
+    segments: ["core", "installed", "marketplace", "disabled", "sandbox", "updates"],
     names: ["manifest.json", "plugin.json"],
   },
   workflows: {
-    segments: ["active", "saved", "templates", "schedules", "history"],
+    segments: ["core", "active", "saved", "templates", "schedules", "history"],
     names: ["manifest.json", "workflow.json"],
   },
   models: {
@@ -206,6 +206,44 @@ const TREES = {
     names: ["manifest.json", "model.json"],
   },
 };
+
+/**
+ * The segments that belong to the owner alone: what he installs, writes or edits lies there. An update never places a file
+ * in one and a build never ships one, so nothing of FRIDAY's own may lie there either (core/__tests__/owner-folders.test.ts
+ * keeps this equal to the update's own list, scripts/update-root.cjs PROTECTED_AREAS).
+ */
+const OWNER_SEGMENTS = Object.freeze({
+  agents: Object.freeze(["custom", "installed"]),
+  skills: Object.freeze(["custom", "installed"]),
+  tools: Object.freeze(["custom"]),
+  modules: Object.freeze(["custom", "ai"]),
+  plugins: Object.freeze(["installed", "disabled"]),
+  workflows: Object.freeze(["saved"]),
+});
+const isOwnerSegment = (tree, segment) =>
+  Object.prototype.hasOwnProperty.call(OWNER_SEGMENTS, tree) &&
+  OWNER_SEGMENTS[tree].includes(segment);
+
+/**
+ * Up to 1.3.5.7 FRIDAY's own plugins, skills and workflows lay in a folder of the owner. They ship in `core` now, and the
+ * old id of each is an alias of the new one (capabilities.cjs `normalize`): the one rule for all of them, never a list.
+ */
+const SHIPPED_HOME = "core";
+const FORMER_HOMES = Object.freeze({
+  plugins: "installed",
+  skills: "custom",
+  workflows: "saved",
+});
+const rehome = (id, from, to) => {
+  const [tree, segment, ...rest] = String(id || "").split("/");
+  if (!Object.prototype.hasOwnProperty.call(FORMER_HOMES, tree) || !rest.join("/")) return "";
+  const home = { former: FORMER_HOMES[tree], shipped: SHIPPED_HOME };
+  return segment === home[from] ? [tree, home[to], ...rest].join("/") : "";
+};
+/** "plugins/installed/x" -> "plugins/core/x", where it would ship today; "" for any other id. An action stays with it. */
+const shippedIdOf = (id) => rehome(id, "former", "shipped");
+/** "plugins/core/x" -> "plugins/installed/x", the id it went by before; "" for any other id. */
+const formerIdOf = (id) => rehome(id, "shipped", "former");
 
 /**
  * Capability folders for the source checkout AND the selected FRIDAY folder.
@@ -633,6 +671,12 @@ function migrationFolders() {
 }
 
 module.exports = {
+  OWNER_SEGMENTS,
+  isOwnerSegment,
+  SHIPPED_HOME,
+  FORMER_HOMES,
+  shippedIdOf,
+  formerIdOf,
   MIGRATION_SKIPPED,
   migrationFolders,
   FOLDERS,

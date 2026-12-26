@@ -143,7 +143,7 @@ describe("the shipped workflows", () => {
 
   it("keep their dated Indian rules in a table with a source, and the answer names the year", () => {
     for (const id of ["gst-return-calendar", "advance-tax-quarter"]) {
-      const manifest = manifestOf(`workflows/saved/${id}`);
+      const manifest = manifestOf(`workflows/core/${id}`);
       const table = manifest.steps.find((step: Any) => Array.isArray(step.items)).items as Any[];
       expect(table.length).toBeGreaterThan(4);
       for (const row of table)
@@ -163,7 +163,7 @@ describe("a shipped workflow used as a template", () => {
     const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), "friday-workflow-copy-"));
     try {
       for (const id of ["monthly-bills", "gst-return-calendar", "photo-sort"]) {
-        const manifest = manifestOf(`workflows/saved/${id}`);
+        const manifest = manifestOf(`workflows/core/${id}`);
         const made = capabilities.installPack(
           { workspaceRoot },
           {
@@ -180,7 +180,7 @@ describe("a shipped workflow used as a template", () => {
           (item) => item.tree === "workflows" && item.name === `My ${manifest.name}`,
         );
         expect(copy.enabled, id).toBe(false);
-        const real = shipped.find((item) => item.id === `workflows/saved/${id}`);
+        const real = shipped.find((item) => item.id === `workflows/core/${id}`);
         expect(copy.steps, id).toEqual(real.steps);
         expect([copy.inputSpecs, copy.triggers]).toEqual([real.inputSpecs, real.triggers]);
       }
@@ -207,10 +207,14 @@ describe("the workflows of before", () => {
       expect(ids.has(now), now).toBe(true);
     }
     // Beside them the five example workflows of the first versions, each taken over by one.
-    const first = [...owner.keys()].filter((alias) => !(alias in split));
+    const former = (alias: string) => ids.has(alias.replace("/saved/", "/core/"));
+    const first = [...owner.keys()].filter((alias) => !(alias in split) && !former(alias));
     expect(first).toHaveLength(5);
     for (const alias of first) expect(alias).toMatch(/^workflows\/(?:templates|schedules)\//);
-    expect(owner.size - first.length + [...ids].filter((id) => id in split).length).toBe(117);
+    // And every one of today answers to the id it had in the owner's folder: those that are new since, on top of the 117.
+    for (const id of ids) expect(owner.get(id.replace("/core/", "/saved/")), id).toBe(id);
+    const since = [...ids].filter((id) => !(id.replace("/core/", "/saved/") in split));
+    expect(owner.size - first.length - since.length).toBe(117);
   });
 
   it("keep the owner's switch: one he had on makes the real one on", () => {
@@ -227,7 +231,7 @@ describe("the workflows of before", () => {
       const now = capabilities.list({ appRoot: ROOT, workspaceRoot }).items as Any[];
       expect(
         now.filter((item) => item.tree === "workflows" && item.enabled).map((item) => item.id),
-      ).toEqual(["workflows/saved/downloads-auto-sort"]);
+      ).toEqual(["workflows/core/downloads-auto-sort"]);
     } finally {
       fs.rmSync(workspaceRoot, { recursive: true, force: true });
     }

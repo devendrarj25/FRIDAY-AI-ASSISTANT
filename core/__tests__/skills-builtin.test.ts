@@ -51,7 +51,7 @@ const CALCULATORS = [
   "meeting-notes",
 ];
 const ALL = [...METHODS, ...CALCULATORS];
-const folder = (id: string) => path.join(ROOT, "skills", "custom", id);
+const folder = (id: string) => path.join(ROOT, "skills", "core", id);
 const manifest = (id: string) =>
   JSON.parse(fs.readFileSync(path.join(folder(id), "skill.json"), "utf8")) as Any;
 
@@ -216,7 +216,7 @@ describe("every one of them", () => {
       };
       expect(state(Object.fromEntries(old.map((id) => [id, false])))).toBe(false);
       expect(state({ [old[0]!]: false })).toBe(true);
-      expect(state({ "skills/custom/kitchen-helper": false })).toBe(false);
+      expect(state({ "skills/core/kitchen-helper": false })).toBe(false);
     } finally {
       fs.rmSync(own, { recursive: true, force: true });
     }

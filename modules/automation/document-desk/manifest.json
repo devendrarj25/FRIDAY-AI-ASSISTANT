@@ -35,7 +35,7 @@
     "फोटो को फॉर्म के साइज में काटो"
   ],
   "home": { "view": "seen" },
-  "workflows": ["workflows/saved/form-photo-kit"],
+  "workflows": ["workflows/core/form-photo-kit"],
   "actions": {
     "look": {
       "title": "What is this file",

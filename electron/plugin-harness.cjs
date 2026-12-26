@@ -49,7 +49,7 @@ const WALK_SKIP = [
 ];
 const WALK_SKIP_TOP = ["plugins/data", "logs", "backup", "temporary"];
 
-const RUNTIME = `import { createRequire, registerHooks, syncBuiltinESMExports } from "node:module";
+const RUNTIME = `import * as nodeModule from "node:module";
 import { writeFileSync, readFileSync, mkdirSync, readdirSync, existsSync, statSync, lstatSync, realpathSync, renameSync, unlinkSync, openSync, readSync, closeSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -57,6 +57,7 @@ import net from "node:net";
 import dgram from "node:dgram";
 import dns from "node:dns";
 import { AsyncLocalStorage } from "node:async_hooks";
+const { createRequire, registerHooks, syncBuiltinESMExports } = nodeModule;
 const send = typeof process.send === "function" ? process.send.bind(process) : null;
 const onMessage = (fn) => process.on("message", fn);
 const allow = new Set(job.allow);
@@ -64,6 +65,11 @@ const exitNow = process.exit.bind(process);
 const load = createRequire(import.meta.url);
 
 /* what is closed */
+if (!allow.has("programs") && typeof registerHooks !== "function") {
+  // Without it a plugin could open any file, so it is not run at all (registerHooks is in Node.js since 22.15 and 23.5).
+  console.error("Node.js " + process.versions.node + " is too old to keep a plugin inside its limits, so the plugin was not run. FRIDAY needs Node.js 22.15 or newer for this.");
+  exitNow(1);
+}
 if (!allow.has("programs")) {
   const closed = new Map([
     ...job.needsPrograms.map((name) => [name, "programs"]),
@@ -75,14 +81,13 @@ if (!allow.has("programs")) {
     if (/^(?:node:)?fs(?:\\/|$)/.test(String(name))) return "A plugin does not open files itself. Use ctx.fs, ctx.workspace or ctx.friday.files.";
     return why ? "A plugin may not load \\"" + name + "\\". Ask FRIDAY for a tool with ctx.friday.tool()." : "";
   };
-  if (typeof registerHooks === "function")
-    registerHooks({
-      resolve(name, context, next) {
-        const why = reason(name);
-        if (why) throw Object.assign(new Error(why), { code: "EACCES" });
-        return next(name, context);
-      },
-    });
+  registerHooks({
+    resolve(name, context, next) {
+      const why = reason(name);
+      if (why) throw Object.assign(new Error(why), { code: "EACCES" });
+      return next(name, context);
+    },
+  });
   const builtin = process.getBuiltinModule;
   process.getBuiltinModule = (name) => {
     const why = reason(name);

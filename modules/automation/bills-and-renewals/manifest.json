@@ -26,7 +26,7 @@
     "मेरी सारी सब्सक्रिप्शन साल का कितना लेती हैं"
   ],
   "home": { "action": "overview", "view": "sum" },
-  "workflows": ["workflows/saved/monthly-bills", "workflows/saved/due-date-guard"],
+  "workflows": ["workflows/core/monthly-bills", "workflows/core/due-date-guard"],
   "actions": {
     "overview": {
       "title": "Every due date",
@@ -49,7 +49,7 @@
       },
       "example": { "days": 90 },
       "private": true,
-      "uses": ["plugins/installed/bill-radar#bills_due", "plugins/installed/bill-radar#bill_costs"]
+      "uses": ["plugins/core/bill-radar#bills_due", "plugins/core/bill-radar#bill_costs"]
     },
     "add": {
       "title": "Add a bill or renewal",
@@ -114,7 +114,7 @@
         }
       },
       "example": { "name": "Electricity", "amount": 1800, "due": "5", "every": "month" },
-      "uses": ["plugins/installed/bill-radar#add_bill"],
+      "uses": ["plugins/core/bill-radar#add_bill"],
       "phrases": [
         "add {name} due {due} to bills and renewals",
         "bills and renewals me {name} {due} ko jodo",
@@ -161,8 +161,8 @@
       "example": { "name": "Electricity" },
       "private": true,
       "uses": [
-        "plugins/installed/bill-radar#bills_due",
-        "plugins/installed/bill-radar#bill_paid",
+        "plugins/core/bill-radar#bills_due",
+        "plugins/core/bill-radar#bill_paid",
         "tools/productivity/money-desk#add_expense"
       ]
     },
@@ -186,7 +186,7 @@
       },
       "example": { "name": "Electricity" },
       "private": true,
-      "uses": ["plugins/installed/bill-radar#bill_history"],
+      "uses": ["plugins/core/bill-radar#bill_history"],
       "phrases": [
         "when did i pay the {name} bill and how much",
         "{name} ka bill kab kab bhara aur kitna",
@@ -212,7 +212,7 @@
         }
       },
       "example": { "name": "Electricity" },
-      "uses": ["plugins/installed/bill-radar#remove_bill"]
+      "uses": ["plugins/core/bill-radar#remove_bill"]
     }
   },
   "views": [

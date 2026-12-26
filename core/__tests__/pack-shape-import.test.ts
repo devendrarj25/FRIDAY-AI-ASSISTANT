@@ -85,11 +85,11 @@ const capabilities = require("../../electron/capabilities.cjs") as {
 };
 
 const TOOL_DIR = path.join(ROOT, "tools", "system", "system-monitor");
-const SKILL_DIR = path.join(ROOT, "skills", "custom", "web.read");
+const SKILL_DIR = path.join(ROOT, "skills", "core", "web.read");
 const AGENT_DIR = path.join(ROOT, "agents", "core", "downloads-cleanup");
 const MODULE_DIR = path.join(ROOT, "modules", "repo-import");
-const PLUGIN_DIR = path.join(ROOT, "plugins", "installed", "friday-insight");
-const WORKFLOW_DIR = path.join(ROOT, "workflows", "saved", "morning-briefing");
+const PLUGIN_DIR = path.join(ROOT, "plugins", "core", "friday-insight");
+const WORKFLOW_DIR = path.join(ROOT, "workflows", "core", "morning-briefing");
 
 const temps: string[] = [];
 const temp = () => {

@@ -60,7 +60,7 @@ const ITEMS: Record<Exclude<CapabilityKindTree, "tools">, CapabilityItem[]> = {
     item("agents/system/travel-desk", "Travel desk"),
   ],
   workflows: [
-    item("workflows/saved/morning-briefing", "Morning briefing", {
+    item("workflows/core/morning-briefing", "Morning briefing", {
       enabled: false,
       steps: [{ label: "Read the calendar" }, { label: "Read the weather" }],
       schedule: "daily 7:30",
@@ -267,7 +267,7 @@ describe("one manager, five more kinds", () => {
     );
     expect(calls).toEqual([]);
     expect((await ask("morning briefing workflow chalao"))!.ok).toBe(true);
-    expect(calls).toEqual([{ what: "run", with: "workflows/saved/morning-briefing|" }]);
+    expect(calls).toEqual([{ what: "run", with: "workflows/core/morning-briefing|" }]);
   });
 
   it("asks for what is missing, and offers what an agent found", async () => {
@@ -306,7 +306,7 @@ describe("one manager, five more kinds", () => {
     await ask("schedule the morning briefing workflow every day at 8 am");
     expect(calls[0]).toEqual({
       what: "schedule",
-      with: "workflows/saved/morning-briefing|daily 8 am",
+      with: "workflows/core/morning-briefing|daily 8 am",
     });
     expect(calls[1]!.what).toBe("switch");
     await ask("tea check workflow roz shaam 6 baje chalao");
@@ -370,7 +370,7 @@ describe("the words around it", () => {
     expect(soundOf("मॉर्निंग ब्रीफिंग")).toBe(soundOf("morning briefing"));
     const flows: ManagedTool[] = ITEMS.workflows.map(managedItem);
     const found = resolveTool("मॉर्निंग ब्रीफिंग", flows, true);
-    expect("tool" in found && found.tool.id).toBe("workflows/saved/morning-briefing");
+    expect("tool" in found && found.tool.id).toBe("workflows/core/morning-briefing");
   });
 
   it("reads a time in Hinglish", () => {

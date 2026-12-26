@@ -8,6 +8,7 @@ import { createRequire } from "node:module";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { removeReleased } from "./helpers/released";
 import { pluginId, writePlugin } from "./helpers/workspace-plugins";
 
 type Any = any;
@@ -17,9 +18,10 @@ const plugins = require_(path.join(ROOT, "electron/plugins.cjs")) as Any;
 const capabilities = require_(path.join(ROOT, "electron/capabilities.cjs")) as Any;
 
 const temps: string[] = [];
-afterEach(() => {
+afterEach(async () => {
+  await plugins.stopAll("test");
   plugins.resetRuntime();
-  for (const dir of temps.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  for (const dir of temps.splice(0)) await removeReleased(dir);
 });
 function workspace(record: Record<string, unknown> = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "friday-takeover-"));
@@ -30,13 +32,13 @@ function workspace(record: Record<string, unknown> = {}) {
   return { appRoot: ROOT, workspaceRoot: root };
 }
 const isOn = (roots: Any, slug: string) =>
-  capabilities.list(roots).items.find((item: Any) => item.id === pluginId(slug)).enabled;
+  capabilities.list(roots).items.find((item: Any) => item.id === `plugins/core/${slug}`).enabled;
 const off = (slugs: string[]) =>
   Object.fromEntries(slugs.map((slug) => [slug.includes("/") ? slug : pluginId(slug), false]));
 
 describe("the owner's switches of the plugins of before", () => {
   const replaces = JSON.parse(
-    fs.readFileSync(path.join(ROOT, "plugins/installed/friday-insight/plugin.json"), "utf8"),
+    fs.readFileSync(path.join(ROOT, "plugins/core/friday-insight/plugin.json"), "utf8"),
   ).replaces as string[];
 
   it("one that was on switches the new one on, also when the switch was parked", () => {

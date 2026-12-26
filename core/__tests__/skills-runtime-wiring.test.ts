@@ -12,6 +12,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { chooseSkill } from "../../src/lib/friday/brain/skill-router";
 import type { SkillManifest } from "../../src/lib/friday/brain/skill-forge";
+import { removeReleased } from "./helpers/released";
 
 const require = createRequire(import.meta.url);
 const skills = require("../../electron/skills.cjs") as {
@@ -48,13 +49,12 @@ const temp = () => {
   temps.push(dir);
   return dir;
 };
-afterEach(() => {
-  for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true });
-  temps.length = 0;
+afterEach(async () => {
+  for (const dir of temps.splice(0)) await removeReleased(dir);
 });
 
 function writeCatalogSkill(appRoot: string, slug: string, extra: Record<string, unknown> = {}) {
-  const dir = path.join(appRoot, "skills", "custom", slug);
+  const dir = path.join(appRoot, "skills", "core", slug);
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(
     path.join(dir, "skill.json"),
@@ -100,7 +100,7 @@ describe("app catalog vs workspace runtime", () => {
     expect(skills.list(roots).skills.map((s) => s.id)).toContain("wire-probe");
     expect(skills.list(roots).skills.find((s) => s.id === "wire-probe")?.enabled).toBe(false);
     const page = capabilities.list(roots).items.filter((item) => item.tree === "skills");
-    expect(page.map((item) => item.id)).toContain("skills/custom/wire-probe");
+    expect(page.map((item) => item.id)).toContain("skills/core/wire-probe");
   });
 
   it("switches a shipped skill on in the owner's record and runs it from the app, never from a copy", async () => {
@@ -132,7 +132,7 @@ describe("app catalog vs workspace runtime", () => {
     const appRoot = temp();
     const workspaceRoot = temp();
     writeCatalogSkill(appRoot, "wire-probe");
-    capabilities.setEnabled({ workspaceRoot }, "skills/custom/wire-probe", true);
+    capabilities.setEnabled({ workspaceRoot }, "skills/core/wire-probe", true);
     const listed = skills
       .list({ appRoot, workspaceRoot })
       .skills.find((s) => s.id === "wire-probe");

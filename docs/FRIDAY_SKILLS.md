@@ -8,8 +8,9 @@ This is the one place that lists every skill and system agent FRIDAY ships, and 
 ## How skills work
 
 - A skill is a small pure function that runs in the sandbox: offline, no files, no processes, `safe`, no permission (the four exceptions below ask for one). Every skill listed here ships enabled, except the four that ask for web access or file reading (`web.read`, `web.search`, `docs.extract`, `tender.read`); those stay off until you enable them.
-- A **tool-rich skill** (`skills/core/`) holds several related tools. A request that names one tool runs it. Otherwise every tool whose topic fits the words runs, the first answer leads and the others are listed under `also`. `part` picks one tool. A tool with nothing to do answers "not for this request" and is left out of the answer.
-- A **template skill** (`skills/custom/`) is a ready outline for a job (a cover letter, a meal plan, a code review). The 94 saved workflows call them by id, so they stay separate.
+- A **tool-rich skill** holds several related tools. A request that names one tool runs it. Otherwise every tool whose topic fits the words runs, the first answer leads and the others are listed under `also`. `part` picks one tool. A tool with nothing to do answers "not for this request" and is left out of the answer.
+- A **template skill** is a ready outline for a job (a cover letter, a meal plan, a code review). The shipped workflows call them by id, so they stay separate.
+- Every skill that ships lies in `skills/core/` (the five native ones of the PC in `skills/system/`). `skills/custom/` is yours: what you add or edit goes there, and no update writes in it. An id from before (`skills/custom/<name>`) still finds the skill.
 - Manifests carry optional `triggers`, the phrases that should reach the skill.
 
 ## How FRIDAY chooses skills
@@ -34,17 +35,20 @@ On the Skills page: install (Marketplace, GitHub, zip, folder, git URL), enable,
 
 <!-- docs-engine: generated skill list. Edit scripts/docs-engine.cjs, not this. -->
 
-91 skills ship: 29 tool-rich skills in `skills/core/` and 62 template skills in `skills/custom/`; 20 system agents in `agents/system/` use them.
+91 skills ship in `skills/core/`: 42 tool-rich skills and 49 template skills; 20 system agents in `agents/system/` use them.
 
-### Tool-rich skills (`skills/core/`)
+### Tool-rich skills
 
 | Skill | Id | Category | Tools inside | Phrases that reach it |
 | --- | --- | --- | --- | --- |
+| Business papers | `business-papers` | law | Contractor kickoff checklist, Invoice terms bullets, IP inventory template, Recording-consent note, Privacy-notice headings, Records retention table, RFP clarifying questions | payment terms, invoice terms, privacy notice, privacy policy likho, write a privacy policy, contractor checklist |
 | Date and time tools | `cal-date-time` | calendar | Hours between two times, Date calculator, Working days, Age calculator, Timestamp converter, Time zone converter, Time difference with cities | days between, working days, workdays, business days, date of birth, birthday |
 | Calendar and planner | `cal-planner` | calendar | Calendar event file, Day planner blocks, Cron explainer, Timebox plan | ics file, calendar file, calendar event, cron, crontab, cron schedule |
+| Code change kit | `code-change-kit` | coding | API contract checklist, Changelog drafter, Commit message drafter, Dependency list summarizer, Diff stats summarizer, gitignore coverage notes, Pull-request checklist, SemVer bump suggestion, Test-case prompt builder | commit message, changelog draft, changelog from, semver, next version, version bump |
+| Code review helper | `code-review` | developer | TypeScript any finder, Branch-complexity hotspots, Environment-variable audit, Error-handling taxonomy, License header check, Naming consistency notes, OWASP-inspired static checklist, Performance checklist, Refactor planning notes, SQL review checklist, Stale comment finder, TODO triage | code review helper, code review, review this code, review my code, sql review, refactor plan |
+| Contract red flags | `contract-redflags` | law | NDA section outline | contract dekho, review contract, check contract, contract red flags, nda, non-disclosure |
 | Extract and compare | `dat-extract-tools` | data | Extract entities, List compare, Frequency count, Key-value to JSON | extract emails, extract links, extract phone numbers, find all, compare lists, common items |
 | Table and statistics | `dat-table-tools` | data | CSV profile, Table converter, Number statistics, CSV to Markdown, Column summary, Repeated ids, Histogram, Compare two id lists, Empty cells, Moving average, Outliers by z-score, Step by step change, Column types | csv columns, tsv table, markdown table, convert table, column types, statistics |
-| Color contrast | `dev-color-contrast` | developer | — | contrast, wcag, color contrast, colour contrast, कंट्रास्ट रेशियो, color contrast check |
 | Command and Windows help | `dev-command-help` | dev | Command explainer, Git recipes, Windows reference | explain command, explain this command, this command, what does this command do, git undo, undo last commit |
 | Decode and hash | `dev-decode-tools` | dev | Token decoder, UUID inspector, Hash check, New UUID | jwt, base64, decode token, uuid, guid, sha256 |
 | Encode and numerals | `dev-encode-tools` | dev | Text encoder, Roman numerals, Number words | url encode, url decode, base64 encode, encode base64, html entities, hex encode |
@@ -55,55 +59,32 @@ On the Skills page: install (Marketplace, GitHub, zip, folder, git URL), enable,
 | Writing analysis | `doc-writing-analysis` | writing | SEO on-page check, Meeting actions, Readability, Summary, Keywords, Cliche hunt, Quotes in a text, Reading ease | readability, reading level, flesch, keywords, key terms, summarize |
 | Investment and tax | `fin-invest-tax` | finance | CAGR and ROI, Break-even, Inflation, India income tax, CAGR, Growth year by year | cagr, roi, return on investment, break even, inflation, purchasing power |
 | Health and fitness | `health-calc` | health | BMI, Calories, Heart-rate zones, Running pace, Water intake | bmi, body mass index, calorie, calories, bmr, tdee |
+| Home planner | `home-planner` | home | Appliance lifespan notes, Budget envelopes, Weekly chore roster, Cleaning cadence, Trip packing list, Plant watering table, Water-use sketch | chore roster, chores roster, cleaning schedule, cleaning cadence, budget envelopes, money envelopes |
 | Finance calculator | `in-finance-calc` | india | EMI calculator, Fixed deposit calculator, Recurring deposit and PPF, Bill splitter, Percentage calculator | emi, sip, loan emi, lumpsum, fixed deposit, fd maturity |
-| Indian ID check | `in-id-check` | india | — | pan card, gstin, ifsc, aadhaar, pan number, upi id |
 | GST and invoice | `in-tax-invoice` | india | GST calculator, Invoice total, Rupees in words | gst, cgst, sgst, igst, invoice, rupees in words |
-| Hinglish detector | `lang-hinglish-detect` | language | — | hinglish, which language, detect language |
+| Job application kit | `job-application-kit` | career | 30-60-90 outline, About-section blurb, Cover letter skeleton, Portfolio outline, Reference request draft, STAR resume bullet, STAR story expander | cover letter, tailor my resume, resume bullet, my resume, mera resume, resume banao |
+| Kitchen helper | `kitchen-helper` | cooking | Baker's percentages, Cook-time sketch, Recipe grocery merge, Leftover idea list, Seven-day meal slots, Mise en place list, Recipe scaler, Spice pairing notes, Pantry substitution notes, Servings split, Leftover meal slots, Pantry grocery merge | recipe scaler, scale recipe, scale the recipe, meal plan, meal slots, weekly menu |
+| Lesson from a chapter | `lesson-from-chapter` | study | Text concept map, Cornell notes split, Flashcards from pairs, Glossary builder, Quiz stubs from bullets | chapter padhao, chapter notes, teach me this chapter, notes from this chapter, cornell notes, concept map |
 | Trip and home cost | `life-calc` | life | Trip cost, Electricity cost, Walking time, Trip budget a day, Tip table, Packing weight | trip cost, fuel cost, petrol cost, mileage, road trip, electricity bill |
+| Market study numbers | `market-study` | markets | Portfolio allocation mixer, Beta and volatility glossary, Bollinger band explainer, Break-even after costs, Candlestick pattern explainer, Dollar-cost average schedule, Dividend yield calculator, Trade expectancy math, MACD explainer, Max drawdown from a curve, Order-type glossary, P/E and PEG helper, Position size calculator, Two-series return correlation, Risk/reward ratio, RSI formula explainer, Sharpe ratio from returns, Simple moving average, Support and resistance from highs/lows, Tax-lot terminology | rsi, macd, bollinger, moving average, sma, max drawdown |
 | Math tools | `math-tools` | math | Calculator, Number theory, Combinatorics, Equation solver, Geometry, Fractions and ratios | calculator, square root, gcd, hcf, lcm, prime number |
+| Meeting notes summariser | `meeting-notes` | productivity | Minutes heading set | meeting notes summariser, meeting notes, minutes of meeting, meeting minutes, action items, meeting transcript |
+| Message writer | `message-writer` | communication | Thank you message, Apology message, Polite chase email, Email draft from bullets, Follow-up email, Intro blurb, Meeting request draft, Short async update, Stand-up status | write a mail, write an email, write a mail to, draft an email, draft a message, email draft |
+| Mock interview | `mock-interview` | career | Interview question list | mock interview, interview lo, interview practice, interview questions, interview ki taiyari, interview prep |
+| Offer comparison India | `offer-comparison-india` | career | Job compare table, Offer review questions | job offers, job offer, compare offers, kaunsa offer, offer letter, कौन सा ऑफर |
 | Unit and size converter | `ops-convert` | ops | Unit converter, Data size converter, Download time, Number base converter, Site units, Kitchen units | unit converter, unit conversion, convert units, data size, gib, download time |
 | File and path check | `ops-file-path-check` | ops | File type check, Windows path check | file extension, double extension, windows path, path too long, reserved name, is this file safe |
 | Log and error doctor | `ops-log-doctor` | ops | Log triage, Exit code decoder | exit code, error code, errorlevel, return code, log triage, analyze log |
 | Network lookup | `ops-network-tools` | ops | Port lookup, IP address inspector, CIDR calculator, HTTP status explainer | port number, what port, which port, ip address, private ip, subnet |
+| Rent agreement review | `rent-agreement-review` | law | Rental question list | rent agreement, rental agreement, lease agreement, leave and licence, kiraya agreement, kiraye ka agreement |
 | Content safety scan | `saf-content-scan` | safety | Secret scan, PII redactor, Injection scan | for secrets, api keys, redact, personal data, pii, prompt injection |
 | Link safety check | `saf-link-check` | safety | Link risk check, URL cleaner, Scam message check | phishing, suspicious link, is this link safe, clean url, tracking parameters, utm |
-| Password strength check | `saf-password-check` | safety | — | password strength, strong password, is my password, password safe |
+| Site papers | `site-papers` | construction | Daily site log template, Project phase checklist, RFI and submittal checklist, Electrical isolation checklist, General site safety checklist, Working-at-height checklist, Change-order fields | site log, daily site report, site diary, rfi, change order, variation order |
+| Site quantity estimator | `site-quantity-estimator` | construction | Brick and block count, Concrete volume estimator, Material cost rollup, Drywall sheet count, Excavation volume, Formwork area takeoff, Lumber cut list, Paint coverage estimator, Rebar length takeoff, Roofing squares estimator, Slope and grade calculator, Simple span educational aid, Stair rise/run helper, Tile quantity with waste, Waste factor planner | concrete volume, concrete for, cement bags, brick count, bricks for, eent lagegi |
 | Study tools | `study-tools` | study | Spaced repetition, Grade converter, Exam plan, Pomodoro plan, Pomodoro blocks, Review dates | spaced repetition, flashcard, sm-2, cgpa, gpa, percentage to cgpa |
+| Wellbeing planner | `wellbeing-planner` | health | First-aid kit checklist, Food-label decode, Habit tracker grid, Hydration reminder math, Screen-break schedule, Sleep-debt sketch, Stretch sequence, Symptom log template, Vaccine record template, Workout split template | sleep debt, workout split, workout plan, stretch sequence, stretching routine, screen break |
 
-### Template skills (`skills/custom/`)
-
-#### career (3)
-
-| Skill | Id | What it does |
-| --- | --- | --- |
-| Job application kit | `job-application-kit` | Fits a resume and cover letter to one job advert without inventing anything. |
-| Mock interview | `mock-interview` | Holds a live practice interview for a job, promotion, college or visa, one question at a time with follow-ups, then scores it by a fixed rubric and makes a practice plan. |
-| Offer comparison India | `offer-comparison-india` | Compares two or more Indian job offers as money that is really left in a year, with variable pay, bond, notice period, city cost and growth. |
-
-#### coding (1)
-
-| Skill | Id | What it does |
-| --- | --- | --- |
-| Code change kit | `code-change-kit` | Commit message, changelog, next version, diff numbers, dependencies, gitignore, API and PR checks, test cases |
-
-#### communication (1)
-
-| Skill | Id | What it does |
-| --- | --- | --- |
-| Message writer | `message-writer` | Writes short work and private messages that get an answer. |
-
-#### construction (2)
-
-| Skill | Id | What it does |
-| --- | --- | --- |
-| Site papers | `site-papers` | Writes construction site papers. |
-| Site quantity estimator | `site-quantity-estimator` | Concrete, bricks, steel, tiles, paint, stairs and more from sizes said in a sentence |
-
-#### cooking (1)
-
-| Skill | Id | What it does |
-| --- | --- | --- |
-| Kitchen helper | `kitchen-helper` | Scales recipes, plans the week, merges shopping lists and knows what replaces what |
+### Template skills
 
 #### creator (2)
 
@@ -125,7 +106,7 @@ On the Skills page: install (Marketplace, GitHub, zip, folder, git URL), enable,
 | --- | --- | --- |
 | API builder | `api-builder` | Designs an API contract first, checks it, then builds handler, tests and errors |
 | Bug hunter | `bug-hunter` | Finds a bug the calm way: reproduce, halve, one cause, smallest fix, a test |
-| Code review helper | `code-review` | Reviews pasted code or a diff: security, errors, speed, types, SQL, names and tangled functions |
+| Color contrast | `dev-color-contrast` | WCAG contrast ratio of two colors |
 | Release guide | `release-checklist` | Gets a version out safely: number, notes, checks and the way back |
 | Repo onboarding | `repo-onboarding` | Gets you into a new code base: run it, map it, make a first safe change |
 
@@ -150,34 +131,30 @@ On the Skills page: install (Marketplace, GitHub, zip, folder, git URL), enable,
 | Loan prepay advisor | `loan-prepay-advisor` | Shows what a loan prepayment really saves in India. |
 | Salary slip explainer | `salary-slip-explainer` | Explains an Indian payslip or CTC in plain words. |
 
-#### health (2)
+#### health (1)
 
 | Skill | Id | What it does |
 | --- | --- | --- |
 | Health report explainer | `health-report-explainer` | Explains a lab report by its own ranges and prepares questions for the doctor |
-| Wellbeing planner | `wellbeing-planner` | Sleep, water, breaks, stretching, a training week, food labels, logs and a first aid box |
 
-#### home (1)
-
-| Skill | Id | What it does |
-| --- | --- | --- |
-| Home planner | `home-planner` | Chores, cleaning rhythm, money envelopes, packing, plants, water and appliance life |
-
-#### law (5)
+#### india (1)
 
 | Skill | Id | What it does |
 | --- | --- | --- |
-| Business papers | `business-papers` | Drafts the small papers a solo or small business in India needs. |
+| Indian ID check | `in-id-check` | Check PAN, GSTIN, IFSC, UPI, Aadhaar numbers |
+
+#### language (1)
+
+| Skill | Id | What it does |
+| --- | --- | --- |
+| Hinglish detector | `lang-hinglish-detect` | Detect Hindi, Hinglish or English language |
+
+#### law (2)
+
+| Skill | Id | What it does |
+| --- | --- | --- |
 | Consumer complaint | `consumer-complaint` | Builds an Indian consumer complaint step by step with dates. |
-| Contract red flags | `contract-redflags` | Reads a freelance, service or non-disclosure contract for the side that does the work. |
-| Rent agreement review | `rent-agreement-review` | Reviews an Indian rent or leave and licence agreement before signing. |
 | RTI writer | `rti-writer` | Writes a precise Right to Information application and the first appeal in India. |
-
-#### markets (1)
-
-| Skill | Id | What it does |
-| --- | --- | --- |
-| Market study numbers | `market-study` | RSI, averages, drawdown, risk and reward, P/E and order terms, worked out on your numbers |
 
 #### office (2)
 
@@ -185,12 +162,6 @@ On the Skills page: install (Marketplace, GitHub, zip, folder, git URL), enable,
 | --- | --- | --- |
 | Action tracker | `off-action-tracker` | Reads tasks out of notes: who, by when, how far, the late ones first |
 | Meeting agenda | `off-agenda-builder` | Shares the minutes of a meeting among its topics, decisions first |
-
-#### productivity (1)
-
-| Skill | Id | What it does |
-| --- | --- | --- |
-| Meeting notes summariser | `meeting-notes` | Turns rough notes or a transcript into decisions, tasks with person and day, and open questions |
 
 #### reasoning (5)
 
@@ -209,11 +180,12 @@ On the Skills page: install (Marketplace, GitHub, zip, folder, git URL), enable,
 | Literature review | `literature-review` | Takes 10 to 30 papers to a search log, a matrix, the gaps and a clean source list |
 | Research paper reader | `research-paper-reader` | Reads a paper in three passes: what it claims, what backs it, what to doubt |
 
-#### safety (1)
+#### safety (2)
 
 | Skill | Id | What it does |
 | --- | --- | --- |
 | Cyber fraud first hour | `cyber-fraud-first-hour` | Guides the first hour after money was stolen by UPI, card, net banking or a scam call in India. |
+| Password strength check | `saf-password-check` | Rate a password without ever repeating it |
 
 #### security (2)
 
@@ -222,14 +194,13 @@ On the Skills page: install (Marketplace, GitHub, zip, folder, git URL), enable,
 | Digital safety check | `digital-safety-check` | Makes phone, PC and accounts safe in the right order: codes, locks, updates, sharing |
 | Backup rule check | `sec-backup-321` | Holds your backup places against the 3-2-1 rule and names what is missing |
 
-#### study (4)
+#### study (3)
 
 | Skill | Id | What it does |
 | --- | --- | --- |
 | Answer writing coach | `answer-writing-coach` | Marks an exam answer against a rubric, shows what lost marks and writes a better version |
 | Doubt solver | `doubt-solver-steps` | Solves a maths or physics doubt step by step, hint first, and checks the answer |
 | Exam war plan | `exam-war-plan` | Turns a syllabus and an exam date into a dated plan that fits your real hours |
-| Lesson from a chapter | `lesson-from-chapter` | Turns a book chapter, PDF or pasted notes into a full lesson. |
 
 #### travel (2)
 

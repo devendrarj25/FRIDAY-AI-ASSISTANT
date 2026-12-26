@@ -71,10 +71,10 @@ describe("the data folder of a plugin", () => {
     const id = add("marketplace", "expense-catcher");
     expect(id).toBe("plugins/marketplace/expense-catcher");
     const at = (one: string) => desk.plugins.dataDirFor("", one, desk.root) as string;
-    expect(at(id)).not.toBe(at("plugins/installed/expense-catcher"));
+    expect(at(id)).not.toBe(at("plugins/core/expense-catcher"));
     expect(path.join(desk.root, kinds.dataPath(id))).toBe(at(id));
     // What a shipped plugin saved stays when the other one is removed with its data.
-    const saved = path.join(at("plugins/installed/expense-catcher"), "storage.json");
+    const saved = path.join(at("plugins/core/expense-catcher"), "storage.json");
     fs.mkdirSync(path.dirname(saved), { recursive: true });
     fs.writeFileSync(saved, "{}");
     expect(capabilities.uninstallPack(desk.roots, id, { data: "remove" }).ok).toBe(true);

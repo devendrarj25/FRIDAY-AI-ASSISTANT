@@ -27,10 +27,10 @@ const HOSTS: Record<string, (roots: Any, id: string) => Any> = {
 };
 
 const KINDS = {
-  skills: ["custom", "skill.json"],
-  plugins: ["installed", "plugin.json"],
+  skills: ["core", "skill.json"],
+  plugins: ["core", "plugin.json"],
   agents: ["core", "manifest.json"],
-  workflows: ["saved", "workflow.json"],
+  workflows: ["core", "workflow.json"],
   modules: ["system", "manifest.json"],
 } as const;
 type Tree = keyof typeof KINDS;

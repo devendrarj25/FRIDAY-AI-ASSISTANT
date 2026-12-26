@@ -96,7 +96,8 @@ export type OwnerDesktop = {
   unanswered: Set<string>;
   opened: string[];
   friday: Any;
-  close: () => void;
+  /** The end of the app: what runs is stopped, and what waits to be saved is on the disk when it resolves. */
+  close: () => Promise<void>;
 };
 
 /** The kernel's own tiers (kernel/tools.py RISK), as `tool.list` answers them. */
@@ -140,7 +141,7 @@ export function openDesktop(workspace: string): OwnerDesktop {
     unanswered: new Set(),
     opened: [],
     friday: null,
-    close: () => undefined,
+    close: async () => undefined,
   };
 
   // The one runtime every toolkit shares, built with the test doubles it takes.
@@ -433,10 +434,13 @@ export function openDesktop(workspace: string): OwnerDesktop {
         : require_(id),
     process,
   );
-  desk.close = () => {
+  const jobs = require_("./toolkit-jobs.cjs") as { stopAll: (why: string) => unknown };
+  const { plugins, persistQueue } = known as Any;
+  desk.close = async () => {
     closed = true;
-    require_("./toolkit-jobs.cjs").stopAll("quit");
+    jobs.stopAll("quit");
     listeners.clear();
+    await Promise.all([plugins.stopAll("quit"), persistQueue.drain()]);
   };
   return desk;
 }

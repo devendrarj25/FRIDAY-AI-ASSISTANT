@@ -91,7 +91,7 @@ describe("Privacy Guard", () => {
     const http = "tools/data/http-client";
     expect(await ask(http, "request", { method: "POST", body: `key ${TOKEN}` })).toMatchObject({
       ok: false,
-      plugin: "plugins/installed/privacy-guard",
+      plugin: "plugins/core/privacy-guard",
     });
     expect(await ask(http, "request", { method: "POST", body: `pan ${PAN}` })).toEqual({
       ok: true,

@@ -40,7 +40,7 @@ const skill = (id: string, name: string, risk: string) => ({
   triggers: [name.toLowerCase()],
 });
 const workflow = (id: string, name: string, risk: string) => ({
-  id: `workflows/saved/${id}`,
+  id: `workflows/core/${id}`,
   name,
   description: name,
   category: "office",
@@ -79,9 +79,9 @@ describe("words that are not the owner's", () => {
     expect(desk.ran).toEqual([]);
     await routeWorkflows("run morning-briefing", readOnly);
     await routeSkills("word count");
-    expect(desk.ran).toEqual(["workflows/saved/morning-briefing", "count"]);
+    expect(desk.ran).toEqual(["workflows/core/morning-briefing", "count"]);
     await routeWorkflows("run workspace-cleanup");
-    expect(desk.ran.slice(2)).toEqual(["workflows/saved/workspace-cleanup"]);
+    expect(desk.ran.slice(2)).toEqual(["workflows/core/workspace-cleanup"]);
   });
 
   it("reach no action of a module that changes something", async () => {
@@ -119,6 +119,6 @@ describe("words that are not the owner's", () => {
     await coreBrain.cognize("run workspace-cleanup", { origin: "content", observe: false });
     expect(desk.ran).toEqual([]);
     await coreBrain.cognize("run workspace-cleanup", { observe: false });
-    expect(desk.ran).toEqual(["workflows/saved/workspace-cleanup"]);
+    expect(desk.ran).toEqual(["workflows/core/workspace-cleanup"]);
   }, 60_000);
 });

@@ -11,6 +11,7 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { removeReleased } from "./helpers/released";
 
 const require_ = createRequire(import.meta.url);
 type Json = any;
@@ -47,9 +48,9 @@ beforeEach(() => {
     detail: "guarded process",
   });
 });
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
-  fs.rmSync(base, { recursive: true, force: true });
+  await removeReleased(base);
 });
 
 const folderOf = (id: string, at = root) => path.join(at, ...id.split("/"));
@@ -474,10 +475,16 @@ describe("saving from the editor or the forge", () => {
     if (tree !== "tools") {
       const { segment: _segment, slug: _slug, ...bare } = pack;
       const other = capabilities.TREES[tree].segments.find(
-        (name: string) => !first.id.includes(name),
+        (name: string) => !first.id.includes(name) && (name !== "core" || tree === "agents"),
       );
       const there = tools.write(roots, { ...bare, id: `${tree}/${other}/elsewhere` });
       expect(there).toMatchObject({ ok: true, id: `${tree}/${other}/elsewhere` });
+      // `core` of these three is FRIDAY's own: what he adds under such an id lies in his folder.
+      if (["skills", "plugins", "workflows"].includes(tree))
+        expect(tools.write(roots, { ...bare, id: `${tree}/core/mine-too` })).toMatchObject({
+          ok: true,
+          id: first.id.replace(/[^/]+$/, "mine-too"),
+        });
     }
   });
 });
@@ -797,7 +804,7 @@ describe("a workspace of an older FRIDAY", () => {
   const RUN = "export async function run() { return { ok: true, from: 'app' }; }\n";
 
   it("moves private copies away, keeps the switch, and what ships runs again", () => {
-    put(app(), "plugins/installed/radar", {
+    put(app(), "plugins/core/radar", {
       "plugin.json": JSON.stringify(PLUGIN),
       "index.cjs": HOOK,
     });
@@ -835,7 +842,7 @@ describe("a workspace of an older FRIDAY", () => {
     const done = capabilities.migrateWorkspace(at, () => Date.UTC(2026, 0, 2));
     expect(done.problems).toEqual([]);
     expect(done.moved.sort()).toEqual(["plugins/installed/radar", "skills/custom/swot"]);
-    expect(itemOf("plugins/installed/radar", at)).toMatchObject({ origin: "app", enabled: true });
+    expect(itemOf("plugins/core/radar", at)).toMatchObject({ origin: "app", enabled: true });
     expect(itemOf("skills/core/swot", at)).toMatchObject({
       origin: "app",
       enabled: false,

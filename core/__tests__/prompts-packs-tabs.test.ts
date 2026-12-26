@@ -60,8 +60,8 @@ beforeEach(() => {
   copied = "";
   items = [
     item("skills/core/study-tools", "Study tools", { enabled: true }),
-    item("workflows/saved/study-daily", "Study daily", { risk: "write" }),
-    item("plugins/installed/focus-guard", "Focus Guard"),
+    item("workflows/core/study-daily", "Study daily", { risk: "write" }),
+    item("plugins/core/focus-guard", "Focus Guard"),
     item("agents/system/study-coach", "Study Coach"),
   ];
   library = require_("../../electron/prompt-library.cjs").createPromptLibrary({
@@ -78,7 +78,7 @@ beforeEach(() => {
     root: () => root,
     items: () => items,
     record: () => switches,
-    plugins: () => new Map([["plugins/installed/focus-guard", { needsGrant: true }]]),
+    plugins: () => new Map([["plugins/core/focus-guard", { needsGrant: true }]]),
     halted: () => false,
     prompts: { library: () => library.library().library() },
     switchMany: async (changes: { id: string; enabled: boolean | null }[]) => {
@@ -405,7 +405,7 @@ describe("the Packs tab", () => {
     await until(() => items.every((row) => row.enabled));
     await until(() => Boolean(named("Allow Focus Guard")));
     await click(named("Allow Focus Guard"));
-    expect(view.page.extra.allow).toHaveBeenCalledWith("plugins/installed/focus-guard", true);
+    expect(view.page.extra.allow).toHaveBeenCalledWith("plugins/core/focus-guard", true);
     await click(button("Turn off", sheet()));
     await until(() => items.filter((row) => row.enabled).length === 1);
     expect(items[0]!.enabled).toBe(true);

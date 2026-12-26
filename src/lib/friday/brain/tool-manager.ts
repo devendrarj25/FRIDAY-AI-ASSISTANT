@@ -44,6 +44,7 @@ import {
 import { routeTarget } from "../notifications";
 import { toolRoute } from "../tool-sections";
 import { personalDesk } from "../personal-desk";
+import { formerIdOf, shippedIdOf } from "../moved-ids";
 import { pinnedOf, preferences, togglePinned } from "../preferences";
 import { autonomy } from "../self/autonomy";
 import { scrubSecrets } from "../self/run-receipt";
@@ -3217,11 +3218,14 @@ const pinsOf = (tree: CapabilityKindTree) => {
   return {
     pinned,
     setPinned(id: string, on: boolean) {
-      if (pinned().includes(id) !== on)
-        preferences.setField(
-          field,
-          togglePinned(preferences.getSnapshot().fields[field], tree, id),
-        );
+      // An older pin may stand under the other id of a shipped item that moved; off takes both away.
+      const other = shippedIdOf(id) || formerIdOf(id);
+      for (const one of on ? [id] : [id, other])
+        if (one && pinned().includes(one) !== on)
+          preferences.setField(
+            field,
+            togglePinned(preferences.getSnapshot().fields[field], tree, one),
+          );
       return pinned().includes(id) === on;
     },
   };

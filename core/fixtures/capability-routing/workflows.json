@@ -2,7 +2,7 @@
  "about": "What the owner says about workflows in English, Hinglish and Hindi and the command or item it must become, on the small list below; everyday talk that must be left alone.",
  "items": [
   {
-   "id": "workflows/saved/morning-briefing",
+   "id": "workflows/core/morning-briefing",
    "name": "Morning briefing",
    "phrases": [
     "give me my morning briefing",
@@ -50,7 +50,7 @@
    ]
   },
   {
-   "id": "workflows/saved/statement-import",
+   "id": "workflows/core/statement-import",
    "name": "Bank statement import",
    "phrases": [
     "read my bank statement and add it after my yes",
@@ -69,7 +69,7 @@
    ]
   },
   {
-   "id": "workflows/saved/gst-return-calendar",
+   "id": "workflows/core/gst-return-calendar",
    "name": "GST return calendar",
    "phrases": [
     "which gst returns are due this month",
@@ -90,7 +90,7 @@
    ]
   },
   {
-   "id": "workflows/saved/downloads-auto-sort",
+   "id": "workflows/core/downloads-auto-sort",
    "name": "Downloads auto-sort",
    "phrases": [
     "sort this download",
@@ -109,7 +109,7 @@
    ]
   },
   {
-   "id": "workflows/saved/weekly-pc-health",
+   "id": "workflows/core/weekly-pc-health",
    "name": "Weekly PC health",
    "phrases": [
     "is my pc healthy",
@@ -128,7 +128,7 @@
    ]
   },
   {
-   "id": "workflows/saved/fraud-first-hour",
+   "id": "workflows/core/fraud-first-hour",
    "name": "Paisa kat gaya: first hour",
    "phrases": [
     "money was stolen from my account by fraud",
@@ -149,7 +149,7 @@
    ]
   },
   {
-   "id": "workflows/saved/tender-check",
+   "id": "workflows/core/tender-check",
    "name": "Tender check",
    "phrases": [
     "check this tender for me",
@@ -170,7 +170,7 @@
    ]
   },
   {
-   "id": "workflows/saved/udhaar-follow-up",
+   "id": "workflows/core/udhaar-follow-up",
    "name": "Udhaar follow-up",
    "phrases": [
     "remind people who owe me money",
@@ -190,7 +190,7 @@
    ]
   },
   {
-   "id": "workflows/saved/recording-to-minutes",
+   "id": "workflows/core/recording-to-minutes",
    "name": "Recording to minutes",
    "phrases": [
     "write minutes from this recording",

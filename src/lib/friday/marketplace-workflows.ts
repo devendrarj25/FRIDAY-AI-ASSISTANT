@@ -35,7 +35,7 @@ const shipped = (
   id: string,
   tags: string[],
 ): MarketPack =>
-  entry({ slug, segment, name, description, tags }, { builtin: `workflows/saved/${id}` });
+  entry({ slug, segment, name, description, tags }, { builtin: `workflows/core/${id}` });
 
 const tool = (
   id: string,

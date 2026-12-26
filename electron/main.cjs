@@ -8759,13 +8759,26 @@ function ruleOfOldName(keys, policy) {
 /** Set around a call nobody is watching: `granted` is the one action the owner allowed it, or "", `by` who makes it. */
 const unwatchedCall = new (require("node:async_hooks").AsyncLocalStorage)();
 
+/**
+ * The other name a rule may have for an item ("plugin:<id>:<event>" too), or "": the one of up to 1.3.5.7 for a shipped item
+ * that moved, and for his own copy of a shipped one what he said about that one, but never its Allow.
+ */
+function otherRuleName(key, policy) {
+  const [, head, id, tail] = /^(plugin:|)([^:]*)(.*)$/s.exec(String(key || ""));
+  const other = require("./legacy-items.cjs").otherKey(getWorkspaceRoot(), id);
+  const name = other ? `${head}${other}${tail}` : "";
+  const isCopy = Boolean(require("./friday-contract.cjs").shippedIdOf(id));
+  return isCopy && policy[name] === "allow" ? "" : name;
+}
+
 /** What the owner's rules, his autonomy dial and Stop everything say about one call, before any question. */
 function weighToolCall(name, risk, policyKeys = []) {
   const tier = strongerRisk(risk);
-  const keys = [
-    ...new Set([name, ...(Array.isArray(policyKeys) ? policyKeys : [])].map(String)),
-  ].filter(Boolean);
   const policy = toolPolicy();
+  const today = [name, ...(Array.isArray(policyKeys) ? policyKeys : [])].map(String);
+  // A rule he set for the id an item had before holds for it until he sets one for the id of today.
+  const before = today.filter((key) => !policy[key]).map((key) => otherRuleName(key, policy));
+  const keys = [...new Set([...today, ...before])].filter(Boolean);
   const stored = strictestStoredChoice(keys, policy) || ruleOfOldName(keys, policy);
   let owned = toolAuthority.decide(name, tier, stored ? { [name]: stored } : {});
   for (const key of keys) owned = applyOwnerPermissionOverlay(key, tier, owned);
@@ -8998,8 +9011,11 @@ ipcMain.handle("permissions:tool-policy", () => ({
 }));
 ipcMain.handle("permissions:set-tool-policy", (_e, name, decision) => {
   const next = { ...toolPolicy() };
-  if (!toolAuthority.DECISIONS.includes(decision)) delete next[name];
-  else next[name] = decision;
+  // One rule for one item: a moved one keeps the name it has in the record, so an older version still reads it.
+  const older = String(name).includes("/core/") && !next[name] ? otherRuleName(name, next) : "";
+  const key = next[older] ? older : name;
+  if (!toolAuthority.DECISIONS.includes(decision)) delete next[key];
+  else next[key] = decision;
   writeSettingsAsync({ ...readSettings(), toolPolicy: next });
   return { policy: next };
 });
@@ -19054,6 +19070,7 @@ ipcMain.handle(
       id: String(id || ""),
       limit,
       onlyOpen: onlyOpen === true,
+      ships: (one) => Boolean(capabilityIndex.getById(capabilityRoots(), one)),
     }),
   ),
 );
@@ -19244,6 +19261,7 @@ function moduleRunner(id) {
   const roots = capabilityRoots();
   const item = fridayModules.find(roots, String(id || ""));
   const switches = capabilityIndex.readStateFile(roots.workspaceRoot);
+  const { formerIdOf } = require("./friday-contract.cjs");
   return moduleTools.withTools({
     runPack: require("./tool-lifecycle.cjs").runPack,
     added: item?.origin === "workspace",
@@ -19256,9 +19274,11 @@ function moduleRunner(id) {
         via: item?.id || null,
         allowDisabled:
           item?.origin === "app" &&
-          tool.startsWith("plugins/installed/") &&
+          tool.startsWith("plugins/core/") &&
           switches.readable !== false &&
-          switches.value[tool.split("#")[0]] !== false,
+          ![tool.split("#")[0], formerIdOf(tool.split("#")[0])].some(
+            (one) => switches.value[one] === false || switches.value.prunedToggles?.[one] === false,
+          ),
       }),
   });
 }

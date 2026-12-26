@@ -8,6 +8,7 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { removeReleased } from "./helpers/released";
 
 const require_ = createRequire(import.meta.url);
 type Answer = {
@@ -88,9 +89,9 @@ beforeAll(() => {
   fs.writeFileSync(path.join(workspace, "documents", "sub", "b.txt"), "x".repeat(100));
   roots = { appRoot: APP, workspaceRoot: workspace };
 });
-afterAll(() => {
+afterAll(async () => {
   vi.restoreAllMocks();
-  fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+  await removeReleased(root);
 });
 
 const params = (properties: Record<string, unknown>, required: string[] = []) => ({

@@ -21,9 +21,9 @@ const kept = () =>
     packs: { id: string; name: string; items: string[] }[];
     on: Record<string, { was: Record<string, unknown> }>;
   };
-const STUDY = "workflows/saved/study-daily";
+const STUDY = "workflows/core/study-daily";
 const ROOM = "modules/automation/study-room";
-const FOCUS = "plugins/installed/focus-guard";
+const FOCUS = "plugins/core/focus-guard";
 const TOOLS = "skills/core/study-tools";
 
 beforeAll(async () => {
@@ -83,7 +83,7 @@ describe("packs by chat", () => {
 
   it("keeps what another pack still needs, and what he switched off himself stays off", async () => {
     const { packs } = await import("../../src/lib/friday/capability-packs");
-    const BILL = "plugins/installed/bill-radar";
+    const BILL = "plugins/core/bill-radar";
     const HISAB = "modules/automation/hisab";
     const before = await switches();
     expect((await packs.turnOn("friday/business")).ok).toBe(true);
@@ -134,8 +134,8 @@ describe("his own packs", () => {
       /Made the pack “My code” with Bug hunter, Code review helper, Project Doctor[\s\S]*do not have: Moon laser/,
     );
     expect(kept().packs[0]!.items).toEqual([
-      "skills/custom/bug-hunter",
-      "skills/custom/code-review",
+      "skills/core/bug-hunter",
+      "skills/core/code-review",
       "modules/developer/project-doctor",
     ]);
     expect(await say("add GitHub to my code pack")).toMatch(/Added to “My code”: GitHub/);

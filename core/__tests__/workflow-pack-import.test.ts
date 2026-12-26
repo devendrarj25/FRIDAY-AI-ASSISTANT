@@ -50,8 +50,8 @@ afterEach(() => {
 });
 
 const ROOT = path.resolve(__dirname, "../..");
-const WORKFLOW_DIR = path.join(ROOT, "workflows", "saved", "morning-briefing");
-const SKILL_DIR = path.join(ROOT, "skills", "custom", "writing-coach");
+const WORKFLOW_DIR = path.join(ROOT, "workflows", "core", "morning-briefing");
+const SKILL_DIR = path.join(ROOT, "skills", "core", "writing-coach");
 
 describe("workflow-pack heal and workflows-only prepare", () => {
   it("heals an incomplete workflow into workflow.json shape, still disabled", () => {

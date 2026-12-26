@@ -42,7 +42,7 @@ export const SEED_VERSION = 3;
  * FRIDAY never grants herself an exec permission the owner did not choose.
  */
 export const ESSENTIAL_SLUGS: Record<Exclude<CapabilityTree, "models">, string[]> = {
-  // Skills ship built in (skills/core and skills/custom); what the eighteen seeded before did is in them and in Tools.
+  // Skills ship built in (skills/core); what the eighteen seeded before did is in them and in Tools.
   skills: [],
   // Tools ship built in as toolkits (tools/<category>/<toolkit>), their safe actions on: nothing to seed.
   tools: [],
@@ -50,7 +50,7 @@ export const ESSENTIAL_SLUGS: Record<Exclude<CapabilityTree, "models">, string[]
   agents: [],
   // The other modules ship built in, off. The three seeded before this one were names without code.
   modules: ["usage-analytics"],
-  // The everyday plugins ship built in (plugins/installed), and what the eight seeded before did is in the toolkits.
+  // The everyday plugins ship built in (plugins/core), and what the eight seeded before did is in the toolkits.
   plugins: [],
   // Workflows ship built in, each switched off until the owner turns it on: nothing to seed, and nothing that starts by
   // itself on a new PC. The empty ones an older FRIDAY seeded go to the backup (electron/workflow-seeds.cjs).

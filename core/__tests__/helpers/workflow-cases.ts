@@ -39,8 +39,8 @@ export function runCases(name: string, cases: WorkflowCase[], fakes: Record<stri
       vi.useFakeTimers({ toFake: ["Date"], now: NOW });
       bench = openWorkflowBench();
     });
-    afterAll(() => {
-      bench.close();
+    afterAll(async () => {
+      await bench.close();
       vi.useRealTimers();
     });
 
@@ -54,7 +54,7 @@ export function runCases(name: string, cases: WorkflowCase[], fakes: Record<stri
         bench.services = [];
         bench.think = item.think ?? null;
         await item.setup?.(bench);
-        const pack = (await bench.packs()).find((row) => row.id === `workflows/saved/${id}`)!;
+        const pack = (await bench.packs()).find((row) => row.id === `workflows/core/${id}`)!;
         expect(pack.enabled).toBe(false);
         const writes = new Set(
           flattenSteps(pack.steps)

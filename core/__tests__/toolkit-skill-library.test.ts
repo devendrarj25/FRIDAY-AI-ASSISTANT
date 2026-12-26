@@ -54,7 +54,7 @@ describe("the skill library", () => {
     expect(refused).toMatchObject({ ok: false, invalid: true });
     expect(refused.needsInput).toContain("totalRise");
     // Each run is in the one run log, under the skill and with who started it.
-    const [last] = runs.runs(root, "skills/custom/site-quantity-estimator");
+    const [last] = runs.runs(root, "skills/core/site-quantity-estimator");
     expect(last).toMatchObject({ trigger: "model", ok: false, failure: "input" });
   });
 

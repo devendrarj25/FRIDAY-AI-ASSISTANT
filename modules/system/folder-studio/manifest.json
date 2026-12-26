@@ -82,9 +82,9 @@
   ],
   "home": { "action": "", "view": "seen" },
   "workflows": [
-    "workflows/saved/downloads-auto-sort",
-    "workflows/saved/folder-growth-snapshot",
-    "workflows/saved/huge-file-census"
+    "workflows/core/downloads-auto-sort",
+    "workflows/core/folder-growth-snapshot",
+    "workflows/core/huge-file-census"
   ],
   "actions": {
     "scan": {

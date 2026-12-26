@@ -11,6 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { pluginId, writePlugin } from "./helpers/workspace-plugins";
 import { MARKET_PACKS } from "../../src/lib/friday/marketplace";
+import { holdersOf, removeReleased } from "./helpers/released";
 
 const require_ = createRequire(import.meta.url);
 type Any = any;
@@ -61,7 +62,7 @@ afterEach(async () => {
   await plugins.stopAll("test");
   plugins.resetRuntime();
   vi.restoreAllMocks();
-  fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  await removeReleased(root);
 });
 
 describe("a small PC with room for one plugin worker", () => {
@@ -81,7 +82,7 @@ describe("a small PC with room for one plugin worker", () => {
 
   it("runs two shipped plugins side by side, because they share one worker", async () => {
     const { host, roots } = bindSmall();
-    const ids = ["plugins/installed/privacy-guard", "plugins/installed/scam-shield"];
+    const ids = ["plugins/core/privacy-guard", "plugins/core/scam-shield"];
     for (const id of ids) {
       expect(plugins.setGrant(roots, id, true).ok).toBe(true);
       expect(plugins.setEnabled(roots, id, true).ok).toBe(true);
@@ -423,6 +424,30 @@ module.exports = { register(ctx) { ctx.tools.register("go", async () => (${body}
     expect((await run("slow", "spin")).error).toMatch(/did not answer/);
     expect(await run("slow", "fine")).toMatchObject({ ok: true, result: "ok" });
   }, 60000);
+
+  it("never stands in the FRIDAY folder, and is gone when the plugin is unloaded, so Windows locks nothing", async () => {
+    const roots = { appRoot: ROOT, workspaceRoot: root };
+    writePlugin(root, {
+      slug: "standing",
+      manifest: { tools: ["pid"] },
+      code: `module.exports = { register(ctx) { ctx.tools.register("pid", () => process.pid); } };`,
+    });
+    const up = await run("standing", "pid");
+    expect(up, up.error).toMatchObject({ ok: true, result: expect.any(Number) });
+    const alive = () => {
+      try {
+        return process.kill(up.result, 0);
+      } catch {
+        return false;
+      }
+    };
+    expect(alive()).toBe(true);
+    expect(holdersOf(root)).toEqual([]);
+    // A worker outlives the record of its plugin after a Test: it goes all the same.
+    await plugins.unload(pluginId("standing"));
+    expect(alive()).toBe(false);
+    expect(capabilities.uninstallPack(roots, pluginId("standing"))).toMatchObject({ ok: true });
+  }, 60000);
 });
 
 describe("events", () => {
@@ -498,7 +523,7 @@ describe("events", () => {
         ["b-stuck", "hang"],
         ["c-good", "ok"],
       ] as const) {
-        const dir = path.join(app, "plugins", "installed", slug);
+        const dir = path.join(app, "plugins", "core", slug);
         fs.mkdirSync(dir, { recursive: true });
         fs.writeFileSync(
           path.join(dir, "plugin.json"),
@@ -534,7 +559,7 @@ describe("events", () => {
       expect(calls.runs).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
-            id: pluginId("b-stuck"),
+            id: "plugins/core/b-stuck",
             action: "on-error",
             trigger: "event",
             ok: false,
@@ -818,7 +843,7 @@ describe("the check of a plugin", () => {
 describe("a shipped plugin", () => {
   it("is switched without a copy, keeps its data in the workspace and passes the check", async () => {
     const roots = { appRoot: ROOT, workspaceRoot: root };
-    const id = "plugins/installed/clipboard-brain";
+    const id = "plugins/core/clipboard-brain";
     expect(plugins.setEnabled(roots, id, true).ok).toBe(true);
     expect(fs.existsSync(path.join(root, "plugins", "installed"))).toBe(false);
     expect(plugins.setEnabled(roots, id, false).ok).toBe(true);

@@ -4,6 +4,7 @@
  * small skills it took over still answer by their old ids. The expected numbers were worked out apart from the skills.
  */
 import { createRequire } from "node:module";
+import { TOOL_RICH } from "./helpers/core-skills-map";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -54,8 +55,8 @@ const CALCULATORS = [
   "sec-backup-321",
   "trv-phrase-card",
 ];
-const CORE = readdirSync(path.join(SKILLS, "core")).filter((name) => !name.includes("."));
-const folderOf = (id: string) => path.join(SKILLS, CORE.includes(id) ? "core" : "custom", id);
+const CORE = TOOL_RICH;
+const folderOf = (id: string) => path.join(SKILLS, "core", id);
 const manifestOf = (id: string) =>
   JSON.parse(readFileSync(path.join(folderOf(id), "skill.json"), "utf8")) as Any;
 

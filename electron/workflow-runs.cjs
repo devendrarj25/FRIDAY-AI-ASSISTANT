@@ -9,6 +9,9 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { shippedIdOf } = require("./friday-contract.cjs");
+const { formerKey } = require("./legacy-items.cjs");
+const { renameWithRetry } = require("./safe-write.cjs");
 
 const DIR = path.join("logs", "workflow-runs");
 const KEEP = 20;
@@ -84,7 +87,8 @@ function save(root, run, now = Date.now()) {
     fs.mkdirSync(folder(root), { recursive: true });
     const draft = `${file}.${process.pid}.tmp`;
     fs.writeFileSync(draft, text, "utf8");
-    fs.renameSync(draft, file);
+    // A virus scan or an indexer may hold the file for a moment on Windows: that is no reason to lose the run.
+    renameWithRetry(draft, file);
     const ended = Boolean(run.endedAt) && !before?.endedAt;
     if (ended) prune(root, now);
     return { ok: true, ended };
@@ -93,13 +97,26 @@ function save(root, run, now = Date.now()) {
   }
 }
 
-/** The runs of one workflow, or of all; `open` alone gives the ones a restart cut off or that wait. */
-function list(root, { id = "", limit = 20, onlyOpen = false } = {}) {
+/**
+ * The runs of one workflow, or of all; `open` alone gives the ones a restart cut off or that wait. `ships(id)` says whether
+ * an id is an item of today.
+ */
+function list(root, { id = "", limit = 20, onlyOpen = false, ships = () => false } = {}) {
   if (!root) return { ok: true, runs: [] };
   const max = Math.max(1, Math.min(200, Number(limit) || 20));
+  const seen = new Map();
+  // A run of a shipped workflow under the id it had before is told with the id of today, so the pages find it.
+  const today = (old) => {
+    if (!seen.has(old)) {
+      const now = shippedIdOf(old);
+      seen.set(old, now && ships(now) && formerKey(root, now) ? now : old);
+    }
+    return seen.get(old);
+  };
   return {
     ok: true,
     runs: all(root)
+      .map((run) => (today(run.id) === run.id ? run : { ...run, id: today(run.id) }))
       .filter((run) => (!id || run.id === id) && (!onlyOpen || open(run)))
       .slice(0, max),
   };

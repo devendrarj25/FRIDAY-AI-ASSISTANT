@@ -9,7 +9,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { openDesktop, type Dialog, type OwnerDesktop } from "./helpers/owner-desktop";
-import { makeTemp, removeTemp } from "./helpers/temp-dir";
+import { removeReleased } from "./helpers/released";
+import { makeTemp } from "./helpers/temp-dir";
 
 type Message = { role: string; text: string; runId?: string };
 type Extras = {
@@ -161,11 +162,11 @@ beforeAll(async () => {
   await start();
 }, 60_000);
 
-afterAll(() => {
+afterAll(async () => {
   brain?.stop("all");
-  desk?.close();
+  await desk?.close();
   vi.restoreAllMocks();
-  removeTemp(workspace);
+  await removeReleased(workspace);
 });
 
 describe("everyday work, in English, Hinglish and Hindi, with no model to be reached", () => {
@@ -498,7 +499,7 @@ describe("Stop everything, and the next morning", () => {
     }, WAIT);
     await new Promise((resolve) => setTimeout(resolve, 600));
     brain.stop("all");
-    desk.close();
+    await desk.close();
     await start();
     const mine = (await say("what tools did I add")).text;
     for (const name of [/Rupee Words/, /Vowel Counter/, /Web Hello/]) expect(mine).toMatch(name);

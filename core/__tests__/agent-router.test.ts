@@ -471,14 +471,14 @@ describe("agent router ledger", () => {
           ...resourceFromPack(
             packsForTree("agents").find((pack) => pack.slug === "inbox-agent") as MarketPack,
           ),
-          workflows: ["workflows/saved/morning-briefing"],
+          workflows: ["workflows/core/morning-briefing"],
         },
       ]),
     );
     resetAgentIndex();
     const runs = await routeAgents("use the inbox-agent please");
     expect(runs[0]!.ok).toBe(true);
-    expect(flows).toEqual(["workflows/saved/morning-briefing"]);
+    expect(flows).toEqual(["workflows/core/morning-briefing"]);
     expect(runs[0]!.detail).toMatch(/workflow/);
   });
 

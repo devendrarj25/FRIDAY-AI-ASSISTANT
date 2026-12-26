@@ -1,7 +1,7 @@
 "use strict";
 // Creator Studio: the page of the Creator Desk, which keeps the videos, with FRIDAY's own video tools for the files.
 
-const DESK = "plugins/installed/creator-desk";
+const DESK = "plugins/core/creator-desk";
 const KIT = "tools/media/creator-kit";
 const ask = (as, tool, args = {}, optional = false) => ({ as, tool, args, optional });
 const asks = (...calls) => ({ ok: true, calls });

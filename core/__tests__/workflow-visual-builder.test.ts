@@ -38,7 +38,7 @@ const capabilities = require("../../electron/capabilities.cjs") as {
 
 const read = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), "utf8");
 
-const morning = JSON.parse(read("workflows/saved/morning-briefing/workflow.json")) as {
+const morning = JSON.parse(read("workflows/core/morning-briefing/workflow.json")) as {
   id: string;
   name: string;
   description: string;

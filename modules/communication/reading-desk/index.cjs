@@ -1,7 +1,7 @@
 "use strict";
 // Reading Desk: the page of the Reading Queue, which keeps the pages and their text, next to FRIDAY's feeds and citations.
 
-const QUEUE = "plugins/installed/reading-queue";
+const QUEUE = "plugins/core/reading-queue";
 const NEWS = "tools/knowledge/news-feeds";
 const ask = (as, tool, args = {}, optional = false) => ({ as, tool, args, optional });
 const asks = (...calls) => ({ ok: true, calls });

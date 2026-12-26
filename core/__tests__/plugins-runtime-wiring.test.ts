@@ -9,10 +9,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { removeReleased } from "./helpers/released";
 import { writePlugin } from "./helpers/workspace-plugins";
 
 const require = createRequire(import.meta.url);
 const plugins = require("../../electron/plugins.cjs") as {
+  /** Ends every worker and waits for it. */
+  stopAll: (why: string) => Promise<unknown>;
   list: (root: unknown) => {
     id: string;
     enabled: boolean;
@@ -67,13 +70,13 @@ const temp = () => {
   temps.push(dir);
   return dir;
 };
-afterEach(() => {
-  for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true });
-  temps.length = 0;
+afterEach(async () => {
+  await plugins.stopAll("test");
+  for (const dir of temps.splice(0)) await removeReleased(dir);
 });
 
 const APP = process.cwd();
-const INSIGHT = "plugins/installed/friday-insight";
+const INSIGHT = "plugins/core/friday-insight";
 /** The requests FRIDAY Insight has counted in this file. */
 const counted = (file: string) =>
   Object.values(
@@ -85,7 +88,7 @@ describe("plugins runtime wiring", () => {
     const workspaceRoot = temp();
     const listed = plugins.list({ appRoot: APP, workspaceRoot });
     expect(listed.length).toBeGreaterThanOrEqual(29);
-    const pack = listed.find((item) => item.id === "plugins/installed/friday-insight");
+    const pack = listed.find((item) => item.id === "plugins/core/friday-insight");
     expect(pack).toBeDefined();
     expect(pack?.enabled).toBe(true);
     expect(plugins.setEnabled({ appRoot: APP, workspaceRoot }, INSIGHT, false).ok).toBe(true);
@@ -93,8 +96,7 @@ describe("plugins runtime wiring", () => {
       plugins.list({ appRoot: APP, workspaceRoot }).find((item) => item.id === INSIGHT)?.enabled,
     ).toBe(false);
     expect(
-      plugins.setEnabled({ appRoot: APP, workspaceRoot }, "plugins/installed/friday-insight", true)
-        .ok,
+      plugins.setEnabled({ appRoot: APP, workspaceRoot }, "plugins/core/friday-insight", true).ok,
     ).toBe(true);
     expect(
       fs.existsSync(
@@ -102,18 +104,15 @@ describe("plugins runtime wiring", () => {
       ),
     ).toBe(false);
     const after = plugins.list({ appRoot: APP, workspaceRoot });
-    const switched = after.find((item) => item.id === "plugins/installed/friday-insight");
+    const switched = after.find((item) => item.id === "plugins/core/friday-insight");
     expect(switched?.enabled).toBe(true);
     // It stays the shipped one: still from the app, so the next version of FRIDAY reaches it.
     expect(switched?.origin).toBe("app");
-    expect(
-      fs.existsSync(path.join(APP, "plugins", "installed", "friday-insight", "plugin.json")),
-    ).toBe(true);
+    expect(fs.existsSync(path.join(APP, "plugins", "core", "friday-insight", "plugin.json"))).toBe(
+      true,
+    );
     const manifest = JSON.parse(
-      fs.readFileSync(
-        path.join(APP, "plugins", "installed", "friday-insight", "plugin.json"),
-        "utf8",
-      ),
+      fs.readFileSync(path.join(APP, "plugins", "core", "friday-insight", "plugin.json"), "utf8"),
     ) as { enabled?: boolean };
     // His switch is in config/capabilities.json, never in the shipped file.
     expect(manifest.enabled).toBe(true);
@@ -124,9 +123,9 @@ describe("plugins runtime wiring", () => {
 
   it("an enabled shipped pack runs from the app folder and writes only into the workspace", async () => {
     const workspaceRoot = temp();
-    plugins.setEnabled({ appRoot: APP, workspaceRoot }, "plugins/installed/friday-insight", true);
+    plugins.setEnabled({ appRoot: APP, workspaceRoot }, "plugins/core/friday-insight", true);
     const copyData = path.join(workspaceRoot, "plugins", "data", "friday-insight", "state.json");
-    const appData = path.join(APP, "plugins", "installed", "friday-insight", "data");
+    const appData = path.join(APP, "plugins", "core", "friday-insight", "data");
     const before = fs.existsSync(path.join(appData, "state.json"))
       ? fs.readFileSync(path.join(appData, "state.json"), "utf8")
       : "";
@@ -215,8 +214,8 @@ describe("plugins runtime wiring", () => {
 
   it("jails app-catalog plugin data under the workspace", () => {
     const workspaceRoot = temp();
-    const appPack = path.join(APP, "plugins", "installed", "friday-insight");
-    const dir = plugins.dataDirFor(appPack, "plugins/installed/friday-insight", workspaceRoot);
+    const appPack = path.join(APP, "plugins", "core", "friday-insight");
+    const dir = plugins.dataDirFor(appPack, "plugins/core/friday-insight", workspaceRoot);
     expect(dir.startsWith(workspaceRoot)).toBe(true);
     expect(dir).toContain(path.join("plugins", "data", "friday-insight"));
   });
@@ -228,7 +227,7 @@ describe("plugins runtime wiring", () => {
       { appRoot: APP, workspaceRoot },
       "on-turn-complete",
       { runId: "test-selected", ms: 5, ok: true },
-      { allowDisabled: true, pluginId: "plugins/installed/friday-insight" },
+      { allowDisabled: true, pluginId: "plugins/core/friday-insight" },
     );
     expect(result.ok, String(result.error || result.fired?.[0]?.error)).toBe(true);
     expect(result.fired?.length).toBe(1);
@@ -250,9 +249,9 @@ describe("plugins runtime wiring", () => {
       { appRoot: APP, workspaceRoot },
       "on-turn-complete",
       { runId: "before-enable", ms: 3, ok: true },
-      { allowDisabled: true, pluginId: "plugins/installed/friday-insight" },
+      { allowDisabled: true, pluginId: "plugins/core/friday-insight" },
     );
-    plugins.setEnabled({ appRoot: APP, workspaceRoot }, "plugins/installed/friday-insight", true);
+    plugins.setEnabled({ appRoot: APP, workspaceRoot }, "plugins/core/friday-insight", true);
     const result = await plugins.dispatch({ appRoot: APP, workspaceRoot }, "on-turn-complete", {
       runId: "after-enable",
       ms: 4,
@@ -265,8 +264,8 @@ describe("plugins runtime wiring", () => {
 
   it("capabilities disable stops the workspace copy from firing", async () => {
     const workspaceRoot = temp();
-    plugins.setEnabled({ appRoot: APP, workspaceRoot }, "plugins/installed/friday-insight", true);
-    plugins.setEnabled({ appRoot: APP, workspaceRoot }, "plugins/installed/friday-insight", false);
+    plugins.setEnabled({ appRoot: APP, workspaceRoot }, "plugins/core/friday-insight", true);
+    plugins.setEnabled({ appRoot: APP, workspaceRoot }, "plugins/core/friday-insight", false);
     const result = await plugins.dispatch({ appRoot: APP, workspaceRoot }, "on-turn-complete", {
       runId: "after-disable",
       ms: 4,
@@ -311,7 +310,7 @@ describe("plugins runtime wiring", () => {
     expect(after?.updateAvailable).toBe(true);
     const shipped = plugins
       .list({ appRoot: APP, workspaceRoot })
-      .find((row) => row.id === "plugins/installed/friday-insight");
+      .find((row) => row.id === "plugins/core/friday-insight");
     expect(shipped?.github).toBeNull();
     expect(shipped?.latest).toBeNull();
   });

@@ -9,10 +9,13 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { PLUGIN_HOOKS } from "../../src/lib/friday/plugin-hooks";
+import { removeReleased } from "./helpers/released";
 import { writePlugin } from "./helpers/workspace-plugins";
 
 const require = createRequire(import.meta.url);
 const plugins = require("../../electron/plugins.cjs") as {
+  /** Ends every worker and waits for it. */
+  stopAll: (why: string) => Promise<unknown>;
   HOOKS: string[];
   canonicalHook: (name: string) => string | null;
   dispatch: (
@@ -44,8 +47,9 @@ const temp = () => {
   temps.push(dir);
   return dir;
 };
-afterEach(() => {
-  for (const dir of temps.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+afterEach(async () => {
+  await plugins.stopAll("test");
+  for (const dir of temps.splice(0)) await removeReleased(dir);
 });
 
 const ENTRY = `module.exports = {

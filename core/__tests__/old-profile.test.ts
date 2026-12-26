@@ -160,7 +160,7 @@ describe("the first start of this version on an old workspace", () => {
   };
 
   it("puts her own copy of a retired skill away, so its id reaches what took it over", () => {
-    put(app, "skills/custom/message-writer", { "skill.json": WRITER, "skill.mjs": RUN });
+    put(app, "skills/core/message-writer", { "skill.json": WRITER, "skill.mjs": RUN });
     // What one run left: the manifest rewritten with its counters, line ends of Windows.
     const { permissions: _p, triggers: _t, description: _d, ...short } = SKILL as Json;
     put(root, "skills/custom/com-slack-update", {
@@ -173,7 +173,7 @@ describe("the first start of this version on an old workspace", () => {
     ]);
     expect(item("skills/custom/com-slack-update")).toBeNull();
     expect(capabilities.currentId(roots, "skills/custom/com-slack-update")).toBe(
-      "skills/custom/message-writer",
+      "skills/core/message-writer",
     );
     // "On" was how it shipped, not a word of his.
     expect(read()["skills/custom/com-slack-update"]).toBeUndefined();
@@ -181,8 +181,8 @@ describe("the first start of this version on an old workspace", () => {
   });
 
   it("keeps the switch he gave such a copy, a skill off and a plugin on", () => {
-    put(app, "skills/custom/message-writer", { "skill.json": WRITER, "skill.mjs": RUN });
-    put(app, "plugins/installed/guardian", {
+    put(app, "skills/core/message-writer", { "skill.json": WRITER, "skill.mjs": RUN });
+    put(app, "plugins/core/guardian", {
       "plugin.json": {
         id: "guardian",
         name: "Guardian",
@@ -203,8 +203,8 @@ describe("the first start of this version on an old workspace", () => {
     });
     record({ schema: 2, "plugins/installed/boot-env-stamp": true });
     expect(start([]).moved).toHaveLength(2);
-    expect(item("skills/custom/message-writer")).toMatchObject({ enabled: false });
-    expect(item("plugins/installed/guardian")).toMatchObject({ enabled: true });
+    expect(item("skills/core/message-writer")).toMatchObject({ enabled: false });
+    expect(item("plugins/core/guardian")).toMatchObject({ enabled: true });
   });
 
   it("a skill she wrote or changed for him stays on, one put there by hand waits for a test", () => {
@@ -262,7 +262,7 @@ describe("the first start of this version on an old workspace", () => {
         steps: [{ id: "s1", label: "Disk", kind: "tool", ref: "system.disk-usage", risk: "safe" }],
       },
     });
-    put(app, "workflows/saved/tidy", flow("tidy", true, "As it ships"));
+    put(app, "workflows/core/tidy", flow("tidy", true, "As it ships"));
     put(root, "workflows/saved/tidy", flow("tidy", true));
     put(root, "workflows/saved/retired", flow("retired", false));
     put(root, "plugins/installed/break-reminder", {
@@ -286,13 +286,24 @@ describe("the first start of this version on an old workspace", () => {
     expect(item("workflows/saved/tidy").verification).toMatchObject({ ok: null, error: null });
     expect(item("plugins/installed/break-reminder")).toMatchObject({ enabled: true });
     expect(read()["workflows/saved/gone"]).toBeUndefined();
+    // It stands before the one that ships in `core` now, is listed once, and gives its place back.
+    expect(item("workflows/core/tidy")).toBeNull();
+    expect(capabilities.currentId(roots, "workflows/core/tidy")).toBe("workflows/saved/tidy");
+    expect(capabilities.resetBuiltin(roots, "workflows/saved/tidy")).toMatchObject({ ok: true });
+    expect(item("workflows/saved/tidy")).toBeNull();
+    expect(item("workflows/core/tidy")).toMatchObject({
+      origin: "app",
+      enabled: true,
+      description: "As it ships",
+    });
+    expect(capabilities.currentId(roots, "workflows/saved/tidy")).toBe("workflows/core/tidy");
   });
 
-  it("his own item whose id ships for the first time now stays in front, and the shipped one is not switched on", () => {
+  it("his own item whose id ships for the first time now stays his, and the shipped one beside it is not switched on", () => {
     const steps = [
       { id: "s1", label: "Disk", kind: "tool", ref: "system.disk-usage", risk: "safe" },
     ];
-    put(app, "workflows/saved/monthly-bills", {
+    put(app, "workflows/core/monthly-bills", {
       "workflow.json": {
         id: "monthly-bills",
         name: "Shipped bills",
@@ -301,7 +312,7 @@ describe("the first start of this version on an old workspace", () => {
         enabled: false,
       },
     });
-    put(app, "skills/custom/goal-planner", {
+    put(app, "skills/core/goal-planner", {
       "skill.json": { id: "goal-planner", name: "Shipped planner", version: 3 },
       "skill.mjs": RUN,
     });
@@ -330,19 +341,24 @@ describe("the first start of this version on an old workspace", () => {
     });
     record({ schema: 2, "workflows/saved/monthly-bills": true });
     start(["workflows/saved/other"]);
-    for (const [id, name] of [
-      ["workflows/saved/monthly-bills", "My bills"],
-      ["skills/custom/goal-planner", "My planner"],
+    for (const [id, name, ships] of [
+      ["workflows/saved/monthly-bills", "My bills", "workflows/core/monthly-bills"],
+      ["skills/custom/goal-planner", "My planner", "skills/core/goal-planner"],
     ]) {
       expect(item(id!)).toMatchObject({
         name,
         enabled: true,
         origin: "workspace",
-        status: "overridden",
+        status: "custom",
       });
-      expect(capabilities.resetBuiltin(roots, id)).toMatchObject({ ok: true });
-      expect(item(id!)).toMatchObject({ origin: "app" });
+      // The shipped one has a place of its own beside it: neither takes the other's name, switch or place.
+      expect(item(ships!)).toMatchObject({ origin: "app", status: "builtin" });
+      expect(capabilities.currentId(roots, id)).toBe(id);
+      expect(capabilities.resetBuiltin(roots, id)).toMatchObject({ ok: false });
+      expect(item(id!)).toMatchObject({ name, enabled: true });
     }
+    // His "on" was about his own.
+    expect(item("workflows/core/monthly-bills")).toMatchObject({ enabled: false });
   });
 
   it("a workflow he only started himself does not begin to start by itself in what took it over", () => {
@@ -355,27 +371,27 @@ describe("the first start of this version on an old workspace", () => {
       triggers: [{ kind: "schedule", when: "daily 7:30am" }],
     });
     const quiet = legacy.onDemand[0] as string;
-    put(app, "workflows/saved/a", { "workflow.json": shipped("A", [quiet]) });
-    put(app, "workflows/saved/b", {
+    put(app, "workflows/core/a", { "workflow.json": shipped("A", [quiet]) });
+    put(app, "workflows/core/b", {
       "workflow.json": shipped("B", [quiet, "workflows/saved/clocked"]),
     });
     record({ schema: 2, [quiet]: true });
     start([]);
-    expect(item("workflows/saved/a")).toMatchObject({
+    expect(item("workflows/core/a")).toMatchObject({
       enabled: true,
       triggers: [{ enabled: false }],
     });
     capabilities.editState(root, (value: Json) => {
       value["workflows/saved/clocked"] = true;
     });
-    expect(item("workflows/saved/b").triggers[0].enabled).not.toBe(false);
+    expect(item("workflows/core/b").triggers[0].enabled).not.toBe(false);
     // His own switch says it is wanted as it ships.
-    capabilities.setEnabled(roots, "workflows/saved/a", true);
-    expect(item("workflows/saved/a").triggers[0].enabled).not.toBe(false);
+    capabilities.setEnabled(roots, "workflows/core/a", true);
+    expect(item("workflows/core/a").triggers[0].enabled).not.toBe(false);
   });
 
   it("his edited copy of a retired item speaks for itself, not for the item that took it over", () => {
-    put(app, "skills/custom/message-writer", {
+    put(app, "skills/core/message-writer", {
       "skill.json": { ...WRITER, enabled: false },
       "skill.mjs": RUN,
     });
@@ -396,7 +412,7 @@ describe("the first start of this version on an old workspace", () => {
       enabled: true,
       origin: "workspace",
     });
-    expect(item("skills/custom/message-writer")).toMatchObject({ enabled: false });
+    expect(item("skills/core/message-writer")).toMatchObject({ enabled: false });
   });
 
   it("the starter agents without any work go to the backup, a changed one stays", () => {

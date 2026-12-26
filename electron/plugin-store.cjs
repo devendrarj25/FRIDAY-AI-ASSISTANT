@@ -15,6 +15,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const safeWrite = require("./safe-write.cjs");
 const permissions = require("./plugin-permissions.cjs");
+const { shippedIdOf, formerIdOf } = require("./friday-contract.cjs");
+const { otherKey } = require("./legacy-items.cjs");
 
 const isPlain = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 const fail = (error, extra = {}) => ({ ok: false, error, ...extra });
@@ -39,6 +41,13 @@ const plainKey = (value) => {
   return key && key.length <= 200 && !["__proto__", "constructor", "prototype"].includes(key)
     ? key
     : "";
+};
+
+/** The key of a plugin in a record: its id, or the other one it goes by when the record knows only that. */
+const keyIn = (root, rows, id) => {
+  if (Object.hasOwn(rows, id)) return id;
+  const other = formerIdOf(id) || shippedIdOf(id);
+  return other && Object.hasOwn(rows, other) && otherKey(root, id) ? other : id;
 };
 
 /* ------------------------------------------------------------------ grants */
@@ -87,7 +96,9 @@ const grantStamp = (wants, codeHash) =>
 function grantRow(root, id) {
   if (!root) return null;
   const rows = cached(grantsFile(root)).grants;
-  return isPlain(rows) && Object.hasOwn(rows, id) && isPlain(rows[id]) ? rows[id] : null;
+  if (!isPlain(rows)) return null;
+  const key = keyIn(root, rows, id);
+  return Object.hasOwn(rows, key) && isPlain(rows[key]) ? rows[key] : null;
 }
 
 /** Does the owner's yes cover what this plugin asks for now? A plugin that asks for more, or whose code changed, waits. */
@@ -121,7 +132,7 @@ const grant = (root, id, manifest, codeHash = "", now = Date.now()) => {
       ...wants,
       stamp: grantStamp(wants, codeHash),
       at: now,
-      files: rows[key]?.files || [],
+      files: rows[keyIn(root, rows, key)]?.files || [],
     };
   });
 };
@@ -129,6 +140,7 @@ const grant = (root, id, manifest, codeHash = "", now = Date.now()) => {
 const revoke = (root, id) =>
   grantRow(root, id)
     ? editGrants(root, (rows) => {
+        delete rows[keyIn(root, rows, id)];
         delete rows[id];
       })
     : { ok: true };
@@ -137,7 +149,8 @@ const revoke = (root, id) =>
 const wroteFile = (root, id, rel) => (grantRow(root, id)?.files || []).includes(rel);
 const noteFile = (root, id, rel) =>
   editGrants(root, (rows) => {
-    const row = isPlain(rows[id]) ? rows[id] : {};
+    const kept = rows[keyIn(root, rows, id)];
+    const row = isPlain(kept) ? kept : {};
     rows[id] = { ...row, files: [...new Set([...(row.files || []), rel])].slice(-500) };
   });
 
@@ -310,7 +323,8 @@ function schedule(root, now = Date.now) {
     cache.delete(file);
   };
   const rowOf = (rows, id) => {
-    const row = Object.hasOwn(rows, id) && isPlain(rows[id]) ? rows[id] : {};
+    const key = keyIn(root, rows, id);
+    const row = Object.hasOwn(rows, key) && isPlain(rows[key]) ? rows[key] : {};
     return {
       entries: Array.isArray(row.entries) ? row.entries : [],
       last: isPlain(row.last) ? row.last : {},
@@ -355,8 +369,9 @@ function schedule(root, now = Date.now) {
     },
     forget: (id) => {
       const rows = load();
-      if (!Object.hasOwn(rows, id)) return;
-      delete rows[id];
+      const key = keyIn(root, rows, id);
+      if (!Object.hasOwn(rows, key)) return;
+      delete rows[key];
       save(rows);
     },
     /** Every time that came since the last look, each once: `[{ id, payload }]`. `plugins` is `[{ id, manifest }]`. */

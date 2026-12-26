@@ -102,10 +102,7 @@ describe("Bills and Renewals", () => {
     expect((await run("overview", { days: 20 })).value.week).toBe(0);
     expect((await run("paid", { name: "water" })).error).toContain("water");
     // The page and the plugin show one list.
-    const plugin = await bench.desk.friday.invokeToolPack(
-      "plugins/installed/bill-radar#bill_costs",
-      {},
-    );
+    const plugin = await bench.desk.friday.invokeToolPack("plugins/core/bill-radar#bill_costs", {});
     expect(plugin.value.bills).toHaveLength(2);
   });
 

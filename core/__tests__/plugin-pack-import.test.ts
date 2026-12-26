@@ -44,8 +44,8 @@ afterEach(() => {
 });
 
 const ROOT = path.resolve(__dirname, "../..");
-const PLUGIN_DIR = path.join(ROOT, "plugins", "installed", "friday-insight");
-const SKILL_DIR = path.join(ROOT, "skills", "custom", "writing-coach");
+const PLUGIN_DIR = path.join(ROOT, "plugins", "core", "friday-insight");
+const SKILL_DIR = path.join(ROOT, "skills", "core", "writing-coach");
 
 describe("plugin-pack heal and plugins-only prepare", () => {
   it("heals an incomplete plugin into plugin.json shape, still disabled", () => {

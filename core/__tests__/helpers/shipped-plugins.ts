@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { vi } from "vitest";
+import { removeReleased } from "./released";
 
 type Any = any;
 const require_ = createRequire(import.meta.url);
@@ -79,14 +80,14 @@ export function pluginDesk() {
     services,
     plugins,
     turnOn(slug: string, granted = true) {
-      const id = `plugins/installed/${slug}`;
+      const id = `plugins/core/${slug}`;
       const on = capabilities.setEnabled(roots, id, true);
       if (!on.ok) throw new Error(on.error);
       if (granted) plugins.setGrant(roots, id, true);
     },
     /** The owner's own call of a tool or a button, with the arguments checked as chat checks them. */
     async say(slug: string, name: string, args: Any = {}) {
-      const id = `plugins/installed/${slug}#${name}`;
+      const id = `plugins/core/${slug}#${name}`;
       const call = plugins.resolveTool(roots, id, args);
       if (!call.ok) return call;
       const done = await plugins.invokeTool(roots, id, call.args, services);
@@ -97,7 +98,7 @@ export function pluginDesk() {
       if (payload.at) clock.at = payload.at;
       const sent = await plugins.dispatch(roots, hook, payload, {
         services,
-        pluginId: `plugins/installed/${slug}`,
+        pluginId: `plugins/core/${slug}`,
       });
       const row = sent.fired?.[0];
       if (!row?.ok) throw new Error(`${slug} ${hook}: ${row?.error || sent.error}`);
@@ -119,7 +120,7 @@ export function pluginDesk() {
       await plugins.stopAll("test");
       plugins.resetRuntime();
       vi.restoreAllMocks();
-      fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      await removeReleased(root);
     },
   };
 }

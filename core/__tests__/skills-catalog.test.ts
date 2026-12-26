@@ -1,5 +1,5 @@
 /**
- * Custom skill catalog: every skills/custom/<slug>/skill.json must parse, have a
+ * Custom skill catalog: every big skill beside the tool-rich ones, skills/core/<slug>/skill.json must parse, have a
  * unique id, and show up in the same discovery pass the Skills page uses
  * (electron/capabilities.cjs list) and the skill runtime (electron/skills.cjs).
  */
@@ -7,9 +7,10 @@ import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { TOOL_RICH } from "./helpers/core-skills-map";
 
 const ROOT = path.resolve(__dirname, "../..");
-const CUSTOM = path.join(ROOT, "skills", "custom");
+const CUSTOM = path.join(ROOT, "skills", "core");
 const require = createRequire(import.meta.url);
 const capabilities = require("../../electron/capabilities.cjs") as {
   list: (roots: { appRoot?: string | null; workspaceRoot?: string | null }) => {
@@ -80,7 +81,10 @@ function customManifestDirs(): string[] {
   return fs
     .readdirSync(CUSTOM, { withFileTypes: true })
     .filter(
-      (entry) => entry.isDirectory() && fs.existsSync(path.join(CUSTOM, entry.name, "skill.json")),
+      (entry) =>
+        entry.isDirectory() &&
+        !TOOL_RICH.includes(entry.name) &&
+        fs.existsSync(path.join(CUSTOM, entry.name, "skill.json")),
     )
     .map((entry) => entry.name);
 }
@@ -140,8 +144,8 @@ describe("custom skill catalog", () => {
     expect(skillItems.length).toBeGreaterThanOrEqual(manifests.length);
     const byId = new Map(skillItems.map((item) => [item.id, item]));
     for (const { slug, data } of manifests) {
-      const item = byId.get(`skills/custom/${slug}`);
-      expect(item, `capabilities.list missing skills/custom/${slug}`).toBeDefined();
+      const item = byId.get(`skills/core/${slug}`);
+      expect(item, `capabilities.list missing skills/core/${slug}`).toBeDefined();
       expect(item?.name).toBe(data.name);
       expect(item?.summary).toBe(data.summary);
       expect(item?.inputs).toEqual(data.inputs);

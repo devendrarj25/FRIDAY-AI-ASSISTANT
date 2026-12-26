@@ -35,11 +35,11 @@ describe("workflow router", () => {
   it("indexes by token and does not score the whole catalog on a miss", () => {
     resetWorkflowIndex();
     const catalog = [
-      pack("workflows/saved/morning-briefing", "Morning briefing chain", "ICS and disk snapshot"),
-      pack("workflows/saved/workspace-cleanup", "Workspace cleanup chain", "Empty folders"),
+      pack("workflows/core/morning-briefing", "Morning briefing chain", "ICS and disk snapshot"),
+      pack("workflows/core/workspace-cleanup", "Workspace cleanup chain", "Empty folders"),
     ];
     const hits = candidateWorkflows("please run morning-briefing", catalog);
-    expect(hits.map((item) => item.id)).toContain("workflows/saved/morning-briefing");
+    expect(hits.map((item) => item.id)).toContain("workflows/core/morning-briefing");
     expect(candidateWorkflows("please chat about the weather", catalog)).toEqual([]);
     expect(lastWorkflowScoredCount()).toBe(0);
   });
@@ -47,8 +47,8 @@ describe("workflow router", () => {
   it("picks the named workflows, also one that changes something, and never one that is off", () => {
     resetWorkflowIndex();
     const catalog = [
-      pack("workflows/saved/morning-briefing", "Morning briefing chain", "ICS digest"),
-      pack("workflows/saved/workspace-cleanup", "Workspace cleanup chain", "Empty folders", {
+      pack("workflows/core/morning-briefing", "Morning briefing chain", "ICS digest"),
+      pack("workflows/core/workspace-cleanup", "Workspace cleanup chain", "Empty folders", {
         risk: "write",
       }),
       pack("workflows/saved/self-health", "Self-health inspect chain", "Uptime snapshot", {
@@ -61,8 +61,8 @@ describe("workflow router", () => {
       catalog,
     );
     expect(chosen.map((item) => item.id)).toEqual([
-      "workflows/saved/morning-briefing",
-      "workflows/saved/workspace-cleanup",
+      "workflows/core/morning-briefing",
+      "workflows/core/workspace-cleanup",
     ]);
   });
 
@@ -115,31 +115,31 @@ describe("workflow router", () => {
   it("runs two named safe packs one after one in prompt order", () => {
     resetWorkflowIndex();
     const catalog = [
-      pack("workflows/saved/morning-briefing", "Morning briefing chain", "ICS digest"),
-      pack("workflows/saved/workspace-cleanup", "Workspace cleanup chain", "Empty folders"),
+      pack("workflows/core/morning-briefing", "Morning briefing chain", "ICS digest"),
+      pack("workflows/core/workspace-cleanup", "Workspace cleanup chain", "Empty folders"),
     ];
     const chosen = chooseWorkflows("run morning-briefing then workspace-cleanup", catalog);
     expect(chosen.map((item) => item.id)).toEqual([
-      "workflows/saved/morning-briefing",
-      "workflows/saved/workspace-cleanup",
+      "workflows/core/morning-briefing",
+      "workflows/core/workspace-cleanup",
     ]);
     const reversed = chooseWorkflows("run workspace-cleanup then morning-briefing", catalog);
     expect(reversed.map((item) => item.id)).toEqual([
-      "workflows/saved/workspace-cleanup",
-      "workflows/saved/morning-briefing",
+      "workflows/core/workspace-cleanup",
+      "workflows/core/morning-briefing",
     ]);
   });
 
   it("runs named packs at once when the prompt asks for parallel", () => {
     resetWorkflowIndex();
     const catalog = [
-      pack("workflows/saved/morning-briefing", "Morning briefing chain", "ICS digest"),
+      pack("workflows/core/morning-briefing", "Morning briefing chain", "ICS digest"),
       pack("workflows/saved/self-health", "Self-health inspect chain", "Uptime snapshot"),
     ];
     expect(wantsParallelWorkflows("run morning-briefing and self-health at once")).toBe(true);
     const chosen = chooseWorkflows("run morning-briefing and self-health at once", catalog);
     expect(chosen.map((item) => item.id).sort()).toEqual([
-      "workflows/saved/morning-briefing",
+      "workflows/core/morning-briefing",
       "workflows/saved/self-health",
     ]);
   });
@@ -149,11 +149,11 @@ describe("workflow router", () => {
     const catalog = Array.from({ length: 116 }, (_, i) =>
       pack(`workflows/saved/noise-${i}`, `Noise pack ${i}`, `Garden watering interval ${i}`),
     );
-    catalog[0] = pack("workflows/saved/morning-briefing", "Morning briefing chain", "ICS digest");
+    catalog[0] = pack("workflows/core/morning-briefing", "Morning briefing chain", "ICS digest");
     expect(chooseWorkflows("please chat about the weather", catalog)).toEqual([]);
     expect(lastWorkflowScoredCount()).toBe(0);
     const picked = chooseWorkflows("run morning-briefing", catalog);
-    expect(picked[0]?.id).toBe("workflows/saved/morning-briefing");
+    expect(picked[0]?.id).toBe("workflows/core/morning-briefing");
     expect(lastWorkflowScoredCount()).toBeLessThan(20);
   });
 });
@@ -253,8 +253,8 @@ describe("workflow router run order", () => {
   it("passes previous output into the next sequential pack and fans out in parallel", async () => {
     const { routeWorkflows } = await import("../../src/lib/friday/brain/workflow-router");
     const catalog = [
-      pack("workflows/saved/morning-briefing", "Morning briefing chain", "ICS digest"),
-      pack("workflows/saved/workspace-cleanup", "Workspace cleanup chain", "Empty folders"),
+      pack("workflows/core/morning-briefing", "Morning briefing chain", "ICS digest"),
+      pack("workflows/core/workspace-cleanup", "Workspace cleanup chain", "Empty folders"),
     ];
     const prompts: string[] = [];
     setWorkflowRouteHost({
@@ -288,8 +288,8 @@ describe("workflow router run order", () => {
     resetWorkflowIndex();
     const sequential = await routeWorkflows("run morning-briefing then workspace-cleanup");
     expect(sequential.map((run) => run.id)).toEqual([
-      "workflows/saved/morning-briefing",
-      "workflows/saved/workspace-cleanup",
+      "workflows/core/morning-briefing",
+      "workflows/core/workspace-cleanup",
     ]);
     expect(prompts[0]).toMatch(/first$/);
     expect(prompts[1]).toMatch(/prev$/);

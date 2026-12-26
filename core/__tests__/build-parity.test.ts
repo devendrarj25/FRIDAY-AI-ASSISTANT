@@ -348,17 +348,25 @@ describe("builtins.json and the wheelhouse ride the one shared build", () => {
         USER_STATE_ITEMS: Record<string, string[]>;
       }
     ).USER_STATE_ITEMS;
-    // The capability trees drop the compiled caches first, then exactly the starter-kit items a used checkout holds
+    const { OWNER_SEGMENTS } = require_(path.join(ROOT, "electron/friday-contract.cjs")) as {
+      OWNER_SEGMENTS: Record<string, string[]>;
+    };
+    // The capability trees drop the compiled caches first, then the owner's own folders whole and the starter-kit items a used checkout holds
     // (one list in scripts/builtins-manifest.cjs; the manifest and the package agree on it).
     for (const tree of ["modules", "skills", "tools", "agents", "plugins"]) {
       const filter = config.extraResources.find((item) => item.from === tree)?.filter ?? [];
       expect(filter.slice(0, 3), tree).toEqual(["**/*", "!**/__pycache__/**", "!**/*.pyc"]);
-      expect(filter.slice(3), tree).toEqual(
-        (starterItems[tree] ?? []).map((item) => `!${item}/**`),
-      );
+      const own = OWNER_SEGMENTS[tree]!;
+      expect(filter.slice(3), tree).toEqual([
+        ...own.map((segment) => `!${segment}/**`),
+        ...(starterItems[tree] ?? [])
+          .filter((item) => !own.includes(item.split("/")[0]!))
+          .map((item) => `!${item}/**`),
+      ]);
     }
     expect(entry?.filter).toEqual([
       "**/*",
+      ...OWNER_SEGMENTS["workflows"]!.map((segment) => `!${segment}/**`),
       "!active/**",
       "!history/**",
       "!schedules/**",
@@ -411,7 +419,7 @@ describe("builtins.json and the wheelhouse ride the one shared build", () => {
       for (const dropped of ["active", "history", "schedules"])
         expect(fs.existsSync(path.join(resources, "workflows", dropped)), dropped).toBe(false);
       expect(fs.existsSync(path.join(resources, "workflows", "index.ts"))).toBe(true);
-      expect(fs.readdirSync(path.join(resources, "workflows", "saved")).length).toBeGreaterThan(5);
+      expect(fs.readdirSync(path.join(resources, "workflows", "core")).length).toBeGreaterThan(5);
 
       const manifest = api.writeBuiltins({
         root: ROOT,
@@ -615,7 +623,10 @@ describe("a used FRIDAY folder never leaks into the package", () => {
       expect(packed, helper).toContain(helper);
   });
 
-  it("packs no starter-kit item, no plugin data and no seeded template, but every other item", async () => {
+  it("packs no folder of the owner's, no starter-kit item, no plugin data and no seeded template, but every other item", async () => {
+    const { OWNER_SEGMENTS } = require_(path.join(ROOT, "electron/friday-contract.cjs")) as {
+      OWNER_SEGMENTS: Record<string, string[]>;
+    };
     const items = (
       require_(path.join(ROOT, "scripts/builtins-manifest.cjs")) as {
         USER_STATE_ITEMS: Record<string, string[]>;
@@ -623,16 +634,19 @@ describe("a used FRIDAY folder never leaks into the package", () => {
     ).USER_STATE_ITEMS;
     for (const tree of ["agents", "modules", "plugins", "skills", "tools", "workflows"]) {
       const seeded = (items[tree] ?? []).map((item) => `${item}/manifest.json`);
-      const shipped = [`${tree === "workflows" ? "saved" : "core"}/kept-item/manifest.json`];
+      const shipped = ["core/kept-item/manifest.json", "manifests/kept.json"];
       expect(seeded.length, tree).toBeGreaterThan(0);
-      expect(
-        await pack(tree, [
-          ...shipped,
-          ...seeded,
-          `${seeded[0]?.split("/")[0]}/neighbour/manifest.json`,
-        ]),
-        tree,
-      ).toEqual([...shipped, `${seeded[0]?.split("/")[0]}/neighbour/manifest.json`].sort());
+      const his = OWNER_SEGMENTS[tree]!.map((segment) => `${segment}/neighbour/manifest.json`);
+      expect(his.length, tree).toBeGreaterThan(0);
+      // Beside a seeded item that does not lie in a folder of the owner's, everything else ships.
+      const beside = seeded
+        .filter((file) => !OWNER_SEGMENTS[tree]!.includes(file.split("/")[0]!))
+        .slice(0, 1)
+        .filter((file) => file.split("/").length > 2)
+        .map((file) => `${file.split("/")[0]}/neighbour/manifest.json`);
+      expect(await pack(tree, [...shipped, ...seeded, ...his, ...beside]), tree).toEqual(
+        [...shipped, ...beside].sort(),
+      );
     }
   });
 

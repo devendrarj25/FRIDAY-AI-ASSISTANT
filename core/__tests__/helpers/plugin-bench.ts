@@ -33,9 +33,9 @@ export function pluginBench(slug: string, start: Date | string, options: BenchOp
     fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
     fs.writeFileSync(path.join(root, name), typeof body === "string" ? body : JSON.stringify(body));
   }
-  const dir = path.resolve("plugins", "installed", slug);
+  const dir = path.resolve("plugins", "core", slug);
   const manifest = JSON.parse(fs.readFileSync(path.join(dir, "plugin.json"), "utf8")) as Any;
-  const id = `plugins/installed/${slug}`;
+  const id = `plugins/core/${slug}`;
   const dataDir = path.join(root, "plugins", "data", slug);
   const settings: Record<string, unknown> = Object.fromEntries(
     Object.entries((manifest.settings ?? {}) as Record<string, Any>)

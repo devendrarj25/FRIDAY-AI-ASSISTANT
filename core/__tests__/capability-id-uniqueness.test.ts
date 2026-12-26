@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { TOOL_RICH } from "./helpers/core-skills-map";
 import { LEGACY_IDS } from "./helpers/toolkit-catalog";
 
 const RANK: Record<string, number> = { safe: 0, write: 1, exec: 2 };
@@ -119,7 +120,7 @@ describe("combined capability ids and fresh-install listing", () => {
     const listing = capabilities.list({ appRoot: ROOT, workspaceRoot: null });
     const { items } = listing;
     const skills = items.filter(
-      (item) => item.tree === "skills" && item.id.startsWith("skills/custom/"),
+      (item) => item.tree === "skills" && !TOOL_RICH.includes(item.id.split("/").pop()!),
     );
     const tools = items.filter((item) => item.tree === "tools");
     const agents = items.filter(
@@ -205,29 +206,32 @@ describe("combined capability ids and fresh-install listing", () => {
     const pluginItems = items.filter((item) => item.tree === "plugins");
     expect(pluginItems.map((item) => item.id)).toEqual(
       expect.arrayContaining([
-        "plugins/installed/friday-insight",
-        "plugins/installed/day-brief",
-        "plugins/installed/bill-radar",
-        "plugins/installed/clipboard-brain",
-        "plugins/installed/pc-health-guardian",
-        "plugins/installed/project-resume",
-        "plugins/installed/commit-secret-guard",
+        "plugins/core/friday-insight",
+        "plugins/core/day-brief",
+        "plugins/core/bill-radar",
+        "plugins/core/clipboard-brain",
+        "plugins/core/pc-health-guardian",
+        "plugins/core/project-resume",
+        "plugins/core/commit-secret-guard",
       ]),
     );
     // An id an older FRIDAY had belongs to exactly one plugin of today, and none of them is an id of today.
+    // Besides those 107 of 1.3.5.7 each has the id it went by in the owner's folder.
     const old = pluginItems.flatMap((item) => (item as { aliases?: string[] }).aliases ?? []);
-    expect(old).toHaveLength(107);
-    expect(new Set(old).size).toBe(107);
+    const former = pluginItems.map((item) => item.id.replace("/core/", "/installed/"));
+    expect(old).toEqual(expect.arrayContaining(former));
+    expect(old).toHaveLength(107 + pluginItems.length);
+    expect(new Set(old).size).toBe(old.length);
     expect(pluginItems.filter((item) => old.includes(item.id))).toEqual([]);
     const workflowItems = items.filter((item) => item.tree === "workflows");
     expect(workflowItems.length).toBeGreaterThanOrEqual(56);
     expect(workflowItems.map((item) => item.id)).toEqual(
       expect.arrayContaining([
-        "workflows/saved/morning-briefing",
-        "workflows/saved/workspace-cleanup",
-        "workflows/saved/weekly-pc-health",
-        "workflows/saved/evening-wrapup",
-        "workflows/saved/weekly-life-review",
+        "workflows/core/morning-briefing",
+        "workflows/core/workspace-cleanup",
+        "workflows/core/weekly-pc-health",
+        "workflows/core/evening-wrapup",
+        "workflows/core/weekly-life-review",
       ]),
     );
     expect(workflowItems.filter((item) => item.enabled)).toEqual([]);

@@ -47,8 +47,8 @@ beforeAll(async () => {
   );
   store = (await import("../../src/lib/friday/collections")).collections;
 }, 90_000);
-afterAll(() => {
-  chat?.close();
+afterAll(async () => {
+  await chat?.close();
   removeTemp(papers);
 });
 

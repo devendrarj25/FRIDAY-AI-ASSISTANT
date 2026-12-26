@@ -3,7 +3,7 @@
  * consent of a switched-on workflow, and a whole run through the real preload, gate and toolkits with one question for
  * its exact changes.
  */
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -132,7 +132,7 @@ describe("the one reader of a workflow.json", () => {
   });
 
   it("the window and main read every shipped workflow the same way", () => {
-    const home = path.join(ROOT, "workflows", "saved");
+    const home = path.join(ROOT, "workflows", "core");
     let read = 0;
     for (const entry of fs.readdirSync(home)) {
       const file = path.join(home, entry, "workflow.json");
@@ -316,6 +316,14 @@ describe("the kept runs", () => {
     expect(kept.save(root, run(1, { state: "running", endedAt: undefined }), 10).ended).toBe(false);
     expect(kept.save(root, run(1), 10).ended).toBe(true);
     expect(kept.save(root, run(1), 10).ended).toBe(false);
+    // Windows says EPERM while another program reads the file: the save waits a moment and goes on.
+    const move = fs.renameSync;
+    const held = vi.spyOn(fs, "renameSync").mockImplementationOnce(() => {
+      throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+    });
+    expect(kept.save(root, run(1), 10)).toEqual({ ok: true, ended: false });
+    held.mockRestore();
+    expect(fs.renameSync).toBe(move);
     kept.save(root, run(2, { state: "waiting", endedAt: undefined }), 10);
     for (let n = 3; n < 30; n += 1) kept.save(root, run(n), 40);
     expect(kept.list(root, { id: "workflows/saved/me", limit: 100 }).runs).toHaveLength(21);
@@ -379,8 +387,8 @@ describe("a whole run on the owner's desktop", () => {
     desk.dialogs.length = 0;
     desk.kernelCalls.length = 0;
   });
-  afterAll(() => {
-    desk.close();
+  afterAll(async () => {
+    await desk.close();
     g.window = before;
   });
 

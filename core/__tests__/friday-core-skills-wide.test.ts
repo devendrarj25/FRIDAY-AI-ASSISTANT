@@ -14,7 +14,6 @@ import type { SkillManifest } from "../../src/lib/friday/brain/skill-forge";
 import { PART_OF } from "./helpers/core-skills-map";
 
 const CORE = path.resolve(__dirname, "../../skills/core");
-const CUSTOM = path.resolve(__dirname, "../../skills/custom");
 type Out = any;
 async function tool(part: string, input: Record<string, unknown>): Promise<Out> {
   const id = PART_OF[part] ?? part;
@@ -379,11 +378,9 @@ describe("the router reaches the new skills from natural requests with every ski
       .readdirSync(dir, { withFileTypes: true })
       .filter((e) => e.isDirectory() && fs.existsSync(path.join(dir, e.name, "skill.json")))
       .map((e) => e.name);
-  const core = folders(CORE).map((id) => read(CORE, id));
-  const everyone = [...core, ...folders(CUSTOM).map((id) => read(CUSTOM, id))].map((m) => ({
-    ...m,
-    enabled: true,
-  }));
+  const everyone = folders(CORE)
+    .map((id) => read(CORE, id))
+    .map((m) => ({ ...m, enabled: true }));
 
   const cases: [string, string][] = [
     ["check the readability of this text", "doc-writing-analysis"],

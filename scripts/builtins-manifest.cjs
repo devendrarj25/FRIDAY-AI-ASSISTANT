@@ -36,9 +36,8 @@ const SKIPPED_TREES = new Set(["models"]);
 const USER_STATE_SEGMENTS = { workflows: new Set(["active", "schedules", "history"]) };
 /**
  * The starter kit the app seeds into a checkout that is also the FRIDAY folder (src/lib/friday/capability-seed.ts), as
- * `<segment>/<id>` per tree. It shares a segment with shipped content (skills/custom, plugins/installed), so it is
- * listed by item. The same ids are in .gitignore and in the electron-builder.yml filters, so the manifest and the
- * package agree (core/__tests__/builtins-manifest.test.ts keeps the three equal). Every tool is a tracked, shipped
+ * `<segment>/<id>` per tree. The same ids are in .gitignore, and in the electron-builder.yml filters by item or with the
+ * whole owner folder they lie in, so the manifest and the package agree (core/__tests__/builtins-manifest.test.ts keeps the three equal). Every tool is a tracked, shipped
  * toolkit; the tools listed are what older starter kits seeded (RETIRED_SEED_ITEMS). plugins/data is runtime data,
  * not an item, but never ships either.
  */
@@ -160,7 +159,8 @@ function generate(appRoot, { release = defaultRelease() } = {}) {
   for (const tree of Object.keys(capabilities.TREES))
     if (!SKIPPED_TREES.has(tree)) trees[tree] = [];
   const seen = new Map();
-  for (const item of capabilities.scanRoot(root, "app", [root])) {
+  // The owner's own folders are passed by whole (electron/friday-contract.cjs OWNER_SEGMENTS): nothing that ships lies there.
+  for (const item of capabilities.scanRoot(root, "app", [root], { shippedOnly: true })) {
     if (SKIPPED_TREES.has(item.tree)) continue;
     if (USER_STATE_SEGMENTS[item.tree]?.has(item.segment)) continue;
     if (isUserStateItem(item.tree, path.relative(root, item.path))) continue;

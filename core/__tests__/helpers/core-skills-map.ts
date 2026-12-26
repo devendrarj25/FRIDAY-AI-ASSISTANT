@@ -1,3 +1,39 @@
+/**
+ * The twenty-nine tool-rich skills. They share skills/core with the big skills that answer for the small ones of before
+ * (skills-catalog.test.ts), so a test that is about one of the two sets names it.
+ */
+export const TOOL_RICH: readonly string[] = [
+  "cal-date-time",
+  "cal-planner",
+  "dat-extract-tools",
+  "dat-table-tools",
+  "dev-color-contrast",
+  "dev-command-help",
+  "dev-decode-tools",
+  "dev-encode-tools",
+  "dev-json-tools",
+  "dev-project-checks",
+  "dev-text-tools",
+  "doc-text-tools",
+  "doc-writing-analysis",
+  "fin-invest-tax",
+  "health-calc",
+  "in-finance-calc",
+  "in-id-check",
+  "in-tax-invoice",
+  "lang-hinglish-detect",
+  "life-calc",
+  "math-tools",
+  "ops-convert",
+  "ops-file-path-check",
+  "ops-log-doctor",
+  "ops-network-tools",
+  "saf-content-scan",
+  "saf-link-check",
+  "saf-password-check",
+  "study-tools",
+];
+
 // Generated once when the 53 first-round skills were merged into 20; do not edit by hand.
 export const MERGED: Record<string, string> = {
   "in-gst-calc": "in-tax-invoice",

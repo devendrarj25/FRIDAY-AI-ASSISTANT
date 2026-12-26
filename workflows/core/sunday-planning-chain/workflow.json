@@ -76,7 +76,7 @@
       "id": "bills",
       "label": "Bills",
       "kind": "plugin",
-      "ref": "plugins/installed/bill-radar",
+      "ref": "plugins/core/bill-radar",
       "action": "bills_due",
       "args": {
         "days": 8
@@ -100,7 +100,7 @@
       "label": "Show the week",
       "kind": "notify",
       "title": "Your week ahead",
-      "text": "Events: {{steps.calendar || \"calendar not connected\"}}\nTasks: {{steps.tasks.answer}}\nBills: {{steps.bills.answer || \"none noted\"}}\nReminders open: {{steps.reminders.count || \"none\"}}\n{{steps.off.answer}}",
+      "text": "Events: {{steps.calendar || \"calendar not connected\"}}\nTasks: {{steps.tasks.answer}}\nBills: {{steps.bills.answer || \"none noted\"}}\nReminders open: {{steps.reminders.count || \"none\"}}\n{{steps.off.answer || \"Holidays: not known\"}}",
       "ref": "notify",
       "risk": "safe"
     },

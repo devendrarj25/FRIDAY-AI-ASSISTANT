@@ -66,7 +66,7 @@ function normalizeRoots(rootOrRoots) {
 const BUILTIN = [
   {
     id: "web.search",
-    capabilityId: "skills/custom/web.search",
+    capabilityId: "skills/core/web.search",
     name: "Web search",
     summary: "Search the web and return ranked results with snippets.",
     category: "web",
@@ -76,7 +76,7 @@ const BUILTIN = [
   },
   {
     id: "web.read",
-    capabilityId: "skills/custom/web.read",
+    capabilityId: "skills/core/web.read",
     name: "Read a page",
     summary: "Open a URL and return its readable text and links.",
     category: "web",
@@ -138,7 +138,7 @@ const BUILTIN = [
   },
   {
     id: "docs.extract",
-    capabilityId: "skills/custom/docs.extract",
+    capabilityId: "skills/core/docs.extract",
     name: "Extract document text",
     summary: "Read real text and rows out of CSV, XLSX, DOCX and text-based PDFs.",
     category: "documents",
@@ -148,7 +148,7 @@ const BUILTIN = [
   },
   {
     id: "tender.read",
-    capabilityId: "skills/custom/tender.read",
+    capabilityId: "skills/core/tender.read",
     name: "Read a tender",
     summary:
       "Extract stated tender/RFP clauses (scope, eligibility, deadline, BOQ) from a document or URL.",
@@ -458,23 +458,30 @@ const rowsCache = new WeakMap();
  * out the same list while nothing changed, so the rows are made once for it.
  */
 function indexed(roots) {
-  if (!roots.appRoot && !roots.workspaceRoot) return { rows: [], shipped: new Map() };
+  if (!roots.appRoot && !roots.workspaceRoot) return { rows: [], behind: [], shipped: new Map() };
   const { items } = capabilities.list(roots);
   const hit = rowsCache.get(items);
   if (hit) return hit;
   const own = items.filter((item) => item.tree === "skills");
   const seen = new Set(BUILTIN.map((skill) => skill.id));
   const rows = [];
+  // A shipped one with the name of one of his is still found by its full id.
+  const behind = [];
   // The owner's own skill of a name wins over a shipped one that stands in another folder.
   for (const origin of ["workspace", "app"])
     for (const item of own) {
       const id = bareId(item.id);
-      if (item.origin !== origin || seen.has(id)) continue;
+      if (item.origin !== origin) continue;
+      if (seen.has(id)) {
+        if (!BUILTIN.some((skill) => skill.id === id)) behind.push(rowOf(item));
+        continue;
+      }
       seen.add(id);
       rows.push(rowOf(item));
     }
   const made = {
     rows: rows.sort((a, b) => (a.capabilityId < b.capabilityId ? -1 : 1)),
+    behind,
     shipped: new Map(own.filter((item) => item.origin === "app").map((item) => [item.id, item])),
   };
   rowsCache.set(items, made);
@@ -525,7 +532,7 @@ function rowOf(item) {
 /** The owner's switch of a native skill, or his word about those it took over; without one it is as it ships. */
 function nativeOn(workspaceRoot, skill, item) {
   const record = workspaceRoot ? capabilities.readStateFile(workspaceRoot).value : {};
-  const chosen = record?.[skill.capabilityId];
+  const chosen = item ? capabilities.switchOf(item, record) : record?.[skill.capabilityId];
   if (typeof chosen === "boolean") return chosen;
   const ships = skill.shipsOff !== true;
   return item ? capabilities.inheritSwitch({ ...item, enabled: ships }, record).enabled : ships;
@@ -584,6 +591,7 @@ function find(rootOrRoots, id) {
   return (
     skills.find((skill) => skill.capabilityId === wanted) ||
     (wanted.includes("/") ? null : skills.find((skill) => skill.id === wanted)) ||
+    indexed(normalizeRoots(rootOrRoots)).behind.find((skill) => skill.capabilityId === wanted) ||
     capabilities.findByAlias(skills, wanted) ||
     null
   );

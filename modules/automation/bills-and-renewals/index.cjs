@@ -1,7 +1,7 @@
 "use strict";
 // Bills and Renewals: the page of the Bill and Renewal Radar plugin, which keeps the bills and reminds. No second list here.
 
-const RADAR = "plugins/installed/bill-radar";
+const RADAR = "plugins/core/bill-radar";
 const DAY = 86400000;
 const ask = (as, tool, args = {}, optional = false) => ({ as, tool, args, optional });
 const asks = (...calls) => ({ ok: true, calls });

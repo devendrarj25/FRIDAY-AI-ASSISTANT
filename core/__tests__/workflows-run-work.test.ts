@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 /** The shipped workflows about meetings, mail, study, research, the building site and home, each run end to end. */
 import { expect, vi } from "vitest";
+import { hasManagedPython } from "./helpers/environment";
 import { runCases, type WorkflowCase } from "./helpers/workflow-cases";
 import type { WorkflowBench } from "./helpers/workflow-bench";
 
@@ -459,8 +460,10 @@ const CASES: WorkflowCase[] = [
     run: { answers: { goals: { g1: "Close the GST month" } } },
     breaks: "productivity/task-planner#list_tasks",
     check: async (result, bench) => {
+      expect(texts(result)).toMatch(/calendar not connected[\s\S]*Reminders open: \d+/);
+      // Without FRIDAY's Python the holidays cannot be looked up: the card says so and shows all the rest.
       expect(texts(result)).toMatch(
-        /calendar not connected[\s\S]*Reminders open: \d+[\s\S]*Republic Day/,
+        hasManagedPython("holidays") ? /Republic Day/ : /Reminders open: \d+\nHolidays: not known/,
       );
       expect(await tasks(bench, "Close the GST month")).toMatchObject([
         { list: "Goals", due: expect.stringMatching(/1 Jan 18:00/) },

@@ -3,7 +3,7 @@
  * it, send a repair turn, or clear the ids of the run that replaced it. A loaded chat shows no engine from the chat
  * that was open before. No kernel, no network.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const globals = globalThis as unknown as { window?: unknown; friday?: unknown };
 globals.window ??= globalThis;
@@ -34,6 +34,10 @@ const run = (id: string, state: string): Run => ({
 
 beforeEach(() => {
   sendChat.mockClear();
+});
+// A finished run asks for the voice part with import(); the file ends only when that is there.
+afterAll(async () => {
+  await import("../../src/lib/friday/assistant-mode");
 });
 
 describe("a stopped run stays stopped", () => {

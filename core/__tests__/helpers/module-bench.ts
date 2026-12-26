@@ -5,7 +5,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { openDesktop, type OwnerDesktop } from "./owner-desktop";
-import { makeTemp, removeTemp } from "./temp-dir";
+import { removeReleased } from "./released";
+import { makeTemp } from "./temp-dir";
 
 // Electron modules answer loose JSON; each test pins what it reads.
 type Any = any;
@@ -19,7 +20,7 @@ export type ModuleBench = {
   run: (id: string, action: string, args?: Record<string, unknown>) => Promise<Any>;
   /** The question of every change since the last look. */
   asked: () => string[];
-  close: () => void;
+  close: () => Promise<void>;
 };
 
 export async function moduleBench(): Promise<ModuleBench> {
@@ -62,10 +63,10 @@ export async function moduleBench(): Promise<ModuleBench> {
       seen = desk.dialogs.length;
       return news;
     },
-    close: () => {
+    close: async () => {
       globalThis.fetch = online;
-      desk.close();
-      removeTemp(workspace);
+      await desk.close();
+      await removeReleased(workspace);
     },
   };
 }

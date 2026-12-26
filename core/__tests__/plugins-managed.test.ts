@@ -11,6 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pluginId, writePlugin as writeInstalled, writePlugins } from "./helpers/workspace-plugins";
+import { removeReleased } from "./helpers/released";
 
 const require_ = createRequire(import.meta.url);
 const plugins = require_(path.resolve("electron/plugins.cjs"));
@@ -79,8 +80,7 @@ afterEach(async () => {
   await plugins.stopAll("test");
   plugins.resetRuntime();
   vi.restoreAllMocks();
-  for (const dir of temps.splice(0))
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  for (const dir of temps.splice(0)) await removeReleased(dir);
 });
 
 describe("boot registers manifests only", () => {

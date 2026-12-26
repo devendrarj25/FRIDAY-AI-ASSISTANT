@@ -9,6 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { removeReleased } from "./helpers/released";
 
 const require = createRequire(import.meta.url);
 type Any = any;
@@ -34,9 +35,9 @@ beforeAll(() => {
     isolated: false,
   });
 });
-afterAll(() => {
+afterAll(async () => {
   vi.restoreAllMocks();
-  for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true });
+  for (const dir of temps) await removeReleased(dir);
 });
 
 const desk = () => ({ appRoot: ROOT, workspaceRoot: temp() });
@@ -158,7 +159,7 @@ describe("an answer and a refusal", () => {
     expect(ran.value).toMatchObject({ ok: true, part: "stairs", risers: 18, riser: 166.67 });
     expect(rows).toEqual([
       expect.objectContaining({
-        id: "skills/custom/site-quantity-estimator",
+        id: "skills/core/site-quantity-estimator",
         ok: false,
         failure: "input",
         trigger: "chat",

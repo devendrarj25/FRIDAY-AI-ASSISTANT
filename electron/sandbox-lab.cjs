@@ -622,7 +622,7 @@ const TEMPLATES = {
   container: {
     label: "Container project",
     files: {
-      Dockerfile: 'FROM node:20-alpine\nWORKDIR /work\nCOPY . .\nCMD ["node", "index.mjs"]\n',
+      Dockerfile: `FROM ${engines.nodeContainerImage()}\nWORKDIR /work\nCOPY . .\nCMD ["node", "index.mjs"]\n`,
       "compose.yaml": "services:\n  app:\n    build: .\n    working_dir: /work\n",
       "index.mjs": "console.log('FRIDAY container sandbox ready on', process.version);\n",
       "README.md":
@@ -1039,7 +1039,10 @@ async function runCommand(root, options = {}, emit = () => {}) {
     command: line,
     dir: workdir,
     ...(container ? { name: container.name } : {}),
-    image: options.image || config(root).image,
+    image:
+      options.image ||
+      config(root).image ||
+      (container ? sandbox.containerImage(engineId, pythonCommand) : undefined),
     network,
     // A container or WSL shell does not inherit the spawn environment: only the sandbox
     // markers cross, by name. The run folder is the one the guest works in (it maps to

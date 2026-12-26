@@ -36,9 +36,9 @@
   ],
   "home": { "action": "overview", "view": "sum" },
   "workflows": [
-    "workflows/saved/month-end-hisab-close",
-    "workflows/saved/statement-import",
-    "workflows/saved/udhaar-follow-up"
+    "workflows/core/month-end-hisab-close",
+    "workflows/core/statement-import",
+    "workflows/core/udhaar-follow-up"
   ],
   "actions": {
     "overview": {
@@ -66,7 +66,7 @@
         "tools/productivity/money-desk#budget_status",
         "tools/productivity/money-desk#udhaar_balance",
         "tools/productivity/money-desk#invoice_list",
-        "plugins/installed/bill-radar#bills_due",
+        "plugins/core/bill-radar#bills_due",
         "tools/data/mutual-funds#holdings_list"
       ]
     },

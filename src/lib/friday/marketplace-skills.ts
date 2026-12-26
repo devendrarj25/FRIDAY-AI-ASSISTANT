@@ -330,7 +330,7 @@ export const MARKET_SKILLS: MarketPack[] = [
     "Extract action items",
     "Tasks with who and when out of notes or a transcript, in English, Hinglish and Hindi.",
     "productivity",
-    "skills/custom/off-action-tracker",
+    "skills/core/off-action-tracker",
     ["tasks", "meeting"],
   ),
   shipped(
@@ -378,7 +378,7 @@ export const MARKET_SKILLS: MarketPack[] = [
     "Readable article text",
     "Reads a page as plain text, without menus and adverts.",
     "web",
-    "skills/custom/web.read",
+    "skills/core/web.read",
     ["web", "article"],
   ),
   shipped(
@@ -435,7 +435,7 @@ export const MARKET_SKILLS: MarketPack[] = [
     "Static code review",
     "Reads pasted code or a diff and names each finding with its line.",
     "developer",
-    "skills/custom/code-review",
+    "skills/core/code-review",
     ["code", "review"],
   ),
   shipped(
@@ -469,7 +469,7 @@ export const MARKET_SKILLS: MarketPack[] = [
     "Draft a changelog entry",
     "Changelog lines, the next version number and a commit message from your changes.",
     "developer",
-    "skills/custom/code-change-kit",
+    "skills/core/code-change-kit",
     ["changelog", "release"],
   ),
   shipped(

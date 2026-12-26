@@ -27,7 +27,14 @@ function contains(base, target) {
 // Capability trees come from the ONE structure contract shared with
 // core/discovery.ts, friday-paths and workspace verification — one definition,
 // no second registry that could disagree about segments or manifest names.
-const TREES = require("./friday-contract.cjs").TREES;
+const {
+  TREES,
+  FORMER_HOMES,
+  SHIPPED_HOME,
+  isOwnerSegment,
+  shippedIdOf,
+  formerIdOf,
+} = require("./friday-contract.cjs");
 const packShape = require("./pack-shape.cjs");
 const { boundedInit } = require("./net-fetch.cjs");
 const safeWrite = require("./safe-write.cjs");
@@ -36,6 +43,7 @@ const idx = require("./capability-index.cjs");
 const { drain, runSliced } = require("./slice.cjs");
 const { isUnsafeSegment } = require("./archive-safe.cjs");
 const { lazyModule } = require("./lazy-module.cjs");
+const fridayPaths = lazyModule(() => require("./friday-paths.cjs"));
 const trust = require("./capability-trust.cjs");
 const legacy = require("./legacy-items.cjs");
 
@@ -715,6 +723,9 @@ function normalize(
   const name =
     tree === "modules" && m.title && /^[a-z0-9._-]+$/.test(plainName) ? String(m.title) : plainName;
   const said = saidByManifest(tree, m, state.missingDependencies, origin);
+  // Up to 1.3.5.7 it lay in a folder of the owner's: that id finds it for good (friday-contract.cjs FORMER_HOMES).
+  const former = formerIdOf(id);
+  if (former && !said.aliases.includes(former)) said.aliases.push(former);
   // What came from outside may have other names of its own, never the id of something else.
   if (
     origin === "workspace" &&
@@ -1092,13 +1103,17 @@ function* scanLooseModulePacks(root, origin, names, skipSegments, roots = [root]
   return out;
 }
 
-/** Full scan of one root, as steps. */
-function* scanRootSteps(root, origin, roots = [root]) {
+/**
+ * Full scan of one root, as steps. `shippedOnly` passes the owner's folders by: nothing that ships lies there, so what is in
+ * them (when the program folder is the FRIDAY folder too) is his, or was left behind by an update.
+ */
+function* scanRootSteps(root, origin, roots = [root], { shippedOnly = false } = {}) {
   if (!root || !fs.existsSync(root)) return [];
   const out = [];
   for (const [tree, config] of Object.entries(TREES)) {
     for (const segment of config.segments)
-      out.push(...(yield* scanSegment(root, origin, tree, segment, config.names, roots)));
+      if (!shippedOnly || !isOwnerSegment(tree, segment))
+        out.push(...(yield* scanSegment(root, origin, tree, segment, config.names, roots)));
     out.push(...(yield* scanManifestFolder(root, origin, tree, roots)));
     if (tree === "modules")
       out.push(
@@ -1109,7 +1124,8 @@ function* scanRootSteps(root, origin, roots = [root]) {
 }
 
 /** Full scan of one root. */
-const scanRoot = (root, origin, roots) => drain(scanRootSteps(root, origin, roots));
+const scanRoot = (root, origin, roots, options) =>
+  drain(scanRootSteps(root, origin, roots, options));
 
 /** a > b for dotted numeric versions; false when either side is not one. */
 function versionGreater(a, b) {
@@ -1126,6 +1142,27 @@ function versionGreater(a, b) {
   }
   return false;
 }
+
+/**
+ * Is an item in one of the folders FRIDAY's own shipped in up to 1.3.5.7 a copy of the shipped one with its folder name?
+ * Recorded as his fork or as standing in for it, placed there by Update content, or shipped there by that release. His own new item of the same
+ * name is none of these: both are listed.
+ */
+const isCopyOfShipped = (entry, forks, rows) =>
+  own(forks, entry.id) ||
+  isPlain(rows[entry.id]?.shadowedSwitches) ||
+  entry.provenance === "release-content" ||
+  legacy.shippedBefore(entry.id);
+
+/** His copy in his own folder answers to the id and the old names of the shipped one it stands for, too. */
+const namesOfBoth = (entry, builtIn) =>
+  !builtIn || builtIn.id === entry.id || !Array.isArray(entry.aliases)
+    ? {}
+    : {
+        aliases: [...new Set([...entry.aliases, builtIn.id, ...(builtIn.aliases || [])])].filter(
+          (name) => name !== entry.id,
+        ),
+      };
 
 /**
  * Merges the scan of the program folder and the scan of the workspace into one list.
@@ -1154,8 +1191,18 @@ function* mergeScans({ appRoot, workspaceRoot, appItems, workspaceItems, overrid
     merged.set(entry.id, { ...entry, shadows: null, status: "builtin" });
   for (const entry of workspaceItems) {
     yield;
-    const builtIn = merged.get(entry.id);
-    const key = entry.id.toLowerCase();
+    let builtIn = merged.get(entry.id);
+    if (!builtIn && legacy.inFormerHome(entry.id)) {
+      // One of the folders of the owner's FRIDAY's own items shipped in up to 1.3.5.7. What an update left behind there is no item
+      // at all; his edited copy of one stands before the one that ships in `core` now; anything else is just his.
+      const twin = merged.get(shippedIdOf(entry.id));
+      const ships = twin?.origin === "app" ? twin : null;
+      const his = own(forks, entry.id) || own(rows, entry.id);
+      shadowed.push(entry.path);
+      if (!his && legacy.isLeftBehind(entry.id, entry.path, ships?.path)) continue;
+      if (ships && isCopyOfShipped(entry, forks, rows)) builtIn = ships;
+    }
+    const key = (builtIn || entry).id.toLowerCase();
     // A checkout that is also the workspace: the same folder read twice is what ships, unless FRIDAY put it there.
     if (
       builtIn &&
@@ -1172,7 +1219,7 @@ function* mergeScans({ appRoot, workspaceRoot, appItems, workspaceItems, overrid
       shippedItem &&
       (yield* builtinsSync.shadowHashSteps(entry.path)) === shippedItem.sha256
     ) {
-      merged.set(entry.id, {
+      merged.set(builtIn.id, {
         ...builtIn,
         shadows: null,
         status: "identical",
@@ -1183,9 +1230,11 @@ function* mergeScans({ appRoot, workspaceRoot, appItems, workspaceItems, overrid
     const fork =
       builtIn && own(forks, entry.id) && isPlain(forks[entry.id]) ? forks[entry.id] : null;
     if (fork) {
+      if (builtIn.id !== entry.id) merged.delete(builtIn.id);
       const behind = Boolean(shippedItem) && fork.baseSha256 !== shippedItem.sha256;
       merged.set(entry.id, {
         ...entry,
+        ...namesOfBoth(entry, builtIn),
         shadows: { origin: builtIn.origin, path: builtIn.path, version: builtIn.version },
         status: behind ? "forked-stale" : "overridden",
         fork,
@@ -1195,7 +1244,7 @@ function* mergeScans({ appRoot, workspaceRoot, appItems, workspaceItems, overrid
     // A folder that came past FRIDAY (or an old private copy) never takes the place of what ships with her: it would
     // switch off or change something the owner trusts. It is named beside it, and counts once it came through her.
     if (builtIn && !own(rows, entry.id)) {
-      merged.set(entry.id, {
+      merged.set(builtIn.id, {
         ...builtIn,
         shadows: null,
         status: "builtin",
@@ -1207,7 +1256,7 @@ function* mergeScans({ appRoot, workspaceRoot, appItems, workspaceItems, overrid
       continue;
     }
     if (builtIn && versionGreater(builtIn.version, entry.version)) {
-      merged.set(entry.id, {
+      merged.set(builtIn.id, {
         ...builtIn,
         shadows: null,
         status: "builtin",
@@ -1215,8 +1264,10 @@ function* mergeScans({ appRoot, workspaceRoot, appItems, workspaceItems, overrid
       });
       continue;
     }
+    if (builtIn && builtIn.id !== entry.id) merged.delete(builtIn.id);
     merged.set(entry.id, {
       ...entry,
+      ...namesOfBoth(entry, builtIn),
       shadows: builtIn
         ? { origin: builtIn.origin, path: builtIn.path, version: builtIn.version }
         : null,
@@ -1386,7 +1437,7 @@ function* build(key, appRoot, workspaceRoot, watched) {
     generation,
     fingerprint,
     treeSig: treeSigOf(appRoot, workspaceRoot),
-    app: yield* scanRootSteps(appRoot, "app", roots),
+    app: yield* scanRootSteps(appRoot, "app", roots, { shippedOnly: true }),
     workspace: yield* scanRootSteps(workspaceRoot, "workspace", roots),
     shadowHashes: new Map(),
     final: null,
@@ -1470,7 +1521,10 @@ function adoptTrust(workspaceRoot, workspaceItems, appItems, overrides) {
       );
       const checked = item.tree === "tools" && item.verification?.ok === true;
       if (!fork && !known && !checked) continue;
-      if (shipped.has(item.id) && !fork && !checked) continue;
+      if (!fork && !checked) {
+        if (shipped.has(item.id) || legacy.isLeftBehind(item.id, item.path)) continue;
+        if (shipped.has(shippedIdOf(item.id)) && legacy.shippedBefore(item.id)) continue;
+      }
       const pack = lifecycle.loadPack(item.path, item.tree, item.id);
       if (!pack.ok || pack.draft) continue;
       const check = isPlain(pack.manifest.verification) ? pack.manifest.verification : null;
@@ -1624,14 +1678,18 @@ function inheritSwitch(item, overrides, present = new Set()) {
   // An old id that is still an item (his edited copy) has its switch for itself.
   const said = (id) =>
     present.has(id) ? undefined : typeof overrides[id] === "boolean" ? overrides[id] : parked[id];
-  const was = item.replaces?.length
-    ? item.replaces
-    : item.aliases.filter((alias) => alias.includes("/"));
-  const enabled = item.aliases.some((id) => said(id) === true)
-    ? true
-    : was.length && was.every((id) => said(id) === false)
-      ? false
-      : item.enabled;
+  // The id it went by itself up to 1.3.5.7: his word about that one is about this one, whatever he said about the others.
+  const itself = said(formerIdOf(item.id));
+  const older = item.aliases.filter((alias) => alias !== formerIdOf(item.id));
+  const was = item.replaces?.length ? item.replaces : older.filter((alias) => alias.includes("/"));
+  const enabled =
+    typeof itself === "boolean"
+      ? itself
+      : older.some((id) => said(id) === true)
+        ? true
+        : was.length && was.every((id) => said(id) === false)
+          ? false
+          : item.enabled;
   if (enabled === item.enabled) return item;
   // What he only ever started himself does not begin to start by itself because a bigger one took it over.
   const started = item.aliases.filter((id) => said(id) === true);
@@ -1642,6 +1700,23 @@ function inheritSwitch(item, overrides, present = new Set()) {
       triggers: (item.triggers || []).map((t) => ({ ...t, enabled: false })),
     };
   return { ...item, enabled };
+}
+
+/**
+ * The id under which 1.3.5.7 knows this shipped item, or "". His switch is kept under that id too: an older version that he
+ * goes back to finds it as he left it, and what he switches there counts here again.
+ */
+function olderKey(id, taken) {
+  const former = formerIdOf(id);
+  return former && legacy.shippedBefore(former) && !taken(former) ? former : "";
+}
+
+/** His own switch of an item, or undefined. The one under its older id wins: only an older version leaves the two apart. */
+function switchOf(item, overrides, present = new Set()) {
+  const older = item.origin === "app" ? olderKey(item.id, (id) => present.has(id)) : "";
+  const parked = isPlain(overrides.prunedToggles) ? overrides.prunedToggles : {};
+  const said = older ? [overrides[older], parked[older]] : [];
+  return said.find((value) => typeof value === "boolean") ?? overrides[item.id];
 }
 
 /** Is this the old name an item goes by: the whole one, or its last part? */
@@ -1655,6 +1730,15 @@ function findByAlias(items, wanted) {
   if (!key) return null;
   const hits = (items || []).filter((item) => isAlias(item, key));
   return hits.find((item) => item.aliases.includes(key)) || hits[0] || null;
+}
+
+/**
+ * The order of the listing: by id, a shipped item where it lay before, right behind an item of the owner's with the same
+ * folder name. Whoever looks for a bare name ("goal-planner", as older workflows and agents say it) takes the first: his.
+ */
+function byPlace(a, b) {
+  const [one, two] = [a, b].map((item) => formerIdOf(item.id) || item.id);
+  return one.localeCompare(two) || b.id.localeCompare(a.id);
 }
 
 function* finalSteps(entry, appRoot, workspaceRoot, state) {
@@ -1681,14 +1765,15 @@ function* finalSteps(entry, appRoot, workspaceRoot, state) {
   }
   entry.shadowHashes = shadowHashes;
   const present = new Set(merged.map((item) => item.id));
-  const items = merged.map((item) =>
-    item.tree === "tools" && Array.isArray(item.actions)
-      ? decorateTool(item, overrides)
-      : overrides[item.id] === undefined
-        ? inheritSwitch(item, overrides, present)
-        : { ...item, enabled: Boolean(overrides[item.id]) },
-  );
-  items.sort((a, b) => a.id.localeCompare(b.id));
+  const items = merged.map((item) => {
+    if (item.tree === "tools" && Array.isArray(item.actions)) return decorateTool(item, overrides);
+    // With no word under its id of today, inheritSwitch reads the older ones, that of 1.3.5.7 first.
+    const said = overrides[item.id] === undefined ? undefined : switchOf(item, overrides, present);
+    return said === undefined
+      ? inheritSwitch(item, overrides, present)
+      : { ...item, enabled: Boolean(said) };
+  });
+  items.sort(byPlace);
   index.stats.finals += 1;
   entry.final = {
     token,
@@ -2026,7 +2111,7 @@ function toggleKey(listing, id) {
  * own switches, so "off" turns every action off and "on" brings the toolkit back to its
  * defaults; an action whose default is off is never switched on that way.
  */
-function applyToggle(record, change, resolved) {
+function applyToggle(record, change, resolved, listing = null) {
   const { key, item } = resolved;
   if (change.enabled === null || change.reset === true) {
     delete record[key];
@@ -2035,6 +2120,8 @@ function applyToggle(record, change, resolved) {
     // Back to how it ships: what was said about the ones it took over goes too, or it would count again.
     if (item && Array.isArray(item.aliases))
       for (const alias of item.aliases) {
+        // An old name that is an item of his own now keeps its switch.
+        if (listing && findExactIn(listing, alias)) continue;
         delete record[alias];
         if (isPlain(record.prunedToggles)) delete record.prunedToggles[alias];
       }
@@ -2042,6 +2129,14 @@ function applyToggle(record, change, resolved) {
   }
   const on = Boolean(change.enabled);
   record[key] = on;
+  const older =
+    item?.origin === "app" && key === item.id
+      ? olderKey(key, (id) => Boolean(listing && findExactIn(listing, id)))
+      : "";
+  if (older) {
+    record[older] = on;
+    if (isPlain(record.prunedToggles)) delete record.prunedToggles[older];
+  }
   if (item && key === item.id) {
     for (const action of item.actions || []) {
       const actionKey = `${item.id}#${action.name}`;
@@ -2202,7 +2297,7 @@ function setEnabledMany(roots, changes) {
   const written = editState(workspaceRoot, (record) => {
     if (listing && !own(record, "_toolsSchema")) migrateToolToggles(record, listing);
     for (const { change, resolved } of plan) {
-      applyToggle(record, change, resolved);
+      applyToggle(record, change, resolved, listing);
       applied.push({
         id: String(change.id),
         key: resolved.key,
@@ -2585,6 +2680,12 @@ function nextVersion(version) {
   return parts.join(".");
 }
 
+/** Is this folder of the owner's only what an update left behind (legacy-items.cjs), so that a new item may lie there? */
+const isLeftover = (workspaceRoot, id, dir) =>
+  !trust.trustOf(workspaceRoot, id) &&
+  !own(readOverrides(workspaceRoot).forks, id) &&
+  legacy.isLeftBehind(id, dir);
+
 /** The place a new item gets: its own, or beside the one that ships with FRIDAY under that id, unless `replace`. */
 function placeOf(roots, tree, segment, slug, replace) {
   const { appRoot, workspaceRoot } = roots;
@@ -2592,13 +2693,25 @@ function placeOf(roots, tree, segment, slug, replace) {
   const ships = (seg, name) =>
     Boolean(appRoot) &&
     path.resolve(appRoot) !== path.resolve(workspaceRoot) &&
-    names.some((file) => fs.existsSync(path.join(appRoot, tree, seg, name, file)));
-  if (
-    replace ||
-    !ships(segment, slug) ||
-    fs.existsSync(packDir(workspaceRoot, tree, segment, slug))
-  )
-    return { segment, slug, shipped: ships(segment, slug), renamedFrom: null };
+    [seg, ...(seg === FORMER_HOMES[tree] ? [SHIPPED_HOME] : [])].some((place) =>
+      names.some((file) => fs.existsSync(path.join(appRoot, tree, place, name, file))),
+    );
+  const id = `${tree}/${segment}/${slug}`;
+  const dir = packDir(workspaceRoot, tree, segment, slug);
+  const here = fs.existsSync(dir) && !isLeftover(workspaceRoot, id, dir);
+  if (replace || !ships(segment, slug) || here) {
+    // His own item that only has the name of a shipped one stands in for nothing.
+    const state = readOverrides(workspaceRoot);
+    const his =
+      here &&
+      segment === FORMER_HOMES[tree] &&
+      !isCopyOfShipped(
+        { id, provenance: null },
+        isPlain(state.forks) ? state.forks : {},
+        trust.read(workspaceRoot).items,
+      );
+    return { segment, slug, shipped: ships(segment, slug) && !his, renamedFrom: null };
+  }
   return {
     segment: DEFAULT_SEGMENT[tree],
     slug: `${slug}-custom`,
@@ -2784,7 +2897,9 @@ function placeInstalled(roots, item, options) {
     ...(renamedFrom ? { renamedFrom } : {}),
   };
 
-  const existing = fs.existsSync(dir);
+  const there = fs.existsSync(dir);
+  // What an update left in his folder is kept as an old version and makes room, without a question.
+  const existing = there && !isLeftover(workspaceRoot, id, dir);
   const old = existing ? lifecycle.loadPack(dir, tree, id) : null;
   const current = old?.ok ? old.manifest : existing ? kinds.manifestIn(dir, tree).manifest : null;
   const row = trust.trustOf(workspaceRoot, id);
@@ -2826,7 +2941,7 @@ function placeInstalled(roots, item, options) {
   // Text that reads as an order to the model keeps the item out of the model's catalogue until the owner clears it.
   const warnings = toolPack.scanDescriptions(manifest);
   if (warnings.length) pending.warnings = warnings;
-  if (existing) {
+  if (there) {
     const kept = lifecycle.archiveVersion(
       roots,
       id,
@@ -2926,12 +3041,17 @@ function installPack(roots, pack, hint, options = {}) {
   // A full id ("agents/custom/x") says its place too, so an edit lands on the item it edits.
   const [idTree, idSegment, idName] = String(pack.id || "").split("/");
   const asked = pack.segment || (tree !== "tools" && idTree === tree && idName ? idSegment : "");
-  const segment = TREES[tree].segments.includes(asked) ? asked : DEFAULT_SEGMENT[tree];
+  // `core` is FRIDAY's own: what he adds or edits lies in his folder, which no update and no build ever touches.
+  const his = asked === SHIPPED_HOME && own(FORMER_HOMES, tree) ? FORMER_HOMES[tree] : asked;
+  const place = TREES[tree].segments.includes(his) ? his : DEFAULT_SEGMENT[tree];
   const slug = slugify(pack.slug || pack.id || pack.name, kinds.KINDS[tree]?.noun);
   if (!slug) return { ok: false, error: "The pack needs an id." };
   // The id becomes a folder name: never one that points elsewhere or that Windows cannot hold.
   if (!/^[a-z0-9_]/.test(slug) || slug.length > 100 || isUnsafeSegment(slug))
     return { ok: false, error: `"${slug}" cannot be used as an id.` };
+  // A copy an older FRIDAY put into `core` for him stays where it is.
+  const segment =
+    place !== asked && trust.trustOf(workspaceRoot, `${tree}/${asked}/${slug}`) ? asked : place;
   // Where the pack came from. The value comes from the trusted `options` argument of an
   // internal caller; the pack body (a web or marketplace file) may claim only "forge", and
   // nobody can claim "release-content": only Update content (importer.cjs) writes that mark,
@@ -3248,6 +3368,13 @@ function uninstallPack({ workspaceRoot, appRoot, keyRoot }, id, { data } = {}) {
     return { ok: false, error: String(error?.message || error) };
   }
   removeTree(gone);
+  // The shipped plugin with the name of his own one keeps to its own folder (plugins.cjs dataDirFor), so what he keeps here
+  // is not read or written by it.
+  if (hasData && !removeData && tree === "plugins" && shippedIdOf(id) && legacy.isOnlyHis(id))
+    if (findExact(appRoot, "app", shippedIdOf(id)))
+      fs.mkdirSync(path.join(path.dirname(saved), `core__${path.basename(saved)}`), {
+        recursive: true,
+      });
   if (hasData && removeData) {
     removeTree(saved);
     // The copy a safe write keeps beside the file holds the same records.
@@ -3324,23 +3451,37 @@ async function installFromUrl(roots, url) {
 function findItem(root, origin, id) {
   const key = String(id || "").toLowerCase();
   if (!root || !key) return null;
-  return scanRoot(root, origin, [root]).find((item) => item.id.toLowerCase() === key) || null;
+  const items = scanRoot(root, origin, [root], { shippedOnly: origin === "app" });
+  return items.find((item) => item.id.toLowerCase() === key) || null;
 }
 
 /** The scanned item with exactly this id in one root; when several carry it, the last one (as list() does). */
 function findExact(root, origin, id) {
   const wanted = String(id || "");
   if (!root || !wanted) return null;
-  const hits = scanRoot(root, origin, [root]).filter((item) => item.id === wanted);
+  const items = scanRoot(root, origin, [root], { shippedOnly: origin === "app" });
+  const hits = items.filter((item) => item.id === wanted);
   return hits.length ? hits[hits.length - 1] : null;
 }
 
-/** What a fork record says about the built-in it stands before, as it ships today; null when nothing ships with this id. */
-function forkOf(appRoot, id, now) {
-  const builtIn = findItem(appRoot, "app", id);
-  if (!builtIn || builtIn.id !== id) return null;
+/**
+ * The shipped item his item `id` stands for: the one with this id, or the one whose copy it is in his own folder (`forks`
+ * is his record of those). `free` also answers for a copy that is not made yet.
+ */
+function shippedFor(appRoot, id, { forks = {}, free = false } = {}) {
+  if (!appRoot) return null;
+  const same = findExact(appRoot, "app", id);
+  if (same || !shippedIdOf(id)) return same;
+  if (!free && !own(forks, id) && !legacy.shippedBefore(id)) return null;
+  return findExact(appRoot, "app", shippedIdOf(id));
+}
+
+/** What a fork record says about the built-in it stands before, as it ships today; null when it stands before none. */
+function forkOf(appRoot, id, now, options) {
+  const builtIn = shippedFor(appRoot, id, options);
+  if (!builtIn) return null;
   const shipped = builtinsSync.readBuiltins(appRoot);
-  const known = shipped.ok ? shipped.byId.get(id.toLowerCase()) : null;
+  const known = shipped.ok ? shipped.byId.get(builtIn.id.toLowerCase()) : null;
   return {
     baseVersion: builtIn.version,
     baseSha256: known ? known.sha256 : builtinsSync.itemHash(builtIn.path),
@@ -3351,40 +3492,55 @@ function forkOf(appRoot, id, now) {
 /** Records that the workspace copy of a built-in is the owner's fork, cut from today's built-in. */
 function recordFork({ appRoot, workspaceRoot }, id, now = Date.now) {
   if (!workspaceRoot) return { ok: false, error: "No FRIDAY workspace is selected." };
-  const builtIn = findItem(appRoot, "app", id);
+  const builtIn = findItem(appRoot, "app", id) || shippedFor(appRoot, id, { free: true });
   if (!builtIn) return { ok: false, error: "That is not a built-in capability." };
-  const fork = forkOf(appRoot, builtIn.id, now);
+  // The copy lies in the owner's folder, or, made by an older FRIDAY, where the shipped one does.
+  const kept = [builtIn.id, formerIdOf(builtIn.id)].find(
+    (one) => one && one.toLowerCase() === String(id).toLowerCase(),
+  );
+  const copyId = kept || builtIn.id;
+  const fork = forkOf(appRoot, copyId, now, { free: true });
   // Through editState like every other writer: a damaged record with no backup, or one from a
   // newer FRIDAY, is refused instead of being rebuilt around this one fork.
   const written = editState(workspaceRoot, (value) => {
     const state = upgradeState(value);
-    state.forks[builtIn.id] = fork;
+    state.forks[copyId] = fork;
+    // His copy has the switch of the one it stands for, until he gives it its own.
+    if (typeof state[copyId] !== "boolean" && typeof state[builtIn.id] === "boolean")
+      state[copyId] = state[builtIn.id];
     return state;
   });
   if (!written.ok) return { ok: false, error: written.error };
   // His copy is his: it counts with the bytes it has now, and a later change by hand waits for a test like any other.
-  const copy = path.join(workspaceRoot, path.relative(appRoot, builtIn.path));
+  const copy =
+    copyId === builtIn.id
+      ? path.join(workspaceRoot, path.relative(appRoot, builtIn.path))
+      : path.join(workspaceRoot, ...copyId.split("/"));
   const pack =
     kinds.kindOf(builtIn.tree) && contains(workspaceRoot, copy) && fs.existsSync(copy)
-      ? lifecycle.loadPack(copy, builtIn.tree, builtIn.id)
+      ? lifecycle.loadPack(copy, builtIn.tree, copyId)
       : null;
   if (pack?.ok)
-    trust.setTrust(workspaceRoot, builtIn.id, {
+    trust.setTrust(workspaceRoot, copyId, {
       status: "owner",
       sha256: pack.sha256,
       risk: pack.derived,
       at: now(),
     });
-  return { ok: true, id: builtIn.id };
+  return { ok: true, id: copyId };
 }
 
-/** Copies a built-in into the workspace (never over an existing copy) and records the fork. */
+/** Copies a built-in into the owner's folder (never over an existing copy) and records the fork. */
 function forkBuiltin({ appRoot, workspaceRoot }, id, now = Date.now) {
   invalidate(); // the tree changes in here; the index re-reads it at the next list()
   if (!workspaceRoot) return { ok: false, error: "No FRIDAY workspace is selected." };
   const builtIn = findItem(appRoot, "app", id);
   if (!builtIn) return { ok: false, error: "That is not a built-in capability." };
-  const target = path.join(workspaceRoot, path.relative(appRoot, builtIn.path));
+  const former = formerIdOf(builtIn.id);
+  const target = path.join(
+    workspaceRoot,
+    ...(former ? former.split("/") : [path.relative(appRoot, builtIn.path)]),
+  );
   if (!contains(workspaceRoot, target))
     return { ok: false, error: "Refusing to write outside the workspace." };
   if (fs.existsSync(target))
@@ -3395,8 +3551,8 @@ function forkBuiltin({ appRoot, workspaceRoot }, id, now = Date.now) {
   } catch (error) {
     return { ok: false, error: String(error?.message || error) };
   }
-  const recorded = recordFork({ appRoot, workspaceRoot }, builtIn.id, now);
-  return recorded.ok ? { ok: true, id: builtIn.id, path: target } : recorded;
+  const recorded = recordFork({ appRoot, workspaceRoot }, former || builtIn.id, now);
+  return recorded.ok ? { ok: true, id: recorded.id, path: target } : recorded;
 }
 
 /**
@@ -3408,7 +3564,9 @@ function resetBuiltin({ appRoot, workspaceRoot }, id, { now = Date.now } = {}) {
   invalidate(); // the tree changes in here; the index re-reads it at the next list()
   if (!workspaceRoot) return { ok: false, error: "No FRIDAY workspace is selected." };
   // The copy is resolved the way list() does: the exact id, and the last scanned one wins.
-  if (!findExact(appRoot, "app", id))
+  const { forks } = readOverrides(workspaceRoot);
+  const row = trust.trustOf(workspaceRoot, id);
+  if (!shippedFor(appRoot, id, { forks, free: isPlain(row?.shadowedSwitches) }))
     return { ok: false, error: "That is not a built-in capability." };
   const copy = findExact(workspaceRoot, "workspace", id);
   if (!copy) return { ok: false, error: "There is no copy of it in this workspace." };
@@ -3442,7 +3600,7 @@ function resetBuiltin({ appRoot, workspaceRoot }, id, { now = Date.now } = {}) {
     delete record.forks[copy.id];
     return true;
   });
-  if (trust.trustOf(workspaceRoot, copy.id)) trust.setTrust(workspaceRoot, copy.id, null);
+  if (row) trust.setTrust(workspaceRoot, copy.id, null);
   // `backup` is the absolute folder, for the main process only (publicResetResult drops it
   // before anything goes to a window). `undo` is what a caller records in the undo journal: the
   // id and the backup's name under <workspace>/backup; resolveUndo re-derives both paths.
@@ -3531,6 +3689,10 @@ function migrateWorkspace({ appRoot, workspaceRoot }, now = Date.now) {
   const report = { ok: true, moved: [], versions: [], problems: [] };
   if (!workspaceRoot || !fs.existsSync(workspaceRoot)) return report;
   const apart = appRoot && path.resolve(appRoot) !== path.resolve(workspaceRoot);
+  // The FRIDAY folder may be the source folder too (update:root lays the sources over it, and the app is built from it).
+  // What looks like a private copy there is the source itself, or what an update left behind: it stays where it is, and
+  // the listing passes it by.
+  const source = fridayPaths.isFridayCheckout(workspaceRoot);
   const stamp = new Date(now()).toISOString().replace(/[-:.]/g, "").replace("Z", "");
   const { renameWithRetry } = require("./archive-safe.cjs");
   const known = readStateFile(workspaceRoot);
@@ -3541,12 +3703,13 @@ function migrateWorkspace({ appRoot, workspaceRoot }, now = Date.now) {
     editState(workspaceRoot, (value) => {
       const record = upgradeState(value);
       if (typeof record[id] !== "boolean" && manifest) record[id] = manifest.enabled !== false;
-      const fork = own(record.forks, id) ? null : forkOf(appRoot, id, now);
+      const fork = own(record.forks, id) ? null : forkOf(appRoot, id, now, record);
       if (fork) record.forks[id] = fork;
       return record;
     });
   for (const tree of ["plugins", "skills"])
     for (const segment of TREES[tree].segments) {
+      if (source && !isOwnerSegment(tree, segment)) continue;
       const home = path.join(workspaceRoot, tree, segment);
       let names = [];
       try {
@@ -3573,6 +3736,7 @@ function migrateWorkspace({ appRoot, workspaceRoot }, now = Date.now) {
             report.versions.push(id);
           const forked = isPlain(state.forks) && own(state.forks, id);
           if (!apart || forked || trust.trustOf(workspaceRoot, id)) continue;
+          if (source && !first) continue;
           const shipped = shippedTwin(appRoot, tree, name);
           const manifest = kinds.manifestIn(dir, tree).manifest || {};
           const pack = lifecycle.loadPack(dir, tree, id);
@@ -3582,12 +3746,25 @@ function migrateWorkspace({ appRoot, workspaceRoot }, now = Date.now) {
             // An older copy of something that ships steps back; an "off" the owner gave it is still his "off".
             else if (
               shipped &&
+              (shipped.id === id || !shippedIdOf(id) || legacy.shippedBefore(id)) &&
               manifest.enabled === false &&
+              typeof state[id] !== "boolean" &&
               typeof state[shipped.id] !== "boolean"
             )
               editState(workspaceRoot, (record) => {
                 record[shipped.id] = false;
               });
+            continue;
+          }
+          if (source) {
+            // An older FRIDAY wrote a switch into the folder itself; the id it had then keeps his word (inheritSwitch).
+            const said = manifest.enabled;
+            if (first && typeof state[id] !== "boolean" && typeof said === "boolean")
+              // A skill that was never touched has no time in it; an "off" with one is his, whatever it shipped as.
+              if (said === legacy.shippedOff(tree, name) || (!said && manifest.updatedAt))
+                editState(workspaceRoot, (record) => {
+                  record[id] = said;
+                });
             continue;
           }
           let backup = path.join(
@@ -3611,7 +3788,9 @@ function migrateWorkspace({ appRoot, workspaceRoot }, now = Date.now) {
             }
             if (typeof record[shipped.id] !== "boolean" && typeof said === "boolean")
               record[shipped.id] = said;
-            if (id !== shipped.id) delete record[id];
+            // Under the id it had it stays readable for an older version (switchOf).
+            if (formerIdOf(shipped.id) === id && typeof said === "boolean") record[id] = said;
+            else if (id !== shipped.id) delete record[id];
           });
           report.moved.push(id);
         } catch (error) {
@@ -3786,6 +3965,7 @@ module.exports = {
   getById,
   currentId,
   inheritSwitch,
+  switchOf,
   derived,
   findIn,
   findByAlias,

@@ -34,7 +34,7 @@
     "बिक्री और खरीद बिल जीएसटी के साथ दिखाओ"
   ],
   "home": { "action": "overview", "view": "sum" },
-  "workflows": ["workflows/saved/invoice-to-register", "workflows/saved/gst-return-calendar"],
+  "workflows": ["workflows/core/invoice-to-register", "workflows/core/gst-return-calendar"],
   "actions": {
     "overview": {
       "title": "The month with GST",

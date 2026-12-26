@@ -106,7 +106,7 @@
       "id": "bills",
       "label": "Bills of the next days",
       "kind": "plugin",
-      "ref": "plugins/installed/bill-radar",
+      "ref": "plugins/core/bill-radar",
       "action": "bills_due",
       "args": {
         "days": 3

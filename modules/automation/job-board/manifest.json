@@ -35,7 +35,7 @@
     "किन आवेदनों में फॉलो अप करना है बताओ"
   ],
   "home": { "view": "seen" },
-  "workflows": ["workflows/saved/career-prep-chain"],
+  "workflows": ["workflows/core/career-prep-chain"],
   "actions": {
     "overview": {
       "title": "All applications",

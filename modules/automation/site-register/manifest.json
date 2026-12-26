@@ -36,9 +36,9 @@
   ],
   "home": { "view": "seen" },
   "workflows": [
-    "workflows/saved/site-daily-report",
-    "workflows/saved/construction-weekly-pack",
-    "workflows/saved/tender-check"
+    "workflows/core/site-daily-report",
+    "workflows/core/construction-weekly-pack",
+    "workflows/core/tender-check"
   ],
   "actions": {
     "overview": {

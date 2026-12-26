@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { writePlugin as writeInstalled } from "./helpers/workspace-plugins";
+import { removeReleased } from "./helpers/released";
 
 const require = createRequire(import.meta.url);
 const plugins = require("../../electron/plugins.cjs");
@@ -32,7 +33,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await plugins.stopAll("test");
-  fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  await removeReleased(root);
 });
 
 describe("workspace plugin host", () => {

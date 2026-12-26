@@ -31,6 +31,7 @@
  */
 const fs = require("node:fs");
 const path = require("node:path");
+const { OWNER_SEGMENTS } = require("../electron/friday-contract.cjs");
 
 const ROOT = path.resolve(__dirname, "..");
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
@@ -378,7 +379,11 @@ const UNREGISTERED_OK = [
   /^\.lovable\//,
   /^dist/,
   /^\.pytest_cache\//,
-  /^skills\/(?:core|custom)\/[^/]+\/(?:SKILL|references\/[^/]+)\.md$/, // what a skill reads at work: part of its pack, listed in docs/FRIDAY_SKILLS.md
+  /^skills\/core\/[^/]+\/(?:SKILL|references\/[^/]+)\.md$/, // what a skill reads at work: part of its pack, listed in docs/FRIDAY_SKILLS.md
+  // The owner's own folders: what lies there is his (or was left behind by an update), never a document of the project.
+  ...Object.entries(OWNER_SEGMENTS).map(
+    ([tree, segments]) => new RegExp(`^${tree}/(?:${segments.join("|")})/[^/]+/`),
+  ),
   /^CLAUDE\.md$/, // one-line `@AGENTS.md` import, never a second copy of AGENTS.md
   /^recovery\/[^/]+\.md$/, // Main Safety Recovery preservation records, not product documentation
 ];
@@ -488,15 +493,16 @@ function skillsCatalogBlock() {
       .replace(/\|/g, "/")
       .replace(/\s+/g, " ")
       .trim();
-  const core = folders("skills/core", "skill.json");
-  const custom = folders("skills/custom", "skill.json");
+  const skills = folders("skills/core", "skill.json");
+  const core = skills.filter((s) => s.parts?.length);
+  const custom = skills.filter((s) => !s.parts?.length);
   const agents = folders("agents/system", "manifest.json");
   const lines = [
     SKILLS_START,
     "",
-    `${core.length + custom.length} skills ship: ${core.length} tool-rich skills in \`skills/core/\` and ${custom.length} template skills in \`skills/custom/\`; ${agents.length} system agents in \`agents/system/\` use them.`,
+    `${skills.length} skills ship in \`skills/core/\`: ${core.length} tool-rich skills and ${custom.length} template skills; ${agents.length} system agents in \`agents/system/\` use them.`,
     "",
-    "### Tool-rich skills (`skills/core/`)",
+    "### Tool-rich skills",
     "",
     "| Skill | Id | Category | Tools inside | Phrases that reach it |",
     "| --- | --- | --- | --- | --- |",
@@ -510,7 +516,7 @@ function skillsCatalogBlock() {
   }
   const byCat = new Map();
   for (const s of custom) byCat.set(s.category, [...(byCat.get(s.category) || []), s]);
-  lines.push("", "### Template skills (`skills/custom/`)", "");
+  lines.push("", "### Template skills", "");
   for (const [cat, list] of [...byCat.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
     lines.push(
       `#### ${cat} (${list.length})`,

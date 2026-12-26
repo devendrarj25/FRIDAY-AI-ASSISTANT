@@ -24,7 +24,7 @@
     "परीक्षा के लिए आज की पढ़ाई दिखाओ"
   ],
   "home": { "action": "overview", "view": "sum" },
-  "workflows": ["workflows/saved/study-daily", "workflows/saved/exam-countdown"],
+  "workflows": ["workflows/core/study-daily", "workflows/core/exam-countdown"],
   "actions": {
     "overview": {
       "title": "Today in the study room",
@@ -38,8 +38,8 @@
       },
       "example": {},
       "uses": [
-        "plugins/installed/study-companion#study_today",
-        "plugins/installed/study-companion#exams",
+        "plugins/core/study-companion#study_today",
+        "plugins/core/study-companion#exams",
         "tools/knowledge/study-cards#decks",
         "tools/knowledge/study-cards#progress"
       ]
@@ -77,7 +77,7 @@
         }
       },
       "example": { "name": "Physics", "date": "2099-02-10", "hours": 40 },
-      "uses": ["plugins/installed/study-companion#add_exam"]
+      "uses": ["plugins/core/study-companion#add_exam"]
     },
     "exam_remove": {
       "title": "Remove an exam",
@@ -98,7 +98,7 @@
         }
       },
       "example": { "name": "Physics" },
-      "uses": ["plugins/installed/study-companion#remove_exam"]
+      "uses": ["plugins/core/study-companion#remove_exam"]
     },
     "cards_look": {
       "title": "Make cards from my notes",
@@ -333,7 +333,7 @@
         }
       },
       "example": { "minutes": 45, "subject": "Physics" },
-      "uses": ["plugins/installed/study-companion#log_study"]
+      "uses": ["plugins/core/study-companion#log_study"]
     }
   },
   "views": [

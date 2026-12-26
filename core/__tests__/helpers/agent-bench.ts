@@ -22,7 +22,8 @@ import {
   runAgentAsTool,
   setAgentDoors,
 } from "../../../src/lib/friday/self/agent-task";
-import { makeTemp, removeTemp } from "./temp-dir";
+import { removeReleased } from "./released";
+import { makeTemp } from "./temp-dir";
 
 // The electron side answers loose JSON; each test pins the fields it reads.
 type Json = Record<string, any>;
@@ -65,7 +66,7 @@ export type AgentBench = {
   run: (agent: string, said: string, mode?: "look" | "act") => Promise<AgentRunRecord>;
   tool: (use: string, args?: Json) => Promise<Json>;
   undo: (id: string) => Promise<{ ok: boolean; restored: number }>;
-  close: () => void;
+  close: () => Promise<void>;
 };
 
 export function openAgentBench(now: number): AgentBench {
@@ -124,10 +125,10 @@ export function openAgentBench(now: number): AgentBench {
         waitMs: 90_000,
       }),
     undo: (id) => agentFiles.undo(root, id),
-    close: () => {
+    close: async () => {
       setAgentDoors(null);
       vi.unstubAllGlobals();
-      removeTemp(root);
+      await removeReleased(root);
     },
   };
   personalDesk.reset();

@@ -12,6 +12,7 @@
 import type { WorkflowPackManifest } from "../brain/workflow-forge";
 import type { WorkflowRunRecord } from "../brain/workflow-engine";
 import { normalizeTriggers, type TriggerKind, type WorkflowTrigger } from "../brain/workflow-model";
+import { formerIdOf, heldFor } from "../moved-ids";
 import { readLocalState, writeState } from "../persist";
 import { describeSchedule, runDueWorkflows, startByItself } from "./workflow-schedule";
 import type { ScheduleGate, ScheduleHost, StartReason } from "./workflow-schedule";
@@ -40,12 +41,14 @@ function readTriggerState(): TriggerState {
 }
 
 /** When FRIDAY stopped starting this workflow by itself, or 0. */
-export const workflowPause = (id: string): number => readTriggerState().paused[id] ?? 0;
+export const workflowPause = (id: string): number => heldFor(readTriggerState().paused, id) ?? 0;
 /** The owner turns the triggers of a paused workflow on again. */
 export function resumeTriggers(id: string): void {
   const state = readTriggerState();
-  delete state.paused[id];
-  delete state.failures[id];
+  for (const one of [id, formerIdOf(id)]) {
+    delete state.paused[one];
+    delete state.failures[one];
+  }
   writeState(KEY, state);
 }
 
@@ -469,7 +472,7 @@ export class WorkflowTriggerWatch {
     if (this.host.gate().halted) return;
     await this.host.resumeDue?.(now);
     await runDueWorkflows(this.scheduleHost(), this.host.gate(), now, this.host.schedule, (id) =>
-      Boolean(this.state.read().paused[id]),
+      Boolean(heldFor(this.state.read().paused, id)),
     );
     await this.lookAtBattery(now);
     await this.lookAtNetwork(now);
@@ -621,9 +624,9 @@ export class WorkflowTriggerWatch {
   ): Promise<void> {
     const gate = this.host.gate();
     const state = this.state.read();
-    if (gate.halted || state.paused[pack.id]) return;
+    if (gate.halted || heldFor(state.paused, pack.id)) return;
     const key = `${pack.id}#${index}`;
-    const last = state.fired[key];
+    const last = heldFor(state.fired, key);
     if (last !== undefined && !sameOccasion) {
       if (trigger.minGapMinutes && event.at - last < trigger.minGapMinutes * 60_000) return;
       if (trigger.oncePerDay && new Date(last).toDateString() === new Date(event.at).toDateString())
@@ -688,9 +691,10 @@ export class WorkflowTriggerWatch {
   ): void {
     const state = this.state.read();
     const worked = result.ok || result.state === "waiting";
-    const count = worked || result.state === "stopped" ? 0 : (state.failures[pack.id] ?? 0) + 1;
+    const count =
+      worked || result.state === "stopped" ? 0 : (heldFor(state.failures, pack.id) ?? 0) + 1;
     const pause = count >= PAUSE_AFTER;
-    if ((state.failures[pack.id] ?? 0) !== count || pause)
+    if ((heldFor(state.failures, pack.id) ?? 0) !== count || pause)
       this.state.write({
         ...state,
         failures: { ...state.failures, [pack.id]: count },

@@ -1,4 +1,5 @@
 // FRIDAY · plugins barrel
+export * from "./core";
 export * from "./installed";
 export * from "./marketplace";
 export * from "./manifests";

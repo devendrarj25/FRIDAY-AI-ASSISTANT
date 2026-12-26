@@ -6,10 +6,11 @@
  * "no" and is routed to a notification. The real functions are cut out of electron/main.cjs and run here with their
  * collaborators replaced, because the entry point itself cannot be loaded.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createRequire } from "node:module";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { makeTemp, removeTemp } from "./helpers/temp-dir";
 
 const require_ = createRequire(import.meta.url);
 const gate = require_("../../electron/tool-gate.cjs") as {
@@ -71,6 +72,7 @@ function build<T>(source: string, name: string, deps: Deps): T {
     plugins: { emitEvent: () => undefined, guardTool: async () => ({ ok: true }) },
     unwatchedCall: { getStore: () => undefined },
     ruleOfOldName: () => "",
+    otherRuleName: () => "",
     ...deps,
   };
   const names = Object.keys(world);
@@ -100,9 +102,111 @@ function weighing(deps: Deps) {
   );
 }
 
+describe("a rule on a shipped item that moved out of the owner's folder", () => {
+  it("still holds as it was, deny and ask alike, until he sets one for the id of today", () => {
+    const former = build<(key: string, policy: Record<string, string>) => string>(
+      extract("function otherRuleName(key, policy) {"),
+      "otherRuleName",
+      {
+        require: createRequire(resolve(__dirname, "../../electron/main.cjs")),
+        getWorkspaceRoot: () => "",
+      },
+    );
+    expect(former("plugins/core/bill-radar#add_bill", {})).toBe(
+      "plugins/installed/bill-radar#add_bill",
+    );
+    expect(former("plugin:workflows/core/x:on-error", {})).toBe(
+      "plugin:workflows/saved/x:on-error",
+    );
+    expect(former("bash", {})).toBe("");
+    const weigh = (policy: Record<string, string>) => {
+      const deps: Deps = {
+        strongerRisk,
+        strictestStoredChoice,
+        toolPolicy: () => policy,
+        otherRuleName: former,
+        toolAuthority: { decide: (name: string, _t: string, own: any) => own[name] ?? "ask" },
+        applyOwnerPermissionOverlay: (_k: string, _t: string, decision: string) => decision,
+        ownerAutonomyState: () => ({ dial: "balanced", halted: false }),
+        toolGate: { gateDecision: (given: unknown) => given },
+      };
+      return build<(name: string, risk: string, keys: string[]) => { stored: string }>(
+        extract("function weighToolCall(name, risk, policyKeys = []) {"),
+        "weighToolCall",
+        deps,
+      )("plugins/core/x#run", "write", ["plugins/core/x"]).stored;
+    };
+    expect(weigh({ "plugins/installed/x": "deny" })).toBe("deny");
+    expect(weigh({ "plugins/installed/x#run": "ask" })).toBe("ask");
+    expect(weigh({ "plugins/installed/x": "deny", "plugins/core/x": "ask" })).toBe("ask");
+    expect(weigh({})).toBe("");
+  });
+
+  /** The real function in a folder where `plugins/installed/x` is his copy of the shipped one. */
+  function besideHisCopy() {
+    const root = makeTemp("friday-rules-");
+    mkdirSync(resolve(root, "config"));
+    writeFileSync(
+      resolve(root, "config/capabilities.json"),
+      JSON.stringify({ schema: 2, forks: { "plugins/installed/x": { baseVersion: "1" } } }),
+    );
+    onTestFinished(() => removeTemp(root));
+    return build<(key: string, policy: Record<string, string>) => string>(
+      extract("function otherRuleName(key, policy) {"),
+      "otherRuleName",
+      {
+        require: createRequire(resolve(__dirname, "../../electron/main.cjs")),
+        getWorkspaceRoot: () => root,
+      },
+    );
+  }
+
+  it("a no holds for his own copy too, an Allow never does", () => {
+    const other = besideHisCopy();
+    const ships = "plugins/core/x#run";
+    expect(other("plugins/installed/x#run", { [ships]: "deny" })).toBe(ships);
+    expect(other("plugins/installed/x#run", { [ships]: "allow" })).toBe("");
+    expect(other("plugins/installed/y#run", { "plugins/core/y#run": "deny" })).toBe("");
+  });
+
+  it("is changed under the name it has, so there is one rule and an older version reads it", () => {
+    const set = (before: Record<string, string>, name: string, decision: string) => {
+      let handler: (
+        event: unknown,
+        name: string,
+        decision: string,
+      ) => { policy: unknown } = () => ({
+        policy: null,
+      });
+      build(
+        `${extract('ipcMain.handle("permissions:set-tool-policy", (_e, name, decision) => {')});`,
+        "undefined",
+        {
+          ipcMain: { handle: (_name: string, fn: typeof handler) => (handler = fn) },
+          toolPolicy: () => before,
+          toolAuthority,
+          readSettings: () => ({}),
+          writeSettingsAsync: () => undefined,
+          otherRuleName: besideHisCopy(),
+        },
+      );
+      return handler({}, name, decision).policy;
+    };
+    const [old, now] = ["workflows/saved/x", "workflows/core/x"];
+    expect(set({ [old]: "deny" }, now, "ask")).toEqual({ [old]: "ask" });
+    expect(set({ [old]: "deny" }, now, "default")).toEqual({});
+    expect(set({}, now, "deny")).toEqual({ [now]: "deny" });
+    // His copy gets a rule of its own.
+    expect(set({ "plugins/core/x": "deny" }, "plugins/installed/x", "ask")).toEqual({
+      "plugins/core/x": "deny",
+      "plugins/installed/x": "ask",
+    });
+  });
+});
+
 describe("a rule on an item that a bigger one took over", () => {
   const now: Record<string, string> = {
-    "skills/custom/com-apology": "skills/custom/message-writer",
+    "skills/custom/com-apology": "skills/core/message-writer",
     "modules/automation/copy-plan": "modules/system/backup-centre",
   };
   const rule = build<(keys: string[], policy: Record<string, string>) => string>(
@@ -113,7 +217,7 @@ describe("a rule on an item that a bigger one took over", () => {
       capabilityIndex: { currentId: (_roots: unknown, id: string) => now[id] ?? id },
     },
   );
-  const writer = ["message-writer", "skills/custom/message-writer"];
+  const writer = ["message-writer", "skills/core/message-writer"];
   it("makes the bigger one ask, by the short id of a skill or the whole one, and nothing else", () => {
     expect(rule(writer, { "com-apology": "deny" })).toBe("ask");
     expect(rule(writer, { "skills/custom/com-apology": "ask" })).toBe("ask");
@@ -123,7 +227,7 @@ describe("a rule on an item that a bigger one took over", () => {
       }),
     ).toBe("ask");
     expect(rule(writer, { "com-apology": "allow", "web.read": "deny" })).toBe("");
-    expect(rule(["web.read", "skills/custom/web.read"], { "com-apology": "deny" })).toBe("");
+    expect(rule(["web.read", "skills/core/web.read"], { "com-apology": "deny" })).toBe("");
   });
   it("comes after a rule on what ships today", () => {
     expect(extract("function weighToolCall(name, risk, policyKeys = []) {")).toContain(

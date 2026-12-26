@@ -12,6 +12,7 @@ import { chooseCapability } from "../../src/lib/friday/brain/capability-choice";
 import { parseCapabilityCommand } from "../../src/lib/friday/brain/tool-commands";
 import { routablePacks } from "../../src/lib/friday/brain/tool-router";
 import { pluginBench } from "./helpers/plugin-bench";
+import { removeReleased } from "./helpers/released";
 
 type Any = any;
 const require_ = createRequire(import.meta.url);
@@ -40,7 +41,7 @@ const HELPERS: Record<string, boolean> = {
   "screen-time-ledger": false,
 };
 const SLUGS = Object.keys(HELPERS);
-const dirOf = (slug: string) => path.join(ROOT, "plugins", "installed", slug);
+const dirOf = (slug: string) => path.join(ROOT, "plugins", "core", slug);
 const manifestOf = (slug: string) =>
   JSON.parse(fs.readFileSync(path.join(dirOf(slug), "plugin.json"), "utf8")) as Any;
 const HINDI = /[\u0900-\u097f]/;
@@ -56,7 +57,7 @@ afterEach(async () => {
   await plugins.stopAll("test");
   plugins.resetRuntime();
   vi.restoreAllMocks();
-  fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  await removeReleased(root);
 });
 
 describe.each(SLUGS)("%s", (slug) => {
@@ -107,7 +108,7 @@ describe.each(SLUGS)("%s", (slug) => {
 
   it("passes the check of the host with the real catalogue", async () => {
     const catalog = capabilities.list({ appRoot: ROOT, workspaceRoot: root }).items;
-    const id = `plugins/installed/${slug}`;
+    const id = `plugins/core/${slug}`;
     const done = await plugins.checkPack({ dir: dirOf(slug) }, { root, id, catalog });
     expect(done.checks.filter((one: Any) => !one.ok)).toEqual([]);
     expect(done.checks.length).toBeGreaterThanOrEqual(doors.length + manifest.hooks.length);
@@ -173,7 +174,7 @@ describe.each(SLUGS)("%s", (slug) => {
       },
     };
     const roots = { appRoot: ROOT, workspaceRoot: root };
-    const id = `plugins/installed/${slug}`;
+    const id = `plugins/core/${slug}`;
     expect(plugins.setEnabled(roots, id, true).ok).toBe(true);
     expect(plugins.setGrant(roots, id, true).ok).toBe(true);
     for (const hook of manifest.hooks.map((one: Any) => one.hook ?? one)) {
@@ -277,7 +278,7 @@ describe("together", () => {
             const command = parseCapabilityCommand(line);
             const best = chooseCapability(line, items, packs)[0];
             const got = command ? `command ${command.command.kind}` : `${best?.id}#${best?.action}`;
-            if (got !== `plugins/installed/${slug}#${tool.name}` || (best?.score ?? 0) < 0.75)
+            if (got !== `plugins/core/${slug}#${tool.name}` || (best?.score ?? 0) < 0.75)
               wrong.push(`${line} → ${got} ${best?.score} (${slug}#${tool.name})`);
           }
       expect(wrong).toEqual([]);

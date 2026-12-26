@@ -2,7 +2,7 @@
 // Study Room: one page over the study cards (Study Cards tool) and the exams (Study Companion plugin). It keeps nothing itself.
 
 const CARDS = "tools/knowledge/study-cards";
-const EXAMS = "plugins/installed/study-companion";
+const EXAMS = "plugins/core/study-companion";
 const ask = (as, tool, args = {}, optional = false) => ({ as, tool, args, optional });
 const asks = (...calls) => ({ ok: true, calls });
 const many = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;

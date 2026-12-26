@@ -33,7 +33,7 @@
     "मेरे फीड और पढ़ने की सूची में नया क्या है"
   ],
   "home": { "action": "overview", "view": "sum" },
-  "workflows": ["workflows/saved/topic-watch"],
+  "workflows": ["workflows/core/topic-watch"],
   "actions": {
     "overview": {
       "title": "What waits to be read",
@@ -60,7 +60,7 @@
         }
       },
       "example": { "show": "unread", "feeds": false },
-      "uses": ["plugins/installed/reading-queue#reading_list", "tools/knowledge/news-feeds#read"]
+      "uses": ["plugins/core/reading-queue#reading_list", "tools/knowledge/news-feeds#read"]
     },
     "save": {
       "title": "Save a page",
@@ -87,7 +87,7 @@
         }
       },
       "example": { "link": "https://example.com/article" },
-      "uses": ["plugins/installed/reading-queue#save_link"],
+      "uses": ["plugins/core/reading-queue#save_link"],
       "phrases": [
         "put {link} on the reading desk",
         "{link} reading desk me rakho",
@@ -120,10 +120,7 @@
         }
       },
       "example": { "part": 1 },
-      "uses": [
-        "plugins/installed/reading-queue#reading_list",
-        "plugins/installed/reading-queue#read_saved"
-      ]
+      "uses": ["plugins/core/reading-queue#reading_list", "plugins/core/reading-queue#read_saved"]
     },
     "choose": {
       "title": "Something for my free time",
@@ -145,7 +142,7 @@
         }
       },
       "example": { "minutes": 15 },
-      "uses": ["plugins/installed/reading-queue#what_to_read"],
+      "uses": ["plugins/core/reading-queue#what_to_read"],
       "phrases": [
         "which saved page fits my free {minutes} minutes",
         "mere paas {minutes} minute hain konsa saved page padhu",
@@ -171,7 +168,7 @@
         }
       },
       "example": { "words": "solar power" },
-      "uses": ["plugins/installed/reading-queue#find_in_reading"],
+      "uses": ["plugins/core/reading-queue#find_in_reading"],
       "phrases": [
         "find {words} in all the pages i saved",
         "mere saved pages me {words} dhundo",
@@ -196,7 +193,7 @@
         }
       },
       "example": { "words": "article" },
-      "uses": ["plugins/installed/reading-queue#mark_read"]
+      "uses": ["plugins/core/reading-queue#mark_read"]
     },
     "remove": {
       "title": "Remove a page",
@@ -216,7 +213,7 @@
         }
       },
       "example": { "words": "article" },
-      "uses": ["plugins/installed/reading-queue#drop_link"]
+      "uses": ["plugins/core/reading-queue#drop_link"]
     },
     "feed": {
       "title": "Follow a feed",
@@ -271,7 +268,7 @@
         }
       },
       "example": { "what": "10.1038/nature12373", "kind": "paper" },
-      "uses": ["tools/knowledge/papers#cite", "plugins/installed/reading-queue#reading_list"]
+      "uses": ["tools/knowledge/papers#cite", "plugins/core/reading-queue#reading_list"]
     }
   },
   "views": [

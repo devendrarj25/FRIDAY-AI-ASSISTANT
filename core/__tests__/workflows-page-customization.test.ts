@@ -29,8 +29,8 @@ describe("Workflows page parts", () => {
   });
 
   it("names no shipped workflow", () => {
-    const root = path.join(process.cwd(), "workflows/saved");
-    for (const slug of fs.readdirSync(root)) expect(all).not.toContain(`workflows/saved/${slug}"`);
+    const root = path.join(process.cwd(), "workflows/core");
+    for (const slug of fs.readdirSync(root)) expect(all).not.toContain(`workflows/core/${slug}"`);
   });
 
   it("filters by how a workflow starts and how long it is", () => {

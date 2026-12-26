@@ -67,7 +67,7 @@ function desktop() {
     companionRemote: async () => state.remote,
     setCompanionRemote: async (on: boolean) => {
       calls.push(["remote", on]);
-      return { ...state.remote, enabled: on, url: "https://pc.ts.net" };
+      return (state.remote = { ...state.remote, enabled: on, url: "https://pc.ts.net" });
     },
     setCompanionEnabled: async (on: boolean) => {
       calls.push(["companion", on]);
@@ -178,6 +178,28 @@ it("finds what is on the network and casts only a real address", async () => {
   await press("Cast to TV");
   expect(said).toHaveBeenCalledWith("It is asleep.");
 });
+
+it("keeps what he switched when a look that began before it answers after it", async () => {
+  desktop();
+  const api = (window as unknown as { friday: { companionRemote: () => Promise<unknown> } }).friday;
+  const before = await api.companionRemote();
+  const late: (() => void)[] = [];
+  let reads = 0;
+  // The first look answers; each later one still holds what was true before the switch.
+  api.companionRemote = () =>
+    (reads += 1) === 1
+      ? Promise.resolve(before)
+      : new Promise((resolve) => late.push(() => resolve(before)));
+  await open("companion");
+  await vi.waitFor(() => expect(late.length).toBeGreaterThan(0), { timeout: 20_000 });
+  await click(
+    byLabel(document.body, "Also reach FRIDAY off this network (private device network)"),
+  );
+  await wait();
+  await act(async () => late.forEach((answer) => answer()));
+  await wait();
+  expect(document.body.textContent).toContain("Tailscale URL: https://pc.ts.net");
+}, 30_000);
 
 it("pairs a phone, switches the way from outside, and unpairs after a question", async () => {
   const { calls, last } = desktop();

@@ -40,6 +40,10 @@ const DRIVE = (usedPercent: number) => () => ({
   drives: [{ drive: "C:", usedPercent, free: usedPercent > 90 ? "8 GB" : "120 GB" }],
 });
 
+const STARTUP = "tools/system/task-manager#startup_apps";
+/** What only Windows can read, as every other system answers it: the bench never reads the PC it runs on. */
+const UNREAD = () => new Error("Windows only.");
+
 const CASES: WorkflowCase[] = [
   {
     id: "weekly-pc-health",
@@ -56,6 +60,9 @@ const CASES: WorkflowCase[] = [
           ok: true,
           answer: "Defender is on.",
         }),
+        "tools/system/windows-repair#diagnose": UNREAD,
+        "tools/system/packages#upgrades": UNREAD,
+        [STARTUP]: UNREAD,
       }),
     think: (prompt) => /Crashes: .+|Startup: .+|Antivirus: .+/g[Symbol.match](prompt)!.join("; "),
     breaks: "system/event-logs#app_crashes",
@@ -142,12 +149,14 @@ const CASES: WorkflowCase[] = [
     setup: (bench) => {
       bench.file("documents/my aadhaar card.txt");
       bench.file("documents/server.pem");
+      bench.fakes[STARTUP] = () => ({ ok: true, count: 3, entries: [] });
     },
     breaks: "filesystem/pc-search#find",
     check: async (result, bench) => {
       expect(texts(result)).toMatch(
-        /Aadhaar: my aadhaar card.txt \(1 \+ 0\)[\s\S]*Key files: documents\/server.pem/,
+        /Aadhaar: my aadhaar card.txt \(1 \+ 0\)[\s\S]*Key files: documents\/server.pem[\s\S]*Programs that start with Windows: 3/,
       );
+      bench.fakes[STARTUP] = UNREAD;
       fs.rmSync(path.join(bench.home, "documents/my aadhaar card.txt"));
       fs.rmSync(path.join(bench.home, "documents/server.pem"));
       const clean = texts(await bench.run("privacy-sweep"));

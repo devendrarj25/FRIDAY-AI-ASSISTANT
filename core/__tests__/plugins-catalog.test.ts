@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { removeReleased } from "./helpers/released";
 
 type Any = any;
 const ROOT = path.resolve(__dirname, "../..");
@@ -16,7 +17,7 @@ const plugins = require_(path.join(ROOT, "electron/plugins.cjs")) as Any;
 const capabilities = require_(path.join(ROOT, "electron/capabilities.cjs")) as Any;
 const permissions = require_(path.join(ROOT, "electron/plugin-permissions.cjs")) as Any;
 
-const INSTALLED = path.join(ROOT, "plugins", "installed");
+const INSTALLED = path.join(ROOT, "plugins", "core");
 const manifests = fs
   .readdirSync(INSTALLED)
   .map((slug) => path.join(INSTALLED, slug, "plugin.json"))
@@ -42,8 +43,7 @@ const temps: string[] = [];
 afterEach(async () => {
   await plugins.stopAll("test");
   plugins.resetRuntime();
-  for (const dir of temps.splice(0))
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  for (const dir of temps.splice(0)) await removeReleased(dir);
 });
 const workspace = () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-plugin-lib-"));
@@ -96,7 +96,7 @@ describe("shipped plugin catalog", () => {
   it("answers to every id of before, in the list, for a switch and for a run", async () => {
     const roots = { appRoot: ROOT, workspaceRoot: workspace() };
     const old = manifests.flatMap(({ m }) =>
-      (m.aliases ?? []).map((id: string) => [id, `plugins/installed/${m.id}`]),
+      (m.aliases ?? []).map((id: string) => [id, `plugins/core/${m.id}`]),
     );
     expect(old).toHaveLength(107);
     expect(new Set(old.map(([id]) => id)).size).toBe(107);
@@ -112,7 +112,7 @@ describe("shipped plugin catalog", () => {
       for (const id of m.replaces ?? []) expect(m.aliases, id).toContain(id);
     expect(plugins.setEnabled(roots, "plugins/installed/weekly-review", false)).toMatchObject({
       ok: true,
-      id: "plugins/installed/friday-insight",
+      id: "plugins/core/friday-insight",
       enabled: false,
     });
     const row = plugins.list(roots).find((one: Any) => one.id.endsWith("/friday-insight"));

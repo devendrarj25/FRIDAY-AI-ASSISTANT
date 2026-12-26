@@ -7,6 +7,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const { lazyModule } = require("./lazy-module.cjs");
+const { shippedIdOf } = require("./friday-contract.cjs");
+const { formerKey } = require("./legacy-items.cjs");
 
 const lifecycle = lazyModule(() => require("./tool-lifecycle.cjs"));
 
@@ -169,6 +171,9 @@ function runs(workspaceRoot, id, limit = 10, { unbounded = false } = {}) {
   // A bare tree name ("skills") asks for every run of that kind.
   const tree = TREES.has(String(id || "")) ? String(id) : "";
   const wanted = tree ? "" : String(id || "");
+  // What ran under the id a shipped item had before is its history too.
+  const before = wanted ? formerKey(workspaceRoot, wanted) : "";
+  const isWanted = (id) => id === wanted || (before !== "" && id === before);
   const rows = [];
   for (const name of [RUN_LOG_OLD, RUN_LOG]) {
     let text = "";
@@ -183,12 +188,7 @@ function runs(workspaceRoot, id, limit = 10, { unbounded = false } = {}) {
         const row = JSON.parse(line);
         if (!row?.id) continue;
         if (tree && treeOf(row.id) !== tree) continue;
-        if (
-          !wanted ||
-          row.id === wanted ||
-          `${row.id}#${row.action}` === wanted ||
-          row.via === wanted
-        )
+        if (!wanted || isWanted(row.id) || isWanted(`${row.id}#${row.action}`) || isWanted(row.via))
           rows.push(row);
       } catch {
         /* a torn line */
@@ -345,10 +345,18 @@ function stats(workspaceRoot) {
   const hit = statsCache.get(workspaceRoot);
   if (hit && hit.stamp === stamp) return hit.value;
   const byId = new Map();
+  // A run under the id a shipped item had before counts for it as well (the listing asks by the id of today).
+  const ids = new Map();
   for (const row of runs(workspaceRoot, "", 0, { unbounded: true })) {
     if (!row?.id) continue;
-    if (!byId.has(row.id)) byId.set(row.id, []);
-    byId.get(row.id).push(row);
+    if (!ids.has(row.id)) {
+      const now = shippedIdOf(row.id);
+      ids.set(row.id, now && formerKey(workspaceRoot, now) ? [row.id, now] : [row.id]);
+    }
+    for (const id of ids.get(row.id)) {
+      if (!byId.has(id)) byId.set(id, []);
+      byId.get(id).push(row);
+    }
   }
   const value = {};
   for (const [id, rows] of byId) {

@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentItem } from "../../src/lib/friday/agent-runtime";
 import { appDoors } from "../../src/lib/friday/self/agent-host";
 import { resetAgentRuns } from "../../src/lib/friday/self/agent-run-store";
+import { hasManagedPython } from "./helpers/environment";
 import { runAgentAsTool, setAgentDoors } from "../../src/lib/friday/self/agent-task";
 
 const require = createRequire(import.meta.url);
@@ -52,17 +53,24 @@ describe("desks with toolkits", () => {
     [
       "time-planner",
       "use the time planner agent: working days between 2026-01-01 and 2026-01-31",
-      /\b2[01]\b/,
+      // The working-day maths runs in FRIDAY's Python; without it the desk says so and gives no number.
+      hasManagedPython("holidays") ? /\b2[01]\b/ : null,
     ],
   ])("%s: %s", async (desk, said, answer) => {
     const run = await runAgentAsTool(`agents/system/${desk}`, said, {
       trigger: "chat",
       named: true,
     });
+    expect(run.steps[0]!.use).toMatch(/^tools\//);
+    expect(JSON.stringify(sent)).not.toMatch(/desk|planner agent/i);
+    if (!answer) {
+      expect(run.status).toBe("failed");
+      expect(run.error).toMatch(/Python is not set up yet\. Run Setup or repair it in Doctor/);
+      expect(run.report).not.toMatch(/\b2[01]\b/);
+      return;
+    }
     expect(run.error ?? "").toBe("");
     expect(run.status).toBe("done");
-    expect(run.steps[0]!.use).toMatch(/^tools\//);
     expect(run.report).toMatch(answer);
-    expect(JSON.stringify(sent)).not.toMatch(/desk|planner agent/i);
   });
 });

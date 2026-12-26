@@ -520,13 +520,13 @@ describe("a run that does not end well", () => {
   it.skipIf(process.platform === "win32")(
     "ends the container of a run, not only the program that started it",
     async () => {
-      // A stand-in for docker: "run" stays until its container is removed by name.
+      // A stand-in for docker: it has the image, and "run" stays until its container is removed by name.
       const bin = path.join(base, "bin");
       fs.mkdirSync(bin);
       const docker = path.join(bin, "docker");
       fs.writeFileSync(
         docker,
-        `#!/bin/sh\nif [ "$1" = rm ]; then echo gone > "${base}/$3"; exit 0; fi\necho "$1" > "${base}/started"\nwhile [ ! -f "${base}/$1" ]; do sleep 0.05; done\n`,
+        `#!/bin/sh\nif [ "$1" = image ]; then date -u +%Y-%m-%dT%H:%M:%SZ; exit 0; fi\nif [ "$1" = rm ]; then echo gone > "${base}/$3"; exit 0; fi\necho "$1" > "${base}/started"\nwhile [ ! -f "${base}/$1" ]; do sleep 0.05; done\n`,
         { mode: 0o755 },
       );
       const engines = require_("../../electron/sandbox-engines.cjs");

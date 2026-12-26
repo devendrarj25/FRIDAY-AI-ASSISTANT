@@ -3,6 +3,7 @@
  * FRIDAY is never copied only to stop one of its schedules. The list every reader takes (the page, chat, the schedule
  * and the trigger watch) already carries these switches, so there is one truth about what may start.
  */
+import { formerIdOf, listedId, shippedIdOf } from "./moved-ids";
 import { readLocalState, restoreFromDisk, writeState } from "./persist";
 
 const KEY = "friday.workflow-trigger-switches.v1";
@@ -10,6 +11,8 @@ const KEY = "friday.workflow-trigger-switches.v1";
 restoreFromDisk(KEY, () => undefined);
 
 type Switches = Record<string, Record<string, boolean>>;
+/** In the row of his copy: its triggers were drawn anew, so the switches of the shipped one it stands for are not its own. */
+const DRAWN = "drawn";
 type Row = Record<string, unknown>;
 
 const FIELDS = [
@@ -50,8 +53,17 @@ const isRow = (value: unknown): value is Row =>
 export function withTriggerSwitches<T extends { id: string; tree: string }>(items: T[]): T[] {
   const switches = read();
   if (!Object.keys(switches).length) return items;
+  const listed = new Set(items.map((item) => item.id));
+  // Those he set for a shipped workflow count under the id it had before, and for his copy that stands in its place; an
+  // item of his own keeps its own.
+  const of = (id: string) => {
+    const other = formerIdOf(id) || shippedIdOf(id);
+    const counts = other && !switches[id]?.[DRAWN] && listedId(other, listed) === id;
+    const before = counts ? switches[other] : undefined;
+    return before || switches[id] ? { ...before, ...switches[id] } : undefined;
+  };
   return items.map((item) => {
-    const own = item.tree === "workflows" ? switches[item.id] : undefined;
+    const own = item.tree === "workflows" ? of(item.id) : undefined;
     if (!own) return item;
     const { triggers, schedule } = item as { triggers?: unknown; schedule?: unknown };
     const rows: unknown[] = Array.isArray(triggers) ? [...triggers] : [];
@@ -100,6 +112,12 @@ export function setTriggerSwitch(id: string, trigger: object, on: boolean): void
 
 /** A workflow saved from the builder carries its triggers as they were drawn: the switches beside it are spent. */
 export function clearTriggerSwitches(id: string): void {
-  const { [id]: spent, ...rest } = read();
-  if (spent) writeState(KEY, rest);
+  const switches = read();
+  const gone = [id, formerIdOf(id)].filter((one) => switches[one]);
+  const drawn = switches[shippedIdOf(id)] ? { [id]: { [DRAWN]: true } } : {};
+  if (gone.length || Object.keys(drawn).length)
+    writeState(KEY, {
+      ...Object.fromEntries(Object.entries(switches).filter(([one]) => !gone.includes(one))),
+      ...drawn,
+    });
 }

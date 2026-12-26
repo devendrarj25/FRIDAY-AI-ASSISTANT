@@ -107,16 +107,47 @@ function decodeOutput(chunk) {
   return buf.toString("utf8");
 }
 
+const lastLine = (text) =>
+  String(text || "")
+    .split(/\r?\n/)
+    .filter((l) => l.trim())
+    .pop() || "";
+
 const firstLine = (text) =>
   String(text || "")
     .split(/\r?\n/)
     .find((l) => l.trim()) || "";
 
-/** Shell-quote for the POSIX shells used inside containers/WSL. */
 /** Quote a Windows path for the cmd shell only when it needs it. */
 const winQuote = (text) => (/\s/.test(String(text)) ? `"${text}"` : String(text));
 
+/** Shell-quote for the POSIX shells: the host's own, and the one inside a container or WSL. */
 const sh = (text) => `'${String(text).replace(/'/g, `'\\''`)}'`;
+
+/** Keeps cmd.exe from reading anything in the text as its own: no quote is open for it, and no sign splits the line. */
+const caret = (text) => String(text).replace(/[()%!^"<>&|]/g, "^$&");
+
+/**
+ * One argument of a program that the host shell starts. cmd.exe knows no single quotes, so there it is quoted the way
+ * Windows programs read their command line (backslashes before a quote are doubled), with every sign of cmd.exe escaped.
+ */
+const hostArg = (text) =>
+  WIN
+    ? caret(
+        `"${String(text)
+          .replace(/(\\*)"/g, '$1$1\\"')
+          .replace(/(\\*)$/, "$1$1")}"`,
+      )
+    : sh(text);
+
+/**
+ * The container image of a Node run: the Node line FRIDAY itself takes (`nodeLine` of config/toolchain-versions.json),
+ * never a typed version. The tag moves with every release of that line, so what is fetched is its newest one.
+ */
+function nodeContainerImage(policy) {
+  const { nodeLine } = policy || require("./toolchain-pack.cjs").versionPolicy();
+  return `node:${nodeLine}-alpine`;
+}
 
 /** True when `parent` is `child` or a real directory above it. */
 function pathCovers(parent, child) {
@@ -484,7 +515,9 @@ const ENGINES = [
     platforms: ["win32", "darwin", "linux"],
     probe: { file: "docker", args: ["--version"] },
     ready: { file: "docker", args: ["info", "--format", "{{.ServerVersion}}"] },
-    image: "node:20-alpine",
+    get image() {
+      return nodeContainerImage();
+    },
     url: "https://www.docker.com/",
     install: [
       { kind: "toolchain", tool: "Docker Desktop" },
@@ -512,7 +545,10 @@ const ENGINES = [
     platforms: ["win32", "darwin", "linux"],
     probe: { file: "podman", args: ["--version"] },
     ready: { file: "podman", args: ["info", "--format", "{{.Host.Arch}}"] },
-    image: "docker.io/library/node:20-alpine",
+    // Podman has no default registry for a short name.
+    get image() {
+      return `docker.io/library/${nodeContainerImage()}`;
+    },
     url: "https://podman.io/",
     install: [
       { kind: "toolchain", tool: "Podman" },
@@ -1004,7 +1040,7 @@ const missingBinary = (output) => /ENOENT|not recognized|not found|no such file/
 /**
  * Docker Desktop (and the GitHub windows-latest runner) can be in Windows
  * container mode. `docker info` still succeeds, but Linux images such as
- * node:20-alpine have no manifest. That is not a usable isolation engine
+ * the Node one have no manifest. That is not a usable isolation engine
  * for FRIDAY commands — selection must keep walking.
  */
 function containerOsBlocksLinuxImages(osType) {
@@ -1033,6 +1069,44 @@ async function containerLinuxImageBlock(engine, bin) {
   };
   linuxImageBlocks.set(engine.id, record);
   return record;
+}
+
+const IMAGE_PULL_MS = 10 * 60_000;
+const IMAGE_RETRY_MS = 10 * 60_000;
+const IMAGE_OLD_MS = 30 * 24 * 60 * 60_000;
+const images = new Map();
+
+/**
+ * Has the engine the image of a run? A missing one is fetched here, so the download never eats the time limit of what
+ * runs in it, and one older than a month is fetched again in the background, so the newest release of its line comes by
+ * itself. Answers `{ ok, error }`; a fetch that failed (no internet) is tried again after ten minutes.
+ */
+function ensureImage(engineId, image, { run = exec, now = Date.now } = {}) {
+  const key = `${engineId}|${image}`;
+  const known = images.get(key);
+  if (known && (known.busy || known.ok || now() - known.at < IMAGE_RETRY_MS)) return known.answer;
+  const record = { busy: true, ok: false, at: now(), answer: null };
+  record.answer = (async () => {
+    const pull = () => run(engineId, ["pull", image], { timeoutMs: IMAGE_PULL_MS });
+    const there = await run(engineId, ["image", "inspect", "--format", "{{.Created}}", image], {
+      timeoutMs: 20_000,
+    });
+    let answer = { ok: true, error: "" };
+    if (there.ok) {
+      if (now() - Date.parse(firstLine(there.output)) > IMAGE_OLD_MS) void pull();
+    } else {
+      const fetched = await pull();
+      if (!fetched.ok)
+        answer = {
+          ok: false,
+          error: `The container image ${image} could not be fetched (${lastLine(fetched.output).slice(0, 200) || "no answer"}).`,
+        };
+    }
+    Object.assign(record, { busy: false, ok: answer.ok, at: now() });
+    return answer;
+  })();
+  images.set(key, record);
+  return record.answer;
 }
 
 /**
@@ -1580,7 +1654,7 @@ function guestEnv(env, dir, guestDir) {
 }
 
 /** A value that needs no quoting on either shell (sh or cmd.exe). */
-const plainValue = (text) => (/^[A-Za-z0-9_./:@%+=-]*$/.test(text) ? text : sh(text));
+const plainValue = (text) => (/^[A-Za-z0-9_./:@+=-]*$/.test(text) ? text : hostArg(text));
 
 function wrap(
   engineId,
@@ -1641,7 +1715,7 @@ function wrap(
       const useImage = image || engine.image;
       const net = network ? "" : " --network none";
       const volumes = containerVolumes(dir, extraBinds)
-        .map((spec) => `-v ${sh(spec)}`)
+        .map((spec) => `-v ${hostArg(spec)}`)
         .join(" ");
       // Rootful Docker (the GitHub Ubuntu runner) writes bind-mounted files as
       // root. The caller then cannot delete them (EACCES). Podman rootless
@@ -1657,7 +1731,7 @@ function wrap(
         .join("");
       return done({
         ok: true,
-        line: `${bin} run --rm${/^[\w-]+$/.test(name) ? ` --name ${name}` : ""}${userFlag}${envFlags} ${volumes} -w /work${net} ${useImage} sh -lc ${sh(line)}`,
+        line: `${bin} run --rm${/^[\w-]+$/.test(name) ? ` --name ${name}` : ""}${userFlag}${envFlags} ${volumes} -w /work${net} ${useImage} sh -lc ${hostArg(line)}`,
         engine: engine.id,
         note: `${useImage}${network ? "" : " · no network"}`,
       });
@@ -1670,7 +1744,7 @@ function wrap(
         .join("");
       return done({
         ok: true,
-        line: `wsl.exe -e bash -lc ${sh(`${exports}cd ${sh(wslPath(dir))} && ${line}`)}`,
+        line: `wsl.exe -e bash -lc ${hostArg(`${exports}cd ${sh(wslPath(dir))} && ${line}`)}`,
         engine: engine.id,
         note: "Linux user-mode kernel",
       });
@@ -1681,7 +1755,7 @@ function wrap(
         ok: true,
         // Sandboxie installs to Program Files without touching PATH, so the
         // absolute Start.exe detection found is used when there is one.
-        line: `${winQuote(resolvedPath("sandboxie") || "Start.exe")} /box:FRIDAY /hide_window /wait cmd /c ${sh(line)}`,
+        line: `${winQuote(resolvedPath("sandboxie") || "Start.exe")} /box:FRIDAY /hide_window /wait cmd /c ${caret(`"${line}"`)}`,
         engine: engine.id,
         note: "Sandboxie box FRIDAY",
       });
@@ -1771,6 +1845,8 @@ async function launch(engineId, { dir } = {}) {
 
 module.exports = {
   ENGINES,
+  nodeContainerImage,
+  ensureImage,
   wingetInstallArgs,
   WIN_ENGINE_LOCATIONS,
   POSIX_ENGINE_LOCATIONS,

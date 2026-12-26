@@ -27,6 +27,7 @@ const permissions = require("./plugin-permissions.cjs");
 const events = require("./plugin-events.cjs");
 
 const capabilities = lazyModule(() => require("./capabilities.cjs"));
+const legacyItems = lazyModule(() => require("./legacy-items.cjs"));
 const toolLifecycle = lazyModule(() => require("./tool-lifecycle.cjs"));
 const toolPack = lazyModule(() => require("./tool-pack.cjs"));
 const trust = lazyModule(() => require("./capability-trust.cjs"));
@@ -122,7 +123,18 @@ function idsMatch(item, wanted) {
 /** A plugin's files live in the workspace whether it is shipped or added, so the app folder is never written. */
 function dataDirFor(pluginDir, pluginId, workspaceRoot) {
   const own = require("./capability-kinds.cjs").dataPath(pluginId);
-  if (workspaceRoot && own) return path.join(workspaceRoot, own);
+  if (workspaceRoot && own) {
+    // A plugin of the owner's own that has the name of a shipped one had its folder first; the shipped one takes another
+    // and stays with it.
+    const slug = pluginSlug(pluginId);
+    const beside = path.join(workspaceRoot, "plugins", "data", `core__${slug}`);
+    if (
+      pluginId === `plugins/core/${slug}` &&
+      (fs.existsSync(beside) || legacyItems.isHisOwn(workspaceRoot, pluginId, pluginDir))
+    )
+      return beside;
+    return path.join(workspaceRoot, own);
+  }
   const slug = pluginSlug(pluginId || pluginDir);
   if (workspaceRoot && slug) return path.join(workspaceRoot, "plugins", "data", slug);
   return path.join(pluginDir, "data");
@@ -753,7 +765,9 @@ function workerBase(plugin, workspaceRoot) {
     const scriptFile = workerFile(workspaceRoot, name, harness.workerScript({ allow, shared }));
     base = {
       scriptFile,
-      cwd: path.dirname(scriptFile),
+      // Windows locks the working folder of a live process, so a worker never stands inside the FRIDAY folder: a plugin can
+      // be removed, and the folder moved or uninstalled, while it is up.
+      cwd: path.dirname(process.execPath),
       nodeArgs: limitsOf(allow, [writable]),
       env: environmentOf(allow),
     };
@@ -1166,7 +1180,12 @@ async function load(rootOrRoots, id, services, { foreground = true, allowDisable
 
 async function unload(id) {
   const state = loaded.get(id) || [...loaded.values()].find((one) => one.plugin.slug === id);
-  if (!state) return { ok: true };
+  if (!state) {
+    // Its worker may be up without it (a Test, a run that was cut off).
+    closeWorkersOf(id);
+    await workersGone();
+    return { ok: true };
+  }
   loaded.delete(state.plugin.id);
   for (const dispose of state.disposers) {
     try {
@@ -1184,7 +1203,18 @@ async function unload(id) {
     }
     clearRequireCache(state.plugin.path);
   } else closeWorker(state.plugin);
+  await workersGone();
   return { ok: true };
+}
+
+/** Until a closed worker is really gone, Windows keeps the files it runs from locked. */
+async function workersGone() {
+  if (typeof runtime.pool?.whenStopped === "function") await runtime.pool.whenStopped();
+}
+
+function closeWorkersOf(id) {
+  for (const key of runtime.pool?.stats?.().keys ?? [])
+    if (key.startsWith(`plugin:${id}@`)) runtime.pool.close(key, "unloaded");
 }
 
 /** Ends the process of a plugin; in the shared one only this plugin is closed. */
@@ -1423,8 +1453,10 @@ function pluginsForHook(rootOrRoots, hook, allowDisabled, pluginId) {
   if (!wanted) return [];
   const roots = normalizeRoots(rootOrRoots);
   if (!allowDisabled && !pluginId) return indexOf(roots).byHook.get(wanted) || [];
+  // An old id is the plugin that has its place now.
+  const named = pluginId ? (findItem(roots, pluginId)?.id ?? pluginId) : "";
   return catalogItems(roots)
-    .filter((item) => (allowDisabled || item.enabled) && (!pluginId || idsMatch(item, pluginId)))
+    .filter((item) => (allowDisabled || item.enabled) && (!named || idsMatch(item, named)))
     .map((item) => hold(item, roots.workspaceRoot))
     .filter(
       (plugin) =>

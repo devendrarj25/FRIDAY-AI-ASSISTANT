@@ -34,7 +34,7 @@
     "पीसी का हेल्थ स्कोर सभी जांच के साथ दिखाओ"
   ],
   "home": { "action": "overview", "view": "sum" },
-  "workflows": ["workflows/saved/weekly-pc-health", "workflows/saved/low-disk-rescue"],
+  "workflows": ["workflows/core/weekly-pc-health", "workflows/core/low-disk-rescue"],
   "actions": {
     "overview": {
       "title": "Health report",
@@ -49,9 +49,8 @@
       "example": {},
       "timeoutMs": 120000,
       "uses": [
-        "plugins/installed/pc-health-guardian#check_now",
-        "plugins/installed/pc-health-guardian#health_history",
-        "plugins/installed/pc-health-guardian#this_pc",
+        "plugins/core/pc-health-guardian#check_now",
+        "plugins/core/pc-health-guardian#this_pc",
         "tools/filesystem/disk-analyzer#drives",
         "tools/filesystem/disk-analyzer#temp_report",
         "tools/system/windows-settings#battery"

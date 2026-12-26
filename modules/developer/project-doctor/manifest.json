@@ -96,9 +96,9 @@
   ],
   "home": { "view": "seen" },
   "workflows": [
-    "workflows/saved/project-morning",
-    "workflows/saved/dependency-security",
-    "workflows/saved/pre-commit-check"
+    "workflows/core/project-morning",
+    "workflows/core/dependency-security",
+    "workflows/core/pre-commit-check"
   ],
   "actions": {
     "checkup": {

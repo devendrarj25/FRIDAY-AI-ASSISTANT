@@ -44,7 +44,7 @@ function overview(tools, { period = "month", given }) {
       ask("budgets", `${MONEY}#budget_status`, {}, true),
       ask("udhaar", `${MONEY}#udhaar_balance`, {}, true),
       ask("invoices", `${MONEY}#invoice_list`, { limit: 200 }, true),
-      ask("bills", "plugins/installed/bill-radar#bills_due", { days: 15 }, true),
+      ask("bills", "plugins/core/bill-radar#bills_due", { days: 15 }, true),
       ask("funds", "tools/data/mutual-funds#holdings_list", {}, true),
     );
   const today = dayOf(now);

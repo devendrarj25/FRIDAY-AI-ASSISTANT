@@ -1,7 +1,7 @@
 "use strict";
 // Meeting Room: the page of the Meeting Mate, which keeps the meetings. This code only arranges what it says.
 
-const MATE = "plugins/installed/meeting-mate";
+const MATE = "plugins/core/meeting-mate";
 const ask = (as, tool, args = {}, optional = false) => ({ as, tool, args, optional });
 const asks = (...calls) => ({ ok: true, calls });
 const many = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;

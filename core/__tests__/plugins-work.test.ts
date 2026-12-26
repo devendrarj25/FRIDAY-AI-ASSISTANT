@@ -420,10 +420,7 @@ describe("Business Desk", () => {
 
   it("knows the usual dates of each kind of taxpayer over a whole year", () => {
     // The plain calendar, read from the plugin file itself: no process and no clock.
-    const source = fs.readFileSync(
-      path.resolve("plugins/installed/business-desk/index.cjs"),
-      "utf8",
-    );
+    const source = fs.readFileSync(path.resolve("plugins/core/business-desk/index.cjs"), "utf8");
     const module = { exports: {} as Record<string, unknown> };
     const datesOf = new Function("module", `${source}\nreturn datesOf;`)(module) as (
       year: number,
@@ -485,7 +482,7 @@ describe("Business Desk", () => {
     });
     const lifecycle = await import("../../electron/tool-lifecycle.cjs" as string);
     const saved = lifecycle.default.setToolSettings(
-      "plugins/installed/business-desk",
+      "plugins/core/business-desk",
       { gst: "Monthly" },
       desk.roots,
     );

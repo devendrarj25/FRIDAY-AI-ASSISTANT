@@ -24,7 +24,7 @@
     "मीटिंग में किसको क्या करना है दिखाओ"
   ],
   "home": { "action": "overview", "view": "sum" },
-  "workflows": ["workflows/saved/meeting-pack", "workflows/saved/recording-to-minutes"],
+  "workflows": ["workflows/core/meeting-pack", "workflows/core/recording-to-minutes"],
   "actions": {
     "overview": {
       "title": "Meetings and open actions",
@@ -46,10 +46,7 @@
         }
       },
       "example": { "days": 30 },
-      "uses": [
-        "plugins/installed/meeting-mate#meetings",
-        "plugins/installed/meeting-mate#meeting_notes"
-      ]
+      "uses": ["plugins/core/meeting-mate#meetings", "plugins/core/meeting-mate#meeting_notes"]
     },
     "note": {
       "title": "Write notes",
@@ -80,7 +77,7 @@
         "about": "Site meeting",
         "text": "Decided to buy cement. Ravi to send the quote by Friday."
       },
-      "uses": ["plugins/installed/meeting-mate#meeting_note"]
+      "uses": ["plugins/core/meeting-mate#meeting_note"]
     },
     "minutes": {
       "title": "Minutes to share",
@@ -101,7 +98,7 @@
         }
       },
       "example": {},
-      "uses": ["plugins/installed/meeting-mate#meeting_notes"],
+      "uses": ["plugins/core/meeting-mate#meeting_notes"],
       "phrases": [
         "make the minutes of my last meeting",
         "pichhli meeting ke minutes banao",
@@ -130,7 +127,7 @@
         }
       },
       "example": { "about": "Site meeting" },
-      "uses": ["plugins/installed/meeting-mate#prepare_meeting"],
+      "uses": ["plugins/core/meeting-mate#prepare_meeting"],
       "phrases": [
         "prepare my next meeting about {about}",
         "{about} wali meeting ki taiyari karao",
@@ -156,7 +153,7 @@
         }
       },
       "example": { "words": "send the quote" },
-      "uses": ["plugins/installed/meeting-mate#action_done"]
+      "uses": ["plugins/core/meeting-mate#action_done"]
     },
     "tasks": {
       "title": "Put the actions into my tasks",
@@ -178,7 +175,7 @@
       },
       "example": {},
       "uses": [
-        "plugins/installed/meeting-mate#meeting_notes",
+        "plugins/core/meeting-mate#meeting_notes",
         "tools/productivity/task-planner#add_task"
       ]
     },
@@ -209,7 +206,7 @@
       },
       "example": { "path": "notes.txt" },
       "timeoutMs": 600000,
-      "uses": ["plugins/installed/meeting-mate#write_down_recording"]
+      "uses": ["plugins/core/meeting-mate#write_down_recording"]
     }
   },
   "views": [

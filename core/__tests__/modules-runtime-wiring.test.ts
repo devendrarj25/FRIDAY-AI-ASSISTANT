@@ -14,6 +14,7 @@ import { createRequire } from "node:module";
 import { chooseModules } from "../../src/lib/friday/brain/module-choice";
 import { observeBrain, noteObserve } from "../../src/lib/friday/brain/observe";
 import type { ModulePackManifest } from "../../src/lib/friday/brain/module-forge";
+import { removeReleased } from "./helpers/released";
 
 const require = createRequire(import.meta.url);
 const modules = require("../../electron/modules.cjs") as {
@@ -64,9 +65,8 @@ const temp = () => {
   temps.push(dir);
   return dir;
 };
-afterEach(() => {
-  for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true });
-  temps.length = 0;
+afterEach(async () => {
+  for (const dir of temps.splice(0)) await removeReleased(dir);
 });
 
 const APP = process.cwd();

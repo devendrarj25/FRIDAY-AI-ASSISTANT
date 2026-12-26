@@ -26,7 +26,7 @@ const CASES: WorkflowCase[] = [
     id: "morning-briefing",
     setup: async (bench) => {
       await bench.tool(`${TASKS}#add_task`, { text: "Call the bank", dueAt: "2026-12-26 18:00" });
-      await bench.tool("plugins/installed/bill-radar#add_bill", {
+      await bench.tool("plugins/core/bill-radar#add_bill", {
         name: "Internet",
         amount: 999,
         due: "2026-12-28",
@@ -107,9 +107,9 @@ const CASES: WorkflowCase[] = [
         ["EMI Bajaj", "2026-12-28"],
         ["Card HDFC", "2026-12-30"],
       ])
-        await bench.tool("plugins/installed/bill-radar#add_bill", { name, amount: 7000, due });
+        await bench.tool("plugins/core/bill-radar#add_bill", { name, amount: 7000, due });
     },
-    breaks: "plugins/installed/bill-radar#bills_due",
+    breaks: "plugins/core/bill-radar#bills_due",
     check: (result) => {
       // Two days before: said. Four days before is no day to speak up.
       expect(texts(result)).toMatch(/EMI Bajaj: 2 day\(s\) left\n₹7000, due 2026-12-28/);

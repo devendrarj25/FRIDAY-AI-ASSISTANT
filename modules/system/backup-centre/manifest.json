@@ -40,7 +40,7 @@
     "modules/automation/hash-chain-append"
   ],
   "home": { "action": "overview", "view": "sum" },
-  "workflows": ["workflows/saved/backup-on-drive", "workflows/saved/backup-restore-test"],
+  "workflows": ["workflows/core/backup-on-drive", "workflows/core/backup-restore-test"],
   "actions": {
     "overview": {
       "title": "What is protected",
@@ -54,7 +54,7 @@
       },
       "example": {},
       "uses": [
-        "plugins/installed/backup-watcher#backup_status",
+        "plugins/core/backup-watcher#backup_status",
         "tools/filesystem/backup-sync#history",
         "tools/filesystem/disk-analyzer#drives"
       ]
@@ -101,7 +101,7 @@
         }
       },
       "example": { "source": "photos", "dest": "copy", "name": "Sample" },
-      "uses": ["plugins/installed/backup-watcher#watch_folder"]
+      "uses": ["plugins/core/backup-watcher#watch_folder"]
     },
     "plan": {
       "title": "Show what would be copied",
@@ -135,10 +135,7 @@
         }
       },
       "example": { "source": "photos", "dest": "copy" },
-      "uses": [
-        "plugins/installed/backup-watcher#backup_status",
-        "tools/filesystem/backup-sync#plan"
-      ],
+      "uses": ["plugins/core/backup-watcher#backup_status", "tools/filesystem/backup-sync#plan"],
       "phrases": [
         "what would the next backup of {name} copy",
         "{name} ke agle backup me kya copy hoga",
@@ -179,10 +176,7 @@
       "example": { "source": "photos", "dest": "copy" },
       "preview": "plan",
       "function": "run_backup",
-      "uses": [
-        "plugins/installed/backup-watcher#backup_status",
-        "tools/filesystem/backup-sync#backup"
-      ]
+      "uses": ["plugins/core/backup-watcher#backup_status", "tools/filesystem/backup-sync#backup"]
     },
     "verify": {
       "title": "Read the copy back",
@@ -211,10 +205,7 @@
         }
       },
       "example": { "name": "Sample" },
-      "uses": [
-        "plugins/installed/backup-watcher#backup_status",
-        "tools/filesystem/backup-sync#verify"
-      ],
+      "uses": ["plugins/core/backup-watcher#backup_status", "tools/filesystem/backup-sync#verify"],
       "phrases": [
         "can the backup of {name} be read back",
         "{name} ka backup wapas padha ja sakta hai kya",
@@ -247,10 +238,7 @@
         }
       },
       "example": { "name": "Sample", "to": "restored" },
-      "uses": [
-        "plugins/installed/backup-watcher#backup_status",
-        "tools/filesystem/backup-sync#plan"
-      ]
+      "uses": ["plugins/core/backup-watcher#backup_status", "tools/filesystem/backup-sync#plan"]
     },
     "restore": {
       "title": "Bring the copy back",
@@ -279,10 +267,7 @@
       },
       "example": { "name": "Sample", "to": "restored" },
       "preview": "restore_look",
-      "uses": [
-        "plugins/installed/backup-watcher#backup_status",
-        "tools/filesystem/backup-sync#backup"
-      ]
+      "uses": ["plugins/core/backup-watcher#backup_status", "tools/filesystem/backup-sync#backup"]
     },
     "snapshot": {
       "title": "Pack a dated archive",
@@ -323,7 +308,7 @@
         }
       },
       "example": { "name": "Sample" },
-      "uses": ["plugins/installed/backup-watcher#stop_watching"]
+      "uses": ["plugins/core/backup-watcher#stop_watching"]
     },
     "seal_look": {
       "title": "Show the checksums",

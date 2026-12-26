@@ -15,7 +15,7 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const { execFile } = require("child_process");
-const { OWNERSHIP, isOwnerData } = require("./friday-contract.cjs");
+const { OWNERSHIP, isOwnerData, shippedIdOf } = require("./friday-contract.cjs");
 const {
   AREAS,
   HOT_AREAS,
@@ -1241,11 +1241,14 @@ function planContentUpdate({ root, contentRoot, files, builtins }) {
     }
     if (!decided.has(hit.rel)) {
       const { item, rel } = hit;
-      const built = shipped.get(String(item.id).toLowerCase());
+      const same = shipped.get(String(item.id).toLowerCase());
+      // An older release has it in the owner's folder; the installer ships it in `core`, and nothing of hers lands there.
+      const moved = same ? null : shipped.get(shippedIdOf(String(item.id).toLowerCase()));
+      const built = same || moved;
       const names = capabilities.TREES[item.tree]?.names || [];
       const workspaceDir = path.join(root, ...rel.split("/"));
       let verdict = "land";
-      if (built && alreadyShipped(item, built)) {
+      if (moved || (built && alreadyShipped(item, built))) {
         verdict = "shipped";
         alreadyInRelease.push({
           id: item.id,

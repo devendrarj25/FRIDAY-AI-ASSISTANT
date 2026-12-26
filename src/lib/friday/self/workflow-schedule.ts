@@ -17,6 +17,7 @@
 import type { WorkflowPackManifest } from "../brain/workflow-forge";
 import type { RunTrigger, WorkflowRunResult } from "../brain/workflow-engine";
 import { flattenSteps, normalizeTriggers, type WorkflowTrigger } from "../brain/workflow-model";
+import { listedId, withListedIds } from "../moved-ids";
 import { readLocalState, writeState } from "../persist";
 import { lastOccurrence, nextOccurrence, parseRecurrence, type Recurrence } from "../speech-parse";
 import type { GovAction } from "./governance";
@@ -81,7 +82,9 @@ export function planScheduledRuns(
       if (at === null) continue;
       const key = `${pack.id}~${trigger.when}`;
       // A mark without the schedule's words is one of an older FRIDAY.
-      const seen = handled[key] ?? (before ? undefined : handled[pack.id]);
+      const mark = handled[key];
+      const last = handled[pack.id];
+      const seen = mark === undefined ? (before ? undefined : last) : Math.max(mark, last ?? mark);
       next[key] = at;
       next[pack.id] = Math.max(next[pack.id] ?? 0, at);
       if (seen === undefined || at <= seen) continue;
@@ -253,7 +256,15 @@ export async function runDueWorkflows(
     out.held = "workflows not readable";
     return out;
   }
-  const before = store.read();
+  // When each last ran is still known by the id a shipped workflow had before.
+  const listed = new Set(packs.map((pack) => pack.id));
+  const stored = store.read();
+  const before = { ...withListedIds(stored, listed) };
+  // An older version he went back to for a while kept its own mark: the later one of the two counts.
+  for (const [id, at] of Object.entries(stored)) {
+    const now = listedId(id, listed);
+    if (now !== id && at > (before[now] ?? 0)) before[now] = at;
+  }
   const plan = planScheduledRuns(packs, before, now);
   // Written before anything runs: a long run, or FRIDAY closing in it, does not start the same moment twice.
   if (JSON.stringify(plan.handled) !== JSON.stringify(before)) store.write(plan.handled);

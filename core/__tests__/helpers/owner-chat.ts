@@ -7,7 +7,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, vi } from "vitest";
 import { openDesktop, type OwnerDesktop } from "./owner-desktop";
-import { makeTemp, removeTemp } from "./temp-dir";
+import { removeReleased } from "./released";
+import { makeTemp } from "./temp-dir";
 
 type Message = { role: string; text: string; runId?: string };
 export type ChatOffer = { key: string; label: string; state: string; agentRun?: string };
@@ -109,12 +110,12 @@ export async function openChat(name: string) {
     /** The buttons under her last line. */
     offers: () => brain.state.turnExtras[last().runId ?? ""]?.offers ?? [],
     until: (check: () => void | Promise<void>) => vi.waitFor(check, WAIT),
-    close() {
+    async close() {
       brain.stop("all");
       detach();
-      desk.close();
+      await desk.close();
       vi.restoreAllMocks();
-      removeTemp(workspace);
+      await removeReleased(workspace);
     },
   };
 }

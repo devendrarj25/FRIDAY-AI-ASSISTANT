@@ -70,10 +70,10 @@ beforeAll(async () => {
 
 type Pack = { slug: string; name: string; steps: WorkflowStep[] };
 const shipped: Pack[] = fs
-  .readdirSync(path.join(ROOT, "workflows", "saved"), { withFileTypes: true })
+  .readdirSync(path.join(ROOT, "workflows", "core"), { withFileTypes: true })
   .filter((entry) => entry.isDirectory())
   .map((entry) => {
-    const file = path.join(ROOT, "workflows", "saved", entry.name, "workflow.json");
+    const file = path.join(ROOT, "workflows", "core", entry.name, "workflow.json");
     const raw = JSON.parse(fs.readFileSync(file, "utf8")) as { name: string; steps: unknown };
     return {
       slug: entry.name,

@@ -172,7 +172,8 @@ const grade = ({ score, checked, notChecked }) =>
 async function weekly(ctx, at) {
   const seen = await examine(ctx);
   if (!seen.ok) return seen;
-  const before = await change(ctx, (state) => {
+  // The history goes out with the answer: who asks for both at once would read it before this check is in it.
+  const kept = await change(ctx, (state) => {
     const last = state.weeks.filter((row) => at - row.at > 3 * DAY).at(-1);
     state.weeks = [
       ...state.weeks.filter((row) => at - row.at > DAY),
@@ -183,8 +184,9 @@ async function weekly(ctx, at) {
         problems: seen.findings.map((row) => row.what).slice(0, 6),
       },
     ].slice(-12);
-    return last?.score ?? null;
+    return { before: last?.score ?? null, weeks: state.weeks };
   });
+  const { before = null, weeks = [] } = kept;
   const fixes = [...new Set(seen.findings.map((row) => row.fix).filter(Boolean))].map(
     (name) => FIXES[name],
   );
@@ -204,7 +206,7 @@ async function weekly(ctx, at) {
     metrics: { score: seen.score, checks: seen.checked.length, problems: seen.findings.length },
     actions: [...fixes, { label: "Look again", command: "check_now" }].slice(0, 3),
   });
-  return seen;
+  return { ...seen, weeks };
 }
 
 /** The plain facts of this PC, compared with those of the last start. */

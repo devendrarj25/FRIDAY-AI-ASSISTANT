@@ -49,7 +49,7 @@
       "id": "bills",
       "label": "Renewals you noted",
       "kind": "plugin",
-      "ref": "plugins/installed/bill-radar",
+      "ref": "plugins/core/bill-radar",
       "action": "bills_due",
       "args": {
         "days": 60

@@ -28,6 +28,7 @@ import {
 } from "../../../src/lib/friday/brain/workflow-forge";
 import { attachDeskServices } from "../../../src/lib/friday/desk-bridge";
 import { openDesktop, type OwnerDesktop } from "./owner-desktop";
+import { removeReleased } from "./released";
 
 // Toolkits answer loose JSON.
 export type Any = any;
@@ -69,7 +70,7 @@ export type WorkflowBench = {
   packs: () => Promise<WorkflowPackManifest[]>;
   run: (id: string, options?: RunOptions) => Promise<Ran>;
   undo: (runId: string) => Promise<WorkflowRunResult>;
-  close: () => void;
+  close: () => Promise<void>;
 };
 
 export function openWorkflowBench(): WorkflowBench {
@@ -171,12 +172,12 @@ export function openWorkflowBench(): WorkflowBench {
     packs: listWorkflowPacks,
     run,
     undo: (runId) => undoWorkflowRun(runId, { host: host([]) }),
-    close: () => {
+    close: async () => {
       resetWorkflowRuns();
       leaveDesk();
-      desk.close();
+      await desk.close();
       page.friday = before;
-      fs.rmSync(home, { recursive: true, force: true });
+      await removeReleased(home);
     },
   };
 

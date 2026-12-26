@@ -26,6 +26,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { drain, runSliced } = require("./slice.cjs");
+const { shippedIdOf } = require("./friday-contract.cjs");
+const { isOnlyHis } = require("./legacy-items.cjs");
 
 const SNAPSHOT_FILE = path.join("config", "builtins-last.json");
 const STATE_FILE = path.join("config", "capabilities.json");
@@ -188,6 +190,9 @@ function* stampSteps(target, maxBytes, maxFiles) {
   return whole ? `${rows.length}:${bytes}:${sha256(rows.sort().join("\n"))}` : null;
 }
 
+/** The stamp of an item (names, sizes, modified times), or null over the caps: the same one means the same files. */
+const itemStamp = (target) => drain(stampSteps(target, MAX_HASH_BYTES, MAX_HASH_FILES));
+
 /**
  * The hash capabilities.list() compares with the shipped item, or `null` when it cannot be
  * had (a locked or vanished file, an item over the byte or file cap). `null` always means "not
@@ -345,7 +350,10 @@ function reconcile({ appRoot, workspaceRoot, built, caps, snapshot }, report, no
       const removedBuiltins = { ...state.removedBuiltins };
       for (const id of snapshot.ids) {
         const key = id.toLowerCase();
-        if (!built.byId.has(key) && !removedBuiltins[key]) {
+        // One that only moved out of the owner's folders ships as before, under its new id; one of his own never shipped.
+        const moved = built.byId.has(shippedIdOf(key));
+        if (moved || isOnlyHis(key)) delete removedBuiltins[key];
+        else if (!built.byId.has(key) && !removedBuiltins[key]) {
           removedBuiltins[key] = { since: built.release };
           report.removed.push(key);
         }
@@ -491,6 +499,7 @@ module.exports = {
   itemHash,
   itemHashSteps,
   itemHashAsync: (target, options, slicing) => runSliced(itemHashSteps(target, options), slicing),
+  itemStamp,
   shadowHash,
   shadowHashSteps,
   shadowHashAsync: (target, options, slicing) =>

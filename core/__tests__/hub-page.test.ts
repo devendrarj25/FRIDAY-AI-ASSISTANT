@@ -205,7 +205,11 @@ it("reverts a commit on a branch of its own after a yes", async () => {
   await press("Create revert branch");
   await press("Create revert branch");
   await until(() => expect(desk.git("rev-parse", "--abbrev-ref", "HEAD")).toMatch(/^revert\//));
-  expect(fs.readFileSync(path.join(desk.source, "README.md"), "utf8")).toBe("FRIDAY\n");
+  // The new branch is there a moment before the opposite of the commit is on it.
+  await until(() => expect(desk.git("log", "-1", "--format=%s")).toMatch(/^Revert /));
+  expect(desk.git("show", "HEAD:README.md")).toBe("FRIDAY\n");
+  // On Windows Git may write the file with the line ends of that system.
+  expect(fs.readFileSync(path.join(desk.source, "README.md"), "utf8")).toMatch(/^FRIDAY\r?\n$/);
   await press("Run validation");
   await until(() => expect(button("Push & open PR to main")!.disabled).toBe(false));
 }, 60_000);

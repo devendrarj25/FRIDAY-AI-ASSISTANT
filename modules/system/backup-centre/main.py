@@ -11,7 +11,7 @@ from pathlib import Path
 
 from friday_kit import read_text, sha256_of, truncated, walk
 
-WATCH = "plugins/installed/backup-watcher"
+WATCH = "plugins/core/backup-watcher"
 KIT = "tools/filesystem/backup-sync"
 SEAL = ".friday-checksums.sha256"
 JOURNAL = ".friday-hash-chain.ndjson"

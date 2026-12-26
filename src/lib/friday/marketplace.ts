@@ -39,7 +39,7 @@ export interface MarketPack {
   /** Extra manifest fields (schedules, steps, model hints…). */
   manifest?: Record<string, unknown>;
   /**
-   * The item that ships with FRIDAY this entry is, of any kind (`tools/<category>/<toolkit>`, `plugins/installed/<slug>`,
+   * The item that ships with FRIDAY this entry is, of any kind (`tools/<category>/<toolkit>`, `plugins/core/<slug>`,
    * `skills/…`, `agents/…`, `workflows/…`, `modules/…`), or one action of a toolkit (`…#action`). An old id that the item
    * took over works too. Installing it writes nothing; turning it on is the item's own switch.
    */

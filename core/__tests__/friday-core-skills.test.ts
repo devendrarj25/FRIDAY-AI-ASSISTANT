@@ -13,11 +13,10 @@ import { pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
 import { chooseSkills, scoreSkill } from "../../src/lib/friday/brain/skill-router";
 import type { SkillManifest } from "../../src/lib/friday/brain/skill-forge";
-import { MERGED, PART_OF } from "./helpers/core-skills-map";
+import { MERGED, PART_OF, TOOL_RICH } from "./helpers/core-skills-map";
 
 const ROOT = path.resolve(__dirname, "../..");
 const CORE = path.join(ROOT, "skills", "core");
-const CUSTOM = path.join(ROOT, "skills", "custom");
 const require = createRequire(import.meta.url);
 const capabilities = require("../../electron/capabilities.cjs") as {
   list: (roots: { appRoot?: string | null; workspaceRoot?: string | null }) => {
@@ -49,11 +48,13 @@ type Manifest = {
   description: string;
 };
 
-const ids = fs
+const folders = fs
   .readdirSync(CORE, { withFileTypes: true })
   .filter((e) => e.isDirectory() && fs.existsSync(path.join(CORE, e.name, "skill.json")))
   .map((e) => e.name)
   .sort();
+const ids = folders.filter((id) => TOOL_RICH.includes(id));
+const others = folders.filter((id) => !TOOL_RICH.includes(id));
 const manifests = ids.map(
   (id) => JSON.parse(fs.readFileSync(path.join(CORE, id, "skill.json"), "utf8")) as Manifest,
 );
@@ -71,37 +72,7 @@ async function skill(id: string, input: Record<string, unknown>): Promise<Out> {
 
 describe("FRIDAY core skills: what ships", () => {
   it("ships the twenty-nine skills, one folder each", () => {
-    expect(ids).toEqual([
-      "cal-date-time",
-      "cal-planner",
-      "dat-extract-tools",
-      "dat-table-tools",
-      "dev-color-contrast",
-      "dev-command-help",
-      "dev-decode-tools",
-      "dev-encode-tools",
-      "dev-json-tools",
-      "dev-project-checks",
-      "dev-text-tools",
-      "doc-text-tools",
-      "doc-writing-analysis",
-      "fin-invest-tax",
-      "health-calc",
-      "in-finance-calc",
-      "in-id-check",
-      "in-tax-invoice",
-      "lang-hinglish-detect",
-      "life-calc",
-      "math-tools",
-      "ops-convert",
-      "ops-file-path-check",
-      "ops-log-doctor",
-      "ops-network-tools",
-      "saf-content-scan",
-      "saf-link-check",
-      "saf-password-check",
-      "study-tools",
-    ]);
+    expect(ids).toEqual(TOOL_RICH);
   });
 
   it("every first-round skill lives on as a tool of exactly one merged skill, and its part is real", () => {
@@ -155,11 +126,11 @@ describe("FRIDAY core skills: what ships", () => {
   });
 
   it("ids never collide with the catalog skills or each other", () => {
-    const custom = fs
-      .readdirSync(CUSTOM, { withFileTypes: true })
-      .filter((e) => e.isDirectory())
-      .map((e) => e.name);
     expect(new Set(ids).size).toBe(ids.length);
+    const idOf = (folder: string) =>
+      JSON.parse(fs.readFileSync(path.join(CORE, folder, "skill.json"), "utf8")).id as string;
+    const custom = others.map(idOf);
+    expect(custom.length).toBeGreaterThanOrEqual(60);
     for (const id of ids) expect(custom, id).not.toContain(id);
     expect(new Set(manifests.map((m) => m.name.toLowerCase())).size).toBe(manifests.length);
   });
@@ -227,7 +198,6 @@ describe("FRIDAY core skills: discovered and enabled by the real runtime", () =>
     expect(custom.length).toBeGreaterThanOrEqual(58);
     expect(custom.every((s) => s.enabled === true)).toBe(true);
     const answered = new Set([
-      ...custom.map((s) => `skills/custom/${s.id}`),
       ...listed.skills.flatMap((s) => (s as { aliases?: string[] }).aliases ?? []),
     ]);
     expect([...answered].filter((id) => id.startsWith("skills/custom/")).length).toBeGreaterThan(
@@ -1135,17 +1105,12 @@ describe("FRIDAY core skills: the router runs them when they are named or clearl
   // The whole catalog switched on at once: nothing may take a core skill's prompt away.
   const everyone = [
     ...core,
-    ...fs
-      .readdirSync(CUSTOM, { withFileTypes: true })
-      .filter((e) => e.isDirectory() && fs.existsSync(path.join(CUSTOM, e.name, "skill.json")))
-      .map((e) =>
-        asManifest({
-          ...(JSON.parse(
-            fs.readFileSync(path.join(CUSTOM, e.name, "skill.json"), "utf8"),
-          ) as Manifest),
-          enabled: true,
-        }),
-      ),
+    ...others.map((id) =>
+      asManifest({
+        ...(JSON.parse(fs.readFileSync(path.join(CORE, id, "skill.json"), "utf8")) as Manifest),
+        enabled: true,
+      }),
+    ),
   ];
 
   it("saying a skill's name runs that skill first, even with every catalog skill enabled", () => {

@@ -13,6 +13,7 @@ import { runAgentEvals } from "../../src/lib/friday/self/agent-evals";
 import { listToolPacks } from "../../src/lib/friday/brain/tool-forge";
 import { chooseCapability, type ChoosableItem } from "../../src/lib/friday/brain/capability-choice";
 import { openAgentBench, type AgentBench } from "./helpers/agent-bench";
+import { hasManagedPython } from "./helpers/environment";
 
 const require_ = createRequire(import.meta.url);
 const ROOT = path.resolve(__dirname, "../..");
@@ -39,6 +40,11 @@ const manifestOf = (id: string) =>
 const listed = agents.list(roots).agents;
 const goals = listed.filter((item) => item.kind === "goal");
 const specOf = (item: Item) => item.spec as AgentSpec;
+
+/** These toolkits work through FRIDAY's Python or a package of it: checked where it is, skipped visibly where it is not. */
+const HAS_SLIDES = hasManagedPython("json");
+const HAS_SQL = hasManagedPython("sqlite3");
+const HAS_HOLIDAYS = hasManagedPython("holidays");
 
 /** Friday 15 January 2027, 10:02. */
 const NOW = new Date(2027, 0, 15, 10, 2).getTime();
@@ -356,7 +362,7 @@ describe("without a model", () => {
     expect(gone.status).toBe("failed");
   });
 
-  it("Document Maker makes the deck and reads it back", async () => {
+  it.skipIf(!HAS_SLIDES)("Document Maker makes the deck and reads it back", async () => {
     const notes = bench.file(
       "d/notes.txt",
       "Site meeting 12 Dec.\nCement 40 bags came. Steel is late.\nNext: slab casting on Monday.\n",
@@ -370,31 +376,34 @@ describe("without a model", () => {
     );
   });
 
-  it("Data Analyst counts a sheet twice, and asks for one when none is named", async () => {
-    const rows = [
-      ["Pune", 100],
-      ["Jaipur", 250],
-      ["Pune", 50],
-    ] as const;
-    const file = bench.file(
-      "d/sales.csv",
-      `city,amount\n${rows.map((row) => row.join(",")).join("\n")}\n`,
-    );
-    const run = await bench.run("data-analyst", `analyse the sheet ${file}`);
-    expect(run.status).toBe("done");
-    const value = (id: string) => run.steps.find((step) => step.id === id)!.value;
-    expect(value("count")).toMatchObject({ rows: [[rows.length]] });
-    expect(value("rows")).toMatchObject({ totalRows: rows.length });
-    expect(value("last")).toMatchObject({ sum: rows.reduce((sum, [, n]) => sum + n, 0) });
-    expect(value("group")).toMatchObject({
-      table: [
-        { key: "Jaipur", value: 250 },
-        { key: "Pune", value: 150 },
-      ],
-    });
-    const asks = await bench.run("data-analyst", "what stands out in my data");
-    expect(asks).toMatchObject({ status: "waiting", waiting: { reason: "input" } });
-  });
+  it.skipIf(!HAS_SQL)(
+    "Data Analyst counts a sheet twice, and asks for one when none is named",
+    async () => {
+      const rows = [
+        ["Pune", 100],
+        ["Jaipur", 250],
+        ["Pune", 50],
+      ] as const;
+      const file = bench.file(
+        "d/sales.csv",
+        `city,amount\n${rows.map((row) => row.join(",")).join("\n")}\n`,
+      );
+      const run = await bench.run("data-analyst", `analyse the sheet ${file}`);
+      expect(run.status).toBe("done");
+      const value = (id: string) => run.steps.find((step) => step.id === id)!.value;
+      expect(value("count")).toMatchObject({ rows: [[rows.length]] });
+      expect(value("rows")).toMatchObject({ totalRows: rows.length });
+      expect(value("last")).toMatchObject({ sum: rows.reduce((sum, [, n]) => sum + n, 0) });
+      expect(value("group")).toMatchObject({
+        table: [
+          { key: "Jaipur", value: 250 },
+          { key: "Pune", value: 150 },
+        ],
+      });
+      const asks = await bench.run("data-analyst", "what stands out in my data");
+      expect(asks).toMatchObject({ status: "waiting", waiting: { reason: "input" } });
+    },
+  );
 
   it("Repo Watcher reads the owner's repository, and says when none is connected", async () => {
     expect((await bench.run("repo-watcher", "what is new in my repository")).status).toBe(
@@ -528,13 +537,21 @@ describe("without a model", () => {
     ["15% of 2400", /\b360\b/],
     ["EMI of 20 lakh at 8.5% for 20 years", /17,356\.46/],
     ["convert 5 feet to cm", /152\.4 cm/],
-    // January 2026: 22 weekdays, and Republic Day is one of them.
-    ["working days between 2026-01-01 and 2026-01-31", /\b21 working days/],
     ["bmi 70 kg 175 cm", new RegExp((70 / 1.75 ** 2).toFixed(1).replace(".", "\\."))],
   ])("Everyday Helper: %s", async (said, answer) => {
     const run = await bench.run("everyday-helper", said);
     expect(run.status).toBe("done");
     expect(run.report).toMatch(answer);
+  });
+
+  it.skipIf(!HAS_HOLIDAYS)("Everyday Helper: working days in a month with a holiday", async () => {
+    // January 2026: 22 weekdays, and Republic Day is one of them.
+    const run = await bench.run(
+      "everyday-helper",
+      "working days between 2026-01-01 and 2026-01-31",
+    );
+    expect(run.status).toBe("done");
+    expect(run.report).toMatch(/\b21 working days/);
   });
 
   it("Checker passes what is there and fails what is not", async () => {
@@ -559,6 +576,9 @@ describe("with a model", () => {
     bench.answers = {
       "knowledge/maps-routes#route": { ok: true, answer: "399 km, about 4 h 54 min" },
       "knowledge/weather#forecast": { ok: true, answer: "dry, 14 to 25 degrees" },
+      ...(HAS_HOLIDAYS
+        ? {}
+        : { "time/holidays#next": { ok: true, answer: "Republic Day on 26 January" } }),
     };
     const route = "tools/knowledge/maps-routes#route";
     bench.model = (_prompt, system) =>

@@ -50,7 +50,7 @@
    ]
   },
   {
-   "id": "skills/custom/doubt-solver-steps",
+   "id": "skills/core/doubt-solver-steps",
    "name": "Doubt solver",
    "phrases": [
     "solve this doubt step by step",
@@ -71,7 +71,7 @@
    ]
   },
   {
-   "id": "skills/custom/exam-war-plan",
+   "id": "skills/core/exam-war-plan",
    "name": "Exam war plan",
    "phrases": [
     "make a study timetable for my {exam} exam",
@@ -92,7 +92,7 @@
    ]
   },
   {
-   "id": "skills/custom/spreadsheet-detective",
+   "id": "skills/core/spreadsheet-detective",
    "name": "Spreadsheet detective",
    "phrases": [
     "why is the total wrong in this sheet",
@@ -113,7 +113,7 @@
    ]
   },
   {
-   "id": "skills/custom/data-story",
+   "id": "skills/core/data-story",
    "name": "Data story",
    "phrases": [
     "what story does this data tell",
@@ -133,7 +133,7 @@
    ]
   },
   {
-   "id": "skills/custom/bug-hunter",
+   "id": "skills/core/bug-hunter",
    "name": "Bug hunter",
    "phrases": [
     "find the bug in this code",
@@ -154,7 +154,7 @@
    ]
   },
   {
-   "id": "skills/custom/presentation-builder",
+   "id": "skills/core/presentation-builder",
    "name": "Presentation builder",
    "phrases": [
     "build a presentation on {topic}",
@@ -175,7 +175,7 @@
    ]
   },
   {
-   "id": "skills/custom/shorts-from-long",
+   "id": "skills/core/shorts-from-long",
    "name": "Shorts from long video",
    "phrases": [
     "make shorts from this long video",
@@ -196,7 +196,7 @@
    ]
   },
   {
-   "id": "skills/custom/negotiation-coach",
+   "id": "skills/core/negotiation-coach",
    "name": "Negotiation coach",
    "phrases": [
     "help me negotiate my salary",
@@ -219,7 +219,7 @@
    ]
   },
   {
-   "id": "skills/custom/trip-planner-india",
+   "id": "skills/core/trip-planner-india",
    "name": "Trip planner India",
    "phrases": [
     "plan a {days} day trip to {place}",
@@ -241,7 +241,7 @@
    ]
   },
   {
-   "id": "skills/custom/health-report-explainer",
+   "id": "skills/core/health-report-explainer",
    "name": "Health report explainer",
    "phrases": [
     "explain my blood test report",
@@ -262,7 +262,7 @@
    ]
   },
   {
-   "id": "skills/custom/risk-review",
+   "id": "skills/core/risk-review",
    "name": "Risk review",
    "phrases": [
     "what can go wrong with {plan}",
@@ -285,7 +285,7 @@
    ]
   },
   {
-   "id": "skills/custom/digital-safety-check",
+   "id": "skills/core/digital-safety-check",
    "name": "Digital safety check",
    "phrases": [
     "how do i secure my accounts",
@@ -312,7 +312,7 @@
    ]
   },
   {
-   "id": "skills/custom/off-action-tracker",
+   "id": "skills/core/off-action-tracker",
    "name": "Action tracker",
    "phrases": [
     "make an action tracker from these notes",
@@ -332,7 +332,7 @@
    ]
   },
   {
-   "id": "skills/custom/off-agenda-builder",
+   "id": "skills/core/off-agenda-builder",
    "name": "Meeting agenda",
    "phrases": [
     "make a {minutes} minute meeting agenda",
@@ -352,7 +352,7 @@
    ]
   },
   {
-   "id": "skills/custom/rsn-eisenhower",
+   "id": "skills/core/rsn-eisenhower",
    "name": "Priority sorter",
    "phrases": [
     "sort these tasks by priority",
@@ -373,7 +373,7 @@
    ]
   },
   {
-   "id": "skills/custom/itr-prep-india",
+   "id": "skills/core/itr-prep-india",
    "name": "Income tax return prep",
    "phrases": [
     "which itr form should i file",
@@ -404,7 +404,7 @@
    ]
   },
   {
-   "id": "skills/custom/capital-gains-india",
+   "id": "skills/core/capital-gains-india",
    "name": "Capital gains India",
    "phrases": [
     "work out my capital gains",
@@ -429,7 +429,7 @@
    ]
   },
   {
-   "id": "skills/custom/salary-slip-explainer",
+   "id": "skills/core/salary-slip-explainer",
    "name": "Salary slip explainer",
    "phrases": [
     "explain my salary slip",
@@ -457,7 +457,7 @@
    ]
   },
   {
-   "id": "skills/custom/offer-comparison-india",
+   "id": "skills/core/offer-comparison-india",
    "name": "Offer comparison India",
    "phrases": [
     "compare these two job offers",
@@ -482,7 +482,7 @@
    ]
   },
   {
-   "id": "skills/custom/loan-prepay-advisor",
+   "id": "skills/core/loan-prepay-advisor",
    "name": "Loan prepay advisor",
    "phrases": [
     "should i prepay my loan or invest",
@@ -508,7 +508,7 @@
    ]
   },
   {
-   "id": "skills/custom/family-budget-reset",
+   "id": "skills/core/family-budget-reset",
    "name": "Family budget reset",
    "phrases": [
     "find leaks in my spending",
@@ -534,7 +534,7 @@
    ]
   },
   {
-   "id": "skills/custom/insurance-policy-reader",
+   "id": "skills/core/insurance-policy-reader",
    "name": "Insurance policy reader",
    "phrases": [
     "read my insurance policy",
@@ -562,7 +562,7 @@
    ]
   },
   {
-   "id": "skills/custom/cyber-fraud-first-hour",
+   "id": "skills/core/cyber-fraud-first-hour",
    "name": "Cyber fraud first hour",
    "phrases": [
     "money was stolen from my account",
@@ -591,7 +591,7 @@
    ]
   },
   {
-   "id": "skills/custom/rent-agreement-review",
+   "id": "skills/core/rent-agreement-review",
    "name": "Rent agreement review",
    "phrases": [
     "review my rent agreement",
@@ -617,7 +617,7 @@
    ]
   },
   {
-   "id": "skills/custom/contract-redflags",
+   "id": "skills/core/contract-redflags",
    "name": "Contract red flags",
    "phrases": [
     "check this contract for red flags",
@@ -644,7 +644,7 @@
    ]
   },
   {
-   "id": "skills/custom/govt-form-helper",
+   "id": "skills/core/govt-form-helper",
    "name": "Government form helper",
    "phrases": [
     "what documents do i need for a passport",
@@ -676,7 +676,7 @@
    ]
   },
   {
-   "id": "skills/custom/exam-form-photo-kit",
+   "id": "skills/core/exam-form-photo-kit",
    "name": "Exam form photo kit",
    "phrases": [
     "make my photo {size} kb for the form",
@@ -703,7 +703,7 @@
    ]
   },
   {
-   "id": "skills/custom/mock-interview",
+   "id": "skills/core/mock-interview",
    "name": "Mock interview",
    "phrases": [
     "take my interview for {role}",
@@ -729,7 +729,7 @@
    ]
   },
   {
-   "id": "skills/custom/lesson-from-chapter",
+   "id": "skills/core/lesson-from-chapter",
    "name": "Lesson from a chapter",
    "phrases": [
     "make notes from this chapter",
@@ -757,7 +757,7 @@
    ]
   },
   {
-   "id": "skills/custom/site-quantity-estimator",
+   "id": "skills/core/site-quantity-estimator",
    "name": "Site quantity estimator",
    "phrases": [
     "how much concrete for a slab {size}",
@@ -799,7 +799,7 @@
    ]
   },
   {
-   "id": "skills/custom/kitchen-helper",
+   "id": "skills/core/kitchen-helper",
    "name": "Kitchen helper",
    "phrases": [
     "scale this recipe from {from} to {to} people",

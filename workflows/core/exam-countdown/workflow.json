@@ -123,7 +123,7 @@
       "label": "Show it",
       "kind": "notify",
       "title": "{{steps.days.days}} days until {{input.exam}}",
-      "text": "{{input.chapters}} chapters left: {{steps.week.value}} a week.\nCards: {{steps.cards.answer || \"none yet\"}}\n{{steps.off.answer}}",
+      "text": "{{input.chapters}} chapters left: {{steps.week.value}} a week.\nCards: {{steps.cards.answer || \"none yet\"}}\n{{steps.off.answer || \"Holidays: not known\"}}",
       "ref": "notify",
       "risk": "safe"
     },

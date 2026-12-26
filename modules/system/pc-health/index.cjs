@@ -1,7 +1,7 @@
 "use strict";
 // PC Health: the page of the PC Health Guardian, whose score and history it shows, with FRIDAY's own repair tools as fixes.
 
-const GUARD = "plugins/installed/pc-health-guardian";
+const GUARD = "plugins/core/pc-health-guardian";
 const DISK = "tools/filesystem/disk-analyzer";
 const SAFETY = "tools/system/file-safety";
 const REPAIR = "tools/system/windows-repair";
@@ -16,8 +16,6 @@ function overview(_tools, { given }) {
       ask("drives", `${DISK}#drives`, {}, true),
       ask("temp", `${DISK}#temp_report`, {}, true),
       ask("battery", "tools/system/windows-settings#battery", {}, true),
-      // Read after the check, so this week's score is in it.
-      ask("history", `${GUARD}#health_history`, {}, true),
     );
   const { health } = given;
   const findings = health.findings || [];
@@ -54,7 +52,7 @@ function overview(_tools, { given }) {
       ...checked.map((check) => ({ check, state: "checked" })),
       ...not.map((check) => ({ check, state: "could not be checked here" })),
     ],
-    weeks: (given.history?.ok ? given.history.weeks || [] : []).map((one) => ({
+    weeks: (health.weeks || []).map((one) => ({
       day: new Date(one.at).toISOString().slice(0, 10),
       score: one.score,
     })),

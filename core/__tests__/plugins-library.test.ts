@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { removeReleased } from "./helpers/released";
 
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(__dirname, "../..");
@@ -15,7 +16,10 @@ const plugins = require("../../electron/plugins.cjs") as Any;
 const { samplePayload } = require("../../electron/plugin-events.cjs") as Any;
 
 const temps: string[] = [];
-afterAll(() => temps.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
+afterAll(async () => {
+  await plugins.stopAll("test");
+  for (const dir of temps) await removeReleased(dir);
+});
 
 const SECRET = `gh${"p_"}${"Zq7".repeat(13)}`;
 const PAYLOAD: Record<string, unknown> = {
@@ -32,7 +36,7 @@ const PAYLOAD: Record<string, unknown> = {
 };
 
 function manifests() {
-  const dir = path.join(ROOT, "plugins", "installed");
+  const dir = path.join(ROOT, "plugins", "core");
   return fs
     .readdirSync(dir)
     .map((id) => path.join(dir, id, "plugin.json"))
@@ -68,7 +72,7 @@ describe("shipped plugins in the host", () => {
     const roots = { appRoot: ROOT, workspaceRoot: ws };
     let fired = 0;
     for (const m of all) {
-      const id = `plugins/installed/${m.id}`;
+      const id = `plugins/core/${m.id}`;
       expect(plugins.setGrant(roots, id, true).ok, id).toBe(true);
       for (const hook of hookNames(m)) {
         const payload = PAYLOAD[hook] ?? m.samples?.[hook] ?? samplePayload(hook);
@@ -114,7 +118,7 @@ describe("shipped plugins in the host", () => {
     await say("on-file-change");
     const rows = plugins.insights(roots) as Any[];
     expect(rows.length).toBeGreaterThan(2);
-    expect(rows[0]).toMatchObject({ id: "plugins/installed/friday-insight", level: "warn" });
+    expect(rows[0]).toMatchObject({ id: "plugins/core/friday-insight", level: "warn" });
     const order = { warn: 0, info: 1, good: 2 } as Record<string, number>;
     const levels = rows.map((r) => order[r.level]!);
     expect(levels).toEqual([...levels].sort((a, b) => a - b));
@@ -139,7 +143,7 @@ describe("shipped plugins in the host", () => {
     const ws = fs.mkdtempSync(path.join(os.tmpdir(), "friday-pl-test-"));
     temps.push(ws);
     const roots = { appRoot: ROOT, workspaceRoot: ws };
-    const id = "plugins/installed/friday-insight";
+    const id = "plugins/core/friday-insight";
     const r = await plugins.dispatch(roots, "on-turn-complete", PAYLOAD["on-turn-complete"], {
       allowDisabled: true,
       pluginId: id,

@@ -56,6 +56,13 @@ release-notes.md
 /memory/**
 !/memory/*/
 !/memory/*/.gitkeep
+# His chats and what FRIDAY learned about him, the same way.
+/conversations/**
+!/conversations/*/
+!/conversations/*/.gitkeep
+/brain-data/**
+!/brain-data/*/
+!/brain-data/*/.gitkeep
 /state/
 /knowledge/
 /library/
@@ -108,6 +115,37 @@ bun.lock
 /inventory.json
 /integrity.json
 /profiles/
+
+# The owner's own capability folders (electron/friday-contract.cjs OWNER_SEGMENTS): what he installs or writes there, and
+# what an update left behind there, is never source. Only the barrel of each is. core/__tests__/owner-folders.test.ts
+# keeps the two lists equal.
+/agents/custom/*
+!/agents/custom/index.ts
+/agents/installed/*
+!/agents/installed/index.ts
+/skills/custom/*
+!/skills/custom/index.ts
+/skills/installed/*
+!/skills/installed/index.ts
+/tools/custom/*
+!/tools/custom/index.ts
+/modules/custom/*
+!/modules/custom/index.ts
+/modules/ai/*
+!/modules/ai/index.ts
+/plugins/installed/*
+!/plugins/installed/index.ts
+/plugins/disabled/*
+!/plugins/disabled/index.ts
+/workflows/saved/*
+!/workflows/saved/index.ts
+# His running workflows and their history (scripts/builtins-manifest.cjs USER_STATE_SEGMENTS).
+/workflows/active/*
+!/workflows/active/index.ts
+/workflows/history/*
+!/workflows/history/index.ts
+/workflows/schedules/*
+!/workflows/schedules/index.ts
 
 # What FRIDAY writes into this checkout when it is also the FRIDAY folder (the folder setup runs in): the starter kit
 # the app installs on its first launch, plus its runtime files. core/__tests__/checkout-runtime-files.test.ts keeps the
