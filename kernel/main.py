@@ -1072,9 +1072,7 @@ async def dispatch(method: str, params: dict, send) -> dict:
         # Somebody else's question (a guest of a messenger channel, strict boolean): the model gets nothing of the
         # owner's, neither what is remembered nor his rules, so it cannot tell what it was never given.
         guest = params.get("guest") is True
-        recalled = (
-            [] if guest else await memory.recall(params["prompt"], voice=params.get("routingSurface") == "voice")
-        )
+        recalled = [] if guest else await memory.recall(params["prompt"], voice=params.get("routingSurface") == "voice")
         if recall_t0 is not None:
             print(
                 f"[friday.turn] kernel memory.recall {(time.perf_counter() - recall_t0) * 1000:.0f}ms",
