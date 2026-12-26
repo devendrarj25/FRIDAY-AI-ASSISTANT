@@ -1618,6 +1618,19 @@ async function fireBatch(roots, plugin, hook, batch, services, { timeoutMs, urge
         return { ok: false, id: plugin.id, halted: true, error: HALTED };
       if (error?.code === "POOL_FULL" || error?.code === "START_TIMEOUT")
         return { ok: false, id: plugin.id, retry: true, error: messageOf(error) };
+      // FRIDAY closed it herself (switched off, other rights, the owner's Test): that is no failure of the plugin, so it
+      // leaves no failed run and no strike. What it had in hand is not sent twice.
+      if (error?.why === "unloaded") {
+        const now = find(roots, plugin.id);
+        if (error.begun || attempt >= 2 || !now || mayNotRun(roots, now))
+          return {
+            ok: false,
+            id: plugin.id,
+            closed: true,
+            error: `“${plugin.name}” was closed while it heard this event.`,
+          };
+        continue;
+      }
       // The worker of the shipped plugins ended while another one had it: this one never started, so it is sent again.
       if (
         !error?.begun &&
@@ -1778,7 +1791,7 @@ async function dispatch(rootOrRoots, hook, payload, options = {}) {
   if (!subscribers.length) return { ok: true, hook: wanted, fired: [], skipped: 0 };
   const body = events.cleanPayload(wanted, payload);
   const answer = (rows, extra = {}) => ({
-    ok: rows.every((row) => row.ok || row.denied || row.retry),
+    ok: rows.every((row) => row.ok || row.denied || row.retry || row.closed),
     hook: wanted,
     fired: rows,
     skipped: Math.max(0, subscribers.length - rows.length),

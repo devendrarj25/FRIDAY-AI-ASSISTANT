@@ -488,7 +488,8 @@ describe("the other routes read the same table", () => {
     const ignore = { ".gitignore": "node_modules/\n/backup/\n/system/\n/runtime/\n" };
     commit({ ...ONE, ...ignore });
     const root = path.join(fresh("x"), HIS_NAME);
-    git(origin, "clone", "-q", origin, root);
+    // Git for Windows would write CRLF; the repository says how its files end (.gitattributes), this small one does not.
+    git(origin, "clone", "-q", "-c", "core.autocrlf=false", origin, root);
     // The new version's .gitignore hides a folder of his that Git named until now: it is there, not lost.
     write(root, { "letters/dear.txt": "dear" });
     commit({ ...TWO, ".gitignore": `${ignore[".gitignore"]}/letters/\n` });

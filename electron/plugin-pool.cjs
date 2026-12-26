@@ -109,13 +109,16 @@ function createPluginPool({
       clearTimer(waiter.timer);
       // `begun`: the plugin had this one in hand when its worker ended, so it is not simply sent again.
       waiter.reject(
-        coded("WORKER_EXIT", `the plugin worker stopped: ${why}`, { begun: Boolean(waiter.begun) }),
+        coded("WORKER_EXIT", `the plugin worker stopped: ${why}`, {
+          begun: Boolean(waiter.begun),
+          why,
+        }),
       );
     }
     worker.pending.clear();
     if (!worker.ready.settled) {
       worker.ready.settled = true;
-      worker.ready.reject(coded("WORKER_EXIT", `the plugin worker stopped: ${why}`));
+      worker.ready.reject(coded("WORKER_EXIT", `the plugin worker stopped: ${why}`, { why }));
     }
   }
 

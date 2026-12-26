@@ -531,6 +531,43 @@ describe("events in a running FRIDAY", () => {
     expect(await plugins.dispatch(root, "on-app-start", {}, opts)).toMatchObject({ halted: true });
   });
 
+  it("a plugin FRIDAY closes herself while it hears an event has not failed; one that dies has", async () => {
+    const root = hookRoot(1);
+    const { pool } = managed(root);
+    const row = () => plugins.list(root).find((one: { id: string }) => one.id.endsWith("h000"));
+    const opts = { services: services(root), pluginId: row()!.id };
+    let why = "unloaded";
+    let begun = true;
+    let sent = 0;
+    pool.request = async () => {
+      sent += 1;
+      throw Object.assign(new Error(`the plugin worker stopped: ${why}`), {
+        code: "WORKER_EXIT",
+        begun,
+        why,
+      });
+    };
+    // More often than the four failures that would make a plugin rest.
+    for (let n = 0; n < 5; n += 1)
+      expect(await plugins.dispatch(root, "on-turn-complete", {}, opts)).toMatchObject({
+        ok: true,
+        fired: [expect.objectContaining({ ok: false, closed: true })],
+      });
+    expect(sent).toBe(5);
+    expect(row()!.lastRun).toBeNull();
+
+    // Closed before it had begun: sent again while it is on, never once it is off.
+    begun = false;
+    sent = 0;
+    await plugins.dispatch(root, "on-turn-complete", {}, opts);
+    expect(sent).toBe(3);
+
+    begun = true;
+    why = "exit 1";
+    await plugins.dispatch(root, "on-turn-complete", {}, opts);
+    expect(row()!.lastRun).toMatchObject({ ok: false, error: expect.stringMatching(/exit 1/) });
+  });
+
   it("reads the filters of a hook from the manifest: onlyOnError, pathGlob, match, minIntervalMs", async () => {
     const root = temp();
     writePlugin(root, "picky", {
