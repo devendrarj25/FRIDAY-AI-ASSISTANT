@@ -20,6 +20,7 @@ import {
 } from "../capability-trees";
 import { pluginInsights, type PluginInsight } from "../desktop";
 import { agentRuns, isOpen, type AgentRunRecord } from "../self/agent-run-store";
+import { readRequest } from "../self/agent-words";
 import type { CapabilityRunFacts } from "./capability-results";
 import { CAPABILITY_WORDS, treeOf, type CapabilityKindTree } from "./capability-words";
 import { invokeModulePack, listModulePacks } from "./module-forge";
@@ -40,9 +41,21 @@ type Row = Record<string, unknown>;
 export type ItemRun = CapabilityRunFacts & {
   /** What it would change was shown; a yes lets this very run go on. */
   offer?: { runId: string; label: string };
+  /** The agent's run that waits for the owner: a yes to its list, or the one value it asked for. */
+  wait?: AgentWait;
   /** It goes on by itself; `later` ends with its line. */
-  later?: Promise<{ ok: boolean; text: string }>;
+  later?: Promise<LaterLine>;
 };
+/** An agent's run that stands still until the owner answers. */
+export type AgentWait = {
+  runId: string;
+  name: string;
+  reason: "approval" | "input";
+  question: string;
+  lines: string[];
+};
+/** How a run that outlived its turn ended. */
+export type LaterLine = { ok: boolean; text: string; wait?: AgentWait };
 export type RunWords = { voice?: boolean; preview?: boolean };
 
 const isRow = (value: unknown): value is Row =>
@@ -263,21 +276,33 @@ const AGENT_WAIT_MS = { voice: 4_000, chat: 20_000 };
 /** Long enough for any run of an agent (its budget ends it before). */
 const AGENT_END_MS = 2 * 60 * 60 * 1000;
 
+/** What the owner is asked by a run that waits for him; null when it does not. */
+const waitOf = (run: AgentRunRecord): AgentWait | null =>
+  run.waiting
+    ? {
+        runId: run.id,
+        name: run.agentName,
+        reason: run.waiting.reason,
+        question: run.waiting.question,
+        lines: run.waiting.lines,
+      }
+    : null;
+
 /** What a run of an agent came to. One that waits for a yes carries the offer. */
 function agentLine(tool: Pick<ManagedTool, "id" | "name">, run: AgentRunRecord): ItemRun {
   const ok = run.status === "done" || run.status === "partial";
+  const wait = waitOf(run);
   return {
     id: tool.id,
     name: tool.name,
     ok,
     value: run.report || run.progress.line,
     detail: ok ? run.progress.line || "ran" : run.error || run.report || run.status,
-    ...(run.waiting
+    ...(wait
       ? {
-          asks: [run.waiting.question, ...run.waiting.lines.slice(0, 8)].join("\n"),
-          ...(run.waiting.reason === "approval"
-            ? { offer: { runId: run.id, label: "Do it" } }
-            : {}),
+          asks: askText(wait),
+          wait,
+          ...(wait.reason === "approval" ? { offer: { runId: run.id, label: "Do it" } } : {}),
         }
       : {}),
     ...(run.private ? { private: true } : {}),
@@ -285,18 +310,41 @@ function agentLine(tool: Pick<ManagedTool, "id" | "name">, run: AgentRunRecord):
   };
 }
 
+const SHOWN_LINES = 8;
+/** The question with the first lines of its list. */
+export const askText = ({ question, lines }: Pick<AgentWait, "question" | "lines">): string =>
+  [
+    question,
+    ...lines.slice(0, SHOWN_LINES),
+    ...(lines.length > SHOWN_LINES ? [`and ${lines.length - SHOWN_LINES} more`] : []),
+  ].join("\n");
+
 /** The same, said later in the chat. */
-function laterLine(run: ItemRun): { ok: boolean; text: string } {
+function laterLine(run: ItemRun): LaterLine {
   if (run.private || run.sensitive)
     return {
       ok: run.ok,
       text: `${run.name} is done. Its report is private: open it on the Agents page.`,
     };
-  if (run.asks) return { ok: true, text: `${run.name} needs you: ${run.asks}` };
+  if (run.asks)
+    return {
+      ok: true,
+      text: `${run.name} needs you: ${run.asks}${run.offer ? "\nSay yes and I do it." : ""}`,
+      ...(run.wait ? { wait: run.wait } : {}),
+    };
   return {
     ok: run.ok,
     text: `${run.name} ${run.ok ? "is done" : "did not finish"}: ${String(run.ok ? run.value : run.detail).slice(0, 1200)}`,
   };
+}
+
+/** The end of an agent's run that a turn did not wait for, as the line that is said then. */
+export async function laterAgentRun(
+  runId: string,
+  tool: Pick<ManagedTool, "id" | "name">,
+): Promise<LaterLine> {
+  const { waitForAgentRun } = await import("../self/agent-task");
+  return laterLine(agentLine(tool, await waitForAgentRun(runId, AGENT_END_MS)));
 }
 
 /** Waits a moment for a run that was started, and hands on what follows. */
@@ -315,7 +363,7 @@ async function followAgent(
     ok: true,
     value: null,
     detail: "it is still working",
-    later: waitForAgentRun(runId, AGENT_END_MS).then((run) => laterLine(agentLine(tool, run))),
+    later: laterAgentRun(runId, tool),
   };
 }
 
@@ -332,13 +380,58 @@ async function runAgent(tool: ManagedTool, words: string, options: RunWords): Pr
     : facts(tool, { detail: started.error });
 }
 
-/** The owner's yes to what an agent showed him: bound to that run and its exact list. */
-export async function acceptAgentOffer(runId: string, voice = false): Promise<ItemRun | null> {
-  const { approveAgentRun } = await import("../self/agent-task");
+/** What the owner said to a run that waits: yes or no to its list, or the folder it asked for. */
+export type AgentAnswer = "yes" | "no" | { folder: string };
+
+const NO_TO_IT =
+  /^\s*(?:(?:no|nope|nah|nahi|nahin|mat|cancel|stop|leave\s+it|rehne\s+do|नहीं|नही|मत|रहने\s+दो)[\s,.!।]*)+(?:(?:thanks?|thank\s+you|do\s+it|karo|करो|kar(?:na|o)?)[\s,.!।]*)*$/iu;
+const YES_TO_IT =
+  /^\s*(?=\S)(?:(?:yes|yeah|yep|ok|okay|sure|haan?|ji|theek\s+hai|thik\s+hai|हाँ|हां|जी|ठीक\s+है)[\s,.!।]*)*(?:(?:please\s+)?(?:do\s+it|go\s+ahead|do\s+that|go\s+on|proceed)|kar\s*do|kardo|karo|कर\s*दो|करो)?[\s.!।]*$/iu;
+const SMALL_TALK =
+  /^(?:hi|hello|hey|thanks?|thank\s+you|shukriya|dhanyavaad|good|great|nice|why|what|kya|kyun|kyon|help|धन्यवाद|शुक्रिया|क्या|क्यों)\b/iu;
+
+/** The owner's next line as the answer to a run that waits for him; null when it is about something else. */
+export function agentAnswerOf(wait: AgentWait, text: string): AgentAnswer | null {
+  if (NO_TO_IT.test(text)) return "no";
+  if (wait.reason === "approval") return YES_TO_IT.test(text) ? "yes" : null;
+  const { folder } = readRequest(text, [wait.name]).input;
+  if (folder) return { folder };
+  // "invoices", "in my Invoices folder", "D:\Work\Bills": a short line that names a place and asks nothing.
+  const name = text
+    .trim()
+    .replace(/^(?:in|use|from|the|my|mera|mere|meri|it'?s)\s+/gi, "")
+    .replace(/\s+(?:folder|directory|me(?:in)?|में|wala|wale)\b[\s\S]*$/iu, "")
+    .replace(/[.!।]+$/, "")
+    .trim();
+  const short = /[\\/]/.test(name) || name.split(/\s+/).length <= 3;
+  return name && short && name.length <= 260 && !/[?？]/.test(text) && !SMALL_TALK.test(name)
+    ? { folder: name }
+    : null;
+}
+
+/** The owner's answer to what an agent showed or asked: bound to that run and its exact list. */
+export async function acceptAgentOffer(
+  runId: string,
+  voice = false,
+  answer: AgentAnswer = "yes",
+): Promise<ItemRun | null> {
   const run = agentRuns.get(runId);
-  if (!run || run.waiting?.reason !== "approval") return null;
+  if (!run?.waiting) return null;
+  const { answerAgentRun, approveAgentRun, cancelAgentRun, declineAgentRun } =
+    await import("../self/agent-task");
   const tool = { id: run.agentId, name: run.agentName };
-  const went = await approveAgentRun(runId);
+  const asksValue = run.waiting.reason === "input";
+  if (answer === "no" && asksValue) {
+    cancelAgentRun(runId);
+    return { ...tool, ok: false, skipped: true, value: null, detail: "It was not started" };
+  }
+  if (answer === "yes" ? asksValue : answer !== "no" && !asksValue) return null;
+  const went =
+    answer === "yes"
+      ? await approveAgentRun(runId)
+      : answer === "no"
+        ? await declineAgentRun(runId)
+        : await answerAgentRun(runId, answer);
   return went.ok
     ? followAgent(tool, runId, voice)
     : { ...tool, ok: false, value: null, detail: went.error };
@@ -542,14 +635,12 @@ export async function runChosen(
   const run = await otherHost(tree).runItem!(tool, words, {
     ...(voice ? { voice } : {}),
     // Nobody said "run": what would change something is shown first.
-    ...(item.risk === "safe" ? {} : { preview: true }),
+    // An agent's steps have tiers of their own, so its word for itself is not asked: one that only reads just ends.
+    ...(item.risk === "safe" && tree !== "agents" ? {} : { preview: true }),
   });
-  if (!run.later) return run;
-  run.later.catch(() => undefined);
-  return {
-    ...run,
-    value: `${tool.name} is still working; its result is on its page when it is done.`,
-  };
+  return run.later
+    ? { ...run, value: `${tool.name} is still working; its result follows by itself.` }
+    : run;
 }
 
 /** "3 skills" */

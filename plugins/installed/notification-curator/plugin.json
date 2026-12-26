@@ -1,0 +1,197 @@
+{
+  "id": "notification-curator",
+  "name": "Notification Curator",
+  "version": "1.0.0",
+  "api": 2,
+  "entry": "index.cjs",
+  "enabled": false,
+  "author": "Devendra Singh Meena",
+  "category": "focus",
+  "summary": "One digest of what FRIDAY did by herself, instead of many small notices",
+  "description": "Gathers failed runs, finished runs and waiting questions of scheduled and automatic work into a midday and an evening digest. It holds back in calls and while you are away, tells at once only what keeps failing, and what you mark as not useful three times comes only on Sundays.",
+  "keywords": ["digest", "notifications", "quiet", "summary", "failures"],
+  "permissions": ["notify"],
+  "hooks": [
+    "on-tool-run",
+    "on-skill-run",
+    "on-workflow-run",
+    "on-agent-run",
+    "on-module-run",
+    "on-approval",
+    "on-meeting-start",
+    "on-meeting-end",
+    "on-away",
+    "on-return",
+    "on-schedule"
+  ],
+  "schedule": [
+    { "id": "midday", "at": "13:07" },
+    { "id": "evening", "at": "19:07" }
+  ],
+  "tools": [
+    {
+      "name": "digest",
+      "label": "Digest now",
+      "summary": "What ran by itself, what failed and which questions wait",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "phrases": [
+        "what happened while i was away",
+        "show my digest",
+        "mere peeche kya kya hua",
+        "aaj ka digest dikhao",
+        "मेरे पीछे क्या क्या हुआ"
+      ]
+    },
+    {
+      "name": "noisy_sources",
+      "label": "Noisy sources",
+      "summary": "Which tasks report most, and which are muted",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "phrases": [
+        "which notifications are noisy",
+        "what reports the most",
+        "kaun sa task sabse zyada notification bhejta hai",
+        "सबसे ज्यादा नोटिफिकेशन कौन भेजता है"
+      ]
+    },
+    {
+      "name": "mute_source",
+      "label": "Mute a source",
+      "summary": "Leave one task out of the digest for some days",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source"],
+        "properties": {
+          "source": { "type": "string", "description": "Its name", "maxLength": 120 },
+          "days": {
+            "type": "integer",
+            "description": "For how many days",
+            "minimum": 1,
+            "maximum": 90
+          }
+        }
+      },
+      "example": { "source": "night sync", "days": 7 },
+      "phrases": [
+        "leave {source} out of the digest",
+        "mute {source} for {days} days",
+        "{source} ki khabar mat do",
+        "{source} को डाइजेस्ट से हटा दो"
+      ]
+    },
+    {
+      "name": "unmute_source",
+      "label": "Unmute a source",
+      "summary": "Put a muted task back into the digest",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source"],
+        "properties": {
+          "source": { "type": "string", "description": "Its name", "maxLength": 120 }
+        }
+      },
+      "example": { "source": "night sync" },
+      "phrases": [
+        "put {source} back in the digest",
+        "unmute {source}",
+        "{source} ki khabar phir se do",
+        "{source} को डाइजेस्ट में वापस लाओ"
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "name": "clear_digest",
+      "label": "Seen, clear it",
+      "summary": "Empty the digest",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "not_useful",
+      "label": "Not useful",
+      "summary": "Close the digest and show these sources less",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "export_data",
+      "label": "Show its data",
+      "summary": "Everything this plugin keeps, and the file it lies in",
+      "risk": "safe",
+      "private": true,
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "clear_data",
+      "label": "Clear its data",
+      "summary": "Forget everything this plugin kept",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "Forget everything this plugin kept? This cannot be undone."
+    }
+  ],
+  "settings": {
+    "midday": { "type": "boolean", "label": "Digest at midday", "default": true },
+    "evening": { "type": "boolean", "label": "Digest in the evening", "default": true },
+    "repeat": {
+      "type": "number",
+      "label": "Tell me at once after this many failures in half an hour",
+      "default": 3,
+      "min": 2,
+      "max": 10
+    }
+  },
+  "samples": {
+    "on-schedule": {
+      "id": "midday",
+      "at": 1767765600000,
+      "dueAt": 1767765600000,
+      "late": false,
+      "data": null
+    }
+  },
+  "selfTest": { "export": "selfTest", "input": {} }
+}

@@ -21,7 +21,7 @@
  * switched on or run from chat: its output never reaches a model. Tools that ship with FRIDAY cannot be removed or
  * edited, only switched off. The answers are plain sentences to the owner, so they need no model.
  */
-import { uninstallPack, verifyCapability } from "../marketplace";
+import { undoUninstall, uninstallPack, verifyCapability } from "../marketplace";
 import {
   listCapabilities,
   listToolkitJobs,
@@ -43,17 +43,21 @@ import {
 } from "../capability-trees";
 import { routeTarget } from "../notifications";
 import { toolRoute } from "../tool-sections";
-import { pinnedToolsOf, preferences, togglePinnedTool } from "../preferences";
+import { pinnedOf, preferences, togglePinned } from "../preferences";
 import { autonomy } from "../self/autonomy";
 import { scrubSecrets } from "../self/run-receipt";
 import type { ToolkitCondition } from "./capability-registry";
 import { submitForApproval, type GateOutcome } from "./approval-gate";
 import type { PluginInsight } from "../desktop";
-import type { ItemRun, RunWords } from "./capability-hosts";
+import type { AgentAnswer, AgentWait, ItemRun, LaterLine, RunWords } from "./capability-hosts";
 import { joinCapabilityRun, type CapabilityRunKind } from "./capability-results";
 import {
+  CAPABILITY_NAME_WORDS,
+  CAPABILITY_TREES,
   CAPABILITY_WORDS,
   capabilityRoute,
+  escaped,
+  NAMED_ORDER,
   reword,
   treeOf,
   type CapabilityKindTree,
@@ -159,6 +163,9 @@ export type ToolFacts = {
 /** The turn a command came from, so what finishes later is said there. */
 export type ToolTurn = { runId?: string };
 
+/** Where main keeps the copy of a removed item. */
+export type RemovalUndo = { id: string; stamp: string };
+
 export type ToolManagerHost = {
   /** The kind this host is for; tools when it is left out. */
   tree?: CapabilityKindTree;
@@ -187,7 +194,9 @@ export type ToolManagerHost = {
     spec: { goal: string; category?: string; risk?: ToolRisk },
     turn?: ToolTurn,
   ): Promise<{ ok: boolean; detail: string }>;
-  remove(tool: ManagedTool): Promise<{ ok: boolean; error?: string }>;
+  remove(tool: ManagedTool): Promise<{ ok: boolean; error?: string; undo?: RemovalUndo }>;
+  /** Brings back what `remove` took away: the item, its switch and its data. */
+  bringBack?(undo: RemovalUndo): Promise<{ ok: boolean; error?: string }>;
   gate(
     title: string,
     rationale: string,
@@ -275,6 +284,8 @@ export type ToolManagementResult = {
   tree?: CapabilityKindTree;
   /** An agent showed what it would change; the owner's yes on the next turn lets that run go on. */
   offer?: { runId: string; label: string };
+  /** The agent's run that waits for that yes, or for the one value it asked for. */
+  wait?: AgentWait;
   /** The output reads like private details: a turn that uses it stays on this PC. */
   sensitive?: boolean;
 };
@@ -676,6 +687,66 @@ function ambiguous(target: string, candidates: ManagedTool[]): string {
 const gateRisk = (actions: ManagedAction[]): "review" | "risky" =>
   actions.some((a) => a.risk === "exec") ? "risky" : "review";
 
+type LastChange = {
+  at: number;
+  undo: () => Promise<{ ok: boolean; text: string }>;
+};
+/** The commands an "undo" on the next line takes back. */
+export const CHANGE_KINDS: ReadonlySet<string> = new Set<ToolCommand["kind"]>([
+  "enable",
+  "disable",
+  "enable-all",
+  "disable-all",
+  "enable-category",
+  "disable-category",
+  "remove",
+  "rollback",
+]);
+const UNDO_MS = 10 * 60_000;
+/** The last switch, version or removal the owner asked for in words, for an "undo" on his next line. */
+let lastChange: LastChange | null = null;
+const noteChange = (undo: LastChange["undo"]): void => {
+  lastChange = { at: Date.now(), undo };
+};
+/** What he removed since FRIDAY started, newest first, so "bring the X skill back" finds it by name. */
+let removed: { tool: ManagedTool; undo: RemovalUndo; host: ToolManagerHost }[] = [];
+
+async function bringBack(
+  tool: ManagedTool,
+  undo: RemovalUndo,
+  host: ToolManagerHost,
+): Promise<{ ok: boolean; text: string }> {
+  const back = await host.bringBack?.(undo).catch((error: unknown) => ({
+    ok: false,
+    error: String((error as Error)?.message ?? error),
+  }));
+  if (back?.ok) removed = removed.filter((row) => row.undo.stamp !== undo.stamp);
+  return back?.ok
+    ? { ok: true, text: `${tool.name} is back, as it was.` }
+    : {
+        ok: false,
+        text: `${tool.name} could not be brought back: ${oneLine(back?.error || "its copy is gone", 240).replace(/\.+$/, "")}.`,
+      };
+}
+
+const isExactly = (found: ReturnType<typeof resolveTool>, wanted: string): boolean =>
+  "tool" in found && [found.tool.name, found.tool.id].some((name) => norm(name) === norm(wanted));
+const removedAs = (wanted: string, tree: CapabilityKindTree) =>
+  removed.find(
+    ({ tool }) =>
+      (tool.tree ?? "tools") === tree &&
+      [tool.name, tool.id].some((name) => norm(name) === norm(wanted)),
+  );
+
+/** "Undo" right after a change made in words. Null when there is none, so the line means something else. */
+export async function undoLastChange(): Promise<ToolManagementResult | null> {
+  const change = lastChange;
+  lastChange = null;
+  if (!change || Date.now() - change.at > UNDO_MS) return null;
+  const { ok, text } = await change.undo();
+  return { handled: true, kind: "undo", ok, text };
+}
+
 async function applyChanges(
   host: ToolManagerHost,
   changes: CapabilityEnableChange[],
@@ -772,6 +843,28 @@ const STARTS_WORK = new Set<ToolCommand["kind"]>([
 ]);
 
 type ManageOptions = { voice?: boolean; runId?: string };
+
+/**
+ * The names a line lists with commas and "and". A name that holds an "and" itself ("Bill and Renewal Radar") is found
+ * first, so it is not cut in two; each is kept once.
+ */
+function namesIn(wanted: string, tools: ManagedTool[]): string[] {
+  let rest = ` ${norm(wanted.replace(/,/g, " | "))} `;
+  const whole: string[] = [];
+  for (const tool of [...tools].sort((a, b) => b.name.length - a.name.length)) {
+    const name = ` ${norm(tool.name)} `;
+    if (!/\s(?:and|aur|और)\s/.test(name) || !rest.includes(name)) continue;
+    whole.push(tool.name);
+    rest = rest.replace(name, " | ");
+  }
+  if (!whole.length)
+    return wanted.split(/\s*,\s*(?:and\s+|aur\s+)?|\s+(?:and|aur|और)\s+/).filter(Boolean);
+  const others = rest
+    .split(/\||\s(?:and|aur|और)\s/)
+    .map((name) => name.replace(/^(?:\s*(?:and|aur|और)\s)+|(?:\s(?:and|aur|और)\s*)+$/g, "").trim())
+    .filter((name) => name && !/^(?:and|aur|और)$/.test(name));
+  return [...new Set([...whole, ...others])];
+}
 
 export async function manageTools(
   prompt: string,
@@ -916,6 +1009,7 @@ async function carryOut(
         host,
         on.map((a) => ({ id: a.key, enabled: false })),
       );
+      if (out.ok) noteSwitchedOff(host, on, [], "what was on");
       return result(
         out.ok,
         out.ok
@@ -945,6 +1039,7 @@ async function carryOut(
       [],
       { bulk: true },
     );
+    if (out.state === "done") noteSwitchedOn(host, pick, [], "what was off");
     return done(
       `Turning on ${pick.length} ${command.scope === "safe" ? "safe " : ""}tool action(s)`,
       out,
@@ -995,7 +1090,7 @@ async function carryOut(
     command.kind === "enable" || command.kind === "disable" || command.kind === "remove";
   if ((command.kind === "enable" || command.kind === "disable") && !command.action) {
     // "Turn off the weather and shell tools": every one named, or none of them.
-    const names = wanted.split(/\s*,\s*(?:and\s+|aur\s+)?|\s+(?:and|aur|और)\s+/).filter(Boolean);
+    const names = namesIn(wanted, tools);
     const each = names.map((name) => resolveTool(name, tools, true));
     if (names.length > 1 && "none" in resolveTool(wanted, tools, true)) {
       const named = each.flatMap((match) => ("tool" in match && !match.action ? [match.tool] : []));
@@ -1004,7 +1099,10 @@ async function carryOut(
           host,
           named,
           command.kind === "enable",
-          named.map((t) => t.name).join(" and "),
+          named
+            .map((t) => t.name)
+            .join(", ")
+            .replace(/, ([^,]*)$/, " and $1"),
           false,
           result,
           done,
@@ -1019,6 +1117,20 @@ async function carryOut(
     }
   }
   const found = resolveTool(wanted, tools, switching);
+  // Taken away a moment ago: "bring it back" does, and removing it again has nothing to remove.
+  if ((command.kind === "rollback" || command.kind === "remove") && !isExactly(found, wanted)) {
+    const gone = removedAs(wanted, host.tree ?? "tools");
+    if (gone && command.kind === "rollback") {
+      const back = await bringBack(gone.tool, gone.undo, gone.host);
+      return result(back.ok, back.text);
+    }
+    if (gone)
+      return result(
+        true,
+        `${gone.tool.name} is removed already. To have it again, say "bring the ${gone.tool.name} tool back".`,
+        { chips: [{ label: "Bring it back", prompt: `bring the ${gone.tool.name} tool back` }] },
+      );
+  }
   if ("none" in found) {
     // A plural "network tools" may be a category.
     if ((command.kind === "enable" || command.kind === "disable") && !command.action) {
@@ -1122,11 +1234,16 @@ async function carryOut(
       );
     const out = await host.gate(
       `Remove tool - ${tool.name}`,
-      `Deletes the added tool ${tool.id} from this workspace. Tools that ship with FRIDAY are refused. This cannot be undone from chat.`,
+      `Deletes the added tool ${tool.id} from this workspace. Tools that ship with FRIDAY are refused. A copy is kept, so it can be brought back.`,
       "risky",
       [`capability:${tool.id}`],
       async () => {
         const r = await host.remove(tool);
+        if (r.ok && r.undo) {
+          const { undo } = r;
+          removed = [{ tool, undo, host }, ...removed].slice(0, 20);
+          noteChange(() => bringBack(tool, undo, host));
+        }
         return { ok: r.ok, detail: r.ok ? `removed ${tool.id}` : (r.error ?? "remove failed") };
       },
     );
@@ -1320,6 +1437,33 @@ function actionNeeds(
 /** Words that say what to do, not what it is about: "merge" is in Git and in PDF, "pdf" is only in PDF. */
 const DOING =
   /^(?:merge|split|convert|make|create|build|write|read|open|show|find|search|check|get|give|tell|list|count|sort|clean|compress|resize|rename|copy|move|delete|remove|add|change|edit|extract|run|start|stop|download|send|play|help|kar\w*|bana\w*|dikha\w*|with|from|into|some|this|that|your|please)$/;
+
+/** The items whose name, category, words or summary hold the subject of a question, the closest first. */
+function aboutSubject(ask: string, items: ManagedTool[]): ManagedTool[] {
+  const stem = (word: string) => word.replace(/(?:ies|es|s)$/, "");
+  const subjects = (ask.toLowerCase().match(/[a-z0-9+#]{3,}/g) ?? [])
+    .filter((word) => !DOING.test(word) && !FILLER.test(word))
+    .map(stem);
+  if (!subjects.length) return [];
+  const words = (text: string) =>
+    new Set((text.toLowerCase().match(/[a-z0-9+#]+/g) ?? []).map(stem));
+  return items
+    .map((item) => {
+      const name = words(`${item.name} ${item.category}`);
+      const rest = words(`${item.keywords.join(" ")} ${item.summary}`);
+      const points = subjects.map((word) => (name.has(word) ? 2 : rest.has(word) ? 1 : 0));
+      return {
+        item,
+        score: points.some((n) => !n) ? 0 : points.reduce<number>((sum, n) => sum + n, 0),
+      };
+    })
+    .filter((row) => row.score > 0)
+    .sort((a, b) => b.score - a.score || a.item.name.localeCompare(b.item.name))
+    .map((row) => row.item);
+}
+/** Words around a subject in Hinglish and English that say nothing of it. */
+const FILLER =
+  /^(?:jo|mere|mera|meri|mujhe|liye|sake|kare|karta|karti|dhoond\w*|dhund\w*|khoj\w*|nikal\w*|bata\w*|banaye|dekh\w*|gin\w*|bhej\w*|padh\w*|the|for|and|any|all|can|how|what|which|you|are|is|have|help|helps|does|work|works|related|about)$/;
 
 /** Does the toolkit know the subject of the request (its nouns), beyond the verb? */
 function knowsSubject(ask: string, tool: ManagedTool, action: ManagedAction): number {
@@ -1786,8 +1930,9 @@ async function usedTools(
   if (!rows.length)
     return result(true, ask.today ? "No tool has run today." : "No tool run is recorded yet.");
   const lines = rows.slice(0, 8).map((row) => {
-    const failed = row.runs - row.ok;
-    return `${row.name}: last ${ago(row.lastAt)}, ${row.runs} run${row.runs === 1 ? "" : "s"} in all${failed ? `, ${failed} failed` : ""}`;
+    const asked = row.asked ?? 0;
+    const failed = row.runs - row.ok - asked;
+    return `${row.name}: last ${ago(row.lastAt)}, ${row.runs} run${row.runs === 1 ? "" : "s"} in all${failed ? `, ${failed} failed` : ""}${asked ? `, ${asked} needed more to go on` : ""}`;
   });
   return result(
     true,
@@ -1951,7 +2096,7 @@ async function toolState(
     lines.push(
       last.ok
         ? `Its last run (${ranAt(last)}) worked.`
-        : `Its last run (${ranAt(last)}) failed: ${failureWords(actionOf(last.action), last.error).replace(/\.+$/, "")}.`,
+        : `Its last run (${ranAt(last)}) ${howItEnded(last)}: ${failureWords(actionOf(last.action), last.error).replace(/\.+$/, "")}.`,
     );
     const failed = last.ok ? runs?.find((run) => !run.ok) : undefined;
     if (failed)
@@ -1974,6 +2119,10 @@ async function toolState(
   return result(true, lines.join("\n"), unique.length ? { chips: unique } : {});
 }
 
+/** A run that lacked something the owner had to say is no fault of the item. */
+const howItEnded = (run: ToolRunRecord): string =>
+  run.failure === "input" ? "needed more to go on" : "failed";
+
 async function toolHistory(
   tool: ManagedTool,
   host: ToolManagerHost,
@@ -1988,9 +2137,9 @@ async function toolHistory(
   if (!runs.length) return result(true, `${tool.name} has no recorded run yet.`);
   const lines = runs.map((run) => {
     const action = tool.actions.find((a) => a.name === run.action);
-    return `${ranAt(run)}: ${run.ok ? "worked" : `failed, ${failureWords(action, run.error).replace(/\.+$/, "")}`}`;
+    return `${ranAt(run)}: ${run.ok ? "worked" : `${howItEnded(run)}, ${failureWords(action, run.error).replace(/\.+$/, "")}`}`;
   });
-  const failed = runs.filter((run) => !run.ok).length;
+  const failed = runs.filter((run) => !run.ok && run.failure !== "input").length;
   return result(true, [`The last ${runs.length} run(s) of ${tool.name}:`, ...lines].join("\n"), {
     spoken: `${tool.name} ran ${runs.length === 10 ? "at least 10" : runs.length} time${runs.length === 1 ? "" : "s"}, ${failed ? `${failed} failed` : "all worked"}. The last was ${lines[0]}.`,
   });
@@ -2402,6 +2551,21 @@ async function rollBack(
     [`capability:${tool.id}`, `version:${pick.stamp}`],
     async () => {
       const back = await host.restore!(tool, pick.stamp);
+      if (back.ok)
+        noteChange(async () => {
+          // The version this one replaced is now the newest that is kept.
+          const newest = (await readVersions(tool, host)).versions?.[0];
+          const again = newest ? await host.restore!(tool, newest.stamp) : null;
+          return again?.ok
+            ? {
+                ok: true,
+                text: `${tool.name} is at version ${again.version || newest!.version} again.`,
+              }
+            : {
+                ok: false,
+                text: `${tool.name} stays as it is: ${oneLine(again?.error || "the other version is gone", 200).replace(/\.+$/, "")}.`,
+              };
+        });
       return {
         ok: back.ok,
         detail: back.ok
@@ -2619,7 +2783,7 @@ async function toggleTools(
     if (!off.length)
       return result(
         true,
-        `${action ? `${tools[0]!.name} · ${action.name}` : label} is already off. Nothing changed.`,
+        `${action ? `${tools[0]!.name} · ${action.name}` : label} ${tools.length > 1 && !bulk ? "are" : "is"} already off. Nothing changed.`,
       );
     // Off is direct: the toolkit switch too, so the toolkit stays off as a whole.
     const changes: CapabilityEnableChange[] = [
@@ -2631,6 +2795,13 @@ async function toggleTools(
       ...off.map((a) => ({ id: a.key, enabled: false })),
     ];
     const out = await applyChanges(host, changes);
+    if (out.ok)
+      noteSwitchedOff(
+        host,
+        off,
+        changes.filter((c) => !off.some((a) => a.key === c.id)),
+        label,
+      );
     return result(
       out.ok,
       `Turning off ${action ? `${tools[0]!.name} · ${action.name}` : label}: ${out.ok ? "done" : "failed"} (${out.detail}).`,
@@ -2655,6 +2826,7 @@ async function toggleTools(
         explicit: action.default === "off",
       },
     );
+    if (out.state === "done") noteSwitchedOn(host, [action], [], `${tool.name} · ${action.name}`);
     return done(`Turning on ${tool.name} · ${action.name}`, out);
   }
 
@@ -2676,7 +2848,12 @@ async function toggleTools(
     .filter((t) => t.actions.some((a) => a.key.includes("#")))
     .map((t) => ({ id: t.id, enabled: true }));
   if (!wanted.length)
-    return result(true, `${label} has nothing more to switch on in one go.${note}`);
+    return result(
+      true,
+      stayOff.length
+        ? `${label} has nothing more to switch on in one go.${note}`
+        : `${label} ${tools.length > 1 && !bulk ? "are" : "is"} already on. Nothing changed.`,
+    );
   const out = await enableActions(
     host,
     `Turn on ${bulk ? "tools" : "tool"} - ${label}`,
@@ -2684,8 +2861,49 @@ async function toggleTools(
     toolkitOn,
     { bulk },
   );
+  if (out.state === "done") noteSwitchedOn(host, wanted, toolkitOn, label);
   const reply = done(`Turning on ${label}`, out);
   return { ...reply, text: `${reply.text}${note}` };
+}
+
+/** After a switch-off: "undo" turns exactly those on again; what can change something asks as ever. */
+function noteSwitchedOff(
+  host: ToolManagerHost,
+  actions: ManagedAction[],
+  toolkits: CapabilityEnableChange[],
+  label: string,
+): void {
+  noteChange(async () => {
+    const back = await enableActions(
+      host,
+      `Turn on again - ${label}`,
+      actions,
+      toolkits.map((c) => ({ ...c, enabled: true })),
+    );
+    return {
+      ok: back.state === "done" || back.state === "waiting",
+      text: gateLine(`Turning on ${label} again`, back),
+    };
+  });
+}
+
+/** After a switch-on: "undo" turns exactly those off again. */
+function noteSwitchedOn(
+  host: ToolManagerHost,
+  actions: ManagedAction[],
+  extra: CapabilityEnableChange[],
+  label: string,
+): void {
+  noteChange(async () => {
+    const out = await applyChanges(host, [
+      ...extra.map(({ id }) => ({ id, enabled: false })),
+      ...actions.map((a) => ({ id: a.key, enabled: false })),
+    ]);
+    return {
+      ok: out.ok,
+      text: `Turning off ${label} again: ${out.ok ? "done" : "failed"} (${out.detail}).`,
+    };
+  });
 }
 
 /** A listed toolkit as the manager reads it; a v1 pack becomes one action whose switch is the pack itself. */
@@ -2876,6 +3094,23 @@ function startForge(
 }
 
 /** The real host: the same catalogue, batch switch, gate, forge and uninstall the Tools page uses. */
+/** The pinned items of one kind, in the preferences field its page reads. */
+const pinsOf = (tree: CapabilityKindTree) => {
+  const field = `${tree}Pinned`;
+  const pinned = () => pinnedOf(preferences.getSnapshot().fields[field], tree);
+  return {
+    pinned,
+    setPinned(id: string, on: boolean) {
+      if (pinned().includes(id) !== on)
+        preferences.setField(
+          field,
+          togglePinned(preferences.getSnapshot().fields[field], tree, id),
+        );
+      return pinned().includes(id) === on;
+    },
+  };
+};
+
 export const defaultHost: ToolManagerHost = {
   async list() {
     const tools = await listToolPacks();
@@ -2903,8 +3138,12 @@ export const defaultHost: ToolManagerHost = {
   async remove(tool) {
     const r = await uninstallPack(tool.id);
     return r?.ok
-      ? { ok: true }
+      ? { ok: true, ...(r.undo ? { undo: r.undo } : {}) }
       : { ok: false, error: (r as { error?: string })?.error || "Uninstall failed." };
+  },
+  async bringBack(undo) {
+    const back = await undoUninstall(undo);
+    return { ok: Boolean(back.ok), ...(back.error ? { error: back.error } : {}) };
   },
   gate: submitForApproval,
   async stop(tool) {
@@ -2945,13 +3184,7 @@ export const defaultHost: ToolManagerHost = {
   },
   resetReliability: (tool) => resetToolReliability(tool.id),
   resetBuiltin: (tool) => resetBuiltin(tool.id),
-  pinned: () => pinnedToolsOf(preferences.getSnapshot().fields["toolsPinned"]),
-  setPinned(id, on) {
-    const now = preferences.getSnapshot().fields["toolsPinned"];
-    if (pinnedToolsOf(now).includes(id) !== on)
-      preferences.setField("toolsPinned", togglePinnedTool(now, id));
-    return pinnedToolsOf(preferences.getSnapshot().fields["toolsPinned"]).includes(id) === on;
-  },
+  ...pinsOf("tools"),
   forgeRuns: () => toolForgeStore.list(),
   async edit(tool, change, turn = {}) {
     return startForge(
@@ -3001,7 +3234,7 @@ export async function capabilityHost(tree: CapabilityKindTree): Promise<ToolMana
   const { otherHost } = await import("./capability-hosts");
   return {
     ...defaultHost,
-    pinned: () => pinnedToolsOf(preferences.getSnapshot().fields["toolsPinned"]),
+    ...pinsOf(tree),
     async create(spec, turn = {}) {
       return startForge(
         { tree, goal: spec.goal, ...(spec.category ? { category: spec.category } : {}) },
@@ -3228,12 +3461,29 @@ async function manageOther(
   if (command.kind === "can-do") {
     const { chooseCapability } = await import("./capability-choice");
     const hits = chooseCapability(command.ask, all.map(choosable)).slice(0, 3);
-    if (!hits.length)
+    const near = hits.length ? [] : aboutSubject(command.ask, all);
+    if (near.length)
       return say(
         true,
-        `No ${one} for that yet. I can write one: say "create ${a} that ${command.ask}".`,
-        { chips: [{ label: `Create this ${one}`, prompt: `create ${a} that ${command.ask}` }] },
+        [
+          `${near.length === 1 ? `1 ${one} is` : `${near.length} ${many} are`} about that:`,
+          ...near
+            .slice(0, 5)
+            .map(
+              (item) =>
+                `${item.name}${item.actions[0]!.enabled ? "" : " (off)"}: ${oneLine(item.summary, 120).replace(/[.\s]+$/, "")}.`,
+            ),
+          ...(near.length > 5 ? [`and ${near.length - 5} more on the ${page}`] : []),
+        ].join("\n"),
+        { links: [{ label: `Open ${page}`, route }] },
       );
+    if (!hits.length) {
+      // "Find a plugin for pdf" names a subject, not a deed.
+      const deed = /\s\S+\s/.test(command.ask) ? command.ask : `works with ${command.ask}`;
+      return say(true, `No ${one} for that yet. I can write one: say "create ${a} that ${deed}".`, {
+        chips: [{ label: `Create this ${one}`, prompt: `create ${a} that ${deed}` }],
+      });
+    }
     return say(
       true,
       hits
@@ -3354,6 +3604,7 @@ function sayRun(
       ...(run.offer
         ? { offer: run.offer, chips: [{ label: run.offer.label, prompt: "yes, do it" }] }
         : {}),
+      ...(run.wait ? { wait: run.wait } : {}),
       ...link,
     });
   if (!run.ok)
@@ -3381,13 +3632,26 @@ function sayRun(
   });
 }
 
-/** The owner's yes to an agent's list, on the turn after it was shown. Null when that run no longer waits. */
+/** The owner's next line to an agent that waits for him: carried out when it answers, null when it is something else. */
+export async function answerWait(
+  wait: AgentWait,
+  text: string,
+  options: ManageOptions = {},
+): Promise<ToolManagementResult | null> {
+  if (parseCapabilityCommand(text)) return null;
+  const { agentAnswerOf } = await import("./capability-hosts");
+  const answer = agentAnswerOf(wait, text);
+  return answer ? acceptOffer(wait.runId, options, answer) : null;
+}
+
+/** The owner's answer to what an agent showed or asked (a yes by itself). Null when that run no longer waits for it. */
 export async function acceptOffer(
   runId: string,
   options: ManageOptions = {},
+  answer: AgentAnswer = "yes",
 ): Promise<ToolManagementResult | null> {
   const { acceptAgentOffer } = await import("./capability-hosts");
-  const run = await acceptAgentOffer(runId, Boolean(options.voice));
+  const run = await acceptAgentOffer(runId, Boolean(options.voice), answer);
   if (!run) return null;
   const link = { links: [{ label: `Open ${run.name}`, route: pageOf(run.id) }] };
   const say: Answer = (ok, text, extra) => ({
@@ -3400,7 +3664,13 @@ export async function acceptOffer(
   });
   if (run.later) {
     tellLater(run.later, run, options.runId ? { runId: options.runId } : {});
-    return say(true, `${run.name} is doing it. I will tell you here when it is done.`, link);
+    return say(
+      true,
+      answer === "no"
+        ? `${run.name} leaves it. Its report follows here.`
+        : `${run.name} is doing it. I will tell you here when it is done.`,
+      link,
+    );
   }
   return sayRun(run, { say, tree: "agents", preview: false, link });
 }
@@ -3527,7 +3797,7 @@ export function plainTime(when: string): string {
 
 /** A run that goes on after the turn is answered: its line is said once, in the chat it was asked in. */
 function tellLater(
-  work: Promise<{ ok: boolean; text: string }>,
+  work: Promise<LaterLine>,
   tool: Pick<ManagedTool, "id" | "name">,
   turn: ToolTurn,
 ): void {
@@ -3539,6 +3809,7 @@ function tellLater(
         ok: out.ok,
         route: pageOf(tool.id),
         ...(turn.runId ? { runId: turn.runId } : {}),
+        ...(out.wait ? { wait: out.wait } : {}),
       });
     })
     .catch(() => undefined);
@@ -3553,11 +3824,76 @@ export async function manageCapabilities(
   const found = parseCapabilityCommand(prompt);
   if (!found) return null;
   const host = await hostOf(found.tree);
+  // An undo is about this change now, also when it comes to nothing.
+  if (CHANGE_KINDS.has(found.command.kind)) lastChange = null;
   const out =
     found.tree === "tools"
       ? await carryOut(found.command, host, options)
       : await manageOther(found.tree, found.command, host, options);
   return out ? { ...out, tree: found.tree } : null;
+}
+
+/** What a line about an item named without its kind may ask for. A look at a subject of the world is none of these. */
+const NAMED_KINDS = new Set<ToolCommand["kind"]>([
+  "enable",
+  "disable",
+  "describe",
+  "why",
+  "test",
+  "run",
+  "history",
+  "versions",
+  "rollback",
+  "remove",
+]);
+
+/**
+ * "Disable Folder look" with the word it lacks: "disable Folder look workflow". Only for the full name of an item (more
+ * than one word) that no item of another kind has, and only for an order that can be about it; otherwise null, and the line
+ * means what it always did. A toolkit is not read this way: its name is an everyday word ("disk usage").
+ */
+export async function withKindWord(
+  line: string,
+  list: () => Promise<{ items: CapabilityItem[] } | null> = listCapabilities,
+): Promise<string | null> {
+  if (!NAMED_ORDER.test(line) || CAPABILITY_NAME_WORDS.test(line)) return null;
+  const items = (await list())?.items ?? [];
+  const found: { item: CapabilityItem; from: number; to: number }[] = [];
+  const known = items
+    .filter((item) => /\S[\s-]+\S/.test(item.name) && CAPABILITY_TREES.includes(treeOf(item.id)))
+    .sort((a, b) => b.name.length - a.name.length);
+  for (const item of known) {
+    const at = new RegExp(
+      `(?<![\\p{L}\\p{N}])${item.name
+        .trim()
+        .split(/[\s-]+/)
+        .map(escaped)
+        .join("[\\s-]+")}(?![\\p{L}\\p{N}])`,
+      "iu",
+    ).exec(line);
+    if (!at) continue;
+    const from = at.index;
+    const to = from + at[0].length;
+    const same = found.find((hit) => hit.from < to && from < hit.to);
+    if (!same) found.push({ item, from, to });
+    // The same name in two kinds: which one is meant is not for FRIDAY to guess.
+    else if (same.from === from && same.to === to && treeOf(same.item.id) !== treeOf(item.id))
+      return null;
+  }
+  const tree = found[0] ? treeOf(found[0].item.id) : "tools";
+  if (tree === "tools" || found.some((hit) => treeOf(hit.item.id) !== tree)) return null;
+  const end = Math.max(...found.map((hit) => hit.to));
+  const { one, many } = CAPABILITY_WORDS[tree];
+  const said = `${line.slice(0, end)} ${found.length > 1 ? many : one}${line.slice(end)}`;
+  const command = parseCapabilityCommand(said);
+  if (!command || command.tree !== tree || !NAMED_KINDS.has(command.command.kind)) return null;
+  // "What is a trade-off table" asks about the thing, not about the skill of that name.
+  if (/^\s*what(?:'s|\s+is)\s/i.test(line) && (tree === "skills" || tree === "modules"))
+    return null;
+  // What is off answers a run with its switch only when it was asked for as an item; here the request goes on.
+  if (command.command.kind === "run" && tree !== "workflows" && !found[0]!.item.enabled)
+    return null;
+  return said;
 }
 
 /** The chat and voice turn's entry: a handled command answers from `text`; anything else goes to the routers. */

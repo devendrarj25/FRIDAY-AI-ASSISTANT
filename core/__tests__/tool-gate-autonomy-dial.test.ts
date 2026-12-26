@@ -542,16 +542,66 @@ describe("the one gate for catalog toolkit actions, skills and modules", () => {
     expect(write.asked).toEqual(["tools/x#a"]);
   });
 
-  it("skills:invoke, modules:invoke and toolpacks:invoke all pass gateToolCall before they run anything", () => {
+  it("modules:invoke hands the module runtime this gate, for exactly the action and arguments of the run", async () => {
+    const start = main.indexOf('ipcMain.handle("modules:invoke"');
+    const source = main.slice(start, main.indexOf("\n);", start) + 3);
+    let handler: (event: unknown, id: string, input: unknown, options?: unknown) => unknown;
+    let ctx: {
+      allowDisabled: boolean;
+      test: boolean;
+      approve: (run: unknown) => Promise<{ allowed: boolean; reason?: string }>;
+    };
+    const gated: unknown[][] = [];
+    const deps: Deps = {
+      ipcMain: { handle: (_name: string, fn: typeof handler) => (handler = fn) },
+      fridayModules: {
+        invoke: async (_roots: unknown, _id: string, _input: unknown, given: typeof ctx) => {
+          ctx = given;
+          return { ok: true };
+        },
+      },
+      capabilityRoots: () => ({}),
+      workflowCovers: () => false,
+      fromMainWindow: () => false,
+      moduleTrigger: () => "chat",
+      moduleFolders: async () => [],
+      recordCatalogRun: () => undefined,
+      gateToolCall: async (...call: unknown[]) => {
+        gated.push(call);
+        return { allowed: false, reason: "The owner said no." };
+      },
+    };
+    new Function(...Object.keys(deps), source)(...Object.values(deps));
+    await handler!({}, "modules/a/b", { action: "apply" }, { test: true });
+    // The runtime asks through `approve` before it runs (module-runtime.test.ts: a no leaves nothing behind), and what
+    // it gets is this gate's own answer.
+    const args = { folder: "C:/x" };
+    const verdict = await ctx!.approve({
+      item: { id: "modules/a/b", title: "B" },
+      action: { name: "apply", title: "Apply", risk: "write" },
+      args,
+    });
+    expect(verdict).toEqual({ allowed: false, reason: "The owner said no." });
+    expect(gated).toEqual([
+      [
+        "modules/a/b#apply",
+        "write",
+        args,
+        expect.objectContaining({ policyKeys: ["modules/a/b"] }),
+      ],
+    ]);
+    // A page that is not FRIDAY's own window cannot run an item that was never checked.
+    expect(ctx!.test).toBe(false);
+    expect(source).not.toContain("askOwnerForTool(");
+  });
+
+  it("skills:invoke and toolpacks:invoke pass gateToolCall before they run anything", () => {
     const handler = (channel: string) => {
       const start = main.indexOf(`ipcMain.handle("${channel}"`);
       expect(start, channel).toBeGreaterThan(-1);
       return main.slice(start, main.indexOf("\n});", start));
     };
-    for (const [channel, runner] of [
-      ["skills:invoke", "fridaySkills.invoke("],
-      ["modules:invoke", "fridayModules.invoke("],
-    ] as const) {
+    for (const [channel, runner] of [["skills:invoke", "fridaySkills.invoke("]] as const) {
       const body = handler(channel);
       expect(body).toContain("await gateToolCall(");
       expect(body.indexOf("await gateToolCall(")).toBeLessThan(body.indexOf(runner));

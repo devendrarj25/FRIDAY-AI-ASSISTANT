@@ -1,0 +1,345 @@
+{
+  "id": "clipboard-brain",
+  "name": "Clipboard Brain",
+  "version": "2.0.0",
+  "entry": "index.cjs",
+  "api": 2,
+  "enabled": false,
+  "author": "Devendra Singh Meena",
+  "category": "daily",
+  "summary": "Find what you copied: links, numbers, addresses, codes. Passwords and one-time codes are never kept.",
+  "description": "Keeps copied text sorted by what it is and finds it again: “the last IFSC I copied”. Keys, card and identity numbers are taken out before it arrives, passwords and one-time codes are not kept at all. Private: nothing of it goes to a cloud model. Needs the Clipboard sense.",
+  "permissions": ["senses.clipboard", "tools"],
+  "uses": ["tools/automation/clipboard-manager#write"],
+  "insight": true,
+  "hooks": ["on-clipboard", "on-schedule"],
+  "schedule": [
+    {
+      "id": "tidy",
+      "at": "03:40"
+    }
+  ],
+  "keywords": ["clipboard", "copied", "clip", "paste history"],
+  "phrases": ["what did I copy", "maine kya copy kiya tha", "मैंने क्या कॉपी किया था"],
+  "settings": {
+    "keep": {
+      "type": "number",
+      "label": "How many to keep",
+      "default": 300,
+      "min": 20,
+      "max": 500
+    },
+    "days": {
+      "type": "number",
+      "label": "For how many days",
+      "default": 30,
+      "min": 1,
+      "max": 90,
+      "help": "Pinned ones stay."
+    },
+    "never": {
+      "type": "text",
+      "label": "Never keep text with these words",
+      "help": "With commas: salary, diary"
+    }
+  },
+  "tools": [
+    {
+      "name": "find_clip",
+      "label": "Find a copied text",
+      "summary": "Find copied text by words or by what it is",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Words in it.",
+            "maxLength": 120
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "link",
+              "email",
+              "upi",
+              "ifsc",
+              "gstin",
+              "phone",
+              "amount",
+              "account",
+              "address",
+              "code",
+              "list",
+              "text"
+            ],
+            "description": "What it is."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Most rows.",
+            "minimum": 1,
+            "maximum": 50
+          }
+        }
+      },
+      "example": {
+        "query": "invoice"
+      },
+      "phrases": [
+        "find what I copied about {query}",
+        "maine {query} copy kiya tha dhundo",
+        "जो {query} मैंने कॉपी किया था ढूँढो"
+      ],
+      "keywords": ["copied text", "clipboard history"],
+      "private": true
+    },
+    {
+      "name": "last_clip",
+      "label": "The last one of a kind",
+      "summary": "Say the last copied link, number, address or code",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind"],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "link",
+              "email",
+              "upi",
+              "ifsc",
+              "gstin",
+              "phone",
+              "amount",
+              "account",
+              "address",
+              "code",
+              "list",
+              "text"
+            ],
+            "description": "What it is."
+          }
+        }
+      },
+      "example": {
+        "kind": "link"
+      },
+      "phrases": [
+        "what was the last link I copied",
+        "the last account number I copied",
+        "aakhri link jo maine copy kiya",
+        "आखिरी लिंक जो मैंने कॉपी किया"
+      ],
+      "keywords": ["last copied"],
+      "private": true
+    },
+    {
+      "name": "list_clips",
+      "label": "The last copied texts",
+      "summary": "List the last copied texts",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "link",
+              "email",
+              "upi",
+              "ifsc",
+              "gstin",
+              "phone",
+              "amount",
+              "account",
+              "address",
+              "code",
+              "list",
+              "text"
+            ],
+            "description": "Only this kind."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Most rows.",
+            "minimum": 1,
+            "maximum": 50
+          }
+        }
+      },
+      "example": {
+        "limit": 10
+      },
+      "phrases": ["show my copied texts", "copy kiye hue text dikhao", "कॉपी किए हुए टेक्स्ट दिखाओ"],
+      "private": true
+    },
+    {
+      "name": "copy_clip",
+      "label": "Copy it again",
+      "summary": "Put a kept text on the clipboard again",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "The number of the text.",
+            "minimum": 1,
+            "maximum": 1000000
+          },
+          "query": {
+            "type": "string",
+            "description": "Or words in it.",
+            "maxLength": 120
+          }
+        }
+      },
+      "example": {},
+      "phrases": [
+        "copy that clip again",
+        "copy clip number {id} again",
+        "clip number {id} phir se copy karo",
+        "क्लिप नंबर {id} फिर से कॉपी करो"
+      ],
+      "private": true
+    },
+    {
+      "name": "pin_clip",
+      "label": "Pin it",
+      "summary": "Keep a copied text for good, or no longer",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "The number of the text.",
+            "minimum": 1,
+            "maximum": 1000000
+          },
+          "query": {
+            "type": "string",
+            "description": "Or words in it.",
+            "maxLength": 120
+          },
+          "on": {
+            "type": "boolean",
+            "description": "false takes the pin away."
+          }
+        }
+      },
+      "example": {},
+      "phrases": ["pin clip number {id}", "clip {id} pin kar do", "क्लिप {id} पिन कर दो"]
+    },
+    {
+      "name": "forget_clips",
+      "label": "Forget",
+      "summary": "Forget copied texts: one, those with some words, or the last minutes",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "The number of the text.",
+            "minimum": 1,
+            "maximum": 1000000
+          },
+          "query": {
+            "type": "string",
+            "description": "Words in them.",
+            "maxLength": 120
+          },
+          "minutes": {
+            "type": "integer",
+            "description": "Everything of the last minutes.",
+            "minimum": 1,
+            "maximum": 43200
+          }
+        }
+      },
+      "example": {
+        "minutes": 10
+      },
+      "phrases": [
+        "forget what I copied in the last {minutes} minutes",
+        "pichhle {minutes} minute ka copy bhool jao",
+        "पिछले {minutes} मिनट का कॉपी भूल जाओ"
+      ],
+      "approvalPrompt": "Forget these copied texts?"
+    },
+    {
+      "name": "pause_clips",
+      "label": "Pause",
+      "summary": "Keep nothing that is copied for some minutes",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "minutes": {
+            "type": "integer",
+            "description": "How long; 0 goes on again.",
+            "minimum": 0,
+            "maximum": 1440
+          }
+        }
+      },
+      "example": {
+        "minutes": 60
+      },
+      "phrases": [
+        "pause the clipboard history for {minutes} minutes",
+        "clipboard history rok do",
+        "क्लिपबोर्ड हिस्ट्री रोक दो"
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "name": "export_data",
+      "label": "Export my data",
+      "summary": "Save everything Clipboard Brain has kept as one file",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "clear_data",
+      "label": "Clear my data",
+      "summary": "Delete everything Clipboard Brain has kept",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "Delete everything “Clipboard Brain” has saved on this PC?"
+    }
+  ],
+  "samples": {
+    "on-clipboard": {
+      "text": "https://example.com/page",
+      "chars": 24,
+      "link": true,
+      "at": 1700000000000
+    }
+  },
+  "selfTest": {
+    "export": "selfTest",
+    "input": {}
+  }
+}

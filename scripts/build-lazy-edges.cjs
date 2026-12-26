@@ -48,7 +48,6 @@ const LAZY_EDGE_MODULES = [
  * source scan in the test knows them; they are not filtered from the build log.
  */
 const QUIET_BOTH_WAYS_MODULES = [
-  "src/components/friday/WorkflowVisualBuilder.tsx",
   "src/lib/friday/ask.ts",
   "src/lib/friday/brain/agent-router.ts",
   "src/lib/friday/brain/capability-results.ts",
@@ -62,6 +61,7 @@ const QUIET_BOTH_WAYS_MODULES = [
   "src/lib/friday/brain/workflow-router.ts",
   "src/lib/friday/brain/workflow-tools.ts",
   "src/lib/friday/flow-diagram.ts",
+  "src/lib/friday/flow-workflow.ts",
   "src/lib/friday/github-updates.ts",
   "src/lib/friday/installer-awareness.ts",
   "src/lib/friday/self/workflow-schedule.ts",

@@ -775,8 +775,7 @@ function guardArgs(derived, network, { writable = [] } = {}) {
 
 /* -------------------------------------------------------- settings, keys */
 
-const SETTINGS_FILE = path.join("config", "tool-settings.json");
-const settingsFile = (workspaceRoot) => path.join(workspaceRoot, SETTINGS_FILE);
+const settingsFile = (workspaceRoot) => safeWrite.privateFile(workspaceRoot, "tool-settings.json");
 
 function readRecord(workspaceRoot) {
   if (!workspaceRoot) return { schema: 1, tools: {} };
@@ -785,7 +784,7 @@ function readRecord(workspaceRoot) {
   return { schema: 1, tools: isPlain(raw?.tools) ? raw.tools : {} };
 }
 
-/** One guarded edit of a tool's row in config/tool-settings.json; an empty row is removed. */
+/** One guarded edit of a tool's row in config/security/tool-settings.json; an empty row is removed. */
 function editRow(workspaceRoot, id, mutate) {
   if (!workspaceRoot) return fail("No FRIDAY workspace is selected.");
   if (id === "__proto__" || !id) return fail("That is not a tool.");
@@ -852,11 +851,27 @@ function addedTool(ctx, id) {
 }
 
 /**
+ * The item whose settings are read or set: an added one, or a shipped plugin, skill, agent, workflow or module that
+ * declares some (a shipped toolkit has its settings in the app's own preferences). Its folder is never written to.
+ */
+function withSettings(ctx, id) {
+  const added = addedTool(ctx, id);
+  if (added.ok) return added;
+  const roots = rootsOf(ctx);
+  const toolId = plainId(id);
+  const tree = kinds.treeOf(toolId);
+  if (!roots.appRoot || tree === "tools" || !kinds.isPackId(toolId)) return added;
+  const dir = path.join(roots.appRoot, ...toolId.split("/"));
+  const manifest = manifestIn(dir, tree);
+  return manifest ? { ok: true, roots, id: toolId, dir, manifest } : added;
+}
+
+/**
  * What the Tools page shows for a tool's own settings:
  * `{ ok, id, fields: [{ key, type, label, … }], values, secrets: [{ id, host, label, granted }] }`. Never a key's value.
  */
 function toolSettings(id, ctx) {
-  const tool = addedTool(ctx, id);
+  const tool = withSettings(ctx, id);
   if (!tool.ok) return { ...tool, fields: [], values: {}, secrets: [] };
   const row = rowOf(tool.roots.workspaceRoot, tool.id);
   return {
@@ -875,7 +890,7 @@ function toolSettings(id, ctx) {
 
 /** Changes a tool's own settings. A null clears one back to its default; an unknown name or a bad value changes nothing. */
 function setToolSettings(id, patch, ctx) {
-  const tool = addedTool(ctx, id);
+  const tool = withSettings(ctx, id);
   if (!tool.ok) return tool;
   if (!isPlain(patch)) return fail("No settings to change.");
   const spec = settingsSpec(tool.manifest);

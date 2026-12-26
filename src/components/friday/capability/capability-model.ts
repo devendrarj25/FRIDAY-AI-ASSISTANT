@@ -9,6 +9,9 @@ import { toolkitView, type ToolHealth, type ToolkitView } from "../tools/tool-mo
 export type CapabilityKind = Exclude<CapabilityTree, "models">;
 export type CapabilityView = ToolkitView;
 
+/** Kinds that keep something for the owner in a place of their own (notes, counters, records). */
+export const KEEPS_DATA: ReadonlySet<CapabilityTree> = new Set(["plugins", "modules"]);
+
 const singular = (kind: string) => kind.replace(/s$/, "");
 
 export function capabilityView(item: CapabilityItem): CapabilityView {
@@ -55,15 +58,4 @@ export function listedHealth(item: CapabilityItem): ToolHealth | undefined {
   };
 }
 
-/** The pinned ids of one tree, from its preferences field (comma separated). */
-export function pinnedOf(value: unknown, kind: CapabilityKind): string[] {
-  if (typeof value !== "string" || !value) return [];
-  const ids = value.split(",").map((part) => part.trim());
-  return [...new Set(ids.filter((id) => id.startsWith(`${kind}/`)))];
-}
-
-/** The same field with one item pinned or unpinned. */
-export function togglePinned(value: unknown, kind: CapabilityKind, id: string): string {
-  const held = pinnedOf(value, kind);
-  return (held.includes(id) ? held.filter((other) => other !== id) : [...held, id]).join(",");
-}
+export { pinnedOf, togglePinned } from "@/lib/friday/preferences";

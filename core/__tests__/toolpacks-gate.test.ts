@@ -461,10 +461,11 @@ describe("toolpacks:invoke runs every catalog action through the one gate", () =
 });
 
 describe("bulk switches and the kernel's tool switches", () => {
-  function bulk(options: { trusted: boolean; applied: unknown[] }) {
+  function bulk(options: { trusted: boolean; applied: unknown[]; allows?: boolean }) {
     const sent: unknown[][] = [];
     const written: unknown[][] = [];
     const toggled: unknown[][] = [];
+    const asked: string[] = [];
     let syncs = 0;
     const handlers: Record<string, (...args: unknown[]) => Promise<unknown>> = {};
     const source = main.slice(
@@ -477,6 +478,12 @@ describe("bulk switches and the kernel's tool switches", () => {
           (handlers[name] = fn),
       },
       fromMainWindow: () => options.trusted,
+      confirmPluginGrant: async (id: string) => {
+        asked.push(id);
+        return options.allows === false
+          ? { ok: false, declined: true, error: "It stays off." }
+          : { ok: true };
+      },
       capabilityRoots: () => ({ workspaceRoot: "/ws" }),
       capabilityIndex: {
         setEnabledMany: (...args: unknown[]) => {
@@ -495,6 +502,7 @@ describe("bulk switches and the kernel's tool switches", () => {
       sent,
       written,
       toggled,
+      asked,
       syncs: () => syncs,
     };
   }
@@ -516,6 +524,23 @@ describe("bulk switches and the kernel's tool switches", () => {
     expect(b.sent).toEqual([["capabilities:changed", { bulk: 3 }]]);
     expect(b.syncs()).toBe(1);
     expect(b.toggled).toEqual([["modules/office/report", true]]);
+  });
+
+  it("the switch of one plugin asks what the plugin wants first; many at once, or turning off, do not", async () => {
+    const one = [{ id: "plugins/installed/clips", enabled: true }];
+    const no = bulk({ trusted: true, applied: ["plugins/installed/clips"], allows: false });
+    expect(await no.run({}, one)).toMatchObject({ ok: false, applied: [], error: "It stays off." });
+    expect(no.asked).toEqual(["plugins/installed/clips"]);
+    expect(no.written).toEqual([]);
+    const yes = bulk({ trusted: true, applied: ["plugins/installed/clips"] });
+    expect(await yes.run({}, one)).toMatchObject({ ok: true });
+    expect(yes.written).toHaveLength(1);
+    const many = bulk({ trusted: true, applied: [], allows: false });
+    await many.run({}, [...one, { id: "plugins/installed/tidy", enabled: true }]);
+    await many.run({}, [{ id: "plugins/installed/clips", enabled: false }]);
+    await many.run({}, [{ id: "plugins/installed/clips", reset: true }]);
+    expect(many.asked).toEqual([]);
+    expect(many.written).toHaveLength(3);
   });
 
   it("passes explicit only from FRIDAY's own window, refuses a non-list, and is silent when nothing changed", async () => {

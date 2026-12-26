@@ -416,6 +416,29 @@ describe("a taken id and a bad update", () => {
     90_000,
   );
 
+  it("a method that came from outside waits for a reader, and the reason says so", async () => {
+    const made = install(
+      "skills",
+      {
+        kind: "instructions",
+        name: "Weekly report",
+        files: [
+          {
+            path: "SKILL.md",
+            content:
+              "---\nname: weekly-report\ndescription: Weekly. Use on Friday.\n---\n1. Read.\n",
+          },
+        ],
+      },
+      { provenance: "import" },
+    );
+    expect(made.ok).toBe(true);
+    const { marked } = await check(made.id);
+    expect(marked).toMatchObject({ enabled: false, waiting: true });
+    expect(marked.reason).toMatch(/read them, then turn it on/);
+    expect(marked.reason).not.toMatch(/change files/);
+  });
+
   it("the owner's off survives a check and an update, and a workflow keeps its switch only while its steps do no more", async () => {
     const skill = await added("skills");
     switchTo(skill.id, false);

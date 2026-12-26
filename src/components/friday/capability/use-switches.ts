@@ -79,12 +79,15 @@ export function useSwitches({
   supported,
   ask,
   clearSelection,
+  mainAsks,
 }: {
   toolkits: CapabilityView[];
   supported: boolean;
   /** The page's one confirmation dialog. */
   ask: (question: Confirm) => void;
   clearSelection: () => void;
+  /** Main asks the owner itself when this one item is switched on. */
+  mainAsks?: ((row: CapabilityView) => boolean) | undefined;
 }) {
   const words = useWords();
   // One entry per row whose switch is being saved, so a slow row never holds the others.
@@ -137,7 +140,8 @@ export function useSwitches({
           `${hidden} of the ${targets.length} ticked ${targets.length === 1 ? `${words.unit} is` : `${words.units} are`} hidden by the filters. This changes: ${listed(targets.map((t) => t.name)).join(", ")}`,
         ]
       : [];
-    if (turningOn && plan.confirm.length) {
+    const askedByMain = row !== null && targets.every((t) => mainAsks?.(t));
+    if (turningOn && plan.confirm.length && !askedByMain) {
       ask({
         title: `Turn on ${counted(plan.confirm.length, words)} that ${plan.confirm.length === 1 && words.part !== "action" ? "changes" : "change"} things?`,
         lines: [

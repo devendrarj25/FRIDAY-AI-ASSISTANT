@@ -15,7 +15,8 @@ import type { CapabilityView } from "./capability-model";
 import { OUTPUT_SHOWN, type TestBox, type TestResult } from "./use-test-box";
 import { aWord, useWords } from "./words";
 
-function TestAnswer({ result, onClear }: { result: TestResult; onClear: () => void }) {
+/** What a run gave, with its result, time and size. A run that only lacks an input is no failure: it says which. */
+export function TestAnswer({ result, onClear }: { result: TestResult; onClear: () => void }) {
   const cut = result.output.length > OUTPUT_SHOWN;
   const copy = async () => {
     if (await copyText(result.output)) toast.success("Output copied.");
@@ -25,8 +26,8 @@ function TestAnswer({ result, onClear }: { result: TestResult; onClear: () => vo
     <div className="space-y-1.5" role="region" aria-label="Test output">
       <div className="flex flex-wrap items-center gap-2 text-note text-muted-foreground">
         <StatusPill
-          label={result.ok ? "ok" : "failed"}
-          tone={result.ok ? "accent" : "destructive"}
+          label={result.ok ? "ok" : result.needs ? "needs input" : "failed"}
+          tone={result.ok ? "accent" : result.needs ? "warning" : "destructive"}
         />
         {result.onlyYou ? (
           <span title="This answer stays on this screen. No model, voice or log gets it.">
@@ -55,7 +56,7 @@ function TestAnswer({ result, onClear }: { result: TestResult; onClear: () => vo
       <pre
         tabIndex={0}
         aria-label="Output text"
-        className={`max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-ctl border border-border/60 bg-background p-2 text-data-sm leading-relaxed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ${result.ok ? "" : "text-destructive"}`}
+        className={`max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-ctl border border-border/60 bg-background p-2 text-data-sm leading-relaxed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ${result.ok ? "" : result.needs ? "text-warning" : "text-destructive"}`}
       >
         {cut ? result.output.slice(0, OUTPUT_SHOWN) : result.output}
       </pre>

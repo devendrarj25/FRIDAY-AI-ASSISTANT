@@ -86,6 +86,10 @@ const ON_DEMAND = [
   "lib/friday/brain/tool-router.ts",
   "lib/friday/capability-seed.ts",
   "lib/friday/use-imports.ts",
+  // Workflows on the canvas, and the step and trigger model behind them: a drawing that becomes one, and their page.
+  "lib/friday/flow-workflow.ts",
+  "lib/friday/brain/workflow-model.ts",
+  "lib/friday/self/workflow-triggers.ts",
 ] as const;
 
 /**
@@ -131,8 +135,11 @@ const ON_DEMAND = [
  * Lowered to 7560 KB (measured 7542) with the Tools completion of 2026-12-25: the late-tool lane, the live tool picture
  * and the offered changes added about 30 KB to modules this route already reads, and the skill and plugin managers with
  * the marketplace behind them (about 110 KB) moved behind import(), pinned above.
+ *
+ * Lowered to 7510 KB (measured 7471) with the one manager of all six kinds of 2026-12-25: the workflow canvas with the
+ * step and trigger model (about 90 KB), which a new import had put in front of the first screen, loads on first use.
  */
-const HOME_SOURCE_BUDGET_KB = 7560;
+const HOME_SOURCE_BUDGET_KB = 7510;
 
 describe("the home route's static imports", () => {
   const files = homeGraph();

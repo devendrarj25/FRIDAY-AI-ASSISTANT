@@ -222,6 +222,37 @@ describe("a checked pack answers from one warm worker, started by the host", () 
     });
   });
 
+  it("the owner's Test runs a plugin that is off once, and it is down again after it", async () => {
+    const root = temp();
+    const id = pluginId("off");
+    writePlugin(root, "off");
+    const switched = require_(path.resolve("electron/capabilities.cjs")).setEnabled(
+      { workspaceRoot: root },
+      id,
+      false,
+    );
+    expect(switched.ok).toBe(true);
+    const pool = fakePool();
+    plugins.configureForTests({ pool });
+    const host = createCapabilityHost({
+      registry: plugins.hostRegistry,
+      drivers: { plugin: plugins.hostDriver },
+      table: ttlTable,
+    });
+    plugins.bindHost({ host, roots: root, services: services(root) });
+    expect(await plugins.invoke(root, id, "ping", {}, services(root))).toMatchObject({
+      ok: false,
+      code: "DISABLED",
+    });
+    expect(pool.calls).toEqual([]);
+    const tested = await plugins.invoke(root, id, "ping", {}, services(root), {
+      allowDisabled: true,
+    });
+    expect(tested).toMatchObject({ ok: true, result: "pong" });
+    expect(plugins.status().active).toEqual([]);
+    expect(pool.live.size).toBe(0);
+  });
+
   it("a worker that crashes is reported to the host, which waits before the next start", async () => {
     const root = temp();
     writePlugin(root, "warm");

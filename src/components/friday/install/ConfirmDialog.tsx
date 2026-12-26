@@ -18,6 +18,8 @@ export type Confirm = {
   /** Removes or resets something: the yes is drawn as a destructive button. */
   destructive?: boolean;
   run: () => void;
+  /** A second way to say yes, with its own button ("Remove with its data"). */
+  also?: { label: string; run: () => void };
   /** Runs on its own no button ("Decline": a job that waits for the OK is declined). Closing the dialog any other way changes nothing. */
   decline?: { label: string; run: () => void };
 };
@@ -53,6 +55,18 @@ export function ConfirmDialog({
           >
             {pending?.decline?.label ?? "Cancel"}
           </AlertDialogCancel>
+          {pending?.also ? (
+            <AlertDialogAction
+              className={buttonVariants({ variant: "outline" })}
+              onClick={() => {
+                const run = pending.also?.run;
+                onClose();
+                run?.();
+              }}
+            >
+              {pending.also.label}
+            </AlertDialogAction>
+          ) : null}
           <AlertDialogAction
             className={
               pending?.destructive ? buttonVariants({ variant: "destructive" }) : undefined

@@ -67,6 +67,7 @@ import {
 } from "./capability-registry";
 import { listCapabilities } from "../capability-trees";
 import { pluginWarnings } from "./plugin-warnings";
+import type { AgentWait, LaterLine } from "./capability-hosts";
 import { mayOffer } from "../self/suggestion-feedback";
 import { describeLiveSelf, looksLikeSelfStatusQuestion } from "./app-guide";
 import { answerSelf, SELF_MODEL_TOPICS, selfTopic } from "./self-questions";
@@ -82,7 +83,6 @@ import {
   CAPABILITY_WORDS,
   type CapabilityKindTree,
 } from "./capability-words";
-import { dispatchPluginHook } from "../plugin-hooks";
 import { turnDone, turnMark, withDeadline } from "./turn-timing";
 import type { StageReporter } from "./turn-trace";
 import { understandTurn, toUnderstandingTrace, type TurnUnderstanding } from "./intent-engine";
@@ -287,7 +287,14 @@ export type Cognition = {
   toolText?: string;
   /** A tool that was still running when a spoken turn stopped waiting; its result is delivered afterwards. */
   lateTools?: LateTools;
+  /** Agents and other items that go on after this turn. */
+  laterRuns?: LaterRun[];
+  /** Agents that showed a list, or asked for one value, and wait for the owner. */
+  waits?: AgentWait[];
 };
+
+/** A capability that is still at work when its turn is answered: its line follows by itself. */
+export type LaterRun = { id: string; name: string; work: Promise<LaterLine> };
 
 export type LateTools = { name: string; work: Promise<ToolRun[]> };
 
@@ -357,10 +364,16 @@ const ingestKnowledge = (
     .catch(() => undefined);
 
 /** The routers of the other kinds load with the first turn that asks them, like the tool router. */
+let loadedSkillRouter: typeof import("./skill-router") | null = null;
 const routeSkillsRaw = (prompt: string) =>
-  import("./skill-router").then((router) => router.routeSkills(prompt));
-const routeAgentsRaw = (prompt: string) =>
-  import("./agent-router").then((router) => router.routeAgents(prompt));
+  import("./skill-router").then((router) => (loadedSkillRouter = router).routeSkills(prompt));
+/** The two actions a model opens a near skill with. */
+const SKILL_LIBRARY = [
+  "tools/productivity/skill-library#open",
+  "tools/productivity/skill-library#use",
+];
+const routeAgentsRaw = (prompt: string, options?: { trigger: "voice"; waitMs: number }) =>
+  import("./agent-router").then((router) => router.routeAgents(prompt, options));
 const routeModulesRaw = (prompt: string) =>
   import("./module-router").then((router) => router.routeModules(prompt));
 const routeWorkflowsRaw = (prompt: string) =>
@@ -565,12 +578,14 @@ function togetherRouters(
   managed: boolean,
   runId: string,
   late: (tools: LateTools) => void,
+  /** What is left of the one deadline after the kind was chosen. */
+  deadline: number,
   origin?: RequestOrigin,
 ) {
   const bound = <T>(stage: string, work: Promise<T[]>): Promise<T[]> =>
     withDeadline(
       work.catch(() => [] as T[]),
-      VOICE_ROUTER_DEADLINE_MS,
+      deadline,
       [] as T[],
       { runId, stage },
     );
@@ -578,7 +593,7 @@ function togetherRouters(
   // its result is worth a line of its own.
   const boundTools = async (): Promise<ToolRun[]> => {
     const work = routeToolsRaw(prompt, origin).catch(() => [] as ToolRun[]);
-    const runs = await withDeadline<ToolRun[] | null>(work, VOICE_ROUTER_DEADLINE_MS, null, {
+    const runs = await withDeadline<ToolRun[] | null>(work, deadline, null, {
       runId,
       stage: "tool-route",
     });
@@ -589,7 +604,13 @@ function togetherRouters(
   };
   const none = Promise.resolve([]);
   const skills = wants("skills") ? bound("skill-route", routeSkillsRaw(prompt)) : none;
-  const agents = wants("agents") ? bound("agent-route", routeAgentsRaw(prompt)) : none;
+  const agents = wants("agents")
+    ? bound(
+        "agent-route",
+        // It answers with what it has just before the deadline, so a longer run is told of and not lost.
+        routeAgentsRaw(prompt, { trigger: "voice", waitMs: deadline - 300 }),
+      )
+    : none;
   const tools = wants("tools") ? boundTools() : none;
   const modules = wants("modules") ? bound("module-route", routeModulesRaw(prompt)) : none;
   const connectors = managed ? none : bound("connector-route", routeConnectorsRaw(prompt));
@@ -1348,6 +1369,8 @@ class CoreBrain {
     const links: { label: string; route: string }[] = [];
     let toolHints: string[] = [];
     let lateTools: LateTools | undefined;
+    const laterRuns: LaterRun[] = [];
+    const waits: AgentWait[] = [];
     let toolText = "";
     let managedAnswer: Cognition["managedTool"];
     const wantsResearch =
@@ -1552,6 +1575,8 @@ class CoreBrain {
           .filter(Boolean)
           .join("\n\n");
       }
+      // Choosing the kind is part of the one deadline, not a wait before it.
+      const choosingAt = Date.now();
       const pick = managed
         ? null
         : spoken
@@ -1599,11 +1624,12 @@ class CoreBrain {
             (late) => {
               lateTools = late;
             },
+            Math.max(0, VOICE_ROUTER_DEADLINE_MS - (Date.now() - choosingAt)),
             options.origin,
           )
         : {
             routeSkills: routeSkillsRaw,
-            routeAgents: routeAgentsRaw,
+            routeAgents: (text: string) => routeAgentsRaw(text),
             routeTools: (text: string) => routeToolsRaw(text, options.origin),
             routeModules: routeModulesRaw,
             routeConnectors: routeConnectorsRaw,
@@ -1623,12 +1649,6 @@ class CoreBrain {
       );
       if (skillRuns.length) {
         for (const skill of skillRuns) {
-          dispatchPluginHook("on-skill-run", {
-            skillId: skill.id,
-            name: skill.name,
-            ok: skill.ok,
-            detail: skill.detail,
-          });
           stage?.("execution.runners", `${skill.name} — ${skill.detail}`);
           tools.push({
             tool: "skill",
@@ -1675,6 +1695,35 @@ class CoreBrain {
             detail: agent.detail,
           });
           await joinRun("agent", agent);
+          if (agent.runId && (agent.offer || (agent.asks && !agent.ok))) {
+            waits.push({
+              runId: agent.runId,
+              name: agent.name,
+              reason: agent.offer ? "approval" : "input",
+              question: agent.offer?.question ?? agent.asks ?? "",
+              lines: agent.offer?.lines ?? [],
+            });
+            if (agent.offer) {
+              notes.push(
+                `the "${agent.name}" agent only looked; it can do this after a yes: ${agent.offer.question} (${agent.offer.lines.length} item(s)). Say so, that nothing was changed yet, and that "do it" starts it`,
+              );
+              const { askText } = await import("./capability-hosts");
+              toolText = [toolText, `${askText(agent.offer)}\nSay yes and I do it.`]
+                .filter(Boolean)
+                .join("\n");
+            }
+          }
+          if (agent.running && agent.runId) {
+            const { laterAgentRun } = await import("./capability-hosts");
+            laterRuns.push({
+              id: agent.id,
+              name: agent.name,
+              work: laterAgentRun(agent.runId, agent),
+            });
+            notes.push(
+              `the "${agent.name}" agent is still at work; say so and do not guess its result, it follows by itself`,
+            );
+          }
         }
       }
 
@@ -1699,6 +1748,15 @@ class CoreBrain {
         );
       // The catalogue this turn read, ranked once more for the model; nothing is loaded, listed or waited for.
       if (!managed && !lateTools) toolHints = loadedRouter?.toolHintsOf(prompt) ?? [];
+      // A skill near the request that nobody chose: the model may open its method, and is given the tools for it.
+      const nearSkills =
+        !managed && !skillRuns.length && !toolRuns.length && !agentRuns.length
+          ? (loadedSkillRouter?.skillHintNote(prompt) ?? "")
+          : "";
+      if (nearSkills) {
+        evidence = [evidence, nearSkills].filter(Boolean).join("\n\n");
+        toolHints = [...SKILL_LIBRARY, ...toolHints].slice(0, 8);
+      }
       if (toolRuns.length) {
         const { toolRoute, toolRunsText, turnOnLine } = await import("./tool-turn");
         toolText = [toolText, toolRunsText(toolRuns)].filter(Boolean).join("\n");
@@ -1845,7 +1903,12 @@ class CoreBrain {
             notes.push(
               `the "${run.name}" ${word} is switched off — say so, and that he can turn it on`,
             );
-          } else await joinRun(word, run);
+          } else {
+            await joinRun(word, run);
+            if (run.wait) waits.push(run.wait);
+            if (run.offer) toolText = [toolText, "Say yes and I do it."].filter(Boolean).join("\n");
+            if (run.later) laterRuns.push({ id: run.id, name: run.name, work: run.later });
+          }
           chosenRan = true;
         }
       }
@@ -1904,6 +1967,7 @@ class CoreBrain {
       }
       // What the owner's plugins noticed (warnings only) is part of FRIDAY's own status.
       const noticed = await pluginWarnings().catch(() => "");
+      if (noticed) untrustedKinds.add("plugin");
       const facts = [
         describeLiveSelf(prompt),
         direct && "text" in direct ? direct.text : "",
@@ -2227,6 +2291,8 @@ class CoreBrain {
       ...(managedAnswer ? { managedTool: managedAnswer } : {}),
       ...(toolText ? { toolText } : {}),
       ...(lateTools ? { lateTools } : {}),
+      ...(laterRuns.length ? { laterRuns } : {}),
+      ...(waits.length ? { waits } : {}),
       ...(meta ? { meta } : {}),
       ...(reasoning
         ? {

@@ -117,6 +117,7 @@ bun.lock
 /modules/ai/prompt-library/
 /modules/ai/rag-index/
 /modules/ai/speech-notes/
+/modules/system/usage-analytics/
 /plugins/installed/env-doctor/
 /plugins/installed/hash-kit/
 /plugins/installed/json-tools/

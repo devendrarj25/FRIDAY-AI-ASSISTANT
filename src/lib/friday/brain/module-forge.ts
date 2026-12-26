@@ -5,12 +5,10 @@
  * names for it, the list of modules and the run of one.
  */
 import type { ToolParamsSchema } from "../capability-trees";
-import { isDesktopApp } from "../desktop";
 import {
   DESKTOP_ONLY,
   forgeNamed,
   forgeRunsOf,
-  toolBridge,
   type ToolForgeOptions,
   type ToolForgeRun,
 } from "./tool-forge";
@@ -78,9 +76,6 @@ const bridge = (): ModuleBridge | undefined =>
   typeof window === "undefined"
     ? undefined
     : (window.friday as unknown as ModuleBridge | undefined);
-
-export const moduleForgeAvailable = (): boolean =>
-  Boolean(isDesktopApp() && toolBridge()?.writeToolPack && toolBridge()?.verifyToolPack);
 
 export const forgeModule = (
   goal: string,

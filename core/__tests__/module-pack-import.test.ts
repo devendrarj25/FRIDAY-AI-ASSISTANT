@@ -192,14 +192,12 @@ describe("Modules page zip/folder/git wiring", () => {
     expect(market).toContain("export async function installModuleFolder");
     expect(market).toContain("export async function installModuleGit");
 
-    const importerUi = read("src/components/friday/CapabilityImport.tsx");
-    expect(importerUi).toContain('tree === "modules"');
-    expect(importerUi).toContain("installModuleZip");
-    expect(importerUi).toContain("installModuleFolder");
-    expect(importerUi).toContain("installModuleGit");
-    expect(importerUi).toContain("Git clone");
-    expect(importerUi).not.toContain("installSkillZip");
-    expect(importerUi).not.toContain("installToolZip");
+    // The page's own Zip, Folder and Git clone (use-import.ts) give each kind its own reader, never another kind's.
+    const ways = read("src/components/friday/capability/use-import.ts");
+    expect(ways).toMatch(
+      /modules: \{ zip: installModuleZip, folder: installModuleFolder, git: installModuleGit \}/,
+    );
+    expect(read("src/components/friday/capability/AddPanel.tsx")).toContain("Git clone");
 
     expect(fs.existsSync(path.join(MODULE_DIR, "manifest.json"))).toBe(true);
   });

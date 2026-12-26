@@ -18,7 +18,6 @@ import {
   argsFor,
   candidateTools,
   extractArgs,
-  extrasOf,
   MIN_SCORE,
   scoreEntry,
   validateArgs,
@@ -256,10 +255,6 @@ export function planToolCall(
     },
   };
 }
-
-/** Its output is for the owner's own screen: it never becomes part of a prompt, a summary or a log. */
-export const stepWithheld = (entry: ActionEntry): boolean =>
-  Boolean(entry.action?.sensitive) || extrasOf(entry.action).private === true;
 
 /** The enabled actions a goal may need, one per line with their arguments, for the workflow writer. */
 export function toolCatalogLines(goal: string, tools: ToolPackManifest[], limit = 40): string[] {

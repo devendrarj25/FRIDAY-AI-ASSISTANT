@@ -111,7 +111,7 @@ describe("Tools page customization", () => {
 
   it("turns a marketplace built-in on through the listed toolkit's own plan", () => {
     const market = read("src/components/friday/CapabilityMarket.tsx");
-    expect(source).toMatch(/<CapabilityMarket[\s\S]{0,200}kind === "tools" \? \{ toolkits \}/);
+    expect(source).toMatch(/<CapabilityMarket[\s\S]{0,200}toolkits=\{toolkits\}/);
     expect(market).toContain("builtinPlan(target, toolkits)");
     expect(market).toMatch(/setCapabilitiesEnabled\(changes\)/);
     // Without the list, only a single safe action goes on unconfirmed; a whole toolkit always asks first.

@@ -51,7 +51,8 @@ const USER_STATE_ITEMS = {
     "installed/research-agent",
     "installed/writer-agent",
   ],
-  modules: ["ai/prompt-library", "ai/rag-index", "ai/speech-notes"],
+  modules: ["ai/prompt-library", "ai/rag-index", "ai/speech-notes", "system/usage-analytics"],
+  // Seeded by an older starter kit: what they did is in the toolkits now (RETIRED_SEED_ITEMS).
   plugins: [
     "installed/env-doctor",
     "installed/hash-kit",
@@ -101,7 +102,12 @@ const USER_STATE_ITEMS = {
 };
 
 /** Items an older starter kit seeded that the current one no longer does: still the owner's, still never shipped. */
-const RETIRED_SEED_ITEMS = { tools: USER_STATE_ITEMS.tools };
+const RETIRED_SEED_ITEMS = {
+  tools: USER_STATE_ITEMS.tools,
+  plugins: USER_STATE_ITEMS.plugins.filter((item) => item !== "data"),
+  modules: ["ai/prompt-library", "ai/rag-index", "ai/speech-notes"],
+  workflows: USER_STATE_ITEMS.workflows,
+};
 
 /** True for an item folder (or anything inside one) the seed wrote, given its path under the program folder. */
 function isUserStateItem(tree, relPath) {

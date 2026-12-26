@@ -44,7 +44,7 @@ afterEach(() => {
 });
 
 const ROOT = path.resolve(__dirname, "../..");
-const PLUGIN_DIR = path.join(ROOT, "plugins", "installed", "turn-complete-log");
+const PLUGIN_DIR = path.join(ROOT, "plugins", "installed", "friday-insight");
 const SKILL_DIR = path.join(ROOT, "skills", "custom", "wrt-headlines");
 
 describe("plugin-pack heal and plugins-only prepare", () => {
@@ -62,7 +62,7 @@ describe("plugin-pack heal and plugins-only prepare", () => {
 
   it("collects a real shipped plugin and installPack writes plugin.json disabled", () => {
     const dir = temp();
-    fs.cpSync(PLUGIN_DIR, path.join(dir, "turn-complete-log"), { recursive: true });
+    fs.cpSync(PLUGIN_DIR, path.join(dir, "friday-insight"), { recursive: true });
     const collected = pluginPack.collectPluginPacksFromDir(dir);
     expect(collected.packs.length).toBeGreaterThanOrEqual(1);
     const prepared = pluginPack.preparePluginsOnly(collected.packs, {

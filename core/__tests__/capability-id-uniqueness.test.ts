@@ -190,20 +190,22 @@ describe("combined capability ids and fresh-install listing", () => {
     // Not even the project import: it writes a folder and starts git, so it waits for the owner.
     expect(enabledModules.map((item) => item.id)).toEqual([]);
     const pluginItems = items.filter((item) => item.tree === "plugins");
-    expect(pluginItems.length).toBeGreaterThanOrEqual(70);
     expect(pluginItems.map((item) => item.id)).toEqual(
       expect.arrayContaining([
-        "plugins/installed/turn-complete-log",
-        "plugins/installed/boot-env-stamp",
-        "plugins/installed/idle-temp-census",
-        "plugins/installed/git-head-stamp",
-        "plugins/installed/slow-turn-watch",
-        "plugins/installed/secret-filename-watch",
-        "plugins/installed/os-snapshot-boot",
+        "plugins/installed/friday-insight",
+        "plugins/installed/day-brief",
+        "plugins/installed/bill-radar",
+        "plugins/installed/clipboard-brain",
+        "plugins/installed/pc-health-guardian",
+        "plugins/installed/project-resume",
+        "plugins/installed/commit-secret-guard",
       ]),
     );
-    // Only the 20 permission-free insight plugins ship on; anything that reads files or the network stays off.
-    expect(pluginItems.filter((item) => item.enabled).length).toBe(20);
+    // An id an older FRIDAY had belongs to exactly one plugin of today, and none of them is an id of today.
+    const old = pluginItems.flatMap((item) => (item as { aliases?: string[] }).aliases ?? []);
+    expect(old).toHaveLength(107);
+    expect(new Set(old).size).toBe(107);
+    expect(pluginItems.filter((item) => old.includes(item.id))).toEqual([]);
     const workflowItems = items.filter((item) => item.tree === "workflows");
     expect(workflowItems.length).toBeGreaterThanOrEqual(110);
     expect(workflowItems.map((item) => item.id)).toEqual(

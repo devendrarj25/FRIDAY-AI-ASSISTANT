@@ -70,6 +70,8 @@ export type ToolCommand =
   | { kind: "update-all" }
   /** Forget its failures, and the built-in version back over a changed copy. */
   | { kind: "reset"; target: string }
+  /** Take the last change back; read from the turn before, never from a line alone (brain-engine.ts). */
+  | { kind: "undo" }
   /** End what is running: one, or all of this kind. */
   | { kind: "stop"; target?: string }
   /** What it would do, without doing it. */
@@ -166,13 +168,18 @@ const DEVANAGARI: [RegExp, string][] = (
     ["इंस्टॉल|इंस्टाल", "install"],
     ["अपडेट", "update"],
     ["एडिट", "edit"],
+    ["बदलाव", "badlav"],
     ["बदलो|बदल\\s*दो", "badlo"],
+    ["ताकि", "taaki"],
+    ["पर", "par"],
+    ["ले\\s*(?:जाओ|चलो|आओ)", "le jao"],
+    ["लाओ|ला\\s*दो", "lao"],
     ["कोड", "code"],
     ["एक्सपोर्ट", "export"],
     ["कॉपी", "copy"],
     ["वापस", "wapas"],
-    ["पुराना|पुराने", "purana"],
-    ["वर्ज़न|वर्जन|संस्करण", "version"],
+    ["पुराना|पुराने|पिछले|पिछला", "purana"],
+    ["वर्ज़न|वर्जन|वर्शन|वर्ज़न्स|वर्शन्स|संस्करण", "version"],
     ["इस्तेमाल|यूज़|यूज", "use"],
     ["इतिहास|हिस्ट्री", "history"],
     ["तैयार", "ready"],
@@ -230,6 +237,11 @@ const normalize = (prompt: string): string =>
     .replace(/\b(?:please|friday|(?:can|could|will|would) you|kindly|zara|na|plz|pls)\b/gi, " ")
     .replace(/\s+/g, " ")
     .replace(/^[\s,;:.-]+/, "")
+    // "turn on the tool called invoice total" is "turn on the invoice total tool".
+    .replace(
+      /^((?!create|make|build|write|forge)\w+(?:\s\w+)?)\s+(?:the|my)\s+(tool|toolkit)\s+(?:called|named)\s+(.{2,60}?)([\s.?!]*)$/i,
+      "$1 the $3 $2$4",
+    )
     .trim();
 
 /** A question about what FRIDAY can do: "can you" is kept. */
@@ -257,10 +269,13 @@ const CAN_DO_EXPLICIT = [
   /^(?:what|which)\s+tools?\s+(?:can|could|will)\s+(?!you\b|i\b|we\b|they\b|it\b)(.{3,200})$/i,
   /^(?:what|which)\s+tools?\s+(?:is|are)\s+(?:used|good|best|right|there|meant|made)\s+(?:for|to)\s+(.{3,200})$/i,
   /^(.{2,200}?)\s+(?:karne\s+)?ke\s+liye\s+(?:kaun\s*s[aei]|kons[aei]|kaunse|kya)\s+tools?(?:\s+(?:hai|hain|use\s+kar\w*|chahiye|sahi\s+hai))*$/i,
-  /^(?:do you have|have you got|is there)\s+(?:a|any)\s+(?:tool|toolkit)s?\s+(?:for|to|that|which|jo)\s+(.{3,200})$/i,
+  /^(?:do you have|have you got|is there)\s+(?:an?|any)\s+(?:tool|toolkit)s?\s+(?:for|to|that|which|jo)\s+(.{3,200})$/i,
   /^(?:what|which)\s+tools?\s+(?:do\s+you\s+have|have\s+you\s+got|can\s+i\s+use)\s+(?:for|to)\s+(.{3,200})$/i,
   /^(?:koi|kya koi)\s+tool\s+hai\s+(?:jo|for|ke liye)?\s*(.{3,200}?)(?:\s+kar\s*(?:sake|sakta|sakti))?$/i,
-  /^(?:find|get|show|give)\s+(?:me\s+)?a\s+(?:tool|toolkit)\s+(?:for|to|that|which|jo)\s+(.{3,200})$/i,
+  /^(?:find|get|show|give)\s+(?:me\s+)?an?\s+(?:tool|toolkit)\s+(?:for|to|that|which|jo)\s+(.{3,200})$/i,
+  // "search my skills for git", "look for a workflow about bills"
+  /^(?:search|look\s+through)\s+(?:the\s+|my\s+|your\s+|all\s+)*(?:tools|toolkits)\s+for\s+(.{2,200})$/i,
+  /^(?:look|search)\s+for\s+(?:an?\s+|any\s+)?(?:tools?|toolkit)\s+(?:for|to|that|about)\s+(.{2,200})$/i,
   /^(?!.*\b(?:banao|bana do)\b)(.{3,200}?)\s+(?:ka|ke liye|wala)\s+(?:koi\s+)?tool\s+hai(?:\s+kya)?$/i,
   /^kya\s+(?:tum|aap|friday)\s+(.{3,200}?)\s+kar\s+(?:sakti|sakte|sakta)\s+ho$/i,
   /^kya\s+(?:tum|aap)\s+(.{3,200}?)\s+(?:kar\s+)?(?:sakti|sakte)\s+ho$/i,
@@ -586,6 +601,14 @@ function parseReading(lower: string, asked: boolean): ToolCommand | null {
     /^what\s+(?:did|has)\s+(?:the\s+|my\s+|your\s+)?(.{2,60}?)\s+(?:tool|toolkit)\s+(?:do|done|run|return|answer)\b.*$/.exec(
       lower,
     );
+  // "when did the csv cleaner tool last run", "csv cleaner tool last kab chala"
+  m ??=
+    /^when\s+(?:did|was)\s+(?:the\s+|my\s+|your\s+)?(.{2,60}?)\s+(?:tool|toolkit)\s+(?:last\s+)?(?:run|ran|used|work)\b.*$/.exec(
+      lower,
+    ) ??
+    /^(.{2,60}?)\s+(?:tool|toolkit)\s+(?:(?:last|akhri|aakhri|pichhli)\s+(?:baar\s+|time\s+)?)?kab\s+chal[ai]\b.*$/.exec(
+      lower,
+    );
   if (m && cleanTarget(m[1]!)) return { kind: "history", target: cleanTarget(m[1]!) };
 
   // the code and the kept versions of one tool
@@ -602,7 +625,7 @@ function parseReading(lower: string, asked: boolean): ToolCommand | null {
   if (m && cleanTarget(m[1]!)) return { kind: "show-code", target: cleanTarget(m[1]!) };
   m =
     re(
-      `^(?:show|list|what)\\s+(?:me\\s+)?(?:are\\s+)?(?:the\\s+)?(?:old\\s+|kept\\s+|previous\\s+)?versions\\s+(?:of|for)\\s+${X}\\s+(?:tool|toolkit)$`,
+      `^(?:(?:show|list|what)\\s+(?:me\\s+)?(?:are\\s+)?)?(?:the\\s+)?(?:old\\s+|kept\\s+|previous\\s+)?versions\\s+(?:of|for)\\s+${X}\\s+(?:tool|toolkit)$`,
     ).exec(lower) ??
     /^(.{2,60}?)\s+(?:tool|toolkit)\s+(?:ke|ka)\s+(?:purane\s+|purana\s+|sab\s+)?versions?\s+(?:dikhao|batao)$/.exec(
       lower,
@@ -634,7 +657,7 @@ function parseReading(lower: string, asked: boolean): ToolCommand | null {
     ).exec(lower) ??
     re(`^(?:status|health|condition)\\s+of\\s+${X}\\s+(?:tool|toolkit)$`).exec(lower) ??
     re(
-      `^(.{2,60}?)\\s+(?:tool|toolkit)\\s+(?:ko\\s+)?(?:check|jaanch|janch)\\s+kar\\s*(?:o|do|dena|na)?$`,
+      `^(.{2,60}?)\\s+(?:tool|toolkit)\\s+(?:k[oai]\\s+)?(?:check|jaanch|janch)\\s+kar\\s*(?:o|do|dena|na)?$`,
     ).exec(lower) ??
     /^(.{2,60}?)\s+(?:tool|toolkit)\s+(?:ka\s+|ki\s+)?(?:health|status|haal|halat)(?:\s+(?:dikhao|batao|kya hai|kaisa hai))?$/.exec(
       lower,
@@ -755,7 +778,8 @@ function parseList(lower: string): ToolCommand | null {
       lower,
     ) ?? /^tools?\s+(?:kaun(?:\s+kaun)?\s*s[aei]|kaunse|kaunsi)\s+(?:hai|hain)$/.exec(lower);
   if (m) return { kind: "list", filter: "" };
-  if (/^(?:your|my)\s+tools(?:\s+list)?$/.test(lower)) return { kind: "list", filter: "" };
+  if (/^(?:what\s+are\s+(?:all\s+)?)?(?:your|my)\s+tools(?:\s+list)?$/.test(lower))
+    return { kind: "list", filter: "" };
   return null;
 }
 
@@ -787,7 +811,7 @@ function parseChange(line: string, own: (part: string) => string): ToolCommand |
       `^(?:edit|change|modify|improve)\\s+(.{2,60}?)\\s+(?:tool|toolkit)\\s*(?:to|so that|so it|:)\\s+(.{3,300})$`,
     ).exec(line) ??
     re(`^make\\s+(?:the\\s+|my\\s+)(.{2,60}?)\\s+(?:tool|toolkit)\\s+(.{3,300})$`).exec(line) ??
-    /^(.{2,60}?)\s+(?:tool|toolkit)\s+(?:ko\s+)?(?:badlo|change karo|edit karo|update karo)\s+(?:ki|taaki|taki|jisse|:)\s*(.{3,300})$/.exec(
+    /^(.{2,60}?)\s+(?:tool|toolkit)\s+(?:(?:ko|me|mein)\s+)?(?:badlo|(?:badlav|change|edit|update)\s+kar\s*(?:o|do|dena))\s*,?\s+(?:ki|ka|taaki|taki|jisse|:)\s*(.{3,300})$/.exec(
       line,
     );
   if (m && target(m[1]))
@@ -812,7 +836,7 @@ function parseChange(line: string, own: (part: string) => string): ToolCommand |
   m =
     re(`^(?:edit|change|modify|improve|rename)\\s+${X}\\s+(?:tool|toolkit)$`).exec(line) ??
     re(
-      `^(.{2,60}?)\\s+(?:tool|toolkit)\\s+(?:ko\\s+)?(?:badlo|(?:edit|change|modify)${KAR_SAID})$`,
+      `^(.{2,60}?)\\s+(?:tool|toolkit)\\s+(?:(?:ko|me|mein)\\s+)?(?:badlo|(?:edit|change|modify|badlav)${KAR_SAID})$`,
     ).exec(line);
   if (m && target(m[1])) return { kind: "edit", target: target(m[1]), change: "" };
 
@@ -842,6 +866,11 @@ function parseChange(line: string, own: (part: string) => string): ToolCommand |
   m =
     re(
       `^(?:roll\\s*back|revert|restore)\\s+${X}\\s+(?:tool|toolkit)(?:\\s+to\\s+(?:(?:the|its|an?)\\s+)?(?:previous|last|old|older|earlier)(?:\\s+(?:version|one))?|\\s+to\\s+(?:version\\s+)?v?([\\d.]+))?$`,
+    ).exec(line) ??
+    re(`^(?:bring|get|put)\\s+back\\s+${X}\\s+(?:tool|toolkit)$`).exec(line) ??
+    re(`^(?:bring|get|put)\\s+${X}\\s+(?:tool|toolkit)\\s+back$`).exec(line) ??
+    re(
+      `^(.{2,60}?)\\s+(?:tool|toolkit)\\s+(?:ko\\s+|ka\\s+)?(?:wapas\\s+)?(?:purane|purana|pichhle|pichle)\\s+versions?\\s+(?:par|pe)\\s+(?:wapas\\s+)?(?:le\\s*jao|le\\s+aao|lao|la\\s+do|kar\\s*(?:o|do|dena))$`,
     ).exec(line) ??
     re(
       `^undo\\s+(?:the\\s+)?last\\s+(?:change|edit|update)\\s+(?:to|of|on|in)\\s+${X}\\s+(?:tool|toolkit)$`,
@@ -1096,7 +1125,7 @@ const STATE_TAIL = new Set(
     "did does do not is was were has have it fail failed failing fails work works working worked run runs ran running stop " +
     "stopped on off enabled disabled active broken ready ok okay fine available paused down the last time today yesterday " +
     "again right now still always keep keeps switched turned kyun kyu kyon hai hain hua hui ho raha rahi rahe gaya gayi nahi " +
-    "nahin kar kaam band chalu fail theek thik sahi kharab abhi ab aaj kal chal chala kya to safe use used need needs"
+    "nahin kar karo do ko ka ki check jaanch kaam band chalu fail theek thik sahi kharab abhi ab aaj kal chal chala kya to safe use used need needs"
   ).split(" "),
 );
 /** Speaks of people, study or property, not of a part of FRIDAY. */
@@ -1261,7 +1290,7 @@ function plausible(
       return (
         command.explicit &&
         !OF_THE_WORLD.test(line) &&
-        /\b(?:do you have|have you got|you have|tumhare|aapke|kya tum|kya aap|koi)\b|^(?:which|what)\s+tool\s+(?:can|could)\b|\b(?:kaun|kon)/i.test(
+        /^(?:find|search|look|is there)\b|\b(?:do you have|have you got|you have|tumhare|aapke|kya tum|kya aap|koi)\b|^(?:which|what)\s+tool\s+(?:can|could)\b|\b(?:kaun|kon)/i.test(
           toolLine,
         )
       );

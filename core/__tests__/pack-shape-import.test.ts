@@ -88,7 +88,7 @@ const TOOL_DIR = path.join(ROOT, "tools", "system", "system-monitor");
 const SKILL_DIR = path.join(ROOT, "skills", "custom", "wrt-headlines");
 const AGENT_DIR = path.join(ROOT, "agents", "core", "downloads-cleanup");
 const MODULE_DIR = path.join(ROOT, "modules", "repo-import");
-const PLUGIN_DIR = path.join(ROOT, "plugins", "installed", "turn-complete-log");
+const PLUGIN_DIR = path.join(ROOT, "plugins", "installed", "friday-insight");
 const WORKFLOW_DIR = path.join(ROOT, "workflows", "saved", "morning-briefing");
 
 const temps: string[] = [];
@@ -405,7 +405,7 @@ describe("cross-section import refuse (real packs, one gate)", () => {
 
   it("refuses a real plugin pack on Skills/Tools/Agents/Modules importers", () => {
     const dir = temp();
-    copyPack(PLUGIN_DIR, path.join(dir, "turn-complete-log"));
+    copyPack(PLUGIN_DIR, path.join(dir, "friday-insight"));
     const skillCollected = skillPack.collectSkillPacksFromDir(dir);
     const skillPrepared = skillPack.prepareSkillsOnly(skillCollected.packs, {
       nonSkillKinds: skillCollected.nonSkillKinds,
@@ -446,7 +446,7 @@ describe("cross-section import refuse (real packs, one gate)", () => {
 
   it("collects a real plugin folder on the Plugins importer", () => {
     const dir = temp();
-    copyPack(PLUGIN_DIR, path.join(dir, "turn-complete-log"));
+    copyPack(PLUGIN_DIR, path.join(dir, "friday-insight"));
     const collected = pluginPack.collectPluginPacksFromDir(dir);
     expect(collected.packs.length).toBeGreaterThanOrEqual(1);
     const prepared = pluginPack.preparePluginsOnly(collected.packs, {

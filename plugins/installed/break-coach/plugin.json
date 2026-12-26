@@ -1,0 +1,238 @@
+{
+  "id": "break-coach",
+  "name": "Break and Eye Coach",
+  "version": "2.0.0",
+  "entry": "index.cjs",
+  "api": 2,
+  "enabled": true,
+  "author": "Devendra Singh Meena",
+  "category": "daily",
+  "summary": "Knows how long you have been at the PC and says once when a break is due; also water, eyes and late nights.",
+  "description": "Counts your real time at the PC and your longest stretch, and says once when a break is due, when it is far too late at night, and, if you want it, when to drink or rest your eyes. Silent in a call. With the Idle sense on it knows when you left; without it, it sees only your requests to FRIDAY.",
+  "permissions": ["fs.read", "notify"],
+  "insight": true,
+  "hooks": [
+    "on-app-start",
+    "on-turn-start",
+    "on-turn-complete",
+    "on-away",
+    "on-return",
+    "on-lock",
+    "on-unlock",
+    "on-meeting-start",
+    "on-meeting-end",
+    "on-schedule"
+  ],
+  "schedule": [
+    {
+      "id": "look",
+      "everyMinutes": 5
+    }
+  ],
+  "keywords": ["break", "eyes", "water", "screen time", "late night"],
+  "phrases": ["when is my next break", "agla break kab hai", "अगला ब्रेक कब है"],
+  "settings": {
+    "breaks": {
+      "type": "boolean",
+      "label": "Remind me of breaks",
+      "default": true
+    },
+    "every": {
+      "type": "number",
+      "label": "A break after minutes",
+      "default": 50,
+      "min": 20,
+      "max": 180
+    },
+    "late": {
+      "type": "boolean",
+      "label": "Tell me when it is late",
+      "default": true
+    },
+    "night": {
+      "type": "text",
+      "label": "Late from",
+      "default": "00:30"
+    },
+    "eyes": {
+      "type": "boolean",
+      "label": "Rest my eyes every 20 minutes",
+      "default": false,
+      "help": "At most four notices an hour and twelve a day come from one plugin."
+    },
+    "water": {
+      "type": "number",
+      "label": "Water every (minutes, 0 is off)",
+      "default": 0,
+      "min": 0,
+      "max": 480
+    }
+  },
+  "tools": [
+    {
+      "name": "break_status",
+      "label": "Since the last break",
+      "summary": "Say how long it is since the last break and the time at the PC today",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {},
+      "phrases": [
+        "how long have I been working without a break",
+        "kitni der se bina break kaam kar raha hoon",
+        "कितनी देर से बिना ब्रेक काम कर रहा हूँ"
+      ],
+      "keywords": ["last break", "next break"]
+    },
+    {
+      "name": "take_break",
+      "label": "Take a break",
+      "summary": "Start a break and call the owner back after it",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "minutes": {
+            "type": "integer",
+            "description": "How long.",
+            "minimum": 1,
+            "maximum": 120
+          }
+        }
+      },
+      "example": {
+        "minutes": 5
+      },
+      "phrases": [
+        "I am taking a {minutes} minute break",
+        "{minutes} minute ka break le raha hoon",
+        "{minutes} मिनट का ब्रेक ले रहा हूँ"
+      ]
+    },
+    {
+      "name": "not_now",
+      "label": "Not now",
+      "summary": "No break reminder for some minutes",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "minutes": {
+            "type": "integer",
+            "description": "How long.",
+            "minimum": 5,
+            "maximum": 480
+          }
+        }
+      },
+      "example": {
+        "minutes": 30
+      },
+      "phrases": [
+        "no break reminders for {minutes} minutes",
+        "{minutes} minute tak break mat yaad dilana",
+        "{minutes} मिनट तक ब्रेक मत याद दिलाना"
+      ]
+    },
+    {
+      "name": "break_report",
+      "label": "Break report",
+      "summary": "Show the time at the PC, the longest stretch and the breaks of the last days",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "days": {
+            "type": "integer",
+            "description": "How many days.",
+            "minimum": 1,
+            "maximum": 90
+          }
+        }
+      },
+      "example": {
+        "days": 7
+      },
+      "phrases": [
+        "show my break report",
+        "how long do I sit at the PC every day",
+        "breaks ki report dikhao",
+        "ब्रेक की रिपोर्ट दिखाओ"
+      ],
+      "keywords": ["longest stretch", "late nights"]
+    }
+  ],
+  "commands": [
+    {
+      "name": "set_nudge",
+      "label": "One kind of reminder",
+      "summary": "Switch the break or the late reminder on or off",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["nudge"],
+        "properties": {
+          "nudge": {
+            "type": "string",
+            "enum": ["breaks", "late"],
+            "description": "Which."
+          },
+          "on": {
+            "type": "boolean",
+            "description": "true or false."
+          }
+        }
+      },
+      "example": {
+        "nudge": "breaks",
+        "on": true
+      }
+    },
+    {
+      "name": "export_data",
+      "label": "Export my data",
+      "summary": "Save everything Break and Eye Coach has kept as one file",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "clear_data",
+      "label": "Clear my data",
+      "summary": "Delete everything Break and Eye Coach has kept",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "Delete everything “Break and Eye Coach” has saved on this PC?"
+    }
+  ],
+  "selfTest": {
+    "export": "selfTest",
+    "input": {}
+  },
+  "aliases": [
+    "plugins/installed/break-reminder",
+    "plugins/installed/focus-blocks",
+    "plugins/installed/late-night-watch"
+  ],
+  "replaces": [
+    "plugins/installed/break-reminder",
+    "plugins/installed/focus-blocks",
+    "plugins/installed/late-night-watch"
+  ]
+}

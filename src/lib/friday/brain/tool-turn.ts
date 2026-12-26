@@ -106,7 +106,16 @@ export function ownerView(value: unknown): string {
     (item): item is unknown[] => Array.isArray(item) && item.some((one) => typeof one === "object"),
   );
   const lines = lists.flat().map((item) => `• ${wordsOf(item).join(", ")}`);
-  if (!said && !lines.length) return describeToolValue(value);
+  if (!said && !lines.length) {
+    const facts = Object.entries(row).filter(([key]) => !["ok", "id", "iso"].includes(key));
+    const flat = facts.every(([, item]) => ["string", "number", "boolean"].includes(typeof item));
+    return facts.length && flat
+      ? facts
+          .map(([key, item]) => `${key.replace(/_/g, " ")}: ${item}`)
+          .join("\n")
+          .slice(0, 4000)
+      : describeToolValue(value);
+  }
   return [
     ...(said ? [said.trim()] : []),
     ...lines.slice(0, 30),

@@ -53,6 +53,28 @@ const describe: Partial<Record<CapabilityRunKind, (value: unknown) => string>> =
   connector: describeConnectorValue,
 };
 
+/** An agent's own report, or what each of its steps gave, as the line that is said when no model phrases it. */
+function agentLine(value: unknown): string {
+  if (!value || typeof value !== "object") return resultLine(value);
+  const { report, outputs, run } = value as Record<string, unknown>;
+  if (typeof report === "string" && report.trim()) return report.trim().slice(0, 1200);
+  const steps = (Array.isArray(outputs) ? outputs : []) as {
+    title?: string;
+    ok?: boolean;
+    value?: unknown;
+    error?: string;
+  }[];
+  if (steps.length)
+    return steps
+      .slice(0, 6)
+      .map(
+        (step) =>
+          `${step.title || "Step"}: ${step.ok === false ? `failed, ${step.error || "no reason given"}` : resultLine(step.value)}`,
+      )
+      .join("\n");
+  return resultLine(run ?? value);
+}
+
 export function joinCapabilityRun(kind: CapabilityRunKind, run: CapabilityRunFacts): JoinedRun {
   const none = { evidence: "", sensitive: false, untrusted: "" as const, line: run.asks ?? "" };
   const kept = `${run.name} ran. Its result is private, so it is shown to you only.`;
@@ -98,7 +120,7 @@ export function joinCapabilityRun(kind: CapabilityRunKind, run: CapabilityRunFac
   const sensitive = looksSensitive(shown);
   return {
     evidence: `${fenceToolOutput(run.name, shown)}\nYou just ran it on this machine; use it as data for the answer.`,
-    line: resultLine(run.value),
+    line: kind === "agent" ? agentLine(run.value) : resultLine(run.value),
     note: sensitive
       ? `the "${run.name}" ${kind} read private details: this turn stays on this PC`
       : "",

@@ -10,10 +10,13 @@ import {
   plainTime,
   resolveTool,
   soundOf,
+  undoLastChange,
+  withKindWord,
   type ManagedTool,
   type ToolManagerHost,
 } from "../../src/lib/friday/brain/tool-manager";
 import { managedItem, type ItemRun } from "../../src/lib/friday/brain/capability-hosts";
+import { parseCapabilityCommand } from "../../src/lib/friday/brain/tool-commands";
 import type { GateOutcome } from "../../src/lib/friday/brain/approval-gate";
 import type { CapabilityEnableChange, CapabilityItem } from "../../src/lib/friday/capability-trees";
 import { reword, type CapabilityKindTree } from "../../src/lib/friday/brain/capability-words";
@@ -73,13 +76,16 @@ const ITEMS: Record<Exclude<CapabilityKindTree, "tools">, CapabilityItem[]> = {
 type Call = { what: string; with?: unknown };
 let calls: Call[] = [];
 let gate: GateOutcome["state"] = "done";
-let gates: { title: string; rationale: string; evidence: string[] }[] = [];
+let gates: { title: string; rationale: string; evidence: string[]; risk: string }[] = [];
 let answer: Partial<ItemRun> = {};
+let refuse = "";
+let copies: string[] = [];
 
 const hostOf = (tree: CapabilityKindTree): ToolManagerHost => ({
   tree,
   list: async () => ITEMS[tree as "skills"].map(managedItem),
   async setEnabled(changes: CapabilityEnableChange[]) {
+    if (refuse) return { ok: false, error: refuse };
     calls.push({ what: "switch", with: changes });
     return { ok: true, applied: changes.map((c) => c.id) };
   },
@@ -90,10 +96,14 @@ const hostOf = (tree: CapabilityKindTree): ToolManagerHost => ({
   },
   async remove(tool) {
     calls.push({ what: "remove", with: tool.id });
+    return { ok: true, undo: { id: tool.id, stamp: "s1" } };
+  },
+  async bringBack(undo) {
+    copies.push(`${undo.id}@${undo.stamp}`);
     return { ok: true };
   },
-  async gate(title, rationale, _risk, evidence, apply) {
-    gates.push({ title, rationale, evidence });
+  async gate(title, rationale, risk, evidence, apply) {
+    gates.push({ title, rationale, evidence, risk });
     if (gate !== "done") return { state: gate, detail: "x" };
     const out = await apply();
     return { state: out.ok ? "done" : "failed", detail: out.detail };
@@ -176,6 +186,8 @@ beforeEach(() => {
   gates = [];
   gate = "done";
   answer = {};
+  refuse = "";
+  copies = [];
 });
 
 describe("one manager, five more kinds", () => {
@@ -363,5 +375,234 @@ describe("the words around it", () => {
     expect(plainTime("har somvar")).toBe("every monday");
     expect(plainTime("8 am")).toBe("daily 8 am");
     expect(plainTime("har 15 minute")).toBe("every 15 minutes");
+  });
+});
+
+describe("the words the skill and plugin managers knew before there was one manager", () => {
+  const read = (line: string) => parseCapabilityCommand(line)?.command;
+
+  it("switches, removes, lists and explains in English and Hinglish", () => {
+    for (const [line, command] of [
+      ["disable the secret scan skill", { kind: "disable", target: "secret scan" }],
+      ["Please turn off the Log triage skill.", { kind: "disable", target: "log triage" }],
+      ["enable gst calculator skill", { kind: "enable", target: "gst calculator" }],
+      [
+        "friday, activate the skill called invoice total",
+        { kind: "enable", target: "invoice total" },
+      ],
+      ["remove my notes helper skill", { kind: "remove", target: "notes helper" }],
+      ["uninstall the skill my-notes", { kind: "remove", target: "my-notes" }],
+      ["secret scan skill on karo", { kind: "enable", target: "secret scan" }],
+      ["log triage skill band karo", { kind: "disable", target: "log triage" }],
+      ["gst calculator skill hatao", { kind: "remove", target: "gst calculator" }],
+      ["show me the privacy skills", { kind: "list", filter: "privacy" }],
+      ["what does the gst calculator skill do?", { kind: "describe", target: "gst calculator" }],
+      ["secret scan skill kya karta hai", { kind: "describe", target: "secret scan" }],
+      ["turn off the break reminder plugin", { kind: "disable", target: "break reminder" }],
+      ["secret leak radar plugin on karo", { kind: "enable", target: "secret leak radar" }],
+      ["tell me about the error digest plugin", { kind: "describe", target: "error digest" }],
+      ["what did my plugins notice", { kind: "insights" }],
+    ] as const)
+      expect(read(line), line).toMatchObject(command);
+    for (const line of [
+      "list my skills",
+      "show me all skills",
+      "what skills do you have",
+      "which skills are enabled",
+      "how many skills are installed",
+      "what are your skills?",
+      "skills list dikhao",
+      "kaun kaun se skills hain",
+      "show installed skills",
+      "what plugins do you have",
+    ])
+      expect(read(line)?.kind, line).toBe("list");
+  });
+
+  it("installs only from a link that is named as skills", () => {
+    const url = "https://github.com/owner/repo";
+    expect(read(`install skills from ${url}`)).toEqual({ kind: "import", url });
+    expect(read(`please add the skill pack ${url}.git`)?.kind).toBe("import");
+    expect(parseCapabilityCommand(`install ${url}`)).toBeNull();
+    expect(parseCapabilityCommand(`read ${url} skills section`)).toBeNull();
+  });
+
+  it("ordinary conversation is no command", async () => {
+    for (const talk of [
+      "how are you today",
+      "good morning",
+      "I want to learn new skills this year",
+      "enable dark mode",
+      "disable notifications",
+      "remove the duplicate lines from this text",
+      "turn off the lights",
+      "write a list of skills for my resume",
+      "decode exit code 1603",
+      "I wrote a plugin for vscode yesterday and it was fun",
+      "what is your best skill",
+      "tell me about the cooking skill",
+      "",
+      `${"x".repeat(700)} skill`,
+    ])
+      expect(await ask(talk), talk).toBeNull();
+    expect(calls).toEqual([]);
+  });
+
+  it("finds an item by id, name in any case, one part of it, or an old name; never guesses", async () => {
+    const skills = [
+      item("skills/core/saf-content-scan", "Content safety scan", {
+        aliases: ["secret scan", "pii redactor"],
+      }),
+      item("skills/core/in-gst-calc", "GST calculator"),
+      item("skills/core/a-in-1", "Inbox one"),
+      item("skills/core/a-in-2", "Inbox two"),
+    ].map(managedItem);
+    const id = (wanted: string) => {
+      const found = resolveTool(wanted, skills, true);
+      return "tool" in found ? found.tool.id : Object.keys(found)[0];
+    };
+    for (const name of ["secret scan", "SECRET SCAN", "pii redactor", "saf-content-scan"])
+      expect(id(name), name).toBe("skills/core/saf-content-scan");
+    expect(id("gst")).toBe("skills/core/in-gst-calc");
+    expect(id("inbox")).toBe("candidates");
+    expect(id("no such thing")).toBe("none");
+    expect((await ask("disable the flying skill"))!).toMatchObject({ ok: false, unknown: true });
+    expect((await ask("disable the flying skill"))!.text).toContain('No skill is called "flying"');
+    expect((await ask("turn off the desk agent"))!.text).toMatch(/Math desk.*Travel desk/s);
+    expect(calls).toEqual([]);
+  });
+
+  it("filters the list by a word, and says when nothing fits it", async () => {
+    expect((await ask("show me the daily skills"))!.text).toContain("SWOT analysis");
+    expect((await ask("show me the privacy skills"))?.text ?? "").not.toContain("SWOT analysis");
+  });
+
+  it("a change waits for his yes, a no changes nothing, and neither is called done", async () => {
+    gate = "waiting";
+    const waits = (await ask("remove the acre to gunta skill"))!;
+    expect(gates[0]).toMatchObject({ title: "Remove skill - Acre to gunta", risk: "risky" });
+    expect(waits.text).toContain("waits for your approval");
+    expect(waits.text).toContain("Nothing has changed yet");
+    expect(waits.text).not.toMatch(/: done/);
+    gate = "rejected";
+    const no = (await ask("turn on the downloads cleanup agent"))!;
+    expect(no.ok).toBe(false);
+    expect(no.text).toContain("did not approve");
+    expect(calls).toEqual([]);
+    expect((await ask("turn on the math desk agent"))!.text).toBe(
+      "Math desk is already on. Nothing changed.",
+    );
+    expect(calls).toEqual([]);
+  });
+
+  it("says why the main process refused a switch", async () => {
+    refuse = "This is part of FRIDAY and has no switch here.";
+    const out = (await ask("disable the swot analysis skill"))!;
+    expect(out.ok).toBe(false);
+    expect(out.text).toContain("failed (This is part of FRIDAY and has no switch here.)");
+  });
+});
+
+describe("a change taken back", () => {
+  it("brings the removed item back by an undo or by its name, once", async () => {
+    await ask("module notes delete karo");
+    expect((await undoLastChange())!).toMatchObject({
+      ok: true,
+      text: "Notes is back, as it was.",
+    });
+    expect(copies).toEqual(["modules/custom/notes@s1"]);
+    // Nothing is left to take back, and the item that stands there is not "brought back" over itself.
+    expect(await undoLastChange()).toBeNull();
+    expect((await ask("bring the notes module back"))!.text).toMatch(/version/i);
+    expect(copies).toHaveLength(1);
+  });
+
+  it("switches back exactly what was switched, and asks again for one that can change something", async () => {
+    await ask("swot analysis skill band karo");
+    expect((await undoLastChange())!.text).toContain("Turning on SWOT analysis again: done");
+    expect(calls.at(-1)!.with).toEqual([{ id: "skills/custom/swot", enabled: true }]);
+    await ask("disable the my hook plugin");
+    gate = "waiting";
+    expect((await undoLastChange())!.text).toContain("waits for your approval");
+  });
+
+  it("a change that waits or was refused is nothing to undo", async () => {
+    gate = "waiting";
+    await ask("remove the acre to gunta skill");
+    expect(await undoLastChange()).toBeNull();
+  });
+
+  it("undoes a switch of all of them, never an older change in its place", async () => {
+    await ask("disable the acre to gunta skill");
+    await ask("turn off all skills");
+    const off = calls.at(-1)!.with as { id: string }[];
+    expect((await undoLastChange())!.text).toContain("Turning on what was on again: done");
+    expect(calls.at(-1)!.with).toEqual(off.map(({ id }) => ({ id, enabled: true })));
+    // The newest order changed nothing, so the one before it is not taken back instead.
+    await ask("disable the acre to gunta skill");
+    await ask("turn on the math desk agent");
+    expect(await undoLastChange()).toBeNull();
+  });
+});
+
+describe("an item named without its kind", () => {
+  const all = Object.values(ITEMS).flat();
+  const named = (line: string, items = all) => withKindWord(line, async () => ({ items }));
+
+  it("is found by its full name for an order or a question about it", async () => {
+    for (const [line, said] of [
+      ["disable Break reminder", "disable Break reminder plugin"],
+      ["Math desk ko band karo", "Math desk agent ko band karo"],
+      ["Tea check चलाओ", "Tea check workflow चलाओ"],
+      ["why did Math desk fail?", "why did Math desk agent fail?"],
+      ["tea check last kab chala", "tea check workflow last kab chala"],
+      ["what is Downloads cleanup", "what is Downloads cleanup agent"],
+      ["delete acre to gunta", "delete acre to gunta skill"],
+      ["turn off Math desk and Travel desk", "turn off Math desk and Travel desk agents"],
+    ])
+      expect(await named(line!), line).toBe(said);
+  });
+
+  it("leaves everyday talk, half a name, a subject of the world and two kinds at once alone", async () => {
+    for (const line of [
+      "turn off the lights",
+      "test my knowledge of history",
+      "disable notes",
+      "run disk usage tool",
+      "what is Web research",
+      "run Toolbox talk",
+      "check Disk usage",
+      "the travel desk was closed today",
+      "turn off Math desk and Break reminder",
+    ])
+      expect(await named(line), line).toBeNull();
+    const twice = [...all, item("skills/custom/math-desk", "Math desk")];
+    expect(await named("disable Math desk", twice)).toBeNull();
+  });
+
+  it("a name that holds an and is not cut in two", async () => {
+    const plugins = ITEMS.plugins;
+    ITEMS.plugins = [
+      ...plugins,
+      item("plugins/installed/bill", "Bill and Renewal Radar"),
+      item("plugins/installed/guard", "Commit & Secret Guard"),
+    ];
+    const ids = () => (calls.at(-1)!.with as { id: string }[]).map((change) => change.id).sort();
+    await ask("turn off the Bill and Renewal Radar and Commit & Secret Guard plugins");
+    expect(ids()).toEqual(["plugins/installed/bill", "plugins/installed/guard"]);
+    await ask("turn off the Bill and Renewal Radar plugin");
+    expect(ids()).toEqual(["plugins/installed/bill"]);
+    ITEMS.plugins = plugins;
+  });
+
+  it("one for a subject is looked up in names, categories and summaries, also when it is off", async () => {
+    expect((await ask("find a workflow for tea"))!.text).toContain("Tea check");
+    expect((await ask("search my agents for downloads"))!.text).toContain(
+      "Downloads cleanup (off): ",
+    );
+    expect((await ask("find a plugin for pdf"))!.text).toContain(
+      'say "create a plugin that works with pdf"',
+    );
+    expect(calls).toEqual([]);
   });
 });

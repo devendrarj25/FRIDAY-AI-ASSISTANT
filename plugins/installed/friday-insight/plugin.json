@@ -1,0 +1,346 @@
+{
+  "id": "friday-insight",
+  "name": "FRIDAY Insight",
+  "version": "2.0.0",
+  "entry": "index.cjs",
+  "api": 2,
+  "enabled": true,
+  "author": "Devendra Singh Meena",
+  "category": "insight",
+  "summary": "How FRIDAY is doing: your requests, speed, failures and what keeps failing, with a week review.",
+  "description": "Counts your requests, how fast and how well they were answered, what failed and why, and which tool or skill keeps failing. One card, a plain answer to “how are you doing”, and a short review on Sunday evening. No text of a request is ever kept.",
+  "permissions": ["fs.read", "notify"],
+  "insight": true,
+  "hooks": [
+    "on-app-start",
+    "on-app-quit",
+    "on-turn-start",
+    "on-turn-complete",
+    "on-error",
+    "on-idle",
+    "on-skill-run",
+    "on-tool-run",
+    "on-workflow-run",
+    "on-agent-run",
+    "on-module-run",
+    "on-schedule"
+  ],
+  "schedule": [
+    {
+      "id": "week",
+      "at": "19:07",
+      "days": ["sun"]
+    }
+  ],
+  "keywords": ["insight", "stats", "performance", "error report", "week review", "how is friday"],
+  "phrases": ["how is friday doing", "friday ka haal batao", "फ्राइडे कैसा चल रहा है"],
+  "settings": {
+    "notices": {
+      "type": "boolean",
+      "label": "Tell me when the same thing fails three times",
+      "default": true
+    },
+    "weekly": {
+      "type": "boolean",
+      "label": "Week review on Sunday evening",
+      "default": true
+    }
+  },
+  "tools": [
+    {
+      "name": "how_am_i_doing",
+      "label": "How FRIDAY is doing",
+      "summary": "Say how many requests there were, how many worked, how fast, and the busiest hour",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "period": {
+            "type": "string",
+            "enum": ["today", "yesterday", "week", "month", "quarter"],
+            "description": "Which days."
+          }
+        }
+      },
+      "example": {
+        "period": "week"
+      },
+      "phrases": [
+        "how is friday doing today",
+        "how many requests did I make this week",
+        "aaj kitne kaam hue friday se",
+        "friday ki performance batao",
+        "फ्राइडे ने आज कितने काम किए",
+        "फ्राइडे की परफॉर्मेंस बताओ"
+      ],
+      "keywords": ["performance", "success rate", "answer speed", "busiest hour", "streak"]
+    },
+    {
+      "name": "errors",
+      "label": "What failed",
+      "summary": "List the failures of the last days by kind, with what helps",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "days": {
+            "type": "integer",
+            "description": "How many days back.",
+            "minimum": 1,
+            "maximum": 90
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Most rows.",
+            "minimum": 1,
+            "maximum": 20
+          }
+        }
+      },
+      "example": {
+        "days": 7
+      },
+      "phrases": [
+        "what failed in friday this week",
+        "why does friday keep failing",
+        "friday me kya kya error aaye",
+        "kaun si error baar baar aa rahi hai",
+        "फ्राइडे में क्या क्या एरर आए",
+        "कौन सी गलती बार बार हो रही है"
+      ],
+      "keywords": ["errors", "failures", "common error"]
+    },
+    {
+      "name": "run_health",
+      "label": "What keeps failing or is slow",
+      "summary": "Show which tools, skills, workflows, agents and modules fail, are used most, or are slow",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["tools", "skills", "workflows", "agents", "modules"],
+            "description": "Only one kind."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Most rows.",
+            "minimum": 1,
+            "maximum": 20
+          }
+        }
+      },
+      "example": {
+        "limit": 5
+      },
+      "phrases": [
+        "which part of friday is slow or failing",
+        "what does friday run the most",
+        "friday ka kaun sa hissa slow ya kharab hai",
+        "friday sabse zyada kya chalati hai",
+        "फ्राइडे का कौन सा हिस्सा धीमा या खराब है",
+        "फ्राइडे सबसे ज़्यादा क्या चलाती है"
+      ],
+      "keywords": ["failing skill", "most used", "slow tool"]
+    },
+    {
+      "name": "week_review",
+      "label": "Week review",
+      "summary": "Review a week with FRIDAY: requests by day, the change to the week before, failures",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "weeks_ago": {
+            "type": "integer",
+            "description": "0 is the week up to today, 1 the one before.",
+            "minimum": 0,
+            "maximum": 12
+          }
+        }
+      },
+      "example": {},
+      "phrases": [
+        "how was my week with friday",
+        "friday week review dikhao",
+        "is hafte friday ke saath kaisa raha",
+        "फ्राइडे के साथ मेरा हफ्ता कैसा रहा"
+      ],
+      "keywords": ["weekly review", "week summary"]
+    },
+    {
+      "name": "most_asked",
+      "label": "What I ask most",
+      "summary": "Show which kinds of requests come most often (never their text)",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "description": "Most rows.",
+            "minimum": 1,
+            "maximum": 20
+          }
+        }
+      },
+      "example": {
+        "limit": 5
+      },
+      "phrases": [
+        "what do I ask you most often",
+        "main tumse sabse zyada kya poochta hoon",
+        "मैं तुमसे सबसे ज़्यादा क्या पूछता हूँ"
+      ],
+      "keywords": ["asked most"]
+    },
+    {
+      "name": "sessions",
+      "label": "Last sessions",
+      "summary": "Show the last sessions of FRIDAY and what she did while idle",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "description": "Most rows.",
+            "minimum": 1,
+            "maximum": 30
+          }
+        }
+      },
+      "example": {
+        "limit": 5
+      },
+      "phrases": [
+        "show my last friday sessions",
+        "pichhle friday session dikhao",
+        "फ्राइडे के पिछले सेशन दिखाओ"
+      ],
+      "keywords": ["session history"]
+    }
+  ],
+  "commands": [
+    {
+      "name": "show_section",
+      "label": "Show or hide a part",
+      "summary": "Show or hide one part of the card and its notices",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["section"],
+        "properties": {
+          "section": {
+            "type": "string",
+            "enum": ["speed", "errors", "health", "week"],
+            "description": "Which part."
+          },
+          "on": {
+            "type": "boolean",
+            "description": "true shows it, false leaves it out."
+          }
+        }
+      },
+      "example": {
+        "section": "errors",
+        "on": true
+      }
+    },
+    {
+      "name": "export_data",
+      "label": "Export my data",
+      "summary": "Save everything FRIDAY Insight has kept as one file",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "clear_data",
+      "label": "Clear my data",
+      "summary": "Delete everything FRIDAY Insight has kept",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "Delete everything “FRIDAY Insight” has saved on this PC?"
+    }
+  ],
+  "selfTest": {
+    "export": "selfTest",
+    "input": {}
+  },
+  "aliases": [
+    "plugins/installed/turn-complete-log",
+    "plugins/installed/turn-duration-buckets",
+    "plugins/installed/turn-error-scratch",
+    "plugins/installed/turn-hourly-rate",
+    "plugins/installed/turn-latency-tracker",
+    "plugins/installed/turn-start-stamp",
+    "plugins/installed/slow-turn-watch",
+    "plugins/installed/longest-turn-peak",
+    "plugins/installed/consecutive-ok-streak",
+    "plugins/installed/daily-turn-log",
+    "plugins/installed/weekly-review",
+    "plugins/installed/peak-hours",
+    "plugins/installed/activity-streak",
+    "plugins/installed/intent-counter",
+    "plugins/installed/intent-mix",
+    "plugins/installed/session-ledger",
+    "plugins/installed/session-turn-total",
+    "plugins/installed/session-quit-stamp",
+    "plugins/installed/session-uptime-idle",
+    "plugins/installed/boot-session-id",
+    "plugins/installed/error-burst-watch",
+    "plugins/installed/error-digest",
+    "plugins/installed/error-kind-tally",
+    "plugins/installed/error-recovery-rate",
+    "plugins/installed/error-vs-turn-ratio",
+    "plugins/installed/error-window",
+    "plugins/installed/last-error-preview",
+    "plugins/installed/repeat-error-guard",
+    "plugins/installed/error-secret-sniff",
+    "plugins/installed/skill-health",
+    "plugins/installed/skill-mix-hourly",
+    "plugins/installed/skill-repeat-watch",
+    "plugins/installed/skill-run-counter",
+    "plugins/installed/skill-run-ledger",
+    "plugins/installed/skill-top-five",
+    "plugins/installed/skill-unique-set",
+    "plugins/installed/idle-cycle-stamp",
+    "plugins/installed/idle-cycle-yield",
+    "plugins/installed/idle-note-log"
+  ],
+  "replaces": [
+    "plugins/installed/turn-latency-tracker",
+    "plugins/installed/daily-turn-log",
+    "plugins/installed/weekly-review",
+    "plugins/installed/peak-hours",
+    "plugins/installed/activity-streak",
+    "plugins/installed/intent-mix",
+    "plugins/installed/session-ledger",
+    "plugins/installed/error-digest",
+    "plugins/installed/error-recovery-rate",
+    "plugins/installed/repeat-error-guard",
+    "plugins/installed/error-secret-sniff",
+    "plugins/installed/skill-health",
+    "plugins/installed/skill-top-five",
+    "plugins/installed/idle-cycle-yield",
+    "plugins/installed/idle-note-log"
+  ]
+}

@@ -46,6 +46,22 @@ export type ForgeRun = ToolForgeRun & { skillId: string | null };
 
 type SkillWriteResult = { ok: boolean; skill?: SkillManifest; error?: string };
 
+export type SkillInvokeOptions = { allowDisabled?: boolean; trigger?: string; test?: boolean };
+
+type SkillAnswer = {
+  ok: boolean;
+  value?: unknown;
+  error?: string;
+  ms?: number;
+  /** It never ran: the owner said no, it is off or changed, the words are not for it, or something is missing. */
+  refused?: boolean;
+  denied?: boolean;
+  disabled?: boolean;
+  changed?: boolean;
+  halted?: boolean;
+  needsInput?: string[];
+};
+
 type SkillsBridge = {
   listSkills?: () => Promise<{ ok: boolean; skills: SkillManifest[] }>;
   readSkill?: (
@@ -61,11 +77,7 @@ type SkillsBridge = {
     value?: unknown;
     ms?: number;
   }>;
-  invokeSkill?: (
-    id: string,
-    input?: unknown,
-    options?: { allowDisabled?: boolean },
-  ) => Promise<{ ok: boolean; value?: unknown; error?: string; ms?: number }>;
+  invokeSkill?: (id: string, input?: unknown, options?: SkillInvokeOptions) => Promise<SkillAnswer>;
 };
 
 const bridge = (): SkillsBridge | undefined =>
@@ -129,7 +141,7 @@ export async function rollbackSkill(id: string) {
 export async function invokeSkill(
   id: string,
   input: Record<string, unknown> = {},
-  options: { allowDisabled?: boolean } = {},
+  options: SkillInvokeOptions = {},
 ) {
   const started = Date.now();
   const wantsDocument =
@@ -140,7 +152,11 @@ export async function invokeSkill(
       !options.allowDisabled &&
       (await listSkills()).find((item) => item.id === id)?.enabled === false
     )
-      return { ok: false as const, error: `${id} is switched off in Skills.` };
+      return {
+        ok: false as const,
+        error: `${id} is switched off in Skills.`,
+        disabled: true as const,
+      };
     const result = await runOwnerWorkSkill(id, input);
     learning.evaluate({
       taskId: `skill-${id}-${started.toString(36)}`,
@@ -156,6 +172,17 @@ export async function invokeSkill(
   const api = bridge();
   if (!api?.invokeSkill) return { ok: false as const, error: DESKTOP_ONLY };
   const result = await api.invokeSkill(id, input, options);
+  // A run that never happened says nothing about how good the skill is.
+  if (
+    !result?.ok &&
+    (result?.refused ||
+      result?.denied ||
+      result?.disabled ||
+      result?.changed ||
+      result?.halted ||
+      result?.needsInput?.length)
+  )
+    return result;
   learning.evaluate({
     taskId: `skill-${id}-${started.toString(36)}`,
     kind: "skill",

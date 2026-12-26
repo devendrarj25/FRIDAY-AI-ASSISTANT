@@ -94,12 +94,24 @@ import { flowStudio } from "./flow-studio-store";
 import { forgetEverywhere } from "./brain/memory-fabric";
 import { looksSensitive, packTurnContext, profileFacts } from "./brain/memory-policy";
 import { memory as memoryStore, type MemoryTier } from "./self/memory-engine";
-import { coreBrain, TOOL_NAME_WORDS, type Cognition, type LateTools } from "./brain/core-brain";
-import { CAPABILITY_WORDS, type CapabilityKindTree } from "./brain/capability-words";
+import {
+  coreBrain,
+  TOOL_NAME_WORDS,
+  type Cognition,
+  type LateTools,
+  type LaterRun,
+} from "./brain/core-brain";
+import {
+  CAPABILITY_WORDS,
+  capabilityRoute,
+  NAMED_ORDER,
+  type CapabilityKindTree,
+} from "./brain/capability-words";
 import type { ToolManagementResult } from "./brain/tool-manager";
 import { considerCollaboration, type CollaborationDecision } from "./brain/multi-model";
 import { noteUnderstanding, recordCollaboration, recordDecision } from "./brain/decision-trace";
 import type { OfferedAction } from "./brain/tool-proposals";
+import type { AgentWait } from "./brain/capability-hosts";
 import { withSettingsOrigin } from "./brain/settings-intents";
 import { baselineRespond, type BaselineReply } from "./brain/baseline-responder";
 import { everydayPlan } from "./everyday";
@@ -409,6 +421,7 @@ import {
 import { parseImageRequest, runImageRequest } from "./image-command";
 import {
   desktopApi,
+  isDesktopApp,
   kernelCall,
   checkForUpdates,
   applyUpdate as applyDesktopUpdate,
@@ -1250,9 +1263,9 @@ function toolGoalOf(text: string, tree: CapabilityKindTree): string | null {
     return null;
   return `create ${CAPABILITY_WORDS[tree].a} that ${said}`;
 }
-/** "Yes", "haan kar do", "हाँ करो", "do it": to what an agent has just shown. */
-const YES_DO_IT =
-  /^\s*(?:(?:yes|yeah|yep|ok|okay|sure|haan?|ji|theek hai|thik hai|हाँ|हां|जी|ठीक है)[\s,.!।]*)*(?:(?:please\s+)?(?:do it|go ahead|do that|go on|proceed)|kar\s*do|kardo|karo|कर\s*दो|करो)?[\s.!।]*$/iu;
+/** "Undo", "undo that", "wapas lao", "वापस करो": only right after a change made in words. */
+const UNDO_LINE =
+  /^\s*(?:(?:no|nahi|arre|oh|please|friday)[\s,]+)*(?:undo(?:\s+(?:that|this|it|the\s+last\s+(?:one|change)))?|(?:put|bring|get|take)\s+(?:it|that)\s+back|(?:ise\s+|use\s+|isko\s+|usko\s+)?(?:wapas|undo)(?:\s+(?:lao|la\s*do|kar\s*(?:o|do)|le\s*aao))|(?:इसे\s+|उसे\s+)?(?:वापस|अनडू)\s+(?:लाओ|ला\s*दो|करो|कर\s*दो|ले\s*आओ))[\s.!।]*$/iu;
 /** The stage of the flow chart a command about each kind is shown at. */
 const STAGE_OF_KIND: Record<CapabilityKindTree, string> = {
   tools: "agents.tools",
@@ -1346,8 +1359,10 @@ class BrainStore {
   private toolGoalAskedIn: string | null = null;
   /** What the owner is making there: a tool, a skill, an agent … */
   private goalKind: CapabilityKindTree = "tools";
-  /** An agent showed what it would change; a yes on the very next turn lets that run go on. */
-  private agentOffer: { after: string; runId: string } | null = null;
+  /** An agent showed what it would change, or asked for one value: the very next line may answer that run. */
+  private agentWait: { after: string; wait: AgentWait } | null = null;
+  /** The turn that switched, rolled back or removed something: "undo" on the next line takes that back. */
+  private changedIn: string | null = null;
 
   private desktopListenersReady = false;
   // Guards against a desktop request that never reports back: without it the
@@ -1453,6 +1468,7 @@ class BrainStore {
       return;
     }
     this.updateOffer(runId, key, { state: "running" });
+    if (offer.agentRun) return this.runAgentOffer(runId, offer.agentRun, offer);
     const { runOffer } = await import("./brain/tool-proposals");
     const out = await runOffer(offer);
     this.updateOffer(
@@ -1465,6 +1481,51 @@ class BrainStore {
       ok: out.ok,
       runId,
     });
+  }
+
+  /** "Do it" under what an agent showed: that very run goes on, the main process asks, and its own report is said. */
+  private async runAgentOffer(runId: string, agentRun: string, offer: OfferedAction) {
+    if (this.agentWait?.wait.runId === agentRun) this.agentWait = null;
+    let done: ToolManagementResult | null = null;
+    let note = "that list no longer waits. Ask the agent again.";
+    try {
+      const { acceptOffer } = await import("./brain/tool-manager");
+      done = await acceptOffer(agentRun, { runId });
+    } catch (error) {
+      note = String((error as Error)?.message ?? error).slice(0, 300);
+    }
+    this.updateOffer(
+      runId,
+      offer.key,
+      done?.ok ? { state: "done" } : { state: "failed", note: done?.text.slice(0, 300) ?? note },
+    );
+    if (!done) return;
+    this.followUp(done.shown ?? done.text, {
+      label: offer.label,
+      ok: done.ok,
+      runId,
+      ...(done.wait ? { wait: done.wait } : {}),
+      ...(done.privateOutput
+        ? {
+            ownerOnly: [{ label: done.privateLabel ?? offer.label, text: done.privateOutput }],
+          }
+        : {}),
+    });
+  }
+
+  /** What the agents of a reply wait for: a button under it, and his next line may answer it in words. */
+  private async noteWaits(runId: string, waits: readonly AgentWait[], after = runId) {
+    // Two lists at once: a bare yes would not say which one, so only their buttons start them.
+    this.agentWait = waits.length === 1 ? { after, wait: waits[0]! } : null;
+    const { agentOfferOf, withOffer } = await import("./brain/tool-proposals");
+    const extras = this.state.turnExtras[runId] ?? {};
+    let offers = extras.offers ?? [];
+    for (const wait of waits) {
+      const offer = agentOfferOf(wait);
+      if (offer) offers = withOffer(offers, offer);
+    }
+    if (offers.length !== (extras.offers?.length ?? 0))
+      this.keepTurnExtras(runId, { ...extras, offers });
   }
 
   subscribe = (l: () => void) => {
@@ -3136,15 +3197,25 @@ class BrainStore {
       toBrain(undefined, asked.line);
       return;
     }
-    const offer = this.agentOffer;
-    this.agentOffer = null;
-    if (offer && offer.after === this.state.runs[1]?.id && YES_DO_IT.test(text)) {
-      stampUnderstanding("the owner said yes to what the agent showed");
+    const waiting = this.agentWait;
+    this.agentWait = null;
+    if (waiting && waiting.after === this.state.runs[1]?.id) {
       void this.manageToolTurn(run, [text, work], surface, {
         otherwise: answerOrThink,
         phrase: toBrain,
-        answered: () => undefined,
-        offer: offer.runId,
+        answered: () => stampUnderstanding("the owner's answer to an agent, or a command"),
+        wait: waiting.wait,
+      });
+      return;
+    }
+    const changed = this.changedIn;
+    this.changedIn = null;
+    if (changed && changed === this.state.runs[1]?.id && UNDO_LINE.test(text)) {
+      void this.manageToolTurn(run, [text, work], surface, {
+        otherwise: answerOrThink,
+        phrase: toBrain,
+        answered: () => stampUnderstanding("the last change taken back"),
+        undo: true,
       });
       return;
     }
@@ -3161,7 +3232,12 @@ class BrainStore {
         ? toolGoalOf(text, this.goalKind)
         : null;
     this.toolGoalAskedIn = null;
-    if (goal || TOOL_NAME_WORDS.test(work) || ABILITY_ASK.test(text)) {
+    if (
+      goal ||
+      TOOL_NAME_WORDS.test(work) ||
+      ABILITY_ASK.test(text) ||
+      (NAMED_ORDER.test(text) && isDesktopApp())
+    ) {
       void this.manageToolTurn(run, [goal ?? text, goal ?? work], surface, {
         otherwise: answerOrThink,
         phrase: (managed) => {
@@ -3188,29 +3264,43 @@ class BrainStore {
       otherwise: () => void;
       phrase: (managed: ToolManagementResult) => void;
       answered: () => void;
-      /** The run this line says yes to. */
-      offer?: string;
+      /** The run of an agent this line may answer. */
+      wait?: AgentWait;
+      /** This line asks to take the last change back. */
+      undo?: boolean;
     },
   ) {
     let managed: ToolManagementResult | null = null;
     let spoken = "";
+    let changing = false;
     try {
       // Loaded on first use, so the manager stays out of the first bundle.
       const manager = await import("./brain/tool-manager");
-      if (next.offer)
-        managed = await manager.acceptOffer(next.offer, {
+      if (next.wait)
+        managed = await manager.answerWait(next.wait, lines[0], {
           voice: surface === "voice",
           runId: run.id,
         });
+      else if (next.undo)
+        managed = (await manager.undoLastChange()) ?? {
+          handled: true,
+          kind: "undo",
+          ok: true,
+          text: "There is nothing to take back: your last request has changed nothing. One that waits for your yes can be refused in Self-management.",
+        };
       if (managed) spoken = manager.spokenAnswer(managed);
-      const work = lines.find((line) => manager.parseCapabilityCommand(line)) ?? lines[0];
+      const work = managed
+        ? lines[0]
+        : (lines.find((line) => manager.parseCapabilityCommand(line)) ??
+          (await manager.withKindWord(lines[0])) ??
+          lines[0]);
       const found = manager.parseCapabilityCommand(work);
       const command = found?.command;
       // "Can you merge a.pdf and b.pdf" is a request; "can you download a video" asks what she is able to do.
       const polite =
         command?.kind === "can-do" && !command.explicit && !ANY_THING.test(command.ask);
       if (
-        !next.offer &&
+        !managed &&
         command &&
         !polite &&
         !(found.tree === "tools" && manager.installerOwns(work, command))
@@ -3220,6 +3310,7 @@ class BrainStore {
           runId: run.id,
         });
         if (managed) spoken = manager.spokenAnswer(managed);
+        changing = Boolean(managed && manager.CHANGE_KINDS.has(managed.kind));
       }
     } catch (error) {
       this.push("warn", `tool manager unavailable: ${String(error)}`);
@@ -3236,7 +3327,7 @@ class BrainStore {
         STAGE_OF_KIND[managed.tree ?? "tools"],
         `${CAPABILITY_WORDS[managed.tree ?? "tools"].one} command: ${managed.kind}`,
       );
-      this.agentOffer = managed.offer ? { after: run.id, runId: managed.offer.runId } : null;
+      if (changing && managed.ok) this.changedIn = run.id;
       if (managed.kind === "create-ask") {
         this.toolGoalAskedIn = run.id;
         this.goalKind = managed.tree ?? "tools";
@@ -3251,9 +3342,11 @@ class BrainStore {
               ],
             }
           : {}),
-        ...(managed.chips ? { chips: managed.chips } : {}),
+        // The button under the reply is bound to that one run, so it still works some lines later; a chip would not.
+        ...(managed.chips && !managed.offer ? { chips: managed.chips } : {}),
         ...(managed.links ? { links: managed.links } : {}),
       });
+      if (managed.wait) void this.noteWaits(run.id, [managed.wait]);
       if (managed.toolOutput) this.noteUntrusted(run.id);
       if (managed.toolOutput && typeof window !== "undefined" && window.friday?.sendChat) {
         next.phrase(managed);
@@ -3291,7 +3384,16 @@ class BrainStore {
    */
   followUp(
     text: string,
-    about: { label: string; ok: boolean; runId?: string; route?: string; spoken?: string },
+    about: {
+      label: string;
+      ok: boolean;
+      runId?: string;
+      route?: string;
+      spoken?: string;
+      /** The agent it is about waits for the owner. */
+      wait?: AgentWait;
+      ownerOnly?: { label: string; text: string }[];
+    },
   ): void {
     const line = stripDeliveryTags(text).trim();
     if (!line) return;
@@ -3312,10 +3414,15 @@ class BrainStore {
     }
     this.whenIdle(() => {
       if (about.runId && !this.state.messages.some((m) => m.runId === about.runId)) return;
+      const id = nextId("msg");
+      // A bubble of its own, so what it offers hangs under this line and not under an older one.
+      const own = about.wait || about.ownerOnly ? `late:${id}` : "";
       this.state.messages = [
         ...this.state.messages,
-        { id: nextId("msg"), role: "friday", text: line, at: Date.now() },
+        { id, role: "friday", text: line, at: Date.now(), ...(own ? { runId: own } : {}) },
       ];
+      if (about.ownerOnly) this.noteTurnExtras(own, { ownerOnly: about.ownerOnly });
+      if (about.wait) void this.noteWaits(own, [about.wait], this.state.runs[0]?.id ?? "");
       this.emit();
       if (!this.autoMode) return;
       void import("./voice-engine/voice-tasks")
@@ -3363,6 +3470,22 @@ class BrainStore {
             : `${tool.name}: ${lateValue(tool.value)}`;
         this.followUp(text, { ...about, label: tool.name, ok: tool.ok });
       }
+    });
+  }
+
+  /** An agent or another item that went on after its turn: how it ended is one line of its own. */
+  private async deliverLaterRun(run: Run, later: LaterRun) {
+    const out = await later.work.catch(() => null);
+    if (!out || autonomy.getSnapshot().halted) return;
+    this.whenIdle(() => {
+      if (run.state !== "done") return;
+      this.followUp(out.text, {
+        label: later.name,
+        ok: out.ok,
+        runId: run.id,
+        route: capabilityRoute(later.id),
+        ...(out.wait ? { wait: out.wait } : {}),
+      });
     });
   }
 
@@ -3458,6 +3581,10 @@ class BrainStore {
     };
     this.lastOffers = { runId: run.id, offers };
     if (cognition.lateTools) void this.deliverLateTools(run, cognition.lateTools);
+    for (const later of cognition.laterRuns ?? []) void this.deliverLaterRun(run, later);
+    // The phone shows no button here and its next line is another surface's: there the agent waits on its page.
+    if (cognition.waits?.length && !this.phoneCognizeSession)
+      void this.noteWaits(run.id, cognition.waits);
     const managed = cognition.managedTool;
     const sayManaged = () =>
       this.answerFromBaseline(run, {
@@ -3999,8 +4126,8 @@ class BrainStore {
         this.push("info", `baseline brain invoking skill ${skillId} — ${label}`);
         this.noteTurn(run, "agents.skills", `running ${label}`);
         noteObserve({ tool: skillId });
-        dispatchPluginHook("on-skill-run", { runId: run.id, skillId, label });
-        const result = await (window.friday?.invokeSkill?.(skillId, args) ??
+        const trigger = this.voiceRuns.has(run.id) ? "voice" : "chat";
+        const result = await (window.friday?.invokeSkill?.(skillId, args, { trigger }) ??
           Promise.resolve({ ok: false, error: "skills are only available in the desktop app" }));
         text = this.toolSentence(run, label, result as Record<string, unknown>);
         this.state.stats.toolCalls += 1;

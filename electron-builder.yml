@@ -81,6 +81,7 @@ extraResources:
       - "!ai/prompt-library/**"
       - "!ai/rag-index/**"
       - "!ai/speech-notes/**"
+      - "!system/usage-analytics/**"
   - from: skills
     to: skills
     # Never ship a build machine's compiled Python cache: builtins.json hashes the same items without it. When the

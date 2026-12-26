@@ -20,7 +20,9 @@ export type ModulePick = (kind: "file" | "folder" | "save") => Promise<string | 
 
 function hintOf(name: string, param: ModuleParam, example: Record<string, unknown>): string {
   const shown = param.examples?.[0] ?? example[name];
-  if (typeof shown === "string" || typeof shown === "number") return `For example ${shown}`;
+  // "." is where a check runs; it says nothing to the owner.
+  if ((typeof shown === "string" && shown !== ".") || typeof shown === "number")
+    return `For example ${shown}`;
   if (param.minimum !== undefined && param.maximum !== undefined)
     return `${param.minimum} to ${param.maximum}`;
   return "";

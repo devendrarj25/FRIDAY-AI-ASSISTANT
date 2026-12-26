@@ -12,6 +12,10 @@ import { useKernelStatus } from "@/lib/friday/use-kernel-status";
 import { desktopApi, revealWorkspaceFolder } from "@/lib/friday/desktop";
 import { preferences } from "@/lib/friday/preferences";
 import {
+  PLUGIN_SENSE_HINT,
+  PLUGIN_SENSE_IDS,
+  PLUGIN_SENSE_LABEL,
+  PLUGIN_SENSE_TOGGLE,
   SENSE_IDS,
   SENSE_LABEL,
   SENSE_TOGGLE,
@@ -189,7 +193,7 @@ export function SystemSettings() {
 
       <HudPanel
         title="What FRIDAY is watching"
-        hint={watchingLine(switchesFromToggles(prefs.toggles))}
+        hint={watchingLine(switchesFromToggles(prefs.toggles), prefs.toggles)}
       >
         {SENSE_IDS.map((id) => (
           <ToggleRow
@@ -199,6 +203,20 @@ export function SystemSettings() {
             on={prefs.toggles[SENSE_TOGGLE[id]] === true}
             onToggle={() =>
               preferences.setToggle(SENSE_TOGGLE[id], prefs.toggles[SENSE_TOGGLE[id]] !== true)
+            }
+          />
+        ))}
+        {PLUGIN_SENSE_IDS.map((id) => (
+          <ToggleRow
+            key={id}
+            label={PLUGIN_SENSE_LABEL[id]}
+            hint={PLUGIN_SENSE_HINT[id]}
+            on={prefs.toggles[PLUGIN_SENSE_TOGGLE[id]] === true}
+            onToggle={() =>
+              preferences.setToggle(
+                PLUGIN_SENSE_TOGGLE[id],
+                prefs.toggles[PLUGIN_SENSE_TOGGLE[id]] !== true,
+              )
             }
           />
         ))}

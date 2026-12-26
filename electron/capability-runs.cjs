@@ -257,6 +257,8 @@ function usage(workspaceRoot, { now = Date.now() } = {}) {
     const entry = map[key] || (map[key] = { runs: 0, ok: 0, totalMs: 0, lastAt: 0 });
     entry.runs += 1;
     if (row.ok) entry.ok += 1;
+    // It needed something the owner had to say, which is no fault of the item (reliability leaves it out too).
+    else if (row.failure === "input") entry.asked = (entry.asked || 0) + 1;
     entry.totalMs += Number(row.ms) || 0;
     entry.lastAt = Math.max(entry.lastAt, Number(row.at) || 0);
   };
@@ -282,6 +284,7 @@ function usage(workspaceRoot, { now = Date.now() } = {}) {
         {
           runs: entry.runs,
           ok: entry.ok,
+          ...(entry.asked ? { asked: entry.asked } : {}),
           okPct: entry.runs ? Math.round((entry.ok / entry.runs) * 100) : 0,
           lastAt: entry.lastAt || null,
           avgMs: entry.runs ? Math.round(entry.totalMs / entry.runs) : 0,

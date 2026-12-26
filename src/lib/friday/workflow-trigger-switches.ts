@@ -1,0 +1,86 @@
+/**
+ * The owner's switch of one trigger of a workflow, kept beside the workflow and not in it: a workflow that ships with
+ * FRIDAY is never copied only to stop one of its schedules. The list every reader takes (the page, chat, the schedule
+ * and the trigger watch) already carries these switches, so there is one truth about what may start.
+ */
+import { readLocalState, writeState } from "./persist";
+
+const KEY = "friday.workflow-trigger-switches.v1";
+
+type Switches = Record<string, Record<string, boolean>>;
+type Row = Record<string, unknown>;
+
+const FIELDS = [
+  "kind",
+  "when",
+  "folder",
+  "pattern",
+  "after",
+  "below",
+  "on",
+  "minutes",
+  "like",
+  "contains",
+  "minutesBefore",
+  "matching",
+  "say",
+  "ref",
+] as const;
+
+/** What makes a trigger the one it is: its kind and what it listens for, never its own switch. Pure. */
+export const triggerKey = (trigger: object): string =>
+  FIELDS.map((field) => {
+    const value = (trigger as Row)[field];
+    return (Array.isArray(value) ? value.join(",") : String(value ?? "")).trim().toLowerCase();
+  })
+    .join("|")
+    .replace(/\|+$/, "");
+
+const read = (): Switches => {
+  const stored = readLocalState<Switches>(KEY);
+  return stored && typeof stored === "object" ? stored : {};
+};
+
+const isRow = (value: unknown): value is Row =>
+  Boolean(value) && typeof value === "object" && !Array.isArray(value);
+
+/** The listed items with the owner's trigger switches applied; the same list when he set none. */
+export function withTriggerSwitches<T extends { id: string; tree: string }>(items: T[]): T[] {
+  const switches = read();
+  if (!Object.keys(switches).length) return items;
+  return items.map((item) => {
+    const own = item.tree === "workflows" ? switches[item.id] : undefined;
+    if (!own) return item;
+    const { triggers, schedule } = item as { triggers?: unknown; schedule?: unknown };
+    const rows: unknown[] = Array.isArray(triggers) ? [...triggers] : [];
+    // An older file has its schedule as one line; the switch needs it as a trigger.
+    const line = typeof schedule === "string" ? schedule.trim() : "";
+    const old = { kind: "schedule", when: line };
+    if (
+      line &&
+      own[triggerKey(old)] !== undefined &&
+      !rows.some((row) => isRow(row) && row["kind"] === "schedule" && row["when"] === line)
+    )
+      rows.unshift(old);
+    return {
+      ...item,
+      triggers: rows.map((row) => {
+        const on = isRow(row) ? own[triggerKey(row)] : undefined;
+        if (on === undefined) return row;
+        const { enabled: _enabled, ...rest } = row as Row;
+        return on ? rest : { ...rest, enabled: false };
+      }),
+    };
+  });
+}
+
+export function setTriggerSwitch(id: string, trigger: object, on: boolean): void {
+  const switches = read();
+  writeState(KEY, { ...switches, [id]: { ...switches[id], [triggerKey(trigger)]: on } });
+}
+
+/** A workflow saved from the builder carries its triggers as they were drawn: the switches beside it are spent. */
+export function clearTriggerSwitches(id: string): void {
+  const { [id]: spent, ...rest } = read();
+  if (spent) writeState(KEY, rest);
+}

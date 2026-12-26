@@ -1,0 +1,234 @@
+{
+  "id": "business-desk",
+  "name": "Business Desk",
+  "version": "1.0.0",
+  "api": 2,
+  "entry": "index.cjs",
+  "enabled": false,
+  "author": "Devendra Singh Meena",
+  "category": "business",
+  "summary": "Late payments with a ready reminder, and the usual GST, TDS and advance tax dates",
+  "description": "Shows who has not paid from your own invoices and udhaar, writes a reminder in English, Hinglish or Hindi that gets firmer each time, and opens WhatsApp with the text ready: you press Send. It reminds you of the usual GST, TDS and advance tax dates that fit your business. Names and amounts stay on this PC and never stand in a notice.",
+  "keywords": ["invoice", "payment", "udhaar", "gst", "tds", "advance tax", "reminder"],
+  "permissions": ["notify", "tools"],
+  "uses": [
+    "tools/productivity/money-desk#invoice_list",
+    "tools/productivity/money-desk#udhaar_balance",
+    "tools/productivity/contacts#draft_whatsapp"
+  ],
+  "hooks": ["on-app-start", "on-schedule"],
+  "schedule": [{ "id": "daily", "at": "09:41" }],
+  "tools": [
+    {
+      "name": "payments_late",
+      "label": "Late payments",
+      "summary": "Which customers and udhaar are past their date, and how much",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "phrases": [
+        "who has not paid me",
+        "show late payments",
+        "kiska payment baki hai",
+        "kisne paise nahi diye",
+        "किसका पेमेंट बाकी है"
+      ],
+      "private": true
+    },
+    {
+      "name": "write_reminder",
+      "label": "Write a payment reminder",
+      "summary": "A polite reminder text for a customer who is late, firmer each time",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "customer": {
+            "type": "string",
+            "description": "Which customer; empty for the most late one",
+            "maxLength": 120
+          },
+          "language": {
+            "type": "string",
+            "description": "Language",
+            "enum": ["Hinglish", "Hindi", "English"]
+          }
+        }
+      },
+      "example": {},
+      "phrases": [
+        "write a payment reminder for {customer}",
+        "remind {customer} to pay",
+        "{customer} ko payment ka message likho",
+        "{customer} se paise maangne ka message",
+        "{customer} को पेमेंट का संदेश लिखो"
+      ],
+      "private": true
+    },
+    {
+      "name": "tax_dates",
+      "label": "Tax dates",
+      "summary": "The usual GST, TDS and advance tax dates of the next weeks",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "description": "How many days ahead",
+            "minimum": 1,
+            "maximum": 120
+          }
+        }
+      },
+      "example": { "days": 45 },
+      "phrases": [
+        "when is my gst return due",
+        "next tax dates",
+        "gst return ki last date kab hai",
+        "tax ki agli date batao",
+        "जीएसटी रिटर्न की आखिरी तारीख कब है"
+      ]
+    },
+    {
+      "name": "mark_filed",
+      "label": "Mark as filed",
+      "summary": "Tick a tax date off",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["what"],
+        "properties": {
+          "what": {
+            "type": "string",
+            "description": "Which one, for example GSTR-3B",
+            "maxLength": 120
+          }
+        }
+      },
+      "example": { "what": "GSTR-3B" },
+      "phrases": ["i filed {what}", "{what} bhar diya", "{what} भर दिया"]
+    }
+  ],
+  "commands": [
+    {
+      "name": "open_whatsapp",
+      "label": "Open it in WhatsApp",
+      "summary": "Open the chat with the reminder in it; you press Send",
+      "risk": "safe",
+      "private": true,
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["customer", "message"],
+        "properties": {
+          "customer": { "type": "string", "description": "Which customer", "maxLength": 120 },
+          "message": { "type": "string", "description": "The text", "maxLength": 2000 }
+        }
+      },
+      "example": { "customer": "Sample Traders", "message": "Namaste" }
+    },
+    {
+      "name": "mark_reminded",
+      "label": "I have reminded them",
+      "summary": "Count one reminder and wait some days",
+      "risk": "safe",
+      "private": true,
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["customer"],
+        "properties": {
+          "customer": { "type": "string", "description": "Which customer", "maxLength": 120 }
+        }
+      },
+      "example": { "customer": "Sample Traders" }
+    },
+    {
+      "name": "export_data",
+      "label": "Show its data",
+      "summary": "Everything this plugin keeps, and the file it lies in",
+      "risk": "safe",
+      "private": true,
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "clear_data",
+      "label": "Clear its data",
+      "summary": "Forget everything this plugin kept",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "Forget everything this plugin kept? This cannot be undone."
+    }
+  ],
+  "settings": {
+    "gst": {
+      "type": "choice",
+      "label": "GST returns",
+      "default": "Not registered",
+      "options": ["Not registered", "Monthly", "Quarterly (QRMP)", "Composition"]
+    },
+    "tds": { "type": "boolean", "label": "I deduct TDS", "default": false },
+    "advanceTax": {
+      "type": "choice",
+      "label": "Advance tax",
+      "default": "Not mine",
+      "options": ["Not mine", "Four parts", "Once in March (presumptive)"]
+    },
+    "remindDays": {
+      "type": "number",
+      "label": "Remind me of a tax date days before",
+      "default": 3,
+      "min": 1,
+      "max": 15
+    },
+    "followEveryDays": {
+      "type": "number",
+      "label": "Remind a customer again after days",
+      "default": 5,
+      "min": 1,
+      "max": 60
+    },
+    "language": {
+      "type": "choice",
+      "label": "Language of reminders",
+      "default": "Hinglish",
+      "options": ["Hinglish", "Hindi", "English"]
+    },
+    "businessName": {
+      "type": "text",
+      "label": "Your business name under a reminder",
+      "default": ""
+    },
+    "remindAt": {
+      "type": "text",
+      "label": "Look at",
+      "default": "09:41",
+      "help": "A time like 09:41"
+    },
+    "notice": { "type": "boolean", "label": "Tell me when something is due", "default": true }
+  },
+  "selfTest": { "export": "selfTest", "input": {} }
+}

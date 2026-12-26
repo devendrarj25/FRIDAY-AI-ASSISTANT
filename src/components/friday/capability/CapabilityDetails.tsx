@@ -62,7 +62,7 @@ export function CapabilityDetails<X>({
   const tabs: SectionTab[] = config.address.details
     .filter(({ key }) => {
       const tab = kindTab(key);
-      if (tab) return tab.show?.(row) ?? true;
+      if (tab) return tab.show?.(row, page) ?? true;
       if (key === "versions") return own;
       if (key === "settings") return own || Boolean(shipped);
       return true;
@@ -85,7 +85,7 @@ export function CapabilityDetails<X>({
     if (tab) return tab.render(row, page);
     switch (shown) {
       case "test":
-        return <TestPanel test={test} supported={supported} />;
+        return config.test?.(page, row) ?? <TestPanel test={test} supported={supported} />;
       case "runs":
         return <RunsList key={row.id} id={row.id} runsVersion={page.runsVersion} />;
       case "code":

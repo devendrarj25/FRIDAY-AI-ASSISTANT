@@ -1,0 +1,262 @@
+{
+  "id": "habit-coach",
+  "name": "Habit Coach",
+  "version": "2.0.0",
+  "entry": "index.cjs",
+  "api": 2,
+  "enabled": false,
+  "author": "Devendra Singh Meena",
+  "category": "daily",
+  "summary": "Up to five habits, a tick a day, a streak that forgives one missed day, and a reminder at the right hour.",
+  "description": "Start a habit, tick it, keep the streak. One missed day in a week does not break it, days you did not plan do not count, and the reminder comes only when the habit is still open, a little after the hour you usually do it.",
+  "permissions": ["notify"],
+  "insight": true,
+  "hooks": ["on-schedule", "on-return", "on-app-start"],
+  "schedule": [
+    {
+      "id": "look",
+      "everyMinutes": 30
+    }
+  ],
+  "keywords": ["habit", "streak", "routine", "daily goal"],
+  "phrases": ["start a new habit", "nayi aadat shuru karo", "नई आदत शुरू करो"],
+  "settings": {
+    "time": {
+      "type": "text",
+      "label": "Remind me at",
+      "default": "19:00",
+      "help": "Until it knows your usual hour."
+    },
+    "notices": {
+      "type": "boolean",
+      "label": "Notices",
+      "default": true
+    }
+  },
+  "tools": [
+    {
+      "name": "add_habit",
+      "label": "Start a habit",
+      "summary": "Start a habit, every day or on some days",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The habit.",
+            "maxLength": 60
+          },
+          "time": {
+            "type": "string",
+            "description": "Remind at this time, like 07:30.",
+            "maxLength": 20
+          },
+          "days": {
+            "type": "array",
+            "description": "Only these days.",
+            "items": {
+              "type": "string",
+              "enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+            },
+            "maxItems": 7
+          }
+        }
+      },
+      "example": {
+        "name": "Walk 20 minutes"
+      },
+      "phrases": [
+        "start a habit {name}",
+        "I want to build the habit of {name}",
+        "{name} ki aadat shuru karo",
+        "{name} की आदत शुरू करो"
+      ],
+      "keywords": ["new habit"]
+    },
+    {
+      "name": "tick_habit",
+      "label": "Done today",
+      "summary": "Tick a habit for today or a day before",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Which habit.",
+            "maxLength": 60
+          },
+          "id": {
+            "type": "integer",
+            "description": "The number of the habit.",
+            "minimum": 1,
+            "maximum": 1000000
+          },
+          "day": {
+            "type": "string",
+            "description": "today, kal or a date.",
+            "maxLength": 40
+          },
+          "undo": {
+            "type": "boolean",
+            "description": "true takes the tick back."
+          }
+        }
+      },
+      "example": {
+        "name": "Walk"
+      },
+      "phrases": [
+        "tick my {name} habit",
+        "I did my {name} habit today",
+        "{name} wali aadat aaj ho gayi",
+        "{name} वाली आदत आज हो गई"
+      ]
+    },
+    {
+      "name": "habits_today",
+      "label": "My habits today",
+      "summary": "Show the habits of today and their streaks",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {},
+      "phrases": ["how are my habits today", "aaj ki aadatein dikhao", "आज की आदतें दिखाओ"],
+      "keywords": ["habit streak"]
+    },
+    {
+      "name": "habit_report",
+      "label": "Habit report",
+      "summary": "Show how often each habit was done, the best streak and the usual hour",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Only this one.",
+            "maxLength": 60
+          },
+          "id": {
+            "type": "integer",
+            "description": "The number of the habit.",
+            "minimum": 1,
+            "maximum": 1000000
+          },
+          "days": {
+            "type": "integer",
+            "description": "How many days.",
+            "minimum": 7,
+            "maximum": 365
+          }
+        }
+      },
+      "example": {
+        "days": 30
+      },
+      "phrases": ["show my habit report", "aadaton ki report dikhao", "आदतों की रिपोर्ट दिखाओ"]
+    },
+    {
+      "name": "pause_habit",
+      "label": "Pause or go on",
+      "summary": "Pause a habit without losing its streak, or go on with it",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Which habit.",
+            "maxLength": 60
+          },
+          "id": {
+            "type": "integer",
+            "description": "The number of the habit.",
+            "minimum": 1,
+            "maximum": 1000000
+          },
+          "resume": {
+            "type": "boolean",
+            "description": "true goes on with it."
+          }
+        }
+      },
+      "example": {
+        "name": "Walk"
+      },
+      "phrases": [
+        "pause my {name} habit",
+        "{name} ki aadat kuch din rok do",
+        "{name} की आदत कुछ दिन रोक दो"
+      ]
+    },
+    {
+      "name": "remove_habit",
+      "label": "Remove",
+      "summary": "Remove a habit and its ticks",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Which habit.",
+            "maxLength": 60
+          },
+          "id": {
+            "type": "integer",
+            "description": "The number of the habit.",
+            "minimum": 1,
+            "maximum": 1000000
+          }
+        }
+      },
+      "example": {
+        "name": "Walk"
+      },
+      "phrases": ["remove my {name} habit", "{name} ki aadat hata do", "{name} की आदत हटा दो"],
+      "approvalPrompt": "Remove the habit “{name}” and all its ticks?"
+    }
+  ],
+  "commands": [
+    {
+      "name": "export_data",
+      "label": "Export my data",
+      "summary": "Save everything Habit Coach has kept as one file",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "clear_data",
+      "label": "Clear my data",
+      "summary": "Delete everything Habit Coach has kept",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "Delete everything “Habit Coach” has saved on this PC?"
+    }
+  ],
+  "selfTest": {
+    "export": "selfTest",
+    "input": {}
+  }
+}

@@ -27,16 +27,16 @@ export interface DetailTab<X> {
   key: string;
   render: (row: CapabilityView, page: Page<X>) => ReactNode;
   /** False leaves the tab out for this item. */
-  show?: (row: CapabilityView) => boolean;
+  show?: (row: CapabilityView, page: Page<X>) => boolean;
   count?: (row: CapabilityView) => number;
 }
 
-export interface OwnSelect {
+export interface OwnSelect<X = unknown> {
   key: string;
   label: string;
   /** The first one means "any" and has the key "all". */
-  options: (rows: readonly CapabilityView[], page: CapabilityPageState) => FilterChoice[];
-  match: (row: CapabilityView, value: string, page: CapabilityPageState) => boolean;
+  options: (rows: readonly CapabilityView[], page: Page<X>) => FilterChoice[];
+  match: (row: CapabilityView, value: string, page: Page<X>) => boolean;
 }
 
 export interface OwnSection<X> {
@@ -71,7 +71,11 @@ export interface CapabilityConfig<X = undefined> extends PageSetup {
   tiles?: (tiles: SummaryTile[], page: Page<X>) => SummaryTile[];
   /** More that waits for the owner, after what the kit found. */
   settle?: (page: Page<X>) => SettleItem[];
-  selects?: readonly OwnSelect[];
+  selects?: readonly OwnSelect<X>[];
+  /** Under the rows of the list. */
+  listEnd?: (page: Page<X>) => ReactNode;
+  /** The kind's own Test box: with an item in Details, with null under "Create and test", where it has its own picker. */
+  test?: (page: Page<X>, row: CapabilityView | null) => ReactNode;
   /** Columns between the name and State. */
   columns?: readonly CapabilityColumn<X>[];
   /** More buttons in a row, after Test. */

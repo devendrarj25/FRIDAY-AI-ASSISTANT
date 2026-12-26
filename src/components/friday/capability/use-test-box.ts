@@ -29,9 +29,11 @@ export interface TestResult {
   output: string;
   /** The answer is for the owner's eyes only: main keeps it from every model, the voice and the logs. */
   onlyYou: boolean;
+  /** It ended because these inputs were missing. */
+  needs?: readonly string[];
 }
 
-const outputText = (value: unknown): string => {
+export const outputText = (value: unknown): string => {
   if (typeof value === "string") return value;
   try {
     return JSON.stringify(value, null, 2) ?? "";
@@ -85,8 +87,17 @@ export function useTestBox({
     setRunning(a.key);
     const label = t.single ? t.name : `${t.name} · ${a.name}`;
     const onlyYou = a.private || a.sensitive;
-    const done = (ok: boolean, output: string, ms: number | null = null) =>
-      setResult({ toolId: t.id, label, action: a.name, ok, at: Date.now(), ms, output, onlyYou });
+    const said = (ok: boolean, output: string, ms: number | null = null): TestResult => ({
+      toolId: t.id,
+      label,
+      action: a.name,
+      ok,
+      at: Date.now(),
+      ms,
+      output,
+      onlyYou,
+    });
+    const done = (...answer: Parameters<typeof said>) => setResult(said(...answer));
     try {
       const answer = (await invoke(t.id, testPayload(t, a.name, args), {
         allowDisabled: true,
@@ -99,6 +110,13 @@ export function useTestBox({
         return;
       }
       const message = String((answer as { error?: string })?.error || "The test failed.");
+      const missing = (answer as { needsInput?: unknown } | null)?.needsInput;
+      if (Array.isArray(missing) && missing.length) {
+        const needs = missing.map(String);
+        setResult({ ...said(false, message, ms), needs });
+        toast.message(`${label} needs ${needs.join(", ")}.`);
+        return;
+      }
       done(false, message, ms);
       // A missing program answers needsInstall: the toast offers the same Install as the row.
       const need = (answer as { needsInstall?: Partial<ToolMissing> } | null)?.needsInstall;

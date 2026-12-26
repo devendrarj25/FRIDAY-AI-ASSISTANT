@@ -139,7 +139,9 @@ describe("plugin life cycle", () => {
     const ws = tmp("friday-pl-ws-");
     const roots = { appRoot: ROOT, workspaceRoot: ws };
     const shipped = plugins.list(roots) as Any[];
-    expect(shipped.length).toBe(107);
+    expect(shipped.length).toBeGreaterThanOrEqual(29);
+    // The owner said yes to each, so no event is held back for a question.
+    for (const plugin of shipped) expect(plugins.setGrant(roots, plugin.id, true).ok).toBe(true);
     const payloads: unknown[] = [
       { prompt: "hello", error: "boom", path: "a.txt", skillId: "x", ok: true },
       {},
@@ -167,17 +169,20 @@ describe("plugin life cycle", () => {
       .list(roots)
       .items.filter((i: Any) => i.tree === "plugins")
       .map((i: Any) => i.id as string);
-    expect(ids.length).toBe(107);
+    expect(ids.length).toBeGreaterThanOrEqual(29);
     for (const id of ids) {
       caps.setEnabled(roots, id, true);
       plugins.setEnabled(roots, id, true);
+      plugins.setGrant(roots, id, true);
     }
     expect(caps.list(roots).items.filter((i: Any) => i.tree === "plugins" && !i.enabled)).toEqual(
       [],
     );
     const start = await plugins.dispatch(roots, "on-app-start", {}, {});
     expect(fired(start).filter((f) => !f.ok)).toEqual([]);
-    expect(fired(start).length).toBe(29);
+    const hearing = (plugins.list(roots) as Any[]).filter((p) => p.hooks.includes("on-app-start"));
+    expect(hearing.length).toBeGreaterThan(8);
+    expect(fired(start).map((f) => f.id)).toEqual(hearing.map((p) => p.id));
     for (const id of ids) {
       caps.setEnabled(roots, id, false);
       plugins.setEnabled(roots, id, false);

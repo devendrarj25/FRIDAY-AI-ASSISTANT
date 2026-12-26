@@ -1779,7 +1779,11 @@ type DesktopApi = {
   onModelPolicy?: (cb: (p: { policy: string }) => void) => () => void;
   /** FRIDAY's own installed skills — listed and run straight from the brain. */
   listSkills?: () => Promise<{ skills?: unknown[] } | unknown[]>;
-  invokeSkill?: (id: string, input?: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  invokeSkill?: (
+    id: string,
+    input?: Record<string, unknown>,
+    options?: { allowDisabled?: boolean; trigger?: string; test?: boolean },
+  ) => Promise<Record<string, unknown>>;
   /** Tools the owner added: read, save, versions, copies, updates from their source, and their own settings. */
   readToolPack?: (id: string) => Promise<ToolPackContent | ToolCallFailure>;
   writeToolPack?: (
@@ -2272,6 +2276,8 @@ export type PluginEvent = {
   /** The owner's switch this event needs, and whether it is on. */
   sense: string | null;
   senseOn: boolean | null;
+  /** A payload of this event with made-up values, for a Test. */
+  sample?: Record<string, unknown>;
 };
 
 export type PluginFacts = {

@@ -89,6 +89,57 @@ export const RENAMES: Record<string, string> = {
   "awake · go ahead": "Hands-free off",
   "Hands-free: speak without repeating the wake word": "Hands-free on",
   route: "speaking route",
+  // Agents and Modules moved to the shared capability page (owner's request, upgrade/capabilities-and-app-layout). A
+  // run has a state of its own now, so "Active" and "Active Agents" are the working runs of the Work section, the share
+  // of runs that went well stands under Runs today, the folder is picked in Add & create, and an agent is tested by
+  // giving it a request.
+  Active: "Working",
+  "Active Agents": "Runs of your agents",
+  "Add Agent": "Folder",
+  Disabled: "Off",
+  Efficiency: "Runs today",
+  "Load from folder": "Folder",
+  "Test input (text or JSON) for the selected agent…": "What it should do",
+  // Plugins and Skills (same request). A plugin that is up says so in its Details, the git address is named by its field,
+  // and a skill is tested by saying the request.
+  Loaded: "On",
+  "https://github.com/owner/repo.git": "Git repository URL",
+  "Test input (text or JSON) for the selected skill…":
+    "In English, Hinglish or Hindi, with the values in it",
+  // Workflows and n8n (same request). The editor and the visual builder are one Builder that shows a step's own form, so
+  // a typed step ref and the two catalogue filters are one searchable picker, and "Remove last step" is a step's own
+  // Remove. The consent switch did nothing and is gone. The n8n key is typed in Connectors only; its switches are the
+  // ones that are stored and honoured, and whether a run asks is the autonomy dial.
+  "Edit flow": "Edit",
+  "Visual Builder": "Diagram",
+  "Visual Builder — FRIDAY Console": "Builder",
+  "Open installed workflow": "Installed workflow",
+  "Workflow name": "Name",
+  "Schedule (on demand)": "Add a time or an event",
+  "How it works": "About it",
+  "Step label": "Name",
+  "Step ref": "Search by name or by what it does…",
+  "Filter step catalog by name or id…": "Search by name or by what it does…",
+  "Filter installed skills, agents, tools, connectors…": "Search by name or by what it does…",
+  "Remove last step": "Remove",
+  Longest: "Length",
+  "I consent": "Preview",
+  "Stop watching": "Stop",
+  save: "Save",
+  "Automation settings": "Settings",
+  "Setup checklist": "How to set it up",
+  connecting: "Connect",
+  inactive: "Off",
+  Inactive: "Off",
+  "Import workflows": "Your own files",
+  Imported: "Imported sources",
+  "Upload workflow JSON": "Files",
+  "Upload folder": "Folder",
+  "owner/repo · https://github.com/owner/repo": "owner/repo on GitHub",
+  "Remove workflow": "Forget these names",
+  "http://localhost:5678/webhook/friday": "Data for this run (JSON)",
+  "n8n_api_…": "Set it up in Connectors",
+  "Exposed to agents": "FRIDAY may use it",
 };
 
 /**
@@ -98,6 +149,61 @@ export const RENAMES: Record<string, string> = {
  */
 const KIT = "src/components/friday/capability";
 const FROM_WORDS: Record<string, { file: string; writes: string }> = {
+  "All Plugins": { file: "src/routes/plugins.tsx", writes: 'listTitle: "All Plugins"' },
+  "All Skills": { file: "src/routes/skills.tsx", writes: 'listTitle: "All Skills"' },
+  "Describe a new plugin FRIDAY should write…": {
+    file: `${KIT}/CreatePanel.tsx`,
+    writes: "`Describe a new ${words.one} FRIDAY should write…`",
+  },
+  "Describe a new skill FRIDAY should write…": {
+    file: `${KIT}/CreatePanel.tsx`,
+    writes: "`Describe a new ${words.one} FRIDAY should write…`",
+  },
+  "All Agents": { file: "src/routes/agents.tsx", writes: 'listTitle: "All Agents"' },
+  never: { file: "src/components/friday/tools/tool-model.ts", writes: 'if (!at) return "never"' },
+  Idle: { file: "src/components/friday/agents/agent-list.ts", writes: "`Idle (${count" },
+  "Describe a new agent FRIDAY should write…": {
+    file: `${KIT}/CreatePanel.tsx`,
+    writes: "`Describe a new ${words.one} FRIDAY should write…`",
+  },
+  "Describe a new module FRIDAY should write…": {
+    file: `${KIT}/CreatePanel.tsx`,
+    writes: "`Describe a new ${words.one} FRIDAY should write…`",
+  },
+  "Search name, category, schedule, or step…": {
+    file: "src/components/friday/workflows/workflows-config.tsx",
+    writes: 'searchPlaceholder: "Search workflows, steps, or what you would say…"',
+  },
+  forge: { file: `${KIT}/CreatePanel.tsx`, writes: "Create {words.one}" },
+  Total: { file: `${KIT}/CapabilityPage.tsx`, writes: 'all: "All"' },
+  "All Workflows": {
+    file: "src/components/friday/workflows/workflows-config.tsx",
+    writes: 'listTitle: "All Workflows"',
+  },
+  "Describe a new workflow FRIDAY should write…": {
+    file: `${KIT}/CreatePanel.tsx`,
+    writes: "`Describe a new ${words.one} FRIDAY should write…`",
+  },
+  "Expose workflows to FRIDAY agents as tools": {
+    file: "src/lib/friday/n8n-settings.ts",
+    writes: 'label: "Chat, agents and workflows may use n8n"',
+  },
+  "Allow agents to run workflows without approval": {
+    file: "src/components/friday/n8n/SettingsPanel.tsx",
+    writes: "Does a run ask me first?",
+  },
+  "Reconnect to n8n on startup": {
+    file: "src/lib/friday/n8n-settings.ts",
+    writes: 'label: "Check the connection when this page opens"',
+  },
+  "Log every run to Logs": {
+    file: "src/lib/friday/n8n-settings.ts",
+    writes: 'label: "Keep a list of the runs"',
+  },
+  "Retry failed runs once": {
+    file: "src/lib/friday/n8n-settings.ts",
+    writes: 'label: "Try a failed look again once"',
+  },
   "Category of the new tool": {
     file: `${KIT}/CreatePanel.tsx`,
     writes: "`Category of the new ${words.one}`",

@@ -28,9 +28,13 @@ describe("preinstalled capability pack", () => {
 
   it("covers every capability tree with unique ids", () => {
     const trees = new Set(essentialPacks().map((p) => p.tree));
-    for (const tree of ["skills", "agents", "modules", "plugins"]) {
+    for (const tree of ["skills", "agents", "modules"]) {
       expect(trees.has(tree as never)).toBe(true);
     }
+    // The everyday plugins ship built in, and each catalogue entry either is one of the toolkits or brings real code.
+    expect(ESSENTIAL_SLUGS.plugins).toEqual([]);
+    for (const pack of MARKET_PACKS.filter((p) => p.tree === "plugins"))
+      expect(Boolean(pack.builtin) !== Boolean(pack.code), pack.slug).toBe(true);
     // Tools ship built in as toolkits with their safe actions on, so the starter kit seeds none, and every
     // catalogue tool entry is one of those toolkits (installing it writes nothing).
     expect(ESSENTIAL_SLUGS.tools).toEqual([]);

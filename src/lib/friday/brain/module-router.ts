@@ -28,6 +28,8 @@ export type ModuleRun = {
   /** Meant, but not run: something is still to be said. */
   skipped?: boolean;
   needsInput?: string[];
+  /** The question that gets what is missing. */
+  asks?: string;
 };
 
 type ModuleInvokeHost = {
@@ -43,16 +45,6 @@ let invokeHost: ModuleInvokeHost | null = null;
 
 export function setModuleInvokeHost(host: ModuleInvokeHost | null): void {
   invokeHost = host;
-}
-
-export function describeModuleValue(value: unknown): string {
-  if (value === null || value === undefined) return "(no output)";
-  if (typeof value === "string") return value.slice(0, 4000);
-  try {
-    return JSON.stringify(value, null, 2).slice(0, 4000);
-  } catch {
-    return String(value).slice(0, 4000);
-  }
 }
 
 type Choice = typeof import("./module-choice");
@@ -84,6 +76,7 @@ async function invokeOne(
         ok: false,
         skipped: true,
         needsInput: missing,
+        asks: question(pick, missing),
         detail: question(pick, missing),
         value: null,
       };
@@ -113,7 +106,13 @@ async function invokeOne(
       value: ok ? result.value : null,
       ...(ok && result.views?.length ? { views: result.views } : {}),
       ...((result as { private?: boolean })?.private === true ? { private: true } : {}),
-      ...(result?.needsInput?.length ? { skipped: true, needsInput: result.needsInput } : {}),
+      ...(!ok && result?.needsInput?.length
+        ? {
+            skipped: true,
+            needsInput: result.needsInput,
+            asks: String(result.error || `${base.name} needs ${result.needsInput.join(", ")}.`),
+          }
+        : {}),
     };
   } catch (error) {
     turnDone("module", "invoke", "threw");

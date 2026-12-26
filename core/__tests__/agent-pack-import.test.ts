@@ -321,13 +321,11 @@ describe("Agents page zip/folder/git wiring", () => {
     expect(market).toContain("export async function installAgentFolder");
     expect(market).toContain("export async function installAgentGit");
 
-    const importerUi = read("src/components/friday/CapabilityImport.tsx");
-    expect(importerUi).toContain('tree === "agents"');
-    expect(importerUi).toContain("installAgentZip");
-    expect(importerUi).toContain("installAgentFolder");
-    expect(importerUi).toContain("installAgentGit");
-    expect(importerUi).toContain("Git clone");
-    expect(importerUi).not.toContain("installSkillZip");
-    expect(importerUi).not.toContain("installToolZip");
+    // The page's own Zip, Folder and Git clone (use-import.ts) give each kind its own reader, never another kind's.
+    const ways = read("src/components/friday/capability/use-import.ts");
+    expect(ways).toMatch(
+      /agents: \{ zip: installAgentZip, folder: installAgentFolder, git: installAgentGit \}/,
+    );
+    expect(read("src/components/friday/capability/AddPanel.tsx")).toContain("Git clone");
   });
 });

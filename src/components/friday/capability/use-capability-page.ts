@@ -67,6 +67,8 @@ export interface PageSetup {
   address: SectionAddress<string, CapabilityStatusKey, string>;
   /** The preferences field that keeps the pins. */
   pinnedField: string;
+  /** Main itself asks the owner when this item is switched on (what it wants, in plain words), so the page does not ask too. */
+  mainAsks?: (row: CapabilityView) => boolean;
   /** Runs an item for the Test section; without it, the shared run call of main is used. */
   invoke?: InvokeItem;
 }
@@ -231,7 +233,13 @@ export function useCapabilityPage(config: PageSetup) {
       return next;
     });
   const clearSelection = () => setSelected(new Set());
-  const switches = useSwitches({ toolkits: all, supported, ask, clearSelection });
+  const switches = useSwitches({
+    toolkits: all,
+    supported,
+    ask,
+    clearSelection,
+    mainAsks: config.mainAsks,
+  });
 
   const reload = async () => {
     setRefreshing(true);

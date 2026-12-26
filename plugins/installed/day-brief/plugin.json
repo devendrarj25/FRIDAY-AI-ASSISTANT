@@ -1,0 +1,178 @@
+{
+  "id": "day-brief",
+  "name": "Day Brief",
+  "version": "2.0.0",
+  "entry": "index.cjs",
+  "api": 2,
+  "enabled": true,
+  "author": "Devendra Singh Meena",
+  "category": "daily",
+  "summary": "One card in the morning and one in the evening: tasks, reminders, birthdays, holiday, weather, unpaid invoices.",
+  "description": "Reads your own lists in FRIDAY and says them in one card in the morning and one in the evening. A source that is off or not reachable is named; the rest still stands. If you start the PC late, the morning card comes then, until noon.",
+  "permissions": ["notify", "tools"],
+  "uses": [
+    "tools/productivity/task-planner#list_tasks",
+    "tools/time/reminders#list",
+    "tools/productivity/contacts#birthdays",
+    "tools/time/holidays#is_holiday",
+    "tools/knowledge/weather#forecast",
+    "tools/productivity/money-desk#invoice_list"
+  ],
+  "insight": true,
+  "private": true,
+  "hooks": ["on-app-start", "on-return", "on-schedule", "on-workflow-run", "on-agent-run"],
+  "schedule": [
+    {
+      "id": "morning",
+      "at": "08:00"
+    },
+    {
+      "id": "evening",
+      "at": "20:30"
+    }
+  ],
+  "keywords": ["brief", "morning", "evening", "my day", "agenda"],
+  "phrases": ["give me my day brief", "aaj ka brief do", "आज का ब्रीफ दो"],
+  "settings": {
+    "morning": {
+      "type": "text",
+      "label": "Morning card at",
+      "default": "08:00",
+      "help": "Like 07:30"
+    },
+    "evening": {
+      "type": "text",
+      "label": "Evening card at",
+      "default": "20:30"
+    },
+    "weekends": {
+      "type": "boolean",
+      "label": "Also on Saturday and Sunday",
+      "default": true
+    },
+    "weather": {
+      "type": "boolean",
+      "label": "With the weather",
+      "default": true,
+      "help": "The weather tool sends your home city to the weather service."
+    },
+    "money": {
+      "type": "boolean",
+      "label": "With unpaid invoices",
+      "default": true
+    },
+    "notices": {
+      "type": "boolean",
+      "label": "Show a notice with it",
+      "default": true
+    }
+  },
+  "tools": [
+    {
+      "name": "brief",
+      "label": "My brief",
+      "summary": "Make the brief of the morning or the evening now",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "part": {
+            "type": "string",
+            "enum": ["morning", "evening"],
+            "description": "Which one; by the time of day when left out."
+          }
+        }
+      },
+      "example": {
+        "part": "morning"
+      },
+      "phrases": [
+        "give me my morning brief",
+        "what does my day look like",
+        "aaj ka brief do",
+        "mera din kaisa hai aaj",
+        "आज का ब्रीफ दो",
+        "आज मेरे दिन में क्या है"
+      ],
+      "keywords": ["morning brief", "evening wrap", "my day"],
+      "private": true
+    },
+    {
+      "name": "last_briefs",
+      "label": "Earlier briefs",
+      "summary": "Show the last briefs again",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "description": "Most rows.",
+            "minimum": 1,
+            "maximum": 14
+          }
+        }
+      },
+      "example": {
+        "limit": 3
+      },
+      "phrases": ["show my last briefs", "pichhle brief dikhao", "पिछले ब्रीफ दिखाओ"],
+      "keywords": ["old brief"],
+      "private": true
+    }
+  ],
+  "commands": [
+    {
+      "name": "later",
+      "label": "Show it later",
+      "summary": "Show the brief again in some minutes",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "minutes": {
+            "type": "integer",
+            "description": "In how many minutes.",
+            "minimum": 5,
+            "maximum": 600
+          }
+        }
+      },
+      "example": {
+        "minutes": 30
+      }
+    },
+    {
+      "name": "export_data",
+      "label": "Export my data",
+      "summary": "Save everything Day Brief has kept as one file",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "clear_data",
+      "label": "Clear my data",
+      "summary": "Delete everything Day Brief has kept",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "Delete everything “Day Brief” has saved on this PC?"
+    }
+  ],
+  "selfTest": {
+    "export": "selfTest",
+    "input": {}
+  }
+}

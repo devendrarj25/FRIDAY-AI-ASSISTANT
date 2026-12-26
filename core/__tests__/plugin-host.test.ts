@@ -65,6 +65,29 @@ afterEach(async () => {
 });
 
 describe("a plugin asks FRIDAY, and she decides", () => {
+  it("runs an entry in dist/ from exactly the bytes that were allowed, and not after they changed", async () => {
+    const helper = path.join("dist", "part.cjs");
+    const dir = writePlugin(root, {
+      slug: "packed",
+      manifest: { api: 2, entry: "dist/main.cjs", tools: ["go"] },
+      files: {
+        "dist/main.cjs":
+          'module.exports = { register(ctx) { ctx.tools.register("go", () => require("./part.cjs").word); } };',
+        "dist/part.cjs": 'module.exports = { word: "first" };',
+      },
+    });
+    const first = await run("packed", "go");
+    expect(first, first.error).toMatchObject({ ok: true, result: "first" });
+    await plugins.stopAll("test");
+    plugins.resetRuntime();
+    // The built folder is part of what was checked: other bytes in it are another plugin.
+    fs.writeFileSync(path.join(dir, helper), 'module.exports = { word: "swapped" };');
+    capabilities.invalidate();
+    const swapped = await run("packed", "go");
+    expect(swapped.ok).toBe(false);
+    expect(JSON.stringify(swapped)).not.toContain("swapped");
+  }, 60000);
+
   it("notifies, keeps a card, stores, remembers its own notes and reads its settings", async () => {
     const dir = writePlugin(root, {
       slug: "helper",
@@ -710,7 +733,7 @@ describe("the check of a plugin", () => {
 describe("a shipped plugin", () => {
   it("is switched without a copy, keeps its data in the workspace and passes the check", async () => {
     const roots = { appRoot: ROOT, workspaceRoot: root };
-    const id = "plugins/installed/secret-leak-radar";
+    const id = "plugins/installed/clipboard-brain";
     expect(plugins.setEnabled(roots, id, true).ok).toBe(true);
     expect(fs.existsSync(path.join(root, "plugins", "installed"))).toBe(false);
     expect(plugins.setEnabled(roots, id, false).ok).toBe(true);

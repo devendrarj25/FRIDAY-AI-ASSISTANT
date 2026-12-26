@@ -653,6 +653,8 @@ function bindSenseOffers(): void {
   api.onSenseEvent((raw) => {
     try {
       if (!raw || typeof raw.sense !== "string" || !isSenseId(raw.sense)) return;
+      // That he is back starts his workflows and plugins; it is not one more quiet moment for a tip.
+      if (raw.sense === "idle" && raw.text === "back") return;
       const prefs = preferences.getSnapshot();
       const dial = autonomy.getSnapshot();
       const hourValue = raw.hour;

@@ -589,12 +589,6 @@ export function gatherInputs(
   return { inputs, missing, errors };
 }
 
-export const missingInputs = (
-  pack: Pick<WorkflowPackManifest, "inputs">,
-  inputs: Record<string, unknown> = {},
-  prompt = "",
-): WorkflowInput[] => gatherInputs(pack.inputs ?? [], inputs, prompt).missing;
-
 /* --------------------------------------------------------------------- a brain step */
 
 type OutputField = { name: string; type: string; options?: string[] };

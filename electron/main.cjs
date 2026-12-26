@@ -8504,6 +8504,8 @@ ipcMain.handle("plugins:facts", () => {
       .describeEvents()
       .map((event) => ({
         ...event,
+        // What the owner's Test sends when he changes nothing.
+        sample: require("./plugin-events.cjs").samplePayload(event.hook),
         senseOn: event.sense ? ownerPrefToggle(event.sense, false) === true : null,
       })),
   };
@@ -15817,7 +15819,8 @@ async function runDataBootSteps(root, state = builtinsBoot) {
         delete record[id];
       }),
     );
-    if (seeds.moved.length) log(`empty starter workflows moved to backup: ${seeds.moved.join(", ")}`);
+    if (seeds.moved.length)
+      log(`empty starter workflows moved to backup: ${seeds.moved.join(", ")}`);
     // Stop everything also refuses what has not started yet, of every kind that runs in the sandbox.
     toolLifecycle.setHalted(
       () => Boolean(governor?.status?.().halted) || ownerAutonomyState().halted === true,
@@ -16000,6 +16003,13 @@ ipcMain.handle("capabilities:set-enabled-many", async (e, changes) => {
       applied: [],
       refused: [],
     };
+  // The switch of one plugin asks what the plugin wants, as its own channel does. A bulk switch does not ask: such a plugin
+  // stays silent until the owner allows it on its page.
+  const [only] = list;
+  if (list.length === 1 && only.enabled === true && only.id.startsWith("plugins/")) {
+    const allowed = await confirmPluginGrant(only.id);
+    if (!allowed.ok) return { ...allowed, applied: [], refused: [] };
+  }
   const result = capabilityIndex.setEnabledMany(capabilityRoots(), list);
   const applied = Array.isArray(result?.applied) ? result.applied : [];
   for (const done of applied) {
@@ -17345,9 +17355,7 @@ ipcMain.handle(
 );
 ipcMain.handle(
   "skills:verify",
-  toolLifeHandler((candidate) =>
-    fridaySkills.verifyCandidate(getWorkspaceRoot(), candidate || {}),
-  ),
+  toolLifeHandler((candidate) => fridaySkills.verifyCandidate(getWorkspaceRoot(), candidate || {})),
 );
 ipcMain.handle("skills:invoke", async (event, id, input, options) => {
   const roots = capabilityRoots();
@@ -18696,7 +18704,10 @@ function approveAgentChange({ item, plan, targets, risk }) {
     fillApprovalPrompt(item.approvalPrompt, facts) || `Allow the agent “${item.name}” to do this?`;
   const lines = targets
     .slice(0, AGENT_LIST_SHOWN)
-    .map((row) => `• ${row.path}${row.dest ? ` → ${row.dest}` : ""}${row.size ? ` (${row.size})` : ""}`);
+    .map(
+      (row) =>
+        `• ${row.path}${row.dest ? ` → ${row.dest}` : ""}${row.size ? ` (${row.size})` : ""}`,
+    );
   if (targets.length > AGENT_LIST_SHOWN)
     lines.push(`… and ${targets.length - AGENT_LIST_SHOWN} more, listed on the Agents page`);
   return gateToolCall(item.id, risk, facts, {
@@ -18730,7 +18741,12 @@ async function callAgent(event, method, id, input, options) {
     const verdict = await gateToolCall(agentId, "safe", args);
     if (!verdict.allowed)
       return row(
-        { ok: false, error: verdict.reason, denied: true, ...(verdict.halted ? { halted: true } : {}) },
+        {
+          ok: false,
+          error: verdict.reason,
+          denied: true,
+          ...(verdict.halted ? { halted: true } : {}),
+        },
         "safe",
       );
   }
@@ -18770,9 +18786,14 @@ ipcMain.handle("agents:record", (e, row) => {
 /** Puts back what an agent moved in one run. */
 ipcMain.handle("agents:undo", async (e, undoId) => {
   if (!fromMainWindow(e)) return { ok: false, error: ONLY_TOOLS_PAGE };
-  const verdict = await gateToolCall("agents:undo", "write", { undo: String(undoId || "") }, {
-    prompt: "Put back the files this agent moved?",
-  });
+  const verdict = await gateToolCall(
+    "agents:undo",
+    "write",
+    { undo: String(undoId || "") },
+    {
+      prompt: "Put back the files this agent moved?",
+    },
+  );
   if (!verdict.allowed) return { ok: false, denied: true, error: verdict.reason };
   return require("./agent-files.cjs").undo(getWorkspaceRoot(), String(undoId || ""));
 });
@@ -18792,7 +18813,10 @@ ipcMain.handle("modules:pick", async (e, kind) => {
   const file = kind === "file";
   const result = await dialog.showOpenDialog(liveWin(), {
     title: file ? "Choose a file" : "Choose a folder",
-    properties: [file ? "openFile" : "openDirectory", ...(kind === "save" ? ["createDirectory"] : [])],
+    properties: [
+      file ? "openFile" : "openDirectory",
+      ...(kind === "save" ? ["createDirectory"] : []),
+    ],
   });
   const picked = result.canceled ? "" : result.filePaths[0];
   if (!picked) return { ok: false, cancelled: true };

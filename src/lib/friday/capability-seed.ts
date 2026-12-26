@@ -74,16 +74,8 @@ export const ESSENTIAL_SLUGS: Record<Exclude<CapabilityTree, "models">, string[]
   ],
   // The other modules ship built in, off. The three seeded before this one were names without code.
   modules: ["usage-analytics"],
-  plugins: [
-    "uuid-kit",
-    "hash-kit",
-    "json-tools",
-    "text-tools",
-    "time-tools",
-    "math-kit",
-    "password-kit",
-    "env-doctor",
-  ],
+  // The everyday plugins ship built in (plugins/installed), and what the eight seeded before did is in the toolkits.
+  plugins: [],
   // Workflows ship built in, each switched off until the owner turns it on: nothing to seed, and nothing that starts by
   // itself on a new PC. The empty ones an older FRIDAY seeded go to the backup (electron/workflow-seeds.cjs).
   workflows: [],

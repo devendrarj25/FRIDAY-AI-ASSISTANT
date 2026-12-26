@@ -66,30 +66,31 @@ async function autoApprove(action: GovAction): Promise<GovItem> {
 }
 
 describe("Workflow Visual Builder wiring", () => {
-  const page = read("src/routes/workflows.tsx");
+  const sections = read("src/lib/friday/workflows-sections.ts");
+  const builder = read("src/components/friday/workflows/BuilderPanel.tsx");
   const visual =
     read("src/components/friday/WorkflowVisualBuilder.tsx") +
     read("src/lib/friday/workflow-visual-model.ts");
 
-  it("adds a Visual Builder tab on the existing Workflows page, not a sidebar item", () => {
-    expect(page).toContain("Visual Builder");
-    expect(page).toContain("WorkflowVisualBuilder");
-    expect(page).toContain('key: "visual"');
-    expect(page).toContain('pageView === "visual"');
-    const nav = read("src/lib/friday/navigation.ts");
-    expect(nav).not.toContain("/workflow-visual");
+  it("is a section of the Workflows page, not a sidebar item, and its older address leads there", () => {
+    expect(sections).toContain('key: "builder"');
+    expect(builder).toContain("<WorkflowVisualBuilder");
+    expect(read("src/lib/friday/navigation.ts")).not.toContain("/workflow-visual");
+    const old = read("src/routes/workflow-visual.tsx");
+    expect(old).toContain("redirect(");
+    expect(old).toContain('section: "builder"');
   });
 
-  it("uses @xyflow/react and the existing saveWorkflowPack / installPack path", () => {
+  it("uses @xyflow/react, draws every kind of step, and shares one draft and one save with the form", () => {
     expect(visual).toContain('from "@xyflow/react"');
-    expect(visual).toContain("saveWorkflowPack");
-    expect(visual).toContain("runWorkflowPack");
-    expect(visual).toContain("listWorkflowStepCatalog");
+    expect(visual).toContain("STEP_KINDS.map((kind) => [kind, StepNode])");
     expect(visual).toContain("capabilityRegistry");
     expect(visual).toContain("StatusPill");
-    expect(visual).not.toContain('from "../../core/workflow"');
-    expect(visual).not.toContain('from "@/../core/workflow"');
     expect(visual).not.toContain("core/workflow");
+    // The dead consent switch is gone, and the canvas neither saves nor runs by itself.
+    expect(visual).not.toMatch(/watchConsent|I consent/);
+    expect(visual).not.toMatch(/saveWorkflowPack\(|runWorkflowPack\(/);
+    expect(builder).toContain("saveWorkflowPack(");
     const pkg = JSON.parse(read("package.json")) as {
       dependencies: Record<string, string>;
       devDependencies: Record<string, string>;
@@ -101,9 +102,11 @@ describe("Workflow Visual Builder wiring", () => {
   });
 
   it("keeps write/exec behind the existing approval / dry-run gate", () => {
-    expect(visual).toContain("write/exec steps still need owner approval");
-    expect(visual).toContain("dryRun: true");
-    expect(visual).toContain("saveWorkflowPack(draft");
+    const runs = read("src/components/friday/workflows/use-workflow-runs.ts");
+    // Only the Run button is real; a draft that is not saved can only be previewed.
+    expect(runs).toContain('dryRun: mode !== "real"');
+    expect(read("src/components/friday/workflows/RunPanel.tsx")).toContain("{draft ? null : (");
+    expect(builder).toContain("governance.approve(asking.id)");
   });
 });
 

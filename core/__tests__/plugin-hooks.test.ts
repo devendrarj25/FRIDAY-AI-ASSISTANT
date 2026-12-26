@@ -31,6 +31,9 @@ const plugins = require("../../electron/plugins.cjs") as {
   }>;
 };
 
+const { fromRun } = require("../../electron/plugin-events.cjs") as {
+  fromRun: (row: Record<string, unknown>) => { hook: string; payload: Record<string, unknown> };
+};
 const permissions = require("../../electron/plugin-permissions.cjs") as {
   canonical: (name: string) => string;
 };
@@ -149,12 +152,16 @@ describe("plugin hook registry", () => {
     expect(brain).toContain('dispatchPluginHook("on-turn-start"');
     expect(brain).toContain('dispatchPluginHook("on-turn-complete"');
     expect(brain).toContain('dispatchPluginHook("on-error"');
-    expect(brain).toContain('dispatchPluginHook("on-skill-run"');
+    // What ran is told once, from the run log and with how it ended, so the window does not tell it as well.
     const core = fs.readFileSync(
       path.join(process.cwd(), "src/lib/friday/brain/core-brain.ts"),
       "utf8",
     );
-    expect(core).toContain('dispatchPluginHook("on-skill-run"');
+    for (const source of [brain, core])
+      expect(source).not.toMatch(/dispatchPluginHook\("on-\w+-run"/);
+    expect(
+      fromRun({ id: "skills/core/math-tools", tree: "skills", ok: true, ms: 4 }),
+    ).toMatchObject({ hook: "on-skill-run", payload: { skillId: "math-tools", ok: true, ms: 4 } });
     const idle = fs.readFileSync(
       path.join(process.cwd(), "src/lib/friday/self/autonomous-core.ts"),
       "utf8",

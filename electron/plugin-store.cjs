@@ -1,8 +1,8 @@
 /**
  * FRIDAY · what the main process keeps for a plugin, always outside the plugin's own folder.
  *
- *   grants    config/plugin-grants.json: what the owner said yes to when he switched it on, for exactly what it asked
- *   schedule  config/plugin-schedule.json: the times a plugin set, and when each last came
+ *   grants    config/security/plugin-grants.json: what the owner said yes to when he switched it on, for exactly what it asked
+ *   schedule  config/security/plugin-schedule.json: the times a plugin set, and when each last came
  *   storage   plugins/data/<plugin>/storage.json: its small key and value store
  *   memory    plugins/data/<plugin>/memory.json: its own notes, searched here on this PC and never mixed into FRIDAY's
  *
@@ -43,7 +43,7 @@ const plainKey = (value) => {
 
 /* ------------------------------------------------------------------ grants */
 
-const grantsFile = (root) => path.join(root, "config", "plugin-grants.json");
+const grantsFile = (root) => safeWrite.privateFile(root, "plugin-grants.json");
 const cache = new Map();
 
 /** A record file read again only when it changed on disk: a grant is asked for on every event. */
@@ -244,7 +244,7 @@ const MIN_EVERY = 5;
 const MAX_TIMES = 20;
 /** A time that passed longer ago than this came late: FRIDAY was closed, or the PC slept. */
 const LATE_MS = 10 * 60_000;
-const scheduleFile = (root) => path.join(root, "config", "plugin-schedule.json");
+const scheduleFile = (root) => safeWrite.privateFile(root, "plugin-schedule.json");
 
 /** One time a plugin asks for, or the reason it cannot be: `{id, at:"08:00", days?}`, `{id, everyMinutes}`, `{id, once}`. */
 function readTime(raw) {

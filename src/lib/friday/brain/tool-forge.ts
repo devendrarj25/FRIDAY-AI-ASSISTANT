@@ -11,6 +11,7 @@ import type { ForgedManifest, ToolForgeOptions, ToolForgeSpec } from "./tool-for
 import type { ForgePack } from "./tool-forge-packs";
 import type { CapabilityKindTree } from "./capability-words";
 import type { Pipeline } from "./orchestrator";
+import type { AgentSpec } from "../agent-runtime";
 import {
   normalizeToolActions,
   normalizeToolAliases,
@@ -127,6 +128,8 @@ export type ToolRunRecord = {
   ok: boolean;
   ms: number;
   error?: string;
+  /** Why it did not work: "input", "needsInstall", "offline", "denied", "cancelled", "timeout", "tool". */
+  failure?: string;
 };
 
 /** A draft the sandbox tries once, without installing it. */
@@ -160,6 +163,8 @@ export type CapabilityDraftCheck = {
   derivedRisk?: string;
   risk?: string;
   ms?: number;
+  /** An agent as main read it: its own examples run on it in the window (self/agent-evals.ts). */
+  spec?: AgentSpec;
 };
 
 /** Every answer of a tool call that did not work: the plain reason. */
@@ -507,12 +512,34 @@ export const writeToolPack = (
   options: ToolWriteOptions = {},
 ): Promise<ToolWriteResult> => callMain<ToolWriteResult>("writeToolPack", pack, options);
 
-/** Checks a draft of any other kind in a throwaway folder. Nothing is installed. */
-export const checkCapabilityDraft = (
+/**
+ * Checks a draft of any other kind in a throwaway folder. Nothing is installed. An agent's own examples are then run
+ * through the real run (plan, act, check, report) with their answers in place of the tools, so one that would skip a step
+ * or say the wrong thing is found before it is offered.
+ */
+export async function checkCapabilityDraft(
   tree: CapabilityKindTree,
   pack: Record<string, unknown>,
-): Promise<CapabilityDraftCheck> =>
-  callMain<CapabilityDraftCheck>("verifyToolPack", { tree, pack });
+): Promise<CapabilityDraftCheck> {
+  const checked = await callMain<CapabilityDraftCheck>("verifyToolPack", { tree, pack });
+  const spec = "spec" in checked ? checked.spec : undefined;
+  if (tree !== "agents" || !checked.ok || !spec?.evals?.length) return checked;
+  const { runAgentEvals } = await import("../self/agent-evals");
+  const { ok, results } = await runAgentEvals(spec, {
+    id: String(pack["id"] ?? "agents/custom/draft"),
+    name: String(pack["name"] ?? "Draft"),
+  });
+  const bad = results.find((row) => !row.ok);
+  return {
+    ...checked,
+    ok,
+    checks: [
+      ...(checked.checks ?? []),
+      ...results.map((row) => ({ name: `Example: ${row.name}`, ok: row.ok, detail: row.detail })),
+    ],
+    ...(bad ? { error: `Example "${bad.name}": ${bad.detail}` } : {}),
+  };
+}
 
 /** The kept previous versions of a tool, newest first. */
 export const toolPackVersions = (id: string) =>

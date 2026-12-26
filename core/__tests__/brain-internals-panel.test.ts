@@ -37,9 +37,7 @@ describe("Brain internals are shown, not hidden", () => {
     expect(tasks).not.toContain("taskGraph.replanBlocked");
   });
 
-  it("only the one honest seam is still pending in the ledger", () => {
-    const keys = Object.keys(ledger.pending);
-    expect(keys).toHaveLength(1);
-    expect(keys[0]).toMatch(/^brain\/module-router\.ts::/);
+  it("nothing is pending in the ledger any more: every export is used or pinned", () => {
+    expect(ledger.pending).toEqual({});
   });
 });

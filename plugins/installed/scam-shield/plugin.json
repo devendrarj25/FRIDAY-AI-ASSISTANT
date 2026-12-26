@@ -1,0 +1,167 @@
+{
+  "id": "scam-shield",
+  "name": "Scam Shield",
+  "version": "1.0.0",
+  "api": 2,
+  "entry": "index.cjs",
+  "enabled": false,
+  "author": "Devendra Singh Meena",
+  "category": "security",
+  "summary": "Tells whether a message, link or call story looks like a fraud, and what to do",
+  "description": "Reads a message, a link or what a caller said and names the signs of Indian frauds: digital arrest, KYC and electricity threats, enter-PIN-to-receive, remote access apps, APK files, fake jobs. It gives the first steps when money is gone (1930, the bank, cybercrime.gov.in). It works offline, opens no link and keeps only the verdict.",
+  "keywords": ["scam", "fraud", "1930", "otp", "digital arrest", "phishing", "upi"],
+  "permissions": ["notify", "senses.clipboard"],
+  "hooks": ["on-clipboard"],
+  "tools": [
+    {
+      "name": "check_message",
+      "label": "Check a message",
+      "summary": "Says whether a message or a call you were told about looks like a fraud, with the signs",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The message, or what the caller said",
+            "maxLength": 8000
+          }
+        }
+      },
+      "example": { "text": "Your account will be blocked today, share the OTP to update KYC" },
+      "phrases": [
+        "is this a scam: {text}",
+        "check this message {text}",
+        "ye message fraud hai kya {text}",
+        "ye asli hai ya scam {text}",
+        "क्या यह मैसेज फ्रॉड है {text}"
+      ],
+      "private": true
+    },
+    {
+      "name": "check_link",
+      "label": "Check a link",
+      "summary": "Reads a web address for the signs of a fake site, without opening it",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["url"],
+        "properties": {
+          "url": { "type": "string", "description": "The web address", "maxLength": 2000 }
+        }
+      },
+      "example": { "url": "https://www.onlinesbi.sbi" },
+      "phrases": [
+        "is this link safe {url}",
+        "check this link {url}",
+        "ye link safe hai kya {url}",
+        "ye link asli hai {url}",
+        "क्या यह लिंक सुरक्षित है {url}"
+      ]
+    },
+    {
+      "name": "what_to_do",
+      "label": "What to do now",
+      "summary": "The first steps after a fraud: money lost, code shared, link clicked, threatened, or only received",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "what": {
+            "type": "string",
+            "description": "What happened",
+            "enum": [
+              "lost_money",
+              "shared_code",
+              "clicked_or_installed",
+              "threatened",
+              "only_received"
+            ]
+          }
+        }
+      },
+      "example": { "what": "lost_money" },
+      "phrases": [
+        "i lost money in a fraud what now",
+        "i was scammed",
+        "mere paise kat gaye fraud ho gaya",
+        "fraud ho gaya kya karu",
+        "मेरे पैसे कट गए क्या करूं"
+      ],
+      "keywords": ["fraud", "1930", "paise kat gaye"]
+    },
+    {
+      "name": "scam_history",
+      "label": "What was checked",
+      "summary": "How many messages were checked and how many looked like a fraud",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "description": "How many days back",
+            "minimum": 1,
+            "maximum": 90
+          }
+        }
+      },
+      "example": {},
+      "phrases": [
+        "how many scams did you catch",
+        "scam shield history",
+        "kitne fraud message pakde",
+        "पिछले फ्रॉड मैसेज दिखाओ"
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "name": "export_data",
+      "label": "Show its data",
+      "summary": "Everything this plugin keeps, and the file it lies in",
+      "risk": "safe",
+      "private": true,
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "clear_data",
+      "label": "Clear its data",
+      "summary": "Forget everything this plugin kept",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "Forget everything this plugin kept? This cannot be undone."
+    }
+  ],
+  "settings": {
+    "watchClipboard": { "type": "boolean", "label": "Look at messages I copy", "default": true }
+  },
+  "samples": {
+    "on-clipboard": {
+      "text": "Dear customer, your parcel reaches you on Monday",
+      "chars": 47,
+      "link": false,
+      "at": 1767765600000
+    }
+  },
+  "selfTest": { "export": "selfTest", "input": {} }
+}

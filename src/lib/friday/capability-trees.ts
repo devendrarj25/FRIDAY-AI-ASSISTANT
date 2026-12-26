@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { desktopApi, isDesktopApp, safeCall } from "./desktop";
 import { deferEffect } from "./defer-effect";
+import { withTriggerSwitches } from "./workflow-trigger-switches";
 
 export type CapabilityTree =
   "agents" | "skills" | "tools" | "modules" | "plugins" | "workflows" | "models";
@@ -193,6 +194,8 @@ export interface ToolkitHealth {
 export interface ToolUsageStat {
   runs: number;
   ok: number;
+  /** Runs that needed something the owner had to say: neither worked nor failed. */
+  asked?: number;
   okPct: number;
   lastAt: number | null;
   avgMs: number;
@@ -559,13 +562,15 @@ export async function stopToolkitJob(id: string): Promise<boolean> {
 }
 
 export async function listCapabilities(): Promise<CapabilityIndex | null> {
-  return safeCall<CapabilityIndex | null>(
+  const index = await safeCall<CapabilityIndex | null>(
     "capabilities:list",
     () => api()?.listCapabilities?.() ?? null,
     {
       fallback: null,
     },
   );
+  const items = index?.items ? withTriggerSwitches(index.items) : undefined;
+  return items && index && items !== index.items ? { ...index, items } : index;
 }
 
 export async function setCapabilityEnabled(id: string, enabled: boolean): Promise<boolean> {

@@ -664,9 +664,9 @@ describe("a tool's own settings and keys", () => {
       { id: "api", host: "api.example.com", label: "api", granted: true },
     ]);
     expect(JSON.stringify(shown)).not.toContain("s3cr3t");
-    expect(fs.readFileSync(path.join(root, "config", "tool-settings.json"), "utf8")).not.toContain(
-      "s3cr3t",
-    );
+    expect(
+      fs.readFileSync(path.join(root, "config", "security", "tool-settings.json"), "utf8"),
+    ).not.toContain("s3cr3t");
     const good = await ask("https://api.example.com/v1");
     expect(good).toMatchObject({
       ok: true,
@@ -707,7 +707,9 @@ describe("a tool's own settings and keys", () => {
     expect(tools.firstRunPending(root, later)).toBe(true);
     capabilities.uninstallPack(roots, id);
     expect(
-      JSON.parse(fs.readFileSync(path.join(root, "config", "tool-settings.json"), "utf8")).tools,
+      JSON.parse(
+        fs.readFileSync(path.join(root, "config", "security", "tool-settings.json"), "utf8"),
+      ).tools,
     ).toEqual({});
   }, 90_000);
 

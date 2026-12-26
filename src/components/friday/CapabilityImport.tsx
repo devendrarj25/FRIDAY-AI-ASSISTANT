@@ -14,12 +14,11 @@
  * and what happens after an import are documented in
  * `docs/FRIDAY_IMPORT_FORMAT.md`.
  *
- * The Agents, Modules, Plugins, and Workflows pages also get Skills-style zip /
- * folder / git clone buttons. Those sources still end in installPack() and
- * accept only that page's pack shape.
+ * A zip, a folder, a dropped file and a git address are the page's own buttons
+ * (capability/AddPanel.tsx, use-import.ts), the same for every kind.
  */
 import { useState } from "react";
-import { FileArchive, FileUp, FolderUp, Loader2, Plus, Sparkles } from "lucide-react";
+import { FileUp, Loader2, Sparkles } from "lucide-react";
 import { Github } from "@/components/friday/icons/github";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -27,21 +26,9 @@ import { Input } from "@/components/ui/input";
 import { reportVerification } from "@/components/friday/capability-verification";
 import type { CapabilityTree } from "@/lib/friday/capability-trees";
 import {
-  installAgentFolder,
-  installAgentGit,
-  installAgentZip,
   installFromFile,
   installFromGithub,
-  installModuleFolder,
-  installModuleGit,
-  installModuleZip,
-  installPluginFolder,
-  installPluginGit,
-  installPluginZip,
   installStarterSet,
-  installWorkflowFolder,
-  installWorkflowGit,
-  installWorkflowZip,
   marketplaceSupported,
   missingStarterPacks,
   type CapabilityVerification,
@@ -61,20 +48,11 @@ export function CapabilityImport({
   onChanged,
   label = "Add from file",
 }: CapabilityImportProps) {
-  const [busy, setBusy] = useState<"file" | "starter" | "github" | "zip" | "folder" | "git" | null>(
-    null,
-  );
+  const [busy, setBusy] = useState<"file" | "starter" | "github" | null>(null);
   const [repoOpen, setRepoOpen] = useState(false);
   const [repoUrl, setRepoUrl] = useState("");
-  const [gitOpen, setGitOpen] = useState(false);
-  const [gitUrl, setGitUrl] = useState("");
   const supported = marketplaceSupported();
   const missing = supported ? missingStarterPacks(tree, installedIds) : [];
-  const agentExtras = tree === "agents";
-  const moduleExtras = tree === "modules";
-  const pluginExtras = tree === "plugins";
-  const workflowExtras = tree === "workflows";
-  const packExtras = agentExtras || moduleExtras || pluginExtras || workflowExtras;
 
   const fromFile = async () => {
     setBusy("file");
@@ -117,56 +95,12 @@ export function CapabilityImport({
     setBusy(null);
     await onChanged();
     if (result.installed.length)
-      toast.success(`Installed ${result.installed.length} default ${tree}.`);
+      reportVerification(
+        result.verification,
+        `Installed ${result.installed.length} default ${tree}.`,
+        onChanged,
+      );
     if (result.failed.length) toast.error(`Could not install: ${result.failed.join(", ")}`);
-  };
-
-  const addPackFrom = async (kind: "zip" | "folder" | "git") => {
-    if (kind === "git" && !gitUrl.trim()) return;
-    setBusy(kind);
-    try {
-      const pick = async () => {
-        if (kind === "zip") {
-          if (agentExtras) return installAgentZip();
-          if (pluginExtras) return installPluginZip();
-          if (workflowExtras) return installWorkflowZip();
-          return installModuleZip();
-        }
-        if (kind === "folder") {
-          if (agentExtras) return installAgentFolder();
-          if (pluginExtras) return installPluginFolder();
-          if (workflowExtras) return installWorkflowFolder();
-          return installModuleFolder();
-        }
-        if (agentExtras) return installAgentGit(gitUrl.trim());
-        if (pluginExtras) return installPluginGit(gitUrl.trim());
-        if (workflowExtras) return installWorkflowGit(gitUrl.trim());
-        return installModuleGit(gitUrl.trim());
-      };
-      const result = await pick();
-      if (result?.ok) {
-        if (kind === "git") {
-          setGitUrl("");
-          setGitOpen(false);
-        }
-        await onChanged();
-        reportVerification(
-          (result as { verification?: CapabilityVerification[] }).verification,
-          agentExtras
-            ? "Imported agent pack(s)."
-            : pluginExtras
-              ? "Imported plugin pack(s)."
-              : workflowExtras
-                ? "Imported workflow pack(s)."
-                : "Imported module pack(s).",
-          onChanged,
-        );
-      } else if (result?.error && result.error !== "cancelled") {
-        toast.error(result.error);
-      }
-    } finally {
-      setBusy(null);
-    }
   };
 
   return (
@@ -189,6 +123,7 @@ export function CapabilityImport({
             if (event.key === "Enter") void fromGithub();
           }}
           placeholder="https://github.com/owner/repo"
+          aria-label="GitHub repository"
           className="h-8 w-56 font-mono text-xs"
           disabled={busy !== null}
         />
@@ -214,60 +149,6 @@ export function CapabilityImport({
         )}
         {label}
       </Button>
-      {packExtras ? (
-        <>
-          {gitOpen ? (
-            <Input
-              value={gitUrl}
-              onChange={(event) => setGitUrl(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") void addPackFrom("git");
-              }}
-              placeholder="https://github.com/owner/repo.git"
-              className="h-8 w-56 font-mono text-xs"
-              disabled={busy !== null}
-            />
-          ) : null}
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={!supported || busy !== null}
-            onClick={() => (gitOpen ? void addPackFrom("git") : setGitOpen(true))}
-          >
-            {busy === "git" ? (
-              <Loader2 className="size-4 animate-spin" />
-            ) : (
-              <Plus className="size-4" />
-            )}
-            {gitOpen ? "Clone repo" : "Git clone"}
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={!supported || busy !== null}
-            onClick={() => addPackFrom("zip")}
-          >
-            {busy === "zip" ? (
-              <Loader2 className="size-4 animate-spin" />
-            ) : (
-              <FileArchive className="size-4" />
-            )}
-            Zip
-          </Button>
-          <Button
-            size="sm"
-            disabled={!supported || busy !== null}
-            onClick={() => addPackFrom("folder")}
-          >
-            {busy === "folder" ? (
-              <Loader2 className="size-4 animate-spin" />
-            ) : (
-              <FolderUp className="size-4" />
-            )}
-            Folder
-          </Button>
-        </>
-      ) : null}
     </>
   );
 }

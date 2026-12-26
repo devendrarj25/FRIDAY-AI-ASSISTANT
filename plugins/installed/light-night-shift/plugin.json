@@ -1,0 +1,149 @@
+{
+  "id": "light-night-shift",
+  "name": "Light & Night Shift",
+  "version": "1.0.0",
+  "api": 2,
+  "entry": "index.cjs",
+  "enabled": false,
+  "author": "Devendra Singh Meena",
+  "category": "system",
+  "summary": "Dark mode and a dimmer screen after sunset, light in the morning",
+  "description": "Switches Windows to dark mode at sunset and back at sunrise, and can dim the built-in screen at night. The times are worked out on this PC from your city, without internet. What you set by hand stays until the next change of the day.",
+  "keywords": ["dark mode", "light mode", "brightness", "sunset", "night"],
+  "permissions": ["notify", "tools"],
+  "uses": [
+    "tools/system/windows-settings#set_theme",
+    "tools/system/windows-settings#set_brightness"
+  ],
+  "hooks": ["on-app-start", "on-schedule", "on-return", "on-unlock"],
+  "schedule": [{ "id": "round", "everyMinutes": 15 }],
+  "tools": [
+    {
+      "name": "shift_plan",
+      "label": "Today's times",
+      "summary": "When the screen turns light and dark today",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "phrases": [
+        "when does dark mode start today",
+        "when is sunset for dark mode",
+        "aaj dark mode kab hoga",
+        "डार्क मोड कब होगा"
+      ]
+    },
+    {
+      "name": "switch_now",
+      "label": "Switch now",
+      "summary": "Switch to the day or the night look now",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["mode"],
+        "properties": {
+          "mode": { "type": "string", "description": "Which look", "enum": ["dark", "light"] }
+        }
+      },
+      "example": { "mode": "dark" },
+      "phrases": [
+        "night look now",
+        "switch to the {mode} look now",
+        "raat wala mode karo",
+        "screen ko {mode} kar do",
+        "रात वाला मोड करो"
+      ]
+    },
+    {
+      "name": "pause_shift",
+      "label": "Pause",
+      "summary": "Leave the screen alone for some hours; 0 starts again",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "hours": {
+            "type": "integer",
+            "description": "Hours; 0 to go on",
+            "minimum": 0,
+            "maximum": 168
+          }
+        }
+      },
+      "example": { "hours": 12 },
+      "phrases": [
+        "pause the night shift for {hours} hours",
+        "screen mat badalna {hours} ghante",
+        "{hours} घंटे स्क्रीन मत बदलना"
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "name": "export_data",
+      "label": "Show its data",
+      "summary": "Everything this plugin keeps, and the file it lies in",
+      "risk": "safe",
+      "private": true,
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "clear_data",
+      "label": "Clear its data",
+      "summary": "Forget everything this plugin kept",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "Forget everything this plugin kept? This cannot be undone."
+    }
+  ],
+  "settings": {
+    "city": {
+      "type": "text",
+      "label": "Your city",
+      "default": "Jaipur",
+      "help": "A city, or latitude and longitude like 26.9, 75.8"
+    },
+    "theme": { "type": "boolean", "label": "Switch dark and light mode", "default": true },
+    "dim": {
+      "type": "boolean",
+      "label": "Change the brightness of the built-in screen",
+      "default": false
+    },
+    "nightBrightness": {
+      "type": "number",
+      "label": "Brightness at night",
+      "default": 40,
+      "min": 5,
+      "max": 100
+    },
+    "dayBrightness": {
+      "type": "number",
+      "label": "Brightness by day",
+      "default": 80,
+      "min": 5,
+      "max": 100
+    },
+    "lightAt": { "type": "text", "label": "Light at (empty: sunrise)", "default": "" },
+    "darkAt": { "type": "text", "label": "Dark at (empty: sunset)", "default": "" }
+  },
+  "selfTest": { "export": "selfTest", "input": {} }
+}

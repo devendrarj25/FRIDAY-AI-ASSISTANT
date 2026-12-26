@@ -1,0 +1,181 @@
+{
+  "id": "pc-health-guardian",
+  "name": "PC Health Guardian",
+  "version": "1.0.0",
+  "api": 2,
+  "entry": "index.cjs",
+  "enabled": true,
+  "author": "Devendra Singh Meena",
+  "category": "system",
+  "summary": "A weekly health score of this PC, with what to fix",
+  "description": "Once a week it looks at free space, crashes, faulty devices, failed updates, a waiting restart, sudden power-offs and the antivirus, and gives one score with the fixes. Between the weeks it speaks only for a full drive or missing protection. It also remembers when the system or the memory of this PC changed.",
+  "keywords": ["health", "disk", "crash", "antivirus", "score", "pc"],
+  "aliases": [
+    "plugins/installed/os-snapshot-boot",
+    "plugins/installed/node-version-boot",
+    "plugins/installed/cpu-count-boot",
+    "plugins/installed/memory-free-boot",
+    "plugins/installed/memory-pressure-idle",
+    "plugins/installed/load-avg-boot",
+    "plugins/installed/load-avg-idle",
+    "plugins/installed/platform-arch-boot",
+    "plugins/installed/timezone-boot",
+    "plugins/installed/boot-env-stamp",
+    "plugins/installed/env-key-names-boot",
+    "plugins/installed/session-metrics-quit"
+  ],
+  "permissions": ["notify", "tools"],
+  "uses": [
+    "tools/filesystem/disk-analyzer#drives",
+    "tools/filesystem/disk-analyzer#clean_temp",
+    "tools/system/windows-repair#diagnose",
+    "tools/system/file-safety#protection_status",
+    "tools/system/file-safety#update_definitions",
+    "tools/system/event-logs#boot_history"
+  ],
+  "hooks": ["on-app-start", "on-schedule"],
+  "schedule": [
+    { "id": "weekly", "at": "11:17", "days": ["sun"] },
+    { "id": "daily", "at": "12:23" }
+  ],
+  "tools": [
+    {
+      "name": "check_now",
+      "label": "Check this PC",
+      "summary": "Look at space, crashes, devices, updates, restarts and antivirus, and give a score",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "phrases": [
+        "check my pc health",
+        "is my computer healthy",
+        "mera pc theek hai kya",
+        "computer ki health check karo",
+        "मेरे कंप्यूटर की जांच करो"
+      ]
+    },
+    {
+      "name": "health_history",
+      "label": "Health history",
+      "summary": "The scores of the last twelve weeks",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "phrases": [
+        "how was my pc health in the last weeks",
+        "pc health history",
+        "pichle hafton me pc kaisa tha",
+        "पिछले हफ्तों में पीसी कैसा था"
+      ]
+    },
+    {
+      "name": "this_pc",
+      "label": "About this PC",
+      "summary": "System, processor, memory, how long it is on, and what changed in it",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "phrases": [
+        "what changed in my pc",
+        "tell me about this pc",
+        "is pc ki details batao",
+        "mere pc me kya badla",
+        "इस पीसी की जानकारी दो"
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "name": "clean_temp",
+      "label": "Clean old temp files",
+      "summary": "Send temp files older than a week to the Recycle Bin",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "update_definitions",
+      "label": "Update the antivirus",
+      "summary": "Fetch the newest virus definitions",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "export_data",
+      "label": "Show its data",
+      "summary": "Everything this plugin keeps, and the file it lies in",
+      "risk": "safe",
+      "private": true,
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "clear_data",
+      "label": "Clear its data",
+      "summary": "Forget everything this plugin kept",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "Forget everything this plugin kept? This cannot be undone."
+    }
+  ],
+  "settings": {
+    "weeklyNotice": {
+      "type": "boolean",
+      "label": "Tell me on Sunday when the score is low",
+      "default": true
+    },
+    "dailyWatch": {
+      "type": "boolean",
+      "label": "Tell me at once about a full drive or missing protection",
+      "default": true
+    }
+  },
+  "samples": {
+    "on-schedule": {
+      "id": "weekly",
+      "at": 1767765600000,
+      "dueAt": 1767765600000,
+      "late": false,
+      "data": null
+    }
+  },
+  "selfTest": { "export": "selfTest", "input": {} },
+  "timeoutMs": 90000
+}

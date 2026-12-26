@@ -278,6 +278,7 @@ async function kindSmokeTest({ root, dir, tree, id, roots, catalog }) {
     ok: done?.ok === true,
     mode: done?.mode || "check",
     ...(done?.status ? { status: done.status } : {}),
+    ...(done?.spec ? { spec: done.spec } : {}),
     output: [
       done?.output,
       ...(done?.ok === true
@@ -347,6 +348,8 @@ async function verifyCandidate({ root, roots }, { tree, pack }) {
       ...(written.draft ? { draft: true } : {}),
       ...(written.skippedFiles ? { skippedFiles: written.skippedFiles } : {}),
       derivedRisk: loaded.ok ? loaded.derived : "exec",
+      // An agent as it was read, so its own examples can run on it (self/agent-evals.ts).
+      ...(test.spec ? { spec: test.spec } : {}),
       ms: Date.now() - started,
     };
   } finally {

@@ -302,8 +302,40 @@ function readJsonSafe(file, fallback = null, { fsApi = fs } = {}) {
   return { value: fallback, source: "none" };
 }
 
+const settled = new Set();
+
+/**
+ * Where a record about the owner's own choices lies: `config/security/<name>`, which is never committed or packed. An
+ * earlier FRIDAY wrote it to `config/<name>`: such a file moves over once (the newer of the two stays, the other becomes
+ * its backup), so nothing he chose is lost.
+ */
+function privateFile(workspaceRoot, name) {
+  const file = path.join(workspaceRoot, "config", "security", name);
+  if (settled.has(file)) return file;
+  const old = path.join(workspaceRoot, "config", name);
+  const stat = (target) => fs.statSync(target, { throwIfNoEntry: false });
+  try {
+    const before = stat(old) ? old : stat(`${old}.bak`) ? `${old}.bak` : "";
+    const now = stat(file);
+    if (before) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const newer = !now || stat(before).mtimeMs > now.mtimeMs;
+      if (newer && now) copyFileWithRetry(file, `${file}.bak`);
+      copyFileWithRetry(before, newer ? file : `${file}.bak`);
+      if (newer) notifyWritten(file);
+      for (const left of [old, `${old}.bak`]) rmWithRetry(left);
+    }
+    settled.add(file);
+  } catch {
+    // Held by another program: what is there is used now, and the move is tried again at the next read.
+    if (!stat(file) && stat(old)) return old;
+  }
+  return file;
+}
+
 module.exports = {
   onWrite,
+  privateFile,
   writeFileSafe,
   writeFileSafeAsync,
   writeJsonSafe,

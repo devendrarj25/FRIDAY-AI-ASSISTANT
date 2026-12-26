@@ -179,13 +179,13 @@ function PageBody<X>({ config }: { config: CapabilityConfig<X> }) {
   const useExtra = config.useExtra ?? (nothing as unknown as (page: CapabilityPageState) => X);
   const extra = useExtra(state);
   const own = config.selects ?? [];
+  const whole: Page<X> = { ...state, extra };
   const page: Page<X> = {
-    ...state,
-    extra,
+    ...whole,
     shown: state.shown.filter((row) =>
       own.every((select) => {
         const value = state.filters.own[select.key] ?? "all";
-        return value === "all" || select.match(row, value, state);
+        return value === "all" || select.match(row, value, whole);
       }),
     ),
   };
@@ -493,6 +493,7 @@ function PageBody<X>({ config }: { config: CapabilityConfig<X> }) {
               }
             />
           )}
+          {config.listEnd?.(page)}
         </div>
       )}
     </HudPanel>
@@ -522,7 +523,11 @@ function PageBody<X>({ config }: { config: CapabilityConfig<X> }) {
         onOpen={(id) => page.openItem(id)}
         refresh={page.refresh}
       >
-        {page.openRow ? null : <TestPanel test={test} supported={supported} rows={rows} />}
+        {page.openRow
+          ? null
+          : (config.test?.(page, null) ?? (
+              <TestPanel test={test} supported={supported} rows={rows} />
+            ))}
       </CreatePanel>
       <Suspense fallback={null}>
         <ImportBar target={navLabel(address.path)} />

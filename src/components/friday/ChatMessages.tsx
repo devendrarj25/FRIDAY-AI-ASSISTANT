@@ -158,7 +158,11 @@ function OfferedChange({
       <div className="mt-1 flex flex-wrap items-center gap-2">
         {offer.state === "waiting" || offer.state === "failed" ? (
           <button type="button" disabled={!onRun} onClick={onRun} className={CHIP}>
-            {offer.state === "failed" ? "Try again" : `Run ${offer.label}`}
+            {offer.state === "failed"
+              ? "Try again"
+              : offer.agentRun
+                ? "Do it"
+                : `Run ${offer.label}`}
           </button>
         ) : null}
         <span role="status" className="break-words text-meta-sm text-muted-foreground">

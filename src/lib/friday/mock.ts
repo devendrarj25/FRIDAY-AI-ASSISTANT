@@ -4,7 +4,6 @@ import type {
   LogLine,
   MemoryRecord,
   ModelEntry,
-  ModuleEntry,
   RuntimeEntry,
   Task,
   ToolDef,
@@ -286,33 +285,6 @@ export const runtimes: RuntimeEntry[] = [
     source: "adoptium.net",
     size: "190 MB",
     kind: "runtime",
-  },
-];
-
-export const modules: ModuleEntry[] = [
-  {
-    name: "repo-import",
-    version: "0.2.0",
-    description: "Clone a Git repo, detect its stack and prepare a working environment.",
-    permissions: ["fs.write", "git", "shell.cmd"],
-    enabled: true,
-    entry: "modules/repo-import/main.py",
-  },
-  {
-    name: "research-desk",
-    version: "0.1.4",
-    description: "Multi-model research runs with citation capture into vector memory.",
-    permissions: ["http.fetch", "memory.index"],
-    enabled: true,
-    entry: "modules/research-desk/main.py",
-  },
-  {
-    name: "doc-writer",
-    version: "0.1.1",
-    description: "Generate and maintain project documentation from the codebase.",
-    permissions: ["fs.read", "fs.write"],
-    enabled: false,
-    entry: "modules/doc-writer/main.py",
   },
 ];
 

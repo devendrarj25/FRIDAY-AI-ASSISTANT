@@ -261,10 +261,38 @@ function hold(item, workspaceRoot) {
     codeHash: code,
     risk: inferHookRisk({ risk: item.risk, permissions: facts.permissions }),
     granted:
-      Boolean(workspaceRoot) && store.isGranted(workspaceRoot, item.id, facts.manifest, code),
+      Boolean(workspaceRoot) &&
+      (store.isGranted(workspaceRoot, item.id, facts.manifest, code) ||
+        (shipped && onlyReads(item, facts, workspaceRoot))),
     dataDir: dataDirFor(item.path, item.id, workspaceRoot),
   };
 }
+
+/**
+ * FRIDAY's own plugin that asks for no permission with a question and names only tool actions that read: it works like
+ * the tools themselves, which read without asking. An added plugin always asks.
+ */
+function onlyReads(item, facts, workspaceRoot) {
+  if (!facts.uses.length || permissions.wantsYes(facts.permissions)) return false;
+  const appRoot = path.resolve(item.path, "..", "..", "..");
+  const listing = capabilities.list({ appRoot, workspaceRoot });
+  let safe = readers.get(listing);
+  if (!safe) {
+    safe = new Set(
+      (listing.items || [])
+        .filter((one) => one.tree === "tools" && one.origin !== "workspace")
+        .flatMap((one) =>
+          (one.actions || [])
+            .filter((action) => action.effectiveRisk === "safe")
+            .map((action) => `${one.id}#${action.name}`),
+        ),
+    );
+    readers.set(listing, safe);
+  }
+  return facts.uses.every((id) => safe.has(id));
+}
+/** The actions that only read, once for each listing. */
+const readers = new WeakMap();
 
 /** The hash of an added plugin's files, so a yes the owner gave holds for the code he gave it to. */
 function codeHash(item) {
@@ -275,9 +303,9 @@ function codeHash(item) {
   }
 }
 function packHash(dir) {
-  const read = toolPack.readPackFiles(dir);
+  const read = toolPack.readPackFiles(dir, { tree: "plugins" });
   return read.ok
-    ? toolPack.packHash(readJson(manifestPath(dir) || "") || {}, read.files)
+    ? toolPack.packHash(readJson(manifestPath(dir) || "") || {}, read.files, { tree: "plugins" })
     : "unreadable";
 }
 
@@ -614,10 +642,12 @@ function settingsOf(plugin, workspaceRoot) {
  */
 function runDir(plugin, workspaceRoot) {
   if (plugin.shipped || !workspaceRoot) return plugin.path;
-  const pack = toolPack.readPackFiles(plugin.path);
+  const pack = toolPack.readPackFiles(plugin.path, { tree: "plugins" });
   if (!pack.ok) throw new Error(pack.error);
   const manifestFile = manifestPath(plugin.path);
-  const hash = toolPack.packHash(plugin.facts.manifest, pack.files).slice(0, 20);
+  const hash = toolPack
+    .packHash(plugin.facts.manifest, pack.files, { tree: "plugins" })
+    .slice(0, 20);
   const base = path.join(workspaceRoot, "temporary", "processing", "plugin-packs");
   const dir = path.join(base, `${plugin.slug}-${hash}`);
   const files = [
@@ -1026,12 +1056,12 @@ function pickExport(mod, name) {
 const entryPresent = (plugin) => fs.existsSync(path.join(plugin.path, plugin.entry));
 
 /** Starts a plugin and learns what it registered. Its process answers from then on until it is unloaded or idle. */
-async function load(rootOrRoots, id, services, { foreground = true } = {}) {
+async function load(rootOrRoots, id, services, { foreground = true, allowDisabled = false } = {}) {
   if (halted(services)) return fail(HALTED, { halted: true });
   const roots = normalizeRoots(rootOrRoots);
   const plugin = find(roots, id);
   if (!plugin) return fail(`Plugin "${id}" was not found.`);
-  const why = mayNotRun(roots, plugin);
+  const why = mayNotRun(roots, plugin, { allowDisabled });
   if (why) return why;
   if (!entryPresent(plugin))
     return fail(`Plugin "${plugin.id}" entry is missing (${plugin.entry}).`);
@@ -1216,10 +1246,17 @@ function activate(root, id, services, options) {
 /**
  * Run `work` while the plugin is up. With a capability host bound, the host starts it (a governor job, one start per
  * plugin, a cap on live workers), counts the call as a lease and stops the plugin after its idle time; without one the
- * plugin is started on first use and stays up until it is unloaded.
+ * plugin is started on first use and stays up until it is unloaded. `once` is the owner's Test of a plugin that is off:
+ * the host keeps those down, so it is started for this one call and stopped after it.
  */
-async function withActive(root, id, services, { reason, priority = "app" } = {}, work) {
-  if (runtime.host) {
+async function withActive(
+  root,
+  id,
+  services,
+  { reason, priority = "app", once = false } = {},
+  work,
+) {
+  if (runtime.host && !once) {
     let lease;
     try {
       lease = await runtime.host.ensure(id, { reason, priority });
@@ -1232,9 +1269,13 @@ async function withActive(root, id, services, { reason, priority = "app" } = {},
       lease.release();
     }
   }
-  const started = await activate(root, id, services);
+  const started = await activate(root, id, services, { allowDisabled: once });
   if (!started.ok) return started;
-  return work();
+  try {
+    return await work();
+  } finally {
+    if (once) await unload(id);
+  }
 }
 
 /** Runs one tool or command of a plugin for the owner (chat, voice, the page), a workflow or an agent. */
@@ -1245,7 +1286,8 @@ async function invoke(rootOrRoots, id, command, args, services, options = {}) {
   if (!plugin) return fail(`Plugin "${id}" was not found.`, { code: "NOT_FOUND" });
   const why = mayNotRun(roots, plugin, options);
   if (why) return { code: "DISABLED", ...why };
-  return withActive(roots, plugin.id, services, { reason: `onCommand:${command}` }, async () => {
+  const how = { reason: `onCommand:${command}`, once: !plugin.enabled };
+  return withActive(roots, plugin.id, services, how, async () => {
     const state = loaded.get(plugin.id);
     if (!state || !(state.commands.has(command) || state.tools.has(command)))
       return fail(`Plugin "${plugin.id}" has no command "${command}".`);
@@ -1305,8 +1347,8 @@ function indexStamp(roots) {
   if (!roots.workspaceRoot) return "";
   return [
     ["config", "capabilities.json"],
-    ["config", "capability-trust.json"],
-    ["config", "plugin-grants.json"],
+    ["config", "security", "capability-trust.json"],
+    ["config", "security", "plugin-grants.json"],
     ["plugins", "installed"],
   ]
     .map((parts) => {
@@ -2293,7 +2335,9 @@ function insights(rootOrRoots) {
       name: item.name,
       enabled: Boolean(item.enabled),
       ...card,
-      private: factsOf(item).permissions.some((name) => permissions.PERMISSIONS[name]?.private),
+      private:
+        factsOf(item).manifest.private === true ||
+        factsOf(item).permissions.some((name) => permissions.PERMISSIONS[name]?.private),
       ...(flagged ? { flagged: true } : {}),
     });
   }

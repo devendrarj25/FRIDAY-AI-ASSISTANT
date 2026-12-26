@@ -248,14 +248,18 @@ describe("the starter kit a used FRIDAY folder holds is not a built-in", () => {
       .filter((dir) => !dir.startsWith("workflows/schedules/"));
     const tracked = (dir: string) =>
       hasGit ? git(["ls-files", dir]).stdout.trim().length > 0 : dir === "tools/network/dns-lookup";
-    // Plus what an older starter kit seeded and the current one no longer does (the tools before the toolkits): a
+    // Plus what an older starter kit seeded and the current one no longer does (what it did ships built in): a
     // FRIDAY folder may still hold those, so they stay out of git, the manifest and the package, and are never seeded.
     const retired = Object.entries(builtins.RETIRED_SEED_ITEMS).flatMap(([tree, items]) =>
       items.map((item) => `${tree}/${item}`),
     );
-    expect(retired.length).toBeGreaterThan(0);
+    // The tools, the eight small plugins, the three empty modules and the four empty workflows of the past.
+    expect(retired).toHaveLength(20);
     for (const dir of retired) expect(seeded, dir).not.toContain(dir);
-    expect(essentialPacks().filter((pack) => pack.tree === "tools")).toEqual([]);
+    // What ships built in is never seeded a second time.
+    expect(
+      essentialPacks().filter((pack) => ["tools", "plugins", "workflows"].includes(pack.tree)),
+    ).toEqual([]);
     expect(
       [...listed].filter((dir) => !dir.endsWith("/data") && !retired.includes(dir)).sort(),
     ).toEqual(seeded.filter((dir) => !tracked(dir)).sort());

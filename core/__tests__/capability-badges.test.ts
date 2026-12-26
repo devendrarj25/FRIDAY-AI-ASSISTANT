@@ -8,7 +8,7 @@ import path from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { toolsPageSource } from "./helpers/tools-page-source";
+import { CAPABILITY_PAGES, capabilityPage } from "./helpers/capability-page-source";
 import {
   CapabilityBadge,
   ContentUpdateReport,
@@ -233,20 +233,24 @@ describe("one reset, then the list is read again from its source", () => {
 });
 
 describe("the six capability lists show the badge and the reset", () => {
-  const routes = ["skills", "agents", "modules", "plugins", "tools", "workflows"] as const;
-
-  it.each(routes)("%s imports the shared badge and shows one per row", (route) => {
-    const source = route === "tools" ? toolsPageSource() : read(`src/routes/${route}.tsx`);
+  it.each(CAPABILITY_PAGES)("%s imports the shared badge and shows one per row", (kind) => {
+    const { source } = capabilityPage(kind);
     expect(source).toContain('from "@/components/friday/CapabilityBadge"');
     expect(source).toContain("<CapabilityBadge");
     expect(source).toMatch(/status=\{[^}]+\}/);
   });
 
-  it.each(routes)("%s offers Reset to built-in from the shared control, and re-lists", (route) => {
-    const source = route === "tools" ? toolsPageSource() : read(`src/routes/${route}.tsx`);
-    expect(source).toContain("<ResetBuiltinButton");
-    expect(source).toMatch(/<ResetBuiltinButton[\s\S]{0,300}refresh=\{refresh\w*\}/);
-  });
+  it.each(CAPABILITY_PAGES)(
+    "%s offers Reset to built-in from the shared control, and re-lists",
+    (kind) => {
+      const { source } = capabilityPage(kind);
+      // Every use of the control re-reads the list, none is left without it.
+      const uses = source.split("<ResetBuiltinButton").slice(1);
+      expect(uses.length).toBeGreaterThan(0);
+      for (const use of uses)
+        expect(use.slice(0, 300)).toMatch(/refresh=\{(?:page\.)?refresh\w*\}/);
+    },
+  );
 
   it("the shared control returns its promise to the Button and starts no timer", () => {
     const source = read("src/components/friday/CapabilityBadge.tsx");

@@ -9,6 +9,7 @@
  * run from here by themselves.
  */
 import type { ToolProposal } from "../bridge";
+import type { AgentWait } from "./capability-hosts";
 import { invokeToolPack } from "./tool-forge";
 import { describeToolValue, environmentOf } from "./tool-router";
 
@@ -25,6 +26,8 @@ export type OfferedAction = {
   state: "waiting" | "running" | "done" | "failed";
   /** Why it did not work. */
   note?: string;
+  /** An agent's run that showed this list and waits: the press lets that very run go on. */
+  agentRun?: string;
 };
 
 /** The most changes one reply offers; a model that lists more is not listened to. */
@@ -64,6 +67,20 @@ export function offerOf(proposal: Partial<ToolProposal> | null | undefined): Off
     prompt: oneLine(proposal.prompt || proposal.summary || `${kit}: ${action}`, 300),
     args,
     state: "waiting",
+  };
+}
+
+/** What an agent found it could change, as a button: the press lets that run go on, and the main process then asks. */
+export function agentOfferOf(wait: AgentWait): OfferedAction | null {
+  if (wait.reason !== "approval") return null;
+  return {
+    key: `agent-run ${wait.runId}`,
+    id: wait.runId,
+    label: wait.name,
+    prompt: oneLine(wait.question, 300),
+    args: wait.lines.length ? { would_do: wait.lines.slice(0, 200).join("\n") } : {},
+    state: "waiting",
+    agentRun: wait.runId,
   };
 }
 

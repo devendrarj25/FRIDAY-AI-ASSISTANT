@@ -28,7 +28,7 @@ describe.skipIf(!hasGit)("a checkout used as the FRIDAY folder stays clean in gi
     const dirs = essentialPacks()
       .filter((pack) => pack.risk !== "exec")
       .map((pack) => `${pack.tree}/${pack.segment}/${pack.slug}`);
-    expect(dirs.length).toBeGreaterThan(40);
+    expect(dirs.length).toBeGreaterThan(20);
     const probe = dirs.filter((dir) => !isTracked(dir)).map((dir) => `${dir}/manifest.json`);
     const hidden = ignored(probe);
     const missing = probe.filter((file) => !hidden.has(file));

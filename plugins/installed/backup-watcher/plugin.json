@@ -1,0 +1,186 @@
+{
+  "id": "backup-watcher",
+  "name": "Backup Watcher",
+  "version": "1.0.0",
+  "api": 2,
+  "entry": "index.cjs",
+  "enabled": true,
+  "author": "Devendra Singh Meena",
+  "category": "files",
+  "summary": "Reminds you when a backup is due, checks the copies, and backs up when you say so",
+  "description": "Knows which folders you back up and where, how many days ago the last good copy was made and whether the drive is plugged in. Once a month it reads some files of each copy back. It copies only when you press the button, and nothing in a copy is ever deleted.",
+  "keywords": ["backup", "copy", "drive", "restore", "safety"],
+  "permissions": ["notify", "tools"],
+  "uses": [
+    "tools/filesystem/backup-sync#history",
+    "tools/filesystem/backup-sync#verify",
+    "tools/filesystem/backup-sync#backup",
+    "tools/filesystem/disk-analyzer#drives"
+  ],
+  "hooks": ["on-schedule", { "hook": "on-return", "when": { "minIntervalMs": 3600000 } }],
+  "schedule": [{ "id": "daily", "at": "10:43" }],
+  "tools": [
+    {
+      "name": "backup_status",
+      "label": "Backup status",
+      "summary": "Which folders are backed up, how old the last copy is and what is due",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "phrases": [
+        "is my backup up to date",
+        "when was my last backup",
+        "mera backup kab hua tha",
+        "backup ho gaya kya",
+        "मेरा आखिरी बैकअप कब हुआ"
+      ]
+    },
+    {
+      "name": "watch_folder",
+      "label": "Watch a folder",
+      "summary": "Remember a folder that should be backed up and where its copy goes; copies nothing yet",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source", "dest"],
+        "properties": {
+          "source": { "type": "string", "description": "The folder", "maxLength": 1000 },
+          "dest": {
+            "type": "string",
+            "description": "Where the copy goes, for example D:\\Backup\\Documents",
+            "maxLength": 1000
+          },
+          "name": { "type": "string", "description": "A short name", "maxLength": 60 },
+          "everyDays": {
+            "type": "integer",
+            "description": "Remind after this many days",
+            "minimum": 1,
+            "maximum": 90
+          }
+        }
+      },
+      "example": { "source": "Documents", "dest": "D:\\Backup\\Documents" },
+      "phrases": [
+        "watch my {source} folder and back it up to {dest}",
+        "remind me to back up {source} to {dest}",
+        "{source} ka backup {dest} me yaad dilana",
+        "{source} का बैकअप {dest} में याद दिलाना"
+      ]
+    },
+    {
+      "name": "back_up_now",
+      "label": "Back up now",
+      "summary": "Copy the new and changed files of a watched folder now",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "name": { "type": "string", "description": "Which folder", "maxLength": 120 }
+        }
+      },
+      "example": {},
+      "phrases": [
+        "back up {name} now",
+        "run my backup",
+        "{name} ka backup abhi karo",
+        "backup chala do",
+        "{name} का बैकअप अभी करो"
+      ]
+    },
+    {
+      "name": "check_copies",
+      "label": "Check the copies",
+      "summary": "Read some files of the copies back and compare them with the originals",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "name": { "type": "string", "description": "Only this folder", "maxLength": 120 }
+        }
+      },
+      "example": {},
+      "phrases": [
+        "check my backup copies",
+        "test my backup",
+        "backup ki file check karo",
+        "backup sahi hai kya",
+        "बैकअप की जांच करो"
+      ]
+    },
+    {
+      "name": "stop_watching",
+      "label": "Stop watching a folder",
+      "summary": "Take a folder off the backup list; the copy stays",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string", "description": "Which folder", "maxLength": 120 }
+        }
+      },
+      "example": { "name": "Documents" },
+      "phrases": [
+        "stop watching the backup of {name}",
+        "{name} ka backup yaad mat dilana",
+        "{name} का बैकअप याद मत दिलाना"
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "name": "export_data",
+      "label": "Show its data",
+      "summary": "Everything this plugin keeps, and the file it lies in",
+      "risk": "safe",
+      "private": true,
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "clear_data",
+      "label": "Clear its data",
+      "summary": "Forget everything this plugin kept",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "Forget everything this plugin kept? This cannot be undone."
+    }
+  ],
+  "settings": {
+    "remindAfterDays": {
+      "type": "number",
+      "label": "Remind me after days",
+      "default": 7,
+      "min": 1,
+      "max": 60
+    },
+    "checkMonthly": {
+      "type": "boolean",
+      "label": "Read the copies back once a month",
+      "default": true
+    }
+  },
+  "selfTest": { "export": "selfTest", "input": {} }
+}

@@ -205,7 +205,7 @@ export function AddPanel({
             tree={kind}
             installedIds={installedIds}
             onChanged={refresh}
-            {...(kind === "tools" ? { toolkits } : {})}
+            toolkits={toolkits}
           />
           <CapabilityImport tree={kind} installedIds={installedIds} onChanged={refresh} />
         </Way>

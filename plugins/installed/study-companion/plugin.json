@@ -1,0 +1,198 @@
+{
+  "id": "study-companion",
+  "name": "Study Companion",
+  "version": "1.0.0",
+  "api": 2,
+  "entry": "index.cjs",
+  "enabled": false,
+  "author": "Devendra Singh Meena",
+  "category": "study",
+  "summary": "Exam countdown, a plan for today, due cards, quizzes and a study streak",
+  "description": "Shares your study time between the exams by how near and how unread they are, adds the study cards that are due today, quizzes you from a deck and counts the minutes. One rest day a week does not break the streak. One reminder a day, only when little was done.",
+  "keywords": ["study", "exam", "quiz", "cards", "padhai", "streak"],
+  "permissions": ["notify", "tools"],
+  "uses": ["tools/knowledge/study-cards#decks", "tools/knowledge/study-cards#quiz"],
+  "hooks": ["on-app-start", "on-schedule"],
+  "schedule": [{ "id": "daily", "at": "18:11" }],
+  "tools": [
+    {
+      "name": "study_today",
+      "label": "Plan for today",
+      "summary": "What to study today: due cards and minutes for each exam",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "phrases": [
+        "what should i study today",
+        "make my study plan for today",
+        "aaj kya padhu",
+        "aaj ka study plan banao",
+        "आज क्या पढ़ूं"
+      ]
+    },
+    {
+      "name": "add_exam",
+      "label": "Add an exam",
+      "summary": "Remember an exam with its date and the hours it needs",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "date"],
+        "properties": {
+          "name": { "type": "string", "description": "The exam or subject", "maxLength": 80 },
+          "date": { "type": "string", "description": "The day, like 2027-03-12", "maxLength": 20 },
+          "hours": {
+            "type": "integer",
+            "description": "Study hours it needs in all",
+            "minimum": 1,
+            "maximum": 2000
+          }
+        }
+      },
+      "example": { "name": "Physics", "date": "2099-03-12" },
+      "phrases": [
+        "my {name} exam is on {date}",
+        "add exam {name} on {date}",
+        "mera {name} ka paper {date} ko hai",
+        "{name} ki pariksha {date} ko hai",
+        "मेरी {name} की परीक्षा {date} को है"
+      ]
+    },
+    {
+      "name": "exams",
+      "label": "Exams",
+      "summary": "The exams with the days that are left",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "phrases": [
+        "how many days until my exam",
+        "when are my exams",
+        "exam me kitne din bache hai",
+        "मेरी परीक्षा में कितने दिन बचे हैं"
+      ]
+    },
+    {
+      "name": "remove_exam",
+      "label": "Remove an exam",
+      "summary": "Take an exam off the list",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": { "name": { "type": "string", "description": "Which exam", "maxLength": 80 } }
+      },
+      "example": { "name": "Physics" },
+      "phrases": ["remove the {name} exam", "{name} ka exam hata do", "{name} की परीक्षा हटा दो"]
+    },
+    {
+      "name": "log_study",
+      "label": "Note study time",
+      "summary": "Note the minutes you studied",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["minutes"],
+        "properties": {
+          "minutes": { "type": "integer", "description": "Minutes", "minimum": 1, "maximum": 720 },
+          "subject": { "type": "string", "description": "What you studied", "maxLength": 80 }
+        }
+      },
+      "example": { "minutes": 30, "subject": "Physics" },
+      "phrases": [
+        "i studied {subject} for {minutes} minutes",
+        "{minutes} minute {subject} padha",
+        "maine {minutes} minute padhai ki",
+        "मैंने {minutes} मिनट {subject} पढ़ा"
+      ]
+    },
+    {
+      "name": "quiz_me",
+      "label": "Quiz me",
+      "summary": "A short quiz from a deck of study cards",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "deck": { "type": "string", "description": "Which deck", "maxLength": 120 },
+          "count": {
+            "type": "integer",
+            "description": "How many questions",
+            "minimum": 1,
+            "maximum": 30
+          }
+        }
+      },
+      "example": {},
+      "phrases": [
+        "quiz me on {deck}",
+        "ask me questions from {deck}",
+        "{deck} ka quiz lo",
+        "mujhse sawal pucho",
+        "मेरा {deck} का क्विज़ लो"
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "name": "export_data",
+      "label": "Show its data",
+      "summary": "Everything this plugin keeps, and the file it lies in",
+      "risk": "safe",
+      "private": true,
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "clear_data",
+      "label": "Clear its data",
+      "summary": "Forget everything this plugin kept",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "Forget everything this plugin kept? This cannot be undone."
+    }
+  ],
+  "settings": {
+    "minutesPerDay": {
+      "type": "number",
+      "label": "Study minutes a day",
+      "default": 120,
+      "min": 15,
+      "max": 720
+    },
+    "remindAt": {
+      "type": "text",
+      "label": "Remind me at",
+      "default": "18:11",
+      "help": "A time like 18:11"
+    },
+    "notice": { "type": "boolean", "label": "One reminder a day", "default": true }
+  },
+  "selfTest": { "export": "selfTest", "input": {} }
+}

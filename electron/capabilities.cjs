@@ -852,7 +852,13 @@ function saidByManifest(tree, m, missing) {
       : []),
   ];
   return {
-    ...(tree === "tools" ? {} : { aliases: words(m.aliases) }),
+    // A big item may stand for dozens of small ones of before; `replaces` are those that shipped switched on.
+    ...(tree === "tools"
+      ? {}
+      : {
+          aliases: words(m.aliases, 200),
+          ...(m.replaces ? { replaces: words(m.replaces, 200) } : {}),
+        }),
     phrases: normalizePhrases(m.phrases),
     triggers: words(m.triggers, 80),
     needs: [...missing, ...programs.filter((name) => BIN_NAME.test(name) && !programHere(name))],
@@ -1573,6 +1579,23 @@ function* refreshSteps(final, workspaceRoot) {
   return final;
 }
 
+/**
+ * A shipped item that took older ones over keeps the owner's word about those until he says something about it: one he
+ * had switched on switches it on, and it is off when he had switched off each of them that was on.
+ */
+function inheritSwitch(item, overrides) {
+  if (item.origin !== "app" || !item.aliases?.length) return item;
+  const parked = isPlain(overrides.prunedToggles) ? overrides.prunedToggles : {};
+  const said = (id) => (typeof overrides[id] === "boolean" ? overrides[id] : parked[id]);
+  const was = item.replaces?.length ? item.replaces : item.aliases.length === 1 ? item.aliases : [];
+  const enabled = item.aliases.some((id) => said(id) === true)
+    ? true
+    : was.length && was.every((id) => said(id) === false)
+      ? false
+      : item.enabled;
+  return enabled === item.enabled ? item : { ...item, enabled };
+}
+
 function* finalSteps(entry, appRoot, workspaceRoot, state) {
   if (workspaceRoot && !trust.read(workspaceRoot).exists)
     adoptTrust(workspaceRoot, entry.workspace, entry.app, state || readOverrides(workspaceRoot));
@@ -1600,7 +1623,7 @@ function* finalSteps(entry, appRoot, workspaceRoot, state) {
     item.tree === "tools" && Array.isArray(item.actions)
       ? decorateTool(item, overrides)
       : overrides[item.id] === undefined
-        ? item
+        ? inheritSwitch(item, overrides)
         : { ...item, enabled: Boolean(overrides[item.id]) },
   );
   items.sort((a, b) => a.id.localeCompare(b.id));
@@ -2777,9 +2800,13 @@ function installPack(roots, pack, hint, options = {}) {
         "This pack does not say which capability tree it belongs to (agents, skills, tools, modules, plugins, workflows or models).",
     };
 
-  // A catalogue entry for one of FRIDAY's shipped toolkits (or one action of it) is already
-  // installed: nothing is written, and the Tools switch turns it on.
-  if (tree === "tools" && typeof pack.builtin === "string" && pack.builtin) {
+  // A catalogue entry (a tool, or a plugin or module whose work a toolkit does) for one of FRIDAY's shipped toolkits, or
+  // one action of it, is already installed: nothing is written, and the Tools switch turns it on.
+  if (
+    ["tools", "plugins", "modules"].includes(tree) &&
+    typeof pack.builtin === "string" &&
+    pack.builtin
+  ) {
     const builtin = pack.builtin.trim();
     if (!/^tools\/[a-z0-9-]+\/[a-z0-9-]+(?:#[a-z][a-z0-9_]*)?$/.test(builtin))
       return { ok: false, error: "That built-in tool id is not valid." };
@@ -3013,7 +3040,9 @@ function markVerified({ workspaceRoot }, id, result) {
     enabled: tree === "tools" ? ok : on,
     enabledActions: Object.keys(applied).filter((name) => applied[name]),
     waitingActions: Object.keys(applied).filter((name) => !applied[name]),
-    ...(ok && !on ? { waiting: true, reason: waitingReason(tree, actions, choices) } : {}),
+    ...(ok && !on
+      ? { waiting: true, reason: waitingReason(tree, actions, choices, manifest) }
+      : {}),
     verification: check,
     ...(recorded.ok ? {} : { warning: recorded.error }),
   };
@@ -3032,10 +3061,12 @@ const failedText = (noun, result) =>
     : `This ${noun} did not pass its last test, so it stays off until a test passes.`;
 
 /** Why something that passed is still off, in the owner's words. */
-function waitingReason(tree, actions, choices) {
+function waitingReason(tree, actions, choices, manifest = {}) {
   if (Object.values(choices).includes(false))
     return "It passed its test and stays off, as you had it.";
   if (tree === "workflows") return "It passed its check. Turn it on when you want it to run.";
+  if (tree === "skills" && manifest.kind === "instructions")
+    return "It passed its check. Its words come from outside, so read them, then turn it on.";
   return actions.some((action) => action.risk === "exec")
     ? "It passed its test. It may run programs, so it waits for you to turn it on."
     : "It passed its test. It may change files, so it waits for you to turn it on.";

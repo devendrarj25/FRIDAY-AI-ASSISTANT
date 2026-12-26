@@ -73,6 +73,13 @@ const bounded = (source: string, flags: string) =>
 /** Any of the six kinds is named. */
 export const CAPABILITY_NAME_WORDS = bounded(Object.values(SAID).join("|"), "iu");
 
+/**
+ * An order or a question about one part of FRIDAY by its full name alone: "disable Folder look", "Folder look fail kyun
+ * hua". Only a first look: the names decide (tool-manager.ts `withKindWord`), so talk about anything else goes on.
+ */
+export const NAMED_ORDER =
+  /^\s*(?:(?:please|friday|can you|could you)[\s,]+)*(?:turn (?:on|off)|switch (?:on|off)|enable|disable|activate|deactivate|run|test|delete|remove|uninstall|roll ?back|why (?:did|is|does|has)|what(?:'s| is| does)|when did)\s|\s(?:(?:ko|ka|ki|ke|wala)\s+)?(?:on|off|band|chalu|shuru|test|delete|remove|hata|hatao|chalao|chala|fail|kab\s+chal[ai]|kya\s+kart[ai]|history|versions?|purane\s+version)(?:\s+(?:\S+\s*){0,4})?[?.!।\s]*$|(?:बंद|चालू|चलाओ|हटाओ|टेस्ट|फेल|क्या\s+करत[ाी]|इतिहास)/iu;
+
 const EACH = CAPABILITY_TREES.map((tree) => ({ tree, said: bounded(SAID[tree], "giu") }));
 
 const HEAD = CAPABILITY_TREES.map((tree) => ({
@@ -123,7 +130,8 @@ export function asToolLine(
   };
 }
 
-const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** A name as part of a pattern. */
+export const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /**
  * An answer written about tools, said about another kind. `keep` are names, ids and the owner's own words: they stay

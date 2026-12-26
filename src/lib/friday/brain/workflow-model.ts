@@ -722,11 +722,6 @@ export function mapStep(
     return [copy];
   });
 }
-export const updateStep = (
-  steps: readonly WorkflowStep[],
-  id: string,
-  patch: Partial<WorkflowStep>,
-): WorkflowStep[] => mapStep(steps, id, (step) => ({ ...step, ...patch }));
 export const removeStep = (steps: readonly WorkflowStep[], id: string): WorkflowStep[] =>
   mapStep(steps, id, () => null);
 

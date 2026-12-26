@@ -15,7 +15,6 @@ import { USAGE_REPORT } from "./marketplace-modules";
 import { MARKET_WORKFLOWS } from "./marketplace-workflows";
 import { desktopApi, isDesktopApp, safeCall } from "./desktop";
 import type { CapabilityTree } from "./capability-trees";
-import { fetchTimeout } from "./safe-fetch";
 
 export type MarketRisk = "safe" | "write" | "exec";
 
@@ -66,7 +65,7 @@ const skill = (
   name,
   description,
   category,
-  version: "1.0.0",
+  version: "1.1.0",
   author: "FRIDAY Marketplace",
   permissions,
   risk,
@@ -194,7 +193,9 @@ export async function run(input) {
     ["web.access"],
     "safe",
     ["url"],
-    `export async function run(input) {
+    `const fetchTimeout = (url, init = {}) => fetch(url, { ...init, signal: AbortSignal.timeout(20_000) });
+export async function run(input) {
+  if (!String(input?.url ?? "").trim()) return { ok: false, needsInput: ["url"], error: "Give me the address of the page (https://…)." };
   const res = await fetchTimeout(String(input.url));
   const html = await res.text();
   const seen = new Map();
@@ -214,7 +215,9 @@ export async function run(input) {
     ["web.access"],
     "safe",
     ["url"],
-    `export async function run(input) {
+    `const fetchTimeout = (url, init = {}) => fetch(url, { ...init, signal: AbortSignal.timeout(20_000) });
+export async function run(input) {
+  if (!String(input?.url ?? "").trim()) return { ok: false, needsInput: ["url"], error: "Give me the address of the page (https://…)." };
   const html = await (await fetchTimeout(String(input.url))).text();
   const body = html.replace(/<(script|style|nav|footer|header)[\\s\\S]*?<\\/\\1>/gi, "");
   const text = body.replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/\\s+/g, " ").trim();
@@ -231,7 +234,9 @@ export async function run(input) {
     ["web.access"],
     "safe",
     ["url", "method", "body"],
-    `export async function run(input) {
+    `const fetchTimeout = (url, init = {}) => fetch(url, { ...init, signal: AbortSignal.timeout(20_000) });
+export async function run(input) {
+  if (!String(input?.url ?? "").trim()) return { ok: false, needsInput: ["url"], error: "Give me the address of the page (https://…)." };
   const started = Date.now();
   const res = await fetchTimeout(String(input.url), { method: input.method || "GET", body: input.body ?? undefined, headers: input.body ? { "content-type": "application/json" } : undefined });
   const text = await res.text();
@@ -247,7 +252,9 @@ export async function run(input) {
     ["web.access"],
     "safe",
     ["url", "limit"],
-    `export async function run(input) {
+    `const fetchTimeout = (url, init = {}) => fetch(url, { ...init, signal: AbortSignal.timeout(20_000) });
+export async function run(input) {
+  if (!String(input?.url ?? "").trim()) return { ok: false, needsInput: ["url"], error: "Give me the address of the page (https://…)." };
   const xml = await (await fetchTimeout(String(input.url))).text();
   const items = [...xml.matchAll(/<(item|entry)[\\s\\S]*?<\\/\\1>/gi)].map((m) => m[0]);
   const pick = (block, tag) => (block.match(new RegExp("<" + tag + "[^>]*>([\\\\s\\\\S]*?)</" + tag + ">", "i")) || [])[1] || "";
@@ -271,6 +278,7 @@ export async function run(input) {
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 export async function run(input) {
+  if (!String(input?.folder ?? "").trim()) return { ok: false, needsInput: ["folder"], error: "Which folder? Give me its full path." };
   const seen = new Map(); const dups = [];
   const walk = (dir) => { for (const e of readdirSync(dir, { withFileTypes: true })) {
     const p = join(dir, e.name);
@@ -295,6 +303,7 @@ export async function run(input) {
     `import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 export async function run(input) {
+  if (!String(input?.folder ?? "").trim()) return { ok: false, needsInput: ["folder"], error: "Which folder? Give me its full path." };
   const root = String(input.folder); const files = [];
   const walk = (dir, d) => { if (d < 0) return; for (const e of readdirSync(dir, { withFileTypes: true })) {
     const p = join(dir, e.name);
@@ -318,6 +327,7 @@ export async function run(input) {
     `import { readdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
 export async function run(input) {
+  if (!String(input?.folder ?? "").trim()) return { ok: false, needsInput: ["folder"], error: "Which folder? Give me its full path." };
   const dir = String(input.folder); const dry = input.dryRun !== false;
   const changes = [];
   for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -343,6 +353,7 @@ export async function run(input) {
 import { join, extname } from "node:path";
 const EXT = new Set([".ts", ".tsx", ".js", ".jsx", ".cjs", ".mjs", ".py"]);
 export async function run(input) {
+  if (!String(input?.folder ?? "").trim()) return { ok: false, needsInput: ["folder"], error: "Which folder? Give me its full path." };
   const findings = [];
   const walk = (dir) => { for (const e of readdirSync(dir, { withFileTypes: true })) {
     const p = join(dir, e.name);
@@ -371,6 +382,7 @@ export async function run(input) {
     `import { readFileSync } from "node:fs";
 import { join } from "node:path";
 export async function run(input) {
+  if (!String(input?.folder ?? "").trim()) return { ok: false, needsInput: ["folder"], error: "Which folder? Give me its full path." };
   const pkg = JSON.parse(readFileSync(join(String(input.folder), "package.json"), "utf8"));
   const all = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
   const wildcards = Object.entries(all).filter(([, r]) => /^(\\*|latest|>=)/.test(String(r)));
@@ -389,6 +401,7 @@ export async function run(input) {
     `import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 export async function run(input) {
+  if (!String(input?.folder ?? "").trim()) return { ok: false, needsInput: ["folder"], error: "Which folder? Give me its full path." };
   const dir = String(input.folder); const name = String(input.name);
   mkdirSync(dir, { recursive: true });
   const src = join(dir, name + ".ts");
@@ -410,6 +423,7 @@ export async function run(input) {
     `import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 export async function run(input) {
+  if (!String(input?.folder ?? "").trim()) return { ok: false, needsInput: ["folder"], error: "Which folder? Give me its full path." };
   const git = join(String(input.folder), ".git");
   if (!existsSync(git)) return { repo: false };
   const head = readFileSync(join(git, "HEAD"), "utf8").trim();
@@ -470,7 +484,8 @@ export async function run() {
     ["web.access"],
     "safe",
     ["urls"],
-    `export async function run(input) {
+    `const fetchTimeout = (url, init = {}) => fetch(url, { ...init, signal: AbortSignal.timeout(20_000) });
+export async function run(input) {
   const urls = input.urls && input.urls.length ? input.urls : ["https://1.1.1.1", "https://www.google.com", "https://api.github.com"];
   const results = [];
   for (const url of urls) {
@@ -1938,6 +1953,19 @@ export interface CapabilityVerification {
   installed?: string[];
   /** The pack has no code yet: it is kept, stays off, and was not tested. */
   draft?: boolean;
+  /** It is on now. */
+  enabled?: boolean;
+  /** It passed its test and waits for the owner to turn it on, with the reason. */
+  waiting?: boolean;
+  reason?: string;
+}
+
+/** What a removal answers: whether what the item saved is still there, and the note that brings the item back. */
+export interface CapabilityRemoval {
+  ok: boolean;
+  error?: string;
+  dataKept?: boolean;
+  undo?: { id: string; stamp: string };
 }
 
 /** What every import answers: what was written, how each pack's sandbox test really ended, and what was left out. */
@@ -1953,11 +1981,19 @@ export interface CapabilityInstallResult {
 }
 
 type InstallApi = {
-  installCapability?: (
-    pack: MarketPack,
-  ) => Promise<{ ok: boolean; id?: string; error?: string; verification?: CapabilityVerification }>;
+  installCapability?: (pack: MarketPack) => Promise<{
+    ok: boolean;
+    id?: string;
+    error?: string;
+    exists?: boolean;
+    verification?: CapabilityVerification;
+  }>;
   verifyCapability?: (id: string) => Promise<CapabilityVerification>;
-  uninstallCapability?: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  uninstallCapability?: (
+    id: string,
+    options?: { data?: "keep" | "remove" },
+  ) => Promise<CapabilityRemoval>;
+  undoUninstallCapability?: (undo: { id: string; stamp: string }) => Promise<CapabilityRemoval>;
   installCapabilityFromUrl?: (
     url: string,
     tree?: CapabilityTree,
@@ -1993,7 +2029,15 @@ const offline = { ok: false, error: "Installing capabilities needs the FRIDAY de
 
 export const marketplaceSupported = () => isDesktopApp();
 
-export async function installPack(pack: MarketPack) {
+export async function installPack(pack: MarketPack): Promise<{
+  ok: boolean;
+  id?: string;
+  builtin?: string;
+  error?: string;
+  /** The owner has one of this name and kept it as it was. */
+  exists?: boolean;
+  verification?: CapabilityVerification;
+}> {
   // A shipped toolkit is already installed: nothing is written, Tools turns it on (a plugin entry can be one too).
   if (pack.builtin) return { ok: true, builtin: pack.builtin, id: pack.builtin };
   if (!isDesktopApp()) return offline;
@@ -2019,7 +2063,12 @@ export async function verifyCapability(id: string): Promise<CapabilityVerificati
 
 /** One honest sentence (plus manual steps) describing a verification result. */
 export function describeVerification(result: CapabilityVerification): string {
-  if (result.ok) return "Tested in the sandbox and enabled.";
+  if (result.ok)
+    return result.waiting
+      ? result.reason || "Tested. It waits for you to turn it on."
+      : result.enabled === false
+        ? "Tested in the sandbox. It is off; turn it on when you want it."
+        : "Tested in the sandbox and enabled.";
   if (result.draft || result.status === "draft")
     return result.error || "This tool has no code yet, so it was not tested and stays off.";
   if (result.guide)
@@ -2027,12 +2076,33 @@ export function describeVerification(result: CapabilityVerification): string {
   return result.error || "The capability failed its sandbox test and stays disabled.";
 }
 
-export async function uninstallPack(id: string) {
+/** `data` says what happens to what the item saved for the owner; without it main keeps its own rule for the kind. */
+export async function uninstallPack(
+  id: string,
+  options: { data?: "keep" | "remove" } = {},
+): Promise<CapabilityRemoval> {
   if (!isDesktopApp()) return offline;
   return (
-    (await safeCall("capabilities:uninstall", () => api()?.uninstallCapability?.(id) ?? null, {
-      fallback: null,
-    })) ?? { ok: false, error: "Uninstall failed." }
+    (await safeCall(
+      `capabilities:uninstall:${id}`,
+      () => api()?.uninstallCapability?.(id, options) ?? null,
+      { fallback: null },
+    )) ?? { ok: false, error: "Uninstall failed." }
+  );
+}
+
+/** Brings a removed item back with its switch, its check and its data (`undo` of a removal). */
+export async function undoUninstall(undo: {
+  id: string;
+  stamp: string;
+}): Promise<CapabilityRemoval> {
+  if (!isDesktopApp()) return offline;
+  return (
+    (await safeCall(
+      `capabilities:undo-uninstall:${undo.id}`,
+      () => api()?.undoUninstallCapability?.(undo) ?? null,
+      { fallback: null },
+    )) ?? { ok: false, error: "It could not be brought back." }
   );
 }
 
@@ -2331,21 +2401,22 @@ export function missingStarterPacks(tree: CapabilityTree, installedIds: string[]
       (pack): pack is MarketPack =>
         Boolean(pack) &&
         !installed.has(capabilityId(pack!)) &&
-        // A built-in tool counts as installed when its shipped toolkit is listed.
-        !(pack!.builtin && installed.has(pack!.builtin.split("#")[0]!)),
+        // One that is built in is there already: installing it would write nothing.
+        !pack!.builtin,
     );
 }
 
-/** Install every missing starter pack for one tree. Reports each real result. */
+/** Install every missing starter pack for one tree. Reports each real result, with how its sandbox test ended. */
 export async function installStarterSet(tree: CapabilityTree, installedIds: string[]) {
   const missing = missingStarterPacks(tree, installedIds);
-  if (!missing.length) return { ok: true, installed: [] as string[], failed: [] as string[] };
   const installed: string[] = [];
   const failed: string[] = [];
+  const verification: CapabilityVerification[] = [];
   for (const pack of missing) {
     const result = await installPack(pack);
-    if (result?.ok) installed.push(pack.name);
+    if (result.ok) installed.push(pack.name);
     else failed.push(pack.name);
+    if (result.verification) verification.push(result.verification);
   }
-  return { ok: failed.length === 0, installed, failed };
+  return { ok: failed.length === 0, installed, failed, verification };
 }

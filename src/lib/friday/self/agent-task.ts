@@ -524,21 +524,6 @@ export async function runAgentAsTool(
   };
 }
 
-/** The agents that are on, as a brain reads them: what each is for and how it is called. */
-export async function agentCatalog(): Promise<
-  { id: string; name: string; goal: string; phrases: string[]; changes: boolean }[]
-> {
-  return (await doors().agents())
-    .filter((item) => item.enabled && item.runnable !== false && !item.specErrors?.length)
-    .map((item) => ({
-      id: item.id,
-      name: item.name,
-      goal: item.spec?.goal || item.summary || "",
-      phrases: item.spec?.phrases ?? [],
-      changes: item.risk !== "safe",
-    }));
-}
-
 /** Test seam: forgets what is running here, as a restart does. */
 export function resetAgentTasks(): void {
   live.clear();

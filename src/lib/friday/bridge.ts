@@ -87,6 +87,7 @@ declare global {
       invokeSkill?: (
         id: string,
         input?: Record<string, unknown>,
+        options?: { allowDisabled?: boolean; trigger?: string; test?: boolean },
       ) => Promise<Record<string, unknown>>;
       sendChat?: (request: {
         requestId: string;

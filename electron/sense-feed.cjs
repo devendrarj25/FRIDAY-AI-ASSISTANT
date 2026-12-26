@@ -171,6 +171,7 @@ function createSenseFeed(deps = {}) {
         path: path.join(folder, name),
         at: now(),
       });
+      emit({ sense: "downloads", at: now(), text: name, path: path.join(folder, name) });
     }, deps.settleMs || SETTLE_MS);
     wait.unref?.();
     settling.set(name, wait);
@@ -336,6 +337,7 @@ function createSenseFeed(deps = {}) {
         state.lastIdle = idle;
         if (!idle) {
           tell("on-return", { at: now(), awayMs: now() - state.awayAt });
+          emit({ sense: "idle", at: now(), text: "back" });
           return;
         }
         state.awayAt = now();

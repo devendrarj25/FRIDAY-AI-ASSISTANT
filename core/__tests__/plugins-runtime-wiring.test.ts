@@ -73,61 +73,62 @@ afterEach(() => {
 });
 
 const APP = process.cwd();
+const INSIGHT = "plugins/installed/friday-insight";
+/** The requests FRIDAY Insight has counted in this file. */
+const counted = (file: string) =>
+  Object.values(
+    (JSON.parse(fs.readFileSync(file, "utf8")) as { days: Record<string, { turns: number }> }).days,
+  ).reduce((sum, day) => sum + day.turns, 0);
 
 describe("plugins runtime wiring", () => {
   it("lists shipped packs from appRoot and Enable is capabilities.json", () => {
     const workspaceRoot = temp();
     const listed = plugins.list({ appRoot: APP, workspaceRoot });
-    expect(listed.length).toBeGreaterThanOrEqual(70);
-    const pack = listed.find((item) => item.id === "plugins/installed/turn-complete-log");
+    expect(listed.length).toBeGreaterThanOrEqual(29);
+    const pack = listed.find((item) => item.id === "plugins/installed/friday-insight");
     expect(pack).toBeDefined();
-    expect(pack?.enabled).toBe(false);
+    expect(pack?.enabled).toBe(true);
+    expect(plugins.setEnabled({ appRoot: APP, workspaceRoot }, INSIGHT, false).ok).toBe(true);
     expect(
-      plugins.setEnabled(
-        { appRoot: APP, workspaceRoot },
-        "plugins/installed/turn-complete-log",
-        true,
-      ).ok,
+      plugins.list({ appRoot: APP, workspaceRoot }).find((item) => item.id === INSIGHT)?.enabled,
+    ).toBe(false);
+    expect(
+      plugins.setEnabled({ appRoot: APP, workspaceRoot }, "plugins/installed/friday-insight", true)
+        .ok,
     ).toBe(true);
     expect(
       fs.existsSync(
-        path.join(workspaceRoot, "plugins", "installed", "turn-complete-log", "index.cjs"),
+        path.join(workspaceRoot, "plugins", "installed", "friday-insight", "index.cjs"),
       ),
     ).toBe(false);
     const after = plugins.list({ appRoot: APP, workspaceRoot });
-    const switched = after.find((item) => item.id === "plugins/installed/turn-complete-log");
+    const switched = after.find((item) => item.id === "plugins/installed/friday-insight");
     expect(switched?.enabled).toBe(true);
     // It stays the shipped one: still from the app, so the next version of FRIDAY reaches it.
     expect(switched?.origin).toBe("app");
     expect(
-      fs.existsSync(path.join(APP, "plugins", "installed", "turn-complete-log", "plugin.json")),
+      fs.existsSync(path.join(APP, "plugins", "installed", "friday-insight", "plugin.json")),
     ).toBe(true);
     const manifest = JSON.parse(
       fs.readFileSync(
-        path.join(APP, "plugins", "installed", "turn-complete-log", "plugin.json"),
+        path.join(APP, "plugins", "installed", "friday-insight", "plugin.json"),
         "utf8",
       ),
     ) as { enabled?: boolean };
-    expect(manifest.enabled).toBe(false);
+    // His switch is in config/capabilities.json, never in the shipped file.
+    expect(manifest.enabled).toBe(true);
+    expect(
+      JSON.parse(fs.readFileSync(path.join(workspaceRoot, "config", "capabilities.json"), "utf8")),
+    ).toMatchObject({ [INSIGHT]: true });
   });
 
   it("an enabled shipped pack runs from the app folder and writes only into the workspace", async () => {
     const workspaceRoot = temp();
-    plugins.setEnabled(
-      { appRoot: APP, workspaceRoot },
-      "plugins/installed/turn-complete-log",
-      true,
-    );
-    const copyData = path.join(
-      workspaceRoot,
-      "plugins",
-      "data",
-      "turn-complete-log",
-      "turns.ndjson",
-    );
-    const appData = path.join(APP, "plugins", "installed", "turn-complete-log", "data");
-    const before = fs.existsSync(path.join(appData, "turns.ndjson"))
-      ? fs.readFileSync(path.join(appData, "turns.ndjson"), "utf8")
+    plugins.setEnabled({ appRoot: APP, workspaceRoot }, "plugins/installed/friday-insight", true);
+    const copyData = path.join(workspaceRoot, "plugins", "data", "friday-insight", "state.json");
+    const appData = path.join(APP, "plugins", "installed", "friday-insight", "data");
+    const before = fs.existsSync(path.join(appData, "state.json"))
+      ? fs.readFileSync(path.join(appData, "state.json"), "utf8")
       : "";
     const result = await plugins.dispatch({ appRoot: APP, workspaceRoot }, "on-turn-complete", {
       runId: "wire-enable",
@@ -135,25 +136,18 @@ describe("plugins runtime wiring", () => {
       ok: true,
     });
     expect(
-      result.fired?.some((row) => row.ok && row.id.includes("turn-complete-log")),
+      result.fired?.some((row) => row.ok && row.id.includes("friday-insight")),
       String(result.error),
     ).toBe(true);
     expect(fs.existsSync(copyData)).toBe(true);
-    expect(fs.readFileSync(copyData, "utf8")).toMatch(/wire-enable/);
+    expect(counted(copyData)).toBe(1);
     expect(
       fs.existsSync(
-        path.join(
-          workspaceRoot,
-          "plugins",
-          "installed",
-          "turn-complete-log",
-          "data",
-          "turns.ndjson",
-        ),
+        path.join(workspaceRoot, "plugins", "installed", "friday-insight", "data", "state.json"),
       ),
     ).toBe(false);
-    const after = fs.existsSync(path.join(appData, "turns.ndjson"))
-      ? fs.readFileSync(path.join(appData, "turns.ndjson"), "utf8")
+    const after = fs.existsSync(path.join(appData, "state.json"))
+      ? fs.readFileSync(path.join(appData, "state.json"), "utf8")
       : "";
     expect(after).toBe(before);
   }, 60000);
@@ -221,79 +215,66 @@ describe("plugins runtime wiring", () => {
 
   it("jails app-catalog plugin data under the workspace", () => {
     const workspaceRoot = temp();
-    const appPack = path.join(APP, "plugins", "installed", "turn-complete-log");
-    const dir = plugins.dataDirFor(appPack, "plugins/installed/turn-complete-log", workspaceRoot);
+    const appPack = path.join(APP, "plugins", "installed", "friday-insight");
+    const dir = plugins.dataDirFor(appPack, "plugins/installed/friday-insight", workspaceRoot);
     expect(dir.startsWith(workspaceRoot)).toBe(true);
-    expect(dir).toContain(path.join("plugins", "data", "turn-complete-log"));
+    expect(dir).toContain(path.join("plugins", "data", "friday-insight"));
   });
 
   it("Test selected can fire a still-disabled shipped pack without enabling it", async () => {
     const workspaceRoot = temp();
+    plugins.setEnabled({ appRoot: APP, workspaceRoot }, INSIGHT, false);
     const result = await plugins.dispatch(
       { appRoot: APP, workspaceRoot },
       "on-turn-complete",
       { runId: "test-selected", ms: 5, ok: true },
-      { allowDisabled: true, pluginId: "plugins/installed/turn-complete-log" },
+      { allowDisabled: true, pluginId: "plugins/installed/friday-insight" },
     );
     expect(result.ok, String(result.error || result.fired?.[0]?.error)).toBe(true);
     expect(result.fired?.length).toBe(1);
-    const jailed = path.join(workspaceRoot, "plugins", "data", "turn-complete-log", "turns.ndjson");
+    const jailed = path.join(workspaceRoot, "plugins", "data", "friday-insight", "state.json");
     expect(fs.existsSync(jailed)).toBe(true);
-    expect(fs.readFileSync(jailed, "utf8")).toMatch(/test-selected/);
+    expect(counted(jailed)).toBe(1);
     expect(
-      fs.existsSync(path.join(workspaceRoot, "plugins", "installed", "turn-complete-log")),
+      plugins.list({ appRoot: APP, workspaceRoot }).find((item) => item.id === INSIGHT)?.enabled,
     ).toBe(false);
+    expect(fs.existsSync(path.join(workspaceRoot, "plugins", "installed", "friday-insight"))).toBe(
+      false,
+    );
   }, 60000);
 
   it("Test selected and Enable share the same workspace data file", async () => {
     const workspaceRoot = temp();
+    plugins.setEnabled({ appRoot: APP, workspaceRoot }, INSIGHT, false);
     await plugins.dispatch(
       { appRoot: APP, workspaceRoot },
       "on-turn-complete",
       { runId: "before-enable", ms: 3, ok: true },
-      { allowDisabled: true, pluginId: "plugins/installed/turn-complete-log" },
+      { allowDisabled: true, pluginId: "plugins/installed/friday-insight" },
     );
-    plugins.setEnabled(
-      { appRoot: APP, workspaceRoot },
-      "plugins/installed/turn-complete-log",
-      true,
-    );
+    plugins.setEnabled({ appRoot: APP, workspaceRoot }, "plugins/installed/friday-insight", true);
     const result = await plugins.dispatch({ appRoot: APP, workspaceRoot }, "on-turn-complete", {
       runId: "after-enable",
       ms: 4,
       ok: true,
     });
-    expect(result.fired?.filter((row) => String(row.id).includes("turn-complete-log")).length).toBe(
-      1,
-    );
-    const file = path.join(workspaceRoot, "plugins", "data", "turn-complete-log", "turns.ndjson");
-    const body = fs.readFileSync(file, "utf8");
-    expect(body).toMatch(/before-enable/);
-    expect(body).toMatch(/after-enable/);
+    expect(result.fired?.filter((row) => String(row.id).includes("friday-insight")).length).toBe(1);
+    const file = path.join(workspaceRoot, "plugins", "data", "friday-insight", "state.json");
+    expect(counted(file)).toBe(2);
   }, 60000);
 
   it("capabilities disable stops the workspace copy from firing", async () => {
     const workspaceRoot = temp();
-    plugins.setEnabled(
-      { appRoot: APP, workspaceRoot },
-      "plugins/installed/turn-complete-log",
-      true,
-    );
-    plugins.setEnabled(
-      { appRoot: APP, workspaceRoot },
-      "plugins/installed/turn-complete-log",
-      false,
-    );
+    plugins.setEnabled({ appRoot: APP, workspaceRoot }, "plugins/installed/friday-insight", true);
+    plugins.setEnabled({ appRoot: APP, workspaceRoot }, "plugins/installed/friday-insight", false);
     const result = await plugins.dispatch({ appRoot: APP, workspaceRoot }, "on-turn-complete", {
       runId: "after-disable",
       ms: 4,
       ok: true,
     });
-    expect(result.fired?.some((row) => String(row.id).includes("turn-complete-log"))).toBe(false);
+    expect(result.fired?.some((row) => String(row.id).includes("friday-insight"))).toBe(false);
     expect(
-      fs.existsSync(
-        path.join(workspaceRoot, "plugins", "data", "turn-complete-log", "turns.ndjson"),
-      ),
+      fs.existsSync(path.join(workspaceRoot, "plugins", "data", "friday-insight", "state.json")),
     ).toBe(false);
   }, 60000);
 
@@ -330,7 +311,7 @@ describe("plugins runtime wiring", () => {
     expect(after?.updateAvailable).toBe(true);
     const shipped = plugins
       .list({ appRoot: APP, workspaceRoot })
-      .find((row) => row.id === "plugins/installed/turn-complete-log");
+      .find((row) => row.id === "plugins/installed/friday-insight");
     expect(shipped?.github).toBeNull();
     expect(shipped?.latest).toBeNull();
   });
@@ -339,7 +320,6 @@ describe("plugins runtime wiring", () => {
 describe("desktop IPC wiring", () => {
   const main = fs.readFileSync(path.join(process.cwd(), "electron/main.cjs"), "utf8");
   const preload = fs.readFileSync(path.join(process.cwd(), "electron/preload.cjs"), "utf8");
-  const page = fs.readFileSync(path.join(process.cwd(), "src/routes/plugins.tsx"), "utf8");
   const brain = fs.readFileSync(path.join(process.cwd(), "src/lib/friday/brain-engine.ts"), "utf8");
 
   it("lists, enables, loads, and dispatches through capabilityRoots()", () => {
@@ -356,7 +336,6 @@ describe("desktop IPC wiring", () => {
     expect(main).toContain("plugins.checkUpdates(capabilityRoots())");
     expect(preload).toContain("plugins:check-updates");
     expect(preload).toContain("options || {}");
-    expect(page).toContain("pluginId: row.id");
     expect(brain).toContain(
       'dispatchPluginHook("on-turn-complete", { runId: run.id, ms: run.ms, ok: false })',
     );

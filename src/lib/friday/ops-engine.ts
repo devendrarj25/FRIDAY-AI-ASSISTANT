@@ -7,12 +7,7 @@
  * is present the same actions are forwarded to the Python kernel.
  */
 
-import {
-  modules as seedModules,
-  runtimes as seedRuntimes,
-  tasks as seedTasks,
-  tools as seedTools,
-} from "./mock";
+import { runtimes as seedRuntimes, tasks as seedTasks, tools as seedTools } from "./mock";
 import type { Agent, Plugin, Skill, Workflow } from "./hud-types";
 import type { ModuleEntry, RuntimeEntry, Task, ToolDef } from "./types";
 import { isDesktopApp } from "./desktop";
@@ -43,8 +38,8 @@ import { actionMode } from "./brain/action-risk";
 import { projectWorkspaces } from "./project-workspace-engine";
 
 /**
- * Agents, plugins, skills, and workflows start empty and fill from the
- * workspace scan. Module, tool, runtime, and task seeds stay for the browser
+ * Agents, plugins, skills, workflows and modules start empty and fill from the
+ * workspace scan. Tool, runtime, and task seeds stay for the browser
  * preview only. The desktop app replaces those from the real scan.
  */
 const preview = <T>(list: T[]): T[] => (isDesktopApp() ? [] : list);
@@ -123,7 +118,7 @@ class OpsStore {
     plugins: [],
     skills: [],
     workflows: [],
-    modules: preview(seedModules).map((m) => ({ ...m })),
+    modules: [],
     tools: preview(seedTools).map((t) => ({ ...t })),
     runtimes: preview(seedRuntimes).map((r) => ({ ...r })),
     tasks: preview(seedTasks).map((t) => ({ ...t, steps: t.steps.map((s) => ({ ...s })) })),

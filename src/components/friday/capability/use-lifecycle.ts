@@ -5,6 +5,7 @@
  */
 import { useCallback, useState } from "react";
 import { toast } from "sonner";
+import { reportRemoval } from "@/components/friday/capability-verification";
 import type { Confirm } from "@/components/friday/install/ConfirmDialog";
 import {
   duplicateToolPack,
@@ -16,10 +17,15 @@ import {
   updateToolPackFromSource,
 } from "@/lib/friday/brain/tool-forge";
 import { desktopApi, safeCall } from "@/lib/friday/desktop";
-import { describeVerification, uninstallPack, verifyCapability } from "@/lib/friday/marketplace";
+import {
+  describeVerification,
+  uninstallPack,
+  verifyCapability,
+  type CapabilityRemoval,
+} from "@/lib/friday/marketplace";
 import { governance } from "@/lib/friday/self/governance";
 import { diffLines } from "../tools/tool-authoring";
-import type { CapabilityKind, CapabilityView } from "./capability-model";
+import { KEEPS_DATA, type CapabilityKind, type CapabilityView } from "./capability-model";
 import { useWords } from "./words";
 
 export type CapabilityWork =
@@ -99,6 +105,10 @@ export function useLifecycle({
       const result = await verifyCapability(t.id);
       await refresh();
       if (!result.ok) return describeVerification(result);
+      if (result.waiting) {
+        toast.message(`${t.name}: ${describeVerification(result)}`, { duration: 12000 });
+        return "";
+      }
       toast.success(
         `${t.name} passed its sandbox test. ${words.part === words.one ? "It may run once it is on." : `Its safe ${words.parts} may run.`}`,
       );
@@ -222,35 +232,56 @@ export function useLifecycle({
       return "";
     });
 
-  /** The first press asks, the second files the removal; it waits for the approval without holding any other. */
+  /**
+   * The first press asks, the second files the removal; it waits for the approval without holding any other. A kind that
+   * keeps something for the owner asks at once what becomes of it.
+   */
   const remove = (t: CapabilityView) => {
     if (t.origin !== "workspace") return;
+    if (KEEPS_DATA.has(kind)) {
+      ask({
+        title: `Remove ${t.name}?`,
+        lines: [
+          `The ${words.one} goes from your FRIDAY folder once you approve it. Undo stands in the notice that follows.`,
+          "What it saved for you can stay for when you add it again.",
+        ],
+        confirmLabel: "Remove, keep its data",
+        destructive: true,
+        run: () => fileRemoval(t, "keep"),
+        also: { label: "Remove with its data", run: () => fileRemoval(t, "remove") },
+      });
+      return;
+    }
     if (removeAsked !== t.id) {
       setRemoveAsked(t.id);
       return;
     }
     setRemoveAsked(null);
+    fileRemoval(t);
+  };
+
+  const fileRemoval = (t: CapabilityView, data?: "keep" | "remove") =>
     void run(t.id, "remove", async () => {
+      let removal: CapabilityRemoval = { ok: true };
       const item = await governance.submit({
         kind: "install",
         title: `Remove ${words.one} — ${t.name}`,
-        rationale: `Deletes the installed pack ${t.id} from this workspace. ${words.Many} that ship with FRIDAY are refused. This cannot be undone from the ${words.Many} page.`,
+        rationale: `Deletes the installed pack ${t.id} from this workspace. ${words.Many} that ship with FRIDAY are refused.${data === "remove" ? " What it saved goes with it." : ""} The notice that follows can undo it.`,
         risk: "risky",
         evidence: [`capability:${t.id}`],
         apply: async () => {
-          const result = await uninstallPack(t.id);
-          if (!result?.ok) return { ok: false, detail: result?.error || "Uninstall failed." };
+          removal = await uninstallPack(t.id, data ? { data } : {});
+          if (!removal.ok) return { ok: false, detail: removal.error || "Uninstall failed." };
           return { ok: true, detail: `removed ${t.id}` };
         },
       });
       if (item.stage === "rejected") return "You did not approve this change.";
       if (item.stage !== "completed") return item.error || "The change did not complete.";
-      toast.success(`${t.name} removed.`);
       onRemoved(t.id);
       await refresh();
+      reportRemoval(removal, t.name, refresh);
       return "";
     });
-  };
 
   return {
     working: (id: string, kind: CapabilityWork) => work[id]?.includes(kind) === true,

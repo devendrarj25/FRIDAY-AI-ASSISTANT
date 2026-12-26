@@ -1,6 +1,6 @@
 /**
  * A plugin in a throwaway workspace the way the owner has one: in plugins/installed, switched on by him (the record of
- * its exact files in config/capability-trust.json) and, when it asks for something, with his yes to it.
+ * its exact files in config/security/capability-trust.json) and, when it asks for something, with his yes to it.
  */
 import { createRequire } from "node:module";
 import fs from "node:fs";

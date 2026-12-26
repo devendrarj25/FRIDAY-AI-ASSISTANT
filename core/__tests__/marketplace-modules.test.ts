@@ -64,6 +64,25 @@ describe("marketplace modules", () => {
     }
   });
 
+  it("an entry a shipped toolkit does writes nothing, whoever installs it", () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "friday-market-mod-"));
+    const roots = { appRoot: APP, workspaceRoot: root };
+    for (const tree of ["tools", "plugins", "modules"] as const) {
+      const pack = packsForTree(tree).find((entry) => entry.builtin)!;
+      expect(capabilities.installPack(roots, pack, tree), tree).toMatchObject({
+        ok: true,
+        builtin: pack.builtin,
+        id: pack.builtin!.split("#")[0],
+        written: false,
+      });
+      // A made-up place is no shipped toolkit.
+      expect(capabilities.installPack(roots, { ...pack, builtin: "../x" }, tree).ok, tree).toBe(
+        false,
+      );
+    }
+    expect(fs.readdirSync(root)).toEqual([]);
+  });
+
   it("offer a starter set that is really in the list", () => {
     for (const slug of STARTER_PACKS.modules)
       expect(packs.map((pack) => pack.slug)).toContain(slug);
