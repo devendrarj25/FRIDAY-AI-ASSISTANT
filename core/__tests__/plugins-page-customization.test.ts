@@ -272,6 +272,9 @@ describe("the Plugins page", () => {
     expect(words(named("Needs attention"))).toContain(
       "Clips is on but silent: you have not allowed what it asks for",
     );
+    // Something waits, so the number of failed checks must not read as "all fine".
+    expect(words()).toContain("no failed check");
+    expect(words()).not.toContain("all fine");
     await click(button("Allow…", named("Needs attention")!));
     await settle(6);
     expect(calls["grantPlugin"]).toHaveBeenCalledWith("plugins/installed/clips", true);

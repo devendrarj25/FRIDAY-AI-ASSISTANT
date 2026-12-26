@@ -80,7 +80,7 @@ export function CapabilityPage<X = undefined>({ config }: { config: CapabilityCo
 }
 
 /** The numbers at the top. Each one is what its press shows: a status of the list, or Activity. */
-function tilesOf(page: CapabilityPageState, listOpen: boolean): SummaryTile[] {
+function tilesOf(page: CapabilityPageState, listOpen: boolean, toSettle: boolean): SummaryTile[] {
   const { words, counts, listRead, health, setupCount, runsToday, filters } = page;
   const parts = words.part !== words.unit;
   const status = (
@@ -117,7 +117,8 @@ function tilesOf(page: CapabilityPageState, listOpen: boolean): SummaryTile[] {
     status(
       "attention",
       listRead ? counts.attention : null,
-      counts.attention ? "failed a check" : "all fine",
+      // Beside a To settle strip with something in it, "all fine" would be untrue: this number counts failed checks.
+      counts.attention ? "failed a check" : toSettle ? "no failed check" : "all fine",
       counts.attention ? "destructive" : "muted",
     ),
     // Other kinds say what they miss in the listing itself; when none says anything there is no number to wait for.
@@ -194,7 +195,8 @@ function PageBody<X>({ config }: { config: CapabilityConfig<X> }) {
   const { switches, lifecycle, test } = page;
   const tiersReading = rows.some((row) => row.tierPending);
 
-  const tiles = tilesOf(page, section === listSection);
+  const settle = [...settleOf(page), ...(config.settle?.(page) ?? [])];
+  const tiles = tilesOf(page, section === listSection, settle.length > 0);
   const statuses = address.statuses.map((key) => ({
     key,
     label: `${STATUS_LABEL[key]} (${
@@ -598,7 +600,7 @@ function PageBody<X>({ config }: { config: CapabilityConfig<X> }) {
           label={`${words.Many} at a glance`}
           tiles={config.tiles?.(tiles, page) ?? tiles}
         />
-        <SettleStrip items={[...settleOf(page), ...(config.settle?.(page) ?? [])]} />
+        <SettleStrip items={settle} />
         {page.openLost ? (
           <p
             role="alert"
