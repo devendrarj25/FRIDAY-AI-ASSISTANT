@@ -5377,31 +5377,35 @@ def serve() -> int:
         pass
     _utf8_streams()
     expose_ort_cuda_dirs()
-    start_idle_watch()
+    done = threading.Event()
+    start_idle_watch(stop=done)
     # Input is read on its own thread, so a cancel is answered while a decode holds this one. Every other request
     # waits in order; only "cancel" jumps the line, and it only sets a flag.
     inbox: queue.Queue = queue.Queue()
     threading.Thread(target=_read_requests, args=(inbox,), name="stt-reader", daemon=True).start()
-    while True:
-        req = inbox.get()
-        if req is None:
-            return 0
-        rid = req.get("id")
-        if str(req.get("op") or "") == stream_ear.WARM_OP:
-            # A first load can take minutes: it runs beside this loop, so a transcribe or a status is still answered.
-            configure_idle(req)
-            _warm_in_background(req)
-            continue
-        try:
-            with _cache_lock:
-                result = handle_request(req)
-        except Exception as exc:  # noqa: BLE001 — one bad request never stops the worker
-            result = {"ok": False, "reason": "worker-error", "error": voice_runtime._safe_error(exc)}
-        if rid is not None:
-            result = {"id": rid, **result}
-        emit(result)
-        if str(req.get("op") or "") == "shutdown":
-            return 0
+    try:
+        while True:
+            req = inbox.get()
+            if req is None:
+                return 0
+            rid = req.get("id")
+            if str(req.get("op") or "") == stream_ear.WARM_OP:
+                # A first load can take minutes: it runs beside this loop, so a transcribe or a status is answered.
+                configure_idle(req)
+                _warm_in_background(req)
+                continue
+            try:
+                with _cache_lock:
+                    result = handle_request(req)
+            except Exception as exc:  # noqa: BLE001 — one bad request never stops the worker
+                result = {"ok": False, "reason": "worker-error", "error": voice_runtime._safe_error(exc)}
+            if rid is not None:
+                result = {"id": rid, **result}
+            emit(result)
+            if str(req.get("op") or "") == "shutdown":
+                return 0
+    finally:
+        done.set()  # the watch ends with the loop it belongs to, wherever that loop ran
 
 
 def serve_guarded() -> int:
