@@ -101,6 +101,25 @@ describe("AGENTS.md anchors", () => {
     expect(missing).toEqual([]);
   });
 
+  it("only names sections that stand in the document it points to", () => {
+    const missing: string[] = [];
+    let named = 0;
+    for (const hit of agents().matchAll(
+      /\]\(([\w/.-]+\.md)\)(?:,|\*\*:) (?:section )?([A-Z][\w' ]+(?:\([a-z, ]+\))?)(?=[.;,:)])/g,
+    )) {
+      const [, file = "", section = ""] = hit;
+      named += 1;
+      const headings = fs
+        .readFileSync(path.join(ROOT, file), "utf8")
+        .split("\n")
+        .filter((line) => /^#{2,4} /.test(line))
+        .map((line) => line.replace(/^#+ (?:\d+[a-z]?\. )?/, "").trim());
+      if (!headings.includes(section)) missing.push(`${file}: ${section}`);
+    }
+    expect(named).toBeGreaterThan(5);
+    expect(missing).toEqual([]);
+  });
+
   it("only names npm scripts that package.json defines", () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")) as {
       scripts: Record<string, string>;

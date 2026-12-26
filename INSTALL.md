@@ -707,7 +707,7 @@ A published release: the app. A fix only on GitHub: `npm run update:root:build`.
 1. Run `FRIDAY-Setup-1.3.5.7.exe` over the old install, or uninstall with **keep data** first.
 2. Choose the **same FRIDAY folder**. Chats, memory, models and settings are there again; FRIDAY uses the Python, engines and models she finds and fetches only what is missing.
 
-**Another folder or another name.** In the app: the **Folders** page, change the FRIDAY folder, **Copy my data**; every file is compared, and the old folder stays until you delete it. By hand: close FRIDAY, rename or move the whole folder, then start her from the new place or run `npm run setup` in it; Python is put right, not downloaded again. A launcher path you gave another program for MCP has to be copied anew.
+**Another folder or another name.** In the app: the **Folders** page, change the FRIDAY folder, **Copy my data**; every file is compared, and the old folder stays until you delete it. The source code stays there too, and `npm run setup` or a build run there makes the old folder the FRIDAY folder again: when you also work from CMD, move the folder by hand, or `set FRIDAY_USE_CMD_FOLDER=0`. By hand: close FRIDAY, rename or move the whole folder, then start her from the new place or run `npm run setup` in it; Python is put right, not downloaded again. A launcher path you gave another program for MCP has to be copied anew.
 
 **A clean start:** back up, uninstall with **Delete all FRIDAY data too**, install.
 

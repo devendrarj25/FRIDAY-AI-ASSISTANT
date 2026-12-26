@@ -53,7 +53,7 @@ Not possible on Linux and therefore skipped by `npm run preflight -- --full`: th
 
 ## 3. The owner's runs on Windows
 
-His own runs on his PC (Windows 11, i7-10870H, RTX 2060 6 GB). A change made after a run is unverified until he runs it again. Which run was when: [FRIDAY_STATE.md](FRIDAY_STATE.md), Verified on the owner's Windows PC.
+His own runs on his PC (Windows 11, i7-10870H, RTX 2060 6 GB). A change made after a run is unverified until he runs it again. Setup, Doctor and `build:win` also passed in his earlier runs of 2026-11-20 and 2026-12-07. Which run was when: [FRIDAY_STATE.md](FRIDAY_STATE.md), Verified on the owner's Windows PC.
 
 | Check | `command` | result |
 | --- | --- | --- |
@@ -71,11 +71,11 @@ What else has never run on Windows: [FRIDAY_STATE.md](FRIDAY_STATE.md), Not run,
 
 ## 4. Hosted Actions
 
-Eleven workflows and four composite actions. The owner started every run below. Catalogue: [docs/FRIDAY_GITHUB_ACTIONS.md](docs/FRIDAY_GITHUB_ACTIONS.md).
+Eleven workflows and four composite actions. The runs below were started by the owner, by his pull requests and merges, or by a schedule. Catalogue: [docs/FRIDAY_GITHUB_ACTIONS.md](docs/FRIDAY_GITHUB_ACTIONS.md).
 
 | Workflow | Last evidence |
 | --- | --- |
-| PR Validation | Run 676 (2026-12-25, pull request 117, head `e2e71c7`) green in every job that ran: `gate`, `static`, `kernel`, `kernel-windows`, `tests-linux` 1 to 4, `tests-windows` 1 to 4, `package-windows`, `lifecycle-windows`, `update-windows`, `root-update-windows`, `secrets`, `audit`, `validate`. The branch in work has no hosted run yet. |
+| PR Validation | Run 676 (2026-12-25, pull request 117, head `e2e71c7`) green in every job that ran: `gate`, `static`, `kernel`, `kernel-windows`, `tests-linux` 1 to 4, `tests-windows` 1 to 4, `package-windows`, `lifecycle-windows`, `update-windows`, `root-update-windows`, `secrets`, `audit`, `validate`. The branch in work (pull request 118): run 679 (2026-12-26, head `68aff43`) red in `tests-linux` 2 (`tools-owner-walkthrough`), `tests-linux` 3 (`sandbox-container`) and `tests-windows` 2 (`plugins-upkeep`, a timeout), so in `validate` too; every other job that ran is green, the other Windows jobs included. The three causes are repaired in later commits; no run has confirmed them. |
 | FRIDAY Release | The release of 2026-12-16 is published (section 6). The last run read job by job is run 2 (2026-11-03): all 23 jobs green, the release pull request merged through Safe Merge, the assets read back, the release branch removed. |
 | FRIDAY Test Build | Run by the owner on 2026-12-16 and reported working. Read here: run 5 (2026-11-21) green; run 6 (2026-12-15) failed at the credential removal, repaired and covered by Linux tests. |
 | Safe Merge | Ran inside FRIDAY Release and merged its pull request each time. |

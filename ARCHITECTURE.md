@@ -12,8 +12,8 @@ _FRIDAY - AI ASSISTANT. A Private, Autonomous and Self Learning OS Based on Loca
 
 ## 1. Find a thing fast
 
-1. `npm run where -- <words>`, one or two English words (`uninstall`, `wake`): the owner files, the features with file and test, the documents with line numbers, and the files. Fewer words find more.
-2. `npm run where -- <path>` before a file is edited: whose it is, what an update does with it, which lock or locked area it belongs to, and the code, tests and documents that name it.
+1. `npm run where -- <words>`, one or two English words (`uninstall`, `wake`): the owner files, the owner document, the shipped items, the features with file and test, the headings with line numbers, and the files. Fewer words find more; `--all` shows a list that was cut whole.
+2. `npm run where -- <path>` before a file is edited: whose it is, what an update does with it, which locked area it belongs to and which hash lock lists it, and the code, tests and documents that name it.
 3. The exact text on the screen or in the error: `git grep -n "<text>"`.
 4. Then open only the owner, its callers and its tests.
 
@@ -58,9 +58,9 @@ Read and edit the one that owns the subject. The complete list, generated: [READ
 | GPU, CUDA, torch, graphics driver | `electron/cuda-tags.cjs`, `config/gpu-driver-floors.json`, `electron/gpu-driver.cjs`; callers `electron/toolchain.cjs`, `scripts/setup-training.cjs`, `electron/hf-runner.cjs` |
 | which model stays loaded, runner, memory pressure | `electron/resource-governor.cjs`, `electron/model-residency.cjs`, `electron/runner-manager.cjs`, `config/capability-ttl.json` |
 | memory, recall, personalization | `src/lib/friday/self/memory-engine.ts` |
-| memory backup, database copy | snapshot: `src/lib/friday/self/memory-engine.ts`; daily files: `src/lib/friday/self/memory-store.ts`, `kernel/memory_store.py`, `kernel/failure_guard.py`; export: `src/lib/friday/owner-backup.ts` |
+| memory backup, database copy | snapshot: `src/lib/friday/self/memory-engine.ts`, made by `src/lib/friday/self/background-tasks.ts`; daily copy of the database: `kernel/db.py`; daily copy of the memory store (none in the default mode): `src/lib/friday/self/memory-store.ts`, `kernel/memory_store.py`; the checked copy itself: `kernel/failure_guard.py`; export: `src/lib/friday/owner-backup.ts` |
 | agent, handoff, worker | `src/lib/friday/self/agent-scheduler.ts`, `electron/agents.cjs` |
-| Tools, Skills, Plugins, Modules page or item: list, switch, custom item | `electron/capabilities.cjs`, `electron/capability-trust.cjs`; `electron/toolkit-runtime.cjs`, `electron/skills.cjs`, `electron/plugins.cjs`, `electron/modules.cjs` |
+| Tools, Skills, Plugins, Modules page or item: list, switch, custom item, an item that is missing or off | `electron/capabilities.cjs`, `electron/capability-trust.cjs`; `electron/toolkit-runtime.cjs`, `electron/skills.cjs`, `electron/plugins.cjs`, `electron/modules.cjs` |
 | connector, service | `electron/connectors.cjs`, `src/lib/friday/connectors.ts` |
 | channel: Telegram, Slack, Discord | `electron/channels.cjs` (rules), `electron/connectors.cjs` (sends), `electron/channel-transports.cjs` (receives), `src/lib/friday/channels-host.ts` (answers) |
 | MCP server, MCP tool | `electron/mcp-catalog.cjs` (declares), `electron/mcp-server.cjs` (answers), `electron/mcp-protocol.cjs` (wire); servers she uses: `electron/mcp-servers.cjs` |
@@ -69,7 +69,7 @@ Read and edit the one that owns the subject. The complete list, generated: [READ
 | browser, web page | `electron/browser.cjs`, `electron/browser-live.cjs`, `src/lib/friday/browser-engine.ts` |
 | permission, approval, autonomy | `src/lib/friday/self/autonomy.ts`, `src/lib/friday/self/governance.ts`, `electron/tool-gate.cjs`, `kernel/authority.py` |
 | privacy, billing, secret, key | `electron/privacy-firewall.cjs`, `electron/billing-firewall.cjs`, `electron/credentials.cjs`, `electron/secret-box.cjs` |
-| a folder, a path, a new file in `config/` | `PATHS` in `electron/friday-contract.cjs`, then `npm run arrange`; map and rules in [FRIDAY_STORAGE_CONTRACT.md](docs/FRIDAY_STORAGE_CONTRACT.md) 2 to 4 |
+| a folder, a path, a new file in `config/` | `PATHS` in `electron/friday-contract.cjs`, then the commands of section 5; map and rules in [FRIDAY_STORAGE_CONTRACT.md](docs/FRIDAY_STORAGE_CONTRACT.md) 2 to 4 |
 | Folders page | `src/components/friday/folders/folder-view.ts` (its words), `src/routes/workspace.tsx`, `electron/folder-report.cjs` (repair and tidy) |
 | change or move the FRIDAY folder | `electron/root-move.cjs`, `electron/friday-paths.cjs` |
 | upload, attachment, Library | `electron/library.cjs` (keeps the file), `src/lib/friday/attachments.ts`, `src/lib/friday/library-engine.ts` |
@@ -81,7 +81,8 @@ Read and edit the one that owns the subject. The complete list, generated: [READ
 | chat | `src/lib/friday/chat-turn.ts`, `src/components/friday/ChatDock.tsx`, `src/lib/friday/chat-history.ts` |
 | voice, Auto mode, microphone, realtime | `src/lib/friday/assistant-mode.ts` (the one session), `src/lib/friday/voice-engine/`, `electron/stt.cjs`, `kernel/stt.py`; speaking: `electron/neural-voice.cjs`, `kernel/tts_chain.py`; doc [FRIDAY_VOICE_ENGINE.md](docs/FRIDAY_VOICE_ENGINE.md) |
 | wake word, hands-free | `src/lib/friday/wake-word.ts` (the name in the transcript), `src/lib/friday/wake-guard.ts`, `src/lib/friday/addressing.ts`; a trained model: `electron/wake-engine.cjs`, `kernel/wake_word.py` |
-| a page, its layout, text, colour (locked look) | `src/routes/`, `src/components/friday/`, `src/components/friday/ui.tsx`, `src/styles.css`; `src/components/friday/capability/` serves six pages at once |
+| a page, its layout, text, colour (locked look) | `src/routes/`, `src/components/friday/`, `src/components/friday/ui.tsx`, `src/styles.css` |
+| search box, filter, list toolbar, card of a list page (locked look) | `src/components/friday/capability/`: `CapabilityPage.tsx` serves six pages at once, `CapabilityToolbar.tsx` with the search box many more (`git grep -l CapabilityToolbar`) |
 | smoothness, frames, animation | `src/lib/friday/perf-governor.ts`, `src/lib/friday/frame-budget.ts`, `electron/perf-profile.cjs`; test `animation-guardrails` |
 | IPC channel | `electron/preload.cjs`, `electron/main.cjs`, `electron/ipc-budget-table.cjs` |
 | navigation, menu, tray, notification | `src/lib/friday/navigation.ts`, `electron/tray.cjs`, `src/lib/friday/notifications.ts` |
@@ -101,7 +102,7 @@ Read and edit the one that owns the subject. The complete list, generated: [READ
 | awareness, PC inventory, self-model, MCP awareness | `electron/pc-inventory.cjs`, `electron/mcp-awareness.cjs`, `src/lib/friday/brain/self-model.ts`; docs `FRIDAY_FEATURES.md`, `FRIDAY_MCP.md`; tests `pc-inventory`, `mcp-awareness-resources`, `self-model`, `pc-awareness-scrub-adversarial` |
 | intent, slots, Devanagari | `src/lib/friday/brain/lexicon.ts`, `src/lib/friday/brain-catalog.ts`; tests `intent-layers`, `intent-eval-replay`, `intent-lexicon-parity`, `devanagari-consequential` |
 | self-fix, governance, writable set | `src/lib/friday/self/governance.ts` (`PROTECTED_POLICY_FILES` stays protected); tests `self-fix-loop`, `self-fix-support`, `protected-files-writable-set` |
-| GitHub workflow, PR Validation, Actions, merge | `.github/workflows/`, `.github/actions/`, `scripts/merge-engine.cjs`, `scripts/workflow-lock.cjs`; docs `FRIDAY_GITHUB_ACTIONS.md`, `FRIDAY_MERGE_FLOW.md`; tests `ci-workflows`, `merge-engine`, `workflow-lock` |
+| GitHub workflow, PR Validation, pull request (PR), failed check, Actions, merge | what failed: `npm run pr:status -- --logs` (reads only); `.github/workflows/`, `.github/actions/`, `scripts/merge-engine.cjs`, `scripts/workflow-lock.cjs`; docs `FRIDAY_GITHUB_ACTIONS.md`, `FRIDAY_MERGE_FLOW.md`; tests `ci-workflows`, `merge-engine`, `workflow-lock` |
 | version, release, What's New | `config/friday-version.json`, `scripts/release-engine.cjs`; docs `VERSIONING.md`, `RELEASE.md`; tests `version-sync`, `release-engine` |
 | documents, registry, provenance | `scripts/docs-engine.cjs`, `scripts/check-provenance.cjs`; tests `docs-registry`, `documentation-contract`, `commit-provenance` |
 | publisher identity (protected) | `scripts/identity.cjs`, `src/lib/friday/brain/identity.ts` (`lockedIdentityFields`) |
@@ -110,7 +111,7 @@ Read and edit the one that owns the subject. The complete list, generated: [READ
 
 `core/__tests__/where.test.ts` fails when a path in this table is not there.
 
-**A new item that ships.** First look whether an action does it already (`npm run where -- <words>` reads the manifests). An action belongs in the toolkit of its subject, `tools/<category>/<toolkit>/` (`tool.json` and `index.cjs`). A skill is `skills/core/<id>/skill.json` with its `skill.mjs` or `SKILL.md`; a skill that needs files, the web or the PC also needs its case in `electron/skills.cjs`. Then `npm run docs:sync`, and `npm run arrange` once Git tracks the new files, because it records the shipped items from Git's list (`electron/legacy-items.json`).
+**A new item that ships.** First look whether an action does it already (`npm run where -- <words>` reads the manifests). An action belongs in the toolkit of its subject, `tools/<category>/<toolkit>/` (`tool.json` and `index.cjs`). A skill is `skills/core/<id>/skill.json` with its `skill.mjs` or `SKILL.md`; a skill that needs files, the web or the PC is a native one: its id in `NATIVE_IDS` (`electron/skill-runtime.cjs`), its row in `BUILTIN` and its case in `electron/skills.cjs`, and the pinned list in `core/__tests__/skills-catalog.test.ts`. The steps: [FRIDAY_CAPABILITIES.md](docs/FRIDAY_CAPABILITIES.md) section 3. The commands: section 5.
 
 ## 4. Repo map
 
@@ -168,23 +169,28 @@ Every path has exactly one class in `PATHS` (`electron/friday-contract.cjs`); se
 | New | Do |
 | --- | --- |
 | A file in a folder that is hers | Nothing to enter. Name it like its neighbours |
-| A setting or list FRIDAY brings (`config/`) | A row in `SHIPPED_CONFIG` in `electron/friday-contract.cjs`, then the commands below. It is packed by that row; `electron-builder.yml` is not edited by hand |
-| A top folder, a place for downloads, a place for his data | A row in `PATHS`, a row in the Repo map above, then the commands below |
-| A built-in skill, tool, agent, plugin, module or workflow | Its own folder in the shipped category, never in `custom`, `installed` or `saved`; `git add` it first (the list of shipped items is made from Git), then the commands below |
+| A setting or list FRIDAY brings (`config/`) | A row in `SHIPPED_CONFIG` in `electron/friday-contract.cjs`. It is packed by that row; `electron-builder.yml` is not edited by hand |
+| A top folder, a place for downloads, a place for his data | A row in `PATHS`, a row in the Repo map above |
+| A built-in skill, tool, agent, plugin, module or workflow | Its own folder in the shipped category, never in `custom`, `installed` or `saved` |
 | A document | Its row in `scripts/docs-engine.cjs`; only when no existing document owns the subject |
 
-The commands: `npm run arrange`, `npm run docs:sync`, then `npm run arrange:check` and `npm run docs:check`. The checks fail on a file without a class, a file in a place of his, the same content twice, code that nothing calls, a stray or misspelled name, and a map that is not true any more.
+**The commands, in this order:**
+
+- **With a new row in the table** (`config/`, `resources/`, a new folder or place): the row, `npm run arrange`, `git add` of the new file, `npm run docs:sync`, then `npm run arrange:check` and `npm run docs:check`. Git ignores a new name in `config/` and `resources/` until `arrange` has written the row into `.gitignore`.
+- **Without a row** (a built-in item, a file in a folder of hers, a document): `git add` of the new files, `npm run arrange`, `npm run docs:sync`, then the same two checks. `arrange` records the shipped items from Git's list (`electron/legacy-items.json`), so an item Git does not know yet is left out.
+
+The checks fail on a file without a class, a file in a place of his, the same content twice, code that nothing calls, a stray or misspelled name, and a map that is not true any more.
 
 ## 6. Locked and verified
 
-What [AGENTS.md](AGENTS.md) locks, file by file. The runs behind it, with their dates: [FRIDAY_STATE.md](FRIDAY_STATE.md), Verified on the owner's PC.
+What [AGENTS.md](AGENTS.md) locks, file by file; `npm run where -- <path>` reads this table. The runs behind it, with their dates: [FRIDAY_STATE.md](FRIDAY_STATE.md), Verified on the owner's Windows PC.
 
 | Area | Files | What pins it |
 | --- | --- | --- |
 | Install, uninstall, reinstall (Setup and portable EXE) | `installer/build/`, `electron/app-uninstall.cjs`, `electron-builder.yml` | `core/__tests__/clean-install-contract.test.ts`, `core/__tests__/uninstall-contract.test.ts`, `core/__tests__/github-release-installer.test.ts` |
 | The EXE app: boot and working | `electron/bootstrap.cjs`, `electron/main.cjs` | `core/__tests__/bootstrap-entry.test.ts`, `core/__tests__/clean-install-contract.test.ts` |
 | Setup, Doctor, build (the CMD chain) | the files of `config/cmd-chain-lock.json` and the helpers they load; output and rules in [FRIDAY_BUILD_AND_RELEASE.md](docs/FRIDAY_BUILD_AND_RELEASE.md), The Windows CMD chain | `config/cmd-chain-lock.json`, `core/__tests__/cmd-chain-lock.test.ts` |
-| Update and rollback | the files of `config/update-flow-lock.json`, `electron/update-safety.cjs` | `config/update-flow-lock.json`, `core/__tests__/safe-update.test.ts` |
+| Update and rollback | the files of `config/update-flow-lock.json`, `electron/update-safety.cjs`, `electron/updater.cjs` | `config/update-flow-lock.json`, `core/__tests__/safe-update.test.ts` |
 | GitHub workflows and the official publish path (FRIDAY Release) | `.github/workflows/`, `.github/actions/`, `scripts/release-engine.cjs` | `config/workflow-lock.json` |
 | The look | `src/styles.css`, `src/components/`, `src/routes/`, `src/lib/friday/navigation.ts`, `public/` | `core/__tests__/ui-control-parity.test.ts`, `core/__tests__/navigation-registry.test.ts`, `core/__tests__/ui-live-honesty.test.ts` |
 | The rulebook | `AGENTS.md`, `CLAUDE.md` | `config/agents-lock.json` |
@@ -722,7 +728,7 @@ One Unicode term contract in `src/lib/friday/brain/retrieval.ts` serves kernel a
 
 - **Write.** A turn is kept as an episode. `brain/memory-capture.ts` reads candidate facts (`memory-extract.ts`: rules first, an optional local model second). `gateWrite` in `memory-policy.ts` decides store, ask or refuse by the dial. `admitMemory` finds doubles and what it replaces. `memory.remember` is the one door (forgotten fingerprint, off the record, untrusted origin; a private row goes to `electron/memory-vault.cjs`). `self/memory-store.ts` then copies the row to `kernel/memory_store.py` (SQLite with FTS5, behind `memory.store.mode`), and `kernel/memory_mirror.py` rebuilds the Markdown files.
 - **Recall.** `brain/memory-recall.ts` joins the hot cache, the kernel's text search and the vector index inside a time budget; `memory-fabric.ts` governs the result (scope, tombstones, sensitive rows removed for a cloud turn), cut at the end of a row. The vector index has a version stamp and starts at boot (`vector-index-boot`). The score floors (`RECALL_FLOOR_CHROMA`, `RECALL_FLOOR_NUMPY` in `kernel/memory.py`) are starting values, not measured on real Hindi data. Each chunk of the folder index has its own privacy screen.
-- **Forget.** `purgeMemory` removes every copy, in the backup and the vector index too, and `state:scrub` cleans state files and snapshots (`memory-forget-backup`).
+- **Forget.** `purgeMemory` removes it from every live store, both snapshots, the daily copies and the vector index; `state:scrub` cleans the state files (`memory-forget-backup`). The two copies it does not reach stand in the [storage contract](docs/FRIDAY_STORAGE_CONTRACT.md#8-durable-stored-state), section 8.
 - No timer of its own: the nightly tidy-up (`self/memory-consolidator.ts`) and the mirror run on the shared background poller. The planner's lessons are capped and untrusted. The everyday answers never claim an action they did not run (`everyday-intercepts`).
 - Files and durability: [docs/FRIDAY_STORAGE_CONTRACT.md](docs/FRIDAY_STORAGE_CONTRACT.md).
 

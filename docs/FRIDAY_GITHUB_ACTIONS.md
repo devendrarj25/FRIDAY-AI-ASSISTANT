@@ -4,7 +4,7 @@ _FRIDAY - AI ASSISTANT. A Private, Autonomous and Self Learning OS Based on Loca
 
 **Current shipping version: 1.3.5.7**
 
-Every workflow under `.github/workflows` and every composite action under `.github/actions`: what starts it, what it may do, how a pull request is validated, how a release is built and published, how dependencies move, and which owner settings the automation needs. It is for the owner and for anyone who changes a workflow. The path into `main` is [FRIDAY_MERGE_FLOW.md](FRIDAY_MERGE_FLOW.md), the publish clicks are [RELEASE.md](../RELEASE.md), what goes into the EXE is [FRIDAY_BUILD_AND_RELEASE.md](FRIDAY_BUILD_AND_RELEASE.md). Only the owner runs these jobs.
+Every workflow under `.github/workflows` and every composite action under `.github/actions`: what starts it, what it may do, how a pull request is validated, how a release is built and published, how dependencies move, and which owner settings the automation needs. It is for the owner and for anyone who changes a workflow. The path into `main` is [FRIDAY_MERGE_FLOW.md](FRIDAY_MERGE_FLOW.md), the publish clicks are [RELEASE.md](../RELEASE.md), what goes into the EXE is [FRIDAY_BUILD_AND_RELEASE.md](FRIDAY_BUILD_AND_RELEASE.md). Who may start them: [section 4](#4-who-may-start-a-workflow).
 
 ## Contents
 
@@ -37,9 +37,9 @@ Every workflow under `.github/workflows` and every composite action under `.gith
 | Publishing | FRIDAY Release and FRIDAY Test Build, both draft first, both read the files back | 8, 9 |
 | Tool versions | The newest release at every run; only the gitleaks image is pinned | 12 |
 
-**What hosted runs have shown** (read from the run history on 2026-12-26; the runs themselves: [FRIDAY_STATE.md](../FRIDAY_STATE.md), GitHub automation):
+**What hosted runs have shown** (read from the run history on 2026-12-26; the runs themselves: [AUDIT.md](../AUDIT.md), section 4):
 
-- **PR Validation** is green in every job of a code change, the Windows jobs included.
+- **PR Validation** has been green in every job of a code change, the Windows jobs included (run 676, 2026-12-25).
 - **FRIDAY Release** published 1.3.5.7 on 2026-12-16 with `publish`, `confirm` and `cleanup` green: draft first, eight files, read back. That run resumed a merged version, so `prepare` to `verify-main` did not run in it.
 - **FRIDAY Test Build** published a TEST prerelease the same day.
 - **Dependabot**, Maintenance Cleanup, Branch Cleanup, Main Safety Recovery, Auto Recover and Health Weekly run green. Repository Control ran `delete-branch`.
@@ -156,7 +156,7 @@ These run before `npm ci`, so a mistake shows within about a minute.
 
 ### The documentation repair
 
-When the documents or the version are out of sync, `static` repairs them (documents and empty `.gitkeep` files only, never code, never `npm audit fix`) and pushes one commit to the branch of a same-repository pull request. A push by a workflow starts no new run, so the run publishes its status on both commits. The repair runs without a token; only the push step has one. A run cancelled between the push and the status loses nothing: a rerun finds the repair in place.
+When the documents or the version are out of sync, `static` repairs them (documents, empty `.gitkeep` files, and the version files the release engine writes: `package.json`, `package-lock.json`, `src/lib/friday/version.ts`, `LICENSE`, `config/friday-version.json`, `installer/build/friday-version.nsh`; nothing else, never `npm audit fix`) and pushes one commit to the branch of a same-repository pull request. A push by a workflow starts no new run, so the run publishes its status on both commits. The repair runs without a token; only the push step has one. A run cancelled between the push and the status loses nothing: a rerun finds the repair in place.
 
 ### The same gates on your machine
 

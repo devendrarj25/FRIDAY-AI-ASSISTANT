@@ -58,7 +58,7 @@ One topic per file. If you need another topic, open its document. Do not paste i
 | Document | Answers | For |
 | --- | --- | --- |
 | [FRIDAY_STATE.md](../FRIDAY_STATE.md) | What FRIDAY is today: snapshot, counts, binding decisions, the owner's runs, what is unverified, gaps, next work | contributors (current facts, after the working rules) |
-| [AGENTS.md](../AGENTS.md) | Working rules: one pull request, the owner runs every workflow and merges, keep what works, same-change tests and docs | contributors and automation |
+| [AGENTS.md](../AGENTS.md) | Working rules: one pull request, the owner merges and starts workflows by hand, keep what works, same-change tests and docs | contributors and automation |
 
 ## 6. Document roles
 

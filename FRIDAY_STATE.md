@@ -36,7 +36,7 @@ FRIDAY is a private, local-first Windows desktop assistant: Electron and React i
 | npm encoding | `1.3.5` (`package.json`), never compared as an update identity |
 | Epoch | 2 / `friday-2` |
 | Next public revision | `1.3.5.8`, not bumped until the owner asks |
-| Work in hand | Branch `upgrade/capabilities-and-app-layout`: one table for every place in the FRIDAY folder, one life cycle for all capabilities, the split pages, and the documents. Linux only, no hosted run yet |
+| Work in hand | Branch `upgrade/capabilities-and-app-layout`: one table for every place in the FRIDAY folder, one life cycle for all capabilities, the split pages, and the documents. Its newest hosted run is red in three test shards, repaired since and not run again ([AUDIT.md](AUDIT.md) section 4) |
 | Supported PC | Windows 11 (build 22000, every edition), 8 GB of RAM, no graphics card needed. Planning counts at most 64 GB |
 | The owner's PC | Windows 11, i7-10870H, RTX 2060 6 GB, 15.8 GB of RAM, a 240 Hz panel. Chat tier `gpu-6` |
 
@@ -83,9 +83,9 @@ Build output and run state (`release/`, `dist-desktop/`, `.venv/`, `.friday-dev/
 
 Eleven workflow files and four composite actions (`checkout`, `friday-node`, `python`, `friday-build`). Triggers, jobs and guarantees: [docs/FRIDAY_GITHUB_ACTIONS.md](docs/FRIDAY_GITHUB_ACTIONS.md). The last run of each workflow: [AUDIT.md](AUDIT.md), section 4.
 
-- The owner starts every workflow and merges every pull request; an agent never does ([AGENTS.md](AGENTS.md), Actions, pull, and merge).
+- The owner starts by hand what is started by hand and merges the work pull requests; schedules, pull requests and the two bots start the rest; an agent never does either ([AGENTS.md](AGENTS.md), Actions, pull, and merge).
 - GitHub workflows may be changed with care, and no second yes is asked, when the task's own work needs it. A tidy is never a need. They are verified and hash-locked; the same change records the new hashes with `node scripts/workflow-lock.cjs --write`.
-- The newest PR Validation read is green in every job, Windows jobs included (run 676). FRIDAY Release and FRIDAY Test Build ran green when 1.3.5.7 was published. The next scheduled Security Scan has to confirm the repair of its last red run.
+- The last PR Validation that was green in every job, Windows jobs included, is run 676. The newest, run 679 on the branch in work, is red in three test shards ([AUDIT.md](AUDIT.md) section 4). FRIDAY Release and FRIDAY Test Build ran green when 1.3.5.7 was published. The next scheduled Security Scan has to confirm the repair of its last red run.
 - Two behaviours that are no fault. A pull request merged seconds after it is marked ready finds a head `main` already holds: the step "Branch contains the current main" then passes with a notice, and still fails a branch that is really behind. Wait for the run to finish and merge through Safe Merge.
 
 ## Deliberate design decisions
@@ -213,7 +213,7 @@ His own runs, newest first. A change made after a run is unverified until he run
 | --- | --- | --- |
 | 2026-12-20 | `npm run update:root:build` in a folder without `.git`, setup, Doctor and build: update and build READY, `SETUP PASS`, `DOCTOR PASS`; in the evening all three once more in a fresh folder | 1.3.5.7 |
 | 2026-12-19 | Setup, Doctor and build in a fresh folder, all three passed | 1.3.5.7 |
-| 2026-12-16 | The packed `FRIDAY.exe` boots, opens and works; install and uninstall again; `npm run update:root:build` (57 checks); PR Validation, FRIDAY Test Build and FRIDAY Release, which published 1.3.5.7 | 1.3.5.7 |
+| 2026-12-16 | The packed `FRIDAY.exe` boots, opens and works; install and uninstall again; `npm run update:root:build` in a folder without `.git` (57 checks); PR Validation, FRIDAY Test Build and FRIDAY Release, which published 1.3.5.7 | 1.3.5.7 |
 | 2026-12-15 | Install, uninstall with keep data, uninstall with erase all data; setup 11 of 11, Doctor 10 of 10, build 57 checks; `npm run update:root` from GitHub | 1.2.5.7 |
 | 2026-12-14 | Setup with every download in one run, Doctor, build (57 checks, Setup and Portable built, the packed app booted) | 1.2.5.7 |
 
@@ -221,7 +221,7 @@ Voice did not work as it should on his PC in the sessions of 2026-12-16, 2026-12
 
 ### Not run, therefore unverified
 
-Everything built since those runs has Linux evidence only: unit tests, kernel tests, the development app under a virtual display, Wine for Setup and the uninstaller, PowerShell 7 for the scripts. **None of it ran on Windows, in the packaged app, on an NVIDIA card, with a real microphone and speaker, or with a live account.** What only such a run can show:
+Everything built since those runs has evidence from Linux only (unit tests, kernel tests, the development app under a virtual display, Wine for Setup and the uninstaller, PowerShell 7 for the scripts), and up to the head of the newest hosted run also from GitHub's Windows runners ([AUDIT.md](AUDIT.md) section 4: tests, the CMD chain, boot, install, update, uninstall). **None of it ran on the owner's PC, on an NVIDIA card, with a real microphone and speaker, or with a live account, and nobody has used the packaged app by hand since.** What only such a run can show:
 
 **Setup, Doctor, build**
 
@@ -338,7 +338,6 @@ Rules: [docs/FRIDAY_STORAGE_CONTRACT.md](docs/FRIDAY_STORAGE_CONTRACT.md).
 - After "Copy my data" the program stays in the old folder until the next update or Setup. Until then "erase all data" removes only the program, says so and names both folders.
 - `update:root` without `--build` installs no Python packages and says so; the next build or start of the app does. The Git route runs no `npm ci` for a missing `node_modules` alone.
 - A mere start of the app does not exchange an environment that holds both CUDA families; setup step 5, Doctor or the Install Manager does.
-- A skill he put into the folder by hand is off after the update until he tests it once.
 - FRIDAY Test starts with an empty database; what it wrote before lies mixed in the production database. In SQLite memory mode a restore from a daily copy can bring back a row removed without "forget" since that copy.
 - The launcher path in another program's MCP settings is wrong after a move; the MCP page shows the right one. Icons he imported long ago into `resources/icons` stay when he erases data and keeps the source.
 - `update:root` closes FRIDAY's own console too when it was started from `FRIDAY.exe` (only its own and the parent process are excluded), names a reset time in UTC, and has synchronous Git steps that only the spinner thread covers. `update:app` ends without a table. A conflict preview for a merge needs Git 2.38.
@@ -484,7 +483,7 @@ What each does: [docs/FRIDAY_FEATURES.md](docs/FRIDAY_FEATURES.md).
 - **HUD.** The whole circuit renders again on each 15 s kernel poll. The breathing animation rests at scale 0.957, so small logo marks elsewhere look up to 4.3% smaller at the low point (Start here).
 - **Main process.** `ollamaHeldFromManifests` reads the disk synchronously while Ollama is down (cached 60 s), `inventory:read` too, the capability index writes `markVerified` and its fingerprint synchronously, and a scan of a big model folder starts every stat at once. A stall label is the last work that marked itself and can name the wrong cause. Bursts of 175 to 605 ms at `module:finetune` were measured.
 - **Start-up.** The first start's tier comes from RAM and cores, a later one from the saved plan, so one PC can start lighter once. The splash ends after 90 s, the interface recovery's worst case is about 125 s. The home route has a source budget (`core/__tests__/home-route-graph.test.ts`), because the voice code (about 270 KB) is reached statically.
-- **Doctor in the app.** On a PC without a graphics card the row GPU / VRAM counts as a failed check. The Voice stack row says "no-microphone NOT READY" while Auto rests. The Node.js label "LTS" can stand on a Current release. The permission guide and the Doctor can warn twice about one thing. No row shows the database health of `kernel.status`.
+- **Doctor in the app.** On a PC without a graphics card the row GPU / VRAM counts as a failed check. The Voice stack row says "no-microphone NOT READY" while Auto rests. The Node.js label "LTS" can stand on a Current release. The permission guide and the Doctor can warn twice about one thing.
 - **Install Manager.** Category names can differ between the overview and the tables. The Noto row says 2.006 (app text, Owner). Its table offered Install on a row the fit marks unsupported. Ollama and LM Studio start through two paths (`electron/tool-services.cjs`, `electron/models.cjs`).
 - **Chat.** A repaired answer clears the first one instead of replacing it in place. Images in chat are read by the local diagram reader only. A tool that reports no trace step shows its stage name; there is no percentage for a file job. A line Auto took for room talk is only in the heard log.
 - **Text size.** How each page looks from 80 to 160 percent was not checked page by page; icon-only chat controls and the graphic have fixed sizes. The Install Manager and Models tables are not virtualised (a hitch of up to 80 ms in software drawing). Plain `<button>` handlers with `void` show no spinner.
@@ -620,7 +619,7 @@ What is found and not built, by area. An entry leaves when it is built and teste
 Every research decision with its source stands in [docs/FRIDAY_VOICE_ENGINE.md](docs/FRIDAY_VOICE_ENGINE.md).
 
 - **After his recordings.** Set every threshold from them (the lines of doubt too: 0.85 for the language, -0.5, -0.7 and -1.0 for the score); Ear Swift against Apex; the A/B of the clean-up (`python kernel/ears_eval.py --denoise-ab`), of the ears (`npm run voice:bench`) and of `large-v3-turbo`; read the shadow counts before the turn engine, Smart Turn (250 ms instead of 700 ms) or the barge-in detector decides anything; the 30-minute soak and the 6-hour wake soak (`scripts/wake-soak-eval.py`, 60 positives); echo loss on his speakers and a headset; then decide on instant acknowledgement, early start, live words, live wake and quicker first lines.
-- **Wake.** A trained "Friday" on FRIDAY's own pipeline (`scripts/train-friday-wake.py`), not the unused `pymicro-wakeword`; a second-chance window; a measured speech length for the guard; Devanagari spellings of the name checked against the ear.
+- **Wake.** A trained "Friday" on FRIDAY's own pipeline (`scripts/train-friday-wake.py`), not the unused `pymicro-wakeword`; switching on the second-chance window that stands ready in `src/lib/friday/wake-guard.ts` (`nearBand`, 0 today; it needs readings of the scorer); a measured speech length for the guard; Devanagari spellings of the name checked against the ear.
 - **Hearing.** Silero fed by the AudioWorklet, and the level loop from it instead of the frame (only its clock may change, never a threshold; it needs a real microphone to judge); why the level meter reads silence while the ear hears words; a check of the volume levelling (`speech-dsp.ts`, up to 8 times gain); `resampleFir` in place of `boxcarDecimate`; a second worker for long files; cancel of a raced final reading; a critical rule on memory only, so that video memory never frees the live ear; a RAM check for a bigger size; one `micHealth()` for the five fault classifiers; the label of the microphone kept, so that a changed device id is found again; a compare mode in the mic test; YAMNet room tagging; a personal VAD; PC sound as echo reference (needs a security review).
 - **Ears.** A streaming English ear through sherpa-onnx (ADAPT), AlignAtt partials, an AEC3-style suppressor in place of `pyrnnoise`, the mixed-language error rate (PIER) with Fleurs Hindi as the unattended set, Hindi partial words, a Roman step for the Hindi ear and a Devanagari one for the screen (IndicXlit or a table, ADAPT), "haan" and "हाँ" as one word in the duplicate check, whisper.cpp with Vulkan for AMD and Intel, Qwen3-ASR, small and base as pack members, `hi` locked for a Hinglish choice (needs data), the kernel's `--cuda-probe` used by setup, a machine code for each idle state of the worker. `onnx-asr`, `faster-whisper` and `openwakeword` leave the requirements only after parity on his PC.
 - **Speaking.** A cheaper first clause: vocoder chunks (11% gain) and a lead fragment (9.6%) were measured and rejected against a bar of 25%; next is a cheaper flow estimator or prepared openers. Steps 3 or 4, the blend F2/F1/F4 and the int8 voice are for his ear. Pause other media while she speaks; a general quiet-hours gate; a voice pick and a working runner for Kokoro; years in English dates; a female Roman-Hinglish voice; a lexicon grown from her own replies, units (km, GB) and names; own-voice cloning only from his recordings with its own consent; no copied voice.
@@ -632,7 +631,7 @@ Every research decision with its source stands in [docs/FRIDAY_VOICE_ENGINE.md](
 
 ### Brain: memory, recall, context, agents and autonomy
 
-The phased plan R0 to R11 with its state is [docs/FRIDAY_MASTER_ROADMAP.md](docs/FRIDAY_MASTER_ROADMAP.md); read it before Brain, voice or model work and check its models, licences and prices again.
+The phased plan R0 to R11 with its state is [docs/FRIDAY_MASTER_ROADMAP.md](docs/FRIDAY_MASTER_ROADMAP.md); read it before Brain, voice or model work and check its models, licences and prices again. The Brain's own ordered steps: [docs/FRIDAY_BRAIN.md](docs/FRIDAY_BRAIN.md) section 11.
 
 - **From his real use.** Every misunderstood request (typed and spoken) into `slot-understanding.test.ts` and every missed self question into `self-questions.test.ts`; then the calibration table, the equivalent words, the comfort lines, the router words of the core skills. Grow the held-out set far past 23 phrases before any accuracy claim, and drop the example tier if it keeps deciding wrongly.
 - **Memory.** `forCloud: false` for a turn answered here; Roman and Devanagari folded for recall; a multilingual embedder; one list instead of two, without the per-turn notes; history for a changed value without a number or a name; rows the client never pushed; a nightly consolidation; a Hinglish recall set of 240 pairs; a cross-encoder measured on his memories.
@@ -680,7 +679,6 @@ The phased plan R0 to R11 with its state is [docs/FRIDAY_MASTER_ROADMAP.md](docs
 
 ### Tests, evidence and documents
 
-- A test that every npm command named in [INSTALL.md](INSTALL.md) exists in `package.json`, and a link and anchor check over all documents (today INSTALL.md's own anchors only).
 - The 39 unused values in CommonJS files and the 343 click handlers that return a promise (style only).
 - The What's New sentence is composed by `buildSummary` in `scripts/release-engine.cjs`, which puts the first commit subject after "adds"; a subject that begins with a verb reads badly. The CHANGELOG header is written by the same engine, so another header needs his yes to that constant.
 - A budget test for the number of processes started at boot.
@@ -688,7 +686,7 @@ The phased plan R0 to R11 with its state is [docs/FRIDAY_MASTER_ROADMAP.md](docs
 ## Coming back after a gap
 
 1. `git fetch origin` (it only reads; nothing is pulled onto `main`).
-2. Go on with the open draft pull request's branch, or with none open make one branch from `origin/main` with a prefix of [CONTRIBUTING.md](CONTRIBUTING.md) ([AGENTS.md](AGENTS.md), Upgrade flow).
+2. Go on with the branch of the open work pull request, draft or not; with none open make one branch from `origin/main` with a prefix of [CONTRIBUTING.md](CONTRIBUTING.md) ([AGENTS.md](AGENTS.md), Upgrade flow).
 3. `npm ci`, then `npm run preflight`. `npm run test:fast` runs the tests for the diff, `npm run resume` says what is broken, `npm run pricing:status` says how old the pricing snapshot is.
 4. Read as always: [AGENTS.md](AGENTS.md), this file, [ARCHITECTURE.md](ARCHITECTURE.md), the owning document.
 

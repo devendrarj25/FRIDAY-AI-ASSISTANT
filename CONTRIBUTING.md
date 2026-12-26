@@ -44,9 +44,9 @@ Pushing to the open pull request is allowed, and GitHub may start a workflow fro
 
 ## 3. Working rule
 
-Inspect, change only what the task needs, integrate, then test. One implementation for each feature. Do not remove a working feature or invent a parallel path. Classify a change with the route table in [docs/FRIDAY_CHANGE_CONTROL.md](docs/FRIDAY_CHANGE_CONTROL.md).
+Inspect, change only what the task needs, integrate, then test. One implementation for each feature. Do not remove a working feature or invent a parallel path. Classify a change with the gate in [docs/FRIDAY_CHANGE_CONTROL.md](docs/FRIDAY_CHANGE_CONTROL.md) and find its owner in [ARCHITECTURE.md](ARCHITECTURE.md), Which file owns what work.
 
-**Where a file goes** is decided by one table, `PATHS` in `electron/friday-contract.cjs`. Put it into a folder of FRIDAY's, never into one of the owner's. A new name in `config/` or `resources/` and a new top folder need a row first, then `npm run arrange`. `npm run arrange:check` names a file that is misplaced, double, dead or misnamed. How to look a place up: [ARCHITECTURE.md](ARCHITECTURE.md); what each class means: [docs/FRIDAY_STORAGE_CONTRACT.md](docs/FRIDAY_STORAGE_CONTRACT.md).
+**Where a file goes** is decided by one table, `PATHS` in `electron/friday-contract.cjs`. Put it into a folder of FRIDAY's, never into one of the owner's. A new name in `config/` or `resources/` and a new top folder need a row first. `npm run arrange:check` names a file that is misplaced, double, dead or misnamed. How to look a place up, and the commands for a new thing in their order: [ARCHITECTURE.md](ARCHITECTURE.md), sections 1 and 5; what each class means: [docs/FRIDAY_STORAGE_CONTRACT.md](docs/FRIDAY_STORAGE_CONTRACT.md).
 
 **What is locked:** the look of FRIDAY, `AGENTS.md`, and the areas the owner verified on his Windows PC. Editing a hash-locked file fails `npm test` until the same change records the new hash. Which files, and when a change is allowed: [AGENTS.md](AGENTS.md) → Locked and verified, and Changing something that already works.
 
@@ -56,6 +56,7 @@ Inspect, change only what the task needs, integrate, then test. One implementati
 - Python: `node scripts/setup-python.cjs` (live venv).
 - Electron: `node scripts/ensure-electron.cjs`.
 - Install with `npm ci`, so `package-lock.json` decides.
+- A cloud machine: `bash scripts/cloud-agent-install.sh` (`npm ci`, Python, Electron, the runtime folders; on Ubuntu also Python, SQLite and Git up to `config/toolchain-versions.json`), then `bash scripts/cloud-agent-start.sh` (the page server on port 8080 and the kernel on port 8765, in tmux sessions). `scripts/cloud-agent-path.sh` selects a fitting Node.js when the first one on `PATH` is too old.
 
 ```bash
 npm run preflight        # the cheap gates in one table

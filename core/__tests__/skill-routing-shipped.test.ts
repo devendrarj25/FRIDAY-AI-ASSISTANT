@@ -67,8 +67,10 @@ describe("the shipped skills", () => {
         seen.set(name, skill.id);
       }
     expect(twice).toEqual([]);
+    // The native ones are done by the main process and have no sentences of their own.
+    expect(skills.filter((skill) => !skill.builtin).length).toBeGreaterThan(80);
     const thin = skills
-      .filter((skill) => skill.dir?.includes("custom") && !skill.builtin)
+      .filter((skill) => !skill.builtin)
       .filter((skill) => {
         const phrases = skill.phrases ?? [];
         const hindi = phrases.filter((one) => /[\u0900-\u097f]/.test(one)).length;

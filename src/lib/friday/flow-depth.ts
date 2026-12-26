@@ -29,7 +29,9 @@ import {
   type FlowRisk,
   type FlowRunEvent,
 } from "./flow-graph";
-export { exportPdf } from "./flow-pdf";
+/** The drawing as a PDF. The writer comes with the first export, not with the first screen. */
+export const exportPdf = async (graph: FlowGraph): Promise<Uint8Array> =>
+  (await import("./flow-pdf")).exportPdf(graph);
 
 export const CANVAS_MODES = [
   "flowchart",

@@ -30,7 +30,7 @@ import {
   resolveTypedSlot,
   setSlotResolvers,
 } from "../../src/lib/friday/brain/slot-understanding";
-import { layoutFolders } from "../../src/lib/friday/brain/slot-resolvers";
+import { layoutFolders, loadLayout } from "../../src/lib/friday/brain/slot-resolvers";
 
 afterEach(() => {
   resetSlotMemory();
@@ -248,7 +248,8 @@ describe("typed awareness slots", () => {
     folder: () => layoutFolders(),
   };
 
-  it("resolves an app, a model, a runner and a folder against the real registries", () => {
+  it("resolves an app, a model, a runner and a folder against the real registries", async () => {
+    await loadLayout();
     setSlotResolvers(registries);
     expect(resolveTypedSlot(readSlots("notepad kholo"))?.value).toBe("Notepad");
     expect(resolveTypedSlot(readSlots("use llama model"))?.value).toBe("Llama 3.2 3B");
@@ -276,7 +277,8 @@ describe("typed awareness slots", () => {
     expect(resolveTypedSlot(readSlots("zzzunknown kholo"))).toBeNull();
   });
 
-  it("the folder list is relative to the root and holds no user path", () => {
+  it("the folder list is relative to the root and holds no user path", async () => {
+    await loadLayout();
     const folders = layoutFolders();
     expect(folders.length).toBeGreaterThan(5);
     for (const folder of folders) expect(folder).not.toMatch(/^[a-z]:|^\/|\.\./i);

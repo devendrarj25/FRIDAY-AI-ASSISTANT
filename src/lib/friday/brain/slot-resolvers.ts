@@ -8,7 +8,6 @@
  * fits more than one entry stays unresolved and is asked about; nothing is guessed.
  */
 
-import structure from "../../../../config/project-structure.json" with { type: "json" };
 import { runtimeSnapshot } from "../capability-runtime";
 import { modelRegistry } from "../model-registry";
 import { visibleRunners } from "../runner-status";
@@ -17,8 +16,14 @@ import { setSlotResolvers, type SlotResolvers } from "./slot-understanding";
 
 type Layout = { trees?: Record<string, { folders?: string[] }> };
 
+/** The layout names every place of the root and is far too big for the first screen: it comes right after the brain starts. */
+let layout: Layout = {};
+export async function loadLayout(): Promise<void> {
+  layout = (await import("../../../../config/project-structure.json")).default as Layout;
+}
+
 /** The folders of the source layout, relative to the FRIDAY root, with no user path in them. */
-export function layoutFolders(layout: Layout = structure as Layout): string[] {
+export function layoutFolders(): string[] {
   const out = new Set<string>();
   for (const tree of Object.values(layout.trees ?? {}))
     for (const folder of tree.folders ?? [])
@@ -42,4 +47,6 @@ export function slotResolvers(): SlotResolvers {
 /** Called once when the brain starts. */
 export function installSlotResolvers(): void {
   setSlotResolvers(slotResolvers());
+  // Without it a folder is not recognised by name, and she asks: never a reason to stop the start.
+  void loadLayout().catch(() => undefined);
 }

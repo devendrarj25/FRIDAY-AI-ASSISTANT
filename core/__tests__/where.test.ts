@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 type Found = Record<
   | "routes"
   | "nearRoutes"
+  | "subjects"
   | "features"
   | "near"
   | "shipped"
@@ -25,6 +26,8 @@ type At = {
   usedFrom: string;
   update: string;
   locks: string[];
+  areas: string[];
+  lockedCallers: string[];
   code: string[];
   tests: string[];
   documents: string[];
@@ -57,6 +60,9 @@ beforeAll(() => {
   write(
     "ARCHITECTURE.md",
     "## 3. Which file owns what work\n\n| Signal | Owner |\n| --- | --- |\n| lamp, light | `electron/lamp.cjs` |\n\n" +
+      "## 2. Which document owns what\n\n| Question | Document |\n| --- | --- |\n| The dark, next work | SECURITY.md |\n\n" +
+      "## 6. Locked and verified\n\n| Area | Files | Pin |\n| --- | --- | --- |\n" +
+      "| Lighting | the files of `config/cmd-chain-lock.json` | t |\n| Rooms | `src/`, `kernel/main.py` | t |\n\n" +
       "## Rules\n\n| Rule | Text |\n| --- | --- |\n| lamp rule | no owner |\n",
   );
   write("src/room.ts", 'export const title = "Quiet corner";\n');
@@ -64,6 +70,10 @@ beforeAll(() => {
     "tools/home/bulb/tool.json",
     '{ "id": "home.bulb", "actions": { "dim": { "phrases": ["soften {x}"] }, "off": {} } }\n',
   );
+  write("package.json", "{}\n");
+  write("config/update-flow-lock.json", '{ "files": { "package.json#scripts.x": "0" } }\n');
+  write("scripts/clamp.cjs", "// clamp the PrBox, approve\n");
+  write("skills/home/sun/skill.json", '{ "name": "Sun", "summary": "Softens the light" }\n');
   write("tools/home/fan/tool.json", '{ "id": "home.fan", "actions": {} }\n');
   write("core/__tests__/bulb.test.ts", 'use("bulb");\n');
   write("core/__tests__/fan.test.ts", 'read("tool.json"); use("bulbous");\n');
@@ -109,6 +119,45 @@ describe("npm run where", () => {
     expect(where.whereWords(["lamp", "switch"], { root }).features).toHaveLength(1);
   });
 
+  it("names the locked area of a path from the map, with or without a hash", () => {
+    const area = (file: string) => where.wherePath(file, { root }).areas;
+    expect(area("electron/lamp.cjs")).toEqual(["Lighting"]);
+    expect(area("src/room.ts")).toEqual(["Rooms"]);
+    expect(area("kernel/main.py")).toEqual(["Rooms"]);
+    expect(area("kernel/dose.py")).toEqual([]);
+    expect(where.describe(["src/room.ts"], { root })).toContain("LOCKED:  Rooms (ARCHITECTURE.md");
+    // A lock over some lines of a file says so, and a file a locked one names is told as such.
+    expect(where.wherePath("package.json", { root }).locks).toEqual([
+      "config/update-flow-lock.json (parts of it)",
+    ]);
+    write("electron/lamp.cjs", 'require("./lamplight.cjs");\n');
+    expect(where.wherePath("electron/lamplight.cjs", { root }).lockedCallers).toEqual([
+      "electron/lamp.cjs",
+    ]);
+    write("electron/lamp.cjs", "module.exports = {};\n");
+  });
+
+  it("takes a word from its beginning: a part of a name counts, the inside of a word does not", () => {
+    const code = (word: string) => where.whereWords([word], { root }).code;
+    expect(code("clamp")).toEqual(["scripts/clamp.cjs (1)"]);
+    expect(where.whereWords(["lamp"], { root }).files).not.toContain("scripts/clamp.cjs");
+    expect(code("box")).toEqual(["scripts/clamp.cjs (1)"]);
+    expect(code("rove")).toEqual([]);
+    expect(code("app")).toEqual([]);
+  });
+
+  it("names the owner document, says when no owner fits, and how a cut list is seen whole", () => {
+    expect(where.whereWords(["next"], { root }).subjects).toEqual([
+      "The dark, next work -> SECURITY.md",
+    ]);
+    expect(where.describe(["next"], { root })).toMatch(/^Owner document:/);
+    expect(where.describe(["corner"], { root })).toMatch(/^No owner area and no owner document/);
+    for (let n = 0; n < 14; n += 1) write(`src/wide-${n}.ts`, "");
+    execFileSync("git", ["add", "-A"], { cwd: root });
+    expect(where.describe(["wide"], { root })).toContain("and 2 more: npm run where -- wide --all");
+    expect(where.describe(["wide", "--all"], { root }).match(/wide-\d+\.ts/g)).toHaveLength(14);
+  });
+
   it("calls a near row near, and says plainly when nothing fits", () => {
     const found = where.whereWords(["lamp", "volcano"], { root });
     expect(found.features).toEqual([]);
@@ -120,19 +169,51 @@ describe("npm run where", () => {
       "Lamp switching\n    file: electron/lamp.cjs\n    test: lamp.test.ts",
     );
     expect(where.describe([".\\electron\\lamp.cjs"], { root })).toContain(
-      "LOCKED:  config/cmd-chain-lock.json",
+      "LOCKED:  Lighting (ARCHITECTURE.md, Locked and verified); hash in config/cmd-chain-lock.json",
     );
   });
 
   it("finds the action of a shipped item, the words in the code, and the tests of one item only", () => {
-    for (const words of [["soften"], ["bulb", "soften"]])
-      expect(where.whereWords(words, { root }).shipped).toEqual(["tools/home/bulb/tool.json: dim"]);
+    expect(where.whereWords(["bulb", "soften"], { root }).shipped).toEqual([
+      "tools/home/bulb/tool.json: dim",
+    ]);
+    // What an item calls itself comes before one of its sentences.
+    expect(where.whereWords(["soften"], { root }).shipped).toEqual([
+      "skills/home/sun/skill.json: Softens the light",
+      "tools/home/bulb/tool.json: dim",
+    ]);
     expect(where.whereWords(["corner", "quiet"], { root }).code).toEqual(["src/room.ts (1)"]);
     expect(where.wherePath("tools/home/bulb/tool.json", { root }).tests).toEqual([
       "core/__tests__/bulb.test.ts",
     ]);
     // No hash lock is not "free to change".
-    expect(where.describe(["kernel/dose.py"], { root })).toContain("locked by the rulebook");
+    expect(where.describe(["kernel/dose.py"], { root })).toContain(
+      "locked as a whole all the same",
+    );
+  });
+
+  it("leads the words agents tried in vain to an owner", () => {
+    const first = (...words: string[]) => {
+      const found = where.whereWords(words);
+      return [...found.routes, ...found.subjects].join("\n");
+    };
+    expect(first("tool", "missing")).toContain("electron/capabilities.cjs");
+    expect(first("search", "box")).toContain("CapabilityToolbar.tsx");
+    for (const words of [
+      ["pull", "request"],
+      ["PR", "check"],
+      ["failed", "check"],
+    ])
+      expect(first(...words)).toContain(".github/workflows/");
+    expect(first("doctor", "row")).toContain("electron/diagnostics.cjs");
+    expect(first("next")).toContain("FRIDAY_STATE.md");
+    expect(where.whereWords(["calculator"]).shipped.slice(0, 3).join("\n")).toContain(
+      "skills/core/math-tools/",
+    );
+    // Every area of the real table leads from one of its files back to itself.
+    expect(where.wherePath("installer/build/installer.nsh").areas).toHaveLength(1);
+    expect(where.wherePath("src/styles.css").areas).toEqual(["The look"]);
+    expect(where.wherePath("scripts/doctor.cjs").areas).toHaveLength(1);
   });
 
   it("the real route table names only files and folders that are there", () => {

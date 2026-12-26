@@ -66,10 +66,10 @@ FRIDAY's source and the owner's things lie side by side then. `.gitignore` carri
 "Change FRIDAY folder > Copy my data" copies, it never moves (`electron/root-move.cjs`, `core/__tests__/root-move.test.ts`).
 
 1. The kernel stops and the free space is checked.
-2. Each file of a class that is his (`move` in `KINDS`) is written as `.partial` beside its new name and compared by size and SHA-256, weights and installations by size. A database is asked whether it is whole. A file of another content with that name goes to `backup/before-copy-<time>/`.
+2. Each file of a class that is his (`move` in `KINDS`) is written as `.copy.partial` beside its new name and compared by size and SHA-256, weights and installations by size. A database is asked whether it is whole. A file of another content with that name goes to `backup/before-copy-<time>/`.
 3. Only then the folder in use changes. A cut, a full disk or a locked file leaves the old folder in use, and a second try goes on from there (`system/root-move.json` in the old folder).
 
-The old folder is always kept. His items between FRIDAY's own and an edited `kernel.yaml` or `models.yaml` go along. Named at the end and not copied: a name nobody listed, a file in a folder of hers this root does not use, a shipped item he changed, links, the safety copies and the source code.
+The old folder is always kept. His items between FRIDAY's own and an edited `kernel.yaml` or `models.yaml` go along. Named at the end and not copied: a name nobody listed, a file in a folder of hers this root does not use, a shipped item he changed, links, the safety copies and the source code. A setup or build run in the old folder makes it the FRIDAY folder again; who works from CMD too moves the whole folder by hand, or sets `FRIDAY_USE_CMD_FOLDER=0`.
 
 **When the recorded folder cannot be reached at start** (a disk not connected), the folder page says so with a Retry that opens that same folder; the pointer changes only when he chooses another one.
 
@@ -101,7 +101,7 @@ FRIDAY Test (app id `dev.friday.desk.test`) installs into `<root>\TestApp`, shar
 4. **Packing is a positive list.** `electron-builder.yml` gets its lists from the table; the build names what it leaves out (`scripts/pack-plan.cjs`).
 5. **No false alarm.** In the source folder a changed file is his edit. Only the files in `App\resources` are held to their recorded hashes (`files` in `builtins.json`).
 
-**A new file of FRIDAY's** goes only into a place that is hers. A new name in `config/` or `resources/`, a new top folder or a new place for a download needs its row in `PATHS` first, then `npm run arrange`; without the row Git ignores the file and it is not packed. `npm run arrange:check` fails on a tracked file without a class or in a place of his, a double, a dead or stray file, a bad name, a row whose file is gone, and a generated part that is out of date. In the owner's own folder only what would break the build stops it; the rest is a notice.
+**A new file of FRIDAY's** goes only into a place that is hers. A new name in `config/` or `resources/`, a new top folder or a new place for a download needs its row in `PATHS` first; without the row Git ignores a file in `config/` or `resources/` and it is not packed. The commands and their order: [ARCHITECTURE.md](../ARCHITECTURE.md#5-where-a-new-thing-goes), Where a new thing goes. `npm run arrange:check` fails on a tracked file without a class or in a place of his, a double, a dead or stray file, a bad name, a row whose file is gone, and a generated part that is out of date. In the owner's own folder only what would break the build stops it; the rest is a notice.
 
 **His folders stay at the top of the root** (weighed twice): the installer, the kernel, the scripts and the release of 2026-12-16, to which he may go back, name them there, and the table gives the same separation without moving a file. A second tree that moves user data was not adopted.
 
@@ -456,7 +456,9 @@ They extract to `updates/import-<id>`, check the free space (the copies plus the
 | `backups/import-<stamp>` | the source update and imports in the app | newest 2, and every one that holds the only copy of something of his |
 | `backup/tidy-<time>` | the tidying (section 9) | until he deletes it |
 | `backup/rolled-back/<stamp>` | a rollback | until he deletes it |
-| `backup/database/friday-<date>.sqlite3`, `backup/memory/` | the kernel, once a day | 7 each |
+| `backup/database/friday-<date>.sqlite3` | the kernel, once a day | newest 7 |
+| `backup/memory/` | the kernel, once a day, only when `memory.store.mode` is `dual` or `sqlite` (default `json`: none) | newest 7 |
+| `state/friday.memory.backup.v1.json` and `state/friday.memory.backup.prev.v1.json` | Memory upkeep every 30 minutes, Snapshot by hand, and before a repair, a tidying or a reset of the memory | the newest and the one before |
 
 `npm run update:backups` lists the first three with their restore command, `-- --restore "<id>"` puts one back, and Updates > History and safety shows the same list with a button. Removing works only inside `backup/update-<UTC>/` and refuses the newest successful one. A conversation he deleted and a memory he forgot leave the daily copies too. Which daily copy is the newest is told by a running number in the file (`PRAGMA user_version`), not by its date, so a wrong clock neither throws a new copy away nor brings an old one back.
 

@@ -298,7 +298,7 @@ const DOCUMENTS = [
     section: "sessions",
     audience: "contributors and automation",
     answers:
-      "Working rules: one pull request, the owner runs every workflow and merges, keep what works, same-change tests and docs",
+      "Working rules: one pull request, the owner merges and starts workflows by hand, keep what works, same-change tests and docs",
     topic: "Working rules and landing bar",
     role: "session",
   },

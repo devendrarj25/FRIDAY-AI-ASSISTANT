@@ -54,7 +54,7 @@ All ids, ports, wires, health paths, aliases and load, keep-alive and offload fl
 
 Twenty named providers and `openai-compatible` (any base URL, optional key): `openai` OpenAI, `anthropic` Anthropic, `gemini` Google Gemini, `groq` Groq, `mistral` Mistral, `cohere` Cohere, `deepseek` DeepSeek, `nvidia` NVIDIA NIM, `fireworks` Fireworks AI, `deepinfra` DeepInfra, `cerebras` Cerebras, `sambanova` SambaNova Cloud, `moonshot` Moonshot (Kimi), `zhipu` Z.ai (GLM), `huggingface` Hugging Face Inference, `together` Together AI, `xai` xAI (Grok), `perplexity` Perplexity, `nebius` Nebius Token Factory, `openrouter` OpenRouter.
 
-**To add a provider,** enter it in all of these; `core/__tests__/provider-dispatch-contract.test.ts` compares them:
+**To add a provider,** enter it in all of these:
 
 1. `CLOUD` in `electron/models.cjs` (addresses);
 2. a file in `electron/handlers/`, listed in its `index.cjs`;
@@ -63,6 +63,8 @@ Twenty named providers and `openai-compatible` (any base URL, optional key): `op
 5. `PROVIDER_SURFACES` in `kernel/router.py` (the chat wire);
 6. the id type and the row in `src/lib/friday/model-catalog.ts`;
 7. `src/lib/friday/free-board.ts`, when it is proven free.
+
+Then add its official chat address to `REFERENCE` in `core/__tests__/provider-dispatch-contract.test.ts`, which holds 1 against 5 for every provider, and in `kernel/tests/test_provider_routing.py`, and its name to the list above. `local-cloud-routers`, `provider-id-parity`, `models-page-audit` and `docs-honesty` fail for a provider that is missing in 2, in 6 or in this document. `npm run docs:sync` writes the generated lists.
 
 Azure OpenAI, Bedrock, Vertex and "Custom" have no dispatcher: their rows say "no connector yet" and refuse Connect and Test (`UNSUPPORTED_CLOUD`). A gateway that speaks the OpenAI protocol is reached through `openai-compatible`. Not added: **GitHub Models** (retired 2026-07-30, HTTP 410) and **Cloudflare Workers AI** (the account id sits in the chat URL and there is no model list there).
 

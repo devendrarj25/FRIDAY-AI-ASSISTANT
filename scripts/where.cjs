@@ -5,8 +5,9 @@
  *   npm run where -- kernel/db.py          a path: its class, who uses it, its tests, documents and lock
  *   npm run where -- voice clone           words: the owner area, the feature rows, the shipped items, the headings,
  *                                          the files, and the code that says the words
+ *   npm run where -- voice clone --all     the same with every hit, no list cut short
  *
- * It reads the sources that already know this (PATHS, the route table, the feature catalogue, the registered
+ * It reads the sources that already know this (PATHS, the tables of the map, the feature catalogue, the registered
  * documents, the lock records) and Git's list of files. It keeps no list of its own and writes nothing.
  */
 const { execFileSync } = require("node:child_process");
@@ -22,7 +23,7 @@ const IS_TEST = /(^|\/)(__tests__|tests)\//;
 
 const git = (root, args) => {
   try {
-    return execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
+    return execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 })
       .split("\n")
       .filter(Boolean);
   } catch (error) {
@@ -48,12 +49,59 @@ const tableRows = (text) =>
     .split("\n")
     .filter((line) => line.startsWith("|") && !/^\|[\s:|-]+$/.test(line))
     .map(cells);
+/** The rows of the first table under one heading of the map, without its title row. */
+const mapRows = (root, heading) => {
+  const after = read(root, MAP).split(new RegExp(`^## (?:\\d+\\. )?${heading}$`, "m"))[1] || "";
+  return tableRows(after.split(/^## /m)[0]).slice(1);
+};
+/**
+ * Does the text have a word that begins with this one? A name in one piece counts by its parts ("box" in SearchBox), a
+ * short word only whole: "pr" is not in "approve".
+ */
+const beginsIn = (word) => {
+  const at = new RegExp(
+    `(^|[^a-z0-9])${word.replace(/\W/g, "\\$&")}${word.length < 4 ? "s?(?![a-z0-9])" : ""}`,
+    "i",
+  );
+  return (text) => at.test(text) || at.test(text.replace(/([a-z0-9])(?=[A-Z])/g, "$1 "));
+};
 /** Folders of the code, without its tests. */
 const CODE = "src electron kernel scripts installer updater builder".split(" ");
 /** An item that ships: `tools/<category>/<id>/tool.json` and the like. Its files have the names of every other item. */
 const ITEM =
   /^(tools|skills|agents|plugins|modules|workflows)\/(?:.*\/)?([^/]+)\/(tool|skill|plugin|workflow|module|manifest|index|main|SKILL)\.\w+$/;
 const short = (text, most = 200) => (text.length > most ? `${text.slice(0, most - 1)}…` : text);
+
+/** The files under a hash lock: file -> the lock records that list it. An entry may be one part, `package.json#scripts.x`. */
+function hashLocks(root, files) {
+  const locked = new Map();
+  for (const lock of files.filter((file) => /^config\/[a-z-]+-lock\.json$/.test(file))) {
+    let entries = {};
+    try {
+      entries = JSON.parse(read(root, lock)).files || {};
+    } catch {
+      /* a record that cannot be read locks nothing here; its own test fails */
+    }
+    for (const entry of Object.keys(entries)) {
+      const [file, part] = entry.split("#");
+      const name = part ? `${lock} (parts of it)` : lock;
+      locked.set(file, [...new Set([...(locked.get(file) || []), name])]);
+    }
+  }
+  return locked.set("AGENTS.md", ["config/agents-lock.json"]);
+}
+
+/** The areas of the map's table Locked and verified a path belongs to: by its row, or by the lock that row names. */
+const lockedAreas = (root, rel, locks) =>
+  mapRows(root, "Locked and verified")
+    .filter((row) => row.length > 1)
+    .filter(
+      (row) =>
+        [...row[1].matchAll(/`([^`]+)`/g)].some(([, place]) =>
+          place.endsWith("/") ? `${rel}/`.startsWith(place) : place === rel,
+        ) || locks.some((lock) => row.join(" ").includes(`\`${lock.split(" ")[0]}\``)),
+    )
+    .map((row) => row[0]);
 
 /** Everything known about one path. */
 function wherePath(rel, { root = ROOT, files = git(root, ["ls-files"]) } = {}) {
@@ -78,10 +126,9 @@ function wherePath(rel, { root = ROOT, files = git(root, ["ls-files"]) } = {}) {
     : git(root, ["grep", "-lIE", ways.join("|")]).filter(
         (file) => file !== rel && !/^(CHANGELOG|releases\/)|\.gen\.ts$|package-lock/.test(file),
       );
-  const locks = files.filter(
-    (file) => /^config\/[a-z-]+-lock\.json$/.test(file) && read(root, file).includes(`"${rel}"`),
-  );
-  if (rel === "AGENTS.md") locks.push("config/agents-lock.json");
+  const hashed = hashLocks(root, files);
+  const locks = hashed.get(rel) || [];
+  const code = hits.filter((file) => !IS_TEST.test(file) && !/\.(md|json)$/.test(file));
   return {
     path: rel,
     exists: fs.existsSync(path.join(root, rel)),
@@ -91,8 +138,10 @@ function wherePath(rel, { root = ROOT, files = git(root, ["ls-files"]) } = {}) {
     about: row.about,
     usedFrom: row.by || "",
     update: kind.phases.update,
-    locks: [...new Set(locks)],
-    code: hits.filter((file) => !IS_TEST.test(file) && !/\.(md|json)$/.test(file)),
+    locks,
+    areas: lockedAreas(root, rel, locks),
+    lockedCallers: code.filter((file) => hashed.has(file) && /^(scripts|electron)\//.test(file)),
+    code,
     tests: hits.filter((file) => IS_TEST.test(file)),
     documents: hits.filter((file) => file.endsWith(".md")),
   };
@@ -102,29 +151,23 @@ function wherePath(rel, { root = ROOT, files = git(root, ["ls-files"]) } = {}) {
 function whereWords(words, { root = ROOT, files = git(root, ["ls-files"]) } = {}) {
   // "clone", "cloning" and "clones" ask for one thing.
   const asked = words.map((word) => word.toLowerCase().replace(/(?<=.{4})(ing|ed|es|e|s)$/, ""));
-  const all = (text) => asked.every((word) => text.toLowerCase().includes(word));
+  const starts = asked.map(beginsIn);
+  const all = (text) => starts.every((begins) => begins(text));
   const research = (row) => row.some((cell) => /^(ADOPT|ADAPT|REJECT)\b/.test(cell));
   // A hit in the name of a row says more than one somewhere in its text.
-  const named = (list) => [
+  const named = (list, text = (row) => row.join(" ")) => [
     ...list.filter((row) => all(row[0])),
-    ...list.filter((row) => !all(row[0]) && all(row.join(" "))),
+    ...list.filter((row) => !all(row[0]) && all(text(row))),
   ];
   const features = tableRows(read(root, FEATURES)).filter(
     (row) => row.length > 2 && !research(row),
   );
-  const exact = named(features);
+  // The names of its tests say what is held, not what the feature is.
+  const exact = named(features, (row) => row.slice(0, -1).join(" "));
   // Nothing has all the words: the rows that have the most of them, never as if they had all.
-  // A word counts from its first letter, a short one only whole: "pr" is not found in "approve" or "provider".
-  const starts = asked.map(
-    (word) =>
-      new RegExp(
-        `(^|[^a-z0-9])${word.replace(/\W/g, "\\$&")}${word.length < 4 ? "(?![a-z0-9])" : ""}`,
-        "i",
-      ),
-  );
   // A rare word says more than one that many rows have ("uninstall" more than "page"), the name more than the text.
   const nearest = (list, most) => {
-    const hits = (text) => starts.map((word) => word.test(text));
+    const hits = (text) => starts.map((begins) => begins(text));
     const rows = list.map((row) => ({ row, name: hits(row[0]), text: hits(row.join(" ")) }));
     const weight = starts.map((_, n) => 1 / Math.max(1, rows.filter((one) => one.text[n]).length));
     const sum = (found) => found.reduce((total, hit, n) => total + (hit ? weight[n] : 0), 0);
@@ -136,13 +179,13 @@ function whereWords(words, { root = ROOT, files = git(root, ["ls-files"]) } = {}
       .map(({ row }) => row);
   };
   const near = exact.length ? [] : nearest(features, 5);
-  // Only one table of the map names owner files.
-  const table = read(root, MAP).split(/^## (?:\d+\. )?Which file owns what work$/m)[1] || "";
-  const routeRows = tableRows(table.split(/^## /m)[0]).slice(1);
+  const routeRows = mapRows(root, "Which file owns what work");
   const routes = named(routeRows);
   const nearRoutes = routes.length ? [] : nearest(routeRows, 3);
+  const subjects = mapRows(root, "Which document owns what").filter((row) => all(row[0]));
   // What a shipped item can do stands in its manifest: "compress" is an action, not a file.
   const items = files.filter((file) => ITEM.test(file) && /\.(json|md)$/.test(file));
+  const whole = [];
   const actionHits = [];
   const spoken = [];
   for (const file of items) {
@@ -153,31 +196,42 @@ function whereWords(words, { root = ROOT, files = git(root, ["ls-files"]) } = {}
       if (!items.includes(file.replace(/SKILL\.md$/, "skill.json"))) spoken.push(file);
       continue;
     }
-    let actions;
+    let manifest;
     try {
-      actions = Object.entries(JSON.parse(text).actions || {});
+      manifest = JSON.parse(text);
     } catch {
       continue; // a broken manifest does nothing
     }
+    // What the item calls itself says more than one of its sentences.
+    if (all([ITEM.exec(file)[2], manifest.name, manifest.summary].join(" "))) {
+      whole.push(`${file}: ${manifest.summary || manifest.name || "the whole item"}`);
+      continue;
+    }
+    const actions = Object.entries(manifest.actions || {});
     const hit = actions.filter((action) => all(`${file} ${JSON.stringify(action)}`));
     if (hit.length)
       actionHits.push(`${file}: ${hit.map(([id, action]) => action.id || id).join(", ")}`);
     else if (!actions.length) spoken.push(file);
   }
-  const shipped = [...actionHits, ...spoken];
+  const shipped = [...whole, ...actionHits, ...spoken];
   // The words on one line of the code, the file that says them most often first.
-  const code = asked.length
-    ? git(root, [
-        ...["grep", "-ciIF"],
-        ...asked.flatMap((word, index) => [...(index ? ["--and"] : []), "-e", word]),
-        "--",
-        ...CODE.filter((folder) => fs.existsSync(path.join(root, folder))),
-      ])
-        .map((line) => /^(.*):(\d+)$/.exec(line))
-        .filter((hit) => hit && !IS_TEST.test(hit[1]) && !/\.gen\.ts$|\.json$/.test(hit[1]))
-        .sort((one, two) => two[2] - one[2])
-        .map((hit) => `${hit[1]} (${hit[2]})`)
-    : [];
+  const folders = CODE.filter((folder) => fs.existsSync(path.join(root, folder)));
+  const lines = new Map();
+  if (asked.length && folders.length)
+    for (const line of git(root, [
+      ...["grep", "-iIF"],
+      ...asked.flatMap((word, index) => [...(index ? ["--and"] : []), "-e", word]),
+      ...["--", ...folders],
+    ])) {
+      const cut = line.indexOf(":");
+      const file = line.slice(0, cut);
+      if (IS_TEST.test(file) || /\.gen\.ts$|\.json$/.test(file) || !all(line.slice(cut + 1)))
+        continue;
+      lines.set(file, (lines.get(file) || 0) + 1);
+    }
+  const code = [...lines]
+    .sort((one, two) => two[1] - one[1])
+    .map(([file, count]) => `${file} (${count})`);
   const headings = [];
   for (const { file } of DOCUMENTS)
     read(root, file)
@@ -189,6 +243,7 @@ function whereWords(words, { root = ROOT, files = git(root, ["ls-files"]) } = {}
   return {
     routes: routes.map((row) => row.join(" -> ")),
     nearRoutes: nearRoutes.map((row) => row.join(" -> ")),
+    subjects: subjects.map((row) => row.join(" -> ")),
     features: exact.map((row) => row.join(" | ")),
     near: near.map((row) => row.join(" | ")),
     shipped,
@@ -218,29 +273,51 @@ const feature = (row) => {
   ].join("\n");
 };
 
-const block = (title, list, most = 12) =>
-  list.length
-    ? [
-        "",
-        `${title}:`,
-        ...list.slice(0, most).map((line) => `  ${line}`),
-        ...(list.length > most ? [`  and ${list.length - most} more`] : []),
-      ]
-    : [];
+/** Prints blocks; one that is cut says with which command the whole of it is seen. */
+const printer =
+  ({ all, command }) =>
+  (title, list, most = 12) => {
+    const cut = !all && list.length > most;
+    return list.length
+      ? [
+          "",
+          `${title}:`,
+          ...(cut ? list.slice(0, most) : list).map((line) => `  ${line}`),
+          ...(cut ? [`  and ${list.length - most} more: ${command} --all`] : []),
+        ]
+      : [];
+  };
 
-function describe(args, options = {}) {
+function describe(input, options = {}) {
   const root = options.root || ROOT;
+  const args = input.filter((arg) => arg !== "--all");
+  const block = printer({
+    all: args.length < input.length,
+    command: `npm run where -- ${args.join(" ")}`,
+  });
   const rel = args.join(" ").replace(/\\/g, "/").replace(/^\.\//, "");
   if (args.length === 1 && (rel.includes("/") || fs.existsSync(path.join(root, rel)))) {
     const at = wherePath(rel, options);
+    const locked = [
+      ...(at.areas.length ? [`${at.areas.join("; ")} (${MAP}, Locked and verified)`] : []),
+      ...(at.locks.length ? [`hash in ${at.locks.join(", ")}`] : []),
+    ];
+    const callers = at.lockedCallers.slice(0, 3).join(", ");
     return [
       `${at.path}${at.exists ? "" : " (not in this folder)"}`,
       `  whose:   ${at.whose}${at.place && at.place !== at.path ? ` (${at.place})` : ""}: ${at.about}`,
       `  update:  ${at.update}`,
       ...(at.usedFrom ? [`  used by: ${at.usedFrom}`] : []),
-      at.locks.length
-        ? `  LOCKED:  ${at.locks.join(", ")}`
-        : "  lock:    no hash lock lists it (the look, install, uninstall and setup are locked by the rulebook all the same)",
+      ...(locked.length
+        ? [`  LOCKED:  ${locked.join("; ")}`]
+        : [
+            `  lock:    no hash lock and no row of ${MAP}, Locked and verified, names it; a locked area is locked as a whole all the same`,
+            ...(callers
+              ? [
+                  `  helper:  hash-locked files name it (${callers}); where one loads it, it belongs to that area too`,
+                ]
+              : []),
+          ]),
       ...block("Code that names it", at.code),
       ...block("Tests that name it", at.tests),
       ...block("Documents that name it", at.documents),
@@ -250,17 +327,22 @@ function describe(args, options = {}) {
   const lines = [
     ...block("Owner area (route table)", found.routes, 6),
     ...block("Nearest owner area (not all words)", found.nearRoutes),
+    ...block("Owner document", found.subjects),
     ...block("Files", found.files),
-    ...block("Code that says it on one line (how often)", found.code, 8),
     ...block("Shipped items that do it", found.shipped, 6),
     ...block("Features, with file and test", found.features.map(feature), 6),
     ...block("Nearest features (not all words)", found.near.map(feature)),
     ...block("Folders and settings", found.places, 8),
     ...block("Documents", found.headings, 8),
+    ...block("Code that says it on one line (how often)", found.code, 8),
     ...block("Tests", found.tests),
   ];
   if (!lines.length)
     return 'Nothing has all these words. Try one word, in English, or the text on the screen: git grep -n "<text>".';
+  if (!found.routes.length && !found.nearRoutes.length && !found.subjects.length)
+    lines.unshift(
+      `No owner area and no owner document fits these words. The hits below only say them; the table is ${MAP}, Which file owns what work.`,
+    );
   if (args.join(" ").trim().includes(" ")) lines.push("", "One word alone finds more.");
   return lines.join("\n").trim();
 }
@@ -268,7 +350,7 @@ function describe(args, options = {}) {
 if (require.main === module) {
   const args = process.argv.slice(2);
   if (!args.length) {
-    console.log("npm run where -- <path>   or   npm run where -- <words>");
+    console.log("npm run where -- <path>   or   npm run where -- <words>   (--all: every hit)");
     process.exitCode = 1;
   } else console.log(describe(args));
 }
