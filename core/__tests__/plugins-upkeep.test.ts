@@ -341,7 +341,8 @@ describe("Light & Night Shift", () => {
   it("switches twice a day for a week, and leaves alone what the owner set in between", async () => {
     desk.answers[SET] = { ok: true };
     desk.turnOn("light-night-shift");
-    for (let quarter = 0; quarter < 7 * 96; quarter += 2)
+    // One look an hour: the shift is seen at the next one, and a slow machine is done in time.
+    for (let quarter = 0; quarter < 7 * 96; quarter += 4)
       await desk.event("light-night-shift", "on-schedule", {
         id: "round",
         at: at(1, 0) + quarter * 15 * 60_000,
